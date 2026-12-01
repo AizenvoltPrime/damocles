@@ -2748,6 +2748,12 @@ class TextScan {
 
   /** Records a word; `finish` resolves every word once, against every folder any cd of the text leads to, in any order. */
   word(written: string, options: WordOptions): void {
+    this.record(written, options);
+    // pwsh's FileSystem provider reads `\` as `/` on Linux and macOS too, while a native program it starts gets the word as written
+    if (this.dialect === 'powershell' && process.platform !== 'win32' && written.includes('\\')) this.record(written.replaceAll('\\', '/'), options);
+  }
+
+  private record(written: string, options: WordOptions): void {
     const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.cd ? 'c' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}`;
     for (const home of this.homes) {
       const key = `${flags}:${home}\0${written}`;
@@ -3469,11 +3475,13 @@ function substituted(text: string, mark: string, values: readonly string[]): str
 }
 
 /**
- * A shell word against folder `base` as the kernel opens it: on win32 as the file tools resolve it; elsewhere a word holding
- * `..` keeps it, for the classifier to walk through the links before it (`ControlIndex.forms`).
+ * A shell word against folder `base` as the kernel opens it: on win32 as the file tools resolve it; elsewhere as written, with
+ * no `file:` URL or `@` read as the file tools read them, and a word holding `..` keeps it, for the classifier to walk through
+ * the links before it (`ControlIndex.forms`).
  */
 function shellTarget(word: string, base: string): string {
-  if (process.platform === 'win32' || !word.split('/').includes('..')) return resolveToCwd(word, base);
+  if (process.platform === 'win32') return resolveToCwd(word, base);
+  if (!word.split('/').includes('..')) return path.resolve(base, word);
   return path.isAbsolute(word) ? word : `${base.replace(/\/+$/, '')}/${word}`;
 }
 

@@ -216,6 +216,8 @@ const H = vi.hoisted(() => {
         getProvider: (id: string) => (id === 'anthropic' ? ANTHROPIC_PROVIDER : undefined),
         getAvailable: async () => ANTHROPIC_PROVIDER.getModels(),
         checkAuth: async () => ({ type: 'api_key', source: 'ANTHROPIC_API_KEY' }),
+        // a daemon's core wraps it to route the host's own credential (relay.ts routeHostCredential)
+        getAuth: vi.fn(async () => undefined),
         refresh: vi.fn(),
         // a daemon's core registers its anthropic transport at init
         registerProvider: vi.fn(),

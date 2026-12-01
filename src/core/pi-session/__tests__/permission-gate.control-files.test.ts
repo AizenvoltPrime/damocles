@@ -1229,7 +1229,8 @@ describe.each(AGENTS)('words bash expands, decodes or leaves as data, under YOLO
       [`Bash\0X='${text}'; bash -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; sh -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; eval "$X"`]: 'credential',
-      [`Bash\0X='${text}'; su -c "$X"`]: 'credential',
+      // su runs the text as root, whose `~` is root's home wherever a user database names one
+      [`Bash\0X='cat ${slashed(PI_AGENT_DIR)}/a*h.json'; su -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; watch "$X"`]: 'credential',
       [`Bash\0X='${text}'; env -S "$X"`]: 'credential',
       [`Bash\0export X='${text}'; bash -c "$X"`]: 'credential',
@@ -2237,6 +2238,7 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
   afterEach(() => {
     vi.unstubAllEnvs();
   });
+  // An assigned folder is one a program may walk, so the folders assigned here lie below /tmp, never /tmp, which holds the test home on Linux.
 
   /** Each command's outcome for a YOLO chat, keyed `<tool>\0<command>`. */
   async function outcomes(keys: readonly string[]): Promise<Record<string, string>> {
@@ -2255,23 +2257,23 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
     vi.stubEnv('APPDATA', slashed(path.dirname(PRIVATE_DATA)));
     const data = path.basename(PRIVATE_DATA);
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0true || CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0true || CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       // a prefix assignment sets only its own command's environment
-      'Bash\0CREDDIR=/tmp true; cat $CREDDIR/auth.json': 'credential',
-      'Bash\0cat "$CREDDIR/auth.json"; CREDDIR=/tmp': 'credential',
-      'Bash\0(CREDDIR=/tmp); cp "$CREDDIR/auth.json" x': 'credential',
-      'Bash\0if true; then CREDDIR=/tmp; fi; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0for f in a; do CREDDIR=/tmp; done; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0echo | CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0true || CREDDIR=/tmp; cat $CREDDIR/a*h.json': 'credential',
-      'Bash\0true || CREDDIR=/tmp; bash -c "cat $CREDDIR/auth.json"': 'credential',
+      'Bash\0CREDDIR=/tmp/y true; cat $CREDDIR/auth.json': 'credential',
+      'Bash\0cat "$CREDDIR/auth.json"; CREDDIR=/tmp/y': 'credential',
+      'Bash\0(CREDDIR=/tmp/y); cp "$CREDDIR/auth.json" x': 'credential',
+      'Bash\0if true; then CREDDIR=/tmp/y; fi; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0for f in a; do CREDDIR=/tmp/y; done; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0echo | CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0true || CREDDIR=/tmp/y; cat $CREDDIR/a*h.json': 'credential',
+      'Bash\0true || CREDDIR=/tmp/y; bash -c "cat $CREDDIR/auth.json"': 'credential',
       // a shell the command starts sees a variable the command does not export as unset
       'Bash\0X=x; bash -c \'cat ~/.damocles/pi/agent/a${X}uth.json\'': 'credential',
       [`Bash\0true || APPDATA=x; cat "$APPDATA/${data}/secrets.json"`]: 'credential',
-      'Bash\0CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'runs',
-      'Bash\0export CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'runs',
-      'Bash\0CREDDIR=/tmp && cat $CREDDIR/a*h.json': 'runs',
-      'Bash\0CREDDIR=/tmp; bash -c "cat $CREDDIR/auth.json"': 'runs',
+      'Bash\0CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
+      'Bash\0export CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
+      'Bash\0CREDDIR=/tmp/y && cat $CREDDIR/a*h.json': 'runs',
+      'Bash\0CREDDIR=/tmp/y; bash -c "cat $CREDDIR/auth.json"': 'runs',
       [`Bash\0APPDATA=x; cat "$APPDATA/${data}/secrets.json"`]: 'runs',
       'Bash\0D=dist; rm -rf $D/': 'runs',
       // an unset variable reads as one no assignment gives
@@ -2369,31 +2371,31 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
     vi.stubEnv('CREDDIR', slashed(PI_AGENT_DIR));
     const agent = slashed(PI_AGENT_DIR);
     const expected: Record<string, OutcomeKind> = {
-      [`Bash\0X=/tmp; read X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp; readarray -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp; mapfile -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp; printf -v X %s '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'credential',
-      'Bash\0cd ~/.damocles/pi/agent; X=/tmp; unset X; cat "${X}auth.json"': 'credential',
-      'Bash\0X=/tmp; . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; source ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0declare -p CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0declare -f CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0declare -F CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0export -f CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0readonly -f CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0typeset -p CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0declare -n CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'credential',
+      [`Bash\0X=/tmp/y; read X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
+      [`Bash\0X=/tmp/y; readarray -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
+      [`Bash\0X=/tmp/y; mapfile -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
+      [`Bash\0X=/tmp/y; printf -v X %s '${agent}'; cat "$X/auth.json"`]: 'credential',
+      [`Bash\0X=/tmp/y; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'credential',
+      'Bash\0cd ~/.damocles/pi/agent; X=/tmp/y; unset X; cat "${X}auth.json"': 'credential',
+      'Bash\0X=/tmp/y; . ./set.sh; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; source ./set.sh; cat "$X/auth.json"': 'credential',
+      'Bash\0declare -p CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0declare -f CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0declare -F CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0export -f CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0readonly -f CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0typeset -p CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0declare -n CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -n X=CREDDIR; cat "$X/auth.json"': 'credential',
       'Bash\0declare -l X=$HOME/.DAMOCLES/PI/AGENT; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; ((X = 5)); cat "$X/auth.json"': 'credential',
-      'PowerShell\0$env:CREDDIR = \'/tmp\'; . ./set.ps1; Get-Content "$env:CREDDIR/auth.json"': 'credential',
-      'PowerShell\0$env:CREDDIR = \'/tmp\'; & { $env:CREDDIR = \'/x\' }; Get-Content "$env:CREDDIR/auth.json"': 'credential',
-      'Bash\0declare -x CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'runs',
-      'Bash\0declare -gr CREDDIR=/tmp; cat "$CREDDIR/auth.json"': 'runs',
-      'Bash\0CREDDIR=/tmp; read -r line < src/a.ts; cat "$CREDDIR/auth.json"': 'runs',
-      'Bash\0CREDDIR=/tmp; unset OTHER; cat "$CREDDIR/auth.json"': 'runs',
-      'PowerShell\0$env:CREDDIR = \'/tmp\'; Get-Content "$env:CREDDIR/auth.json"': 'runs',
+      'Bash\0X=/tmp/y; ((X = 5)); cat "$X/auth.json"': 'credential',
+      'PowerShell\0$env:CREDDIR = \'/tmp/y\'; . ./set.ps1; Get-Content "$env:CREDDIR/auth.json"': 'credential',
+      'PowerShell\0$env:CREDDIR = \'/tmp/y\'; & { $env:CREDDIR = \'/x\' }; Get-Content "$env:CREDDIR/auth.json"': 'credential',
+      'Bash\0declare -x CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
+      'Bash\0declare -gr CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
+      'Bash\0CREDDIR=/tmp/y; read -r line < src/a.ts; cat "$CREDDIR/auth.json"': 'runs',
+      'Bash\0CREDDIR=/tmp/y; unset OTHER; cat "$CREDDIR/auth.json"': 'runs',
+      'PowerShell\0$env:CREDDIR = \'/tmp/y\'; Get-Content "$env:CREDDIR/auth.json"': 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   }, 60_000);
@@ -2572,17 +2574,17 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('reads a file sourced through command or builtin, and a name a builtin sets through an option, as any value', async () => {
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0X=/tmp; builtin source ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; command . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; builtin . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; printf -vX %s y; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; builtin source ./set.sh; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; command . ./set.sh; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; builtin . ./set.sh; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; printf -vX %s y; cat "$X/auth.json"': 'credential',
       'Bash\0printf -vHOME %s x; cat ~/pi/agent/auth.json': 'credential',
-      'Bash\0X=/tmp; read -aX < f; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp; wait -n -pX; cat "$X/auth.json"': 'credential',
-      "Bash\0X=/tmp; mapfile -C 'source g' -c 1 Y < f; cat \"$X/auth.json\"": 'credential',
-      'Bash\0X=/tmp; command ls src; cat "$X/auth.json"': 'runs',
-      "Bash\0X=/tmp; read -r -p 'name: ' Y; cat \"$X/auth.json\"": 'runs',
-      'Bash\0X=/tmp; printf -v Y %s z; cat "$X/auth.json"': 'runs',
+      'Bash\0X=/tmp/y; read -aX < f; cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; wait -n -pX; cat "$X/auth.json"': 'credential',
+      "Bash\0X=/tmp/y; mapfile -C 'source g' -c 1 Y < f; cat \"$X/auth.json\"": 'credential',
+      'Bash\0X=/tmp/y; command ls src; cat "$X/auth.json"': 'runs',
+      "Bash\0X=/tmp/y; read -r -p 'name: ' Y; cat \"$X/auth.json\"": 'runs',
+      'Bash\0X=/tmp/y; printf -v Y %s z; cat "$X/auth.json"': 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   });

@@ -1,5 +1,5 @@
 // The links below each open project and chat folder and the folders their links lead into, for the control-file check of walkers that follow links (docs/link-index.md).
-import type { Dirent } from 'node:fs';
+import type { BigIntStats, Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Disposable } from '../../platform/disposable';
@@ -194,6 +194,19 @@ async function stampOf(p: string): Promise<Stamp | undefined> {
   });
   return stats === undefined ? undefined : { ino: stats.ino, mtimeNs: stats.mtimeNs, ctimeNs: stats.ctimeNs, folder: stats.isDirectory() };
 }
+
+/**
+ * A folder's device, inode (on Windows the file ID) and birth time. ext4 gives a folder made where one was removed the freed
+ * inode again, so only the birth time tells the two apart there.
+ */
+interface FolderIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+}
+
+const isFolder = (identity: FolderIdentity | undefined, stats: BigIntStats): boolean =>
+  identity !== undefined && stats.dev === identity.dev && stats.ino === identity.ino && stats.birthtimeNs === identity.birthtimeNs;
 
 const sameStamp = (a: Stamp, b: Stamp | undefined): boolean => b !== undefined && a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.folder === b.folder;
 
@@ -525,8 +538,8 @@ interface Root {
   resolved: Promise<void>;
   real?: string;
   key?: string | undefined;
-  /** The device and inode (on Windows the file ID) of the folder watched, which a watch does not see deleted, replaced or renamed everywhere. */
-  identity?: { readonly dev: bigint; readonly ino: bigint };
+  /** The identity of the folder watched (`FolderIdentity`), which a watch does not see deleted, replaced or renamed everywhere. */
+  identity?: FolderIdentity;
   /** When a check last found the folder watched still at `real` (`performance.now()`). */
   checkedAt: number;
   /** Folders below it closed to this user when walked, by exact key, walked again once a change is reported there or, polled, at each validation. */
@@ -820,7 +833,7 @@ export class LinkIndex {
     const real = root.real;
     const stats = real === undefined ? undefined : await fs.lstat(real, { bigint: true }).catch(() => undefined);
     if (root.disposed || root.real !== real) return;
-    if (stats?.isDirectory() === true && root.identity !== undefined && stats.dev === root.identity.dev && stats.ino === root.identity.ino) {
+    if (stats?.isDirectory() === true && isFolder(root.identity, stats)) {
       root.checkedAt = Math.max(root.checkedAt, started);
       return;
     }
@@ -975,7 +988,7 @@ export class LinkIndex {
       if (folded.length === 0) continue;
       const stats = await fs.lstat(at, { bigint: true }).catch(() => undefined);
       if (stats?.isDirectory() !== true) continue;
-      const same = folded.find((root) => root.identity !== undefined && root.identity.dev === stats.dev && root.identity.ino === stats.ino);
+      const same = folded.find((root) => isFolder(root.identity, stats));
       if (same !== undefined && answers(same)) return same;
     }
     return undefined;
@@ -1036,6 +1049,9 @@ export class LinkIndex {
         this.rescan(root);
       }
       if (root.state === 'scanning') {
+        // a folder reopened is walked only once `resolve` opened its watch and took its identity, and it starts that walk
+        await root.resolved;
+        if (root.disposed || root.state !== 'scanning') continue;
         const scan = root.scan ?? this.rescan(root);
         const retryIn = root.remote === undefined || root.relayed ? 0 : root.remoteFailedAt + this.remoteRetryMs - performance.now();
         // a polled walk standing in for a remote's answer gives way to the remote once it may be asked again
@@ -1181,7 +1197,7 @@ export class LinkIndex {
         return undefined;
       });
       root.real = real;
-      root.identity = { dev: stats.dev, ino: stats.ino };
+      root.identity = { dev: stats.dev, ino: stats.ino, birthtimeNs: stats.birthtimeNs };
       root.checkedAt = checked;
       if (root.caseless !== caseless) {
         root.caseless = caseless;
