@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { LoaderCircle } from 'lucide-vue-next';
+import { ChevronRight, LoaderCircle } from 'lucide-vue-next';
 import type { LocalizedText } from '@shared/localized-text';
 import type { SettingsAccountId } from '@shared/settings-sections';
 import type { UserModelFieldError, UserModelRowModel } from '@shared/user-models';
 import type { SegmentedOption } from '@/components/SegmentedToggle.vue';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { renderText } from '@/composables/useLocalizedText';
 import SettingSeg from '../controls/SettingSeg.vue';
 import SettingSwitch from '../controls/SettingSwitch.vue';
 import SubPageShell from './SubPageShell.vue';
 import EndpointField from './EndpointField.vue';
+import ThinkingLevelMap from './ThinkingLevelMap.vue';
 import { provideEndpointErrors } from './endpoint-errors';
 import { definitionOf, formModel, formModelOfRow, PRICE_FIELDS, type PriceField } from './endpoint-form';
 import type { BuiltinChange } from './builtin-change';
@@ -267,6 +269,27 @@ async function save(): Promise<boolean> {
           {{ t('settingsModal.models.endpoint.priceHint') }}
         </p>
       </fieldset>
+
+      <Collapsible
+        v-model:open="model.advancedOpen"
+        class="border-t border-dashed border-(--d-border2) pt-2.5"
+      >
+        <CollapsibleTrigger
+          class="-ml-1.5 inline-flex items-center gap-1.5 rounded-6 px-1.5 py-1 text-12 font-medium text-(--d-muted) hover:bg-(--d-hover) hover:text-(--d-text)"
+          data-testid="builtin-extra-advanced"
+        >
+          <ChevronRight
+            class="size-3.5 transition-transform duration-200"
+            :class="model.advancedOpen && 'rotate-90'"
+            aria-hidden="true"
+          />{{ t('settingsModal.models.endpoint.advanced') }}
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div class="mt-3">
+            <ThinkingLevelMap v-model="model.levelMap" />
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
 
       <div
         v-if="unplaced.length > 0"

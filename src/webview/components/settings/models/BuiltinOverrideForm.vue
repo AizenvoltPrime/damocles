@@ -230,15 +230,22 @@ function reset(): void {
             >{{ t('settingsModal.models.endpoint.tokens') }}</span>
           </template>
         </EndpointField>
-        <div class="flex min-h-8 items-center gap-2.5 self-end">
-          <SettingSwitch
-            v-model="image"
-            :aria-labelledby="imageLabelId"
-          />
+        <!-- Built like EndpointField (label row, then a control row) so the switch sits level with the input beside it -->
+        <div class="sm-field mb-0 min-w-0">
           <span
-            :id="imageLabelId"
-            class="sm-field-label"
-          >{{ t('settingsModal.models.endpoint.imageInput') }}</span>
+            class="sm-field-label invisible"
+            aria-hidden="true"
+          >&nbsp;</span>
+          <div class="flex min-h-8 items-center gap-2.5">
+            <SettingSwitch
+              v-model="image"
+              :aria-labelledby="imageLabelId"
+            />
+            <span
+              :id="imageLabelId"
+              class="sm-field-label"
+            >{{ t('settingsModal.models.endpoint.imageInput') }}</span>
+          </div>
         </div>
       </div>
 

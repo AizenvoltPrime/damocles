@@ -316,6 +316,30 @@ describe('extra models', () => {
     expect(squash(labelled('Extra models').textContent)).toContain('deepseek-v5-preview');
   });
 
+  it('maps the thinking levels an extra model offers, under Advanced', async () => {
+    await open('builtin:deepseek');
+    await setState(state([builtin()]));
+    await click(byRole('button', 'Add model'));
+    await type(byRole('textbox', 'Model id'), 'claude-sonnet-5');
+    expect(document.querySelector('[data-testid="thinking-map-xhigh"]')).toBeNull();
+    await click(document.querySelector<HTMLElement>('[data-testid="builtin-extra-advanced"]')!);
+    await type(document.querySelector<HTMLElement>('[data-testid="thinking-map-xhigh"]')!, 'xhigh');
+    await type(document.querySelector<HTMLElement>('[data-testid="thinking-map-max"]')!, 'max');
+    await click(byRole('button', 'Save'));
+    expect(last('changeBuiltinModels').change).toMatchObject({ kind: 'saveExtra', model: { id: 'claude-sonnet-5', thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } } });
+  });
+
+  it('keeps an extra model\'s saved thinking level map when it is edited', async () => {
+    await open('builtin:deepseek');
+    const saved = { ...extra('claude-sonnet-5', 'Sonnet 5'), definition: { id: 'claude-sonnet-5', name: 'Sonnet 5', reasoning: true, thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } } };
+    await setState(state([builtin({ extras: [saved] })]));
+    await click(byRole('button', 'Edit Sonnet 5'));
+    await click(document.querySelector<HTMLElement>('[data-testid="builtin-extra-advanced"]')!);
+    expect((document.querySelector('[data-testid="thinking-map-xhigh"]') as HTMLInputElement).value).toBe('xhigh');
+    await click(byRole('button', 'Save'));
+    expect(last('changeBuiltinModels').change).toMatchObject({ kind: 'saveExtra', previousId: 'claude-sonnet-5', model: { thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } } });
+  });
+
   it('removes an extra model and returns focus to Add model', async () => {
     await open('builtin:deepseek');
     await setState(state([builtin({ extras: [extra('deepseek-v5-preview', 'V5 Preview')] })]));

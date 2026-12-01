@@ -12,8 +12,9 @@ import SettingSwitch from '../controls/SettingSwitch.vue';
 import EndpointField from './EndpointField.vue';
 import EndpointHeaderList from './EndpointHeaderList.vue';
 import ModelChips from './ModelChips.vue';
+import ThinkingLevelMap from './ThinkingLevelMap.vue';
 import { apiLabel } from './endpoint-presets';
-import { inputText, OPENAI_COMPLETIONS_FLAGS, PI_THINKING_LEVELS, PRICE_FIELDS, type FormModel, type PriceField } from './endpoint-form';
+import { inputText, OPENAI_COMPLETIONS_FLAGS, PRICE_FIELDS, type FormModel, type PriceField } from './endpoint-form';
 
 const props = defineProps<{
   index: number;
@@ -325,29 +326,7 @@ function setFlag(flag: string, on: boolean): void {
             </CollapsibleTrigger>
             <CollapsibleContent>
               <div class="mt-3 flex flex-col gap-4">
-                <div class="flex flex-col gap-2">
-                  <p class="text-12 font-semibold">
-                    {{ t('settingsModal.models.endpoint.thinkingMap') }}
-                  </p>
-                  <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-4 gap-y-2">
-                    <label
-                      v-for="level in PI_THINKING_LEVELS"
-                      :key="level"
-                      class="flex min-w-0 items-center gap-2.5"
-                    >
-                      <span class="w-14 flex-none font-mono text-11.5 text-(--d-muted)">{{ level }}</span>
-                      <span class="sm-input sm-input-fill">
-                        <input
-                          v-model="model.levelMap[level]"
-                          type="text"
-                          spellcheck="false"
-                          autocomplete="off"
-                          :placeholder="level"
-                        >
-                      </span>
-                    </label>
-                  </div>
-                </div>
+                <ThinkingLevelMap v-model="model.levelMap" />
                 <div class="flex flex-col gap-2">
                   <p class="text-12 font-semibold">
                     {{ t('settingsModal.models.endpoint.sampling') }}

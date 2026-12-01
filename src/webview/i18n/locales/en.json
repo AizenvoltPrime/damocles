@@ -3038,6 +3038,7 @@
         "removeModel": "Remove {name}",
         "advanced": "Advanced",
         "thinkingMap": "Thinking level map",
+        "thinkingMapHint": "Each value is what the API receives for that level. Low, medium and high are offered by default. Fill in xhigh or max to offer them too.",
         "sampling": "Sampling",
         "temperature": "Temperature",
         "topP": "Top P",
