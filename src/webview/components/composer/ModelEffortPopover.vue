@@ -461,13 +461,13 @@ function routerDetails(model: ModelInfo): void {
               <bdi class="min-w-0 truncate">{{ group.name }}</bdi>
               <span
                 v-if="groupPackage(group)"
-                class="min-w-0 truncate rounded-5 bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] px-1.25 text-10 leading-4 font-medium text-(--d-design-text)"
+                class="min-w-0 truncate rounded-5 bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] px-1.25 text-10/4 font-medium text-(--d-design-text)"
                 :title="t('piProvider.packageTitle', { package: groupPackage(group) })"
                 data-testid="composer-model-group-package"
               ><IsolatedText :text="t('piProvider.fromPackage', { package: isolated(groupPackage(group)!) })" /></span>
               <span
                 v-else-if="isHostListGroup(group) && host"
-                class="min-w-0 truncate rounded-5 bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] px-1.25 text-10 leading-4 font-medium text-(--d-design-text)"
+                class="min-w-0 truncate rounded-5 bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] px-1.25 text-10/4 font-medium text-(--d-design-text)"
                 data-testid="composer-model-group-host-list"
               ><IsolatedText :text="t('settingsModal.models.hosts.fromList', { host: hostLabel() })" /></span>
               <!-- the text is a block of its own, since an ellipsis never applies to a flex container's bare text -->
@@ -529,13 +529,13 @@ function routerDetails(model: ModelInfo): void {
                     >{{ model.displayName }}</span>
                     <span
                       v-if="model.pricing === 'unpriced'"
-                      class="shrink-0 rounded-5 bg-(--d-hover) px-1.25 text-10 leading-3.75 text-(--d-faint-text)"
+                      class="shrink-0 rounded-5 bg-(--d-hover) px-1.25 text-10/3.75 text-(--d-faint-text)"
                       :title="t('settingsModal.models.endpoint.unpricedTitle')"
                       data-testid="composer-model-unpriced"
                     >{{ t('settingsModal.models.endpoint.unpriced') }}</span>
                     <span
                       v-if="model.origin?.virtual"
-                      class="shrink-0 rounded-5 border border-(--d-border2) px-1.25 text-10 leading-3.75 text-(--d-faint-text)"
+                      class="shrink-0 rounded-5 border border-(--d-border2) px-1.25 text-10/3.75 text-(--d-faint-text)"
                       :title="t('piProvider.virtualTitle')"
                       data-testid="composer-model-virtual"
                     >{{ t('piProvider.virtual') }}</span>
