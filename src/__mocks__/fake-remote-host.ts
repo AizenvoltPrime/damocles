@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import type { ActiveEditorContext } from '../platform/editor-service';
 import type { ClientSnapshots, ClientTopic, RemoteHost } from '../platform/remote-host';
 import type { PanelHost, TerminalToggle } from '../platform/window-service';
-import type { BrokerAnswer, ClientPending, ClientPolicy, ClientUser, HeldAuth, RelayedMcpServer } from '../shared/remote-user';
+import type { BrokerAnswer, ClientModels, ClientPending, ClientPolicy, ClientUser, HeldAuth, RelayedMcpServer } from '../shared/remote-user';
 import type { ClientForges } from '../shared/git-credential';
 import type { ThemeShowEnded } from '../shared/themes/relay';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../shared/themes/install';
@@ -22,6 +22,7 @@ export function createFakeRemoteHost(answer: (provider: string, clientId: string
     clientLanguage: new Map<string, { readonly language: 'en' | 'el' }>(),
     clientMcp: new Map<string, readonly RelayedMcpServer[]>(),
     clientForges: new Map<string, ClientForges>(),
+    clientModels: new Map<string, ClientModels>(),
     clientFeatures: new Map<string, readonly string[]>(),
   };
   const mcpPending = new Map<string, ClientPending>();
@@ -47,6 +48,7 @@ export function createFakeRemoteHost(answer: (provider: string, clientId: string
     mcpPending: (id) => mcpPending.get(id),
     mcpClients: () => [...maps.clientMcp.keys()],
     forges: (id) => maps.clientForges.get(id),
+    models: (id) => maps.clientModels.get(id),
     features: (id) => maps.clientFeatures.get(id),
     onDidChange: (cb) => {
       listeners.add(cb);
@@ -85,6 +87,14 @@ export function createFakeRemoteHost(answer: (provider: string, clientId: string
     heldMemoryChanged: vi.fn(),
     mcpCall: vi.fn(async () => ({ content: [] })),
     forgeTool: vi.fn(async () => ({ text: '' })),
+    modelVerdicts: vi.fn(async () => undefined),
+    windowsLinks: vi.fn(async () => {
+      throw new Error('No app answers for its drives in this test');
+    }),
+    windowsLinksRelease: vi.fn(async () => undefined),
+    endpoint: vi.fn(() => {
+      throw new Error('No routed endpoint in this test');
+    }),
     forgeDescribe: vi.fn(async () => ({ ok: true as const, project: '', target: { serverId: '', repoPath: '', accountId: '' } })),
     mcpResources: vi.fn(async () => ({ resources: [] })),
     mcpReadResource: vi.fn(async () => ({ contents: [] })),

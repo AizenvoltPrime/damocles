@@ -19,8 +19,11 @@ export async function signInStubOAuth(runtime: PiRuntime, account: string, expir
     return;
   }
   await runtime.init();
-  const oauth = runtime.modelRuntime?.getProvider(OPENAI_API_PROVIDER)?.auth.oauth;
-  if (!oauth) throw new Error('pi has no OAuth sign-in for openai');
+  const modelRuntime = runtime.modelRuntime;
+  const composed = modelRuntime?.getProvider(OPENAI_API_PROVIDER)?.auth.oauth;
+  if (!composed) throw new Error('pi has no OAuth sign-in for openai');
+  // a models.json entry for openai makes each recompose copy the built-in's handlers (pi's composeOAuthAuth), so both are stubbed
+  const builtin = (modelRuntime as unknown as { builtins: ReadonlyMap<string, { auth: { oauth?: typeof composed } }> }).builtins.get(OPENAI_API_PROVIDER)?.auth.oauth;
   const stub = { offline: offline === true };
   installed = stub;
   let issued = 0;
@@ -28,10 +31,12 @@ export async function signInStubOAuth(runtime: PiRuntime, account: string, expir
     issued++;
     return { type: 'oauth', access: `e2e-oauth-${account}-${issued}`, refresh: `e2e-refresh-${account}-${issued}`, expires: Date.now() + expiresInMs, clientId: 'e2e-client' };
   };
-  oauth.login = issue;
-  oauth.refresh = async () => {
-    if (stub.offline) throw new Error('fetch failed');
-    return issue();
-  };
+  for (const oauth of builtin === undefined ? [composed] : [composed, builtin]) {
+    oauth.login = issue;
+    oauth.refresh = async () => {
+      if (stub.offline) throw new Error('fetch failed');
+      return issue();
+    };
+  }
   await runtime.signInChatGPT({ prompt: async () => '', notify: () => undefined });
 }

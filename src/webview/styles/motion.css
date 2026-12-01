@@ -127,6 +127,8 @@
 .t-pop-top-leave-active{animation:d-pop-top-out .12s ease-in both}
 .t-up-enter-active{animation:d-up .3s var(--ease-out)}
 .t-up-leave-active{animation:o-up-out .16s ease-in both}
+/* An answered card that tucks away rather than dropping. */
+.t-up-leave-active.d-leave-tuck{animation:d-tuck-out .18s var(--ease-out) both}
 /* A swap's leaving side takes no pointer: Chromium sends no click for a press whose node is removed before the release. */
 .t-swap-enter-active{display:inline-block;animation:d-swap-in .2s var(--ease-out)}
 .t-swap-leave-active{display:inline-block;pointer-events:none;animation:d-swap-out .12s ease-in both}
@@ -211,9 +213,13 @@
 .d-dialog[data-state="closed"]{animation:o-zoom-out .18s ease-in both}
 .d-scrim[data-state="open"]{animation:o-fade .2s var(--ease-out)}
 .d-scrim[data-state="closed"]{animation:o-fade-out .18s ease-in both}
-/* reka Collapsible content fades while its height snaps, since layout never animates; reka skips the entrance when it mounts open. */
+/* reka Collapsible content fades while its height snaps; reka skips the entrance when it mounts open. */
 .d-collapsible[data-state="open"]{animation:o-fade .2s var(--ease-out)}
 .d-collapsible[data-state="closed"]{animation:o-fade-out .14s ease-in both}
+/* A panel the user toggles on a settings page opens and closes by its height too, so the content under it slides rather than
+   jumps. Never on a collapsible inside a followed scroll view, whose pin a growing height would fight. */
+.d-collapsible-height[data-state="open"]{interpolate-size:allow-keywords;animation:d-strip-open .22s var(--ease-out),o-fade .2s var(--ease-out)}
+.d-collapsible-height[data-state="closed"]{interpolate-size:allow-keywords;animation:d-strip-close .18s ease-in both,o-fade-out .14s ease-in both}
 
 /* One-shot entrance for live arrivals only; a virtualized row re-mounted by scrolling must not get this class. */
 .d-arrive{animation:o-up .25s var(--ease-out) both}
@@ -272,7 +278,12 @@
 .d-slide-in{animation:d-slide .2s var(--ease-out) var(--enter-delay) both}
 .d-icon-in{animation:d-icon-in .3s var(--ease-spring) var(--enter-delay) both}
 .d-swap-in{animation:d-swap-in .2s var(--ease-out) both}
+.d-tuck-in{animation:d-tuck-in .22s var(--ease-out) var(--enter-delay) both}
+/* A panel that opens from its top edge as a user's action reveals it. */
+.d-expand{transform-origin:top;animation:d-expand-in .22s var(--ease-out) both}
 .d-scale-in{animation:d-scale-in .24s var(--ease-spring) both}
+/* A checkbox's tick springs in as the box checks; the indicator mounts only while checked. */
+.d-check-pop svg{animation:d-scale-in .22s var(--ease-spring) both}
 .d-badge-pop{animation:d-badge-pop .34s var(--ease-spring) both}
 .d-pop-in{animation:d-pop .16s var(--ease-out)}
 .d-pop-spring{animation:d-pop .26s var(--ease-spring) both}

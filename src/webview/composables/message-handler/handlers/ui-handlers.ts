@@ -5,6 +5,7 @@ import { useUsageStatsStore } from "@/stores/useUsageStatsStore";
 import { useBindPlanStore } from "@/stores/useBindPlanStore";
 import type { PermissionMode } from "@shared/types/settings";
 import { MODEL_VENDOR_NAMES } from "@shared/model-vendor";
+import { accountSignsIn } from "@shared/settings-sections";
 import type { HandlerRegistry } from "../types";
 import { nestedTranscript } from "./nested-transcript";
 import { renderText } from "@/composables/useLocalizedText";
@@ -106,10 +107,12 @@ export function createUIHandlers(): Partial<HandlerRegistry> {
       const composer = ctx.refs.chatInputRef.value;
       if (composer) composer.restoreQueued(msg.content);
       else ctx.stores.uiStore.returnedPrompt = [...(ctx.stores.uiStore.returnedPrompt ?? []), ...msg.content];
-      // The title names the fix, as settings open at it: a provider's sign-in, else what the reason says.
+      // The title names the fix, as settings open at it: a provider's sign-in or key, else what the reason says.
       const title = msg.account
-        ? i18n.global.t("toast.promptReturned.providerSignIn", { provider: MODEL_VENDOR_NAMES[msg.account] })
-        : i18n.global.t(`toast.promptReturned.${msg.reason}`);
+        ? i18n.global.t(accountSignsIn(msg.account) ? "toast.promptReturned.providerSignIn" : "toast.promptReturned.providerKey", { provider: MODEL_VENDOR_NAMES[msg.account] })
+        : msg.credential
+          ? i18n.global.t(msg.credential.needs === "signIn" ? "toast.promptReturned.providerSignIn" : "toast.promptReturned.providerKey", { provider: msg.credential.providerName })
+          : i18n.global.t(`toast.promptReturned.${msg.reason}`);
       if (msg.detail) toast.info(title, { description: renderText(msg.detail) });
       else toast.info(title);
     },

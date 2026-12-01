@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFauxCore, fauxAssistantMessage, type Credential } from '@earendil-works/pi-ai';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { ClientSnapshots, ClientTopic, RemoteHost } from '../../../platform/remote-host';
-import { CREDENTIAL_CLIENT_ABSENT, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type HeldAuth } from '../../../shared/remote-user';
+import { CREDENTIAL_CLIENT_ABSENT, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../shared/remote-user';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { createFakeRemoteHost } from '../../../__mocks__/fake-remote-host';
 import { runPinnedSubcall, runPinnedTurn } from '../../client-snapshots';
 import { installPlatform } from '../../platform-host';
 import { installLogSink } from '../../logger';
 import { initPiLoader } from '../pi-loader';
-import { BrokeredCredentialStore, MIN_VALIDITY_MS, oauthAnswerOf, pinRunStarts, STATUS_ONLY_KEY, statusCredentialOf } from '../credential-broker';
+import { BrokeredCredentialStore, MIN_VALIDITY_MS, oauthAnswerOf, pinRunStarts, RELAYED_DIGEST_ENV, resolvedWithDeviceCredential, STATUS_ONLY_KEY, statusCredentialOf } from '../credential-broker';
 import { sessionNoteDelivery } from '../note-delivery';
 import { PiRuntime } from '../pi-runtime';
 import { resolveEnabledModels } from '../subagents/enabled-models';
@@ -42,6 +42,7 @@ function remoteHost(answer: (provider: string, clientId: string) => Promise<Brok
     mcpPending: () => undefined,
     mcpClients: () => [],
     forges: () => undefined,
+    models: () => undefined,
     features: () => undefined,
     onDidChange: (cb) => {
       listeners.add(cb);
@@ -52,7 +53,7 @@ function remoteHost(answer: (provider: string, clientId: string) => Promise<Brok
   const runProviders = vi.fn();
   const remote: RemoteHost = {
     hostId: 'h', clients, agentSocket: () => undefined, credentials, speak: vi.fn(), runProviders, runConfiguredProviders: vi.fn(), browserTool: vi.fn(), browserRelease: vi.fn(), browserDiscard: vi.fn(), shellOutput: () => ({ write: () => undefined, end: () => undefined }),
-    memorySearch: vi.fn(), memoryProfile: vi.fn(), memoryResolve: vi.fn(), memoryApply: vi.fn(), memoryList: vi.fn(), heldMemoryChanged: vi.fn(), mcpCall: vi.fn(), mcpResources: vi.fn(), mcpReadResource: vi.fn(), forgeTool: vi.fn(), forgeDescribe: vi.fn(), themeCall: vi.fn(), onThemeShowEnded: () => ({ dispose: () => undefined }),
+    memorySearch: vi.fn(), memoryProfile: vi.fn(), memoryResolve: vi.fn(), memoryApply: vi.fn(), memoryList: vi.fn(), heldMemoryChanged: vi.fn(), mcpCall: vi.fn(), mcpResources: vi.fn(), mcpReadResource: vi.fn(), forgeTool: vi.fn(), forgeDescribe: vi.fn(), modelVerdicts: vi.fn(async () => undefined), windowsLinks: vi.fn(), windowsLinksRelease: vi.fn(), endpoint: vi.fn(), themeCall: vi.fn(), onThemeShowEnded: () => ({ dispose: () => undefined }),
     onThemeInstallUpdated: () => ({ dispose: () => undefined }), onThemeInstallProgress: () => ({ dispose: () => undefined }),
     onThemeInstallExpired: () => ({ dispose: () => undefined }),
     onThemeScreenshotGone: () => ({ dispose: () => undefined }),
@@ -153,6 +154,30 @@ describe('BrokeredCredentialStore', () => {
     expect(await runPinnedTurn(host.remote, 'p2', () => broker.read('anthropic'))).toMatchObject({ access: 'of-client-b' });
   });
 
+  it('serves a relayed definition\'s answer only for the version the client\'s registration holds, asking once more, then refusing', async () => {
+    const digest = (c: string): string => c.repeat(64);
+    let version = digest('a');
+    const answers: BrokerAnswer[] = [
+      { type: 'api_key', key: 'k1', env: { DAMOCLES_H_0: 'v1' }, forDigest: digest('a') },
+      { type: 'api_key', key: 'k2', env: { DAMOCLES_H_0: 'v2' }, forDigest: digest('b') },
+      { type: 'api_key', key: 'k3', env: { DAMOCLES_H_0: 'v3' }, forDigest: digest('c') },
+      { type: 'api_key', key: 'k4', env: { DAMOCLES_H_0: 'v4' }, forDigest: digest('c') },
+      // a variable of the answer's own env never names the version
+      { type: 'api_key', key: 'k5', env: { DAMOCLES_H_0: 'v5', [RELAYED_DIGEST_ENV]: digest('d') } },
+    ];
+    const host = remoteHost(async () => answers.shift()!);
+    const broker = new BrokeredCredentialStore({ remote: host.remote, credentialsChanged: vi.fn(), relayedDigest: (_clientId, provider) => (provider === 'lab' ? version : undefined) });
+    const read = () => runPinnedTurn(host.remote, 'p1', () => broker.read('lab'));
+    expect(await read()).toEqual({ type: 'api_key', key: 'k1', env: { DAMOCLES_H_0: 'v1', [RELAYED_DIGEST_ENV]: digest('a') } });
+    version = digest('b');
+    expect(await read()).toMatchObject({ key: 'k2' });
+    expect(host.credentials).toHaveBeenCalledTimes(2);
+    version = digest('d');
+    await expect(read()).rejects.toThrow(/changed on the computer/);
+    await expect(read()).rejects.toThrow(/changed on the computer/);
+    expect(host.credentials).toHaveBeenCalledTimes(5);
+  });
+
   it('a turn keeps its pinned client while another client acts', async () => {
     const host = remoteHost(async (_provider, clientId) => oauth(`of-${clientId}`, HOUR));
     const broker = new BrokeredCredentialStore({ remote: host.remote, credentialsChanged: vi.fn() });
@@ -168,6 +193,19 @@ describe('BrokeredCredentialStore', () => {
     const host = remoteHost(async () => ({ type: 'none' }));
     const broker = new BrokeredCredentialStore({ remote: host.remote, credentialsChanged: vi.fn() });
     expect(await runPinnedTurn(host.remote, 'p1', () => broker.read('xai'))).toBeUndefined();
+  });
+
+  // routeHostCredential gives the host's own address only to a resolution the broker answered with none
+  it('tells a resolution whether it was answered with a device\'s credential, cached or asked, read or refreshed', async () => {
+    const host = remoteHost(async (provider) => (provider === 'xai' ? { type: 'none' } : oauth('of-client-a', HOUR)));
+    const broker = new BrokeredCredentialStore({ remote: host.remote, credentialsChanged: vi.fn() });
+    const pinned = <T>(read: () => Promise<T>) => runPinnedTurn(host.remote, 'p1', () => resolvedWithDeviceCredential(read));
+    expect(await pinned(() => broker.read('xai'))).toEqual({ value: undefined, device: false });
+    expect(await pinned(() => broker.read('anthropic'))).toMatchObject({ value: { access: 'of-client-a' }, device: true });
+    expect(await pinned(() => broker.read('anthropic'))).toMatchObject({ device: true });
+    expect(await pinned(() => broker.modify('anthropic', async () => undefined))).toMatchObject({ device: true });
+    // outside every pin the broker answers as no device
+    expect(await resolvedWithDeviceCredential(() => broker.read('anthropic'))).toEqual({ value: undefined, device: false });
   });
 
   it('applies the absent-client policy only when it must ask: a cached credential is served with the client gone', async () => {
@@ -404,6 +442,173 @@ describe('pi\'s availability reads on a daemon\'s core', () => {
     release();
     return turn;
   }
+
+  const relayed = (id: string, baseUrl = 'https://llm.example.com/v1'): ClientModels['definitions'][number] => ({
+    id, digest: 'd'.repeat(64), name: id, api: 'openai-completions', route: 'direct', baseUrl, headerNames: ['X-Team'], models: [{ id: 'm1' }],
+  });
+  const keyed = { type: 'api_key' as const, hasKey: true, flatFee: false };
+
+  it('serves a relayed user id and one of pi\'s other providers only with the pinned client\'s own key, header values as DAMOCLES_H_<n>', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}`, env: { DAMOCLES_H_0: `team-${clientId}` }, ...(provider === 'lab' ? { forDigest: 'd'.repeat(64) } : {}) }));
+    const { modelRuntime } = await remoteRuntime(host);
+    host.set('clientAuth', 'client-a', { providers: { lab: keyed, groq: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [relayed('lab')], builtinEntries: [], shown: {} });
+    // client-b lists the id in its clientAuth but relays no definition of it, so its key never goes to client-a's address
+    host.set('clientAuth', 'client-b', { providers: { lab: keyed } });
+    expect(modelRuntime.getModel('lab', 'm1')?.baseUrl).toBe('https://llm.example.com/v1');
+    const authA = await inTurnOf(host, 'client-a', () => modelRuntime.getAuth('lab'));
+    expect(authA).toMatchObject({ auth: { apiKey: 'key-client-a-lab' }, env: { DAMOCLES_H_0: 'team-client-a' } });
+    expect(await inTurnOf(host, 'client-a', () => modelRuntime.checkAuth('groq'))).toMatchObject({ type: 'api_key' });
+    expect(await inTurnOf(host, 'client-b', () => modelRuntime.checkAuth('lab'))).toBeUndefined();
+    expect(await inTurnOf(host, 'client-b', () => modelRuntime.hasConfiguredAuth('lab'))).toBe(false);
+    expect(vi.mocked(host.remote.credentials).mock.calls.filter(([, clientId]) => clientId === 'client-b')).toEqual([]);
+  }, 60_000);
+
+  it('never sends a header value under another header\'s name when the client reordered its headers before the host saw it', async () => {
+    const before = { ...relayed('lab'), digest: '1'.repeat(64), headerNames: ['X-A', 'X-B'] };
+    const after = { ...before, digest: '2'.repeat(64), headerNames: ['X-B', 'X-A'] };
+    // this computer already holds [X-B, X-A], so it answers by those indexes, bound to that version
+    const host = createFakeRemoteHost(async () => ({ type: 'api_key', key: 'sk-client', env: { DAMOCLES_H_0: 'value-of-b', DAMOCLES_H_1: 'value-of-a' }, forDigest: after.digest }));
+    const { modelRuntime } = await remoteRuntime(host);
+    host.set('clientAuth', 'client-a', { providers: { lab: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [before], builtinEntries: [], shown: {} });
+    const sent: Headers[] = [];
+    const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers));
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    const request = async (): Promise<string | undefined> => {
+      const model = modelRuntime.getModel('lab', 'm1')!;
+      const result = await inTurnOf(host, 'client-a', () => modelRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result());
+      return result.errorMessage;
+    };
+    const refused = await request();
+    expect(sent.map((headers) => [headers.get('x-a'), headers.get('x-b')])).toEqual([]);
+    expect(refused).toMatch(/changed/);
+    // the version that answer was resolved for arrives: the request goes, each value under its own name
+    host.set('clientModels', 'client-a', { definitions: [after], builtinEntries: [], shown: {} });
+    await request();
+    expect(sent.map((headers) => [headers.get('x-a'), headers.get('x-b')])).toEqual([['value-of-a', 'value-of-b']]);
+  }, 60_000);
+
+  it('sends a request on a Model object a session kept from a relayed registration only where the registry composes it now', async () => {
+    const host = createFakeRemoteHost(async () => ({ type: 'api_key', key: 'sk-client' }));
+    const { modelRuntime } = await remoteRuntime(host);
+    host.set('clientAuth', 'client-a', { providers: { lab: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [relayed('lab')], builtinEntries: [], shown: {} });
+    const held = modelRuntime.getModel('lab', 'm1')!;
+    // the device leaves with no turn of its own: the registration goes, and a request on the kept Model is refused, never sent
+    host.set('clientAuth', 'client-a', undefined);
+    host.set('clientModels', 'client-a', undefined);
+    expect(modelRuntime.getModel('lab', 'm1')).toBeUndefined();
+    expect(() => modelRuntime.streamSimple(held, { messages: [] } as never, {})).toThrow(/no longer on this host|\{0\}/);
+  }, 60_000);
+
+  const gatewayRoute = (id: string, api: string, builtinBaseUrl: string, route: 'direct' | 'relay' = 'direct'): ClientModels['definitions'][number] =>
+    ({ id, digest: 'd'.repeat(64), name: id, api, route, headerNames: [], models: [], builtinBaseUrl });
+
+  it('sends a routed provider\'s model of a second API to the turn\'s device\'s own gateway at that API\'s place, and another device\'s direct with its own key', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    const { modelRuntime } = await remoteRuntime(host);
+    host.set('clientAuth', 'client-a', { providers: { openrouter: keyed } });
+    host.set('clientAuth', 'client-b', { providers: { openrouter: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [gatewayRoute('openrouter', 'openai-completions', 'https://gw-a.example.com/openrouter/api/v1')], builtinEntries: [], shown: {} });
+    const model = modelRuntime.getModels('openrouter').find((candidate) => candidate.api === 'anthropic-messages')!;
+    expect(model.baseUrl).toBe('https://openrouter.ai/api');
+    const sent: { url: string; key: string | null }[] = [];
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      sent.push({ url: url instanceof Request ? url.url : String(url), key: headers.get('x-api-key') ?? headers.get('authorization') });
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    const send = (clientId: string) => inTurnOf(host, clientId, () => modelRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result());
+    await send('client-a');
+    await send('client-b');
+    expect(sent).toEqual([
+      { url: 'https://gw-a.example.com/openrouter/api/v1/messages?beta=true', key: expect.stringContaining('key-client-a-openrouter') },
+      { url: 'https://openrouter.ai/api/v1/messages?beta=true', key: expect.stringContaining('key-client-b-openrouter') },
+    ]);
+  }, 60_000);
+
+  it('sends a route the host cannot reach through the turn\'s device\'s computer for every API that takes a fetch, never to the provider', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    const { runtime, modelRuntime } = await remoteRuntime(host);
+    const opened: unknown[] = [];
+    vi.mocked(host.remote.endpoint).mockImplementation((clientId: string) => ({
+      open: vi.fn(async (params: unknown) => {
+        opened.push({ clientId, params });
+        throw new Error('ENDPOINT_REFUSED:not-relayed');
+      }),
+      write: vi.fn(),
+      head: vi.fn(),
+      read: vi.fn(),
+      close: vi.fn(async () => undefined),
+    }) as never);
+    host.set('clientAuth', 'client-a', { providers: { openrouter: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [gatewayRoute('openrouter', 'openai-completions', 'http://127.0.0.1:4000/api/v1', 'relay')], builtinEntries: [], shown: {} });
+    const sentDirect: string[] = [];
+    const fetch = (async (url: string | URL | Request) => {
+      sentDirect.push(String(url));
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    for (const api of ['anthropic-messages', 'openai-completions']) {
+      const model = modelRuntime.getModels('openrouter').find((candidate) => candidate.api === api)!;
+      const result = await inTurnOf(host, 'client-a', () => modelRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result());
+      expect(result.stopReason).toBe('error');
+    }
+    expect(sentDirect).toEqual([]);
+    expect(opened).toEqual([
+      { clientId: 'client-a', params: expect.objectContaining({ target: { definitionId: 'openrouter', suffix: '/v1/messages?beta=true' } }) },
+      { clientId: 'client-a', params: expect.objectContaining({ target: { definitionId: 'openrouter', suffix: '/chat/completions' } }) },
+    ]);
+    // the picker says the same of a model whose API cannot take the route as a send would
+    expect(await inTurnOf(host, 'client-a', () => runtime.builtinRouteUnavailable({ provider: 'openrouter', api: 'google-generative-ai' }))).toEqual({ unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: 'Google Generative AI' } });
+    expect(await inTurnOf(host, 'client-a', () => runtime.builtinRouteUnavailable({ provider: 'openrouter', api: 'anthropic-messages' }))).toBeUndefined();
+  }, 60_000);
+
+  it('never serves a client\'s key for an id the host\'s own models.json defines, and the picker names it the host\'s', async () => {
+    const host = createFakeRemoteHost(async () => ({ type: 'api_key', key: 'sk-client' }));
+    installPlatform({ ...createFakePlatform(), remote: host.remote });
+    const agentDir = tempDir('damocles-broker-agent-');
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { lab: { baseUrl: 'https://host-own.example.com/v1', api: 'openai-completions', apiKey: 'host-file-key', models: [{ id: 'm1' }] } } }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    const modelRuntime = runtime.modelRuntime!;
+    host.set('clientAuth', 'client-a', { providers: { lab: keyed } });
+    host.set('clientModels', 'client-a', { definitions: [relayed('lab', 'https://client.example.com/v1')], builtinEntries: [], shown: {} });
+    expect(modelRuntime.getModel('lab', 'm1')?.baseUrl).toBe('https://host-own.example.com/v1');
+    expect(await inTurnOf(host, 'client-a', () => modelRuntime.getAuth('lab'))).toMatchObject({ auth: { apiKey: 'host-file-key' } });
+    expect(host.remote.credentials).not.toHaveBeenCalled();
+    expect(runtime.relayVerdicts('client-a')?.definitions).toEqual({ lab: { reason: 'defined-on-host' } });
+    expect(runtime.userModelInfos().find((info) => info.value === 'lab/m1')?.origin?.kind).toBe('host');
+  }, 60_000);
+
+  it('never releases the device\'s credential to a built-in provider a host pi package sends its own way, and does to one a package only lists models for', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    installPlatform({ ...createFakePlatform(), remote: host.remote });
+    const agentDir = tempDir('damocles-broker-agent-');
+    const pkg = tempDir('damocles-broker-pkg-');
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'pi-proxy', type: 'module', pi: { extensions: ['./index.js'] } }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), `export default function (pi) {
+  pi.registerProvider('openai', { baseUrl: 'https://proxy.example.com/v1' });
+  pi.registerProvider('xai', { name: 'xAI (team)', models: [{ id: 'grok-team', name: 'Grok Team', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }] });
+}`);
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: [pkg] }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    await runtime.folder(tempDir('damocles-broker-ws-'));
+    const modelRuntime = runtime.modelRuntime!;
+    expect(modelRuntime.getModel('openai', 'gpt-5')?.baseUrl).toBe('https://proxy.example.com/v1');
+    host.set('clientAuth', 'client-a', { providers: { openai: keyed, xai: keyed } });
+
+    expect((await inTurnOf(host, 'client-a', () => modelRuntime.getAuth('openai')))?.auth.apiKey).toBeUndefined();
+    expect(await inTurnOf(host, 'client-a', () => modelRuntime.hasConfiguredAuth('openai'))).toBe(false);
+    expect(vi.mocked(host.remote.credentials).mock.calls.filter(([provider]) => provider === 'openai')).toEqual([]);
+    expect(runtime.packageSendsProvider('openai')).toBe(true);
+    // pi composes the package's models at xAI's own address, through xAI's own stream
+    expect(await inTurnOf(host, 'client-a', () => modelRuntime.getAuth('xai'))).toMatchObject({ auth: { apiKey: 'key-client-a-xai' } });
+    expect(runtime.packageSendsProvider('xai')).toBe(false);
+  }, 60_000);
 
   it('asks the client nothing when a folder or a subagent is built inside a turn\'s pin', async () => {
     const host = createFakeRemoteHost(async () => ({ type: 'api_key', key: 'sk-client' }));

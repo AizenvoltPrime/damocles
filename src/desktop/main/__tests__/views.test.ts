@@ -12,10 +12,12 @@ import type { PanelStateStore } from '../panel-state-store';
 import { PanelViews, type DesktopPanel, type PagesHost } from '../views';
 import { ERROR_PAGE_STRINGS } from '../../../shared/panel-html';
 import type { BrowserPageStrings } from '../../../shared/browser-page-html';
+import type { HostActionResult } from '../../../shared/connect-failure';
 import { contentsOf, fakeStates, fakeWindow, viewOf } from './fake-views-electron';
 
 const BROWSER_STRINGS: BrowserPageStrings = { back: 'Back', forward: 'Forward', reload: 'Reload', pickElement: 'Pick', devTools: 'Tools', newTab: 'New Tab', urlPlaceholder: 'URL', notSecure: 'Not secure', notSecureDetail: 'Detail', waiting: 'Waiting' };
 const CHAT: PanelOptions = { kind: 'chat', title: 'Damocles', localResourceRoots: [] };
+const CONNECT_OUTCOME: HostActionResult = { ok: false, failure: { code: 'unresolved', params: {} } };
 
 function pageOptions(owner: unknown): PanelOptions {
   return { kind: 'browser', title: 'page', localResourceRoots: [], owner: owner as DesktopPanel };
@@ -35,6 +37,7 @@ let popupOpen: boolean;
 // the chats main withholds, read at every layout
 let withheld: Set<DesktopPanel>;
 let hostActions: string[];
+let connectedHosts: string[];
 let allowYoloAsks: Array<{ authority: string; anchor: unknown; window: object }>;
 let queueActions: string[];
 let remoteLinks: string[];
@@ -60,6 +63,11 @@ function views(width = 1200): PanelViews {
     hostLabel: () => undefined,
     hostNames: () => ({}),
     onHostAction: (panel, action) => hostActions.push(`${panel.authority}:${action}`),
+    connectHost: async (hostId) => {
+      if (hostId !== 'h1') throw new Error(`No saved host ${hostId}`);
+      connectedHosts.push(hostId);
+      return CONNECT_OUTCOME;
+    },
     onAllowYolo: async (panel, anchor) => {
       allowYoloAsks.push({ authority: panel.authority, anchor, window: panel.windowRect(anchor as { x: number; y: number; width: number; height: number }) });
       return true;
@@ -97,6 +105,7 @@ function open(tabs: PanelViews, restore?: { panelId: string; state: unknown }): 
 beforeEach(() => {
   states = fakeStates();
   hostActions = [];
+  connectedHosts = [];
   allowYoloAsks = [];
   queueActions = [];
   remoteLinks = [];
@@ -758,7 +767,8 @@ describe('panel IPC', () => {
     expect(modalChanges).toEqual([`${chat.panelId}:true`, `${chat.panelId}:false`, `${chat.panelId}:true`, `${chat.panelId}:false`, `${chat.panelId}:true`, `${chat.panelId}:false`]);
   });
 
-  it("gives this computer's chat pages the saved hosts' names at init and after each change, and a remote chat's page none", () => {
+  // a remote chat's picker names the host an endpoint lives on as this computer does, never as the remote core does
+  it("gives every chat page the saved hosts' names at init and after each change", () => {
     const tabs = views();
     const local = tabs.create({ options: CHAT });
     const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
@@ -769,11 +779,11 @@ describe('panel IPC', () => {
       return init.returnValue;
     };
     expect(initOf(local)).toMatchObject({ hostNames: {} });
-    expect(initOf(remote)).not.toHaveProperty('hostNames');
+    expect(initOf(remote)).toMatchObject({ hostNames: {} });
     const renamed = { h1: { name: 'billing-prod', color: 'danger' as const } };
     tabs.broadcastHostNames(renamed);
     expect(contentsOf(local).send).toHaveBeenCalledWith(PANEL_CHANNELS.hostNames, renamed);
-    expect(contentsOf(remote).send).not.toHaveBeenCalledWith(PANEL_CHANNELS.hostNames, expect.anything());
+    expect(contentsOf(remote).send).toHaveBeenCalledWith(PANEL_CHANNELS.hostNames, renamed);
   });
 
   it('gives a remote chat page its connection at init and keeps from it the core messages main takes', () => {
@@ -796,7 +806,7 @@ describe('panel IPC', () => {
     expect(contentsOf(local).send).toHaveBeenCalledWith(PANEL_CHANNELS.message, '{"type":"requestThemeChange","themeName":"own core"}');
   });
 
-  it("takes a host action only from a remote chat's own page, and only Reconnect, Sign in, Show log, Edit host or an update banner's switch", () => {
+  it("takes a host action only from a remote chat's own page, and only Reconnect, Sign in, Show log, Edit host or an update banner's switch; Check for updates from any chat", () => {
     const tabs = views();
     const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
     const local = tabs.create({ options: CHAT });
@@ -812,8 +822,64 @@ describe('panel IPC', () => {
     send(remote, 'switchNow');
     send(remote, 'disconnect');
     send(local, 'reconnect');
-    expect(hostActions).toEqual(['ssh+h1:reconnect', 'ssh+h1:signIn', 'ssh+h1:showLog', 'ssh+h1:editHost', 'ssh+h1:switchWhenIdle', 'ssh+h1:switchNow']);
+    // the app's own updater, which a local chat's picker offers for an endpoint host too new for this app
+    send(local, 'checkForUpdates');
+    expect(hostActions).toEqual(['ssh+h1:reconnect', 'ssh+h1:signIn', 'ssh+h1:showLog', 'ssh+h1:editHost', 'ssh+h1:switchWhenIdle', 'ssh+h1:switchNow', 'local:checkForUpdates']);
     expect(lines.filter((line) => line.includes('dropped a host action'))).toHaveLength(2);
+  });
+
+  describe('Connect a host', () => {
+    const ask = (panel: DesktopPanel, payload: unknown): Promise<unknown> => {
+      const handler = contentsOf(panel).ipc.handlers.get(PANEL_CHANNELS.connectHost)!;
+      return Promise.resolve().then(() => handler({ sender: contentsOf(panel), senderFrame: { url: panel.pageUrl, parent: null } }, payload));
+    };
+    const click = (panel: DesktopPanel): void => {
+      contentsOf(panel).emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', modifiers: [] });
+    };
+
+    it('connects a saved host for a shown local or remote chat page after a click, refusing a malformed or unknown id and a page that is not a chat', async () => {
+      const tabs = views();
+      const remote = tabs.create({ options: CHAT, authority: 'ssh+h2' });
+      const local = tabs.create({ options: CHAT });
+      const page = tabs.create({ options: pageOptions(local) });
+      tabs.show(local.panelId, { focus: true });
+      click(local);
+      // the page hears how the attempt main started ended
+      await expect(ask(local, { hostId: 'h1' })).resolves.toEqual(CONNECT_OUTCOME);
+      tabs.show(remote.panelId, { focus: true });
+      click(remote);
+      await expect(ask(remote, { hostId: 'h1' })).resolves.toEqual(CONNECT_OUTCOME);
+      tabs.show(local.panelId, { focus: true });
+      for (const payload of [{ hostId: 'a b' }, { hostId: 'x'.repeat(65) }, { hostId: 'h1', extra: 1 }, 'h1']) {
+        click(local);
+        await expect(ask(local, payload)).rejects.toThrow('may not ask to connect');
+      }
+      click(local);
+      await expect(ask(local, { hostId: 'h9' })).rejects.toThrow('No saved host h9');
+      click(page);
+      await expect(ask(page, { hostId: 'h1' })).rejects.toThrow('may not ask to connect');
+      expect(connectedHosts).toEqual(['h1', 'h1']);
+    });
+
+    it('refuses without a gesture, a second ask on one gesture, after the page lost focus, in a hidden chat and while a popup is open', async () => {
+      const tabs = views();
+      const local = tabs.create({ options: CHAT });
+      const other = tabs.create({ options: CHAT });
+      tabs.show(local.panelId, { focus: true });
+      await expect(ask(local, { hostId: 'h1' })).rejects.toThrow('Only a click or key in the shown chat');
+      contentsOf(local).emit('before-input-event', {}, { type: 'keyDown', code: 'Enter', shift: false, control: false, alt: false, meta: false, isComposing: false });
+      await expect(ask(local, { hostId: 'h1' })).resolves.toEqual(CONNECT_OUTCOME);
+      await expect(ask(local, { hostId: 'h1' })).rejects.toThrow('Only a click or key in the shown chat');
+      click(local);
+      contentsOf(local).emit('blur');
+      await expect(ask(local, { hostId: 'h1' })).rejects.toThrow('Only a click or key in the shown chat');
+      click(other);
+      await expect(ask(other, { hostId: 'h1' })).rejects.toThrow('Only a click or key in the shown chat');
+      popupOpen = true;
+      click(local);
+      await expect(ask(local, { hostId: 'h1' })).rejects.toThrow('Only a click or key in the shown chat');
+      expect(connectedHosts).toEqual(['h1']);
+    });
   });
 
   describe('Allow YOLO', () => {

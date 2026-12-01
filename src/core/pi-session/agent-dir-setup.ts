@@ -6,6 +6,7 @@ import { stripBom } from '../config/bom';
 import { agentConfigBases, configLinkPolicy, noticeRefusedConfigRead } from '../config/local-config-path';
 import { installedPlatform } from '../platform-host';
 import { log } from '../logger';
+import { piExtensionsDirIn, piSettingsPathIn } from './session-store/session-file-path';
 
 /** Subset of pi's global settings.json that Damocles seeds. */
 interface SeededPiSettings {
@@ -92,7 +93,7 @@ function linkTarget(file: string): string {
  * manager with compaction off (`FolderRuntime.createSubagentSession`).
  */
 export function ensurePiAgentDir(agentDir: string, cacheWarming: CacheWarmingMode): void {
-  const settingsPath = path.join(agentDir, 'settings.json');
+  const settingsPath = piSettingsPathIn(agentDir);
   const admits = configLinkPolicy(agentConfigBases(agentDir));
   // judged before any mkdir, which already reaches a share a link on the folder's path leads onto
   const read = readSettings(settingsPath, admits);
@@ -102,7 +103,7 @@ export function ensurePiAgentDir(agentDir: string, cacheWarming: CacheWarmingMod
     return;
   }
   fs.mkdirSync(agentDir, { recursive: true });
-  const extensions = path.join(agentDir, 'extensions');
+  const extensions = piExtensionsDirIn(agentDir);
   if (admits(extensions)) fs.mkdirSync(extensions, { recursive: true });
 
   if (read.kind === 'unusable') {

@@ -50,7 +50,7 @@ import { stripBidiControls, stripControlChars } from '../untrusted-text';
 import { l, verbatim } from '../../l10n';
 import { log } from '../../logger';
 import { installedPlatform } from '../../platform-host';
-import { clientRelayCalls, RelayedMcpTransport } from './relayed-mcp';
+import { clientRelayCalls, RelayedMcpTransport, RelayedRefusalError, relayedRefusalOf } from './relayed-mcp';
 import { setRelayedToolNames } from './relayed-tool-names';
 
 const FAILURE_BACKOFF_MS = 60_000;
@@ -750,7 +750,17 @@ export class McpClientManager implements McpToolSource {
   }
 
   readResource(server: string, uri: string, opts: McpToolCallOptions = {}, exposure: ResourceRequestAccess = this.configResourceExposureOf(server)): Promise<ReadResourceResult> {
-    return this.resourceRequest(server, opts, exposure, (callOpts) => this.requireServerManager().readResource(server, uri, callOpts));
+    return this.resourceRequest(server, opts, exposure, async (callOpts) => {
+      const result = await this.requireServerManager().readResource(server, uri, callOpts);
+      this.throwRelayedRefusal(server, result);
+      return result;
+    });
+  }
+
+  /** A relayed server's client refused the request on its own control-file check; any other server's mark is its own data. */
+  private throwRelayedRefusal(server: string, answer: unknown): void {
+    const refusal = this.isRelayed(server) ? relayedRefusalOf(answer) : undefined;
+    if (refusal) throw new RelayedRefusalError(refusal);
   }
 
   /** Only the MCP panel completes a template argument, so no resource exposure applies. */
@@ -914,6 +924,7 @@ export class McpClientManager implements McpToolSource {
 
     try {
       const result = await this.serverManager.callTool(descriptor.serverName, descriptor.rawToolName, args, callOpts);
+      this.throwRelayedRefusal(descriptor.serverName, result);
       return { content: (result.content ?? []) as McpContent[], isError: result.isError === true };
     } finally {
       releaseUi?.();

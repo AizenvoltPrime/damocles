@@ -39,6 +39,11 @@ export const WORKTREES_ROOT_DIR: string = path.join(DAMOCLES_HOME_DIR, "worktree
 /** The desktop theme store: `themes/<id>/theme.json`, `appearance.json` and the `.lock` its writers share (docs/invariants.md "Desktop themes"). */
 export const THEMES_DIR: string = path.join(DAMOCLES_HOME_DIR, "themes");
 
+/** The folder of Damocles' ssh key pair and control sockets in a Damocles home: never ~/.ssh. */
+export function sshKeyFolderIn(damoclesHome: string): string {
+  return path.join(damoclesHome, "ssh");
+}
+
 /** Root for browser-captured downloads; the browser service saves each launch's files under a per-launch subdir. */
 export const DAMOCLES_BROWSER_DOWNLOADS_DIR: string = path.join(DAMOCLES_HOME_DIR, "browser-downloads");
 

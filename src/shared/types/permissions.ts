@@ -77,6 +77,27 @@ export interface PermissionDetail {
   approvedStatus?: LocalizedText;
 }
 
+/** An authority file kind (src/core/control-files.ts); it picks the reason block's first line. */
+export type ControlFileKind = 'permissionRules' | 'hooks' | 'mcp' | 'piSettings' | 'piExtensions';
+
+/** A write to an authority file: the prompt offers only Yes and No, and core applies any other answer as a reject. */
+export interface ControlFilePrompt {
+  kind: ControlFileKind;
+  /** Absolute, on the engine's machine; a shell command's text when the gate could not tell its folder, which `reason` then says. */
+  path: string;
+  /** The reason block's second line, worded for the file card or the shell card. */
+  reason: LocalizedText;
+}
+
+/**
+ * Why the gate refused a call on a credential, model or state file, on the result's metadata under CONTROL_FILE_BLOCK_DETAIL_KEY.
+ * `authority`: a call a remote chat relayed to this computer would change an authority file here, which no prompt here can ask about.
+ */
+export interface ControlFileBlock {
+  kind: 'credential' | 'model' | 'state' | 'authority';
+  reason: LocalizedText;
+}
+
 export interface PendingPermissionInfo extends PermissionDetail {
   toolUseId: string;
   owner: PromptOwner;
@@ -97,6 +118,7 @@ export interface PendingPermissionInfo extends PermissionDetail {
   parentToolUseId?: string | null;
   agentDescription?: string;
   suggestions?: PermissionUpdate[];
+  controlFile?: ControlFilePrompt;
 }
 
 export const ASK_USER_QUESTION_LIMITS = {

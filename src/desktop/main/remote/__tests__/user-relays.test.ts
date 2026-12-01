@@ -3,12 +3,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FEATURES } from '../../../../remote/protocol-version';
-import { MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type HeldAuth } from '../../../../shared/remote-user';
+import { CLIENT_MODELS_FEATURE, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../../shared/remote-user';
 import { fileURLToPath } from 'node:url';
 import { readContributedConfiguration } from '../../../../core/config/read-contributed-configuration';
 import { PREFER_API_KEY_SETTINGS } from '../../../../core/pi-session/provider-auth';
-import { BROKER_ENV_FEATURE, brokerAnswerOf, CLIENT_PENDING_FEATURE, checkProvider, clientAuthOf, clientUserOf, relayedUserSettingKeys, RULES_REREAD_MS, UserRelays, type UserRelaysDeps, type LocalUserScope } from '../user-relays';
+import { BROKER_ENV_FEATURE, brokerAnswerOf, CLIENT_PENDING_FEATURE, checkProvider, clientAuthOf, clientModelsFor, clientUserOf, relayedUserSettingKeys, relayRouteIds, routeFor, RULES_REREAD_MS, UserRelays, type UserRelaysDeps, type LocalUserScope } from '../user-relays';
+import type { ClientModelsSource, ClientModelsSourceDefinition } from '../../../../shared/user-models';
 import type { LocalizedText } from '../../../../shared/localized-text';
+import { OFFLINE_GRACE_MS, type HostReconnect } from '../../../../shared/host-connection';
+import { EndpointRelay } from '../endpoint-relay';
 
 const KNOWN: HeldAuth = { providers: { anthropic: { type: 'oauth', expires: 1, hasKey: false, flatFee: false }, openai: { type: 'api_key', hasKey: true, flatFee: false } } };
 
@@ -50,6 +53,17 @@ describe('brokerAnswerOf', () => {
     const tooMany = Object.fromEntries(Array.from({ length: MAX_BROKER_ENV_VARS + 1 }, (_, i) => [`VAR_${i}`, 'v']));
     for (const bad of [tooMany, { lower: 'v' }, { LONG: 'v'.repeat(MAX_BROKER_ENV_VALUE_CHARS + 1) }, { NUMBER: 7 }, 'A=b']) {
       expect(() => brokerAnswerOf({ type: 'api_key', key: 'cf', env: bad }, true)).toThrow('env');
+    }
+  });
+
+  it('keeps an API key\'s forDigest when it is a definition digest and its env goes with it, and refuses any other', () => {
+    const forDigest = 'a'.repeat(64);
+    expect(brokerAnswerOf({ type: 'api_key', key: 'k', env: { DAMOCLES_H_0: 'v' }, forDigest }, true)).toEqual({ type: 'api_key', key: 'k', env: { DAMOCLES_H_0: 'v' }, forDigest });
+    expect(brokerAnswerOf({ type: 'api_key', key: 'k', forDigest })).toEqual({ type: 'api_key', key: 'k', forDigest });
+    // without its header values the answer is not that digest's, so the host's check refuses it rather than send no headers
+    expect(brokerAnswerOf({ type: 'api_key', key: 'k', env: { DAMOCLES_H_0: 'v' }, forDigest })).toEqual({ type: 'api_key', key: 'k' });
+    for (const bad of ['A'.repeat(64), 'a'.repeat(63), 7, '']) {
+      expect(() => brokerAnswerOf({ type: 'api_key', key: 'k', forDigest: bad })).toThrow('forDigest');
     }
   });
 
@@ -169,7 +183,10 @@ describe('UserRelays', () => {
   // the four first reads each local core start makes (main/index.ts startCoreServices)
   const firstReads = (user: UserRelays): Promise<unknown> => Promise.all([user.authChanged(), user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
   // a daemon that reads no pending value
-  const OLDER = FEATURES.filter((feature) => feature !== CLIENT_PENDING_FEATURE);
+  // every mirror but clientModels, whose own tests below cover it
+  const CURRENT = FEATURES.filter((feature) => feature !== CLIENT_MODELS_FEATURE);
+  const OLDER = CURRENT.filter((feature) => feature !== CLIENT_PENDING_FEATURE);
+  const ASKER = { hostId: 'h1', attachId: 'a'.repeat(32) };
 
   async function relays(overrides: Partial<UserRelaysDeps> = {}): Promise<{ relays: UserRelays; lines: string[]; warnings: LocalizedText[]; home: string }> {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'user-relays-'));
@@ -192,8 +209,13 @@ describe('UserRelays', () => {
         userValue: () => 'en',
         hostPolicy: () => ({ allowBypass: false }),
         savedHost: () => true,
+        hostIdOf: (authority) => (authority === 'ssh+h1' ? 'h1' : undefined),
+        hostVerdicts: async () => undefined,
+        endpointHost: () => undefined,
+        relayed: async () => undefined,
+        relayToken: async () => ({ type: 'none' }),
         engineHalted: () => false,
-        local: { mcpServers: async () => [] } as unknown as LocalUserScope,
+        local: { mcpServers: async () => [], modelsSource: async () => ({ definitions: [], builtinEntries: [], shown: {} }) } as unknown as LocalUserScope,
         log: (line) => lines.push(line),
         ...overrides,
       }),
@@ -237,7 +259,7 @@ describe('UserRelays', () => {
       local: { mcpServers: () => new Promise((resolve) => { mcpLoaded = () => resolve([SERVER]); }) } as unknown as LocalUserScope,
     });
     const published: Array<[string, unknown]> = [];
-    const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+    const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
     expect(mirrors.clientAuth).toEqual({ providers: {}, pending: 'reading' });
     expect(mirrors.clientUser).toEqual({ settings: {}, permissionRules: [], pending: 'reading' });
     // a core would read no personal servers as none and no managed servers as no account, so they are marked not read yet
@@ -271,12 +293,12 @@ describe('UserRelays', () => {
     await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
     const published: Array<[string, unknown]> = [];
     const older: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
     const auth = () => published.filter(([topic]) => topic === 'clientAuth').map(([, value]) => value);
     await expect(user.authChanged()).rejects.toThrow('not running');
     expect(auth()).toEqual([{ providers: {}, pending: 'engineStopped' }]);
     // an older daemon would read a pending value as none, so it never hears one
-    expect((await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, OLDER).mirrors).clientAuth).toEqual({ providers: {} });
+    expect((await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, OLDER, ASKER).mirrors).clientAuth).toEqual({ providers: {} });
     halted = false;
     user.engineHaltedChanged();
     expect(auth()).toEqual([{ providers: {}, pending: 'engineStopped' }, { providers: {}, pending: 'readFailed' }]);
@@ -300,7 +322,7 @@ describe('UserRelays', () => {
     let loaded: ((auth: HeldAuth) => void) | undefined;
     const { relays: user } = await relays({ clientAuth: () => new Promise<HeldAuth>((resolve) => { loaded = resolve; }) });
     const published: Array<[string, unknown]> = [];
-    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER);
+    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER, ASKER);
     const startup = firstReads(user);
     await vi.waitFor(() => expect(loaded).toBeDefined());
     loaded!(KNOWN);
@@ -314,7 +336,7 @@ describe('UserRelays', () => {
 
   it('starts an older daemon\'s attach from the empty snapshot once the first sign-in read failed, since it reads no pending value', async () => {
     const { relays: user } = await relays({ clientAuth: () => Promise.reject(new Error('Damocles Core is not running')) });
-    const attach = user.attach(() => undefined, 'ssh+h1', false, OLDER);
+    const attach = user.attach(() => undefined, 'ssh+h1', false, OLDER, ASKER);
     await expect(user.authChanged()).rejects.toThrow('not running');
     await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
     expect((await attach.mirrors).clientAuth).toEqual({ providers: {} });
@@ -333,7 +355,7 @@ describe('UserRelays', () => {
     });
     const published: Array<[string, unknown]> = [];
     let settled = false;
-    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER);
+    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER, ASKER);
     void attach.mirrors.then(() => (settled = true));
     const startup = firstReads(user);
     await vi.waitFor(() => expect(mcpLoaded && forgesLoaded).toBeDefined());
@@ -356,7 +378,7 @@ describe('UserRelays', () => {
       forges: () => Promise.reject(new Error('Damocles Core is not running')),
     });
     const published: Array<[string, unknown]> = [];
-    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER);
+    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER, ASKER);
     await Promise.all([user.authChanged(), user.userChanged()]);
     await expect(user.mcpChanged()).rejects.toThrow('not running');
     await expect(user.forgesChanged()).rejects.toThrow('not running');
@@ -375,10 +397,10 @@ describe('UserRelays', () => {
     const { relays: user } = await relays({ clientAuth: async () => auth, userValue: () => language });
     await firstReads(user);
     const published: Array<[string, unknown]> = [];
-    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES);
+    const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER);
     expect((await attach.mirrors).clientPolicy).toEqual({ voice: true, allowBypass: false });
     // a host on this computer reaches this computer's loopback endpoints
-    expect((await user.attach(() => undefined, 'loopback', true, FEATURES).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: false, sharedLoopback: true });
+    expect((await user.attach(() => undefined, 'loopback', true, CURRENT, ASKER).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: false, sharedLoopback: true });
     // the relayed MCP servers go with every attach, none here
     expect(published).toEqual([['clientMcp', { servers: [] }], ['clientForges', { servers: [] }]]);
     auth = { providers: { openai: { type: 'api_key', hasKey: true, flatFee: false } } };
@@ -406,7 +428,7 @@ describe('UserRelays', () => {
     });
     const published: Array<[string, unknown]> = [];
     await firstReads(user);
-    const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+    const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
 
     setting.set('damocles.openai.preferApiKey', true);
     await user.authChanged();
@@ -428,8 +450,8 @@ describe('UserRelays', () => {
     await firstReads(user);
     const prod: Array<[string, unknown]> = [];
     const dev: Array<[string, unknown]> = [];
-    expect((await user.attach((topic, value) => prod.push([topic, value]), 'ssh+prod', false, FEATURES).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: false, defaultPermissionMode: 'plan' });
-    expect((await user.attach((topic, value) => dev.push([topic, value]), 'ssh+dev', false, FEATURES).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: true, agentForwarding: true });
+    expect((await user.attach((topic, value) => prod.push([topic, value]), 'ssh+prod', false, CURRENT, ASKER).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: false, defaultPermissionMode: 'plan' });
+    expect((await user.attach((topic, value) => dev.push([topic, value]), 'ssh+dev', false, CURRENT, ASKER).mirrors).clientPolicy).toEqual({ voice: true, allowBypass: true, agentForwarding: true });
     settings.set('ssh+prod', { allowBypass: true, defaultPermissionMode: 'acceptEdits' });
     user.policyChanged('ssh+prod');
     // an unchanged policy publishes nothing
@@ -454,7 +476,7 @@ describe('UserRelays', () => {
     reads.pop()!();
     await startup;
     const published: unknown[] = [];
-    await user.attach((_topic, value) => published.push(value), 'ssh+h1', false, FEATURES).mirrors;
+    await user.attach((_topic, value) => published.push(value), 'ssh+h1', false, CURRENT, ASKER).mirrors;
     let settled = 0;
     const first = user.authChanged().then(() => settled++);
     current = newer;
@@ -474,8 +496,8 @@ describe('UserRelays', () => {
     await firstReads(user);
     const listing: Array<[string, unknown]> = [];
     const older: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => listing.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
-    await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, FEATURES.filter((feature) => feature !== 'clientForges')).mirrors;
+    await user.attach((topic, value) => listing.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
+    await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, CURRENT.filter((feature) => feature !== 'clientForges'), ASKER).mirrors;
     servers = [{ id: 'gitlab.com', webUrl: 'https://gitlab.com', gitHosts: ['gitlab.com'], hasAccount: true, login: 'alexios-s', token: 'glpat-x' }];
     await Promise.all([user.forgesChanged(), user.forgesChanged()]);
     expect(listing.filter(([topic]) => topic === 'clientForges')).toEqual([['clientForges', { servers: [] }], ['clientForges', { servers: [{ id: 'gitlab.com', webUrl: 'https://gitlab.com', gitHosts: ['gitlab.com'], hasAccount: true }] }]]);
@@ -487,7 +509,7 @@ describe('UserRelays', () => {
     const { relays: user } = await relays({ savedHost: (authority) => authority !== 'loopback', forges: async () => [{ id: 'gitlab.com', webUrl: 'https://gitlab.com', gitHosts: ['gitlab.com'], hasAccount: true }] });
     await firstReads(user);
     const loopback: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => loopback.push([topic, value]), 'loopback', false, FEATURES).mirrors;
+    await user.attach((topic, value) => loopback.push([topic, value]), 'loopback', false, CURRENT, ASKER).mirrors;
     await user.forgesChanged();
     expect(loopback.filter(([topic]) => topic === 'clientForges')).toEqual([]);
   });
@@ -497,7 +519,7 @@ describe('UserRelays', () => {
     let answer: () => Promise<never[] | Array<typeof FORGE>> = () => Promise.reject(new Error('Damocles Core is not running'));
     const { relays: user } = await relays({ forges: () => answer() });
     const published: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => { if (topic === 'clientForges') published.push([topic, value]); }, 'ssh+h1', false, FEATURES).mirrors;
+    await user.attach((topic, value) => { if (topic === 'clientForges') published.push([topic, value]); }, 'ssh+h1', false, CURRENT, ASKER).mirrors;
     await expect(user.forgesChanged()).rejects.toThrow('not running');
     expect(published).toEqual([['clientForges', { servers: [], pending: true }]]);
     answer = async () => [FORGE];
@@ -513,13 +535,13 @@ describe('UserRelays', () => {
     await Promise.all([user.authChanged(), user.userChanged(), user.forgesChanged()]);
     const published: Array<[string, unknown]> = [];
     const older: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
     const mcp = () => published.filter(([topic]) => topic === 'clientMcp').map(([, value]) => value);
     expect(mcp()).toEqual([{ servers: [], pending: 'reading' }]);
     await expect(user.mcpChanged()).rejects.toThrow('not running');
     expect(mcp()).toEqual([{ servers: [], pending: 'reading' }, { servers: [], pending: 'readFailed' }]);
     // an older daemon would read the mark as none, so it hears the list alone
-    await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, OLDER).mirrors;
+    await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, OLDER, ASKER).mirrors;
     answer = async () => [SERVER];
     await user.mcpChanged();
     expect(mcp()).toEqual([{ servers: [], pending: 'reading' }, { servers: [], pending: 'readFailed' }, { servers: [], pending: 'reading' }, { servers: [SERVER] }]);
@@ -534,18 +556,18 @@ describe('UserRelays', () => {
     const { relays: user } = await relays({ forges: async () => [{ id: 'git.example.com', webUrl: 'https://git.example.com', gitHosts: ['git.example.com', '[::1]:8443'], hasAccount: true }] });
     await firstReads(user);
     const published: Array<[string, unknown]> = [];
-    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
     expect(published.find(([topic]) => topic === 'clientForges')).toEqual(['clientForges', { servers: [{ id: 'git.example.com', webUrl: 'https://git.example.com', gitHosts: ['git.example.com'], hasAccount: true }] }]);
   });
 
   it('registers nothing for an attach disposed before its first reads settled', async () => {
-    for (const features of [FEATURES, OLDER]) {
+    for (const features of [CURRENT, OLDER]) {
       let forgesLoaded: (() => void) | undefined;
       let reads = 0;
       const FORGE = { id: 'gitlab.com', webUrl: 'https://gitlab.com', gitHosts: ['gitlab.com'], hasAccount: true };
       const { relays: user } = await relays({ forges: () => (++reads === 1 ? new Promise((resolve) => { forgesLoaded = () => resolve([]); }) : Promise.resolve([FORGE])) });
       const published: Array<[string, unknown]> = [];
-      const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, features);
+      const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, features, ASKER);
       const startup = firstReads(user);
       attach.subscription.dispose();
       await vi.waitFor(() => expect(forgesLoaded).toBeDefined());
@@ -554,7 +576,7 @@ describe('UserRelays', () => {
       await attach.mirrors;
       // a later change reaches every registered attach; one that starts at once heard only the marker it started with
       await user.forgesChanged();
-      expect(published).toEqual(features === FEATURES ? [['clientMcp', { servers: [], pending: 'reading' }], ['clientForges', { servers: [], pending: true }]] : []);
+      expect(published).toEqual(features === CURRENT ? [['clientMcp', { servers: [], pending: 'reading' }], ['clientForges', { servers: [], pending: true }]] : []);
     }
   });
 
@@ -564,10 +586,10 @@ describe('UserRelays', () => {
     const { relays: user } = await relays({ clientAuth: async () => held });
     const published: unknown[] = [];
     await firstReads(user);
-    const attach = user.attach((_topic, value) => published.push(value), 'ssh+h1', false, FEATURES);
+    const attach = user.attach((_topic, value) => published.push(value), 'ssh+h1', false, CURRENT, ASKER);
     expect((await attach.mirrors).clientAuth).toEqual({ providers: { anthropic: { type: 'oauth', expiresIn: 3_600_000, hasKey: false, flatFee: false } } });
     now.mockReturnValue(1_000_000 + 60_000);
-    expect((await user.attach(() => undefined, 'ssh+h1', false, FEATURES).mirrors).clientAuth).toEqual({ providers: { anthropic: { type: 'oauth', expiresIn: 3_540_000, hasKey: false, flatFee: false } } });
+    expect((await user.attach(() => undefined, 'ssh+h1', false, CURRENT, ASKER).mirrors).clientAuth).toEqual({ providers: { anthropic: { type: 'oauth', expiresIn: 3_540_000, hasKey: false, flatFee: false } } });
     expect(published).toEqual([{ servers: [] }, { servers: [] }]);
     now.mockRestore();
   });
@@ -595,7 +617,7 @@ describe('UserRelays', () => {
       const file = path.join(home, '.claude', 'settings.json');
       await relay.userChanged();
       const published: Array<[string, unknown]> = [];
-      expect((await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: RULES });
+      expect((await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: RULES });
 
       await breakFile(file);
       await relay.userChanged();
@@ -639,7 +661,7 @@ describe('UserRelays', () => {
       await relay.userChanged();
       const published: Array<[string, unknown]> = [];
       const unreadable = { file, reason: { message: 'error {0}', args: ['EISDIR'] } };
-      expect((await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: [], unreadable });
+      expect((await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: [], unreadable });
       expect(warnings).toEqual([{ message: expect.stringContaining('blocks every tool call'), args: [file, unreadable.reason] }]);
 
       await mendFile(file, ['Bash(rm:*)']);
@@ -652,7 +674,7 @@ describe('UserRelays', () => {
       const { relays: relay, home, warnings } = await relays();
       await fs.rm(path.join(home, '.claude', 'settings.json'));
       await relay.userChanged();
-      expect((await relay.attach(() => undefined, 'ssh+h1', false, FEATURES).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: [] });
+      expect((await relay.attach(() => undefined, 'ssh+h1', false, CURRENT, ASKER).mirrors).clientUser).toEqual({ settings: { 'damocles.language': 'en' }, permissionRules: [] });
       expect(warnings).toEqual([]);
       relay.dispose();
     });
@@ -664,7 +686,7 @@ describe('UserRelays', () => {
       await breakFile(file);
       await relay.userChanged();
       const published: Array<[string, unknown]> = [];
-      await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES).mirrors;
+      await relay.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
 
       await mendFile(file, ['Bash(rm:*)']);
       await vi.advanceTimersByTimeAsync(RULES_REREAD_MS);
@@ -672,6 +694,318 @@ describe('UserRelays', () => {
       // nothing fails now, so nothing is read again
       expect(vi.getTimerCount()).toBe(0);
       relay.dispose();
+    });
+  });
+
+  describe('clientModels', () => {
+    const definition = (id: string, location: ClientModelsSourceDefinition['location'], loopback = false, baseUrl = 'https://llm.example.com/v1'): ClientModelsSourceDefinition =>
+      ({ id, digest: 'a'.repeat(64), name: id, api: 'openai-completions', baseUrl, headerNames: ['X-Org'], models: [{ id: 'm1', contextWindow: 8192 }], location, loopback });
+    const SOURCE: ClientModelsSource = {
+      definitions: [definition('cloud', { kind: 'direct' }), definition('mine', { kind: 'thisComputer' }, true, 'http://127.0.0.1:1234/v1'), definition('on-h1', { kind: 'host', hostId: 'h1' }, true, 'http://localhost:8080/v1')],
+      builtinEntries: [{ provider: 'openai', digest: 'b'.repeat(64), models: [{ id: 'gpt-extra' }], modelOverrides: {} }],
+      shown: { openrouter: ['a/b'] },
+    };
+    const routes = (models: ClientModels | undefined): Record<string, string> => Object.fromEntries((models?.definitions ?? []).map((relayed) => [relayed.id, relayed.route]));
+    const lastModels = (published: Array<[string, unknown]>): ClientModels | undefined => published.filter(([topic]) => topic === 'clientModels').at(-1)?.[1] as ClientModels | undefined;
+
+    it('classifies each route for the host it goes to', () => {
+      expect(routeFor({ kind: 'direct' }, false, 'h1', false)).toBe('direct');
+      // a loopback address reaches only the machine running the request, which is this computer's on a host sharing its loopback
+      expect(routeFor({ kind: 'direct' }, true, 'h1', false)).toBe('relay');
+      expect(routeFor({ kind: 'direct' }, true, 'h1', true)).toBe('direct');
+      expect(routeFor({ kind: 'host', hostId: 'h1' }, true, 'h1', false)).toBe('direct');
+      expect(routeFor({ kind: 'host', hostId: 'h1' }, false, 'h2', false)).toBe('relay');
+      expect(routeFor({ kind: 'host', hostId: 'h1' }, false, undefined, true)).toBe('relay');
+      expect(routeFor({ kind: 'thisComputer' }, true, 'h1', true)).toBe('direct');
+      expect(routeFor({ kind: 'thisComputer' }, true, 'h1', false)).toBe('relay');
+    });
+
+    it('strips the location and loopback, so each host learns its route and only the saved host an endpoint lives on', () => {
+      const { models } = clientModelsFor(SOURCE, 'h1', false, (id) => (id === 'h1' ? { name: 'build box', connected: false } : undefined));
+      expect(routes(models)).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'direct' });
+      expect(JSON.stringify(models)).not.toMatch(/location|loopback/);
+      // the receiving host's own endpoint names it, as the host that reaches it directly
+      expect(models.definitions.map((relayed) => relayed.endpointHost)).toEqual([undefined, undefined, { id: 'h1', name: 'build box', connected: true }]);
+      expect(routes(clientModelsFor(SOURCE, 'h2', false).models)).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'relay' });
+      expect(routes(clientModelsFor(SOURCE, undefined, true).models)).toEqual({ cloud: 'direct', mine: 'direct', 'on-h1': 'relay' });
+    });
+
+    it('sends a built-in provider\'s gateway on this computer\'s loopback directly to a host that shares that loopback, else through this computer', () => {
+      const gateway: ClientModelsSourceDefinition = { id: 'openai', digest: 'c'.repeat(64), name: 'OpenAI', api: 'openai-responses', builtinBaseUrl: 'http://127.0.0.1:4000/v1', headerNames: [], models: [], location: { kind: 'direct' }, loopback: true };
+      const source = { ...SOURCE, definitions: [gateway] };
+      expect(routes(clientModelsFor(source, undefined, true).models)).toEqual({ openai: 'direct' });
+      expect(relayRouteIds(clientModelsFor(source, undefined, true).models)).toEqual([]);
+      expect(routes(clientModelsFor(source, 'h1', false).models)).toEqual({ openai: 'relay' });
+    });
+
+    it('publishes pending reading at once, then each attach its own host\'s value, and nothing to a daemon without userModels', async () => {
+      const { relays: user } = await relays({ local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope });
+      const h1: Array<[string, unknown]> = [];
+      const loopback: Array<[string, unknown]> = [];
+      const older: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => h1.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.attach((topic, value) => loopback.push([topic, value]), 'loopback', true, FEATURES, ASKER).mirrors;
+      await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, CURRENT, ASKER).mirrors;
+      expect(lastModels(h1)).toEqual({ definitions: [], builtinEntries: [], shown: {}, pending: 'reading' });
+      await user.modelsChanged();
+      expect(routes(lastModels(h1))).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'direct' });
+      expect(routes(lastModels(loopback))).toEqual({ cloud: 'direct', mine: 'direct', 'on-h1': 'relay' });
+      expect(lastModels(h1)?.builtinEntries).toEqual(SOURCE.builtinEntries);
+      expect(lastModels(h1)?.shown).toEqual(SOURCE.shown);
+      expect(older.some(([topic]) => topic === 'clientModels')).toBe(false);
+      // a read that changes nothing publishes nothing
+      const count = h1.length;
+      await user.modelsChanged();
+      expect(h1).toHaveLength(count);
+    });
+
+    it('marks a failed read readFailed, or engineStopped while the engine is halted, and keeps a value once read', async () => {
+      let halted = false;
+      let fail = true;
+      const { relays: user } = await relays({
+        engineHalted: () => halted,
+        local: { mcpServers: async () => [], modelsSource: async () => { if (fail) throw new Error('core down'); return SOURCE; } } as unknown as LocalUserScope,
+      });
+      const published: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await expect(user.modelsChanged()).rejects.toThrow('core down');
+      expect(lastModels(published)?.pending).toBe('readFailed');
+      halted = true;
+      user.engineHaltedChanged();
+      expect(lastModels(published)).toEqual({ definitions: [], builtinEntries: [], shown: {}, pending: 'engineStopped' });
+      halted = false;
+      fail = false;
+      await user.modelsChanged();
+      expect(lastModels(published)?.pending).toBeUndefined();
+      fail = true;
+      await expect(user.modelsChanged()).rejects.toThrow('core down');
+      expect(routes(lastModels(published))).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'direct' });
+    });
+
+    it('refuses a definition holding a $ or ! value and drops past the size bound, logging only the counts', async () => {
+      const huge = definition('huge', { kind: 'direct' });
+      const source: ClientModelsSource = {
+        definitions: [definition('ok', { kind: 'direct' }), { ...definition('env', { kind: 'direct' }), name: '$SECRET_NAME' }, { ...huge, models: Array.from({ length: 512 }, (_, i) => ({ id: `m${i}`, name: 'x'.repeat(2048) })) }],
+        builtinEntries: [],
+        shown: {},
+      };
+      const { relays: user, lines } = await relays({ local: { mcpServers: async () => [], modelsSource: async () => source } as unknown as LocalUserScope });
+      const published: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.modelsChanged();
+      expect(routes(lastModels(published))).toEqual({ ok: 'direct' });
+      expect(lines).toContain('[remote] clientModels: 1 definitions, entries or shown lists refused, 1 dropped past the size bound');
+      expect(lines.join('\n')).not.toContain('SECRET_NAME');
+    });
+
+    it('drops shown lists last to fit the size bound, so a value always fits', () => {
+      // about 0.52 MB of JSON each, so two fit in 1 MiB and three do not
+      const shown = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`provider-${i}`, Array.from({ length: 512 }, (_unused, n) => `${n}-${'x'.repeat(1000)}`)]));
+      const { models, dropped } = clientModelsFor({ definitions: [], builtinEntries: [], shown }, 'h1', false);
+      expect(Object.keys(models.shown)).toEqual(['provider-0', 'provider-1']);
+      expect(dropped).toBe(2);
+    });
+
+    it('hands this computer\'s core only the verdicts on ids this host was sent, and forgets them when the attach goes', async () => {
+      const told: Array<[string, unknown]> = [];
+      const { relays: user } = await relays({
+        hostVerdicts: async (hostId, verdicts) => { told.push([hostId, verdicts]); },
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      await user.modelsChanged();
+      const attach = user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER);
+      await attach.mirrors;
+      await user.modelVerdicts('ssh+h1', { definitions: { cloud: { reason: 'definition-conflict', field: 'baseUrl' }, other: { reason: 'defined-on-host' } }, builtins: { openai: 'add-to-host', anthropic: 'present' } });
+      expect(told).toEqual([['h1', { definitions: { cloud: { reason: 'definition-conflict', field: 'baseUrl' } }, builtins: { openai: 'add-to-host' } }]]);
+      await user.resendVerdicts();
+      expect(told).toHaveLength(2);
+      attach.subscription.dispose();
+      await vi.waitFor(() => expect(told.at(-1)).toEqual(['h1', undefined]));
+      await expect(user.modelVerdicts('ssh+h1', { definitions: {}, builtins: {} })).rejects.toThrow('not attached');
+    });
+
+    it('lets a relayed provider\'s broker answer with header env and its version through unchanged', async () => {
+      const answer: BrokerAnswer = { type: 'api_key', key: 'sk-endpoint', env: { DAMOCLES_H_0: 'org-1', DAMOCLES_H_1: 'x'.repeat(MAX_BROKER_ENV_VALUE_CHARS) }, forDigest: 'a'.repeat(64) };
+      const { relays: user } = await relays({ clientAuth: async () => ({ providers: { mine: { type: 'api_key', hasKey: true, flatFee: false } } }), resolveCredential: async () => answer });
+      await expect(user.credentials('ssh+h1', 'mine', FEATURES)).resolves.toEqual(answer);
+    });
+
+    it("answers a relayed definition's key only to a host its clientModels carried it to with route direct, and a relay route the engine's token", async () => {
+      const answer: BrokerAnswer = { type: 'api_key', key: 'sk-endpoint', env: { DAMOCLES_H_0: 'org-1' } };
+      const providers = Object.fromEntries(['cloud', 'mine', 'on-h1', 'openai'].map((id) => [id, { type: 'api_key' as const, hasKey: true, flatFee: false }]));
+      const resolved: string[] = [];
+      const minted: Array<[unknown, string]> = [];
+      const token = `dmr_${'A'.repeat(43)}`;
+      const { relays: user, lines } = await relays({
+        clientAuth: async () => ({ providers }),
+        resolveCredential: async (provider) => { resolved.push(provider); return answer; },
+        relayToken: async (asker, definitionId) => { minted.push([asker, definitionId]); return { type: 'api_key', key: token, env: { DAMOCLES_H_0: 'org-1' } }; },
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      await user.modelsChanged();
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.attach(() => undefined, 'ssh+h2', false, CURRENT, ASKER).mirrors;
+      await expect(user.credentials('ssh+h1', 'cloud', FEATURES)).resolves.toEqual(answer);
+      await expect(user.credentials('ssh+h1', 'on-h1', FEATURES)).resolves.toEqual(answer);
+      // this computer's loopback endpoint routes relay for h1: the host gets the attach's token, never the key or a header value
+      await expect(user.credentials('ssh+h1', 'mine', FEATURES)).resolves.toEqual({ type: 'api_key', key: token });
+      expect(minted).toEqual([[ASKER, 'mine']]);
+      // h2's daemon was sent no clientModels at all
+      await expect(user.credentials('ssh+h2', 'cloud', CURRENT)).resolves.toEqual({ type: 'none' });
+      // a provider no definition of this computer names is answered as before
+      await expect(user.credentials('ssh+h2', 'openai', CURRENT)).resolves.toEqual(answer);
+      expect(resolved).toEqual(['cloud', 'on-h1', 'openai']);
+      expect(lines).toContain('[remote] user.credentials mine for ssh+h1: a relay route\'s token');
+      expect(lines).toContain('[remote] user.credentials cloud for ssh+h2: answered none, a definition that host was not sent');
+      expect(lines.join('\n')).not.toContain(token);
+    });
+
+    it('mints the token for the attach the ask arrived on, while an older attach of the same host is still going', async () => {
+      const minted: unknown[] = [];
+      const { relays: user } = await relays({
+        clientAuth: async () => ({ providers: { mine: { type: 'api_key', hasKey: true, flatFee: false } } }),
+        relayToken: async (asker) => { minted.push(asker); return { type: 'api_key', key: `dmr_${'B'.repeat(43)}` }; },
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      await user.modelsChanged();
+      const newer = { hostId: 'h1', attachId: 'c'.repeat(32) };
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, newer).mirrors;
+      await user.credentials('ssh+h1', 'mine', FEATURES, newer.attachId);
+      await user.credentials('ssh+h1', 'mine', FEATURES, ASKER.attachId);
+      expect(minted).toEqual([newer, ASKER]);
+      // an attach that ended answers its late ask nothing
+      await expect(user.credentials('ssh+h1', 'mine', FEATURES, 'd'.repeat(32))).resolves.toEqual({ type: 'none' });
+    });
+
+    it('refuses to pass on anything but a token for a relay route, so a key never reaches the host by that path', async () => {
+      const { relays: user } = await relays({
+        clientAuth: async () => ({ providers: { mine: { type: 'api_key', hasKey: true, flatFee: false } } }),
+        relayToken: async () => ({ type: 'api_key', key: 'sk-the-real-key' }),
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      await user.modelsChanged();
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await expect(user.credentials('ssh+h1', 'mine', FEATURES)).rejects.toThrow('something other than a token');
+    });
+
+    it('tells this computer\'s core the relay route ids each attach was sent, again for a new core, and names the host an endpoint lives on', async () => {
+      const reported: Array<[unknown, readonly string[]]> = [];
+      let connected = false;
+      const { relays: user } = await relays({
+        relayed: async (asker, ids) => { reported.push([asker, ids]); },
+        endpointHost: (hostId) => (hostId === 'h1' ? { name: 'build box', connected } : undefined),
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      const h2 = { hostId: 'h2', attachId: 'b'.repeat(32) };
+      const published: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => published.push([topic, value]), 'ssh+h2', false, FEATURES, h2).mirrors;
+      await user.modelsChanged();
+      expect(reported).toEqual([[h2, []], [h2, ['mine', 'on-h1']]]);
+      expect(lastModels(published)?.definitions.find((relayed) => relayed.id === 'on-h1')?.endpointHost).toEqual({ id: 'h1', name: 'build box', connected: false });
+      expect(lastModels(published)?.definitions.find((relayed) => relayed.id === 'mine')?.endpointHost).toBeUndefined();
+      connected = true;
+      user.endpointHostsChanged();
+      expect(lastModels(published)?.definitions.find((relayed) => relayed.id === 'on-h1')?.endpointHost).toEqual({ id: 'h1', name: 'build box', connected: true });
+      // the same ids are not reported twice, but a new core hears them again
+      expect(reported).toHaveLength(2);
+      user.resendRelayed();
+      expect(reported.at(-1)).toEqual([h2, ['mine', 'on-h1']]);
+    });
+
+    it('changes no registration for a heartbeat blip of the endpoint\'s host shorter than the grace, once for a loss past it and once for the resume', async () => {
+      const reported: Array<readonly string[]> = [];
+      const endpoints: { relay?: EndpointRelay } = {};
+      const { relays: user } = await relays({
+        relayed: async (_asker, ids) => { reported.push(ids); },
+        endpointHost: (hostId) => (hostId === 'h1' ? { name: 'build box', connected: endpoints.relay!.connected('h1') } : undefined),
+        local: { mcpServers: async () => [], modelsSource: async () => SOURCE } as unknown as LocalUserScope,
+      });
+      const refused = async (): Promise<never> => { throw new Error('unused'); };
+      const relay = new EndpointRelay({ serve: { open: refused, write: refused, head: refused, read: refused, close: refused }, serveDetach: async () => undefined, located: async () => [], hostsChanged: () => user.endpointHostsChanged(), log: () => undefined });
+      endpoints.relay = relay;
+      const h1: { reconnect: HostReconnect | undefined; usable: boolean } = { reconnect: undefined, usable: true };
+      relay.attached({ asker: ASKER, executes: true, ready: () => true, usable: () => h1.usable, reconnect: () => h1.reconnect, execute: { open: refused, write: refused, head: refused, read: refused, close: refused } });
+      const away = (reconnect: HostReconnect | undefined): void => {
+        h1.usable = false;
+        h1.reconnect = reconnect;
+      };
+      const back = (): void => {
+        h1.usable = true;
+        h1.reconnect = undefined;
+      };
+      const published: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => published.push([topic, value]), 'ssh+h2', false, FEATURES, { hostId: 'h2', attachId: 'b'.repeat(32) }).mirrors;
+      await user.modelsChanged();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const models = () => published.filter(([topic]) => topic === 'clientModels');
+        const onH1 = () => lastModels(published)?.definitions.find((relayed) => relayed.id === 'on-h1')?.endpointHost?.connected;
+        const before = { models: models().length, reported: reported.length };
+        expect(onH1()).toBe(true);
+        away({ phase: 'suspect', since: Date.now() });
+        relay.reconnectChanged();
+        await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS - 1);
+        back();
+        relay.reconnectChanged();
+        await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS * 2);
+        expect({ models: models().length, reported: reported.length }).toEqual(before);
+        away({ phase: 'suspect', since: Date.now() });
+        relay.reconnectChanged();
+        await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
+        expect(models()).toHaveLength(before.models + 1);
+        expect(onH1()).toBe(false);
+        back();
+        relay.reconnectChanged();
+        expect(models()).toHaveLength(before.models + 2);
+        expect(onH1()).toBe(true);
+        // a loss the reconnect loop keeps no phase for (no open views) reads away at once, once
+        away(undefined);
+        relay.reconnectChanged();
+        relay.reconnectChanged();
+        expect(models()).toHaveLength(before.models + 3);
+        expect(onH1()).toBe(false);
+        // the relay route ids never moved: only the host's connected state did
+        expect(reported).toHaveLength(before.reported);
+      } finally {
+        relay.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it('tells this computer\'s core a built-in provider\'s gateway route on its loopback, whose credential stays the device\'s own key', async () => {
+      const reported: Array<[unknown, readonly string[]]> = [];
+      const gateway: ClientModelsSourceDefinition = { id: 'openrouter', digest: 'c'.repeat(64), name: 'OpenRouter', api: 'openai-completions', builtinBaseUrl: 'http://127.0.0.1:4000/api/v1', headerNames: [], models: [], location: { kind: 'direct' }, loopback: true };
+      const { relays: user } = await relays({
+        clientAuth: async () => ({ providers: { openrouter: { type: 'api_key', hasKey: true, flatFee: false } } }),
+        resolveCredential: async () => ({ type: 'api_key', key: 'sk-or' }),
+        relayToken: async () => { throw new Error('a built-in route takes no token'); },
+        relayed: async (asker, ids) => { reported.push([asker, ids]); },
+        local: { mcpServers: async () => [], modelsSource: async () => ({ ...SOURCE, definitions: [...SOURCE.definitions, gateway] }) } as unknown as LocalUserScope,
+      });
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.modelsChanged();
+      expect(reported.at(-1)).toEqual([ASKER, ['mine', 'openrouter']]);
+      await expect(user.credentials('ssh+h1', 'openrouter', FEATURES, ASKER.attachId)).resolves.toEqual({ type: 'api_key', key: 'sk-or' });
+    });
+
+    it('answers no credential while it does not know which ids are its own definitions, and reads them again first', async () => {
+      const resolved: string[] = [];
+      let fail = true;
+      const { relays: user } = await relays({
+        clientAuth: async () => ({ providers: { cloud: { type: 'api_key', hasKey: true, flatFee: false }, openai: { type: 'api_key', hasKey: true, flatFee: false } } }),
+        resolveCredential: async (provider) => { resolved.push(provider); return { type: 'api_key', key: 'sk' }; },
+        local: { mcpServers: async () => [], modelsSource: async () => { if (fail) throw new Error('core down'); return SOURCE; } } as unknown as LocalUserScope,
+      });
+      await expect(user.modelsChanged()).rejects.toThrow('core down');
+      await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      // a user id and a built-in alike: the ask reads the definitions again and fails with that read
+      await expect(user.credentials('ssh+h1', 'cloud', FEATURES)).rejects.toThrow('core down');
+      await expect(user.credentials('ssh+h1', 'openai', FEATURES)).rejects.toThrow('core down');
+      expect(resolved).toEqual([]);
+      fail = false;
+      await expect(user.credentials('ssh+h1', 'cloud', FEATURES)).resolves.toEqual({ type: 'api_key', key: 'sk' });
+      expect(resolved).toEqual(['cloud']);
     });
   });
 });

@@ -485,17 +485,20 @@ export function migrateLegacyEffortValue(model: string, effort: EffortLevel): Ef
   return renames?.[effort] ?? effort;
 }
 
-/** A stored effort setting that `model` supports after its pi rename; `null` for unset, no model or an unsupported level. */
-export function supportedStoredEffort(model: string, stored: string): EffortLevel | null {
+/**
+ * A stored effort setting that `model` supports after its pi rename; `null` for unset, no model or an unsupported level.
+ * `info` is the model's entry, which a caller passes for a model outside the catalog.
+ */
+export function supportedStoredEffort(model: string, stored: string, info: ModelInfo | undefined = DEFAULT_MODELS.find((m) => m.value === model)): EffortLevel | null {
   const parsed = parseEffortLevel(stored);
   if (parsed === null || model === '') return null;
   const effort = migrateLegacyEffortValue(model, parsed);
-  return DEFAULT_MODELS.find((m) => m.value === model)?.supportedEffortLevels?.includes(effort) ? effort : null;
+  return info?.supportedEffortLevels?.includes(effort) ? effort : null;
 }
 
 /** {@link supportedStoredEffort} for a team role, Explore, Background or memory-judge setting, which never runs at `none`. */
-export function supportedRoleEffort(model: string, stored: string): EffortLevel | null {
-  const effort = supportedStoredEffort(model, stored);
+export function supportedRoleEffort(model: string, stored: string, info?: ModelInfo): EffortLevel | null {
+  const effort = supportedStoredEffort(model, stored, info);
   return effort !== null && ROLE_EFFORT_LEVELS.includes(effort) ? effort : null;
 }
 

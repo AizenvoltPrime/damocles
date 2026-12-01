@@ -31,6 +31,7 @@ import { CodecError, decode, encode } from '../../../remote/codec';
 import { FEATURES } from '../../../remote/protocol-version';
 import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
 import { THEMES_FEATURE } from '../../../shared/themes/relay';
+import { WINDOWS_LINKS_FEATURE } from '../../../shared/windows-links';
 import { systemTheme } from '../../../shared/themes/system-theme';
 import { DEFAULT_RENDER_MEDIA, DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_RENDER_CLIENT_ABSENT, DESIGN_RENDER_PREDATES } from '../../../shared/design-render';
 
@@ -350,6 +351,30 @@ describe('core routes', () => {
     expect(older.close).not.toHaveBeenCalled();
     expect(CORE_REQUEST_ROUTES['user.memory.list']).toEqual({ to: 'pinnedClient', needs: 'user.memory.list' });
     expect(MAIN_REQUEST_ROUTES['user.memory.list']).toBe('refused');
+  });
+
+  it('ask user.links.sync only of the client it names and only if its attach listed the feature, and publish that feature to core', async () => {
+    const h = setUp();
+    const features: unknown[] = [];
+    h.core.onMirror('clientFeatures', (patch) => features.push(patch));
+    const request = { clientId: 'device-a', drive: 'c', folder: 'proj' };
+    const older = h.client('connection-1', { clientId: 'device-a' });
+    older.main.serve('user.links.sync', () => ({ digest: 'f'.repeat(64), paths: [] }));
+    await expect(h.core.request('user.links.sync', request)).rejects.toThrow(CLIENT_FEATURE_MISSING);
+    older.detach();
+    const current = h.client('connection-2', { clientId: 'device-a', features: [WINDOWS_LINKS_FEATURE] });
+    const asked: unknown[] = [];
+    current.main.serve('user.links.sync', (params) => {
+      asked.push(params);
+      return { digest: 'f'.repeat(64), paths: ['node_modules/a'] };
+    });
+    expect(await h.core.request('user.links.sync', request)).toEqual({ digest: 'f'.repeat(64), paths: ['node_modules/a'] });
+    expect(asked).toEqual([request]);
+    await flush();
+    expect(features).toContainEqual({ clientId: 'device-a', value: { features: [WINDOWS_LINKS_FEATURE] } });
+    // only this computer's core indexes its drives
+    expect(MAIN_REQUEST_ROUTES['links.relay.sync']).toBe('refused');
+    expect(MAIN_REQUEST_ROUTES['links.relay.release']).toBe('refused');
   });
 
   it("send a remote chat's screenshot and draft capture only to the pinned device, and refuse a client's grant revoke or draft read", () => {
@@ -2534,5 +2559,145 @@ describe('a restored panel whose conversation another panel holds (views.merge)'
     detachB = () => b.detach();
     expect(await merge(h)).toBe(false);
     expect(toCore).toEqual([['view-1', 'viewDetached', { viewKey: joins[0]!['joining'] }], ['view-b', 'disposed', { reason: 'detach' }]]);
+  });
+});
+
+describe('routed endpoint requests', () => {
+  const HANDLE = '0123456789abcdef0123456789abcdef';
+  const open = { target: { definitionId: 'my-llm', suffix: '/chat/completions' }, method: 'POST' as const, headers: [['content-type', 'application/json']] as [string, string][], bodyBytes: 2, purpose: 'model' as const };
+  const DEVICE_OFFLINE = 'ENDPOINT_REFUSED:endpoint-device-offline';
+
+  it('routes user.endpoint only to the pinned client, refuses endpoint.viaHost from a core and endpoint.serve from a client, and takes endpoint.execute only from a client', () => {
+    for (const call of ['open', 'write', 'head', 'read', 'close'] as const) {
+      expect(CORE_REQUEST_ROUTES[`user.endpoint.${call}`]).toMatchObject({ to: 'pinnedClient', needs: 'userModels', absent: DEVICE_OFFLINE });
+      expect(CORE_REQUEST_ROUTES[`endpoint.viaHost.${call}`]).toEqual({ to: 'refused' });
+      expect(MAIN_REQUEST_ROUTES[`endpoint.serve.${call}`]).toBe('refused');
+      expect(MAIN_REQUEST_ROUTES[`endpoint.execute.${call}`]).toBe('modelRequest');
+    }
+    expect(CORE_REQUEST_ROUTES['user.endpoint.open']).toMatchObject({ waitsLost: true });
+    expect(CORE_REQUEST_ROUTES['user.endpoint.read']).not.toHaveProperty('waitsLost');
+    // a streamed reply's hundreds of calls write no daemon log line each; open and close do
+    for (const call of ['write', 'head', 'read'] as const) expect(CORE_REQUEST_ROUTES[`user.endpoint.${call}`]).toMatchObject({ quiet: true });
+    for (const call of ['open', 'close'] as const) expect(CORE_REQUEST_ROUTES[`user.endpoint.${call}`]).not.toHaveProperty('quiet');
+    for (const call of ['relayed', 'token', 'detach'] as const) expect(MAIN_REQUEST_ROUTES[`endpoint.serve.${call}`]).toBe('refused');
+  });
+
+  it('asks exactly the client the request names, never another attached one, and carries the body bytes', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a', features: ['userModels'] });
+    const b = h.client('connection-2', { clientId: 'device-b', features: ['userModels'] });
+    const asked: string[] = [];
+    a.main.serve('user.endpoint.open', ({ target }) => {
+      asked.push(`a ${target.definitionId}`);
+      return { handle: HANDLE };
+    });
+    a.main.serve('user.endpoint.write', ({ data }) => ({ received: data.byteLength }));
+    b.main.serve('user.endpoint.open', () => {
+      asked.push('b');
+      return { handle: HANDLE };
+    });
+    expect(await h.core.request('user.endpoint.open', { clientId: 'device-a', ...open })).toEqual({ handle: HANDLE });
+    expect(await h.core.request('user.endpoint.write', { clientId: 'device-a', handle: HANDLE, offset: 0, data: new Uint8Array([123, 125]) })).toEqual({ received: 2 });
+    expect(asked).toEqual(['a my-llm']);
+    await expect(h.core.request('user.endpoint.open', { clientId: 'device-c', ...open })).rejects.toThrow(DEVICE_OFFLINE);
+  });
+
+  it('refuses a client whose attach did not list userModels, and a core asking main to reach a host', async () => {
+    const h = setUp();
+    h.client('connection-1', { clientId: 'device-a' });
+    await expect(h.core.request('user.endpoint.open', { clientId: 'device-a', ...open })).rejects.toThrow(CLIENT_FEATURE_MISSING);
+    await expect(h.core.request('endpoint.viaHost.open', { ...open, target: { hostId: 'h2', url: 'http://127.0.0.1:8080/v1' } })).rejects.toThrow('not available on this host');
+  });
+
+  it('holds a new request through the client\'s reconnection grace and sends it on the resume', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a', features: ['userModels'] });
+    a.main.serve('user.endpoint.open', () => ({ handle: HANDLE }));
+    a.main.serve('user.endpoint.read', () => ({ data: new Uint8Array(), done: true }));
+    a.lose();
+    let settled = false;
+    const opened = h.core.request('user.endpoint.open', { clientId: 'device-a', ...open }).finally(() => (settled = true));
+    // a call on a request already open does not wait: its device's side of it ended with the loss
+    await expect(h.core.request('user.endpoint.read', { clientId: 'device-a', handle: HANDLE })).rejects.toThrow(DEVICE_OFFLINE);
+    await flush();
+    expect(settled).toBe(false);
+    a.resume();
+    expect(await opened).toEqual({ handle: HANDLE });
+  });
+
+  it('refuses a held request with the device-offline reason once the grace ends, and a request whose client was lost while it answered', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a', features: ['userModels'] });
+    a.main.serve('user.endpoint.read', () => new Promise<never>(() => undefined));
+    const reading = h.core.request('user.endpoint.read', { clientId: 'device-a', handle: HANDLE });
+    await flush();
+    a.lose();
+    await expect(reading).rejects.toThrow(DEVICE_OFFLINE);
+    const opened = h.core.request('user.endpoint.open', { clientId: 'device-a', ...open });
+    await flush();
+    a.detach();
+    await expect(opened).rejects.toThrow(DEVICE_OFFLINE);
+  });
+
+  it('sends endpoint.execute from a client to core as that client\'s work', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a' });
+    const actors: Array<string | undefined> = [];
+    h.core.serve('endpoint.execute.open', () => {
+      actors.push(processActor.current());
+      return { handle: HANDLE };
+    });
+    expect(await a.main.request('endpoint.execute.open', { ...open, target: { url: 'http://127.0.0.1:11434/v1/chat/completions' } })).toEqual({ handle: HANDLE });
+    expect(actors).toEqual(['device-a']);
+    await expect(a.main.request('endpoint.serve.open', { ...open, asker: { hostId: 'h1', attachId: HANDLE } })).rejects.toThrow();
+  });
+
+  it('runs endpoint.execute as its client\'s work without making that client the acting one', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a' });
+    const b = h.client('connection-2', { clientId: 'device-b' });
+    const actors: Array<string | undefined> = [];
+    h.core.serve('endpoint.execute.open', () => ({ handle: HANDLE }));
+    h.core.serve('endpoint.execute.read', () => {
+      actors.push(processActor.current());
+      return { data: new Uint8Array(), done: false };
+    });
+    await a.main.request('catalog.list', { projectKey: '/srv/app', complete: false }).catch(() => undefined);
+    await flush();
+    expect(h.mirrors.actingClient.clientId).toBe('device-a');
+    // device-b only polls a model on this host for a chat of its own
+    await b.main.request('endpoint.execute.open', { ...open, target: { url: 'http://127.0.0.1:11434/v1/chat/completions' } });
+    await b.main.request('endpoint.execute.read', { handle: HANDLE });
+    await flush();
+    expect(actors).toEqual(['device-b']);
+    expect(h.mirrors.actingClient.clientId).toBe('device-a');
+  });
+
+  // another device's chat streams from a model on this host, so a hand-over waits for it
+  it('counts each endpoint.execute request a client holds open in the run registry until its close, the client\'s loss or its detach', async () => {
+    const h = setUp();
+    const a = h.client('connection-1', { clientId: 'device-a' });
+    const b = h.client('connection-2', { clientId: 'device-b' });
+    let next = 0;
+    h.core.serve('endpoint.execute.open', () => ({ handle: (next++).toString(16).padStart(32, '0') }));
+    h.core.serve('endpoint.execute.read', () => ({ data: new Uint8Array(), done: true }));
+    h.core.serve('endpoint.execute.close', () => undefined);
+    const url = { ...open, target: { url: 'http://127.0.0.1:11434/v1/chat/completions' } };
+    const { handle } = await a.main.request('endpoint.execute.open', url);
+    await b.main.request('endpoint.execute.open', url);
+    await b.main.request('endpoint.execute.open', url);
+    expect(h.registry.modelRequests()).toBe(3);
+    expect(h.registry.isEmpty()).toBe(false);
+    await a.main.request('endpoint.execute.read', { handle });
+    expect(h.registry.modelRequests()).toBe(3);
+    await a.main.request('endpoint.execute.close', { handle });
+    expect(h.registry.modelRequests()).toBe(2);
+    b.lose();
+    expect(h.registry.modelRequests()).toBe(0);
+    b.resume();
+    await b.main.request('endpoint.execute.open', url);
+    expect(h.registry.modelRequests()).toBe(1);
+    b.detach();
+    expect(h.registry.modelRequests()).toBe(0);
   });
 });

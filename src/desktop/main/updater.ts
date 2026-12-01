@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { AppUpdater, ProgressInfo, UpdateInfo } from 'electron-updater';
 import type { Disposable } from '../../platform/disposable';
 import type { Memento } from '../../platform/key-value-state';
@@ -55,6 +58,45 @@ export interface UpdaterDeps {
 export function loadAutoUpdater(): AppUpdater {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return (require('electron-updater') as { readonly autoUpdater: AppUpdater }).autoUpdater;
+}
+
+/** electron-updater's cache root (`AppAdapter.getAppCacheDir`). */
+function loadedCacheRoot(): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require('electron-updater/out/AppAdapter') as { readonly getAppCacheDir: () => string }).getAppCacheDir();
+}
+
+/** `getAppCacheDir`'s rule, for when electron-updater's module cannot be loaded. */
+function defaultCacheRoot(env: Readonly<Record<string, string | undefined>>): string {
+  if (process.platform === 'win32') return env['LOCALAPPDATA'] || path.join(os.homedir(), 'AppData', 'Local');
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches');
+  return env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache');
+}
+
+export interface UpdaterCacheDeps {
+  readonly log: (line: string) => void;
+  /** The environment electron-updater reads its cache root from. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** electron-updater's cache root; its own `getAppCacheDir` by default. */
+  readonly cacheRoot?: () => string;
+}
+
+/**
+ * The folder electron-updater downloads an update into and runs its installer from: its cache folder joined with
+ * app-update.yml's `updaterCacheDirName`, else the app's name (`AppUpdater.getOrCreateDownloadHelper`). A cache root that
+ * cannot be read is logged and taken by electron-updater's rule, since the permission gate guards this folder.
+ */
+export async function updaterCacheFolder(resourcesPath: string, appName: string, { log, env, cacheRoot = loadedCacheRoot }: UpdaterCacheDeps): Promise<string> {
+  let root: string;
+  try {
+    root = cacheRoot();
+  } catch (err) {
+    root = defaultCacheRoot(env);
+    log(`[updater] electron-updater's cache folder could not be read (${err instanceof Error ? err.message : String(err)}); using ${root}`);
+  }
+  const config = await readFile(path.join(resourcesPath, 'app-update.yml'), 'utf8').catch(() => '');
+  const dirName = /^updaterCacheDirName:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(config)?.[1];
+  return path.join(root, dirName ?? appName);
 }
 
 // The macOS notice opens this page and nothing else, so the feed's version must be a plain release version.

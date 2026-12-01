@@ -60,3 +60,16 @@ describe.runIf(process.platform === 'win32')('queryDosDevice (win32, fake kernel
     expect(() => query('Z:')).toThrow('QueryDosDeviceW(Z:) failed with Win32 error 5');
   });
 });
+
+describe.runIf(process.platform === 'win32')('queryDosDeviceLater (win32, this computer)', () => {
+  it('answers what QueryDosDeviceW answers for every drive letter and device name, and fails where it fails', async () => {
+    vi.resetModules();
+    const { queryDosDevice, queryDosDeviceLater } = await import('../dos-devices');
+    const letters = Array.from({ length: 26 }, (_, k) => `${String.fromCharCode(65 + k)}:`);
+    for (const name of [...letters, 'c:', 'NUL', 'nul', 'CON', 'PIPE', 'UNC', 'GLOBALROOT', 'Global', 'damocles-no-such-device']) {
+      expect({ name, target: await queryDosDeviceLater(name) }).toEqual({ name, target: queryDosDevice(name) });
+    }
+    expect(() => queryDosDevice('C:\\x')).toThrow('Win32 error');
+    await expect(queryDosDeviceLater('C:\\x')).rejects.toThrow('NTSTATUS');
+  });
+});

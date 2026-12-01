@@ -65,6 +65,8 @@ export interface SwitchResult {
   readonly terminalsClosed: number;
   // the pending damocles --wait requests it answered not connected; absent when none
   readonly cliWaitsEnded?: number;
+  // the model requests other chats had open on the daemon's core, which it cut; absent when none
+  readonly modelRequestsEnded?: number;
   readonly forcedAt?: number;
   // the user confirmed this switch, so its result is always told
   readonly chosen?: true;
@@ -131,19 +133,21 @@ export interface CompatibleDaemon {
   listRuns(): Promise<readonly Run[]>;
   // its pending damocles --wait requests (RemoteConnection.cliWaits)
   cliWaits(): readonly string[];
+  // the model requests clients hold open on its core (RemoteConnection.modelRequests), which hold a switch as agents do
+  modelRequests(): number;
   // the other devices attached to it, this one excluded; undefined from a daemon that does not list its clients
   otherDevices(): number | undefined;
   shutdownWhenIdle(): Promise<void>;
   // answers, then the daemon's core disposes every chat, which aborts its run, ends every terminal, and exits
   shutdownNow(): Promise<void>;
-  // it lists HAND_OVER_FEATURE: its terminals outlive it, so only its chat runs and pending damocles --wait requests hold a
-  // switch back
+  // it lists HAND_OVER_FEATURE: its terminals outlive it, so only its chat runs, pending damocles --wait requests and open
+  // model requests hold a switch back
   readonly handsOver: boolean;
-  // called only when handsOver. idle: it exits once no chat runs and no damocles --wait is pending; now: answers, stops its
-  // chat runs, answers its pending waits not connected and exits
+  // called only when handsOver. idle: it exits once no chat runs and no damocles --wait or model request is pending; now:
+  // answers, stops its chat runs, answers its pending waits not connected and exits
   handOver(when: 'idle' | 'now'): Promise<void>;
-  // only from a daemon that lists HAND_OVER_IF_IDLE_FEATURE: handOver now or idle as the daemon finds its own chat runs and
-  // pending damocles --wait requests as the request arrives, whoever is connected; answers which
+  // only from a daemon that lists HAND_OVER_IF_IDLE_FEATURE: handOver now or idle as the daemon finds its own chat runs,
+  // pending damocles --wait requests and open model requests as the request arrives, whoever is connected; answers which
   handOverIfIdle?(): Promise<'idle' | 'now'>;
 }
 
@@ -186,18 +190,19 @@ export async function adoptCompatibleDaemon(manifest: ServerManifest, daemon: Co
   // a daemon that hands over keeps no terminal from the switch
   const runs = daemon.handsOver ? listed.filter((run) => run.kind === 'chat') : listed;
   const waits = daemon.cliWaits().length;
+  const requests = daemon.modelRequests();
   const others = daemon.otherDevices();
-  const uses = `${runs.length} ${daemon.handsOver ? `agent runs, ${waits} damocles --wait requests` : 'runs'} and ${others ?? 'an unknown number of'} other devices`;
+  const uses = `${runs.length} ${daemon.handsOver ? `agent runs, ${waits} damocles --wait requests, ${requests} model requests` : 'runs'} and ${others ?? 'an unknown number of'} other devices`;
   const required = requiredOf(manifest, daemon.serverVersion) !== undefined;
   const decides = daemon.handsOver && daemon.handOverIfIdle !== undefined;
-  if (runs.length === 0 && waits === 0 && (others === 0 || required)) {
+  if (runs.length === 0 && waits === 0 && requests === 0 && (others === 0 || required)) {
     log(`[update] the daemon of ${daemon.serverVersion} is idle ${others === 0 ? 'with no other device' : `and must switch, with ${others ?? 'an unknown number of'} other devices`}; stopping it for this build of ${manifest.version}${decides ? ' if it is still idle' : ''}`);
     if (!decides) {
       await (daemon.handsOver ? daemon.handOver('now') : daemon.shutdownNow());
       return { outcome: 'replaceNow' };
     }
     if ((await daemon.handOverIfIdle?.()) === 'now') return { outcome: 'replaceNow' };
-    log(`[update] the daemon of ${daemon.serverVersion} has an agent run or a damocles --wait after all; ${required ? 'it exits once idle, or at its deadline' : `it exits once idle, then this build of ${manifest.version} starts`}`);
+    log(`[update] the daemon of ${daemon.serverVersion} has an agent run, a damocles --wait or a model request after all; ${required ? 'it exits once idle, or at its deadline' : `it exits once idle, then this build of ${manifest.version} starts`}`);
     return { outcome: 'switchWhenIdle', runs: listed };
   }
   if (required) {
@@ -224,12 +229,14 @@ export function serverInUseNotice(connection: Pick<RemoteConnection, 'serverVers
 
 /**
  * What Switch now stops, which its confirmation lists: each running agent's title, each terminal's name, each pending damocles
- * --wait's files, the other computers connected (0 when unknown), and whether the terminals outlive the switch.
+ * --wait's files, the open model requests, the other computers connected (0 when unknown), and whether the terminals outlive
+ * the switch.
  */
 export interface SwitchListing {
   readonly agents: readonly string[];
   readonly terminals: readonly string[];
   readonly cliWaits: readonly string[];
+  readonly modelRequests: number;
   readonly otherDevices: number;
   readonly terminalsSurvive: boolean;
 }
@@ -249,10 +256,11 @@ export interface PendingSwitch {
   dispose(): void;
 }
 
-const listingOf = (runs: readonly Run[], cliWaits: readonly string[], otherDevices: number, terminalsSurvive: boolean): SwitchListing => ({
+const listingOf = (runs: readonly Run[], cliWaits: readonly string[], modelRequests: number, otherDevices: number, terminalsSurvive: boolean): SwitchListing => ({
   agents: runs.filter((run) => run.kind === 'chat').map((run) => run.title),
   terminals: runs.filter((run) => run.kind === 'terminal').map((run) => run.title),
   cliWaits,
+  modelRequests,
   otherDevices,
   terminalsSurvive,
 });
@@ -296,7 +304,7 @@ function nextConnect(end: () => void, resumed: () => boolean): { gone(): void; i
 }
 
 export interface CompatibleSwitchDeps {
-  readonly connection: Pick<RemoteConnection, 'serverVersion' | 'features' | 'control' | 'devices' | 'onDevices' | 'onRuns' | 'cliWaits' | 'onLost' | 'onClose' | 'lost'>;
+  readonly connection: Pick<RemoteConnection, 'serverVersion' | 'features' | 'control' | 'devices' | 'onDevices' | 'onRuns' | 'cliWaits' | 'modelRequests' | 'onLost' | 'onClose' | 'lost'>;
   // this app's version
   readonly targetVersion: string;
   // the runs the daemon listed when it was asked (Adopted), so no update counts runs it has not listed
@@ -337,8 +345,11 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
   let retry: { readonly timer: WallTimer; readonly forced: boolean } | undefined;
   let countdown = required !== undefined && Date.now() >= required.deadline - COUNTDOWN_MS;
   let sending: { readonly done: Promise<void>; readonly ifIdle: boolean } | undefined;
-  // the pending damocles --wait requests as the latest runs event listed them, which hold a switch as agents do
+  // the pending damocles --wait requests and open model requests as the latest runs event listed them, which hold a switch as
+  // agents do
   const waits = (): number => connection.cliWaits().length;
+  const requests = (): number => connection.modelRequests();
+  const held = (): number => waits() + requests();
   const next = nextConnect(() => {
     log(`[update] the connect after the daemon of ${connection.serverVersion} went failed; the switch is over`);
     stop();
@@ -354,6 +365,7 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
       targetVersion: deps.targetVersion,
       ...counts(runs),
       ...(waits() > 0 ? { cliWaits: waits() } : {}),
+      ...(requests() > 0 ? { modelRequests: requests() } : {}),
       terminalsSurvive: handsOver,
       ...(otherDevices !== undefined ? { otherDevices } : {}),
       ...(drain !== undefined ? { drainEndsAt: drain.endsAt } : {}),
@@ -386,26 +398,27 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
     for (const subscription of subscriptions) subscription.dispose();
   };
   // The switch itself; forced: the deadline sent it, which nothing confirmed; ifIdle: through handOverIfIdle, so the daemon
-  // makes it only while it finds no chat run and no pending damocles --wait of its own.
+  // makes it only while it finds no chat run, pending damocles --wait or open model request of its own.
   const send = (stopped: readonly Run[], forced: boolean, chosen?: true, ifIdle = false): Promise<void> => {
     // a switch that stops what runs still goes out once the daemon answered an ifIdle one idle
     if (sending?.ifIdle === true && !ifIdle) return sending.done.catch(() => undefined).then(() => (switched ? undefined : send(stopped, forced, chosen)));
     sending ??= { ifIdle, done: (async () => {
       const cliWaitsEnded = waits();
+      const modelRequestsEnded = requests();
       const sent = (): void => {
-        log(`[update] switching from the daemon of ${connection.serverVersion} ${forced ? 'at its deadline' : 'now'}: ${stopping(stopped, handsOver)} runs and ${cliWaitsEnded} damocles --wait requests stop`);
+        log(`[update] switching from the daemon of ${connection.serverVersion} ${forced ? 'at its deadline' : 'now'}: ${stopping(stopped, handsOver)} runs, ${cliWaitsEnded} damocles --wait requests and ${modelRequestsEnded} model requests stop`);
         switched = true;
         endDrain();
         publish();
         const { runningAgents, runningTerminals } = counts(stopped);
-        deps.switched?.({ agentsStopped: runningAgents, terminalsClosed: handsOver ? 0 : runningTerminals, ...(cliWaitsEnded > 0 ? { cliWaitsEnded } : {}), ...(forced ? { forcedAt: Date.now() } : {}), ...(chosen ? { chosen } : {}) });
+        deps.switched?.({ agentsStopped: runningAgents, terminalsClosed: handsOver ? 0 : runningTerminals, ...(cliWaitsEnded > 0 ? { cliWaitsEnded } : {}), ...(modelRequestsEnded > 0 ? { modelRequestsEnded } : {}), ...(forced ? { forcedAt: Date.now() } : {}), ...(chosen ? { chosen } : {}) });
       };
       if (!ifIdle) {
         sent();
         await (handsOver ? handOverNow(connection, log) : shutDownNow(connection, log));
       } else if ((await handOverIfIdle(connection, log, sent)) === 'idle') {
         sending = undefined;
-        log(`[update] not switching the daemon of ${connection.serverVersion}: it has an agent run or a damocles --wait after all`);
+        log(`[update] not switching the daemon of ${connection.serverVersion}: it has an agent run, a damocles --wait or a model request after all`);
         endDrain();
         publish();
       }
@@ -426,8 +439,8 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
     if (over || switched) return;
     connection.control.request('listRuns', {}).then(({ runs: found }) => {
       if (over || switched) return undefined;
-      if (!forced && stopping(found, handsOver) + waits() > 0) {
-        log(`[update] not switching the daemon of ${connection.serverVersion}: it lists a run or a damocles --wait again`);
+      if (!forced && stopping(found, handsOver) + held() > 0) {
+        log(`[update] not switching the daemon of ${connection.serverVersion}: it lists a run, a damocles --wait or a model request again`);
         return take(found);
       }
       log(`[update] ${why}`);
@@ -444,17 +457,17 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
     if (over || switched) return;
     if (next.isGone()) return endDrain();
     if (required !== undefined) {
-      if (stopping(runs, handsOver) + waits() === 0) sendUnasked(`the daemon of ${connection.serverVersion} must switch and runs nothing more`, false);
+      if (stopping(runs, handsOver) + held() === 0) sendUnasked(`the daemon of ${connection.serverVersion} must switch and runs nothing more`, false);
       return;
     }
-    const drains = handsOver && !runs.some((run) => run.kind === 'chat') && waits() === 0 && (otherDeviceCount(connection.devices()) ?? 0) > 0;
+    const drains = handsOver && !runs.some((run) => run.kind === 'chat') && held() === 0 && (otherDeviceCount(connection.devices()) ?? 0) > 0;
     if (drains && drain === undefined) {
       const drainMs = deps.drainMs ?? DRAIN_MS;
-      log(`[update] no agent runs and no damocles --wait on the daemon of ${connection.serverVersion}; the other computers keep it for ${drainMs} ms more`);
+      log(`[update] no agent runs, damocles --wait or model requests on the daemon of ${connection.serverVersion}; the other computers keep it for ${drainMs} ms more`);
       const endsAt = Date.now() + drainMs;
       drain = { endsAt, timer: at(endsAt, () => sendUnasked(`the other computers kept the daemon of ${connection.serverVersion} for ${drainMs} ms`, false)) };
     } else if (!drains && drain !== undefined) {
-      log(`[update] the daemon of ${connection.serverVersion} is no longer drained: an agent runs, a damocles --wait is pending, or no other computer is connected`);
+      log(`[update] the daemon of ${connection.serverVersion} is no longer drained: an agent runs, a damocles --wait or a model request is pending, or no other computer is connected`);
       endDrain();
     }
   };
@@ -503,7 +516,7 @@ export function followCompatibleDaemon(deps: CompatibleSwitchDeps): PendingSwitc
     switchWhenIdle: () => (handsOver ? connection.control.request('handOver', { when: 'idle' }) : connection.control.request('shutdownWhenIdle', {})),
     switchNow: async (options) => {
       const found = (await connection.control.request('listRuns', {})).runs;
-      if (!options?.confirmed && !(await deps.confirm(listingOf(found, connection.cliWaits(), otherDeviceCount(connection.devices()) ?? 0, handsOver)))) return false;
+      if (!options?.confirmed && !(await deps.confirm(listingOf(found, connection.cliWaits(), requests(), otherDeviceCount(connection.devices()) ?? 0, handsOver)))) return false;
       await send(found, false, options?.confirmed ? undefined : true);
       return true;
     },
@@ -681,7 +694,7 @@ export function followOtherProtocolDaemon(deps: OtherProtocolHostDeps): PendingS
     switchNow: async (options) => {
       refuseOutdated();
       const runs = (await daemon.control.request('listRuns', {})).runs;
-      if (!options?.confirmed && !(await deps.confirm(listingOf(runs, [], 0, handsOver)))) return false;
+      if (!options?.confirmed && !(await deps.confirm(listingOf(runs, [], 0, 0, handsOver)))) return false;
       await send(runs, false, options?.confirmed ? undefined : true);
       return true;
     },

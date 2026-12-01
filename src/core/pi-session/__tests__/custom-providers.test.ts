@@ -127,6 +127,50 @@ describe('cheapModelValueForProvider', () => {
   it('never probes a picked-only provider for a value outside the catalog', () => {
     expect(cheapModelValueForProvider('claude-sonnet-4', lookup({ 'github-copilot': ['claude-sonnet-4'] }))).toBeUndefined();
   });
+
+  // Damocles never chooses a model the user only showed, so its chat's Explore default falls back to the first-party cheap model.
+  it('names no cheap model for a shown model of one of pi\'s other providers, or of OpenRouter', () => {
+    const shown = [
+      { value: 'groq/llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B', description: '', origin: { kind: 'piProvider' as const, provider: 'groq', providerName: 'Groq' } },
+      { value: 'openrouter/anthropic/claude-sonnet-4.5', displayName: 'Claude Sonnet 4.5', description: '', piProvider: 'openrouter' as const, piModelId: 'anthropic/claude-sonnet-4.5' },
+    ];
+    const registry = lookup({ groq: ['llama-3.3-70b-versatile'], openrouter: ['anthropic/claude-sonnet-4.5'] });
+    expect(cheapModelValueForProvider('groq/llama-3.3-70b-versatile', registry, shown)).toBeUndefined();
+    expect(cheapModelValueForProvider('openrouter/anthropic/claude-sonnet-4.5', registry, shown)).toBeUndefined();
+  });
+});
+
+describe("pi's other providers and the account key sync", () => {
+  // their keys apply through the user model sync (syncPiProviderKeys); the account sync reacting too would race it
+  it('names no key provider for the secret of one of pi\'s other providers', () => {
+    expect(keyProviderOfSecret('damocles.piProvider.groq/apiKey')).toBeUndefined();
+    expect(keyProviderOfSecret('damocles.piProvider.openrouter/apiKey')).toBeUndefined();
+  });
+
+  it('leaves the runtime key of one of pi\'s other providers alone', async () => {
+    const runtime = {
+      setRuntimeApiKey: vi.fn(async () => {}),
+      removeRuntimeApiKey: vi.fn(async () => {}),
+      registerProvider: vi.fn(),
+      unregisterProvider: vi.fn(),
+      logout: vi.fn(async () => {}),
+      getProviderAuthStatus: (provider: string) => (provider === 'groq' ? { configured: true, source: 'runtime' } : { configured: false }),
+    } as unknown as ModelRuntime;
+    const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-custom-providers-'));
+    try {
+      await syncCustomProviders({
+        modelRuntime: runtime,
+        getSecret: async () => undefined,
+        agentDir,
+        preferApiKey: () => false,
+        sweepMarkerPath: path.join(agentDir, 'swept'),
+        ownAuthFileChange: async (_providers, op) => op(),
+      });
+    } finally {
+      fs.rmSync(agentDir, { recursive: true, force: true });
+    }
+    for (const call of [...vi.mocked(runtime.setRuntimeApiKey).mock.calls, ...vi.mocked(runtime.removeRuntimeApiKey).mock.calls]) expect(call[0]).not.toBe('groq');
+  });
 });
 
 describe('CUSTOM_PROVIDER_DEFS: the OpenRouter and StepFun keys', () => {

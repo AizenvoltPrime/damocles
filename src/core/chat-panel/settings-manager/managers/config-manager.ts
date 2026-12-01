@@ -5,7 +5,8 @@ import type { PermissionHandler } from "../../../permission-handler";
 import type { PanelHost } from "../../../../platform/window-service";
 import type { ExtensionSettings, PermissionMode, AutoCompactConfig, CacheWarmingMode, EffortLevel, TeamRoleSettings } from "../../../../shared/types/settings";
 import type { PostMessageFn } from "../types";
-import { updateConfigAtEffectiveScope, assertEffortSupported, assertRoleEffortSupported, coerceRoleEffortForModel, type SettingWrite } from "../utils";
+import { updateConfigAtEffectiveScope, assertEffortSupported, assertKnownModel, assertRoleEffortSupported, coerceRoleEffortForModel, type SettingWrite } from "../utils";
+import { PiRuntime } from "../../../pi-session/pi-runtime";
 import {
   migrateLegacyModelValue,
   migrateLegacyEffortValue,
@@ -15,7 +16,6 @@ import {
   supportedRoleEffort,
   effortByModelIds,
   ASSET_SOURCE_PRECEDENCES,
-  DEFAULT_MODELS,
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_SUBAGENT_CONCURRENCY,
   SUBAGENT_CONCURRENCY_MAX,
@@ -124,9 +124,9 @@ export class ConfigManager {
 
     // Application scope: read with no folder, since a project file never applies.
     const backgroundModel = migrateLegacyModelValue(config.get<string>(BACKGROUND_MODEL_SETTING, ""));
-    const background = { model: backgroundModel, effort: supportedRoleEffort(backgroundModel, config.get<string>(BACKGROUND_EFFORT_SETTING, "")) };
+    const background = { model: backgroundModel, effort: supportedRoleEffort(backgroundModel, config.get<string>(BACKGROUND_EFFORT_SETTING, ""), PiRuntime.modelInfo(backgroundModel)) };
     const judgeChoice = migrateLegacyModelValue(config.get<string>(MEMORY_JUDGE_SETTING, ""));
-    const judge = { choice: judgeChoice, effort: supportedRoleEffort(judgeChoice, config.get<string>(MEMORY_JUDGE_EFFORT_SETTING, "")) };
+    const judge = { choice: judgeChoice, effort: supportedRoleEffort(judgeChoice, config.get<string>(MEMORY_JUDGE_EFFORT_SETTING, ""), PiRuntime.modelInfo(judgeChoice)) };
 
     const settings: ExtensionSettings = {
       maxBudgetUsd: config.get<number | null>("damocles.maxBudgetUsd", null, folder),
@@ -153,7 +153,7 @@ export class ConfigManager {
       team,
       background,
       judge,
-      explore: readExploreSetting(config),
+      explore: readExploreSetting(config, (value) => PiRuntime.modelInfo(value)),
     };
     this.postMessage(host, {
       type: "settingsUpdate",
@@ -216,9 +216,7 @@ export class ConfigManager {
   }
 
   async handleSetTeamRoleModel(role: TeamRole, model: string, folder: SettingsFolder | undefined): Promise<SettingWrite> {
-    if (model !== '' && !DEFAULT_MODELS.some(m => m.value === model)) {
-      throw new LocalizedError(l("Model \"{0}\" is not a known model", model));
-    }
+    assertKnownModel(model);
     const written = await updateConfigAtEffectiveScope(this.platform, `damocles.team.${role}Model`, model, { folder });
 
     // Reconcile the sibling effort: if the newly-selected model no longer supports
@@ -242,14 +240,12 @@ export class ConfigManager {
 
   /** Background work spans every workspace, so its settings are user-level only (application scope). */
   async handleSetBackgroundModel(model: string): Promise<SettingWrite> {
-    if (model !== "" && !DEFAULT_MODELS.some(m => m.value === model)) {
-      throw new LocalizedError(l("Model \"{0}\" is not a known model", model));
-    }
+    assertKnownModel(model);
     const config = this.platform.settings;
     await config.update(BACKGROUND_MODEL_SETTING, model === "" ? undefined : model, "user");
     // Automatic has no effort, and a picked model keeps only an effort it supports.
     const storedEffort = config.get<string>(BACKGROUND_EFFORT_SETTING, "");
-    if (storedEffort !== "" && supportedRoleEffort(model, storedEffort) === null) {
+    if (storedEffort !== "" && supportedRoleEffort(model, storedEffort, PiRuntime.modelInfo(model)) === null) {
       await config.update(BACKGROUND_EFFORT_SETTING, undefined, "user");
     }
     return { key: BACKGROUND_MODEL_SETTING, home: "user" };
@@ -265,14 +261,14 @@ export class ConfigManager {
 
   /** The Memory judge spans every workspace, so its settings are user-level only (application scope). */
   async handleSetMemoryJudge(choice: string): Promise<SettingWrite> {
-    if (!isKnownMemoryJudgeChoice(choice)) {
+    if (!isKnownMemoryJudgeChoice(choice, PiRuntime.currentUserModels())) {
       throw new LocalizedError(l("\"{0}\" is not a known memory judge", choice));
     }
     const config = this.platform.settings;
     await config.update(MEMORY_JUDGE_SETTING, choice === "" ? undefined : choice, "user");
     // Only a model takes an effort, and it keeps only one it supports.
     const storedEffort = config.get<string>(MEMORY_JUDGE_EFFORT_SETTING, "");
-    if (storedEffort !== "" && supportedRoleEffort(choice, storedEffort) === null) {
+    if (storedEffort !== "" && supportedRoleEffort(choice, storedEffort, PiRuntime.modelInfo(choice)) === null) {
       await config.update(MEMORY_JUDGE_EFFORT_SETTING, undefined, "user");
     }
     return { key: MEMORY_JUDGE_SETTING, home: "user" };
@@ -280,7 +276,7 @@ export class ConfigManager {
 
   async handleSetMemoryJudgeEffort(effort: EffortLevel | null): Promise<SettingWrite> {
     const choice = migrateLegacyModelValue(this.platform.settings.get<string>(MEMORY_JUDGE_SETTING, ""));
-    if (effort !== null && !DEFAULT_MODELS.some(m => m.value === choice)) {
+    if (effort !== null && PiRuntime.modelInfo(choice) === undefined) {
       throw new LocalizedError(l("Only a model chosen as the memory judge takes an effort. Choose a model to set one."));
     }
     assertRoleEffortSupported(choice, effort);

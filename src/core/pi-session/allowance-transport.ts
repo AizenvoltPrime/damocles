@@ -60,7 +60,10 @@ export async function builtinAnthropicTransport(): Promise<AnthropicStreamSimple
   return anthropicMessagesApi().streamSimple;
 }
 
-/** pi's `anthropic` provider on a daemon's core: each request picks its transport by the client it runs for. */
+/**
+ * pi's `anthropic` provider on a daemon's core: each request picks its transport by the client it runs for. The gateway that
+ * client routes Anthropic through reaches the model's address before this (`pinnedBuiltinRoute`).
+ */
 export function allowanceProvider(remote: RemoteHost, builtin: AnthropicStreamSimple, shaped: AnthropicStreamSimple | undefined): ProviderConfig {
   return {
     api: 'anthropic-messages',

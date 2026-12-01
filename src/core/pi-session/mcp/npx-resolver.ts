@@ -2,33 +2,21 @@
  * Lifted from pi-mcp-adapter (MIT). Copyright (c) 2026 Nico Bailon.
  * See THIRD-PARTY-NOTICES.md. Resolves npx/npm-exec invocations to the real binary so a
  * stdio MCP server is not launched under an npm parent process (avoids orphans on kill).
+ * Damocles installs the package into its own packages folder and never runs from npm's shared cache
+ * (docs/invariants.md "MCP client and config sources").
  */
-import {
-  existsSync,
-  readFileSync,
-  realpathSync,
-  readdirSync,
-  statSync,
-  writeFileSync,
-  renameSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  closeSync,
-} from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, extname, resolve, relative, isAbsolute, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stripBom } from '../../config/bom';
 import { runProcess, type SpawnSpec } from '../../process-launcher';
-import { findOnAbsolutePathAsync } from '../../system-tools';
-import { MCP_NPX_CACHE_PATH } from './paths';
-
-// Windows: npm's own `npm.cmd` shim, which the launcher's cross-spawn start runs through cmd.exe, or a Volta-style `npm.exe`.
-const NPM_NAMES = process.platform === 'win32' ? ['npm.cmd', 'npm.exe'] : ['npm'];
+import { findNpm } from '../../npm-config-files';
+import { MCP_NPX_CACHE_PATH, MCP_PACKAGES_DIR } from './paths';
 
 /** The npm CLI from an absolute PATH folder. */
 async function npmStart(args: string[]): Promise<SpawnSpec | undefined> {
-  const npm = await findOnAbsolutePathAsync(NPM_NAMES, process.platform, process.env);
+  const npm = await findNpm();
   return npm === undefined ? undefined : { file: npm, args, crossSpawn: true, windowsHide: true };
 }
 
@@ -38,7 +26,7 @@ async function npmStart(args: string[]): Promise<SpawnSpec | undefined> {
  * `..`, `~`). This gates ONLY the parent-skip optimization: an unsafe spec makes `resolveNpxBinary`
  * return null and the caller (server-manager) launches the user's configured `npx`/`npm` command
  * verbatim — so it does not block execution (running the configured command is by design, bounded by
- * workspace trust-gating). It keeps the cache-glob + realpath bin-resolution path to registry specs only.
+ * workspace trust-gating). It keeps the install into Damocles' packages folder to registry specs only.
  */
 const NPM_PACKAGE_SPEC = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[a-zA-Z0-9._^~>=<|* -]+)?$/;
 
@@ -55,8 +43,35 @@ function isPathInside(child: string, parent: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
-const CACHE_VERSION = 1;
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_VERSION = 2;
+const HOUR_MS = 60 * 60 * 1000;
+// how long an unpinned spec's install is reused before npm installs the spec again
+const CACHE_TTL_MS = 24 * HOUR_MS;
+const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
+const UNUSED_INSTALL_MS = 30 * 24 * HOUR_MS;
+// longer than INSTALL_TIMEOUT_MS, so another process's install in progress is never removed
+const ABANDONED_STAGING_MS = HOUR_MS;
+const STAGING_PREFIX = '.staging-';
+const TRASH_PREFIX = '.trash-';
+const NPM_CACHE_NAME = '.npm-cache';
+const RENAME_ATTEMPTS = 10;
+const RENAME_RETRY_MS = 100;
+// codes Windows gives a rename while a scanner still holds a file npm just wrote
+const RETRIED_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+// an exact version, whose install never changes, so it is reused with no registry check
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION_TEXT = /^[0-9A-Za-z.+-]+$/;
+
+/** npm could not install a package; `stderr` is not enumerable, so `%O` never logs it. */
+export class NpxInstallError extends Error {
+  declare readonly stderr: string;
+
+  constructor(message: string, stderr: string) {
+    super(message);
+    this.name = 'NpxInstallError';
+    Object.defineProperty(this, 'stderr', { value: stderr, enumerable: false });
+  }
+}
 
 interface NpxCacheEntry {
   resolvedBin: string;
@@ -82,43 +97,187 @@ interface ParsedInvocation {
   extraArgs: string[];
 }
 
+interface PackageRequest {
+  /** As npm installs it. */
+  spec: string;
+  name: string;
+  /** The exact version the spec names, if it names one. */
+  pinned?: string;
+}
+
+/**
+ * The program an npx/npm-exec invocation runs, installed into its own folder under `MCP_PACKAGES_DIR`.
+ * Null leaves the invocation to the configured command; an install that fails with no earlier install
+ * to fall back to throws `NpxInstallError`.
+ */
 export async function resolveNpxBinary(command: string, args: string[]): Promise<NpxResolution | null> {
   const parsed =
     command === 'npx' ? parseNpxArgs(args) : command === 'npm' ? parseNpmExecArgs(args) : null;
   if (!parsed) return null;
   if (!isSafePackageSpec(parsed.packageSpec)) return null;
+  const request = packageRequest(parsed.packageSpec);
+  if (!request) return null;
 
+  const root = await packagesRoot();
   const cacheKey = JSON.stringify([command, ...args]);
-  const cache = loadCache();
-  const cached = cache?.entries?.[cacheKey];
+  const cached = (await loadCache())?.entries?.[cacheKey];
+  const held = cached ? await installHolding(cached.resolvedBin, root) : undefined;
 
-  if (cached && Date.now() - cached.resolvedAt < CACHE_TTL_MS && existsSync(cached.resolvedBin)) {
-    // Re-assert cache containment on the hit path too: a tampered cache file must not redirect
-    // execution outside the npm cache (the fresh-resolve path enforces the same check).
-    const cacheDir = await getNpmCacheDir();
-    if (cacheDir && isPathInside(cached.resolvedBin, cacheDir)) {
-      return { binPath: cached.resolvedBin, extraArgs: parsed.extraArgs, isJs: cached.isJs };
+  let entry: NpxCacheEntry;
+  let install: string;
+  if (cached && held && (request.pinned !== undefined || Date.now() - cached.resolvedAt < CACHE_TTL_MS)) {
+    entry = { ...cached, resolvedBin: held.bin };
+    install = held.install;
+  } else {
+    install = await sharedInstall(request, root, held?.install);
+    const resolved = await resolveBin(install, request.name, parsed.binName);
+    if (!resolved) return null;
+    await saveCacheEntry(cacheKey, resolved);
+    entry = resolved;
+  }
+  await markUsed(install);
+  await removeUnused(root, install);
+  return { binPath: entry.resolvedBin, extraArgs: parsed.extraArgs, isJs: entry.isJs };
+}
+
+function packageRequest(packageSpec: string): PackageRequest | null {
+  const spec = packageSpec.trim();
+  const name = extractPackageName(spec);
+  if (!name) return null;
+  const version = spec.slice(name.length + 1).trim();
+  return EXACT_VERSION.test(version) ? { spec, name, pinned: version } : { spec, name };
+}
+
+/** The packages folder, created, as its real path. */
+async function packagesRoot(): Promise<string> {
+  await mkdir(MCP_PACKAGES_DIR, { recursive: true });
+  return realpath(MCP_PACKAGES_DIR);
+}
+
+/** The real path of `bin` and the install folder it lies in, when it lies in one under `root`. */
+async function installHolding(bin: string, root: string): Promise<{ bin: string; install: string } | undefined> {
+  const real = await safeRealpath(bin);
+  if (!real || !isPathInside(real, root)) return undefined;
+  const folder = relative(root, real).split(sep)[0] ?? '';
+  return folder.startsWith('.') ? undefined : { bin: real, install: join(root, folder) };
+}
+
+/** The folder of one install of a package version. */
+function installKey(name: string, version: string): string {
+  return createHash('sha256').update(`${name}@${version}`).digest('hex').slice(0, 16);
+}
+
+function holdsPackage(install: string, name: string): Promise<boolean> {
+  return stat(join(install, 'node_modules', ...name.split('/'), 'package.json')).then((found) => found.isFile(), () => false);
+}
+
+const installing = new Map<string, Promise<string>>();
+
+/** One install per package spec at a time, whichever invocations ask for it. */
+function sharedInstall(request: PackageRequest, root: string, previous: string | undefined): Promise<string> {
+  let pending = installing.get(request.spec);
+  if (pending === undefined) {
+    pending = installPackage(request, root, previous).finally(() => installing.delete(request.spec));
+    installing.set(request.spec, pending);
+  }
+  return pending;
+}
+
+/**
+ * The install folder for `request`: a pinned version's existing one, else a fresh npm install moved into
+ * the folder of the version it installed. `previous` is the spec's install from before, kept when npm fails.
+ */
+async function installPackage(request: PackageRequest, root: string, previous: string | undefined): Promise<string> {
+  if (request.pinned !== undefined) {
+    const known = join(root, installKey(request.name, request.pinned));
+    if (await holdsPackage(known, request.name)) return known;
+  }
+  const staging = join(root, `${STAGING_PREFIX}${process.pid}-${randomUUID()}`);
+  try {
+    await npmInstall(request.spec, staging, root);
+    const version = await installedVersion(staging, request.name);
+    if (version === undefined) throw new NpxInstallError(`Damocles could not install ${request.spec}: npm installed no ${request.name}.`, '');
+    const target = join(root, installKey(request.name, version));
+    await moveInto(staging, target, request.name);
+    return target;
+  } catch (error) {
+    // as npx runs what npm's cache holds when the registry cannot be reached
+    if (previous !== undefined && error instanceof NpxInstallError) return previous;
+    throw error;
+  } finally {
+    await removeQuietly(staging);
+  }
+}
+
+async function npmInstall(spec: string, prefix: string, root: string): Promise<void> {
+  // npm's own cache is any process's to write, so the packages and registry answers an install reads stay in the packages folder
+  const start = await npmStart(['install', '--prefix', prefix, '--cache', join(root, NPM_CACHE_NAME), '--no-save', '--no-audit', '--no-fund', '--update-notifier=false', '--loglevel=error', spec]);
+  if (!start) throw new NpxInstallError(`Damocles could not install ${spec}: npm was not found on PATH.`, '');
+  let output;
+  try {
+    // A timeout kills the tree: npm runs the packages' install scripts underneath it.
+    output = await runProcess({ ...start, cwd: root, stdio: ['ignore', 'ignore', 'pipe'] }, { timeoutMs: INSTALL_TIMEOUT_MS });
+  } catch (error) {
+    throw new NpxInstallError(`Damocles could not install ${spec}: npm did not start (${error instanceof Error ? error.message : String(error)}).`, '');
+  }
+  const stderr = output.stderr.toString('utf8');
+  if (output.exit === null) throw new NpxInstallError(`Damocles could not install ${spec}: npm did not finish within ${INSTALL_TIMEOUT_MS / 60_000} minutes.`, stderr);
+  if (output.exit.code !== 0) throw new NpxInstallError(`Damocles could not install ${spec}: npm exited with code ${output.exit.code ?? output.exit.signal}.`, stderr);
+}
+
+async function installedVersion(install: string, name: string): Promise<string | undefined> {
+  try {
+    const pkg = JSON.parse(stripBom(await readFile(join(install, 'node_modules', ...name.split('/'), 'package.json'), 'utf-8'))) as { version?: unknown };
+    return typeof pkg.version === 'string' && VERSION_TEXT.test(pkg.version) ? pkg.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Renames a finished install into its folder, or keeps the one a concurrent install of that version put there first. */
+async function moveInto(staging: string, target: string, name: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    if (await holdsPackage(target, name)) return;
+    try {
+      await rename(staging, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= RENAME_ATTEMPTS || !RETRIED_RENAME_CODES.has(code)) throw error;
+      await delay(RENAME_RETRY_MS);
     }
   }
+}
 
-  const resolved = resolveFromNpmCache(await getNpmCacheDir(), parsed.packageSpec, parsed.binName);
-  if (resolved) {
-    saveCacheEntry(cacheKey, resolved);
-    return { binPath: resolved.resolvedBin, extraArgs: parsed.extraArgs, isJs: resolved.isJs };
+/** Dates the install as used now, which `removeUnused` reads. */
+async function markUsed(install: string): Promise<void> {
+  const now = new Date();
+  // an install left unmarked is only removed sooner
+  await utimes(install, now, now).catch(() => undefined);
+}
+
+/** Removes the installs no resolution used for `UNUSED_INSTALL_MS`, and what installs that never finished left. */
+async function removeUnused(root: string, keep: string): Promise<void> {
+  const names = await readdir(root).catch(() => [] as string[]);
+  const now = Date.now();
+  for (const name of names) {
+    const folder = join(root, name);
+    if (folder === keep || name === NPM_CACHE_NAME) continue;
+    const age = now - (await stat(folder).then((found) => found.mtimeMs, () => 0));
+    if (name.startsWith(TRASH_PREFIX)) await removeQuietly(folder);
+    else if (name.startsWith(STAGING_PREFIX)) {
+      if (age > ABANDONED_STAGING_MS) await removeQuietly(folder);
+    } else if (age > UNUSED_INSTALL_MS) {
+      // moved aside first, so a removal that stops halfway never leaves part of an install under its key
+      const trash = join(root, `${TRASH_PREFIX}${randomUUID()}`);
+      if (await rename(folder, trash).then(() => true, () => false)) await removeQuietly(trash);
+    }
   }
+}
 
-  await forceNpxCache(parsed.packageSpec);
-  const resolvedAfterInstall = resolveFromNpmCache(await getNpmCacheDir(), parsed.packageSpec, parsed.binName);
-  if (resolvedAfterInstall) {
-    saveCacheEntry(cacheKey, resolvedAfterInstall);
-    return {
-      binPath: resolvedAfterInstall.resolvedBin,
-      extraArgs: parsed.extraArgs,
-      isJs: resolvedAfterInstall.isJs,
-    };
-  }
-
-  return null;
+function removeQuietly(folder: string): Promise<void> {
+  // a later resolution removes what is left
+  return rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
 }
 
 function parseNpxArgs(args: string[]): ParsedInvocation | null {
@@ -210,21 +369,15 @@ function parseNpmExecArgs(args: string[]): ParsedInvocation | null {
   return { packageSpec, binName, extraArgs };
 }
 
-function resolveFromNpmCache(cacheDir: string | null, packageSpec: string, binName?: string): NpxCacheEntry | null {
-  if (!cacheDir) return null;
-
-  const packageName = extractPackageName(packageSpec);
-  if (!packageName) return null;
-
-  const packageDir = findCachedPackageDir(cacheDir, packageName);
-  if (!packageDir) return null;
-
+/** The program `binName` (else the package's default bin) of `packageName` in `install`. */
+async function resolveBin(install: string, packageName: string, binName?: string): Promise<NpxCacheEntry | null> {
+  const nodeModulesDir = join(install, 'node_modules');
+  const packageDir = join(nodeModulesDir, ...packageName.split('/'));
   const packageJsonPath = join(packageDir, 'package.json');
-  if (!existsSync(packageJsonPath)) return null;
 
   let pkg: { bin?: string | Record<string, string>; version?: string } | null = null;
   try {
-    pkg = JSON.parse(stripBom(readFileSync(packageJsonPath, 'utf-8'))) as {
+    pkg = JSON.parse(stripBom(await readFile(packageJsonPath, 'utf-8'))) as {
       bin?: string | Record<string, string>;
       version?: string;
     };
@@ -261,35 +414,18 @@ function resolveFromNpmCache(cacheDir: string | null, packageSpec: string, binNa
 
   if (!binRel) return null;
 
-  const nodeModulesDir = findNodeModulesDir(packageDir);
+  // npm's `.bin` entry is a link to the program on POSIX but a shell-script shim on Windows, so only a link is followed
   const binLink = chosenBinName ? join(nodeModulesDir, '.bin', chosenBinName) : null;
-  let resolvedBin = binLink && existsSync(binLink) ? safeRealpath(binLink) : '';
-  if (!resolvedBin) {
-    resolvedBin = resolve(packageDir, binRel);
-    if (!existsSync(resolvedBin)) return null;
-  }
+  let resolvedBin = binLink && (await isSymlink(binLink)) ? await safeRealpath(binLink) : '';
+  if (!resolvedBin) resolvedBin = await safeRealpath(resolve(packageDir, binRel));
 
-  // The resolved binary (after symlink realpath / `bin` join) must stay within the npm cache, so a
-  // crafted `.bin` symlink or `bin` field with `../` cannot redirect execution outside the cache (L8).
-  if (!isPathInside(resolvedBin, cacheDir)) return null;
+  // A crafted `.bin` link or a `bin` field with `../` must not lead out of the install (L8).
+  if (!resolvedBin || !isPathInside(resolvedBin, install)) return null;
 
-  const isJs = detectJsBinary(resolvedBin);
+  const isJs = await detectJsBinary(resolvedBin);
   const entry: NpxCacheEntry = { resolvedBin, resolvedAt: Date.now(), isJs };
   if (pkg?.version !== undefined) entry.packageVersion = pkg.version;
   return entry;
-}
-
-const FORCE_CACHE_TIMEOUT_MS = 30_000;
-
-async function forceNpxCache(packageSpec: string): Promise<void> {
-  const start = await npmStart(['exec', '--yes', '--package', packageSpec, '--', 'node', '-e', '1']);
-  if (!start) return;
-  try {
-    // A timeout kills the tree: `npm exec` runs the install and the probe `node` underneath it (L6/H1).
-    await runProcess({ ...start, stdio: ['ignore', 'ignore', 'ignore'] }, { timeoutMs: FORCE_CACHE_TIMEOUT_MS });
-  } catch {
-    // Ignore failures; resolution falls back to the original command.
-  }
 }
 
 function buildBinCandidates(packageName: string, explicitBin?: string): string[] {
@@ -332,88 +468,27 @@ function defaultBinName(packageName: string): string {
   return packageName;
 }
 
-function findCachedPackageDir(cacheDir: string, packageName: string): string | null {
-  const npxDir = join(cacheDir, '_npx');
-  if (!existsSync(npxDir)) return null;
-
-  const packagePathParts = packageName.startsWith('@') ? packageName.split('/') : [packageName];
-
-  const candidates = readdirSync(npxDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      const full = join(npxDir, entry.name);
-      const mtime = safeStatMtime(full);
-      return { name: entry.name, mtime };
-    })
-    .sort((a, b) => b.mtime - a.mtime);
-
-  for (const entry of candidates) {
-    const pkgDir = join(npxDir, entry.name, 'node_modules', ...packagePathParts);
-    if (existsSync(join(pkgDir, 'package.json'))) {
-      return pkgDir;
-    }
-  }
-
-  return null;
-}
-
-function findNodeModulesDir(packageDir: string): string {
-  const parts = packageDir.split(sep);
-  const idx = parts.lastIndexOf('node_modules');
-  if (idx >= 0) {
-    return parts.slice(0, idx + 1).join(sep);
-  }
-  return join(packageDir, '..');
-}
-
-function detectJsBinary(binPath: string): boolean {
+async function detectJsBinary(binPath: string): Promise<boolean> {
   const ext = extname(binPath).toLowerCase();
   if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return true;
   try {
-    const fd = openSync(binPath, 'r');
+    const file = await open(binPath, 'r');
     try {
       const buf = Buffer.alloc(256);
-      readSync(fd, buf, 0, 256, 0);
+      await file.read(buf, 0, 256, 0);
       const firstLine = buf.toString('utf-8').split('\n')[0] ?? '';
       return firstLine.startsWith('#!') && firstLine.includes('node');
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   } catch {
     return false;
   }
 }
 
-const NPM_CACHE_DIR_TIMEOUT_MS = 15_000;
-
-// undefined: npm did not answer in time, so the next connect asks again
-let npmCacheDir: Promise<string | null | undefined> | undefined;
-
-/** Asked of npm once per process, unless it did not answer in time. */
-async function getNpmCacheDir(): Promise<string | null> {
-  const asked = (npmCacheDir ??= readNpmCacheDir());
-  const dir = await asked;
-  if (dir === undefined && npmCacheDir === asked) npmCacheDir = undefined;
-  return dir ?? null;
-}
-
-async function readNpmCacheDir(): Promise<string | null | undefined> {
-  if (process.env['NPM_CONFIG_CACHE']) return process.env['NPM_CONFIG_CACHE'];
-  const start = await npmStart(['config', 'get', 'cache']);
-  if (!start) return null;
+async function loadCache(): Promise<NpxCache | null> {
   try {
-    const { exit, stdout } = await runProcess({ ...start, stdio: ['ignore', 'pipe', 'ignore'] }, { timeoutMs: NPM_CACHE_DIR_TIMEOUT_MS });
-    if (exit === null) return undefined;
-    return exit.code === 0 ? stdout.toString('utf8').trim() || null : null;
-  } catch {
-    return null;
-  }
-}
-
-function loadCache(): NpxCache | null {
-  if (!existsSync(MCP_NPX_CACHE_PATH)) return null;
-  try {
-    const raw = JSON.parse(readFileSync(MCP_NPX_CACHE_PATH, 'utf-8'));
+    const raw = JSON.parse(await readFile(MCP_NPX_CACHE_PATH, 'utf-8'));
     if (!raw || typeof raw !== 'object') return null;
     if (raw.version !== CACHE_VERSION) return null;
     if (!raw.entries || typeof raw.entries !== 'object') return null;
@@ -423,42 +498,27 @@ function loadCache(): NpxCache | null {
   }
 }
 
-function saveCacheEntry(key: string, entry: NpxCacheEntry): void {
-  const dir = dirname(MCP_NPX_CACHE_PATH);
-  mkdirSync(dir, { recursive: true });
+// read-merge-writes run one at a time, so two resolutions in this process never drop each other's entry
+let cacheWrites: Promise<void> = Promise.resolve();
 
-  const merged: NpxCache = { version: CACHE_VERSION, entries: {} };
-  try {
-    if (existsSync(MCP_NPX_CACHE_PATH)) {
-      const existing = JSON.parse(readFileSync(MCP_NPX_CACHE_PATH, 'utf-8')) as NpxCache;
-      if (existing && existing.version === CACHE_VERSION && existing.entries) {
-        merged.entries = { ...existing.entries };
-      }
-    }
-  } catch {
-    // Ignore parse errors.
-  }
-
-  merged.entries[key] = entry;
-  // Unique temp name per write so a write can never clobber another's temp file before rename. (The
-  // read-merge-write above is already atomic within a process — saveCacheEntry is fully synchronous.)
-  const tmpPath = `${MCP_NPX_CACHE_PATH}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(merged, null, 2), 'utf-8');
-  renameSync(tmpPath, MCP_NPX_CACHE_PATH);
+function saveCacheEntry(key: string, entry: NpxCacheEntry): Promise<void> {
+  const write = cacheWrites.then(async () => {
+    await mkdir(dirname(MCP_NPX_CACHE_PATH), { recursive: true });
+    const merged: NpxCache = { version: CACHE_VERSION, entries: { ...(await loadCache())?.entries } };
+    merged.entries[key] = entry;
+    // A unique temp name per write, so a write can never clobber another process's temp file before rename.
+    const tmpPath = `${MCP_NPX_CACHE_PATH}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(merged, null, 2), 'utf-8');
+    await rename(tmpPath, MCP_NPX_CACHE_PATH);
+  });
+  cacheWrites = write.catch(() => undefined);
+  return write;
 }
 
-function safeRealpath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return '';
-  }
+function safeRealpath(path: string): Promise<string> {
+  return realpath(path).catch(() => '');
 }
 
-function safeStatMtime(path: string): number {
-  try {
-    return statSync(path).mtimeMs;
-  } catch {
-    return 0;
-  }
+function isSymlink(path: string): Promise<boolean> {
+  return lstat(path).then((found) => found.isSymbolicLink(), () => false);
 }

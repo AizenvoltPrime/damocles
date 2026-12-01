@@ -8,6 +8,7 @@ import { l } from '../../core/l10n';
 import type { PiCodingAgentModule } from '../../core/pi-session/pi-loader';
 import { buildBrowserPiTools } from '../../core/pi-session/tools/browser-tools';
 import { createParityCaptureTool, PARITY_CAPTURE_TOOL } from '../../core/design/parity-capture';
+import { relayedControlRefusal } from '../../core/pi-session/relayed-control-check';
 import type { PanelHost } from '../../platform/window-service';
 import { LocalizedError } from '../../shared/localized-text';
 import { CHAT_BROWSER_SCOPE, FOREIGN_VIEW_NOT_ATTACHED, type BrowserToolAnswer } from '../../shared/remote-user';
@@ -64,6 +65,9 @@ export function createRemoteBrowsers(deps: RemoteBrowsersDeps): RemoteBrowsers {
       if (!definition) throw new Error(`${tool.slice(0, 64)} is not a browser tool`);
       // the target's pi checked the input; it is checked again before it reaches this computer's browser
       if (!Check(definition.parameters, input)) throw new Error(`The input of ${tool} does not match its schema`);
+      // the host's gate judged the input against its own layout; this computer judges it against its own before it runs here
+      const refusal = await relayedControlRefusal(tool, input as Record<string, unknown>, false);
+      if (refusal) return { content: [{ type: 'text', text: refusal.text }], isError: true, ...(refusal.block ? { controlFileBlock: refusal.block } : {}) };
       const result = await definition.execute(`remote-${++calls}`, input as never, signal, undefined, undefined as never);
       // a saved download's path on this computer names the user's account and is no use on the target: its file name stays
       const downloads = join(remoteProfileDir(authority), 'damocles-downloads');

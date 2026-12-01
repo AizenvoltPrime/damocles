@@ -54,9 +54,11 @@ export interface MessageRouterConfig {
   restoreRetryChanged: HandlerDependencies["restoreRetryChanged"];
   webviewPrompts: HandlerDependencies["webviewPrompts"];
   withViewGate: HandlerDependencies["withViewGate"];
+  attachedViews?: HandlerDependencies["attachedViews"];
   worktrees: HandlerDependencies["worktrees"];
   broadcastAccountState: HandlerDependencies["broadcastAccountState"];
   forge?: HandlerDependencies["forge"];
+  huggingFaceUrl?: HandlerDependencies["huggingFaceUrl"];
 }
 
 export class MessageRouter {
@@ -95,9 +97,11 @@ export class MessageRouter {
       restoreRetryChanged: config.restoreRetryChanged,
       webviewPrompts: config.webviewPrompts,
       withViewGate: config.withViewGate,
+      ...(config.attachedViews ? { attachedViews: config.attachedViews } : {}),
       worktrees: config.worktrees,
       broadcastAccountState: config.broadcastAccountState,
       ...(config.forge ? { forge: config.forge } : {}),
+      ...(config.huggingFaceUrl !== undefined ? { huggingFaceUrl: config.huggingFaceUrl } : {}),
     };
     ({ handlers: this.handlers, foreignHandlers: this.foreignHandlers } = createHandlerRegistry(deps));
     this.viewJoin = createViewJoin(deps);

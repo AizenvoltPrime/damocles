@@ -3,6 +3,9 @@ import { defineStore } from 'pinia';
 import type { PendingPermissionInfo } from '@shared/types/permissions';
 import type { PlanApprovalDesignLink } from '@shared/types/design';
 import type { LocalizedText } from '@shared/localized-text';
+import type { ViewText } from '@/composables/useLocalizedText';
+
+export type ControlFileAnswer = 'allowed' | 'rejected';
 
 interface PendingPlanApproval {
   toolUseId: string;
@@ -36,8 +39,11 @@ export const usePermissionStore = defineStore('permission', () => {
   const pendingSkillApproval = ref<PendingSkillApproval | null>(null);
   const approvedPlans = ref<Record<string, ApprovedPlanInfo>>({});
   const pendingSignIns = ref<PendingSignIn[]>([]);
-  // A prompt's approvedStatus after Yes, shown in its place until the next prompt or the user's next message.
-  const approvedStatus = shallowRef<LocalizedText | null>(null);
+  // A prompt's approvedStatus after Yes (or a control-file prompt's rejection after No), shown in its place until the next
+  // prompt or the user's next message.
+  const approvedStatus = shallowRef<ViewText | null>(null);
+  // How the user answered each control-file prompt in this view, which its tool card names; not kept across a reload.
+  const controlFileAnswers = ref<Record<string, ControlFileAnswer>>({});
 
   const currentPermission = computed(() => {
     const entries = Object.values(pendingPermissions.value);
@@ -70,10 +76,17 @@ export const usePermissionStore = defineStore('permission', () => {
     approvedPlans.value = {};
     pendingSignIns.value = [];
     approvedStatus.value = null;
+    controlFileAnswers.value = {};
   }
 
-  function showApprovedStatus(text: LocalizedText) {
-    approvedStatus.value = text;
+  /** Removes an answered prompt and shows what the answer did: its approvedStatus after a Yes that saves no rule, `Rejected.` after No on a control-file prompt. */
+  function settleAnswer(toolUseId: string, approved: boolean, savesRule: boolean) {
+    const pending = pendingPermissions.value[toolUseId];
+    removePermission(toolUseId);
+    if (pending?.controlFile) controlFileAnswers.value = { ...controlFileAnswers.value, [toolUseId]: approved ? 'allowed' : 'rejected' };
+    const allowedOnce = approved && !savesRule ? pending?.approvedStatus : undefined;
+    if (allowedOnce) approvedStatus.value = allowedOnce;
+    else if (pending?.controlFile && !approved) approvedStatus.value = { key: 'permission.controlFile.rejected' };
   }
 
   function clearApprovedStatus() {
@@ -154,8 +167,9 @@ export const usePermissionStore = defineStore('permission', () => {
     addSignIn,
     resolveSignIn,
     approvedStatus,
-    showApprovedStatus,
     clearApprovedStatus,
+    controlFileAnswers,
+    settleAnswer,
     $reset,
   };
 });

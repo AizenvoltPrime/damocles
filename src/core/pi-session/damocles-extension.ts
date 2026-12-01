@@ -19,6 +19,7 @@ import { dispatchToolCall, type DispatchDeps } from './hooks/dispatch';
 import type { HookCommon } from './hooks/payload';
 import { registerTurnEndImagePruning, registerAgentStartImageReconcile } from './context-image-pruning';
 import { registerStoppedToolResultMarker, registerWindDownErrorRecord } from './stopped-tool-result';
+import { clearControlFileBlocks, registerControlFileBlockDetails } from './control-file-blocks';
 import { registerIdentityPromptFold } from './identity-prompt-fold';
 import { registerKnownSecretMasking } from './known-secret-masking';
 import { createToolSearchTool } from './tools/tool-search-tool';
@@ -119,6 +120,7 @@ export function createDamoclesExtensionFactory(
     // Nested sessions register both in `subagents/subagent-extension-factory.ts`.
     registerStoppedToolResultMarker(pi);
     registerWindDownErrorRecord(pi);
+    registerControlFileBlockDetails(pi);
     // Only the main chat's transcript carries `MODEL_SECTION`; an agent inherits the parent's prompt without it (`inheritedParentPrompt`).
     registerIdentityPromptFold(pi);
 
@@ -198,9 +200,11 @@ export function createDamoclesExtensionFactory(
     // logs. Accepted: it self-heals on the next successful reload and costs one stale menu line, not a
     // broken tool. If ever observed, the fix is idempotent re-attachment from `session_start`, guarded
     // on `detachInstance === undefined`.
-    pi.on('session_shutdown', () => {
+    pi.on('session_shutdown', (event, ctx) => {
       detachInstance?.();
       detachInstance = undefined;
+      // a reload keeps the session, so only the other reasons end its control-file block records
+      if (event.reason !== 'reload') clearControlFileBlocks(ctx.sessionManager.getSessionId());
     });
 
     pi.on('tool_call', async (event, ctx) => {
@@ -217,7 +221,7 @@ export function createDamoclesExtensionFactory(
           ? buildPreToolUseGate(hookDispatch, ctx, panel, preToolUseContextStash)
           : undefined;
       try {
-        return await runPermissionGate(event, panel, ctx.signal, null, preToolUse);
+        return await runPermissionGate(event, panel, ctx.signal, null, preToolUse, { id: sessionId });
       } catch (err) {
         log('[DamoclesExtension] permission gate threw for %s: %O', event.toolName, err);
         return gateErrorFallback();

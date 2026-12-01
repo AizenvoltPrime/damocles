@@ -5,6 +5,7 @@ import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING } from '../../../shared/remote-user';
 import type { RelayedServedFile } from '../../../shared/served-file-url';
 import { TOOL_BROWSER_REQUEST_INPUT } from '../../../shared/tool-names';
+import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
 import { SERVED_FILES_CLIENT_TOO_OLD, SERVED_FOLDERS_CLIENT_TOO_OLD, type ChatServedFiles } from '../../browser/served-files';
 
 // the tools whose file:// address names a root file the client serves
@@ -45,7 +46,12 @@ export function relayedBrowserTools(definitions: readonly ToolDefinition[], remo
         if (served && err instanceof Error && err.message === CLIENT_FEATURE_MISSING) return failed(served.kind === 'folder' ? SERVED_FOLDERS_CLIENT_TOO_OLD : SERVED_FILES_CLIENT_TOO_OLD);
         throw err;
       }
-      return { content: answer.content.map((block) => ({ ...block })), details: undefined, ...(answer.isError === true ? { isError: true } : {}) } as AgentToolResult<undefined>;
+      const block = answer.controlFileBlock;
+      return {
+        content: answer.content.map((part) => ({ ...part })),
+        details: block === undefined ? undefined : { [CONTROL_FILE_BLOCK_DETAIL_KEY]: block },
+        ...(answer.isError === true ? { isError: true } : {}),
+      } as AgentToolResult<undefined>;
     },
   }) as ToolDefinition);
 }

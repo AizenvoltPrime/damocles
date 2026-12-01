@@ -12,11 +12,13 @@ import HostCard from '../overlay/components/HostCard.vue';
 import InstallFolderField from '../overlay/components/InstallFolderField.vue';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
 import { failureText, hostNotices, refusalText } from '../overlay/connect-text';
-import en from '../locales/en.json' with { type: 'json' };
-import el from '../locales/el.json' with { type: 'json' };
 import { breadcrumbs, childPath } from '../overlay/remote-paths';
 import { shellI18n } from '../i18n';
+import { addSettingsMessages } from '../overlay/settings/settings-messages';
 import { FakeResizeObserver, contentName, fakeOverlayApi, opened, type FakeOverlayApi } from './fakes';
+
+// the overlay's catalogs, connectFailure among them, as its page merges them at start
+addSettingsMessages();
 
 const mounted: VueWrapper[] = [];
 const track = <T extends VueWrapper>(wrapper: T): T => {
@@ -155,7 +157,7 @@ describe('step timeline', () => {
   it('localizes every failure code main sends, and a changed host key offers no retry', () => {
     for (const code of ['glibcTooOld', 'timedOut', 'permissionDenied', 'hashMismatch', 'handshakeFailed'] as const) {
       const wrapper = mountTimeline(step({ step: 'failed', failure: { code, params: { found: '2.17', needed: '2.28' } } }));
-      expect(wrapper.get('[role="alert"]').text()).not.toContain('remote.failure');
+      expect(wrapper.get('[role="alert"]').text()).not.toContain('connectFailure');
     }
     const glibc = mountTimeline(step({ step: 'failed', visited: ['connecting', 'authenticating', 'checking'], failure: { code: 'glibcTooOld', params: { found: '2.17', needed: '2.28' } } }));
     expect(glibc.get('[role="alert"]').text()).toBe('prod runs glibc 2.17. Damocles needs 2.28 or newer.');
@@ -1364,10 +1366,12 @@ describe('connect texts', () => {
   it('has an en and el text for every failure code main sends, and the same remote keys in both', () => {
     for (const locale of ['en', 'el'] as const) {
       shellI18n.global.locale.value = locale;
-      for (const code of [...SSH_FAILURE_CODES, 'handshakeFailed'] as const) expect(shellI18n.global.te(`remote.failure.${code}`), `${locale} ${code}`).toBe(true);
+      for (const code of [...SSH_FAILURE_CODES, 'handshakeFailed'] as const) expect(shellI18n.global.te(`connectFailure.${code}`), `${locale} ${code}`).toBe(true);
     }
     shellI18n.global.locale.value = 'en';
-    expect(keys(el.remote).sort()).toEqual(keys(en.remote).sort());
+    // the overlay's catalogs, the shell's remote keys with the webview's merged in (the merge writes into the imported en)
+    const remote = (locale: 'en' | 'el'): unknown => (shellI18n.global.getLocaleMessage(locale) as { remote: unknown }).remote;
+    expect(keys(remote('el')).sort()).toEqual(keys(remote('en')).sort());
   });
 
   it('gives a reason that changes what the user does its own text', () => {

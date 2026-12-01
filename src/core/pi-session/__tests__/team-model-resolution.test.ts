@@ -70,7 +70,7 @@ function deps(overrides: Partial<TeamModelDeps>): TeamModelDeps {
     preferApiKey: false,
     activeModel: ANTHROPIC_ACTIVE,
     claudeAuthMode: 'allowance',
-    supportedModels: piSupportedModels(),
+    modelInfo: (value) => piSupportedModels().find((m) => m.value === value),
     flatFeeKeyProviders: new Set(),
     roleSettings: roles({}),
     ...overrides,
@@ -117,6 +117,14 @@ describe('resolveRoleModel — configured slots', () => {
     expect(res.error).toContain('damocles.team.leadModel');
     expect(res.error).toContain('claude-sonnet-5-5');
   });
+
+  it('asks for an API key, not a sign-in, when a configured model\'s provider takes only a key', () => {
+    const d = deps({
+      registry: { ...mockRegistry({ anthropicAuthed: true, openaiResolves: false, deepseekResolves: true }), hasConfiguredAuth: (provider) => provider === 'anthropic' },
+      roleSettings: roles({ reviewer: { model: 'deepseek-v4-pro', effort: null } }),
+    });
+    expect(resolveRoleModel('reviewer', d).error).toBe('Team role "reviewer" is configured to model "deepseek-v4-pro" (damocles.team.reviewerModel), but its provider has no API key. Add an API key for that provider or change the setting.');
+  });
 });
 
 describe('resolveRoleModel — unset slots (the active model)', () => {
@@ -143,6 +151,14 @@ describe('resolveRoleModel — unset slots (the active model)', () => {
     // The agent card shows the curated display name, not the raw value ("claude-opus-5-5").
     expect(res.modelLabel).toBe('Opus 5.5');
     expect(res.thinkingLevel).toBeUndefined();
+  });
+
+  it('asks for an API key when the chat\'s model\'s provider takes only a key', () => {
+    const d = deps({
+      registry: { ...mockRegistry({ anthropicAuthed: true, openaiResolves: false, deepseekResolves: true }), hasConfiguredAuth: (provider) => provider === 'anthropic' },
+      activeModel: 'deepseek-v4-pro',
+    });
+    expect(resolveRoleModel('lead', d).error).toBe('Team role "lead" cannot run: this chat\'s model, DeepSeek V4 Pro, has no API key. Pick another model for the chat, or set damocles.team.leadModel.');
   });
 
   it('(c) unset → blocks the role when the chat has no model pi serves', () => {
@@ -373,7 +389,7 @@ describe('resolveRoleModel dollar billing', () => {
     expect(res.dollarBilled).toBe(true);
     const account = buildAccountInfo({
       modelValue: OPENAI_ACTIVE,
-      modelInfo: d.supportedModels.find((m) => m.value === OPENAI_ACTIVE),
+      modelInfo: d.modelInfo(OPENAI_ACTIVE),
       claudeAuthMode: d.claudeAuthMode,
       openaiAuthStatus: openai,
       preferApiKey: false,

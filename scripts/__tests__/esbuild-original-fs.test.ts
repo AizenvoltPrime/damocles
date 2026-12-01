@@ -149,6 +149,8 @@ describe('the original-fs redirect', () => {
     expect(importers).toEqual([
       'src/core/config/read-contributed-configuration.ts',
       'src/core/pi-session/session-store/meta-index/worker.ts',
+      // pi's models.json schema, packed with pi under node_modules
+      'src/core/pi-session/user-models/validate.ts',
       // the built-in example themes, packed under dist/desktop-shell/themes
       'src/core/themes/builtins.ts',
       // dist/cli.js reads the app's package.json and l10n bundle inside app.asar

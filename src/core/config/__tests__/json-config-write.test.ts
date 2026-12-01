@@ -63,6 +63,21 @@ describe('writeJsonConfig failures', () => {
     expect(siblings(file)).toEqual(['settings.json']);
   });
 
+  it('runs beforeRename on the written temp file while the target still holds its old text, and lands nothing when it throws', async () => {
+    const file = path.join(dir, 'models.applied.json');
+    fs.writeFileSync(file, '{}');
+    const seen: [string, string, string][] = [];
+    await writeJsonConfig(file, () => '{"a":1}', {
+      beforeRename: async (temp) => void seen.push([path.basename(temp), fs.readFileSync(temp, 'utf8'), fs.readFileSync(file, 'utf8')]),
+    });
+    expect(seen).toEqual([[`models.applied.json.${process.pid}.tmp`, '{"a":1}', '{}']]);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"a":1}');
+    const failed = writeJsonConfig(file, () => '{"b":2}', { beforeRename: async () => Promise.reject(new Error('icacls failed')) });
+    await expect(failed).rejects.toMatchObject({ stage: 'write' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"a":1}');
+    expect(siblings(file)).toEqual(['models.applied.json']);
+  });
+
   it('removes its temp file when the rename fails', async () => {
     const file = path.join(dir, 'settings.json');
     fs.writeFileSync(file, '{}');

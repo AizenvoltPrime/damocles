@@ -7,6 +7,7 @@ import { setEndedLeaseHolders } from '../../core/pi-session/session-store/sessio
 import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from '../../core/process-launcher';
 import { createWalkHost, installWalkHost, startWalkChild } from '../../core/search-walk';
 import { createThreadDiffService, installDiffService } from '../../core/diff';
+import { disposeLinkIndex } from '../../core/link-index';
 import { heldRepoLocksReleased } from '../../core/pi-session/checkpoints';
 import { tempFoldersSettled } from '../../core/worktrees/create';
 import type { Disposable } from '../../platform/disposable';
@@ -94,6 +95,7 @@ async function start(port: ParentChannel): Promise<void> {
   }
   owned.push(installProxyDispatcher({ resolveProxy: (url) => platform.resolveProxy(url), onResume: (listener) => endpoint.onEvent('power.resume', listener) }, idleTimeoutMs, (line) => log(line)));
   installPlatform(platform);
+  owned.push({ dispose: () => disposeLinkIndex(platform) });
   // Source control's Git log (D36); every git call of the app runs here, so this process is its one writer.
   const gitLog = logSinks.create('Git');
   const scm = startCoreScm(platform, gitLog, (line) => log(line));

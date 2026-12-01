@@ -22,8 +22,10 @@ export const OUTPUT = join(ROOT, 'src', 'shared', 'generated', 'settings-schema.
 // JSON Schema keywords copied from a contributed property; each must mean the same to Monaco's JSON service.
 const KEPT_KEYWORDS = new Set([
   'type', 'default', 'enum', 'enumDescriptions', 'description', 'markdownDescription',
-  'minimum', 'maximum', 'items', 'properties', 'additionalProperties', 'anyOf', 'required', 'pattern', 'patternErrorMessage',
+  'minimum', 'maximum', 'items', 'properties', 'additionalProperties', 'anyOf', 'required', 'pattern', 'patternErrorMessage', 'examples',
 ]);
+// A VS Code command link does nothing in the desktop JSON editor, so a markdownDescription holding one gives way to the plain description.
+const commandLinked = (text: unknown): boolean => typeof text === 'string' && /\]\(command:/.test(text);
 // VS Code settings-editor keywords with no JSON Schema meaning for a file on disk.
 const DROPPED_KEYWORDS = new Set(['scope', 'enumItemLabels', 'order', 'ignoreSync']);
 
@@ -77,6 +79,8 @@ function toSchema(property: object, key: string, nls: Nls): Schema {
       if (!Array.isArray(value)) throw new Error(`${key}.anyOf must be a list`);
       const subs: readonly unknown[] = value;
       schema.anyOf = subs.map((sub, index) => toSchema(objectAt(sub, `${key}.anyOf[${index}]`), `${key}.anyOf[${index}]`, nls));
+    } else if (keyword === 'markdownDescription' && commandLinked(localize(value, nls))) {
+      if (!Object.hasOwn(property, 'description')) throw new Error(`${key}: a markdownDescription with a command link needs a plain description`);
     } else {
       schema[keyword] = localize(value, nls);
     }

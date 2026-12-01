@@ -4,6 +4,7 @@ import type { ModelInfo, EffortLevel, TeamRole } from '../../shared/types/settin
 import type { OpenAIAuthStatus } from './openai-auth';
 import { resolvePiModel, piModelToModelInfo, effortToPiThinking, notInPlanClause, type ModelLookup } from './pi-models';
 import { modelDollarBilled } from './account-billing';
+import { takesOnlyKey } from './provider-account';
 import { ROLE_EFFORT_LEVELS } from '../../shared/types/constants';
 import { modelLabel } from '../../shared/model-vendor';
 
@@ -56,8 +57,8 @@ export interface TeamModelDeps {
   activeModel: string;
   /** The Claude auth mode (`PiRuntime.getClaudeAuthStatus().mode`). Decides billing for Anthropic models. */
   claudeAuthMode: string;
-  /** The curated model catalog — `piSupportedModels()`. Source of `supportedEffortLevels` per model. */
-  supportedModels: readonly ModelInfo[];
+  /** A model value's info (`PiRuntime.modelInfoFor`): its billing, label and `supportedEffortLevels`. */
+  modelInfo: (value: string) => ModelInfo | undefined;
   /** Key providers whose applied key bills a flat subscription (`PiRuntime.flatFeeKeyProviders()`). */
   flatFeeKeyProviders: ReadonlySet<string>;
   /** The user's per-role model/effort settings (read fresh from vscode config by the caller). */
@@ -79,8 +80,8 @@ function labelFor(model: Model<Api> | undefined, value: string): string {
 /** The catalog display name for a model value (falls back to the raw value when it is not curated). Used
  *  for the agent-card label when no pi `Model` resolved (an unauthed slot), so the card shows "Opus 5.5"
  *  rather than the raw "claude-opus-5-5". */
-function catalogLabel(value: string, supportedModels: readonly ModelInfo[]): string {
-  const info = supportedModels.find((m) => m.value === value);
+function catalogLabel(value: string, modelInfo: TeamModelDeps['modelInfo']): string {
+  const info = modelInfo(value);
   return info ? modelLabel(info) : value;
 }
 
@@ -91,11 +92,11 @@ function catalogLabel(value: string, supportedModels: readonly ModelInfo[]): str
 function resolveActive(role: TeamRole, deps: TeamModelDeps): Omit<ResolvedTeamModel, 'dollarBilled'> {
   const res = resolvePiModel(deps.activeModel, deps.registry, deps.openai, deps.preferApiKey);
   if (res.model && res.authed) return { model: res.model, modelLabel: labelFor(res.model, deps.activeModel) };
-  const label = catalogLabel(deps.activeModel, deps.supportedModels);
+  const label = catalogLabel(deps.activeModel, deps.modelInfo);
   const cause = res.model && res.notInPlan
     ? `${notInPlanClause(res.model)}, this chat's model.`
     : res.model
-      ? `this chat's model, ${label}, is not signed in.`
+      ? `this chat's model, ${label}, ${takesOnlyKey(res.model.provider) ? 'has no API key' : 'is not signed in'}.`
       : `this chat has no model it can run.`;
   return { modelLabel: label, error: `Team role "${role}" cannot run: ${cause} Pick another model for the chat, or set ${ROLE_SETTING_KEY[role]}.` };
 }
@@ -109,9 +110,9 @@ function resolveActive(role: TeamRole, deps: TeamModelDeps): Omit<ResolvedTeamMo
 function resolveThinkingLevel(
   resolvedValue: string,
   effort: EffortLevel | null,
-  supportedModels: readonly ModelInfo[],
+  modelInfo: TeamModelDeps['modelInfo'],
 ): ThinkingLevel | undefined {
-  const info = supportedModels.find((m) => m.value === resolvedValue);
+  const info = modelInfo(resolvedValue);
   const supported = (level: EffortLevel | null | undefined): EffortLevel | null =>
     level && ROLE_EFFORT_LEVELS.includes(level) && info?.supportedEffortLevels?.includes(level) ? level : null;
   const level = supported(effort) ?? supported(info?.defaultEffort);
@@ -145,17 +146,19 @@ export function resolveRoleModel(role: TeamRole, deps: TeamModelDeps): ResolvedT
       }
       const cause = !res.model
         ? 'that model is not available. Change the setting to a supported model.'
-        : 'its provider is not signed in. Sign in to that provider or change the setting.';
+        : takesOnlyKey(res.model.provider)
+          ? 'its provider has no API key. Add an API key for that provider or change the setting.'
+          : 'its provider is not signed in. Sign in to that provider or change the setting.';
       return {
         dollarBilled: billed,
         error: `Team role "${role}" is configured to model "${setting.model}" (${ROLE_SETTING_KEY[role]}), but ${cause}`,
       };
     }
     const base: ResolvedTeamModel = { model: res.model, modelLabel: labelFor(res.model, setting.model), dollarBilled: billed };
-    return withThinking(base, resolveThinkingLevel(setting.model, setting.effort, deps.supportedModels));
+    return withThinking(base, resolveThinkingLevel(setting.model, setting.effort, deps.modelInfo));
   }
 
   const base: ResolvedTeamModel = { ...resolveActive(role, deps), dollarBilled: billed };
   if (base.error) return base;
-  return withThinking(base, resolveThinkingLevel(deps.activeModel, setting.effort, deps.supportedModels));
+  return withThinking(base, resolveThinkingLevel(deps.activeModel, setting.effort, deps.modelInfo));
 }

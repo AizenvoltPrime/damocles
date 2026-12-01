@@ -8,6 +8,7 @@ import { readProviderSignIns } from "../../../pi-session/provider-auth";
 import { CLASSIFIER_ENV_KEYS, CLASSIFIER_PROVIDERS, classifierCredential, classifierModelOf, memoryJudgeOf, pickClassifierModel } from "../../../pi-session/classifier-model";
 import { OPENAI_API_KEY_SECRET, openaiAuthStatus, readOpenAIAuthFromDisk, readPreferOpenAIApiKey } from "../../../pi-session/openai-auth";
 import { PI_AGENT_DIR } from "../../../pi-session/agent-dir";
+import { splitUserModelValue } from "../../../pi-session/pi-models";
 import { MEMORY_JUDGE_SETTING, forcedClassifierOf, isKnownMemoryJudgeChoice } from "../../../../shared/memory-judge";
 import { migrateLegacyModelValue } from "../../../../shared/types/constants";
 import type { ExtensionToWebviewMessage } from "../../../../shared/types/messages";
@@ -55,8 +56,9 @@ export async function memoryJudgeStatus(platform: Platform): Promise<Extract<Ext
   const choice = migrateLegacyModelValue(platform.settings.get<string>(MEMORY_JUDGE_SETTING, ""));
   const forced = forcedClassifierOf(choice);
   let memoryJudge: MemoryJudge = { kind: "unknown" };
-  if (!isKnownMemoryJudgeChoice(choice)) {
-    memoryJudge = memoryJudgeOf(null, null, [], { choice, reason: "unrecognized" });
+  if (!isKnownMemoryJudgeChoice(choice, PiRuntime.currentUserModels())) {
+    // a user model's value is known only once pi has listed the user's models, so until then the judge stays unknown
+    if (splitUserModelValue(choice) === undefined) memoryJudge = memoryJudgeOf(null, null, [], { choice, reason: "unrecognized" });
   } else if (choice === "") {
     const classifier = pickClassifierModel(({ provider }) => classifierCredentials[provider] === "ok");
     if (classifier) memoryJudge = memoryJudgeOf(classifier, null);

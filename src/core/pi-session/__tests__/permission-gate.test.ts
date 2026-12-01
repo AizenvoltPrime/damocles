@@ -21,6 +21,11 @@ vi.mock('../../dos-devices', async (importOriginal) => {
       if (answer instanceof Error) throw answer;
       return answer ?? actual.queryDosDevice(name);
     },
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => {
+      const answer = dosDevices.get(name);
+      if (answer instanceof Error) throw answer;
+      return answer ?? actual.queryDosDeviceLater(name);
+    },
   };
 });
 // A settings file's injected network-rule check failure, which the permission reader takes as the file being unreadable.
@@ -975,7 +980,7 @@ describe('nested gate — MCP auto-allow vs. approval (criterion 10)', () => {
     // stays green — which is the pair that makes the regression legible instead of merely failing.
     const canUseTool = vi.fn(async (): Promise<PermissionResult> => ({ behavior: 'allow', updatedInput: {} }));
     const ctx: GatePermissionContext = {
-      permissionHandler: { canUseTool, decide: vi.fn(() => 'allow' as const), matchRule: vi.fn(async () => null) } as unknown as GatePermissionContext['permissionHandler'],
+      permissionHandler: { canUseTool, decide: vi.fn(() => 'allow' as const), matchRule: vi.fn(async () => null), sessionCwd: () => process.cwd() } as unknown as GatePermissionContext['permissionHandler'],
       isPlanMode: () => false,
       shellCancel: new ShellCancelStore().forContext(() => undefined),
     };

@@ -27,7 +27,7 @@ import { addHost, control, expect, openRemoteFolder, remoteEnv, remoteProjectKey
 import { chatShowing, occurrences, stubOAuth, targetCoreLog, targetSessions } from './support/remote-runs';
 import { proxiedSecondDevice, secondDevice, type ProxiedDevice } from './support/second-device';
 import { TARGET_HOME, type SshdFixture } from './support/sshd';
-import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { newRemoteChat, routeToStub, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
 // each device's stub ChatGPT sign-in: its first token, valid well past the test
@@ -88,12 +88,13 @@ async function hostCardOf(app: ElectronApplication): Promise<Locator> {
 test('two devices on one target follow the same streaming chat, each send shows on both and bills its own device\'s sign-in, the lease keeps one writer, a device\'s deny rule governs only its own turns, and each host card names the other device', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(other.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(other.home, stub);
     // the second device alone denies the command; the target allows it for everyone
     mergeJson(path.join(other.home.damoclesDir, 'settings.json'), { permissions: { deny: [`Bash(${DENIED})`] } });
     await fixture.sh(`mkdir -p ${TARGET_HOME}/.claude && cat > ${TARGET_HOME}/.claude/settings.json`, 'dev', JSON.stringify({ permissions: { allow: [`Bash(${DENIED})`] } }));
@@ -176,7 +177,7 @@ test('two devices on one target follow the same streaming chat, each send shows 
 test('a conversation another device holds, resumed on this device, shows on this device and leaves the other device where it was', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
@@ -232,12 +233,13 @@ test('a chat two devices show opens on both after the server\'s engine restarts,
   test.setTimeout(600_000);
   const HELD_ELSEWHERE = 'This conversation is already open in another panel.';
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(other.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(other.home, stub);
     const first = (await launch({ env: remoteEnv(ssh, mirror) })).app;
     await stubOAuth(first, 'alice', TOKEN_MS);
     const { hostId, key } = await connect(first);
@@ -475,12 +477,13 @@ async function nothingOpenedThere(app: ElectronApplication, selected: string | u
 test('the main chat\'s result card on one device opens the preview of a design only another device shows on the first device, never on the other', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(other.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(other.home, stub);
     const first = (await launch({ env: remoteEnv(ssh, mirror) })).app;
     await stubOAuth(first, 'alice', TOKEN_MS);
     const { hostId, key } = await connect(first);
@@ -513,12 +516,13 @@ test('the main chat\'s result card on one device opens the preview of a design o
 test('a screen\'s code tab on one device opens the preview of a design only another device shows on the first device, never on the other', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID, 'damocles.desktop.terminal.defaultProfile': 'bash', 'damocles.desktop.terminal.confirmOnKill': 'never' });
     writeUserSettings(other.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(other.home, stub);
     const first = (await launch({ env: remoteEnv(ssh, mirror) })).app;
     const { hostId } = await connect(first);
     const secondDesktop = await other.launch();
@@ -697,6 +701,7 @@ async function designMadeElsewhere(fixture: SshdFixture, mirror: Pick<ReleaseMir
   let failed = true;
   try {
     writeUserSettings(maker.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(maker.home, stub);
     const desktop = await maker.launch();
     await signIn(desktop.app, 'carol');
     const { key } = await connect(desktop.app);
@@ -719,12 +724,13 @@ const designSessionFile = (fixture: Pick<SshdFixture, 'sh'>): Promise<string> =>
 test('a closed design chat that a device\'s turn reopens opens on that device alone: held while its link is down, opened once it is back, and past the expiry nowhere, the stored chat intact', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const proxiedA = await proxiedSecondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(proxiedA.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(proxiedA.home, stub);
     // Device B stays connected throughout; device A, behind the proxy, shows the main chat, whose agent reopens the design.
     const deviceB = (await launch({ env: remoteEnv(ssh, mirror) })).app;
     await designMadeElsewhere(fixture, mirror, stub, testInfo);
@@ -791,12 +797,13 @@ test('a closed design chat that a device\'s turn reopens opens on that device al
 test('core\'s notice for a device\'s work shows on that device alone: held while its link is down, shown once it is back, and past the expiry dropped and logged', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const proxiedA = await proxiedSecondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(proxiedA.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(proxiedA.home, stub);
     // the main chat is closed on every device, so a finished version reaches it as a notice to the device whose turn made it
     const deviceB = (await launch({ env: remoteEnv(ssh, mirror) })).app;
     const folder = await designMadeElsewhere(fixture, mirror, stub, testInfo);

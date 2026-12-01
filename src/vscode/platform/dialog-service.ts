@@ -41,6 +41,14 @@ export function createVsCodeDialogService(): DialogService {
       });
       return picked?.[0]?.fsPath;
     },
+    pickSaveFile: async (opts) => {
+      const picked = await vscode.window.showSaveDialog({
+        ...(opts.filters ? { filters: Object.fromEntries(Object.entries(opts.filters).map(([label, exts]) => [label, [...exts]])) } : {}),
+        ...(opts.title !== undefined ? { title: renderVsCode(opts.title) } : {}),
+        ...(opts.defaultPath !== undefined ? { defaultUri: vscode.Uri.file(opts.defaultPath) } : {}),
+      });
+      return picked?.fsPath;
+    },
     inputBox: async (opts, signal) => {
       const cancellation = cancellationFor(signal);
       try {

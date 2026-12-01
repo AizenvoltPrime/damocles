@@ -171,7 +171,9 @@ describe('the status after Yes', () => {
       subagentStore: {},
     };
     const ctx = { stores } as unknown as HandlerContext;
-    store.showApprovedStatus(DETAIL.approvedStatus!);
+    createPermissionHandlers().requestPermission!(requestMessage('t-0'), ctx);
+    store.settleAnswer('t-0', true, false);
+    expect(store.approvedStatus).toEqual(DETAIL.approvedStatus);
     createPermissionHandlers().requestPermission!(requestMessage('t-1'), ctx);
     expect(store.approvedStatus).toBeNull();
     const pending = store.pendingPermissions['t-1']!;

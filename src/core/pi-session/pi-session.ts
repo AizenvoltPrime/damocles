@@ -9,7 +9,7 @@ import type { ChatSession, LiveConversation, QueueDisposition, ResumeOutcome, Se
 import type { SessionOptions, ContentInput, McpScope, RewindOption } from "../session-types";
 import type { Disposable } from "../../platform/disposable";
 import type { FileWatcherFactory } from "../../platform/file-watcher";
-import type { ExtensionToWebviewMessage, PromptReturnReason, QueuedPart } from "../../shared/types/messages";
+import type { ExtensionToWebviewMessage, PromptReturnReason, ProviderCredentialNeeded, QueuedPart } from "../../shared/types/messages";
 import type { ModelInfo, PermissionMode, AutoCompactConfig, EffortLevel } from "../../shared/types/settings";
 import type { SlashCommandInfo } from "../../shared/types/commands";
 import type { McpRenamedToolRuleNotice, McpServerStatusInfo } from "../../shared/types/mcp";
@@ -87,14 +87,16 @@ import { buildPermissionRequiredPayload, buildForkPayload } from "./hooks/payloa
 import { PiStreamAdapter, isNothingToCompact, type QueuedDelivery, type UserEcho } from "./pi-stream-adapter";
 import { deriveSessionState, turnOutcomeOfError, type ChatActivity, type PendingPrompt, type RaisedPrompt, type SessionState, type TurnChange, type TurnOutcome, type TurnState } from "./session-state";
 import { noticeWindDown, type WindDownNotice } from "./wind-down-notice";
+import { routerProviders, userModelReasonText } from "./user-models";
 import { trackRunLifecycle, type RunLifecycle } from "./run-lifecycle";
 import { pendingPromptDescriber, pendingPromptOwners, promptOwnerOf, type PromptOwners } from "./pending-prompts";
 import type { SubscriptionProvider, UsageMonitor } from "./usage-thresholds";
 import {
   markCredentialSources,
+  markHostCredentialModels,
   markLoopbackEndpoints,
   markNotInPlan,
-  modelInPlan,
+  markRouteRefusals,
   piSupportedModels,
   resolvePiModel,
   recordedModelValue,
@@ -110,7 +112,8 @@ import {
   type ModelResolution,
 } from "./pi-models";
 import { providerPickedOnly } from "./provider-defs";
-import { accountOfModel, accountOfProvider, failureCard, failureText } from "./provider-account";
+import { accountOfModel, accountOfProvider, credentialNeededText, failureCard, failureText, takesOnlyKey } from "./provider-account";
+import { formatAccountsSubPage, type AccountsSubPage } from "../../shared/user-models";
 import { failedCallError } from "./nested-call-failures";
 import type { SettingsAccountId } from "../../shared/settings-sections";
 import type { OpenAIAuthStatus } from "./openai-auth";
@@ -563,12 +566,15 @@ interface BuiltSelection {
 
 /**
  * Why a model call is refused: `modelSignInRequired` when no model can run at all, else `modelUnavailable` with why.
- * `account` is the Accounts row whose sign-in fixes it; without one the fix is a pick in This chat.
+ * `account` is the Accounts row whose sign-in fixes it, `page` the Models & accounts page whose key or sign-in fixes it for
+ * a provider with no row, which `credential` names; without either the fix is a pick in This chat.
  */
 interface ModelRefusal {
   readonly reason: "modelSignInRequired" | "modelUnavailable";
   readonly detail?: LocalizedText;
   readonly account?: SettingsAccountId;
+  readonly page?: string;
+  readonly credential?: ProviderCredentialNeeded;
 }
 
 /** Why no run may start now, from `runStartRefusal`, which every path that starts a run asks: a send, a design delivery. */
@@ -583,6 +589,11 @@ type RunStartRefusal =
 interface UnavailableModel {
   readonly text: LocalizedText;
   readonly signIn?: SettingsAccountId;
+  /** The Models & accounts sub-page (`formatAccountsSubPage`) of a provider with no Accounts row whose credential would let it, which `credential` names. */
+  readonly page?: string;
+  readonly credential?: ProviderCredentialNeeded;
+  /** The reason is where the model runs or how it is reached (the picker's reason line), which no sign-in fixes. */
+  readonly placement?: true;
 }
 
 function samePiModel(a: Pick<Model<Api>, "provider" | "id">, b: Pick<Model<Api>, "provider" | "id">): boolean {
@@ -1713,7 +1724,8 @@ export class PiSession implements ChatSession {
     // An earlier start that failed may have adopted the default; with nothing found below, no model can run.
     this.desiredModel = undefined;
     // Substitutes first: the catalog is ordered by capability, not price, so the walk alone would land on its costliest entry.
-    const walk = this.supportedModelsCache.filter((m) => !(m.piProvider !== undefined && providerPickedOnly(m.piProvider))).map((m) => m.value);
+    // The walk is the catalog's alone: a model the user added runs only where they chose it.
+    const walk = DEFAULT_MODELS.filter((m) => !(m.piProvider !== undefined && providerPickedOnly(m.piProvider))).map((m) => m.value);
     for (const value of [...(MODEL_SUBSTITUTES[this.modelValue] ?? []), ...walk]) {
       const model = this.runnableModel(value);
       if (!model) continue;
@@ -1736,14 +1748,16 @@ export class PiSession implements ChatSession {
   /**
    * pi resumes a session on the model and thinking level its file recorded (sdk.js createAgentSession), which Damocles
    * otherwise overrides by passing the panel's: a recorded catalog model is the one the chat shows and the session is
-   * built on, with its level. A retired recorded model continues on its `LEGACY_MODEL_MAP` successor (`recordedModelValue`).
+   * built on, with its level. A retired recorded model continues on its `LEGACY_MODEL_MAP` successor (`recordedModelValue`),
+   * unless the user model list still holds it, such as a built-in provider's extra model under that id.
    * A recorded model that cannot run is `runnable: false`, a key provider's one with no key included. Permission mode
    * and YOLO are never restored.
    */
   private recordedSelectionOf(branch: readonly SessionEntry[]): BuiltSelection | undefined {
     const recorded = recordedSelection(branch);
-    const value = recorded?.model ? recordedModelValue(recorded.model.provider, recorded.model.modelId) : undefined;
     const piRuntime = PiRuntime.get();
+    const userValues = new Set(piRuntime.userModelInfos().map((info) => info.value));
+    const value = recorded?.model ? recordedModelValue(recorded.model.provider, recorded.model.modelId, piRuntime.userProviderIds(), userValues) : undefined;
     const registry = piRuntime.modelLookup;
     if (value === undefined || !registry) return undefined;
     const resolution = resolvePiModel(value, registry, piRuntime.getOpenAIAuthStatus(), this.preferOpenAIApiKey());
@@ -1922,8 +1936,9 @@ export class PiSession implements ChatSession {
       : typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
     const detail = refusal?.detail !== undefined ? { detail: refusal.detail } : {};
     const account = refusal?.account !== undefined ? { account: refusal.account } : {};
+    const credential = refusal?.credential !== undefined ? { credential: refusal.credential } : {};
     const echo = correlationId !== undefined ? { correlationId } : {};
-    this.emit({ type: "promptReturned", content, reason, ...detail, ...account, ...echo, ...this.partsOf(correlationId) });
+    this.emit({ type: "promptReturned", content, reason, ...detail, ...account, ...credential, ...echo, ...this.partsOf(correlationId) });
   }
 
   /**
@@ -1976,11 +1991,17 @@ export class PiSession implements ChatSession {
     const openai = piRuntime.getOpenAIAuthStatus();
     const resolve = (value: string): ModelResolution => resolvePiModel(value, registry, openai, this.preferOpenAIApiKey());
     const shown = resolve(this.modelValue);
+    // the device's own OpenAI grant reads as authed though the credential gate keeps it from such a provider
+    const hostOnly = shown.model ? this.hostSignInText(this.modelValue, shown.model.provider) : undefined;
+    if (hostOnly) return { reason: "modelUnavailable", detail: hostOnly };
     // while the device's sign-ins are not known yet, pi's auth check in the run waits for them and judges then
     if (shown.model && this.desiredModel && samePiModel(this.desiredModel, shown.model) && (shown.authed || this.clientValuesPending())) return null;
     const unavailable = this.unavailableModel(this.modelValue, shown, openai);
-    const account = unavailable.signIn ? { account: unavailable.signIn } : {};
-    if (!this.supportedModelsCache.some((info) => resolve(info.value).authed)) return { reason: "modelSignInRequired", ...account };
+    if (unavailable.placement) return { reason: "modelUnavailable", detail: unavailable.text };
+    const account = unavailable.signIn
+      ? { account: unavailable.signIn }
+      : unavailable.page ? { page: unavailable.page, ...(unavailable.credential ? { credential: unavailable.credential } : {}) } : {};
+    if (!this.allModels().some((info) => resolve(info.value).authed) && !this.relaysRunnableModel(piRuntime)) return { reason: "modelSignInRequired", ...account };
     // The factory default is no model the user chose, so a model they can run is picked rather than a sign-in named.
     if (this.modelIsFactoryDefault) return { reason: "modelUnavailable", detail: unavailable.text };
     return { reason: "modelUnavailable", detail: unavailable.text, ...account };
@@ -2040,6 +2061,7 @@ export class PiSession implements ChatSession {
 
   private openSettingsAt(refusal: ModelRefusal): void {
     if (refusal.account) this.emit({ type: "openSettingsPanel", section: "accounts", account: refusal.account });
+    else if (refusal.page) this.emit({ type: "openSettingsPanel", section: "accounts", subPage: refusal.page });
     else this.emit({ type: "openSettingsPanel", section: refusal.reason === "modelSignInRequired" ? "accounts" : "chat" });
   }
 
@@ -4303,12 +4325,18 @@ export class PiSession implements ChatSession {
       session.setThinkingLevel(this.resolveThinkingLevel());
       this.publishAccountInfo();
     } else if (!(unjudged && stopped.aborted)) {
-      this.notifyModelRefused(l("Sign in to {0} to use {1}", providerDisplayName(this.getModelInfo(model)), this.modelDisplayName(model)));
+      this.notifyModelRefused(this.credentialNeeded(model, target.provider));
     }
     this.publishModel();
   }
 
   private refuseModel(model: string, resolution: ModelResolution, openaiAuth: OpenAIAuthStatus, epoch: number): void {
+    // a host takes no sign-in, so a provider only the host's own credential serves asks for none
+    const hostOnly = resolution.model ? this.hostSignInText(model, resolution.model.provider) : undefined;
+    if (hostOnly) {
+      this.notifyModelRefused({ text: hostOnly });
+      return;
+    }
     // With a credential, a sign-in cannot help: the catalog it unlocks lacks the model.
     if (resolution.authRequired && !(openaiAuth.chatgpt || openaiAuth.codex || openaiAuth.apiKey)) {
       if (epoch === this.openaiPickEpoch) this.pendingOpenAIPick = model;
@@ -4317,18 +4345,63 @@ export class PiSession implements ChatSession {
       return;
     }
     const known = resolution.notInPlan || (!resolution.authRequired && (resolution.model || this.getModelInfo(model)?.piProvider));
-    this.notifyModelRefused(this.unavailableModel(model, resolution, openaiAuth).text, known ? "warn" : "error");
+    this.notifyModelRefused(this.unavailableModel(model, resolution, openaiAuth), known ? "warn" : "error");
   }
 
   /** Why a model value cannot run: outside the plan, its provider signed out (fixed by that sign-in), or no model pi serves. */
   private unavailableModel(model: string, resolution: ModelResolution, openaiAuth: OpenAIAuthStatus): UnavailableModel {
     if (resolution.notInPlan && resolution.model) return { text: this.notInPlanNotice(resolution.model) };
-    const info = this.getModelInfo(model);
-    if (this.onlySignedOut(model, resolution, openaiAuth)) {
-      const account = info ? accountOfModel(info) : accountOfProvider(resolution.model?.provider);
-      return { text: l("Sign in to {0} to use {1}", providerDisplayName(info), this.modelDisplayName(model)), ...(account ? { signIn: account } : {}) };
-    }
+    const reached = PiRuntime.exists ? PiRuntime.get().userModelRefusal(model) : undefined;
+    if (reached) return { text: reached, placement: true };
+    const routed = resolution.model ? this.hostSignInText(model) : this.routeRefusalText(model);
+    if (routed) return { text: routed, placement: true };
+    if (this.onlySignedOut(model, resolution, openaiAuth)) return this.credentialNeeded(model, resolution.model?.provider);
     return { text: l("Model {0} is unavailable on the pi harness", this.modelDisplayName(model)) };
+  }
+
+  /** Why a model whose provider lacks a credential cannot run, worded by what the provider takes, with where Settings sets it up. */
+  private credentialNeeded(model: string, provider: string | undefined): UnavailableModel {
+    const info = this.getModelInfo(model);
+    const origin = info?.origin;
+    // an Accounts provider's shown model (OpenRouter's catalog) takes that row's credential
+    const shownOf = origin?.kind === "piProvider" ? accountOfProvider(origin.provider) : undefined;
+    const account = info ? accountOfModel(info) ?? shownOf : accountOfProvider(provider);
+    const owner = this.credentialProviderOf(model, provider);
+    const providerName = providerDisplayName(info);
+    const text = credentialNeededText(owner, providerName, this.modelDisplayName(model));
+    if (account) return { text, signIn: account };
+    const page = origin ? this.credentialPageOf(origin) : undefined;
+    if (!page) return { text };
+    return { text, page: formatAccountsSubPage(page), credential: { providerName, needs: takesOnlyKey(owner) ? "apiKey" : "signIn" } };
+  }
+
+  /** The pi provider whose credential a model value needs: its resolved pi model's, else its listed origin's or catalog provider's. */
+  private credentialProviderOf(model: string, provider: string | undefined): string | undefined {
+    const info = this.getModelInfo(model);
+    return provider ?? info?.origin?.provider ?? info?.piProvider;
+  }
+
+  /** The Models & accounts page where a provider with no Accounts row takes its credential: pi's other provider's, or the user's own endpoint or router. */
+  private credentialPageOf(origin: NonNullable<ModelInfo["origin"]>): AccountsSubPage | undefined {
+    if (origin.kind === "piProvider") return { kind: "piProvider", providerId: origin.provider };
+    if (origin.kind !== "user") return undefined;
+    const piRuntime = PiRuntime.get();
+    const router = routerProviders(piRuntime.userModels.current, piRuntime.builtinProviderIds).some((entry) => entry.providerId === origin.provider);
+    return { kind: router ? "llama" : "endpoint", providerId: origin.provider };
+  }
+
+  /** The reason the model list gives a model its device's gateway route keeps from this host; undefined for any other. */
+  private routeRefusalText(model: string): LocalizedText | undefined {
+    const listed = this.modelsForView().find((info) => info.value === model);
+    return listed?.unavailable?.reason === "route-unsupported-api" ? userModelReasonText(listed) : undefined;
+  }
+
+  /** The reason the model list gives a model of a provider a host pi package sends, which only the host's own credential runs; undefined for any other. */
+  private hostSignInText(model: string, provider?: string): LocalizedText | undefined {
+    if (!this.options.platform.remote) return undefined;
+    if (provider !== undefined && !PiRuntime.get().packageSendsProvider(provider)) return undefined;
+    const unavailable = this.modelsForView().find((info) => info.value === model)?.unavailable;
+    return unavailable?.reason === "host-credential" ? unavailable.text : undefined;
   }
 
   /** Whether a model value that cannot run lacks only its credential: a catalog model of a known provider (StepFun or DeepSeek pre-key), or a GPT model with no OpenAI credential. */
@@ -4343,9 +4416,20 @@ export class PiSession implements ChatSession {
     return l("Your {0} plan does not include {1}", names.provider, names.model);
   }
 
-  /** A host notice rather than a chat toast, because the pick may come from a settings view laid over the chat. */
-  private notifyModelRefused(message: LocalizedText, level: "warn" | "error" = "warn"): void {
-    void this.options.platform.notifications[level](message);
+  /**
+   * A host notice rather than a chat toast, because the pick may come from a settings view laid over the chat. A refusal a
+   * credential fixes offers to open Settings where that credential is set up.
+   */
+  private notifyModelRefused(refusal: UnavailableModel, level: "warn" | "error" = "warn"): void {
+    const notifications = this.options.platform.notifications;
+    if (!refusal.signIn && !refusal.page) {
+      void notifications[level](refusal.text);
+      return;
+    }
+    void notifications[level](refusal.text, [l("Open Settings")]).then((choice) => {
+      if (choice !== 0 || this._disposed) return;
+      this.openSettingsAt({ reason: "modelUnavailable", ...(refusal.signIn ? { account: refusal.signIn } : {}), ...(refusal.page ? { page: refusal.page } : {}) });
+    });
   }
 
   private modelDisplayName(model: string): string {
@@ -4379,19 +4463,28 @@ export class PiSession implements ChatSession {
   }
 
   // marks a model outside the user's plan, and on a daemon's core a model whose client-configured endpoint is a loopback
-  // address the acting client does not share with it, and a model that runs on the host's own credential
+  // address the acting client does not share with it, a model its client's gateway route cannot take from this host, and a
+  // model that runs on the host's own credential
   private modelsForView(): ModelInfo[] {
     const registry = PiRuntime.exists ? PiRuntime.get().modelLookup : null;
     if (!registry) return this.supportedModelsCache;
-    const inPlan = markNotInPlan(this.supportedModelsCache, registry);
     const remote = this.options.platform.remote;
+    const all = this.allModels();
+    // a daemon's core adds the models the view's own client relays, each with the reason this host does not run it
+    const relayed = remote ? PiRuntime.get().relayedModelInfos(new Set(all.map((model) => model.value))) : [];
+    const inPlan = markNotInPlan([...all, ...relayed], registry);
     if (!remote) return inPlan;
     const sharedLoopback = currentPin(remote).policy?.sharedLoopback === true;
     const runtime = PiRuntime.get();
     const openai = runtime.getOpenAIAuthStatus();
     const preferApiKey = this.preferOpenAIApiKey();
-    const sourced = markCredentialSources(inPlan, registry, openai, preferApiKey, (provider) => clientHasCredential(remote, provider), (provider) => runtime.hostHasOwnAuth(provider));
-    const models = markLoopbackEndpoints(sourced, registry, openai, preferApiKey, sharedLoopback, clientProviderEndpoints());
+    const routed = markRouteRefusals(inPlan, registry, openai, preferApiKey, (model) => runtime.builtinRouteUnavailable(model));
+    const sourced = markCredentialSources(routed, registry, openai, preferApiKey, (provider) => clientHasCredential(remote, provider), (provider) => runtime.hostHasOwnAuth(provider));
+    // pi's availability reads answer no credential while the device's sign-ins are not known, which says nothing of the host's
+    const packaged = this.clientValuesPending()
+      ? sourced
+      : markHostCredentialModels(sourced, registry, openai, preferApiKey, (provider) => runtime.packageSendsProvider(provider), (provider) => runtime.hostHasOwnAuth(provider));
+    const models = markLoopbackEndpoints(packaged, registry, openai, preferApiKey, sharedLoopback, clientProviderEndpoints());
     const unavailable = models.filter((model) => model.unavailable?.reason === "loopback-endpoint").map((model) => model.value);
     const named = unavailable.join(", ");
     if (named !== this.loopbackUnavailable) {
@@ -4476,8 +4569,17 @@ export class PiSession implements ChatSession {
   }
 
   getModelInfo(model?: string): ModelInfo | undefined {
-    const value = model ?? this.modelValue;
-    return this.supportedModelsCache.find((m) => m.value === value);
+    return PiRuntime.modelInfo(model ?? this.modelValue);
+  }
+
+  /** A daemon's core: whether the device relays a model this host runs for it, which the host's own lists lack. */
+  private relaysRunnableModel(piRuntime: PiRuntime): boolean {
+    return this.options.platform.remote !== undefined && piRuntime.relayedModelInfos(new Set()).some((info) => info.unavailable === undefined);
+  }
+
+  /** The catalog, then the user's own models pi holds. */
+  private allModels(): ModelInfo[] {
+    return PiRuntime.exists ? PiRuntime.get().supportedModels() : piSupportedModels();
   }
 
   get currentModel(): string | null {
@@ -5935,18 +6037,9 @@ export class PiSession implements ChatSession {
     const explicit = agentConfig.model;
     if (explicit) {
       const curated = resolvePiModel(explicit, registry, openai, preferApiKey);
-      // An unauthed model resolves to a `Model` but would die on its first request, so auth is required
-      // on BOTH paths. The direct lookup is only tried when the curated one found nothing at all —
-      // retrying a value that resolved and failed only on auth would hand back the model auth just
-      // rejected, silently undoing the check for any `provider/modelId` template pin.
-      let model = curated.authed ? curated.model : undefined;
-      let outsidePlan = curated.notInPlan ? curated.model : undefined;
-      if (!model && !curated.model) {
-        const slash = explicit.indexOf("/"); // custom-provider / direct provider/modelId
-        const direct = slash !== -1 ? registry.getModel(explicit.slice(0, slash), explicit.slice(slash + 1)) : undefined;
-        if (direct && !modelInPlan(direct.provider, direct.id, registry)) outsidePlan = direct;
-        else if (direct && registry.hasConfiguredAuth(direct.provider)) model = direct;
-      }
+      // An unauthed model resolves to a `Model` but would die on its first request.
+      const model = curated.authed ? curated.model : undefined;
+      const outsidePlan = curated.notInPlan ? curated.model : undefined;
       // A template naming an unusable model is a config error the user must fix in the template — it is
       // surfaced, never silently downgraded to the session model, which would hide the broken pin. The
       // cause is branched: an unknown id means edit the template, an unauthed one means sign in.
@@ -5954,7 +6047,9 @@ export class PiSession implements ChatSession {
         const where = agentConfig.filePath ?? "the agent template";
         if (outsidePlan) return { error: `Agent "${agentConfig.name}" cannot run: ${notInPlanClause(outsidePlan)}, the model its \`model:\` field names. Change that field in ${where}.` };
         const cause = curated.model
-          ? `its provider (${refusalNames(curated.model).provider}) is not signed in. Sign in to that provider, or change the \`model:\` field in ${where}.`
+          ? takesOnlyKey(curated.model.provider)
+            ? `its provider (${refusalNames(curated.model).provider}) has no API key. Add an API key for that provider, or change the \`model:\` field in ${where}.`
+            : `its provider (${refusalNames(curated.model).provider}) is not signed in. Sign in to that provider, or change the \`model:\` field in ${where}.`
           : `that model is not available. Fix the \`model:\` field in ${where}, or remove it to use the session model.`;
         return { error: `Agent "${agentConfig.name}" declares model "${explicit}", but ${cause}` };
       }
@@ -5968,23 +6063,27 @@ export class PiSession implements ChatSession {
     //    Without a level the agent runs at pi's last persisted default, so both paths pass one; pi clamps it per model.
     //    A template's own `thinking:` still wins.
     if (agentConfig.name.toLowerCase() === "explore") {
-      const explore = readExploreSetting(this.options.platform.settings);
+      const explore = readExploreSetting(this.options.platform.settings, (value) => piRuntime.modelInfoFor(value));
       if (explore.model !== "") {
         // A picked model never falls back to another one.
         const picked = resolvePiModel(explore.model, registry, openai, preferApiKey);
-        const info = DEFAULT_MODELS.find((m) => m.value === explore.model);
+        const info = piRuntime.modelInfoFor(explore.model);
+        const refused = picked.model ? undefined : piRuntime.userModelRefusal(explore.model);
+        if (info && refused) return { error: `\`${EXPLORE_MODEL_SETTING}\` is ${info.displayName}, which cannot run: ${englishText(refused)}. Choose another Explore model in Settings.` };
         // A key provider's model is registered only once its key is stored, so a missing one there means signed out.
         if (!info || (!picked.model && !info.piProvider)) return { error: `\`${EXPLORE_MODEL_SETTING}\` is "${explore.model}", which is not a model Damocles offers. Choose another Explore model in Settings.` };
         if (picked.notInPlan && picked.model) return { error: `Explore cannot run: ${notInPlanClause(picked.model)}, the model \`${EXPLORE_MODEL_SETTING}\` names. Choose another Explore model in Settings.` };
         if (!picked.model || !picked.authed) {
-          return { error: `\`${EXPLORE_MODEL_SETTING}\` is ${info.displayName}, but ${providerDisplayName(info)} is not signed in. Sign in to ${providerDisplayName(info)}, or choose another Explore model in Settings.` };
+          const name = providerDisplayName(info);
+          const missing = takesOnlyKey(picked.model?.provider ?? info.origin?.provider ?? info.piProvider) ? `${name} has no API key. Add an API key for ${name}` : `${name} is not signed in. Sign in to ${name}`;
+          return { error: `\`${EXPLORE_MODEL_SETTING}\` is ${info.displayName}, but ${missing}, or choose another Explore model in Settings.` };
         }
         const err = scopeError(picked.model);
         if (err) return { error: `\`${EXPLORE_MODEL_SETTING}\` is ${info.displayName}, but ${err[0]!.toLowerCase()}${err.slice(1)}` };
         const thinkingLevel = agentConfig.thinking ?? effortToThinkingLevel({ thinkingDisabled: false, effort: explore.effort });
         return { model: picked.model, modelLabel: label(picked.model), ...billed(picked.model), thinkingLevel };
       }
-      const cheap = resolveCheapModelFor(this.modelValue, registry, openai, preferApiKey);
+      const cheap = resolveCheapModelFor(this.modelValue, registry, openai, preferApiKey, piRuntime.userModelInfos());
       if (cheap.model && !scopeError(cheap.model)) return { model: cheap.model, modelLabel: label(cheap.model), ...billed(cheap.model), thinkingLevel: agentConfig.thinking ?? "medium" };
     }
 
@@ -6000,7 +6099,8 @@ export class PiSession implements ChatSession {
     const inherited = shown.authed ? shown.model : undefined;
     if (!inherited && this.onlySignedOut(this.modelValue, shown, openai)) {
       const provider = providerDisplayName(this.getModelInfo(this.modelValue));
-      return { error: `Agent "${agentConfig.name}" cannot run: this chat's model, ${this.modelLabelOf(this.modelValue)}, is not signed in. Sign in to ${provider}, or pick another model for the chat.` };
+      const missing = takesOnlyKey(this.credentialProviderOf(this.modelValue, shown.model?.provider)) ? `has no API key. Add an API key for ${provider}` : `is not signed in. Sign in to ${provider}`;
+      return { error: `Agent "${agentConfig.name}" cannot run: this chat's model, ${this.modelLabelOf(this.modelValue)}, ${missing}, or pick another model for the chat.` };
     }
     if (!inherited) return { error: `Agent "${agentConfig.name}" cannot run: this chat has no model it can run. Pick a model for the chat, or set \`model:\` in the agent's template.` };
     const err = scopeError(inherited);
@@ -6015,7 +6115,7 @@ export class PiSession implements ChatSession {
   ): ModelBillingDeps {
     const piRuntime = PiRuntime.get();
     return {
-      supportedModels: this.supportedModelsCache,
+      modelInfo: (value) => piRuntime.modelInfoFor(value),
       claudeAuthMode: piRuntime.getClaudeAuthStatus().mode,
       openai,
       preferApiKey,
@@ -6795,6 +6895,11 @@ export class PiSession implements ChatSession {
     }
     const openaiAuth = piRuntime.getOpenAIAuthStatus();
     const resolution = resolvePiModel(this.modelValue, modelRuntime, openaiAuth, this.preferOpenAIApiKey());
+    const hostOnly = resolution.model ? this.hostSignInText(this.modelValue, resolution.model.provider) : undefined;
+    if (hostOnly) {
+      post({ type: "btwError", btwId, message: hostOnly });
+      return;
+    }
     if (!resolution.model || !resolution.authed) {
       // A send's refusal text, and the account whose sign-in would let the model run.
       const unavailable = this.unavailableModel(this.modelValue, resolution, openaiAuth);
@@ -6919,7 +7024,7 @@ export class PiSession implements ChatSession {
       preferApiKey: this.preferOpenAIApiKey(),
       activeModel,
       claudeAuthMode: piRuntime.getClaudeAuthStatus().mode,
-      supportedModels: this.supportedModelsCache,
+      modelInfo: (value) => piRuntime.modelInfoFor(value),
       flatFeeKeyProviders: piRuntime.flatFeeKeyProviders(),
       roleSettings: {
         lead: roleSetting('lead'),
@@ -7155,7 +7260,7 @@ export class PiSession implements ChatSession {
   private resolveThinkingLevel(model = this.modelValue, recordedLevel?: string): ThinkingLevel {
     if (this.thinkingDisabledNextQuery) return "off";
     const panel = this.options.resolveThinking(model);
-    return effortToThinkingLevel(recordedLevel === undefined ? panel : { ...panel, ...recordedReasoning(model, recordedLevel) });
+    return effortToThinkingLevel(recordedLevel === undefined ? panel : { ...panel, ...recordedReasoning(model, recordedLevel, this.getModelInfo(model)) });
   }
 
   private contextWindowForCurrentModel(): number {
@@ -7248,6 +7353,7 @@ export class PiSession implements ChatSession {
       osVersion: osName(),
       compassEnabled: !!this.options.compassService?.isEnabled,
       thinkingDisabled: this.resolveThinkingLevel() === "off",
+      userModels: PiRuntime.exists ? PiRuntime.get().userModelInfos() : [],
     };
   }
 

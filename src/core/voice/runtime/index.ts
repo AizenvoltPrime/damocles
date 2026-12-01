@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
-import { homedir, platform } from "node:os";
+import { platform } from "node:os";
+import { DEFAULT_RUNTIME_DIR } from "../runtime-dir";
 import { dirname, join } from "node:path";
 import { detectGpu } from "./gpu-detect";
 import type { CpuInfo, GpuDetection } from "./gpu-detect";
@@ -11,9 +12,10 @@ import {
   CancelledError,
   downloadAndExtractPython,
   createVenv,
+  getPbsCandidates,
   installPipRequirements,
-  pickTorchWheelChannel,
 } from "./python-installer";
+import { VOICE_LOCK_DIR, voiceLocksIn, type TorchChannel, type VoiceLocks } from "./runtime-locks";
 import { executablePathForm } from "../../executable-path";
 import { errorTextOf, l, withDetail } from "../../l10n";
 import { LocalizedError, type LocalizedText } from "../../../shared/localized-text";
@@ -29,7 +31,7 @@ import { detectInstalledRuntime, detectInstalledTorchChannel } from "./installed
 import { modelBytes, type VoiceModels } from "../models/provision";
 
 export type RuntimeMode = "auto" | "cuda" | "cpu";
-export type TorchChannel = "cu121" | "cu118" | "cpu";
+export type { TorchChannel };
 
 export type RuntimeStage =
   | "detecting"
@@ -58,7 +60,7 @@ export type RuntimePaths = {
   modelsDir: string;
 };
 
-export const DEFAULT_RUNTIME_DIR: string = join(homedir(), ".damocles", "voice");
+export { DEFAULT_RUNTIME_DIR };
 
 export function getDefaultRuntimePaths(rootDir: string = DEFAULT_RUNTIME_DIR): RuntimePaths {
   const venvDir = join(rootDir, "runtime", "venv");
@@ -78,7 +80,8 @@ export type InstallAllOptions = {
   userSpecifiedPython?: string;
   onProgress?: RuntimeProgressCallback;
   signal?: AbortSignal;
-  requirementsFile?: string;
+  /** The folder of the hash-pinned package locks; `<extensionRoot>/python/damocles_voice_sidecar/locks` when unset. */
+  lockDir?: string;
   extensionRoot?: string;
   /**
    * User's `damocles.voice.localGpu` setting. The installer compares this
@@ -193,7 +196,7 @@ export class VoiceRuntimeInstaller {
   }
 
   private async installRuntime(opts: InstallAllOptions): Promise<InstallAllResult> {
-    // First, runtimePath included: the sidecar targets the pinned requirements.txt, which installs on no other host.
+    // First, runtimePath included: the sidecar targets the pinned packages, whose locks exist for no other host.
     requireVoiceRuntimePlatform(process.platform, process.arch);
     await this.ensureInitialized();
     const onProgress = opts.onProgress ?? ((): void => {});
@@ -241,10 +244,14 @@ export class VoiceRuntimeInstaller {
 
     if (!opts.allowInstall) return this.verifyInstalled(effective, smokeOpts, onProgress);
 
-    let requirementsFile: string;
+    let lockDir: string;
     try {
-      requirementsFile = opts.requirementsFile ?? defaultRequirementsPath(opts.extensionRoot);
-      await assertReadable(requirementsFile);
+      lockDir = opts.lockDir ?? defaultLockDir(opts.extensionRoot);
+      for (const candidate of getPbsCandidates(process.platform, process.arch)) {
+        const locks = this.locksFor(lockDir, candidate.pythonVersion, expectedTorchChannel(effective));
+        await assertReadable(locks.build);
+        await assertReadable(locks.packages);
+      }
     } catch (err) {
       if (err instanceof LocalizedError) {
         onProgress({ stage: "error", pct: 2, message: err.text });
@@ -310,7 +317,7 @@ export class VoiceRuntimeInstaller {
           onProgress({ stage: "done", pct: 100, message: l("Voice runtime ready.") });
           return { ok: true, pythonExe: this.paths.pythonExe, device: effective };
         }
-        const repaired = await this.tryRepairRequirements(effective, requirementsFile, opts, onProgress, cxxEnv);
+        const repaired = await this.tryRepairRequirements(effective, lockDir, opts, onProgress, cxxEnv);
         if (repaired) {
           const recheck = await runImportSmokeCheck(this.paths.pythonExe, smokeOpts);
           if (recheck.ok) {
@@ -327,7 +334,7 @@ export class VoiceRuntimeInstaller {
       }
     }
 
-    const installResult = await this.tryFullInstall(effective, requirementsFile, opts, onProgress, cxxEnv);
+    const installResult = await this.tryFullInstall(effective, lockDir, opts, onProgress, cxxEnv);
     if (!installResult.ok) {
       return { ok: false, pythonExe: this.paths.pythonExe, device: effective, errorMessage: installResult.errorMessage };
     }
@@ -367,15 +374,28 @@ export class VoiceRuntimeInstaller {
     return { ok: true, pythonExe: this.paths.pythonExe, device: effective };
   }
 
+  private locksFor(lockDir: string, pythonVersion: string, channel: TorchChannel): VoiceLocks {
+    const { pbsTriple } = requireVoiceRuntimePlatform(process.platform, process.arch);
+    return voiceLocksIn(lockDir, { pbsTriple, pythonVersion, channel });
+  }
+
+  /** The locks for the venv's own Python version, which its pyvenv.cfg records. */
+  private async venvLocks(lockDir: string, detection: GpuDetection): Promise<VoiceLocks> {
+    const locks = this.locksFor(lockDir, await venvPythonVersion(this.paths.venvDir), expectedTorchChannel(detection));
+    await assertReadable(locks.build);
+    await assertReadable(locks.packages);
+    return locks;
+  }
+
   private async tryFullInstall(
     detection: GpuDetection,
-    requirementsFile: string,
+    lockDir: string,
     opts: InstallAllOptions,
     onProgress: RuntimeProgressCallback,
     cxxEnv: Record<string, string> | undefined,
   ): Promise<{ ok: true } | { ok: false; errorMessage: LocalizedText }> {
     try {
-      await this.runFullInstall(detection, requirementsFile, opts, onProgress, cxxEnv);
+      await this.runFullInstall(detection, lockDir, opts, onProgress, cxxEnv);
       return { ok: true };
     } catch (err) {
       if (opts.signal?.aborted === true) throw err;
@@ -394,7 +414,7 @@ export class VoiceRuntimeInstaller {
 
   private async tryRepairRequirements(
     detection: GpuDetection,
-    requirementsFile: string,
+    lockDir: string,
     opts: InstallAllOptions,
     onProgress: RuntimeProgressCallback,
     cxxEnv: Record<string, string> | undefined,
@@ -402,17 +422,12 @@ export class VoiceRuntimeInstaller {
     onProgress({
       stage: "installing-pip",
       pct: 20,
-      message: l("Existing runtime missing packages; running pip install -r requirements.txt..."),
+      message: l("Existing runtime missing packages; reinstalling the locked Python packages..."),
     });
-    const torchChannel = detection.kind === "cuda"
-      ? pickTorchWheelChannel(detection.kind, detection.torchWheelChannel)
-      : pickTorchWheelChannel(detection.kind, undefined);
     try {
       await installPipRequirements({
         venvPython: this.paths.pythonExe,
-        requirementsFile,
-        gpuKind: detection.kind,
-        torchWheelChannel: torchChannel,
+        locks: await this.venvLocks(lockDir, detection),
         onProgress: (p) => onProgress({ stage: p.stage, pct: p.pct, message: p.message }),
         ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
         ...(cxxEnv !== undefined ? { envOverride: cxxEnv } : {}),
@@ -435,7 +450,7 @@ export class VoiceRuntimeInstaller {
 
   private async runFullInstall(
     detection: GpuDetection,
-    requirementsFile: string,
+    lockDir: string,
     opts: InstallAllOptions,
     onProgress: RuntimeProgressCallback,
     cxxEnv: Record<string, string> | undefined,
@@ -461,15 +476,9 @@ export class VoiceRuntimeInstaller {
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     });
 
-    const torchChannel = detection.kind === "cuda"
-      ? pickTorchWheelChannel(detection.kind, detection.torchWheelChannel)
-      : pickTorchWheelChannel(detection.kind, undefined);
-
     await installPipRequirements({
       venvPython,
-      requirementsFile,
-      gpuKind: detection.kind,
-      torchWheelChannel: torchChannel,
+      locks: await this.venvLocks(lockDir, detection),
       onProgress: installerProgress,
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(cxxEnv !== undefined ? { envOverride: cxxEnv } : {}),
@@ -477,12 +486,21 @@ export class VoiceRuntimeInstaller {
   }
 }
 
-function defaultRequirementsPath(extensionRoot: string | undefined): string {
+function defaultLockDir(extensionRoot: string | undefined): string {
   if (extensionRoot === undefined || extensionRoot.length === 0) {
     // process.cwd() is no fallback: in the VS Code extension host it is VS Code's install folder.
     throw new LocalizedError(l("The voice installer was started without Damocles' install folder, so it cannot find its requirements file."));
   }
-  return join(extensionRoot, "python", "damocles_voice_sidecar", "requirements.txt");
+  return join(extensionRoot, VOICE_LOCK_DIR);
+}
+
+/** The venv's Python version, as `python -m venv` records it in pyvenv.cfg. */
+async function venvPythonVersion(venvDir: string): Promise<string> {
+  const config = join(venvDir, "pyvenv.cfg");
+  const text = await fs.readFile(config, "utf8").catch(() => "");
+  const version = /^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)/m.exec(text)?.[1];
+  if (version === undefined) throw new LocalizedError(l("The Python version of the voice runtime could not be read from {0}.", config));
+  return version;
 }
 
 async function assertReadable(filePath: string): Promise<void> {

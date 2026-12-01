@@ -9,6 +9,7 @@ import { isSafeAgentPathId } from '../../../shared/agent-path-id';
 import { resolvePiSessionFile, forgetSessionMetadata } from './reading';
 import type { SessionMetaIndex } from './meta-index/client';
 import { piSessionDir } from './session-dir';
+import { legacySubagentsDirIn } from './session-file-path';
 import { DAMOCLES_USER_RENAMED_ENTRY, DAMOCLES_TAG_ENTRY } from './constants';
 import { writeUnderSessionLease } from './session-lease';
 import { muteAgentFilesUnder } from '../agent-file-owner';
@@ -102,7 +103,7 @@ export function legacySubagentTranscriptDir(cwd: string, sessionId: string): str
     .replace(/^[A-Za-z]:[/\\]/, '')
     .replace(/[/\\:]/g, '-')
     .replace(/^-+/, '');
-  return path.join(DAMOCLES_HOME_DIR, 'pi', 'subagents', encodedCwd, sessionId);
+  return path.join(legacySubagentsDirIn(DAMOCLES_HOME_DIR), encodedCwd, sessionId);
 }
 
 /** Removes the agent data in `sessionDir`, the directory that holds (or held) the session's file. */

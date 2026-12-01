@@ -9,7 +9,10 @@ import { linkStaysLocalSync } from '../../local-links';
 const dosDevices = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../dos-devices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../dos-devices')>();
-  return { queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name) };
+  return {
+    queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name),
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => dosDevices.get(name) ?? actual.queryDosDeviceLater(name),
+  };
 });
 
 // The sync walk's lstatSync, readlinkSync and realpathSync.native go to these twins of the promise spies below.

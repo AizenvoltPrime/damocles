@@ -1,7 +1,7 @@
 import { promises as fsp } from 'fs';
 import { join } from 'path';
-import { homedir } from 'os';
 import { get as httpGet } from 'http';
+import { localProfileDir, remoteProfileDir } from './profile-dirs';
 import type { Platform } from '../../platform/platform';
 import type { PanelHost } from '../../platform/window-service';
 import type { Disposable } from '../../platform/disposable';
@@ -397,14 +397,7 @@ async function removeUploadCopies(folders: readonly string[]): Promise<void> {
     log(`[Browser] A folder-upload copy could not be removed (${folder}) — ${err instanceof Error ? err.message : String(err)}`))));
 }
 
-export function localProfileDir(): string {
-  return join(homedir(), '.damocles', 'browser-profile');
-}
-
-/** A remote authority's own profile, so its pages share no cookies or logins with local chats or other hosts. */
-export function remoteProfileDir(authority: string): string {
-  return join(homedir(), '.damocles', 'browser-profiles', authority);
-}
+export { localProfileDir, remoteProfileDir };
 
 // Ring-buffer cap for auto-answered dialogs retained per tab.
 const DIALOGS_MAX = 20;

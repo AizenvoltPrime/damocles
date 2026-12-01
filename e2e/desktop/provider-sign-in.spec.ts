@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { createTestPki } from './support/certs';
 import { startConnectProxy } from './support/connect-proxy';
 import { activeChat, expect, test } from './support/fixtures';
-import { closeSettingsModal, openSettingsModal, settingsModal, settingsRow } from './support/settings';
+import { closeSettingsModal, openBuiltinAccount, openSettingsModal, settingsModal } from './support/settings';
 import { chatInput, settledBox } from './support/ui';
 
 // pi's xAI device flow (pi-ai dist/auth/oauth/xai.js) posts here; the test proxy routes the name to a local TLS stub.
@@ -59,7 +59,7 @@ test('Copy code and open page in the settings overlay puts the xAI device code o
     const openedUrls = () => app.evaluate(() => (globalThis as { openedUrls?: string[] }).openedUrls ?? []);
 
     const overlay = await openSettingsModal(app, 'accounts');
-    await settingsRow(overlay, 'account-xai').getByRole('button', { name: /Add key|Replace key/ }).click();
+    await openBuiltinAccount(overlay, 'xai', /Add key|Replace key/);
     const field = settingsModal(overlay).getByTestId('provider-sign-in');
     await field.getByTestId('provider-sign-in-start').click();
     await expect(field.getByTestId('provider-sign-in-code')).toHaveText(USER_CODE);
@@ -87,7 +87,7 @@ test('a refused GitHub Copilot domain shows its error under the field and moves 
   await expect(chatInput(await activeChat(app))).toBeVisible();
 
   const overlay = await openSettingsModal(app, 'accounts');
-  await settingsRow(overlay, 'account-github-copilot').getByRole('button', { name: /Sign in|Manage/ }).click();
+  await openBuiltinAccount(overlay, 'github-copilot', /Sign in|Manage/);
   const field = settingsModal(overlay).getByTestId('provider-sign-in');
   await field.getByTestId('provider-sign-in-start').click();
   const input = field.getByRole('textbox', { name: 'Enterprise domain' });

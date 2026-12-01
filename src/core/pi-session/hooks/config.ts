@@ -13,6 +13,16 @@ import type { FileWatcher, FileWatcherFactory } from '../../../platform/file-wat
 const RELOAD_DEBOUNCE_MS = 300;
 const HOOKS_FILE = 'hooks.json';
 
+/** The user hooks file, which every chat reads. */
+export function userHooksPath(): string {
+  return path.join(DAMOCLES_HOME_DIR, HOOKS_FILE);
+}
+
+/** A folder's hooks file, read only while the folder is trusted. */
+export function projectHooksPath(workspaceRoot: string): string {
+  return path.join(workspaceRoot, '.damocles', HOOKS_FILE);
+}
+
 /**
  * Strip `//` line and slash-star block comments so `hooks.json` can be authored as JSONC (FR-15). A small
  * state machine that ignores comment markers inside string literals; newlines from line comments are
@@ -147,17 +157,12 @@ export class HooksConfigService {
   }
 
   private globalPath(): string {
-    return path.join(DAMOCLES_HOME_DIR, HOOKS_FILE);
-  }
-
-  private projectDir(): string | undefined {
-    return this.workspaceRoot ? path.join(this.workspaceRoot, '.damocles') : undefined;
+    return userHooksPath();
   }
 
   private loadAll(): void {
     this.globalEntries = scoped(parseHooksFile(this.globalPath(), DAMOCLES_HOME_DIR, this.notifications), 'user');
-    const dir = this.projectDir();
-    this.projectEntries = dir && this.workspaceRoot ? scoped(parseHooksFile(path.join(dir, HOOKS_FILE), this.workspaceRoot, this.notifications), 'project') : {};
+    this.projectEntries = this.workspaceRoot ? scoped(parseHooksFile(projectHooksPath(this.workspaceRoot), this.workspaceRoot, this.notifications), 'project') : {};
   }
 
   private setupWatchers(): void {
@@ -168,10 +173,10 @@ export class HooksConfigService {
     globalWatcher.onDidDelete(reload);
     this.watchers.push(globalWatcher);
 
-    const dir = this.projectDir();
-    if (dir && this.workspaceRoot) {
+    if (this.workspaceRoot) {
       // based at the project, so the watcher factory judges a link at .damocles by the network rule (D10)
-      const projectWatcher = this.fileWatchers.watch(this.workspaceRoot, `${path.basename(dir)}/${HOOKS_FILE}`);
+      const relative = path.relative(this.workspaceRoot, projectHooksPath(this.workspaceRoot)).split(path.sep).join('/');
+      const projectWatcher = this.fileWatchers.watch(this.workspaceRoot, relative);
       projectWatcher.onDidCreate(reload);
       projectWatcher.onDidChange(reload);
       projectWatcher.onDidDelete(reload);

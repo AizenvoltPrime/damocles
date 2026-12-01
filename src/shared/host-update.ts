@@ -6,6 +6,16 @@ export type HostUpdate = HostUpdateFacts & (
   | { readonly phase: 'appOutdated'; readonly outdated: 'runs' | 'floor' }
 );
 
+/** This app is older than a host needs: only an update of this app connects it, so no surface offers Connect for it. */
+export interface AppOutdated {
+  readonly outdated: 'runs' | 'floor';
+  readonly serverVersion: string;
+}
+
+export function appOutdatedOf(update: HostUpdate | undefined): AppOutdated | undefined {
+  return update?.phase === 'appOutdated' ? { outdated: update.outdated, serverVersion: update.serverVersion } : undefined;
+}
+
 interface HostUpdateFacts {
   // compatible: a daemon of this protocol and another build; otherProtocol: another PROTOCOL_VERSION
   readonly source: 'compatible' | 'otherProtocol';
@@ -19,6 +29,8 @@ interface HostUpdateFacts {
   readonly runningTerminals: number;
   // pending damocles --wait requests, every computer's, which hold the switch as agents do; absent when none
   readonly cliWaits?: number;
+  // model requests chats on any computer hold open on the daemon's core, which hold the switch as agents do; absent when none
+  readonly modelRequests?: number;
   // the daemon serves control.handOver, so its terminals outlive the switch
   readonly terminalsSurvive: boolean;
   // connected computers besides this one; absent when unknown

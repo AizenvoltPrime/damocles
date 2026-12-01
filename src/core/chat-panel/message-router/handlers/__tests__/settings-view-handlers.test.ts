@@ -62,7 +62,7 @@ describe('openAppSettings', () => {
     const openAppSettings = vi.spyOn(outside.platform.window, 'openAppSettings');
     outside.open({ type: 'openAppSettings', section: 'accounts', account: 'openai' });
     // the fourth argument is the Git hosting account a forge notice opens, absent here
-    expect(openAppSettings).toHaveBeenCalledWith('accounts', 'openai', undefined, undefined);
+    expect(openAppSettings).toHaveBeenCalledWith('accounts', 'openai', undefined, undefined, undefined);
     expect(() => outside.open({ type: 'openAppSettings', section: 'accounts', account: 'nobody' } as unknown as WebviewToExtensionMessage)).toThrow('Unknown settings account');
   });
 
@@ -100,6 +100,7 @@ describe('requestSettingsState', () => {
     };
     const postSettingsFileAvailability = vi.fn();
     const postClaudeAuthState = vi.fn(() => posted.push({ type: 'claudeAuthStatusChanged', mode: 'allowance' }));
+    const postUserModelsState = vi.fn();
     const deps = {
       platform,
       postMessage: (_host: unknown, message: ExtensionToWebviewMessage) => posted.push(message),
@@ -109,11 +110,12 @@ describe('requestSettingsState', () => {
       getPanels: () => new Map(),
       postSettingsFileAvailability,
       postClaudeAuthState,
+      postUserModelsState,
     } as unknown as HandlerDependencies;
     const ctx = { host: {}, reply: {}, panelId: 'p1', folder, permissionHandler: {}, session: { publishAccountInfo: vi.fn(), publishAvailableModels: vi.fn(), getToolStatus: () => ({ tools: [] }) } } as unknown as HandlerContext;
     const handlers = createSettingsHandlers(deps);
     const request = (extra: Partial<HandlerContext> = {}): unknown => handlers.requestSettingsState!({ type: 'requestSettingsState' }, { ...ctx, ...extra });
-    return { view, posted, request, settingsManager, postSettingsFileAvailability, platform };
+    return { view, posted, request, settingsManager, postSettingsFileAvailability, postUserModelsState, platform };
   }
 
   it('posts the state a view renders and the host prompts that view shows', async () => {
@@ -148,6 +150,18 @@ describe('requestSettingsState', () => {
     expect(postSettingsFileAvailability).toHaveBeenCalledOnce();
   });
 
+  // the provider list decides its empty state from these statuses, so they must be in before the list it reads them with
+  it('posts every account status before the user models state', async () => {
+    const { posted, request, postUserModelsState } = await setup();
+    postUserModelsState.mockImplementation(() => void posted.push({ type: 'userModelsState' } as ExtensionToWebviewMessage));
+    await request();
+    const types = posted.map((message) => message.type);
+    const listAt = types.indexOf('userModelsState');
+    expect(listAt).toBeGreaterThan(types.lastIndexOf('providerAuthStatusChanged'));
+    expect(listAt).toBeGreaterThan(types.indexOf('openaiAuthStatusChanged'));
+    expect(listAt).toBeGreaterThan(types.indexOf('claudeAuthStatusChanged'));
+  });
+
   it('reads the key statuses and the judge together, so a secret store that never answers holds the reply for one bound', async () => {
     const { posted, request, platform } = await setup();
     vi.spyOn(platform.secrets, 'get').mockReturnValue(new Promise<never>(() => undefined));
@@ -180,5 +194,12 @@ describe('requestSettingsState', () => {
     const { view, request } = await setup();
     await request();
     expect(view.posted).toEqual([]);
+  });
+
+  // a remote chat's User tab gets its user models state only as a view, which the panel's own post skips
+  it('asks the user models publisher for the view that sent it', async () => {
+    const { view, request, postUserModelsState } = await setup();
+    await request({ view });
+    expect(postUserModelsState).toHaveBeenCalledWith(expect.anything(), view);
   });
 });

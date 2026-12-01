@@ -8,9 +8,10 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { settingsViewHandlers, type SettingsHandlerContext } from '@/composables/message-handler/handlers/settings-handlers';
 import { i18n } from '@/i18n';
+import type { ModelInfo } from '@shared/types/settings';
 
 const { postMessage } = vi.hoisted(() => ({ postMessage: vi.fn() }));
-vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage }) }));
+vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage, onMessage: () => () => undefined }) }));
 
 enableAutoUnmount(afterEach);
 
@@ -195,6 +196,19 @@ describe('ModelEffortPopover provider filter', () => {
     expect(modelOptions().map((option) => option.textContent?.trim())).toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5']);
   });
 
+  // OpenRouter has no catalog model and so no picker switch: the models picked on its page are the selection.
+  it("lists OpenRouter's picked models and a user model whatever vendors core shows, and hides a hidden vendor's extra", async () => {
+    const settings = useSettingsStore();
+    const openrouter: ModelInfo = { value: 'openrouter/qwen/qwen3-max', displayName: 'Qwen3 Max', description: '', piProvider: 'openrouter', piModelId: 'qwen/qwen3-max' };
+    const deepseekExtra: ModelInfo = { value: 'deepseek/deepseek-r9', displayName: 'DeepSeek R9', description: '', piProvider: 'deepseek', piModelId: 'deepseek-r9' };
+    const lmstudio: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } };
+    settings.setAvailableModels([...settings.availableModels, openrouter, deepseekExtra, lmstudio]);
+    pickerProviders(['anthropic']);
+    await openMenu();
+    expect(groupNames()).toEqual(['Anthropic', 'OpenRouter', 'LM Studio']);
+    expect(modelOptions().map((option) => option.textContent?.trim()).slice(-2)).toEqual(['Qwen3 Max', 'Qwen3 32B']);
+  });
+
   it('keeps the current model listed and checked when its group is hidden', async () => {
     pickerProviders(['deepseek']);
     await openMenu();
@@ -239,5 +253,124 @@ describe('ModelEffortPopover provider filter', () => {
     document.body.querySelector<HTMLElement>('[data-testid="composer-manage-models"]')?.click();
     await flush();
     expect(postMessage).toHaveBeenCalledWith({ type: 'openAppSettings', section: 'accounts' });
+  });
+});
+
+describe('ModelEffortPopover llama.cpp router rows', () => {
+  const routerModel = (id: string, name: string, routerState: NonNullable<ModelInfo['routerState']>): ModelInfo => ({
+    value: `home/${id}`,
+    displayName: name,
+    description: name,
+    origin: { kind: 'user', provider: 'home', providerName: 'Home llama.cpp', preset: 'llamacpp' },
+    pricing: 'unpriced',
+    routerState,
+    ...(routerState.state === 'loaded' || routerState.state === 'sleeping' ? {} : { unavailable: { reason: 'router-unloaded' as const } }),
+  });
+  const option = (name: string) => [...document.body.querySelectorAll<HTMLElement>('[data-testid="composer-model-option"]')].find((item) => item.textContent?.includes(name));
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    postMessage.mockClear();
+    const settings = useSettingsStore();
+    settings.setModelState('claude-opus-5-5', 'claude-opus-5-5');
+    const opus = settings.availableModels.find((model) => model.value === 'claude-opus-5-5')!;
+    settings.setAvailableModels([
+      opus,
+      routerModel('llama-3.3-70b', 'Llama 3.3 70B', { state: 'unloaded', detail: { message: 'Not loaded' } }),
+      routerModel('mistral-small', 'Mistral Small 3.2', { state: 'failed', detail: { message: 'Failed: {0}', args: ['out of memory'] } }),
+      routerModel('gemma-3-27b', 'Gemma 3 27B', { state: 'sleeping', detail: { message: 'Sleeping' }, tooltip: { message: 'Wakes on the next message.' } }),
+    ]);
+  });
+
+  it('loads an unloaded model with nothing but the model id, keeps the menu open, and shows the load until core reports it loaded', async () => {
+    await openMenu();
+    expect(option('Llama 3.3 70B')?.hasAttribute('data-disabled')).toBe(true);
+    expect(option('Llama 3.3 70B')?.querySelector('[data-testid="composer-model-router-state"]')?.textContent?.trim()).toBe('Not loaded');
+    const load = document.body.querySelector<HTMLElement>('[aria-label="Load Llama 3.3 70B"]')!;
+    expect(load.getAttribute('role')).toBe('menuitem');
+    load.click();
+    await flush();
+    expect(postMessage.mock.calls.map(([message]) => message)).toEqual([{ type: 'llamaRouterRequest', providerId: 'home', action: { kind: 'load', modelId: 'llama-3.3-70b' } }]);
+    expect(document.body.querySelector('[data-testid="composer-model-menu"]')).not.toBeNull();
+
+    const settings = useSettingsStore();
+    const others = settings.availableModels.filter((model) => !model.value.endsWith('llama-3.3-70b'));
+    settings.setAvailableModels([...others, routerModel('llama-3.3-70b', 'Llama 3.3 70B', { state: 'loading', progress: 38, detail: { message: 'Loading… {0}%', args: [38] } })]);
+    await flush();
+    const loading = option('Llama 3.3 70B')!;
+    expect(loading.querySelector('[data-testid="composer-model-router-state"]')?.textContent?.trim()).toBe('Loading… 38%');
+    expect(loading.querySelector('.d-pulsing')).not.toBeNull();
+    expect(loading.querySelector<HTMLElement>('[role="progressbar"] > div')?.style.transform).toBe('scaleX(0.38)');
+    expect(document.body.querySelector('[aria-label="Load Llama 3.3 70B"]')).toBeNull();
+
+    settings.setAvailableModels([...others, routerModel('llama-3.3-70b', 'Llama 3.3 70B', { state: 'loaded', detail: { message: 'Loaded' } })]);
+    await flush();
+    const loaded = option('Llama 3.3 70B')!;
+    expect(loaded.hasAttribute('data-disabled')).toBe(false);
+    expect(loaded.textContent?.replace(/\s+/g, ' ').trim()).toBe('Llama 3.3 70BUnpricedLoaded');
+    expect(loaded.querySelector('.d-badge-pop')).not.toBeNull();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits on a Load from the keyboard through other republishes, then keeps focus in the menu once the item goes', async () => {
+    await openMenu();
+    const settings = useSettingsStore();
+    const load = document.body.querySelector<HTMLElement>('[aria-label="Load Llama 3.3 70B"]')!;
+    load.focus();
+    load.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    // the wait is aria-busy with the spinner: reka's own aria-disabled would make the arrow keys skip the item
+    expect(load.getAttribute('aria-busy')).toBe('true');
+    expect(load.hasAttribute('aria-disabled')).toBe(false);
+    expect(load.querySelector('.d-spinning')).not.toBeNull();
+
+    // a republish about another model leaves the Load waiting, and a second press sends nothing
+    const republish = (value: string, next: ModelInfo): void =>
+      settings.setAvailableModels(settings.availableModels.map((model) => (model.value === value ? next : model)));
+    republish('home/gemma-3-27b', routerModel('gemma-3-27b', 'Gemma 3 27B', { state: 'loaded', detail: { message: 'Loaded' } }));
+    await flush();
+    expect(load.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(load);
+    load.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+
+    republish('home/llama-3.3-70b', routerModel('llama-3.3-70b', 'Llama 3.3 70B', { state: 'loading', progress: 5, detail: { message: 'Loading… {0}%', args: [5] } }));
+    await flush();
+    expect(load.isConnected).toBe(false);
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    const focused = document.activeElement as HTMLElement;
+    expect(menu.contains(focused)).toBe(true);
+    expect(focused.hasAttribute('data-disabled')).toBe(false);
+    focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    await flush();
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(focused);
+  });
+
+  it('pops the dot only of a model that turned Loaded while the menu was open', async () => {
+    const settings = useSettingsStore();
+    const others = settings.availableModels.filter((model) => !model.value.endsWith('llama-3.3-70b'));
+    mount(ModelEffortPopover, { attachTo: document.body, global: { plugins: [i18n] } });
+    settings.setAvailableModels([...others, routerModel('llama-3.3-70b', 'Llama 3.3 70B', { state: 'loaded', detail: { message: 'Loaded' } })]);
+    await flush();
+    const trigger = document.body.querySelector<HTMLElement>('[data-testid="composer-model"]')!;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    await nextTick();
+    expect(option('Llama 3.3 70B')!.querySelector('.d-badge-pop')).toBeNull();
+  });
+
+  it('opens the router page from a failed row, and offers no action on a sleeping one', async () => {
+    await openMenu();
+    expect(option('Mistral Small 3.2')?.textContent).toContain('Failed: out of memory');
+    expect(document.body.querySelector('[aria-label="Load Gemma 3 27B"]')).toBeNull();
+    expect(option('Gemma 3 27B')?.hasAttribute('data-disabled')).toBe(false);
+    expect(option('Gemma 3 27B')?.getAttribute('title')).toBe('Wakes on the next message.');
+    document.body.querySelector<HTMLElement>('[aria-label="Details: Mistral Small 3.2"]')!.click();
+    await flush();
+    expect(useUIStore().settingsTarget).toEqual({ section: 'accounts', subPage: 'llama:home' });
   });
 });

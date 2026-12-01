@@ -52,9 +52,12 @@ import {
   type OverlayRasterRequest,
   type OverlayRequest,
   type OverlaySettingsAttached,
+  type OverlayHostActionResult,
+  type OverlayUpdateHostResult,
+  type OverlaySettingsHost,
   type OverlaySettingsScope,
   type OverlaySettingsAwayState,
-  type OverlaySettingsScopes,
+  type OverlaySettingsHostNames,
   type OverlayState,
   type OverlayToast,
   type PaletteCommand,
@@ -144,12 +147,26 @@ const api: DamoclesOverlayApi = {
   },
   onSettingsMessage: (listener) => subscribe<ExtensionToWebviewMessage>(OVERLAY_CHANNELS.settingsMessage, listener),
   onSettingsAttached: (listener) => subscribe<OverlaySettingsAttached>(OVERLAY_CHANNELS.settingsAttached, listener),
-  onSettingsScopeHost: (listener) => subscribe<OverlaySettingsScopes['host']>(OVERLAY_CHANNELS.settingsScopeHost, listener),
+  onSettingsScopeHost: (listener) => subscribe<OverlaySettingsHost>(OVERLAY_CHANNELS.settingsScopeHost, listener),
   onSettingsAway: (listener) => subscribe<OverlaySettingsAwayState | null>(OVERLAY_CHANNELS.settingsAway, listener),
+  setSettingsDirty: (dirty) => {
+    ipcRenderer.send(OVERLAY_CHANNELS.settingsDirty, { dirty: dirty === true });
+  },
+  onSettingsLeaveAsked: (listener) => subscribe<{ askId: number }>(OVERLAY_CHANNELS.settingsLeaveAsked, ({ askId }) => listener(askId)),
+  takeSettingsLeave: (askId) => {
+    ipcRenderer.send(OVERLAY_CHANNELS.settingsLeaveTaken, { askId: Number(askId) });
+  },
+  answerSettingsLeave: (askId, leave) => {
+    ipcRenderer.send(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: Number(askId), leave: leave === true });
+  },
+  onSettingsHostNames: (listener) => subscribe<OverlaySettingsHostNames>(OVERLAY_CHANNELS.settingsHostNames, listener),
   onSettingsTarget: (listener) => subscribe<SettingsTarget>(OVERLAY_CHANNELS.settingsTarget, listener),
   setSettingsScope: (scope) => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsScope, { scope }) as Promise<PopupAnswer<OverlaySettingsScope>>,
   allowHostYolo: (anchor) => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsAllowYolo, { anchor: { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height } }) as Promise<PopupAnswer<boolean>>,
   signInScopeHost: () => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsSignIn, {}) as Promise<PopupAnswer<void>>,
+  connectScopeHost: () => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsConnectHost, {}) as Promise<PopupAnswer<OverlayHostActionResult>>,
+  updateScopeHost: () => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsUpdateHost, {}) as Promise<PopupAnswer<OverlayUpdateHostResult>>,
+  addToScopeHost: (provider) => ipcRenderer.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: String(provider) }) as Promise<PopupAnswer<OverlayHostActionResult>>,
   getPrefs: () => ipcRenderer.invoke(OVERLAY_CHANNELS.prefsGet) as Promise<OverlayPrefs>,
   onPrefsChanged: (listener) => subscribe<OverlayPrefs>(OVERLAY_CHANNELS.prefsChanged, listener),
   setPref: (key, value) => ipcRenderer.invoke(OVERLAY_CHANNELS.prefsSet, { key, value }) as Promise<PopupAnswer<OverlayPrefWrite>>,

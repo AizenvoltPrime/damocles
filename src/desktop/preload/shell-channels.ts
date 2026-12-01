@@ -500,7 +500,8 @@ export interface ShellChat {
   // epoch ms of the last activity, for the Today / Yesterday / Earlier groups
   readonly timestamp: number;
   readonly tag?: string;
-  readonly model?: { readonly provider: string; readonly id: string };
+  // name: the label core's model lists give it; absent from a core that predates it
+  readonly model?: { readonly provider: string; readonly id: string; readonly name?: string };
   readonly status: ChatStatus;
   readonly loaded: boolean;
   // a chat that opted into a worktree or owns one (D30, D61, AD12 Listing)
@@ -1663,6 +1664,8 @@ export interface SearchDone {
   readonly bufferWarning?: SearchBufferWarning;
   // main's localized notice: the project's host cannot walk through links, so the search left them out
   readonly linksNotSearched?: string;
+  // files left out because Windows programs open their names as other files or devices (a name ending in a dot or a space, NUL)
+  readonly openedElsewhere?: true;
 }
 
 export interface SearchFocus {

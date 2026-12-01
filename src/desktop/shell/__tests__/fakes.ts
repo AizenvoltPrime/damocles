@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { DEFAULT_GRID_LAYOUT, SIDEBAR_SECTIONS, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShownFolder, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
-import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
+import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ChimeTone, NotificationCenterState } from '../../preload/notifications';
 import type { DamoclesPortsApi, PortsView } from '../../preload/ports-channels';
 import type { DamoclesTerminalApi, TerminalData, TerminalPickShells, TerminalProfileReport, TerminalRunAction, TerminalScreen, TerminalState } from '../../preload/terminal-channels';
@@ -671,10 +671,14 @@ export type FakeOverlayApi = DamoclesOverlayApi & {
   // main's host operation snapshots: what getHostOperations answers per host, and pushing one (the next revision unless named)
   hostOperations: Map<string, HostOperations>;
   pushHostOperations: (operations: Omit<HostOperations, 'revision'> & { readonly revision?: number }) => void;
-  // main's push after the attached scope tab's host was renamed or recolored
+  // main's push after a field of the attached scope tab's host changed
   settingsScopeHost: (host: OverlaySettingsScopes['host']) => void;
   // main's push while the tab shown waits for its host's core, and null once it attached again; a bare state carries no facts
   settingsAway: (away: Exclude<OverlaySettingsAway, 'switchOffered'> | OverlaySettingsAwayState | null) => void;
+  // main asks the page before it ends or re-attaches the modal with unsaved edits
+  settingsLeaveAsked: (askId: number) => void;
+  // main's saved hosts and their away facts, while the modal shows
+  settingsHostNames: (names: OverlaySettingsHostNames) => void;
   // main's live rows while a closeRemote request is open
   closeRemoteRows: (rows: readonly CloseRemoteRow[]) => void;
   // what forgeHostDefaults answers per authority key (absent: loading), and main's pushes
@@ -760,6 +764,8 @@ export function fakeOverlayApi(): FakeOverlayApi {
   let operationsRevision = 0;
   const settingsScopeHost = emitter<OverlaySettingsScopes['host']>();
   const settingsAway = emitter<OverlaySettingsAwayState | null>();
+  const settingsLeaveAsked = emitter<number>();
+  const settingsHostNames = emitter<OverlaySettingsHostNames>();
   const remoteHosts: { list: readonly RemoteHostEntry[] } = { list: [] };
   const worktree: FakeOverlayApi['worktree'] = { options: opened({ available: false, reason: 'notGit' }), continue: opened([]), message: opened(null) };
   const installCard: { current: OverlayInstallCurrent } = { current: {} };
@@ -798,6 +804,9 @@ export function fakeOverlayApi(): FakeOverlayApi {
     setSettingsScope: vi.fn(async (scope: OverlaySettingsScope) => ({ ok: true as const, value: scope })),
     allowHostYolo: vi.fn(async () => ({ ok: true as const, value: false })),
     signInScopeHost: vi.fn(async () => opened(undefined)),
+    connectScopeHost: vi.fn(async () => opened({ ok: true })),
+    updateScopeHost: vi.fn(async () => opened({ outcome: 'started' as const })),
+    addToScopeHost: vi.fn(async () => opened({ ok: true })),
     onSettingsMessage: vi.fn((listener) => { settingsListeners.add(listener); return () => settingsListeners.delete(listener); }),
     onSettingsAttached: vi.fn((listener) => { attachedListeners.add(listener); return () => attachedListeners.delete(listener); }),
     onSettingsTarget: vi.fn((listener) => { targetListeners.add(listener); return () => targetListeners.delete(listener); }),
@@ -954,6 +963,13 @@ export function fakeOverlayApi(): FakeOverlayApi {
     settingsScopeHost: settingsScopeHost.emit,
     onSettingsAway: vi.fn(settingsAway.listen),
     settingsAway: (away) => settingsAway.emit(typeof away === 'string' ? { state: away } : away),
+    setSettingsDirty: vi.fn(),
+    onSettingsLeaveAsked: vi.fn(settingsLeaveAsked.listen),
+    takeSettingsLeave: vi.fn(),
+    answerSettingsLeave: vi.fn(),
+    settingsLeaveAsked: settingsLeaveAsked.emit,
+    onSettingsHostNames: vi.fn(settingsHostNames.listen),
+    settingsHostNames: settingsHostNames.emit,
     remoteHosts,
     hostEntries: hostEntries.emit,
     hostOperations,

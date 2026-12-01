@@ -19,7 +19,10 @@ import type { ToolCallHookResult } from '../hooks/dispatch';
 const dosDevices = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../dos-devices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../dos-devices')>();
-  return { queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name) };
+  return {
+    queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name),
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => dosDevices.get(name) ?? actual.queryDosDeviceLater(name),
+  };
 });
 // the real path Windows answers for a network folder, by its spelling: a mapped drive answers its share's path
 const realpaths = vi.hoisted(() => new Map<string, string>());
@@ -35,12 +38,24 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
-// every path the gate canonicalizes, which reads the file system there
-const canonicalized = vi.hoisted(() => [] as string[]);
-vi.mock('../../canonical-path', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../canonical-path')>();
-  return { ...actual, canonicalPath: (target: string): string => { canonicalized.push(target); return actual.canonicalPath(target); } };
+// every test network path a synchronous read opens, which would send the Windows sign-in there; callers pass reads to
+// `canonicalPath` that withhold such paths (`onChatHosts`), so the reads themselves are what is recorded
+const touched = vi.hoisted(() => [] as string[]);
+const syncReads = vi.hoisted(() => async (importOriginal: () => Promise<typeof import('node:fs')>) => {
+  const actual = await importOriginal();
+  const guard = <R>(read: (target: never, ...rest: never[]) => R) => (target: never, ...rest: never[]): R => {
+    if (/192\.0\.2|^Q:/i.test(String(target))) {
+      touched.push(String(target));
+      throw new Error(`a test path reached a synchronous read: ${String(target)}`);
+    }
+    return read(target, ...rest);
+  };
+  const realpathSync = Object.assign(guard(actual.realpathSync), { native: guard(actual.realpathSync.native) });
+  const reads = { realpathSync, lstatSync: guard(actual.lstatSync), statSync: guard(actual.statSync), readlinkSync: guard(actual.readlinkSync) };
+  return { ...actual, ...reads, default: { ...actual, ...reads } };
 });
+vi.mock('node:fs', syncReads);
+vi.mock('fs', syncReads);
 
 // A file page outside the chat's project and design folders asks through the gate, as the network-path card does: rules and
 // modes decide, and the call the gate lets run grants the page's folder to that chat (docs/invariants.md "Browser").
@@ -243,7 +258,7 @@ describe('a file page outside the chat\'s folders asks, and the call the gate le
 
   it.runIf(process.platform === 'win32')('asks once for a page on a share or a mapped drive, the network facts and the folder on one card, touching nothing there', async () => {
     const c = chat();
-    canonicalized.length = 0;
+    touched.length = 0;
     dosDevices.set('Q:', String.raw`\Device\LanmanRedirector\;Q:000000000004111a\192.0.2.7\data`);
     realpaths.set('\\\\192.0.2.10\\share\\reports', '\\\\192.0.2.10\\share\\reports');
     realpaths.set('q:\\team\\week', '\\\\192.0.2.7\\data\\team\\week');
@@ -262,7 +277,7 @@ describe('a file page outside the chat\'s folders asks, and the call the gate le
     // a granted network folder is served from the real path Windows answers for it, which the server's pin compares
     expect(await c.files.localTarget('Q:\\team\\week\\y.html')).toEqual({ url: SERVED.url });
     expect(c.serve).toHaveBeenLastCalledWith({ kind: 'folder', folder: '\\\\192.0.2.7\\data\\team\\week', relPath: 'y.html' }, '\\\\192.0.2.7\\data\\team\\week');
-    expect(canonicalized.filter((target) => /192\.0\.2|^Q:/i.test(target))).toEqual([]);
+    expect(touched).toEqual([]);
     expect(c.prompts()).toHaveLength(3);
     expect(card(c.prompts()[0])).toEqual({
       title: 'Open a page on 192.0.2.10?',

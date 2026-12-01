@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { assembleDamoclesSystemPrompt, renderSections } from '../agent-start';
 import { MODEL_SWITCH_NOTE, SYSTEM_PROMPT_PREAMBLE, buildModelSection } from '../system-prompt';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
+import type { ModelInfo } from '../../../shared/types/settings';
 import { COMPASS_SYSTEM_PROMPT } from '../../compass/system-prompt';
 import { PROSE_RULES_BODY } from '../prose-rules';
 import { SESSION_MECHANISM_BULLET, SESSION_TEAM_RULE } from '../delivery-mechanisms';
@@ -966,6 +967,25 @@ describe('buildModelSection over the catalog', () => {
     for (const longer of ['claude-opus-5.5', 'claude-opus-5-5-preview', 'gpt-6-sol-mini', 'claude-sonnet-5.5']) {
       expect(name(longer), longer).toEqual([`You are powered by the model ${longer}.`, MODEL_SWITCH_NOTE]);
     }
+  });
+});
+
+// pi sends the id after the first "/" of a value outside the catalog; a built-in extra carries no `origin`.
+describe("buildModelSection over the user's models", () => {
+  const user: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } };
+  const anthropicExtra: ModelInfo = { value: 'anthropic/claude-next', displayName: 'Claude Next', description: '' };
+  const openaiExtra: ModelInfo = { value: 'openai/gpt-next', displayName: 'GPT Next', description: '', backend: 'openai', openaiModelId: 'gpt-next' };
+  const routerModel: ModelInfo = { value: 'openrouter/meta/llama-4', displayName: 'Llama 4', description: '', origin: { kind: 'piProvider', provider: 'openrouter', providerName: 'OpenRouter' } };
+  const models = [user, anthropicExtra, openaiExtra, routerModel];
+
+  it.each([
+    { info: user, piId: 'qwen3-32b' },
+    { info: anthropicExtra, piId: 'claude-next' },
+    { info: openaiExtra, piId: 'gpt-next' },
+    { info: routerModel, piId: 'meta/llama-4' },
+  ])('names $info.value by its display name and the id pi sends', ({ info, piId }) => {
+    expect(buildModelSection(info.value, [], models)).toBe(`You are powered by the model named ${info.displayName}. The exact model ID is ${piId}.\n${MODEL_SWITCH_NOTE}`);
+    expect(buildModelSection('claude-haiku-5-5', [info.value], models)).toContain(`came from ${info.displayName} (${piId});`);
   });
 });
 

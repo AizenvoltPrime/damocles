@@ -13,7 +13,6 @@ import {
   getPbsCandidates,
   getPbsTarballUrl,
   pickPbsTriple,
-  pickTorchWheelChannel,
 } from "../python-installer";
 import type { ExtractWorkerData } from "../extract-protocol";
 import { UnsupportedPlatformError } from "../supported-platforms";
@@ -64,18 +63,6 @@ describe("getPbsTarballUrl", () => {
   it("includes pinned release tag", () => {
     const url = getPbsTarballUrl("linux", "x64", "cpu");
     expect(url).toContain("/20241016/");
-  });
-});
-
-describe("pickTorchWheelChannel", () => {
-  it("returns cpu for cpu detection", () => {
-    expect(pickTorchWheelChannel("cpu", undefined)).toBe("cpu");
-  });
-  it("uses provided cuda channel for cuda detection", () => {
-    expect(pickTorchWheelChannel("cuda", "cu118")).toBe("cu118");
-  });
-  it("defaults to cu121 for cuda detection without explicit channel", () => {
-    expect(pickTorchWheelChannel("cuda", undefined)).toBe("cu121");
   });
 });
 

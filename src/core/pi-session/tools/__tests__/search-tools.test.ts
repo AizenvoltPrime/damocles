@@ -1,24 +1,30 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TestContext } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import { rgPath } from '@vscode/ripgrep';
 import type { PiCodingAgentModule } from '../../pi-loader';
-import { createFindTool, createGrepTool, fdGlobMatcher, GREP_PARAMETER_NAMES, resolveToCwd } from '../search-tools';
+import { createFindTool, createGrepTool, fdGlobMatcher, GREP_PARAMETER_NAMES, resolveToCwd, type ReadRuleFilter } from '../search-tools';
+import { createLsTool } from '../ls-tool';
 import { BATCH_COMMAND_LINE, commandLineCost, walkedRgRuns } from '../../../search-walk';
 import { processLauncher } from '../../../process-launcher';
+import { serverDirIn } from '../../../server-folder';
 import { PermissionHandler } from '../../../permission-handler';
 import { createFakePlatform } from '../../../../__mocks__/fake-platform';
-import { getPiCodingAgent } from '../../pi-loader';
+import { getPiCodingAgent, initPiLoader } from '../../pi-loader';
 
 // 8 logical CPUs, so walked Grep keeps 4 rg runs live on any machine.
 vi.mock('node:os', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:os')>()), availableParallelism: () => 8 }));
 
 /** Every file the override's own code reads; pi's grep, loaded from node_modules, is not seen here. */
 const filesRead = vi.hoisted(() => [] as string[]);
+/** Every folder the override's own code lists, on the core thread or off it. */
+const foldersListed = vi.hoisted(() => [] as string[]);
+/** While `recording`, every path a synchronous file system call of the override's own code is given. */
+const syncReads = vi.hoisted(() => ({ recording: false, paths: [] as string[] }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -28,6 +34,34 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       filesRead.push(String(file));
       return (actual.readFile as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
     }) as typeof actual.readFile,
+    readdir: ((folder: string, ...rest: never[]) => {
+      foldersListed.push(String(folder));
+      return (actual.readdir as (...args: unknown[]) => Promise<unknown>)(folder, ...rest);
+    }) as typeof actual.readdir,
+  };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const recorded = <F extends (...args: never[]) => unknown>(read: F): F => ((...args: Parameters<F>) => {
+    if (syncReads.recording) syncReads.paths.push(String(args[0]));
+    return read(...args);
+  }) as F;
+  const readdirSync = ((folder: string, ...rest: never[]) => {
+    foldersListed.push(String(folder));
+    return (actual.readdirSync as (...args: unknown[]) => unknown)(folder, ...rest);
+  }) as typeof actual.readdirSync;
+  return {
+    ...actual,
+    realpathSync: Object.assign(recorded(actual.realpathSync), { native: recorded(actual.realpathSync.native) }),
+    lstatSync: recorded(actual.lstatSync),
+    statSync: recorded(actual.statSync),
+    readlinkSync: recorded(actual.readlinkSync),
+    existsSync: recorded(actual.existsSync),
+    accessSync: recorded(actual.accessSync),
+    readFileSync: recorded(actual.readFileSync),
+    openSync: recorded(actual.openSync),
+    readdirSync: recorded(readdirSync),
   };
 });
 
@@ -43,7 +77,9 @@ const pi = (await import('@earendil-works/pi-coding-agent')) as unknown as PiCod
 delete process.env['PI_CODING_AGENT_DIR'];
 
 const resolveRg = (): Promise<string> => Promise.resolve(rgPath);
-const noReadRules = (): Promise<(filePath: string) => boolean> => Promise.resolve(() => false);
+/** A Read rule cover that judges each file by `covers`. */
+const readRulesBy = (covers: (file: string) => boolean): ReadRuleFilter => () => Promise.resolve(() => Promise.resolve(async (file: string) => covers(file)));
+const noReadRules = readRulesBy(() => false);
 const noHosts = (): Promise<ReadonlySet<string>> => Promise.resolve(new Set());
 
 type AnyResult = AgentToolResult<unknown>;
@@ -70,6 +106,11 @@ function execute(tool: SearchTool, params: Record<string, unknown>, signal?: Abo
 async function run(tool: SearchTool, params: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
   return text(await execute(tool, params, signal));
 }
+
+// a search leaves out the credentials the control files name, whose list reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 beforeAll(() => {
   // Outside any git repository, so find must pass --no-require-git for .gitignore to apply, as fd does.
@@ -650,7 +691,7 @@ describe('Read rules over a search rooted above what they cover', () => {
       const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
       handler.setCwd(root);
       handler.setWorkspacePath(root);
-      const readRuleFilter = (): Promise<(filePath: string) => boolean> => handler.readRuleFilter();
+      const readRuleFilter: ReadRuleFilter = () => handler.readRuleFilter();
       const all = (result: AnyResult): string => result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
 
       const grepped = await run(createGrepTool(pi, root, resolveRg, readRuleFilter, noHosts), { pattern: 'needle' });
@@ -667,6 +708,277 @@ describe('Read rules over a search rooted above what they cover', () => {
       rmSync(join(settingsDir, 'settings.json'), { force: true });
       rmSync(join(root, 'vault'), { recursive: true, force: true });
     }
+  });
+
+  describe('through a link and in another spelling', () => {
+    let base: string;
+    let real: string;
+    let link: string;
+    const settingsFile = join(homedir(), '.damocles', 'settings.json');
+    // a rule's absolute form: `//c/x/y` for `C:\x\y`
+    const ruleOf = (p: string): string => `/${p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`;
+    const filesBelow = (folder: string): string[] => readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+
+    beforeAll(() => {
+      // not realpath'd, so a temp folder spelled with an 8.3 name keeps it
+      base = mkdtempSync(join(tmpdir(), 'damocles-read-rules-'));
+      real = join(base, 'real');
+      link = join(base, 'link');
+      for (const [file, content] of [['secrets/k.txt', 'needle secret'], ['a.txt', 'needle open'], ['sub/secrets/x.txt', 'needle deep'], ['sub/b.pem', 'needle pem'], ['ruled/c.txt', 'needle ruled']] as const) {
+        mkdirSync(dirname(join(real, file)), { recursive: true });
+        writeFileSync(join(real, file), `${content}\n`);
+      }
+      symlinkSync(real, link, 'junction');
+      mkdirSync(dirname(settingsFile), { recursive: true });
+      writeFileSync(settingsFile, JSON.stringify({ permissions: {
+        deny: [`Read(${ruleOf(real)}/secrets/**)`, 'Read(sub/secrets/**)'],
+        ask: ['Read(*.pem)', `Read(${ruleOf(link)}/ruled/**)`],
+      } }));
+    });
+    afterAll(() => {
+      rmSync(settingsFile, { force: true });
+      rmSync(base, { recursive: true, force: true });
+    });
+
+    const handlerIn = (cwd: string): PermissionHandler => {
+      const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
+      handler.setCwd(cwd);
+      handler.setWorkspacePath(cwd);
+      return handler;
+    };
+
+    // matchRule resolves each file on its own, as a Grep of it does; a Unicode space is a name resolveToCwd rewrites, and a
+    // folder name ending in a dot one Win32 rewrites for ripgrep, so both its forms are judged
+    it('covers each file below a root exactly as a Read rule match of a Grep of the file does', async () => {
+      const namespaced = (p: string): string => (process.platform === 'win32' ? `\\\\?\\${p}` : p);
+      mkdirSync(namespaced(join(real, 'ruled.', 'secrets')), { recursive: true });
+      writeFileSync(namespaced(join(real, 'ruled.', 'c.txt')), 'needle dotted\n');
+      writeFileSync(namespaced(join(real, 'ruled.', 'secrets', 'k.txt')), 'needle dotted secret\n');
+      writeFileSync(join(real, 'sub', 'n\u00A0b.pem'), 'needle spaced\n');
+      try {
+        const handler = handlerIn(real);
+        const roots = [real, link, join(link, 'sub'), ...(process.platform === 'win32' || process.platform === 'darwin' ? [join(base, 'REAL'), join(base, 'LINK', 'Sub')] : [])];
+        for (const searchRoot of roots) {
+          const covered = await (await handler.readRuleFilter())(searchRoot);
+          for (const file of filesBelow(searchRoot)) {
+            expect({ file, covered: await covered(file) }).toEqual({ file, covered: (await handler.matchRule('Grep', { pattern: 'x', path: file })) !== null });
+          }
+        }
+        const throughLink = await (await handler.readRuleFilter())(link);
+        const linked = [join('secrets', 'k.txt'), join('sub', 'secrets', 'x.txt'), join('sub', 'b.pem'), join('ruled', 'c.txt'), join('sub', 'n\u00A0b.pem'), 'a.txt'];
+        expect(await Promise.all(linked.map((file) => throughLink(join(link, file))))).toEqual(linked.map((file) => file !== 'a.txt'));
+        expect(await (await (await handler.readRuleFilter())(real))(join(real, 'ruled', 'c.txt'))).toBe(true);
+        expect(await (await (await handler.readRuleFilter())(real))(join(real, 'ruled.', 'c.txt'))).toBe(process.platform === 'win32');
+        // pi's Read opens the name through Node, which Win32 does not rewrite
+        expect(await handler.matchRule('Read', { file_path: join(real, 'ruled.', 'c.txt') })).toBeNull();
+      } finally {
+        rmSync(namespaced(join(real, 'ruled.')), { recursive: true, force: true });
+        rmSync(join(real, 'sub', 'n\u00A0b.pem'), { force: true });
+      }
+    });
+
+    it.runIf(process.platform === 'win32')('keeps a file Win32 opens through a covered folder out of Grep and Glob, the decoy\'s name included (win32)', async () => {
+      const decoy = `\\\\?\\${join(real, 'secrets.')}`;
+      mkdirSync(decoy, { recursive: true });
+      writeFileSync(join(decoy, 'k.txt'), 'needle decoy\n');
+      try {
+        const handler = handlerIn(real);
+        const readRuleFilter: ReadRuleFilter = () => handler.readRuleFilter();
+        const grepped = await run(createGrepTool(pi, real, resolveRg, readRuleFilter, noHosts), { pattern: 'needle', path: real });
+        expect(grepped).toContain('a.txt:1: needle open');
+        expect(grepped).not.toMatch(/needle secret|secrets\.\//);
+        expect(grepped).toContain('Windows programs open their names as other files');
+        expect(await run(createGrepTool(pi, real, resolveRg, readRuleFilter, noHosts), { pattern: 'needle', path: join(real, 'secrets.', 'k.txt') })).toMatch(/^No matches found/);
+        const found = text(await execute(createFindTool(pi, real, readRuleFilter, noHosts), { pattern: '*.txt', path: real }));
+        expect(found).toContain('a.txt');
+        expect(found).not.toContain('secrets.');
+        expect(await handler.matchRule('Grep', { pattern: 'needle', path: join(real, 'secrets.') })).toBe('deny');
+        expect(await handler.matchRule('Read', { file_path: join(real, 'secrets.', 'k.txt') })).toBeNull();
+      } finally {
+        rmSync(decoy, { recursive: true, force: true });
+      }
+    });
+
+    it('grep and find rooted at the link leave out what the rules cover through it', async () => {
+      const handler = handlerIn(real);
+      const readRuleFilter: ReadRuleFilter = () => handler.readRuleFilter();
+      const grepped = await run(createGrepTool(pi, real, resolveRg, readRuleFilter, noHosts), { pattern: 'needle', path: link });
+      expect(grepped).toContain('a.txt:1: needle open');
+      expect(grepped).not.toMatch(/needle (secret|deep|pem|ruled)/);
+      expect(grepped).toContain('a Read rule');
+      const found = text(await execute(createFindTool(pi, real, readRuleFilter, noHosts), { pattern: '*.*', path: link }));
+      expect(found).toContain('a.txt');
+      expect(found).not.toMatch(/k\.txt|x\.txt|b\.pem|c\.txt/);
+    });
+  });
+});
+
+describe('credential files under a search root', () => {
+  const damocles = join(homedir(), '.damocles');
+  const agent = join(damocles, 'pi', 'agent');
+  beforeAll(() => {
+    for (const [file, content] of [
+      [join(agent, 'auth.json'), '{"anthropic": {"key": "sk-hidden-word"}}\n'],
+      [join(agent, 'models.json'), '{"providers": {"x": {"apiKey": "sk-hidden-word"}}}\n'],
+      [join(damocles, 'ssh', 'id_ed25519'), 'sk-hidden-word\n'],
+      [join(damocles, 'notes', 'open.txt'), 'sk-hidden-word in an ordinary file\n'],
+    ] as const) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+  });
+  afterAll(() => {
+    for (const dir of [join(damocles, 'pi'), join(damocles, 'ssh'), join(damocles, 'notes')]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([['~/.damocles', damocles], ['the home folder', homedir()]])('Grep rooted at %s returns no line of auth.json, a model file or an ssh key', async (_label, searchRoot) => {
+    const grepped = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'sk-hidden-word', path: searchRoot });
+    expect(grepped).toContain('open.txt');
+    expect(grepped).not.toMatch(/auth\.json|models\.json|id_ed25519/);
+  });
+
+  it.each([['~/.damocles', damocles], ['the home folder', homedir()]])('Glob rooted at %s lists no credential file', async (_label, searchRoot) => {
+    const found = text(await execute(createFindTool(pi, root, noReadRules, noHosts), { pattern: '*', path: searchRoot }));
+    expect(found).toContain('open.txt');
+    expect(found).not.toMatch(/auth\.json|models\.json|id_ed25519/);
+  });
+
+  // a notice would tell whether the pattern matched the credential
+  it('gives no left-out notice for a credential that matched, though a Read rule covers it too', async () => {
+    const coversAuth = readRulesBy((filePath) => basename(filePath) === 'auth.json');
+    expect(await run(createGrepTool(pi, root, resolveRg, coversAuth, noHosts), { pattern: 'sk-hidden-word', path: join(agent, 'auth.json') })).toBe('No matches found');
+  });
+
+  it('drops a hard link to auth.json inside the root, walked or named, with no notice though a Read rule covers it', async () => {
+    const folder = join(root, 'creds');
+    const linked = join(folder, 'linked.json');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'open.txt'), 'sk-hidden-word in the open\n');
+    linkSync(join(agent, 'auth.json'), linked);
+    try {
+      const coversLink = readRulesBy((filePath) => filePath === linked);
+      expect(await run(createGrepTool(pi, root, resolveRg, coversLink, noHosts), { pattern: 'sk-hidden-word', path: 'creds' })).toBe('open.txt:1: sk-hidden-word in the open');
+      expect(await run(createGrepTool(pi, root, resolveRg, coversLink, noHosts), { pattern: 'sk-hidden-word', path: 'creds/linked.json' })).toBe('No matches found');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('leaves the credentials out of a search rooted at ~/.damocles spelled in another case than on disk', async () => {
+    const spelled = join(homedir(), '.DAMOCLES');
+    const grepped = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'sk-hidden-word', path: spelled });
+    expect(grepped).toContain('open.txt');
+    expect(grepped).not.toMatch(/auth\.json|models\.json|id_ed25519/);
+    const found = text(await execute(createFindTool(pi, root, noReadRules, noHosts), { pattern: '*', path: spelled }));
+    expect(found).toContain('open.txt');
+    expect(found).not.toMatch(/auth\.json|models\.json|id_ed25519/);
+  });
+
+  // `~/.damocles.` names its own folder to Node and Git Bash, but ripgrep and other Win32 programs open `~/.damocles` for it
+  describe.runIf(process.platform === 'win32')('beside a decoy folder whose name Win32 opens as ~/.damocles (win32)', () => {
+    const decoy = `${damocles}.`;
+    const namespaced = (p: string): string => `\\\\?\\${p}`;
+    beforeAll(() => {
+      for (const [file, content] of [[join(decoy, 'pi', 'agent', 'auth.json'), 'decoy-word\n'], [join(decoy, 'pi', 'agent', 'decoy-only.txt'), 'decoy-word\n'], [join(decoy, 'notes', 'open.txt'), 'decoy-word\n']] as const) {
+        mkdirSync(namespaced(dirname(file)), { recursive: true });
+        writeFileSync(namespaced(file), content);
+      }
+    });
+    afterAll(() => {
+      rmSync(namespaced(decoy), { recursive: true, force: true });
+    });
+    const WIN32_NOTICE = 'Windows programs open their names as other files';
+
+    it('Grep rooted at the home folder never prints a real file under the decoy\'s name, and says it left names out', async () => {
+      const grepped = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'sk-hidden-word|decoy-word', path: homedir() });
+      expect(grepped).toContain('.damocles/notes/open.txt:1: sk-hidden-word in an ordinary file');
+      expect(grepped).not.toContain('.damocles./');
+      expect(grepped).not.toMatch(/auth\.json/);
+      expect(grepped).toContain(WIN32_NOTICE);
+    });
+
+    it('Grep rooted at the decoy folder, or naming the decoy auth.json, reads nothing ripgrep would open in ~/.damocles', async () => {
+      const inDecoy = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'sk-hidden-word', path: decoy });
+      expect(inDecoy).toMatch(/^No matches found/);
+      expect(inDecoy).toContain(WIN32_NOTICE);
+      const named = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'sk-hidden-word', path: join(decoy, 'pi', 'agent', 'auth.json') });
+      expect(named).toMatch(/^No matches found/);
+    });
+
+    it('Glob lists no entry below the decoy, and says it left names out', async () => {
+      const result = await execute(createFindTool(pi, root, noReadRules, noHosts), { pattern: '*', path: homedir() });
+      const found = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+      expect(found).toContain('open.txt');
+      expect(found).not.toContain('.damocles./');
+      expect(found).not.toMatch(/auth\.json/);
+      expect(found).toContain(WIN32_NOTICE);
+    });
+
+    it('Ls of the decoy folder lists the decoy\'s own names, as Node opens it', async () => {
+      const ls = createLsTool(pi, root, noHosts);
+      const listed = text(await (ls.execute('call', { path: join(decoy, 'pi', 'agent') } as never, undefined, undefined, { cwd: root } as never) as Promise<AnyResult>));
+      expect(listed.split('\n').sort()).toEqual(['auth.json', 'decoy-only.txt']);
+    });
+  });
+
+  describe('on the core thread', () => {
+    let tree: string;
+    beforeAll(() => {
+      tree = mkdtempSync(join(tmpdir(), 'damocles-search-files-'));
+      for (let n = 0; n < 200; n++) writeFileSync(join(tree, `f${n}.txt`), 'needle\n');
+    });
+    afterAll(() => {
+      rmSync(tree, { recursive: true, force: true });
+    });
+
+    // auth.json exists, so each matching file's identity is compared with its own
+    it('makes no synchronous file system call for any file Grep searches', async () => {
+      syncReads.paths.length = 0;
+      syncReads.recording = true;
+      let grepped: string;
+      try {
+        grepped = await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'needle', path: tree, limit: 1000 });
+      } finally {
+        syncReads.recording = false;
+      }
+      expect(grepped.split('\n').filter((line) => line.endsWith(': needle'))).toHaveLength(200);
+      expect(syncReads.paths.filter((p) => !relative(tree, resolve(tree, p)).startsWith('..'))).toEqual([]);
+    });
+
+    // the rule's matches are decided per file from the root's forms, read once off the thread
+    it('makes no synchronous file system call for any file Grep or Glob searches under a Read deny rule', async () => {
+      const settingsFile = join(homedir(), '.damocles', 'settings.json');
+      writeFileSync(settingsFile, JSON.stringify({ permissions: { deny: ['Read(f1*.txt)'] } }));
+      const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
+      handler.setCwd(tree);
+      handler.setWorkspacePath(tree);
+      const readRuleFilter: ReadRuleFilter = () => handler.readRuleFilter();
+      syncReads.paths.length = 0;
+      syncReads.recording = true;
+      let grepped: string;
+      let found: string;
+      try {
+        grepped = await run(createGrepTool(pi, tree, resolveRg, readRuleFilter, noHosts), { pattern: 'needle', path: tree, limit: 1000 });
+        found = text(await execute(createFindTool(pi, tree, readRuleFilter, noHosts), { pattern: '*.txt', path: tree, limit: 1000 }));
+      } finally {
+        syncReads.recording = false;
+        rmSync(settingsFile, { force: true });
+      }
+      // f1, f10 to f19 and f100 to f199
+      expect(grepped.split('\n').filter((line) => line.endsWith(': needle'))).toHaveLength(200 - 111);
+      expect(grepped).toContain('a Read rule');
+      expect(found.split('\n').filter((line) => line.endsWith('.txt'))).toHaveLength(200 - 111);
+      expect(syncReads.paths.filter((p) => !relative(tree, resolve(tree, p)).startsWith('..'))).toEqual([]);
+    });
+
+    it('reads the control entries once a Grep', async () => {
+      const server = serverDirIn(homedir());
+      const listings = (): number => foldersListed.filter((folder) => resolve(folder) === server).length;
+      const before = listings();
+      await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'needle', path: tree });
+      expect(listings() - before).toBe(1);
+    });
   });
 });
 

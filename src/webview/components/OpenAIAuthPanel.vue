@@ -8,6 +8,7 @@ import { useLocalizedText, type ViewText } from "@/composables/useLocalizedText"
 import { Eye, EyeOff, Trash2, LogOut } from "lucide-vue-next";
 import SettingButton from "@/components/settings/controls/SettingButton.vue";
 import SettingSwitch from "@/components/settings/controls/SettingSwitch.vue";
+import { useLeaveSaveWait, useSettingsLeaveGuard } from "@/components/settings/leave-guard";
 import type { ExtensionToWebviewMessage } from "@shared/types/messages";
 
 const { t } = useI18n();
@@ -28,9 +29,11 @@ const saving = ref(false);
 const inlineMessage = ref<{ kind: "success" | "warning" | "error"; text: ViewText } | null>(null);
 const pendingRequestId = ref<string | null>(null);
 
-const apiKeyConfigured = computed(() => openaiAuthStatus.value.apikey.configured);
-const chatgptSignedIn = computed(() => openaiAuthStatus.value.chatgpt.signedIn);
-const codexSignedIn = computed(() => openaiAuthStatus.value.codex.signedIn);
+// Until core publishes the status the hints say nothing, and no sign-out or clear acts on a credential core has not reported.
+const statusKnown = computed(() => openaiAuthStatus.value !== null);
+const apiKeyConfigured = computed(() => openaiAuthStatus.value?.apikey.configured ?? false);
+const chatgptSignedIn = computed(() => openaiAuthStatus.value?.chatgpt.signedIn ?? false);
+const codexSignedIn = computed(() => openaiAuthStatus.value?.codex.signedIn ?? false);
 const canTogglePreference = computed(
   () => apiKeyConfigured.value && (chatgptSignedIn.value || codexSignedIn.value)
 );
@@ -51,6 +54,20 @@ function handleSave() {
   inlineMessage.value = null;
   postMessage({ type: "setOpenAIApiKey", key, requestId });
 }
+
+const leaveSave = useLeaveSaveWait();
+useSettingsLeaveGuard({
+  get name() {
+    return t("settingsModal.leave.names.apiKey", { provider: t("settingsModal.rows.openai.label") });
+  },
+  dirty: () => apiKeyInput.value.trim() !== "",
+  canSave: () => true,
+  save() {
+    handleSave();
+    return leaveSave.wait();
+  },
+  discard: () => (apiKeyInput.value = ""),
+});
 
 function handleClear() {
   if (!apiKeyConfigured.value || saving.value) return;
@@ -98,6 +115,7 @@ function handleAck(msg: ExtensionToWebviewMessage) {
     if (msg.requestId !== pendingRequestId.value) return;
     pendingRequestId.value = null;
     saving.value = false;
+    leaveSave.settle(msg.ok);
     if (msg.ok) {
       apiKeyInput.value = "";
       showKey.value = false;
@@ -119,6 +137,7 @@ function handleAck(msg: ExtensionToWebviewMessage) {
     if (msg.requestId !== pendingRequestId.value) return;
     pendingRequestId.value = null;
     saving.value = false;
+    leaveSave.settle(false);
     if (msg.ok) {
       inlineMessage.value = { kind: "success", text: { key: 'openai.apiKey.cleared' } };
     } else {
@@ -164,7 +183,10 @@ const messageClass = computed(() => {
     <div class="sm-field">
       <div class="sm-field-label">
         {{ t('openai.chatgpt.label') }}
-        <span class="sm-hint">{{ chatgptSignedIn ? t('openai.chatgpt.signedIn') : t('openai.chatgpt.notSignedIn') }}</span>
+        <span
+          v-if="statusKnown"
+          class="sm-hint"
+        >{{ chatgptSignedIn ? t('openai.chatgpt.signedIn') : t('openai.chatgpt.notSignedIn') }}</span>
       </div>
       <div class="sm-field-row">
         <SettingButton
@@ -242,7 +264,10 @@ const messageClass = computed(() => {
     <div class="sm-field">
       <div class="sm-field-label">
         {{ t('openai.apiKey.label') }}
-        <span class="sm-hint">{{ apiKeyConfigured ? t('openai.apiKey.configured') : t('openai.apiKey.notConfigured') }}</span>
+        <span
+          v-if="statusKnown"
+          class="sm-hint"
+        >{{ apiKeyConfigured ? t('openai.apiKey.configured') : t('openai.apiKey.notConfigured') }}</span>
       </div>
       <div class="sm-field-row">
         <div class="sm-input sm-input-wide">

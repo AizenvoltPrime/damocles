@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { INVALID } from '../schema';
 import { CORE_TO_MAIN, MAIN_TO_CORE, parseClientValues } from '../messages';
-import { brokerEnvOf, MAX_BROKER_ENV_NAME_CHARS, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, planModelIdsOf } from '../../../shared/remote-user';
+import { brokerEnvOf, MAX_BROKER_ENV_NAME_CHARS, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, planModelIdsOf, relayedDigestOf } from '../../../shared/remote-user';
 
 describe('the clientAuth snapshot', () => {
   it('carries no secret field and no absolute time: the wire parser keeps only the named non-secret fields', () => {
@@ -105,6 +105,17 @@ describe('a broker answer from this computer\'s core', () => {
       expect(parse({ ...key, env }) !== INVALID, label).toBe(brokerEnvOf(env) !== undefined);
       expect(relayed({ ...key, env }) !== INVALID, label).toBe(brokerEnvOf(env) !== undefined);
     }
+  });
+
+  it('takes an API key\'s forDigest exactly when relayedDigestOf keeps it, toward main and toward a daemon\'s core', () => {
+    const relayed = (value: unknown) => CORE_TO_MAIN.requests['user.credentials'].result(value);
+    const key = { type: 'api_key', key: 'k', env: { DAMOCLES_H_0: 'v' } };
+    for (const forDigest of ['a'.repeat(64), 'A'.repeat(64), 'a'.repeat(65), '', 7]) {
+      const label = JSON.stringify(forDigest).slice(0, 40);
+      expect(parse({ ...key, forDigest }) !== INVALID, label).toBe(relayedDigestOf(forDigest) !== undefined);
+      expect(relayed({ ...key, forDigest }) !== INVALID, label).toBe(relayedDigestOf(forDigest) !== undefined);
+    }
+    expect(relayed({ ...key, forDigest: 'a'.repeat(64) })).toEqual({ ...key, forDigest: 'a'.repeat(64) });
   });
 });
 

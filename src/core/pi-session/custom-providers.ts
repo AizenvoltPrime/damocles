@@ -39,8 +39,10 @@ import { currentPin, outsidePins } from '../client-snapshots';
 import { describeAuthError, isCredentialSyncError } from './describe-error';
 import type { ModelLookup } from './pi-models';
 import { CUSTOM_PROVIDER_DEFS, KEYED_PROVIDER_DEFS, type KeyedProviderDef } from './provider-defs';
-import type { AccountProviderId, KeyProviderId } from '../../shared/settings-sections';
-import { DEFAULT_MODELS } from '../../shared/types/constants';
+import type { KeyProviderId } from '../../shared/settings-sections';
+import type { ModelInfo } from '../../shared/types/settings';
+import { modelInfoFor } from './user-models';
+import { ownRegistration } from './package-registrations';
 
 /** Resolves a provider's secret value, or undefined when unset. PromiseLike so VS Code's
  *  `SecretStorage.get` (a `Thenable`) can be passed directly. */
@@ -64,7 +66,7 @@ export interface SyncCustomProvidersDeps {
   /** Runs the sweep's logout as this process's own auth.json change (`PiRuntime.ownAuthFileChange`), which the sync's caller publishes once it committed. */
   ownAuthFileChange: (providers: readonly string[], op: () => Promise<void>) => Promise<void>;
   /** Providers whose sign-in is running; pi serializes each provider's credential operations, so one would stall behind that sign-in. */
-  signingIn?: ReadonlySet<AccountProviderId>;
+  signingIn?: ReadonlySet<string>;
 }
 
 export interface SyncCustomProvidersResult {
@@ -361,7 +363,7 @@ export async function syncCustomProviders(deps: SyncCustomProvidersDeps): Promis
       }
       deps.beforeCredentialChange?.(def.provider);
       if (def.key.mode === 'register' && def.key.registerConfig) {
-        deps.modelRuntime.registerProvider(def.provider, { ...def.key.registerConfig, apiKey: key });
+        deps.modelRuntime.registerProvider(def.provider, ownRegistration({ ...def.key.registerConfig, apiKey: key }));
       }
       // Apply the key as an in-memory runtime override so request-auth resolution + availability checks
       // see it (the auth mechanism for `mode: 'authenticate'` providers; harmless belt-and-braces for
@@ -420,7 +422,7 @@ function registerForBroker(runtime: ModelRuntime, remote: RemoteHost): SyncCusto
     brokerRegistered.add(runtime);
     // registering queues pi's availability check of the provider, which must never run inside a turn's pin
     outsidePins(() => {
-      for (const def of KEYED_PROVIDER_DEFS) if (def.key.mode === 'register' && def.key.registerConfig) runtime.registerProvider(def.provider, def.key.registerConfig);
+      for (const def of KEYED_PROVIDER_DEFS) if (def.key.mode === 'register' && def.key.registerConfig) runtime.registerProvider(def.provider, ownRegistration(def.key.registerConfig));
     });
   }
   const clientId = currentPin(remote).clientId;
@@ -432,11 +434,11 @@ function registerForBroker(runtime: ModelRuntime, remote: RemoteHost): SyncCusto
  * The cheap model of the provider `mainModelValue` runs on, so a custom-provider main agent's Explore default matches
  * it. A catalog value names its own provider; only a value outside the catalog is looked up in pi's registry, since
  * one pi id can exist under several providers, and never under a `pickedOnly` provider, which a value outside the catalog
- * never runs on. Undefined for a first-party model or a provider with no cheap model, where the caller falls back to the
- * first-party cheap model.
+ * never runs on. Undefined for a first-party model, a user model (`userModels`) or a provider with no cheap model, where the
+ * caller falls back to the first-party cheap model.
  */
-export function cheapModelValueForProvider(mainModelValue: string, registry: ModelLookup): string | undefined {
-  const info = DEFAULT_MODELS.find((m) => m.value === mainModelValue);
+export function cheapModelValueForProvider(mainModelValue: string, registry: ModelLookup, userModels: readonly ModelInfo[] = []): string | undefined {
+  const info = modelInfoFor(mainModelValue, userModels);
   if (info) return info.piProvider === undefined ? undefined : CUSTOM_PROVIDER_DEFS.find((def) => def.provider === info.piProvider)?.cheapModel;
   return CUSTOM_PROVIDER_DEFS.find((def) => def.cheapModel !== undefined && !def.pickedOnly && registry.getModel(def.provider, mainModelValue) !== undefined)?.cheapModel;
 }

@@ -97,6 +97,18 @@ describe('update banner', () => {
     expect(text(mountBanner({ phase: 'waiting', runningAgents: 1, cliWaits: 2, terminalsSurvive: true, required: { deadline: 0, countdown: true } }))).toMatch(/1 agent will stop\. 2 terminals will stop waiting for their files\.$/);
   });
 
+  it('names the model requests other chats have open on the host, alone or after the agents and the terminals waiting for files', () => {
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 0, modelRequests: 1, terminalsSurvive: true, otherDevices: 1 }))).toBe('prod-1 switches to Damocles 3.9.0 when 1 model request finishes.');
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 0, modelRequests: 2, terminalsSurvive: true }))).toBe('prod-1 switches to Damocles 3.9.0 when 2 model requests finish.');
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 1, modelRequests: 1, terminalsSurvive: true }))).toBe('prod-1 switches to Damocles 3.9.0 when 1 agent finishes. 1 model request is open.');
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 0, cliWaits: 1, modelRequests: 2, terminalsSurvive: true }))).toBe('prod-1 switches to Damocles 3.9.0 when you close the file a terminal is waiting for. 2 model requests are open.');
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 0, modelRequests: 1, terminalsSurvive: true, required: { deadline: 0, countdown: false } }))).toMatch(/^prod-1 must switch to Damocles 3\.9\.0 by .+\. 1 model request is open\.$/);
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 1, modelRequests: 2, terminalsSurvive: true, required: { deadline: 0, countdown: true } }))).toMatch(/1 agent will stop\. 2 model requests will stop\.$/);
+    shellI18n.global.setLocaleMessage('el', el);
+    shellI18n.global.locale.value = 'el';
+    expect(text(mountBanner({ phase: 'waiting', runningAgents: 0, modelRequests: 2, terminalsSurvive: true }))).toBe('Το prod-1 μεταβαίνει στο Damocles 3.9.0 όταν ολοκληρωθούν 2 αιτήματα μοντέλου.');
+  });
+
   it('names the terminals waiting for files in Greek', () => {
     shellI18n.global.setLocaleMessage('el', el);
     shellI18n.global.locale.value = 'el';

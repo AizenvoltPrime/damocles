@@ -167,30 +167,44 @@ export interface DistroModelStub {
   stop(): Promise<void>;
 }
 
-/**
- * The model stub's provider for a distro's agent, on the distro's own loopback: a WSL 2 distro in NAT mode reaches no server
- * on this computer. This computer holds the key, which the token broker supplies; its own provider entry names an address it
- * never calls and that is no loopback one, so the target's model stays available. Resolves the stub's port and the restore of
- * the distro user's own models.json.
- */
-export async function prepareDistroModel(distro: string, home: HermeticHome): Promise<{ readonly port: number; readonly restore: () => Promise<void> }> {
-  seedStubModel(home, 'http://damocles-wsl-stub.invalid/v1');
-  const port = 20_000 + (process.pid % 10_000);
-  const models = { providers: { openai: { baseUrl: `http://127.0.0.1:${port}/v1`, api: 'openai-completions', models: [{ id: STUB_MODEL_ID, name: 'Stub model', reasoning: false, input: ['text'], contextWindow: 272000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } };
-  return { port, restore: await replaceDistroFile(distro, '.damocles/pi/agent/models.json', JSON.stringify(models)) };
+export interface DistroModel {
+  // the address the stub listens on in the distro
+  readonly host: string;
+  readonly port: number;
+  // restores the distro user's own models.json
+  readonly restore: () => Promise<void>;
 }
 
-/** Runs the stub on `port` with `node` (the distro's, or a given one) from `dir`, which stop removes. */
-export async function startDistroModelStub(distro: string, port: number, dir: string, replies: readonly unknown[], node = 'node'): Promise<DistroModelStub> {
+/**
+ * The model stub as pi's `openai` provider, the stub running in the distro: a WSL 2 distro in NAT mode reaches no server on this
+ * computer. This computer holds the key and routes openai to the stub, since a host's own models.json route never takes this
+ * computer's credential; the distro user's own list names the stub model with no key, since a built-in provider's extra model is
+ * not carried to a host. By `reach`, the stub listens on the distro's loopback (`computer`), which this computer reaches by WSL's
+ * localhost forwarding and the distro's engine only through this computer, or on the distro's own address (`distro`), which both
+ * reach directly, so a turn goes on after this computer quit.
+ */
+export async function prepareDistroModel(distro: string, home: HermeticHome, reach: 'computer' | 'distro'): Promise<DistroModel> {
+  const host = reach === 'computer' ? '127.0.0.1' : (await inDistro(distro, "ip route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")).trim();
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) throw new Error(`${distro} names no IPv4 address of its own: ${host}`);
+  const port = 20_000 + (process.pid % 10_000);
+  const baseUrl = `http://${host}:${port}/v1`;
+  seedStubModel(home, baseUrl);
+  const models = { providers: { openai: { baseUrl, api: 'openai-completions', models: [{ id: STUB_MODEL_ID, name: 'Stub model', reasoning: false, input: ['text'], contextWindow: 272000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } };
+  return { host, port, restore: await replaceDistroFile(distro, '.damocles/pi/agent/models.json', JSON.stringify(models)) };
+}
+
+/** Runs the stub where `model` names with `node` (the distro's, or a given one) from `dir`, which stop removes. */
+export async function startDistroModelStub(distro: string, model: Pick<DistroModel, 'host' | 'port'>, dir: string, replies: readonly unknown[], node = 'node'): Promise<DistroModelStub> {
+  const { host, port } = model;
   const script = (await inDistro(distro, `wslpath -u ${shQuote(path.join(import.meta.dirname, 'wsl-model-stub.cjs'))}`)).trim();
   await inDistro(distro, [
     `mkdir -p ${shQuote(dir)}`,
     `printf '%s' ${shQuote(JSON.stringify(replies))} > ${shQuote(`${dir}/replies.json`)}`,
     `: > ${shQuote(`${dir}/requests.log`)}`,
   ].join(' && '));
-  const ready = `const deadline = Date.now() + 15000; const go = () => require('net').connect(${port}, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => (Date.now() > deadline ? process.exit(1) : setTimeout(go, 100))); go();`;
+  const ready = `const deadline = Date.now() + 15000; const go = () => require('net').connect(${port}, '${host}').on('connect', () => process.exit(0)).on('error', () => (Date.now() > deadline ? process.exit(1) : setTimeout(go, 100))); go();`;
   // the starting session stays until the stub listens, so its setsid has run before wsl.exe ends the session
-  await inDistro(distro, `(setsid ${shQuote(node)} ${shQuote(script)} ${port} ${shQuote(`${dir}/replies.json`)} ${shQuote(`${dir}/requests.log`)} </dev/null >/dev/null 2>&1 &) && ${shQuote(node)} -e ${shQuote(ready)}`);
+  await inDistro(distro, `(setsid ${shQuote(node)} ${shQuote(script)} ${host} ${port} ${shQuote(`${dir}/replies.json`)} ${shQuote(`${dir}/requests.log`)} </dev/null >/dev/null 2>&1 &) && ${shQuote(node)} -e ${shQuote(ready)}`);
   return {
     turns: async () => (await inDistro(distro, `cat ${shQuote(`${dir}/requests.log`)}`)).split('\n').filter((line) => line.includes('/chat/completions') && !line.endsWith('tools=1')).length,
     stop: async () => {

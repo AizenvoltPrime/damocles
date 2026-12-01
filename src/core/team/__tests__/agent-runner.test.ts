@@ -10,7 +10,8 @@ import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { endTurnAtOnce, FakeSession, type FakeSessionOptions } from './fake-session';
 import { DAMOCLES_TEAM_DELIVERED_ENTRY } from '../../pi-session/session-store/constants';
 import { trackRunLifecycle } from '../../pi-session/run-lifecycle';
-import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
+import { CANCELLED_TOOL_DETAIL_KEY, CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
+import { recordControlFileBlock } from '../../pi-session/control-file-blocks';
 import { memberHistoryMessages } from '../content-blocks';
 import type { PersistedAgentMessage } from '../../pi-session/agent-records';
 import type { AgentTurnContext, AgentTurnDecision } from '@earendil-works/pi-agent-core';
@@ -1299,6 +1300,20 @@ describe('AgentRunner tool result metadata', () => {
     const results = resultMessages(messages);
     expect(results).toHaveLength(1);
     expect(results[0]?.metadata).toEqual({ [CANCELLED_TOOL_DETAIL_KEY]: true, fullOutputPath: '/tmp/full.log' });
+  });
+
+  it('carries the gate\'s control-file block of the member\'s own session onto the live result', async () => {
+    const block = { kind: 'credential' as const, reason: { message: 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.' } };
+    const messages = await runEmitting((s) => {
+      recordControlFileBlock(s.sessionId, 'tc-blocked', block);
+      recordControlFileBlock('another-session', 'tc-other', block);
+      s.emit({ type: 'tool_execution_end', toolCallId: 'tc-blocked', toolName: 'read', result: { content: [{ type: 'text', text: 'blocked' }], details: {} }, isError: true });
+      s.emit({ type: 'tool_execution_end', toolCallId: 'tc-other', toolName: 'read', result: { content: [{ type: 'text', text: 'ok' }], details: {} }, isError: false });
+    });
+
+    const results = resultMessages(messages);
+    expect(results.find((m) => m.toolUseId === 'tc-blocked')?.metadata).toEqual({ [CONTROL_FILE_BLOCK_DETAIL_KEY]: block });
+    expect(results.find((m) => m.toolUseId === 'tc-other')?.metadata).toEqual({});
   });
 
   it('applies the shared normalizer rather than passing details through raw', async () => {

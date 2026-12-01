@@ -309,6 +309,8 @@ export const MAIN_CORE_IMPORTS = [
   // the client-network verdict main's navigation guard and core's proxy share
   'browser/client-network-policy',
   'browser/net-guard',
+  // the remote browser profile folder main removes with its host, which core classifies as a credential
+  'browser/profile-dirs',
   'chat-panel/ripgrep',
   'chat-panel/settings-file-editor',
   'config/json-config-write',

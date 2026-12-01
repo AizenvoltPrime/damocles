@@ -3,6 +3,7 @@
 // IdentityFile is still offered after it, so the check proves the host takes a key without a password, not which key.
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { sshKeyFolderIn } from '../../../../core/paths';
 import type { RunOutput, SpawnSpec } from '../../../../core/process-launcher';
 import type { AskpassRegistration, AskpassServer } from '../../../../core/scm/askpass/askpass-server';
 import { DAMOCLES_PUBLIC_KEY, type InstallKeyResult } from '../../../daemon/control-messages';
@@ -61,7 +62,7 @@ export interface KeySetupOutcome {
 
 /** The folder of Damocles' key pair: under Damocles' home, never ~/.ssh. */
 export function keyFolder(damoclesHome: string): string {
-  return path.join(damoclesHome, 'ssh');
+  return sshKeyFolderIn(damoclesHome);
 }
 
 /** The key comment's client part: this computer's name in the characters the public key line allows. */

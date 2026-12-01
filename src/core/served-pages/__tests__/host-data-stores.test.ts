@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mappedDrivePath } from '../../mapped-drives';
 import { hostDataStores, hostDataStoresSync, hostStoreHost, linkedPreviewRefused } from '../host-data-stores';
 
-vi.mock('../../mapped-drives', () => ({ mappedDrivePath: vi.fn(() => null) }));
+vi.mock('../../mapped-drives', () => {
+  const mappedDrivePath = vi.fn((_root: string): string | null => null);
+  return { mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
+});
 
 // an env store this process reads on every OS
 const STORE_VARIABLE = process.platform === 'win32' ? 'ProgramData' : 'XDG_CONFIG_HOME';

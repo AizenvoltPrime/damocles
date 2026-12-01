@@ -76,28 +76,39 @@ function cliWaitsStop(update: HostUpdate, t: Translate): string {
   return ` ${waits === 1 ? t('1 terminal is waiting for a file and stops waiting then.') : t('{0} terminals are waiting for files and stop waiting then.', String(waits))}`;
 }
 
+// the model requests other chats have open on the daemon's core, which the switch cuts
+function modelRequestsStop(update: HostUpdate, t: Translate): string {
+  const requests = update.modelRequests ?? 0;
+  if (requests === 0) return '';
+  return ` ${requests === 1 ? t('1 model request is open and stops then.') : t('{0} model requests are open and stop then.', String(requests))}`;
+}
+
 /** The reminder toast of a pending switch (design "Remote server update states", S4): what it waits for, or its deadline. */
 export function reminderText(update: HostUpdate, { t, hostName, time, now }: NoticeWording): NoticeText {
   const title = t('{0} still runs Damocles {1}', hostName, update.serverVersion);
   const to = update.targetVersion;
   const agents = update.runningAgents;
   const waits = update.cliWaits ?? 0;
+  const requests = update.modelRequests ?? 0;
   const devices = update.otherDevices ?? 0;
   if (update.required !== undefined) {
     const lead = t('It must switch to Damocles {0} by {1}, {2}.', to, time(update.required.deadline), timeLeft(update.required.deadline - now, t));
     const stops = agents === 0 ? '' : ` ${agents === 1 ? t('1 agent is running and stops then.') : t('{0} agents are running and stop then.', String(agents))}`;
-    return { severity: 'warning', title, message: `${lead}${stops}${cliWaitsStop(update, t)}${terminalsClose(update, t)}` };
+    return { severity: 'warning', title, message: `${lead}${stops}${cliWaitsStop(update, t)}${modelRequestsStop(update, t)}${terminalsClose(update, t)}` };
   }
   const waitsToo = agents === 0 || waits === 0 ? '' : ` ${waits === 1 ? t('1 terminal is waiting for a file.') : t('{0} terminals are waiting for files.', String(waits))}`;
+  const requestsToo = agents + waits === 0 || requests === 0 ? '' : ` ${requests === 1 ? t('1 model request is open.') : t('{0} model requests are open.', String(requests))}`;
   const waiting = agents > 0
-    ? `${agents === 1 ? t('Damocles {0} waits for 1 agent to finish.', to) : t('Damocles {0} waits for {1} agents to finish.', to, String(agents))}${waitsToo}`
+    ? `${agents === 1 ? t('Damocles {0} waits for 1 agent to finish.', to) : t('Damocles {0} waits for {1} agents to finish.', to, String(agents))}${waitsToo}${requestsToo}`
     : waits > 0
-      ? (waits === 1 ? t('Damocles {0} waits for you to close the file a terminal is waiting for.', to) : t('Damocles {0} waits for you to close the files {1} terminals are waiting for.', to, String(waits)))
-      : update.drainEndsAt !== undefined
-        ? `${t('It switches to Damocles {0} at {1}.', to, time(update.drainEndsAt))} ${devices === 1 ? t('1 other device reconnects then.') : t('{0} other devices reconnect then.', String(devices))}`
-        : devices > 0 && !update.terminalsSurvive
-          ? (devices === 1 ? t('Damocles {0} waits for 1 other device to disconnect.', to) : t('Damocles {0} waits for {1} other devices to disconnect.', to, String(devices)))
-          : t('Damocles {0} is ready.', to);
+      ? `${waits === 1 ? t('Damocles {0} waits for you to close the file a terminal is waiting for.', to) : t('Damocles {0} waits for you to close the files {1} terminals are waiting for.', to, String(waits))}${requestsToo}`
+      : requests > 0
+        ? (requests === 1 ? t('Damocles {0} waits for 1 model request to finish.', to) : t('Damocles {0} waits for {1} model requests to finish.', to, String(requests)))
+        : update.drainEndsAt !== undefined
+          ? `${t('It switches to Damocles {0} at {1}.', to, time(update.drainEndsAt))} ${devices === 1 ? t('1 other device reconnects then.') : t('{0} other devices reconnect then.', String(devices))}`
+          : devices > 0 && !update.terminalsSurvive
+            ? (devices === 1 ? t('Damocles {0} waits for 1 other device to disconnect.', to) : t('Damocles {0} waits for {1} other devices to disconnect.', to, String(devices)))
+            : t('Damocles {0} is ready.', to);
   return { severity: 'info', title, message: `${waiting}${terminalsClose(update, t)}` };
 }
 
@@ -105,7 +116,7 @@ export function reminderText(update: HostUpdate, { t, hostName, time, now }: Not
 export function countdownText(update: HostUpdate, { t, hostName }: NoticeWording): NoticeText {
   const agents = update.runningAgents;
   const stops = agents === 0 ? '' : ` ${agents === 1 ? t('1 agent stops then; its chat is kept.') : t('{0} agents stop then; their chats are kept.', String(agents))}`;
-  return { severity: 'error', title: t('{0} switches in', hostName), message: `${t('Damocles {0} is required.', update.targetVersion)}${stops}${cliWaitsStop(update, t)}${terminalsClose(update, t)}` };
+  return { severity: 'error', title: t('{0} switches in', hostName), message: `${t('Damocles {0} is required.', update.targetVersion)}${stops}${cliWaitsStop(update, t)}${modelRequestsStop(update, t)}${terminalsClose(update, t)}` };
 }
 
 /** What a switch this app sent stopped, once the host runs `targetVersion`; undefined when it stopped nothing and nobody chose or forced it. */
@@ -114,6 +125,7 @@ export function afterSwitchText(result: SwitchResult, targetVersion: string, { t
     ...(result.forcedAt !== undefined ? [t('The required update ran at {0}.', time(result.forcedAt))] : []),
     ...(result.agentsStopped === 0 ? [] : [result.agentsStopped === 1 ? t('1 agent stopped; its chat is kept.') : t('{0} agents stopped; their chats are kept.', String(result.agentsStopped))]),
     ...(!result.cliWaitsEnded ? [] : [result.cliWaitsEnded === 1 ? t('1 terminal stopped waiting for its file.') : t('{0} terminals stopped waiting for their files.', String(result.cliWaitsEnded))]),
+    ...(!result.modelRequestsEnded ? [] : [result.modelRequestsEnded === 1 ? t('1 model request stopped.') : t('{0} model requests stopped.', String(result.modelRequestsEnded))]),
     ...(result.terminalsClosed === 0 ? [] : [result.terminalsClosed === 1 ? t('1 terminal closed.') : t('{0} terminals closed.', String(result.terminalsClosed))]),
   ];
   if (parts.length === 0 && !result.chosen) return undefined;
@@ -128,8 +140,8 @@ export function handedOverText(deviceName: string, agentsStopped: number, server
 
 /**
  * Switch now's confirmation (design "Remote server update states", S3): the agents that stop, the terminals that close or keep
- * running, the terminals whose damocles --wait fails, the other devices that disconnect; the preview lists the agents, the
- * waited-for files and the terminals that close.
+ * running, the terminals whose damocles --wait fails, the model requests it cuts, the other devices that disconnect; the
+ * preview lists the agents, the waited-for files and the terminals that close.
  */
 export function switchNowText(listing: SwitchListing, targetVersion: string, { t, hostName }: Pick<NoticeWording, 't' | 'hostName'>): { readonly message: string; readonly detail: string; readonly preview: readonly string[] } {
   const agents = listing.agents.length;
@@ -144,6 +156,9 @@ export function switchNowText(listing: SwitchListing, targetVersion: string, { t
     ...(waits === 0 ? [] : [waits === 1
       ? t('A terminal is waiting for you to close a file. Its command stops waiting and fails; the file stays open.')
       : t('{0} terminals are waiting for you to close files. Their commands stop waiting and fail; the files stay open.', String(waits))]),
+    ...(listing.modelRequests === 0 ? [] : [listing.modelRequests === 1
+      ? t('A model request running on {0} stops, and the chat that sent it ends its turn with an error.', hostName)
+      : t('{0} model requests running on {1} stop, and the chats that sent them end their turns with an error.', String(listing.modelRequests), hostName)]),
     ...(devices === 0 ? [] : listing.terminalsSurvive
       ? [devices === 1 ? t('1 other device connected to {0} disconnects, then reconnects to Damocles {1}.', hostName, targetVersion) : t('{0} other devices connected to {1} disconnect, then reconnect to Damocles {2}.', String(devices), hostName, targetVersion)]
       : [devices === 1 ? t('1 other device connected to {0} disconnects.', hostName) : t('{0} other devices connected to {1} disconnect.', String(devices), hostName)]),

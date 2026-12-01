@@ -11,6 +11,7 @@ import { PI_AGENT_DIR } from '../agent-dir';
 import { installFakePlatform, type FakePlatform } from '../../../__mocks__/fake-platform';
 import { createMemorySubCallRunner } from '../../memory/subcall-runner';
 import { classifyContradiction } from '../../memory/classifier-judges';
+import type { ModelInfo } from '../../../shared/types/settings';
 
 const logLines: string[] = [];
 beforeAll(() => {
@@ -494,6 +495,45 @@ describe('PiRuntime memory judge', () => {
     fs.writeFileSync(path.join(PI_AGENT_DIR, 'auth.json'), JSON.stringify({ 'github-copilot': { type: 'oauth', access: 'a', refresh: 'r', expires: 9_999_999_999_999, availableModelIds: ['claude-haiku-5.5'] } }));
     const { runtime } = judged({ configured: ['github-copilot'], settings: { 'damocles.memory.judge': 'github-copilot/gpt-6-luna' } });
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'github-copilot/gpt-6-luna', reason: 'not-in-plan' } });
+  });
+
+  describe('a user model', () => {
+    const QWEN = { provider: 'lmstudio', id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', reasoning: false, input: ['text'], cost: ZERO.cost };
+    const QWEN_INFO: ModelInfo = {
+      value: 'lmstudio/qwen3-32b',
+      displayName: 'Qwen3 32B',
+      description: '',
+      supportsEffort: false,
+      origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+      pricing: 'unpriced',
+    };
+    function withUserModel(opts: Options) {
+      const judgedRuntime = judged(opts);
+      const internals = judgedRuntime.runtime as unknown as { _userModelInfos: ModelInfo[] };
+      internals._userModelInfos = [QWEN_INFO];
+      const lookup = judgedRuntime.fake.getModel;
+      judgedRuntime.fake.getModel = (provider, id) => (provider === QWEN.provider && id === QWEN.id ? QWEN : lookup(provider, id));
+      return judgedRuntime;
+    }
+
+    it('judges merge and rerank on a chosen user model', async () => {
+      const { runtime, sent } = withUserModel({ configured: ['lmstudio'], settings: { 'damocles.memory.judge': QWEN_INFO.value } });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'model', model: 'lmstudio/qwen3-32b' });
+      expect(await runtime.runStructuredCompletion({ ...SUB_CALL, purpose: 'memory-merge' })).toEqual({ kind: 'answered', value: { contradicts: false } });
+      expect(sent.map((call) => call.model)).toEqual(['lmstudio/qwen3-32b']);
+    });
+
+    it('Automatic never judges on a user model, even when it is the only model that can run', () => {
+      const { runtime } = withUserModel({ configured: ['lmstudio'] });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none' });
+      expect(runtime.hasAuthedSubCallModel('memory-merge')).toBe(false);
+      expect(runtime.hasAuthedSubCallModel('memory-audit')).toBe(false);
+    });
+
+    it('a stored user model value the list does not hold is unrecognized', () => {
+      const { runtime } = withUserModel({ configured: ['lmstudio'], settings: { 'damocles.memory.judge': 'lmstudio/gone' } });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'lmstudio/gone', reason: 'unrecognized' } });
+    });
   });
 
   // auth.json is read synchronously with sleeping retries, inside the injection's time cap.

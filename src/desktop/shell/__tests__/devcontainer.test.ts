@@ -12,7 +12,11 @@ import { failureText } from '../overlay/connect-text';
 import { shellI18n } from '../i18n';
 import en from '../locales/en.json' with { type: 'json' };
 import el from '../locales/el.json' with { type: 'json' };
+import { addSettingsMessages } from '../overlay/settings/settings-messages';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, contentName, fakeOverlayApi, fakeShellApi, opened, type FakeOverlayApi, type FakeShellApi } from './fakes';
+
+// the overlay's catalogs, connectFailure among them, as its page merges them at start
+addSettingsMessages();
 
 const mounted: VueWrapper[] = [];
 const track = <T extends VueWrapper>(wrapper: T): T => {
@@ -164,7 +168,7 @@ describe('Building container step', () => {
     const rebuildCodes: ReadonlyArray<ContainerRebuildFailureCode | 'info' | 'call'> = ['configRefused', 'folderUntrusted', 'composeUnsupported', 'configFailed', 'stopFailed', 'buildFailed', 'buildFailedKept', 'reconnectFailed', 'containerEngineMissing', 'info', 'call'];
     for (const locale of ['en', 'el'] as const) {
       shellI18n.global.locale.value = locale;
-      for (const code of codes) expect(shellI18n.global.te(`remote.failure.${code}`), `${locale} ${code}`).toBe(true);
+      for (const code of codes) expect(shellI18n.global.te(`connectFailure.${code}`), `${locale} ${code}`).toBe(true);
       for (const code of rebuildCodes) expect(shellI18n.global.te(`remote.rebuild.failure.${code}`), `${locale} ${code}`).toBe(true);
       for (const key of ['withoutVolume', 'keepsWithoutVolume']) expect(shellI18n.global.te(`remote.rebuild.${key}`), `${locale} ${key}`).toBe(true);
     }

@@ -61,6 +61,7 @@ import type { FileWatcher, FileWatcherFactory } from '../../platform/file-watche
 import { personalConfigRoot, personalFilesTrusted, worktreeWalkOf } from '../worktrees/personal-config';
 import { modelInPlan, notInPlanClause } from './pi-models';
 import { clearTerminatedCalls } from './terminated-calls';
+import { clearControlFileBlocks } from './control-file-blocks';
 import { readSessionFileEntries } from './session-store/session-file-entries';
 
 /**
@@ -149,6 +150,12 @@ export interface ExtensionLoadError {
   error: string;
 }
 
+export interface ExtensionRegistrations {
+  /** Provider ids, native providers included. */
+  providers: readonly string[];
+  virtualModels: readonly { provider: string; id: string }[];
+}
+
 export interface FolderRuntimeOptions {
   pi: PiCodingAgentModule;
   mcpModule: McpModule;
@@ -179,6 +186,8 @@ export interface FolderRuntimeOptions {
   fileWatchers: FileWatcherFactory;
   /** Where a config file this folder reads and refuses (hooks.json, the global instruction file) is reported. */
   notifications: ConfigNotices;
+  /** Hears the provider ids a load's extensions are about to register, before pi applies them. */
+  extensionProvidersLoading?: (providerIds: readonly string[]) => void;
 }
 
 // pi's warnings carry repository paths and names
@@ -194,6 +203,7 @@ function disposeSessionSafe(session: AgentSession): void {
 
 function disposeNestedSession(session: AgentSession): void {
   clearTerminatedCalls(session.sessionId);
+  clearControlFileBlocks(session.sessionId);
   disposeSessionSafe(session);
 }
 
@@ -278,6 +288,7 @@ export class FolderRuntime {
   private readonly _trust: TrustService;
   private readonly _fileWatchers: FileWatcherFactory;
   private readonly _notifications: ConfigNotices;
+  private readonly _extensionProvidersLoading: ((providerIds: readonly string[]) => void) | undefined;
   private _assetDebounce: NodeJS.Timeout | null = null;
   /** The skill roots handed to pi's loader. pi aliases this array rather than copying it and re-reads it on every
    *  `reload()`, so it is only ever updated in place. */
@@ -285,6 +296,10 @@ export class FolderRuntime {
   private _assetSnapshot: AssetSnapshot = { prompts: [], skillRoots: [], followed: [] };
   /** The warnings of pi's last resource load, by kind, path and message, so one that persists is logged only once. */
   private _loggedPiWarnings = new Set<string>();
+  /** The extension file each provider and virtual model registration of the last load came from, by provider id. */
+  private _extensionProviderPaths = new Map<string, string>();
+  /** The providers and virtual models the last load's pi packages registered, which a hot reload takes back before the next load's. */
+  private _extensionRegistrations: ExtensionRegistrations = { providers: [], virtualModels: [] };
   private readonly _assetTargets: LinkTargetWatchers;
   /** Count of sessions bound off this folder's services; the first uses the pristine creation runtime. */
   private _sessionsCreated = 0;
@@ -303,6 +318,7 @@ export class FolderRuntime {
     this._trust = options.trust;
     this._fileWatchers = options.fileWatchers;
     this._notifications = options.notifications;
+    this._extensionProvidersLoading = options.extensionProvidersLoading;
     this._assetTargets = new LinkTargetWatchers(
       options.fileWatchers,
       () => this._scheduleAssetReload(),
@@ -436,10 +452,21 @@ export class FolderRuntime {
         // Damocles extension itself — permission gate, checkpoint hooks, MCP registration; tagged
         // `<inline:…>`) MUST be preserved, so filter only the path-loaded packages. Skills/prompts load
         // normally.
-        extensionsOverride: (base) => ({
-          ...base,
-          extensions: base.extensions.filter((e) => e.path.startsWith('<inline:')),
-        }),
+        // The registrations are queued before this runs and flushed after it, with no other point that still knows their file.
+        extensionsOverride: (base) => {
+          this._extensionProviderPaths = new Map([
+            ...base.runtime.pendingProviderRegistrations.map(({ name, extensionPath }): [string, string] => [name, extensionPath]),
+            ...base.runtime.pendingNativeProviderRegistrations.map(({ provider, extensionPath }): [string, string] => [provider.id, extensionPath]),
+            ...base.runtime.pendingVirtualModelRegistrations.map(({ definition, extensionPath }): [string, string] => [definition.provider, extensionPath]),
+          ]);
+          this._extensionRegistrations = {
+            providers: [...base.runtime.pendingProviderRegistrations.map(({ name }) => name), ...base.runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider.id)],
+            virtualModels: base.runtime.pendingVirtualModelRegistrations.map(({ definition }) => ({ provider: definition.provider, id: definition.id })),
+          };
+          // pi merges a registration over the one it replaces, so a relayed one of the same id goes first
+          this._extensionProvidersLoading?.([...this._extensionProviderPaths.keys()]);
+          return { ...base, extensions: base.extensions.filter((e) => e.path.startsWith('<inline:')) };
+        },
       },
     }));
     // `createAgentSessionServices` already ran the factory above, so an extension instance exists with
@@ -794,6 +821,20 @@ export class FolderRuntime {
       current.add(key);
     }
     this._loggedPiWarnings = current;
+  }
+
+  /** The provider ids this folder's last load had its pi packages register. */
+  extensionProviderIds(): string[] {
+    return [...this._extensionProviderPaths.keys()];
+  }
+
+  extensionRegistrations(): ExtensionRegistrations {
+    return this._extensionRegistrations;
+  }
+
+  /** The extension file whose registration of `providerId` (a provider or a virtual model under it) this folder's last load queued. */
+  extensionProviderPath(providerId: string): string | undefined {
+    return this._extensionProviderPaths.get(providerId);
   }
 
   /**

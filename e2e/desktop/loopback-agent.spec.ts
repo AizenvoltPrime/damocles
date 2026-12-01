@@ -13,6 +13,7 @@ import { attachDaemonLogs, credentialRequests, filesHolding, mergeJson, newLoopb
 import { cleanUp, daemonPid, endLeftoverDaemon, filesUnder, listRuns, LOCAL_DAEMON, loopbackHome, LOOPBACK_ENV, LOOPBACK_TAG, processTree, REVIEW_SHOTS, shutdownDaemon, terminalHostPids } from './support/loopback';
 import { chatRequests, type OpenAIStub, type StubReply } from './support/openai-stub';
 import { readyOverlay } from './support/overlay';
+import { backToAccounts, openBuiltinAccount } from './support/settings';
 import { openProjectChat, setReducedMotion, showShellTheme, THEMES } from './support/screenshots';
 import { holdToast, overlayPage, popupPage, popupToasts, recordedToasts, recordLaunchSelection, recordToasts, setWindowFocused, shellPage, shellState } from './support/shell';
 import { awaitTurnEnd, chatInput, clickAnswer, clickMenu, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
@@ -834,8 +835,9 @@ test('on a loopback chat voice records in this computer\'s core and fills the re
 test('a loopback chat\'s UI: a remote toast and bell row name the host, and the model picker offers a provider at a loopback endpoint, which the loopback daemon shares with this computer', { tag: LOOPBACK_TAG }, async ({ foreground: _foreground, home, launch }, testInfo) => {
   test.setTimeout(300_000);
   const stub = await startLoopbackStub(home);
-  // DeepSeek pointed at a loopback address on the target, which runs on this computer
-  const models = path.join(targetAgentDir(home), 'models.json');
+  // this computer routes DeepSeek to a loopback address, which a host engine follows for this device's turns (its own file's
+  // built-in addresses are dropped); the loopback daemon shares this computer's loopback, so the route is direct
+  const models = path.join(home.agentDir, 'models.json');
   const providers = (JSON.parse(read(models)) as { providers: Record<string, unknown> }).providers;
   mergeJson(models, { providers: { ...providers, deepseek: { baseUrl: 'http://127.0.0.1:9/v1' } } });
   // DeepSeek has no credential, so the picker lists it only when asked to
@@ -908,9 +910,10 @@ test('a loopback chat\'s UI: a remote toast and bell row name the host, and the 
 test('a loopback chat\'s sign-in opens the settings overlay on the User tab, served by this computer\'s core, and a key saved there reaches the remote chat through clientAuth', { tag: LOOPBACK_TAG }, async ({ foreground: _foreground, home, launch }, testInfo) => {
   test.setTimeout(300_000);
   const stub = await startLoopbackStub(home);
-  // this computer starts with no credential at all; the target serves DeepSeek from the stub, so a DeepSeek key saved here is usable
+  // this computer starts with no credential at all and routes DeepSeek to the stub, which a host engine follows for this
+  // device's turns (its own file's built-in addresses are dropped), so a DeepSeek key saved here is usable
   writeAuth(home, {});
-  const models = path.join(targetAgentDir(home), 'models.json');
+  const models = path.join(home.agentDir, 'models.json');
   const providers = (JSON.parse(read(models)) as { providers: Record<string, unknown> }).providers;
   mergeJson(models, { providers: { ...providers, deepseek: { baseUrl: stub.baseUrl } } });
   // signed out of both, so the picker lists them only when asked to
@@ -940,19 +943,19 @@ test('a loopback chat\'s sign-in opens the settings overlay on the User tab, ser
     const overlay = await readyOverlay(app);
     await expect(overlay.getByTestId('settings-modal')).toBeVisible({ timeout: 30_000 });
     await expect(overlay.getByTestId('settings-scope-user')).toHaveAttribute('aria-selected', 'true');
-    const account = overlay.getByTestId('settings-row-account-openai');
-    await expect(account).toBeVisible();
+    // the request names the account, so its page opens with the sign-in panel shown
+    await expect(overlay.getByTestId('builtin-auth-openai').getByTestId('builtin-auth-toggle')).toHaveAttribute('aria-expanded', 'true');
     await shootThemes(app, overlay, 'sign-in-opens-user-tab');
+    await backToAccounts(overlay);
 
     // A key saved in the User tab is stored on this computer; the clientAuth delta reaches the remote chat, whose next pick and
     // turn use it through the broker. The OpenAI key field validates online, so the offline sign-in is DeepSeek's key.
     const accountsBefore = (await hostMessages(tab, 'accountInfo')).length;
-    const deepseek = overlay.getByTestId('settings-row-account-deepseek');
-    await deepseek.getByRole('button', { name: /Add key/ }).click();
-    const key = deepseek.getByLabel('API Key', { exact: true });
+    const deepseek = await openBuiltinAccount(overlay, 'deepseek', /Add key/);
+    const key = deepseek.panel.getByLabel('API Key', { exact: true });
     await key.fill(DEEPSEEK_KEY);
     await key.press('Enter');
-    await expect(deepseek.getByRole('status').first()).toHaveText('Key saved');
+    await expect(deepseek.status).toHaveText('Key saved');
     await expect.poll(async () => (await hostMessages(tab, 'accountInfo')).length, { timeout: 30_000 }).toBeGreaterThan(accountsBefore);
     await expect.poll(async () => (await hostMessages(tab, 'providerAuthStatusChanged')).filter((message) => message['provider'] === 'deepseek').at(-1)?.['configured'], { timeout: 30_000 }).toBe(true);
     await overlay.keyboard.press('Escape');

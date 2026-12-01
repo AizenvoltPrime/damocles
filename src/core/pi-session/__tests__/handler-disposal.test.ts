@@ -1,10 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { createDamoclesExtensionFactory, type CheckpointRegistryReader, type PanelRegistryReader, type HooksWiring } from '../damocles-extension';
 import { createSubagentExtensionFactory, type SubagentGateContext } from '../subagents/subagent-extension-factory';
 import type { HooksConfigService } from '../hooks/config';
 import type { PanelGateContext } from '../permission-gate';
 import type { CheckpointService } from '../checkpoint-service';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
+import { initPiLoader } from '../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -127,6 +133,7 @@ const PAYLOADS: Record<string, unknown> = {
   turn_end: { type: 'turn_end', message: { role: 'assistant', content: [], stopReason: 'stop' }, toolResults: [], messageEntryId: 'a1', toolResultEntryIds: [], entries: [], continue: false, turnIndex: 0, outcome: 'completed' },
   agent_before_settle: { type: 'agent_before_settle', entries: [], continue: false },
   message_start: { type: 'message_start', message: { role: 'assistant', content: [] } },
+  message_end: { type: 'message_end', message: { role: 'assistant', content: [] } },
   session_start: { type: 'session_start', reason: 'new' },
   session_shutdown: { type: 'session_shutdown', reason: 'quit' },
   session_compact: { type: 'session_compact', compactionEntry: { id: 'c1' }, reason: 'manual', willRetry: false, fromExtension: false },
@@ -155,6 +162,7 @@ function fakePanel(): PanelGateContext & { onBeforeSettle: ReturnType<typeof vi.
       matchRule: vi.fn(async () => null),
       decide: vi.fn(() => 'allow'),
       canUseTool: vi.fn(async () => ({ behavior: 'allow', updatedInput: {} })),
+      sessionCwd: () => '/repo',
     } as unknown as PanelGateContext['permissionHandler'],
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
@@ -218,6 +226,7 @@ function buildSubagentExtension(): ReturnType<typeof fakePi> & { gate: ReturnTyp
       matchRule: gate,
       decide: vi.fn(() => 'allow'),
       canUseTool: vi.fn(async () => ({ behavior: 'allow', updatedInput: {} })),
+      sessionCwd: () => '/repo',
     } as unknown as SubagentGateContext['permissionHandler'],
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),

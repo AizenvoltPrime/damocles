@@ -1,5 +1,11 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { initPiLoader } from '../../../core/pi-session/pi-loader';
+import { PI_AGENT_DIR } from '../../../core/pi-session/agent-dir';
+import { POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
+import { englishText } from '../../../shared/localized-text';
 import { BrowserAgentScope, remoteProfileDir, type BrowserService, type BrowserServices, type ChatServedPages } from '../../../core/browser';
 import type { PiCodingAgentModule } from '../../../core/pi-session/pi-loader';
 import type { PanelHost } from '../../../platform/window-service';
@@ -10,6 +16,11 @@ import { MAIN_TO_CORE } from '../../core-protocol/messages';
 import { INVALID } from '../../core-protocol/schema';
 
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
+
+// the control-file check reads pi's bin folder, which only a loaded pi names
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 type Scopes = Array<{ readonly kind: 'chat' | 'agent'; readonly id: string; readonly chat: PanelHost }>;
 
@@ -173,6 +184,23 @@ describe('a remote chat\'s browser tool on this computer\'s core', () => {
     if (params === INVALID) throw new Error('the wire refused a call with no servedOrigins');
     await relay.tool(params, signal);
     expect(pages.ownsOrigin(own)).toBe(false);
+  });
+
+  it("refuses a call that names a credential of this computer, by this computer's layout, before the browser opens anything", async () => {
+    const { relay, scopes } = setup();
+    const auth = join(PI_AGENT_DIR, 'auth.json');
+    mkdirSync(PI_AGENT_DIR, { recursive: true });
+    writeFileSync(auth, '{}\n');
+    const reason = 'This call runs on the computer that shows this chat. This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.';
+    for (const [tool, input] of [['BrowserUpload', { selector: 'input', paths: [auth] }], ['BrowserOpen', { url: pathToFileURL(auth).href }]] as const) {
+      const answer = await relay.tool({ authority: 'ssh+host-1', viewId: 'view-1', scope: 'chat', tool, input, servedOrigins: [] }, signal);
+      expect(answer).toEqual({ content: [{ type: 'text', text: expect.stringContaining(`${POLICY_BLOCK_MARKER} ${reason}`) }], isError: true, controlFileBlock: { kind: 'credential', reason: expect.anything() } });
+      expect(englishText(answer.controlFileBlock!.reason)).toBe(reason);
+      // the wire keeps the block for the remote core's card
+      expect(MAIN_TO_CORE.requests['user.browser.tool'].result(answer)).toEqual(answer);
+    }
+    // the scope was built for the schema check; nothing ran in it
+    expect(scopes.map(({ kind }) => kind)).toEqual(['chat']);
   });
 
   it("runs DesignParity's capture only in a scope of its own, with its schema checked", async () => {

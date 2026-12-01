@@ -7,7 +7,10 @@ import { folderKey } from '../../../core/workspace-folders/folder-key';
 import type { LinkRule } from '../../../platform/file-confinement';
 import { createVsCodeFileConfinement } from '../file-confinement';
 
-vi.mock('../../../core/mapped-drives', () => ({ mappedDrivePath: vi.fn(() => null) }));
+vi.mock('../../../core/mapped-drives', () => {
+  const mappedDrivePath = vi.fn((_root: string): string | null => null);
+  return { mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
+});
 
 const RULES: readonly LinkRule[] = ['withinProject', 'throughLinks'];
 const OUTSIDE = { ok: false, reason: 'outside' };

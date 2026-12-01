@@ -15,6 +15,14 @@ const LIMIT_FLAGS_OFFSET = 16;
 const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
 const BASIC_ACCOUNTING_INFORMATION_BYTES = 48;
 const ACTIVE_PROCESSES_OFFSET = 40;
+/** `JobObjectBasicProcessIdList`: two DWORD counts, then a ULONG_PTR per process, pointer-aligned. */
+const JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3;
+const PROCESS_ID_BYTES = process.arch === 'ia32' ? 4 : 8;
+const PROCESS_ID_LIST_HEADER_BYTES = 8;
+const MAX_IMAGE_PATH_CHARS = 32_768;
+const SYNCHRONIZE = 0x0010_0000;
+/** `WaitForSingleObject` with a zero timeout: the process has exited. */
+const WAIT_OBJECT_0 = 0;
 const PROCESS_TERMINATE = 0x0001;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -71,6 +79,11 @@ interface JobObjectApi {
   closeHandle: (handle: Handle) => number;
   /** Writes the code into `exitCode[0]`. */
   getExitCodeProcess: (process: Handle, exitCode: number[]) => number;
+  /** Writes UTF-16 into `path` and its length in characters into `size[0]`. */
+  queryFullProcessImageName: (process: Handle, flags: number, path: Buffer, size: number[]) => number;
+  /** Writes UTF-16 into `path`; answers its length in characters, 0 on failure. */
+  getSystemDirectory: (path: Buffer, size: number) => number;
+  waitForSingleObject: (handle: Handle, milliseconds: number) => number;
   getLastError: () => number;
 }
 
@@ -79,6 +92,7 @@ interface KoffiModule {
     func: (convention: string, name: string, result: string, parameters: unknown[]) => unknown;
   };
   out: (type: unknown) => unknown;
+  inout: (type: unknown) => unknown;
   pointer: (type: string) => unknown;
 }
 
@@ -124,6 +138,14 @@ function loadJobObjectApi(): JobObjectApi | null {
         'void*',
         koffi.out(koffi.pointer('uint32')),
       ]) as JobObjectApi['getExitCodeProcess'],
+      queryFullProcessImageName: kernel32.func('__stdcall', 'QueryFullProcessImageNameW', 'int', [
+        'void*',
+        'uint32',
+        'void*',
+        koffi.inout(koffi.pointer('uint32')),
+      ]) as JobObjectApi['queryFullProcessImageName'],
+      getSystemDirectory: kernel32.func('__stdcall', 'GetSystemDirectoryW', 'uint32', ['void*', 'uint32']) as JobObjectApi['getSystemDirectory'],
+      waitForSingleObject: kernel32.func('__stdcall', 'WaitForSingleObject', 'uint32', ['void*', 'uint32']) as JobObjectApi['waitForSingleObject'],
       // koffi keeps the thread's last error from Node and V8 between its calls.
       getLastError: kernel32.func('__stdcall', 'GetLastError', 'uint32', []) as JobObjectApi['getLastError'],
     };
@@ -357,7 +379,63 @@ export function leftRunning(job: ShellJob | undefined, pid: number, group: boole
     log('[ProcessTree] ERROR: QueryInformationJobObject failed for pid %d with Win32 error %d, so what it started counts as ended', pid, api.getLastError());
     return false;
   }
-  return info.readUInt32LE(ACTIVE_PROCESSES_OFFSET) > 0;
+  const active = info.readUInt32LE(ACTIVE_PROCESSES_OFFSET);
+  return active > 0 && memberOtherThanConsoleHost(api, handle, active, pid);
+}
+
+/**
+ * Whether the job holds a process other than a console host: Windows puts the conhost.exe of a console the shell had in its
+ * job, and it ends only after its last client, so at the shell's close it may still be there with nothing of the command's left.
+ * A list that cannot be read whole counts as holding one.
+ */
+function memberOtherThanConsoleHost(api: JobObjectApi, job: Handle, active: number, pid: number): boolean {
+  // room for processes that joined since the count was read
+  const list = Buffer.alloc(PROCESS_ID_LIST_HEADER_BYTES + PROCESS_ID_BYTES * (active + 16));
+  if (api.queryInformationJobObject(job, JOB_OBJECT_BASIC_PROCESS_ID_LIST, list, list.length, null) === 0) {
+    log('[ProcessTree] ERROR: listing the job of pid %d failed with Win32 error %d, so what it started counts as still running', pid, api.getLastError());
+    return true;
+  }
+  const assigned = list.readUInt32LE(0);
+  const listed = list.readUInt32LE(4);
+  if (listed < assigned) return true;
+  const consoleHost = consoleHostPath(api);
+  for (let i = 0; i < listed; i += 1) {
+    const offset = PROCESS_ID_LIST_HEADER_BYTES + PROCESS_ID_BYTES * i;
+    const member = PROCESS_ID_BYTES === 8 ? Number(list.readBigUInt64LE(offset)) : list.readUInt32LE(offset);
+    const image = imagePath(api, member);
+    if (image === 'ended') continue;
+    if (image === undefined || consoleHost === undefined || image.toLowerCase() !== consoleHost) return true;
+  }
+  return false;
+}
+
+let consoleHost: string | undefined;
+
+function consoleHostPath(api: JobObjectApi): string | undefined {
+  if (consoleHost !== undefined) return consoleHost;
+  const buffer = Buffer.alloc(520);
+  const length = api.getSystemDirectory(buffer, buffer.length / 2);
+  if (length === 0 || length * 2 > buffer.length) return undefined;
+  consoleHost = `${buffer.toString('utf16le', 0, length * 2)}\\conhost.exe`.toLowerCase();
+  return consoleHost;
+}
+
+// 'ended': the pid names no process any more, or one that has exited while the job still lists it; undefined: its image
+// could not be read
+function imagePath(api: JobObjectApi, member: number): string | 'ended' | undefined {
+  const process = api.openProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, member);
+  if (!process) return api.getLastError() === ERROR_INVALID_PARAMETER ? 'ended' : undefined;
+  try {
+    // a process whose exit code is set runs no more code, though Windows signals it only once its teardown ends
+    const exitCode = [STILL_ACTIVE];
+    if (api.waitForSingleObject(process, 0) === WAIT_OBJECT_0 || (api.getExitCodeProcess(process, exitCode) !== 0 && exitCode[0] !== STILL_ACTIVE)) return 'ended';
+    const path = Buffer.alloc(MAX_IMAGE_PATH_CHARS * 2);
+    const size = [MAX_IMAGE_PATH_CHARS];
+    if (api.queryFullProcessImageName(process, 0, path, size) === 0) return undefined;
+    return path.toString('utf16le', 0, size[0]! * 2);
+  } finally {
+    api.closeHandle(process);
+  }
 }
 
 /**

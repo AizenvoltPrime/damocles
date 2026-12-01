@@ -27,7 +27,9 @@ import { formatBytes } from '@/utils/format-bytes';
 import ToolCardFrame from '../ToolCardFrame.vue';
 import ToolErrorStrip from '../ToolErrorStrip.vue';
 import ToolBlockedReason from '../ToolBlockedReason.vue';
+import ControlFileBlockedReason from '../ControlFileBlockedReason.vue';
 import ToolResultImages from '../ToolResultImages.vue';
+import { controlFileBlockOf } from '@/utils/control-file-block';
 import DesignCheckReport from './DesignCheckReport.vue';
 import DesignDecisionChip from './DesignDecisionChip.vue';
 import DeclareTweaksList from './DeclareTweaksList.vue';
@@ -69,6 +71,7 @@ const tool = computed(() => TOOLS[props.toolCall.name] ?? { icon: Boxes, nameKey
 const completed = computed(() => props.toolCall.status === 'completed');
 // Details reach the card only on a result; an older or failed call has none, and the card shows its row alone.
 const details = computed(() => (completed.value ? props.toolCall.metadata : undefined));
+const controlFileBlock = computed(() => (props.toolCall.status === 'blocked' ? controlFileBlockOf(props.toolCall.metadata) : undefined));
 
 const inventory = computed(() => {
   const value = props.toolCall.name === TOOL_INVENTORY ? parseInventoryDetails(details.value) : undefined;
@@ -362,6 +365,10 @@ const arg = computed(() => {
     <ToolErrorStrip
       v-if="toolCall.status === 'failed' && toolCall.errorMessage"
       :message="toolCall.errorMessage"
+    />
+    <ControlFileBlockedReason
+      v-else-if="controlFileBlock"
+      :block="controlFileBlock"
     />
     <ToolBlockedReason
       v-else-if="toolCall.status === 'blocked' && toolCall.feedback"

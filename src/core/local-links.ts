@@ -4,7 +4,7 @@ import { LocalizedError, type LocalizedText } from '../shared/localized-text';
 import { createFolderProbe, PROCESS_HUNG_GATE } from './folder-probe';
 import { l } from './l10n';
 import { leavesLocalDrives, networkPathHost } from './network-fs';
-import { mappedDrivePath } from './mapped-drives';
+import { mappedDrivePath, mappedDrivePathLater } from './mapped-drives';
 
 // Windows follows at most 63 links in one open, each giving a folder one more name, so the walk refuses no chain Windows opens.
 const MAX_NAMES = 64;
@@ -168,7 +168,7 @@ function performAsync(request: Io): Promise<unknown> {
     case 'realpath':
       return fs.realpath(request.file);
     case 'mapping':
-      return Promise.resolve().then(() => mappedDrivePath(request.root));
+      return mappedDrivePathLater(request.root);
     case 'drive':
       return driveReach(request.root, request.allowedHosts, request.hops);
     case 'answer':
@@ -426,7 +426,7 @@ function* mapsOffLocalVolumes(root: string): Step<boolean> {
  * drive's share, a subst drive's target with its own walk). hops counts the drives followed so far.
  */
 async function driveReach(root: string, allowedHosts: ReadonlySet<string>, hops: number): Promise<Reach | null> {
-  const mapped = mappedDrivePath(root);
+  const mapped = await mappedDrivePathLater(root);
   if (mapped === null) return null;
   if (hops >= MAX_DRIVE_HOPS) throw walkError(l('The path under {0} goes through too many links.', root), 'ELOOP');
   return reachOf(mapped, allowedHosts, hops + 1);

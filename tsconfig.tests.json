@@ -10,9 +10,10 @@
 // `declaration` and `isolatedDeclarations` are off: nothing is emitted from here, and the
 // declaration-emit rules only add noise about untyped exports in test helpers.
 //
-// This is the node-environment half. Suites that declare `// @vitest-environment happy-dom` need the
-// DOM lib, which cannot go here: DOM's `Blob`/`fetch` shadow Node's and reject `Buffer`. They are
-// checked by `tsconfig.tests.dom.json`, and both halves must stay at zero.
+// This is the node-environment program for everything but the hosts. Suites that declare
+// `// @vitest-environment happy-dom` need the DOM lib, which cannot go here: DOM's `Blob`/`fetch` shadow Node's and
+// reject `Buffer`. They are checked by `tsconfig.tests.dom.json`. The desktop and VS Code host tests are checked by
+// `tsconfig.tests.hosts.json`, since one program holding every test passes tsc's default heap. All three stay at zero.
 //
 // Every strictness flag that affects what a type *is* stays inherited from `tsconfig.json`. The one
 // relaxation, `noPropertyAccessFromIndexSignature`, is purely syntactic: `noUncheckedIndexedAccess`
@@ -54,17 +55,14 @@
     "scripts/__tests__/reference-package.test.ts",
     "scripts/__tests__/release-mirror.test.ts",
     "src/webview",
-    // Renderer code with the DOM lib, checked by tsconfig.desktop-preload.json.
-    "src/desktop/preload",
-    // The Vue shell app and its tests, checked by vue-tsc through tsconfig.webview.json.
-    "src/desktop/shell",
+    // Checked by tsconfig.tests.hosts.json.
+    "src/desktop",
+    "src/vscode",
     "src/core/browser/__tests__",
-    "src/vscode/panels/__tests__/browser-page-strings.test.ts",
     "src/core/pi-session/__tests__/nested-mcp-elicitation.test.ts",
     "src/core/pi-session/__tests__/live-snapshot.test.ts",
     "src/core/pi-session/__tests__/live-chat-page.ts",
     "src/core/chat-panel/message-router/handlers/__tests__/session-handlers-ready.test.ts",
-    "src/desktop/core-host/__tests__/panel-views.test.ts",
     "src/core/team/__tests__/redispatch-parity.test.ts",
     "src/core/team/__tests__/member-live-transcript.test.ts",
     "src/core/chat-panel/message-router/handlers/__tests__/consolidation-replay-parity.test.ts",

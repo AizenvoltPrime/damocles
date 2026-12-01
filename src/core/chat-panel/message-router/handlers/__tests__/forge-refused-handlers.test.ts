@@ -103,10 +103,10 @@ describe("forge refused handlers (refused notice actions)", () => {
   it("open Settings, Accounts at the refusal's account with Manage open, else at its server", async () => {
     const withAccount = setup({ refusal: PROJECT_REFUSAL });
     await withAccount.send({ type: "forgeRefusedOpenSettings", toolCallId: "call-1" });
-    expect(withAccount.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF });
+    expect(withAccount.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF }, undefined);
     const noAccount = setup({ refusal: { projectKey: "C:/work/damocles", serverId: SERVER } });
     await noAccount.send({ type: "forgeRefusedOpenSettings", toolCallId: "call-1" });
-    expect(noAccount.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER });
+    expect(noAccount.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER }, undefined);
   });
 });
 
@@ -140,7 +140,7 @@ describe("raiseForgeRefusal (the toast while the window is unfocused)", () => {
   it("Open Git hosting settings opens the account's Manage", async () => {
     const t = setup({ answer: 1 });
     await raiseForgeRefusal(t.platform as never, t.post, t.host, REFUSED);
-    expect(t.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF });
+    expect(t.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF }, undefined);
     expect(t.sent).toEqual([]);
   });
 
@@ -148,7 +148,7 @@ describe("raiseForgeRefusal (the toast while the window is unfocused)", () => {
     const t = setup({ answer: 0 });
     await raiseForgeRefusal(t.platform as never, t.post, t.host, { ...REFUSED, project: "", canBind: false });
     expect(t.warn.mock.calls[0]![1]).toEqual([{ message: "Open Git hosting settings" }]);
-    expect(t.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF });
+    expect(t.openAppSettings).toHaveBeenCalledWith("accounts", undefined, undefined, { server: SERVER, account: ASTEF }, undefined);
     expect(t.sent).toEqual([]);
   });
 });

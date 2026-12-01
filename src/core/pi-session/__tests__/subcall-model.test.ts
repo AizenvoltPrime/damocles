@@ -14,6 +14,7 @@ import {
 import { customProviderDef } from '../provider-defs';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import type { OpenAIAuthStatus } from '../openai-auth';
+import type { ModelInfo } from '../../../shared/types/settings';
 
 /** A chat model from a catalog file pi-ai ships, keyed `<api>` then `chat:<id>`. */
 function catalogModel(file: string, api: string, id: string): Model<Api> {
@@ -98,6 +99,27 @@ function registry(authed: readonly string[], plans: Readonly<Record<string, read
   };
 }
 
+const qwen = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lmstudio', reasoning: true, input: ['text'] } as unknown as Model<Api>;
+const QWEN_INFO: ModelInfo = {
+  value: 'lmstudio/qwen3-32b',
+  displayName: 'Qwen3 32B',
+  description: '',
+  supportsEffort: true,
+  supportedEffortLevels: ['low', 'high'],
+  origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+  pricing: 'unpriced',
+};
+
+/** The catalog registry plus the user model `qwen`; its overlay route is open. */
+function userRegistry(authed: readonly string[]) {
+  const base = registry(authed);
+  return {
+    ...base,
+    getModel: (provider: string, id: string) => (provider === qwen.provider && id === qwen.id ? qwen : base.getModel(provider, id)),
+    routeRefusal: () => undefined,
+  };
+}
+
 function settings(user: Record<string, unknown> = {}) {
   return createFakePlatform({ settings: { user } }).settings;
 }
@@ -162,6 +184,32 @@ describe('resolvePickedModel', () => {
     const plan = registry(['github-copilot'], { 'github-copilot': ['claude-haiku-5.5'] });
     expect(resolvePickedModel('github-copilot/gpt-6-luna', '', plan, SIGNED_OUT, false)).toEqual({ unavailable: 'not-in-plan' });
     expect(resolvePickedModel('github-copilot/claude-haiku-5.5', '', plan, SIGNED_OUT, false)).toEqual({ model: copilotHaiku });
+  });
+
+  it('runs a user model the published list holds, with an effort it supports, and refuses one it does not hold', () => {
+    const reg = userRegistry(['lmstudio']);
+    expect(resolvePickedModel(QWEN_INFO.value, 'high', reg, SIGNED_OUT, false, [QWEN_INFO])).toEqual({ model: qwen, effort: 'high' });
+    expect(resolvePickedModel(QWEN_INFO.value, 'max', reg, SIGNED_OUT, false, [QWEN_INFO])).toEqual({ model: qwen });
+    expect(resolvePickedModel(QWEN_INFO.value, '', reg, SIGNED_OUT, false, [])).toEqual({ unavailable: 'unrecognized' });
+    expect(resolvePickedModel('lmstudio/other', '', reg, SIGNED_OUT, false, [QWEN_INFO])).toEqual({ unavailable: 'unrecognized' });
+  });
+
+  it('says signed-out for a user model pi does not hold or whose route is refused', () => {
+    expect(resolvePickedModel(QWEN_INFO.value, '', userRegistry([]), SIGNED_OUT, false, [QWEN_INFO])).toEqual({ unavailable: 'signed-out' });
+    const refused = { ...userRegistry(['lmstudio']), routeRefusal: () => 'uncovered' as const };
+    expect(resolvePickedModel(QWEN_INFO.value, '', refused, SIGNED_OUT, false, [QWEN_INFO])).toEqual({ unavailable: 'signed-out' });
+  });
+});
+
+describe('a user model and Automatic', () => {
+  // Automatic never picks a model the user added, even when it is the only one that can run.
+  it('resolves Automatic to none with every catalog provider signed out and one user model defined', () => {
+    expect(resolveBackgroundModel(userRegistry(['lmstudio']), settings(), SIGNED_OUT, false, [QWEN_INFO])).toBeNull();
+  });
+
+  it('runs the user model once Background names it', () => {
+    const user = { 'damocles.background.model': QWEN_INFO.value, 'damocles.background.effort': 'low' };
+    expect(resolveBackgroundModel(userRegistry(['lmstudio']), settings(user), SIGNED_OUT, false, [QWEN_INFO])).toEqual({ model: qwen, effort: 'low' });
   });
 });
 

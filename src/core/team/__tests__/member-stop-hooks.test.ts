@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
@@ -25,6 +25,12 @@ import type { HooksConfigService } from '../../pi-session/hooks/config';
 import type { HookEntry } from '../../pi-session/hooks/types';
 import { DAMOCLES_TURN_STOPPED_ENTRY } from '../../pi-session/session-store/constants';
 import { trackRunLifecycle } from '../../pi-session/run-lifecycle';
+import { initPiLoader } from '../../pi-session/pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 /**
  * A member's Stop against the configured hooks its stopped run's wind-down runs, on a real pi session built as
@@ -106,6 +112,7 @@ async function memberSession(hooks: Record<string, HookEntry[]>, stopSignal: Abo
       matchRule: async () => null,
       decide: () => 'ask',
       isPlanFile: () => false,
+      sessionCwd: () => cwd,
       canUseTool: async (_name: string, input: Record<string, unknown>) => ({ behavior: 'allow', updatedInput: input }),
     } as unknown as GatePermissionContext['permissionHandler'],
     isPlanMode: () => false,

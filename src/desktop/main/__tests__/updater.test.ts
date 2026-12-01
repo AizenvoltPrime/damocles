@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canCheck, type UpdateSnapshot, type UpdateState } from '../../preload/updates';
-import { CHECK_INTERVAL_MS, LAST_CHECKED_KEY, RELEASES_URL, releasePageUrl, UpdateService, versionInfoText, type UpdaterDeps } from '../updater';
+import { CHECK_INTERVAL_MS, LAST_CHECKED_KEY, RELEASES_URL, releasePageUrl, UpdateService, updaterCacheFolder, versionInfoText, type UpdaterDeps } from '../updater';
 
 interface CheckResult {
   isUpdateAvailable: boolean;
@@ -930,5 +932,35 @@ describe('community store check', () => {
     await settle();
     expect(updater.checkForUpdates).toHaveBeenCalledOnce();
     expect(lines.some((line) => line.startsWith('[updater] the community store check failed: Error: engine not running'))).toBe(true);
+  });
+});
+
+describe('updaterCacheFolder', () => {
+  it('is the cache folder app-update.yml names, else the app name, below electron-updater\'s cache root', async () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'dam-updater-'));
+    try {
+      const { getAppCacheDir } = createRequire(import.meta.url)('electron-updater/out/AppAdapter') as { getAppCacheDir: () => string };
+      const deps = { log: () => undefined, env: process.env };
+      expect(await updaterCacheFolder(resources, 'Damocles', deps)).toBe(path.join(getAppCacheDir(), 'Damocles'));
+      writeFileSync(path.join(resources, 'app-update.yml'), 'owner: o\nupdaterCacheDirName: damocles-updater\n');
+      expect(await updaterCacheFolder(resources, 'Damocles', deps)).toBe(path.join(getAppCacheDir(), 'damocles-updater'));
+    } finally {
+      rmSync(resources, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to electron-updater\'s own rule for the cache root, logged, when its module cannot be loaded', async () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'dam-updater-'));
+    try {
+      const { getAppCacheDir } = createRequire(import.meta.url)('electron-updater/out/AppAdapter') as { getAppCacheDir: () => string };
+      const lines: string[] = [];
+      const missing = (): string => {
+        throw new Error('Cannot find module \'electron-updater/out/AppAdapter\'');
+      };
+      expect(await updaterCacheFolder(resources, 'Damocles', { log: (line) => lines.push(line), env: process.env, cacheRoot: missing })).toBe(path.join(getAppCacheDir(), 'Damocles'));
+      expect(lines).toEqual([expect.stringContaining('Cannot find module')]);
+    } finally {
+      rmSync(resources, { recursive: true, force: true });
+    }
   });
 });

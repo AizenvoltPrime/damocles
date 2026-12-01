@@ -1,4 +1,4 @@
-import { dialog, type BrowserWindow, type OpenDialogOptions } from 'electron';
+import { dialog, type BrowserWindow, type OpenDialogOptions, type SaveDialogOptions } from 'electron';
 import type { DialogService } from '../../../platform/dialog-service';
 import type { LocalizedText } from '../../../shared/localized-text';
 
@@ -22,6 +22,11 @@ export interface NativePickOptions {
 export interface NativeDialogs {
   pickFolder(opts: NativePickOptions): Promise<string | undefined>;
   pickFile(opts: NativePickOptions): Promise<string | undefined>;
+  pickSaveFile(opts: NativePickOptions): Promise<string | undefined>;
+}
+
+function filtersOf(filters: NativePickOptions['filters']): { filters: { name: string; extensions: string[] }[] } | Record<string, never> {
+  return filters ? { filters: Object.entries(filters).map(([name, extensions]) => ({ name, extensions: [...extensions] })) } : {};
 }
 
 export function createNativeDialogs(window: () => BrowserWindow | undefined): NativeDialogs {
@@ -36,8 +41,18 @@ export function createNativeDialogs(window: () => BrowserWindow | undefined): Na
       properties: ['openFile'],
       ...(opts.title !== undefined ? { title: opts.title } : {}),
       ...(opts.defaultPath !== undefined ? { defaultPath: opts.defaultPath } : {}),
-      ...(opts.filters ? { filters: Object.entries(opts.filters).map(([name, extensions]) => ({ name, extensions: [...extensions] })) } : {}),
+      ...filtersOf(opts.filters),
     }),
+    pickSaveFile: async (opts) => {
+      const options: SaveDialogOptions = {
+        ...(opts.title !== undefined ? { title: opts.title } : {}),
+        ...(opts.defaultPath !== undefined ? { defaultPath: opts.defaultPath } : {}),
+        ...filtersOf(opts.filters),
+      };
+      const current = window();
+      const result = current ? await dialog.showSaveDialog(current, options) : await dialog.showSaveDialog(options);
+      return result.canceled || result.filePath === '' ? undefined : result.filePath;
+    },
   };
 }
 
@@ -53,6 +68,11 @@ export function createDesktopDialogService(window: () => BrowserWindow | undefin
       ...(opts.buttonLabel !== undefined ? { buttonLabel: render(opts.buttonLabel) } : {}),
     }),
     pickFile: (opts) => native.pickFile({
+      ...(opts.title !== undefined ? { title: render(opts.title) } : {}),
+      ...(opts.defaultPath !== undefined ? { defaultPath: opts.defaultPath } : {}),
+      ...(opts.filters ? { filters: opts.filters } : {}),
+    }),
+    pickSaveFile: (opts) => native.pickSaveFile({
       ...(opts.title !== undefined ? { title: render(opts.title) } : {}),
       ...(opts.defaultPath !== undefined ? { defaultPath: opts.defaultPath } : {}),
       ...(opts.filters ? { filters: opts.filters } : {}),

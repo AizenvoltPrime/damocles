@@ -28,6 +28,7 @@ function page(offline: { hostId: string; hostName: string } | undefined): void {
     onHostNames: () => () => undefined,
     getOffline: () => offline,
     hostAction: () => undefined,
+    connectHost: async () => ({ ok: true }),
     getConnection: () => undefined,
     onConnection: () => () => undefined,
     allowYolo: async () => false,

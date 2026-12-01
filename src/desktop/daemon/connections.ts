@@ -89,7 +89,7 @@ export interface ConnectionsDeps {
   readonly control: ControlService;
   readonly mirrorWatches: MirrorWatches;
   // the run registry, whose changes reach every attach that watches the runs
-  readonly runs: Pick<RunRegistry, 'runs' | 'cliWaits' | 'onChange'>;
+  readonly runs: Pick<RunRegistry, 'runs' | 'cliWaits' | 'modelRequests' | 'onChange'>;
   // every welcomed connection, connected or dropped inside its grace; a refused connection is not one
   readonly connectionsChanged: (connections: readonly ConnectionPresence[]) => void;
   // every connection, a refused one included, before connectionsChanged drops it
@@ -146,9 +146,9 @@ interface Live {
 }
 
 // The runs to an attach that watches them: at once, then at most one event per RUNS_EVENT_MS while they change.
-function watchRuns(registry: Pick<RunRegistry, 'runs' | 'cliWaits' | 'onChange'>, send: (event: RunsEvent) => void): Disposable {
+function watchRuns(registry: Pick<RunRegistry, 'runs' | 'cliWaits' | 'modelRequests' | 'onChange'>, send: (event: RunsEvent) => void): Disposable {
   let timer: NodeJS.Timeout | undefined;
-  const current = (): RunsEvent => ({ runs: registry.runs(), cliWaits: registry.cliWaits() });
+  const current = (): RunsEvent => ({ runs: registry.runs(), cliWaits: registry.cliWaits(), modelRequests: registry.modelRequests() });
   const changed = registry.onChange(() => {
     timer ??= setTimeout(() => {
       timer = undefined;

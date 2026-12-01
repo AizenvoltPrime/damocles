@@ -1,16 +1,9 @@
 import { l } from "../../l10n";
 import { LocalizedError, type LocalizedText } from "../../../shared/localized-text";
+import { VOICE_RUNTIME_PLATFORMS, type VoiceRuntimePlatform } from "./runtime-locks";
 
-export type PbsTriple = "x86_64-pc-windows-msvc" | "x86_64-unknown-linux-gnu" | "aarch64-apple-darwin";
-
-export type VoiceRuntimePlatform = { platform: NodeJS.Platform; arch: NodeJS.Architecture; pbsTriple: PbsTriple };
-
-// Each pair needs a checksum per release in tarball-checksums.json and wheels for every pin in requirements.txt; see docs/voice-jarvis-mode.md "Python and platforms".
-export const VOICE_RUNTIME_PLATFORMS: readonly VoiceRuntimePlatform[] = [
-  { platform: "win32", arch: "x64", pbsTriple: "x86_64-pc-windows-msvc" },
-  { platform: "linux", arch: "x64", pbsTriple: "x86_64-unknown-linux-gnu" },
-  { platform: "darwin", arch: "arm64", pbsTriple: "aarch64-apple-darwin" },
-];
+export { VOICE_RUNTIME_PLATFORMS };
+export type { PbsTriple, VoiceRuntimePlatform } from "./runtime-locks";
 
 export class UnsupportedPlatformError extends LocalizedError {
   constructor(text: LocalizedText) {

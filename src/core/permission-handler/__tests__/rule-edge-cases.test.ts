@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import { PermissionHandler } from '../index';
 import type { McpToolIdentity } from '../types';
@@ -13,7 +13,12 @@ import { createMcpToolName } from '../../pi-session/mcp/naming';
 import { DAMOCLES_PLANS_DIR, isPlanFilePath } from '../../paths';
 import { POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
-import { getPiCodingAgent } from '../../pi-session/pi-loader';
+import { getPiCodingAgent, initPiLoader } from '../../pi-session/pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 const HOME = os.homedir();
 const WS = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dam-rule-ws-')));
@@ -127,11 +132,11 @@ describe('Read rules cover Grep, Glob and Ls', () => {
     expect(await gate(h, 'grep', { pattern: 'x' })).toBeUndefined();
     expect(await gate(h, 'find', { pattern: '*.ts' })).toBeUndefined();
     expect(await gate(h, 'ls', {})).toBeUndefined();
-    const covered = await h.readRuleFilter();
-    expect(covered(path.join(WS, 'secrets', 'k.txt'))).toBe(true);
-    expect(covered(path.join(WS, 'deep', 'secrets', 'k.txt'))).toBe(true);
-    expect(covered(path.join(WS, 'certs', 'key.pem'))).toBe(true);
-    expect(covered(path.join(WS, 'notes.txt'))).toBe(false);
+    const covered = await (await h.readRuleFilter())(WS);
+    expect(await covered(path.join(WS, 'secrets', 'k.txt'))).toBe(true);
+    expect(await covered(path.join(WS, 'deep', 'secrets', 'k.txt'))).toBe(true);
+    expect(await covered(path.join(WS, 'certs', 'key.pem'))).toBe(true);
+    expect(await covered(path.join(WS, 'notes.txt'))).toBe(false);
   });
 
   it('a Read allow rule never applies to a search, and under YOLO nothing is covered', async () => {
@@ -139,7 +144,7 @@ describe('Read rules cover Grep, Glob and Ls', () => {
     const h = handler();
     h.setDangerouslySkipPermissions(true);
     expect(await gate(h, 'ls', { path: 'secrets' })).toBeUndefined();
-    expect((await h.readRuleFilter())(path.join(WS, 'secrets', 'k.txt'))).toBe(false);
+    expect(await (await (await h.readRuleFilter())(WS))(path.join(WS, 'secrets', 'k.txt'))).toBe(false);
   });
 });
 

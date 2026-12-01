@@ -253,6 +253,7 @@ onBeforeUnmount(() => {
             :forge-server="entry.request.forgeServer"
             :forge-sign-in="entry.request.forgeSignIn"
             :forge-account="entry.request.forgeAccount"
+            :sub-page="entry.request.subPage"
             :scopes="entry.request.scopes"
             @closed="answer(entry.id, { kind: 'settings', closed: true })"
           />

@@ -92,7 +92,7 @@ export function setMcpSecretStorage(storage: SecretsStore): void {
 }
 
 /** Base directory for the pre-keychain on-disk OAuth storage (read-only migration source). */
-function legacyBaseDir(): string {
+export function legacyBaseDir(): string {
   const override = process.env["MCP_OAUTH_DIR"]?.trim();
   return override ? override : MCP_OAUTH_DIR;
 }

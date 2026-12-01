@@ -28,7 +28,7 @@ const ROLES: { role: TeamRole; id: string; model: keyof TeamSettings; effort: ke
 
 const modelChoices = computed(() => [
   { value: UNSET, label: t('settings.teamModelDefault') },
-  ...modelOptions(availableModels.value, unavailableHint),
+  ...modelOptions(availableModels.value, t, unavailableHint),
 ]);
 
 function effortChoices(role: (typeof ROLES)[number]) {

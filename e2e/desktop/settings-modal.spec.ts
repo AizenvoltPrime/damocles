@@ -11,7 +11,7 @@ import { overlayViewState } from './support/overlay';
 import { OVERLAY_URL, overlayPage, pressKeys, PRIMARY, shellPage, shellState, viewFocused } from './support/shell';
 import { logBeforeQuit } from './support/app';
 import { OVERLAY_ACK_TIMEOUT_MS } from '../../src/desktop/preload/overlay-channels';
-import { chooseSegment, closeSettingsModal, markElement, openSettingsModal, recordSettingsAttachments, settingsAttachments, settingsModal, settingsNav, settingsRow, waitForSettingsState } from './support/settings';
+import { chooseSegment, closeSettingsModal, markElement, openBuiltinAccount, openSettingsModal, recordSettingsAttachments, settingsAttachments, settingsModal, settingsNav, settingsRow, waitForSettingsState } from './support/settings';
 
 test('the title-bar gear opens settings over the window, and This chat changes the selected chat', async ({ foreground: _foreground, launch }) => {
   const { app } = await launch();
@@ -208,9 +208,8 @@ test('an engine reload while settings show keeps a half-typed key and the open s
   await expect(chatInput(await activeChat(app))).toBeVisible();
   const overlay = await openSettingsModal(app, 'accounts');
   await waitForSettingsState(overlay);
-  const deepseek = settingsRow(overlay, 'account-deepseek');
-  await deepseek.getByRole('button', { name: /Add key/ }).click();
-  const key = deepseek.getByLabel('API Key', { exact: true });
+  const deepseek = await openBuiltinAccount(overlay, 'deepseek', /Add key/);
+  const key = deepseek.panel.getByLabel('API Key', { exact: true });
   await key.fill('sk-e2e-half-typed');
   await markElement(key);
   await recordSettingsAttachments(overlay);
@@ -221,9 +220,9 @@ test('an engine reload while settings show keeps a half-typed key and the open s
   await expect(settingsNav(overlay, 'accounts')).toHaveAttribute('aria-selected', 'true');
   await expect(key).toHaveAttribute('data-e2e-kept', '');
   await expect(key).toHaveValue('sk-e2e-half-typed');
-  // the new engine saves the key typed before it started, and its status comes back to the row
+  // the new engine saves the key typed before it started, and its status comes back to the account
   await key.press('Enter');
-  await expect(deepseek.getByRole('status').first()).toHaveText('Key saved');
+  await expect(deepseek.status).toHaveText('Key saved');
   await closeSettingsModal(overlay);
 });
 
@@ -334,7 +333,7 @@ test('a chosen memory judge whose key is missing says so in its row and shows no
   await expect(judge).toContainText('Jev (TypeSafe)');
   await expect(judge).toHaveAccessibleDescription('No key saved');
 
-  await settingsRow(overlay, 'account-typesafe').getByRole('button', { name: /Add key/ }).click();
+  await openBuiltinAccount(overlay, 'typesafe', /Add key/);
   await expect(overlay.getByTestId('memory-judge')).toHaveText(forced);
   await closeSettingsModal(overlay);
 });
@@ -445,12 +444,11 @@ test('on a fresh install with no project the modal opens on the chat main create
   expect(state.projects).toEqual([]);
   expect(state.selected.chatId).toMatch(/^new:/);
 
-  const deepseek = settingsRow(overlay, 'account-deepseek');
-  await deepseek.getByRole('button', { name: /Add key/ }).click();
-  const key = deepseek.getByLabel('API Key', { exact: true });
+  const deepseek = await openBuiltinAccount(overlay, 'deepseek', /Add key/);
+  const key = deepseek.panel.getByLabel('API Key', { exact: true });
   await key.fill('sk-e2e-fresh-install');
   await key.press('Enter');
-  await expect(deepseek.getByRole('status').first()).toHaveText('Key saved');
+  await expect(deepseek.status).toHaveText('Key saved');
 
   // A key the host asks for through its own prompt renders in the modal the same way.
   await askHostPassword(app, 'Enter the e2e API key');

@@ -103,23 +103,46 @@ describe('the notices\' wording of pending damocles --wait requests', () => {
   });
 
   it('Switch now\'s confirmation lists the terminals waiting for files among what stops', () => {
-    const one = switchNowText({ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: ['COMMIT_EDITMSG'], otherDevices: 0, terminalsSurvive: true }, '3.9.0', wording());
+    const one = switchNowText({ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: ['COMMIT_EDITMSG'], modelRequests: 0, otherDevices: 0, terminalsSurvive: true }, '3.9.0', wording());
     expect(one).toEqual({
       message: 'Switch prod-1 to Damocles 3.9.0 now?',
       detail: 'This agent stops now. Its chat keeps the transcript, and you can continue it after the switch. Terminals keep running. A terminal is waiting for you to close a file. Its command stops waiting and fails; the file stays open.',
       preview: ['Agent: Fix the parser', 'Waiting for file: COMMIT_EDITMSG'],
     });
-    const two = switchNowText({ agents: [], terminals: [], cliWaits: ['COMMIT_EDITMSG', 'old.txt, new.txt'], otherDevices: 0, terminalsSurvive: true }, '3.9.0', wording());
+    const two = switchNowText({ agents: [], terminals: [], cliWaits: ['COMMIT_EDITMSG', 'old.txt, new.txt'], modelRequests: 0, otherDevices: 0, terminalsSurvive: true }, '3.9.0', wording());
     expect(two.detail).toBe('No agent is running. 2 terminals are waiting for you to close files. Their commands stop waiting and fail; the files stay open.');
     expect(two.preview).toEqual(['Waiting for file: COMMIT_EDITMSG', 'Waiting for file: old.txt, new.txt']);
   });
 
   it('Switch now\'s confirmation names the other devices that disconnect', () => {
-    const listing = { agents: [], terminals: [], cliWaits: [], terminalsSurvive: true };
+    const listing = { agents: [], terminals: [], cliWaits: [], modelRequests: 0, terminalsSurvive: true };
     expect(switchNowText({ ...listing, otherDevices: 1 }, '3.9.0', wording()).detail).toBe('No agent is running. 1 other device connected to prod-1 disconnects, then reconnects to Damocles 3.9.0.');
     expect(switchNowText({ ...listing, otherDevices: 2 }, '3.9.0', wording()).detail).toBe('No agent is running. 2 other devices connected to prod-1 disconnect, then reconnect to Damocles 3.9.0.');
     expect(switchNowText({ ...listing, otherDevices: 1, terminalsSurvive: false }, '3.9.0', wording()).detail).toBe('No agent is running. 1 other device connected to prod-1 disconnects.');
     expect(switchNowText({ ...listing, otherDevices: 2, terminalsSurvive: false }, '3.9.0', wording()).detail).toBe('No agent is running. 2 other devices connected to prod-1 disconnect.');
+  });
+});
+
+describe('the notices\' wording of open model requests', () => {
+  it('a reminder names the model requests, alone or after the agents and the terminals waiting for files', () => {
+    expect(reminderText(waiting({ runningAgents: 0, modelRequests: 1 }), wording()).message).toBe('Damocles 3.9.0 waits for 1 model request to finish.');
+    expect(reminderText(waiting({ runningAgents: 0, modelRequests: 2 }), wording()).message).toBe('Damocles 3.9.0 waits for 2 model requests to finish.');
+    expect(reminderText(waiting({ runningAgents: 1, modelRequests: 1 }), wording()).message).toBe('Damocles 3.9.0 waits for 1 agent to finish. 1 model request is open.');
+    expect(reminderText(waiting({ runningAgents: 0, cliWaits: 1, modelRequests: 3 }), wording()).message).toBe('Damocles 3.9.0 waits for you to close the file a terminal is waiting for. 3 model requests are open.');
+  });
+
+  it('a required reminder and the countdown say the model requests stop then, and the after-switch notice that they did', () => {
+    const required = waiting({ runningAgents: 0, modelRequests: 1, required: { deadline: 16 * HOUR + 30 * MINUTE, countdown: false } });
+    expect(reminderText(required, wording(13 * HOUR + 30 * MINUTE)).message).toBe('It must switch to Damocles 3.9.0 by 16:30, in 3 h. 1 model request is open and stops then.');
+    expect(countdownText({ ...required, modelRequests: 2 }, wording()).message).toBe('Damocles 3.9.0 is required. 2 model requests are open and stop then.');
+    expect(afterSwitchText({ agentsStopped: 0, terminalsClosed: 0, modelRequestsEnded: 1 }, '3.9.0', wording())?.message).toBe('1 model request stopped.');
+    expect(afterSwitchText({ agentsStopped: 1, terminalsClosed: 0, modelRequestsEnded: 2 }, '3.9.0', wording())?.message).toBe('1 agent stopped; its chat is kept. 2 model requests stopped.');
+  });
+
+  it('Switch now\'s confirmation names the model requests among what stops', () => {
+    const listing = { agents: [], terminals: [], cliWaits: [], otherDevices: 0, terminalsSurvive: true };
+    expect(switchNowText({ ...listing, modelRequests: 1 }, '3.9.0', wording()).detail).toBe('No agent is running. A model request running on prod-1 stops, and the chat that sent it ends its turn with an error.');
+    expect(switchNowText({ ...listing, modelRequests: 2 }, '3.9.0', wording()).detail).toBe('No agent is running. 2 model requests running on prod-1 stop, and the chats that sent them end their turns with an error.');
   });
 });
 

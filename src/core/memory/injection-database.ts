@@ -11,6 +11,11 @@ import type { MemoryInjectionDisplay } from '@shared/types/context-injection';
 
 let injectionDbDir = path.join(os.homedir(), '.damocles', 'context', 'memory');
 
+/** The folder of the per-session injection databases. */
+export function injectionDatabaseDir(): string {
+  return injectionDbDir;
+}
+
 /** Redirect the injection-DB directory. Test-only: keeps the sweep from touching the real store. */
 export function setInjectionDbDirForTests(dir: string): void {
   injectionDbDir = dir;

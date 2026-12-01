@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +13,12 @@ import { THEME_PI_TOOL_NAMES } from '../tools/theme-tool-specs';
 import type { DesignScope } from '../../design/design-write-rule';
 import { themeSourceRefusal, type ThemeSourceReach } from '../../themes/sources';
 import type { ThemeAssetSource } from '../../../shared/themes/asset-source';
-import { getPiCodingAgent } from '../pi-loader';
+import { getPiCodingAgent, initPiLoader } from '../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 // The theme tools at the gate (docs/invariants.md "Permissions and plan mode"): they raise their own cards, so with no ask rule
 // they run unasked in every mode, plan mode and YOLO included; a deny rule blocks; an ask rule gets the generic card first; a

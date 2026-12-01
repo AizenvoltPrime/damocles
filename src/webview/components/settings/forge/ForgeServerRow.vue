@@ -71,14 +71,23 @@ watch(flow, async (next, previous) => {
   focusAdd();
 });
 
+// Each way that closes the edit form asks first about its unsaved edits.
+const serverForm = ref<InstanceType<typeof ForgeServerForm> | null>(null);
+function leaveForm(go: () => void): void {
+  if (serverForm.value) serverForm.value.leaveThen(go);
+  else go();
+}
+
 function toggleAdd(): void {
   if (panel.value !== null) {
     panel.value.cancel();
     return;
   }
-  signedInLogin.value = null;
-  editing.value = false;
-  requested.value = {};
+  leaveForm(() => {
+    signedInLogin.value = null;
+    editing.value = false;
+    requested.value = {};
+  });
 }
 
 async function closePanel(flowCancelled: boolean): Promise<void> {
@@ -89,15 +98,21 @@ async function closePanel(flowCancelled: boolean): Promise<void> {
 }
 
 function signInAgain(account: ForgeAccountSummary): void {
-  cancelled.value = false;
-  signedInLogin.value = null;
-  editing.value = false;
-  requested.value = { reauth: account };
+  leaveForm(() => {
+    cancelled.value = false;
+    signedInLogin.value = null;
+    editing.value = false;
+    requested.value = { reauth: account };
+  });
 }
 
 function toggleEdit(): void {
-  editing.value = !editing.value;
-  if (editing.value) requested.value = null;
+  if (editing.value) {
+    leaveForm(() => (editing.value = false));
+    return;
+  }
+  editing.value = true;
+  requested.value = null;
 }
 
 async function closeForm(outcome?: ServerFormOutcome): Promise<void> {
@@ -216,6 +231,7 @@ defineExpose({ focusAdd, openSignIn });
         class="sm-expand"
       >
         <ForgeServerForm
+          ref="serverForm"
           :server="server"
           :redirect-uris="redirectUris"
           :account-count="accounts.length"

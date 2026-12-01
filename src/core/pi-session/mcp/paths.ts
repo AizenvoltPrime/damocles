@@ -12,3 +12,6 @@ export const MCP_OAUTH_DIR: string = path.join(MCP_HOME_DIR, 'oauth');
 
 /** npx/npm-exec binary resolution cache. */
 export const MCP_NPX_CACHE_PATH: string = path.join(MCP_HOME_DIR, 'npx-cache.json');
+
+/** The npm packages Damocles installs for npx-started servers, one folder per package version, which those servers run from. */
+export const MCP_PACKAGES_DIR: string = path.join(MCP_HOME_DIR, 'packages');

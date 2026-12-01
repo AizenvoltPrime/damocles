@@ -2,16 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_MODELS, ROLE_EFFORT_LEVELS } from '../../../shared/types/constants';
-import { modelLabel } from '../../../shared/model-vendor';
 import { readContributedConfiguration } from '../../config/read-contributed-configuration';
 import { MEMORY_JUDGE_CLASSIFIERS } from '../../../shared/memory-judge';
+import { expectModelSetting } from './model-setting-contributions';
 
 /**
  * Static-JSON ⟷ code drift guard. The six `damocles.team.*` VS Code contributions in package.json
- * carry hardcoded enum lists that MUST track `DEFAULT_MODELS` (the catalog) and the team effort levels.
- * This repo has shipped silent drift before (a model added to the catalog but not the enum), so assert
- * the enums stay in lockstep with the code's single source of truth. `none` is intentionally EXCLUDED
- * from the team effort enums (no catalog model advertises it), so the guard tracks `ROLE_EFFORT_LEVELS`.
+ * carry hardcoded model patterns and effort enums that MUST track `DEFAULT_MODELS` (the catalog) and the
+ * team effort levels. `none` is intentionally EXCLUDED from the team effort enums (no catalog model
+ * advertises it), so the guard tracks `ROLE_EFFORT_LEVELS`.
  */
 const packageJsonUrl = new URL('../../../../package.json', import.meta.url);
 const pkg = JSON.parse(readFileSync(fileURLToPath(packageJsonUrl), 'utf8')) as {
@@ -19,8 +18,7 @@ const pkg = JSON.parse(readFileSync(fileURLToPath(packageJsonUrl), 'utf8')) as {
 };
 const properties = pkg.contributes.configuration.properties;
 
-const MODEL_VALUES = ['', ...DEFAULT_MODELS.map((m) => m.value)];
-const MODEL_LABELS = ['%configuration.team.modelDefault%', ...DEFAULT_MODELS.map(modelLabel)];
+const MODEL_VALUES = DEFAULT_MODELS.map((m) => m.value);
 const EFFORT_VALUES = ['', ...ROLE_EFFORT_LEVELS];
 
 const MODEL_KEYS = [
@@ -35,20 +33,10 @@ const EFFORT_KEYS = [
   'damocles.team.reviewerEffort',
 ] as const;
 
-describe('team role settings contributions — enum sync guard', () => {
+describe('team role settings contributions — sync guard', () => {
   for (const key of MODEL_KEYS) {
-    it(`${key} enum equals ['', ...DEFAULT_MODELS values]`, () => {
-      expect(properties[key]).toBeDefined();
-      expect(properties[key]!.enum).toEqual(MODEL_VALUES);
-    });
-  }
-
-  // VS Code pairs `enum[i]` with `enumItemLabels[i]` positionally, so an unpaired edit to either list
-  // silently relabels every model below it.
-  for (const key of MODEL_KEYS) {
-    it(`${key} enumItemLabels equals ['%configuration.team.modelDefault%', ...DEFAULT_MODELS labels]`, () => {
-      expect(properties[key]).toBeDefined();
-      expect(properties[key]!.enumItemLabels).toEqual(MODEL_LABELS);
+    it(`${key} accepts empty, every DEFAULT_MODELS value and a model added in Damocles, and links to Teams`, () => {
+      expectModelSetting(key, MODEL_VALUES, 'teams');
     });
   }
 
@@ -60,10 +48,9 @@ describe('team role settings contributions — enum sync guard', () => {
   }
 });
 
-describe('background settings contributions: enum sync guard', () => {
-  it('damocles.background.model enum and labels equal Automatic plus every DEFAULT_MODELS entry', () => {
-    expect(properties['damocles.background.model']!.enum).toEqual(MODEL_VALUES);
-    expect(properties['damocles.background.model']!.enumItemLabels).toEqual(['%configuration.background.modelAutomatic%', ...DEFAULT_MODELS.map(modelLabel)]);
+describe('background settings contributions: sync guard', () => {
+  it('damocles.background.model accepts Automatic, every DEFAULT_MODELS value and a model added in Damocles, and links to Models & accounts', () => {
+    expectModelSetting('damocles.background.model', MODEL_VALUES, 'accounts');
   });
 
   it("damocles.background.effort enum equals ['', ...ROLE_EFFORT_LEVELS]", () => {
@@ -80,18 +67,9 @@ describe('background settings contributions: enum sync guard', () => {
   });
 });
 
-describe('memory judge settings contributions: enum sync guard', () => {
-  it('damocles.memory.judge enum and labels equal Automatic, the classifier choices and every DEFAULT_MODELS entry', () => {
-    const classifiers = MEMORY_JUDGE_CLASSIFIERS.map((entry) => entry.choice);
-    expect(properties['damocles.memory.judge']!.enum).toEqual(['', ...classifiers, ...DEFAULT_MODELS.map((m) => m.value)]);
-    expect(properties['damocles.memory.judge']!.enumItemLabels).toEqual([
-      '%configuration.background.modelAutomatic%',
-      'Jev (TypeSafe)',
-      'Jev (OpenRouter)',
-      'GPT-6 Luna (Decisions API)',
-      'Microsoft-Decision-1 (GitHub Copilot)',
-      ...DEFAULT_MODELS.map(modelLabel),
-    ]);
+describe('memory judge settings contributions: sync guard', () => {
+  it('damocles.memory.judge accepts Automatic, the classifier choices, every DEFAULT_MODELS value and a model added in Damocles', () => {
+    expectModelSetting('damocles.memory.judge', [...MEMORY_JUDGE_CLASSIFIERS.map((entry) => entry.choice), ...MODEL_VALUES], 'accounts');
   });
 
   // One stored value must name one judge, so no classifier choice may equal a catalog model id.

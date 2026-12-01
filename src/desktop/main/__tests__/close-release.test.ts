@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CloseRelease } from '../close-release';
 
-function harness(answers: { terminals?: boolean[]; editors?: boolean[]; remote?: Array<'act' | 'cancel'> } = {}) {
+function harness(answers: { terminals?: boolean[]; editors?: boolean[]; settings?: boolean[]; remote?: Array<'act' | 'cancel'> } = {}) {
   const events: string[] = [];
   const asked: boolean[] = [];
   const release = new CloseRelease({
@@ -21,15 +21,19 @@ function harness(answers: { terminals?: boolean[]; editors?: boolean[]; remote?:
       events.push('editors asked');
       return answers.editors?.shift() ?? true;
     },
+    settings: async () => {
+      events.push('settings asked');
+      return answers.settings?.shift() ?? true;
+    },
   });
   return { release, events, asked };
 }
 
 describe('a close\'s questions', () => {
-  it('asks remote agents, terminals, then editors, and acts on the remote answer only once all passed', async () => {
+  it("asks remote agents, terminals, the Settings page's unsaved edits, then editors, and acts on the remote answer only once all passed", async () => {
     const { release, events } = harness();
     expect(await release.release()).toBe(true);
-    expect(events).toEqual(['remote asked', 'terminals asked', 'editors asked', 'remote acted']);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked', 'editors asked', 'remote acted']);
   });
 
   it('leaves the agents untouched when the editors\' question is cancelled, and asks again next time', async () => {
@@ -39,7 +43,7 @@ describe('a close\'s questions', () => {
     expect(release.terminalsAgreed).toBe(false);
     events.length = 0;
     expect(await release.release()).toBe(true);
-    expect(events).toEqual(['remote asked', 'terminals asked', 'editors asked', 'remote acted']);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked', 'editors asked', 'remote acted']);
   });
 
   it('asks nothing twice within one close: the window\'s own close event passes at once', async () => {
@@ -47,7 +51,7 @@ describe('a close\'s questions', () => {
     await release.release();
     events.length = 0;
     expect(await release.release()).toBe(true);
-    expect(events).toEqual(['editors asked']);
+    expect(events).toEqual(['settings asked', 'editors asked']);
   });
 
   // macOS keeps the app after a window close; the next quit must ask about the agents again
@@ -57,7 +61,7 @@ describe('a close\'s questions', () => {
     release.windowOpened();
     events.length = 0;
     await release.release();
-    expect(events).toEqual(['remote asked', 'terminals asked', 'editors asked', 'remote acted']);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked', 'editors asked', 'remote acted']);
   });
 
   it('keeps the runs unasked for an OS shutdown or an update\'s quit only until that quit is cancelled', async () => {
@@ -66,6 +70,16 @@ describe('a close\'s questions', () => {
     expect(await release.release()).toBe(false);
     expect(await release.release()).toBe(true);
     expect(asked).toEqual([true, false]);
+  });
+
+  // an editors' answer holds through a cancel, so a later cancel would let the next close skip editors edited meanwhile
+  it('asks about the Settings page before the editors, and leaves the agents and the editors unasked when it keeps its edits', async () => {
+    const { release, events } = harness({ settings: [false, true] });
+    expect(await release.release()).toBe(false);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked']);
+    events.length = 0;
+    expect(await release.release()).toBe(true);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked', 'editors asked', 'remote acted']);
   });
 
   it('ends at the remote question\'s Cancel, asking nothing more', async () => {

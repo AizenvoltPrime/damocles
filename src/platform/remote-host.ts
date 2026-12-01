@@ -1,15 +1,18 @@
-import type { BrokerAnswer, BrowserToolAnswer, ClientGlobalProfile, ClientPending, ClientPolicy, ClientUser, GlobalMemoryListPage, GlobalMemoryListRequest, GlobalMemoryResolution, GlobalMemorySearchFilters, GlobalMemoryWrite, HeldAuth, HeldMemoryQueue, RelayedMcpServer, SearchedGlobalMemory } from '../shared/remote-user';
+import type { BrokerAnswer, BrowserToolAnswer, ClientGlobalProfile, ClientModels, ClientPending, ClientPolicy, ClientUser, GlobalMemoryListPage, GlobalMemoryListRequest, GlobalMemoryResolution, GlobalMemorySearchFilters, GlobalMemoryWrite, HeldAuth, HeldMemoryQueue, RelayedMcpServer, SearchedGlobalMemory } from '../shared/remote-user';
 
 import type { RelayedServedFile } from '../shared/served-file-url';
+import type { EndpointRelayCalls, UserEndpointTarget } from '../shared/endpoint-relay';
+import type { ClientModelVerdicts } from '../shared/user-models';
 import type { ClientForges } from '../shared/git-credential';
 import type { ForgeDescribeAnswer, ForgeToolAnswer, RelayedForgeRequest } from '../shared/forge/tools';
 import type { ThemeShowEnded, UserThemeCalls, UserThemeMethod } from '../shared/themes/relay';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../shared/themes/install';
+import type { WindowsLinksAnswer, WindowsLinksFolder, WindowsLinksRequest } from '../shared/windows-links';
 import type { Disposable } from './disposable';
 import type { ActiveEditorContext } from './editor-service';
 import type { PanelHost, TerminalToggle } from './window-service';
 
-export type ClientTopic = 'clientAuth' | 'clientUser' | 'clientPolicy' | 'clientEditor' | 'clientTerminal' | 'clientLanguage' | 'clientMcp' | 'clientForges' | 'clientFeatures' | 'actingClient';
+export type ClientTopic = 'clientAuth' | 'clientUser' | 'clientPolicy' | 'clientEditor' | 'clientTerminal' | 'clientLanguage' | 'clientMcp' | 'clientForges' | 'clientModels' | 'clientFeatures' | 'actingClient';
 
 /** The per-client mirrors of a daemon's core, by the daemon's id for each attached client. */
 export interface ClientSnapshots {
@@ -43,6 +46,9 @@ export interface ClientSnapshots {
   // the client's managed git servers (clientForges), whose takeover this core's spawns apply; undefined while detached or
   // from a client without the feature
   forges(clientId: string): ClientForges | undefined;
+  // the definitions and built-in entries the client relays (clientModels, feature userModels); undefined while detached or from a
+  // client without the feature; a pending value holds nothing else
+  models(clientId: string): ClientModels | undefined;
   // the names of FEATURES the client's attach listed that core reads (clientFeatures); undefined while it is detached
   features(clientId: string): readonly string[] | undefined;
   // before: a per-client topic's previous value for that client; detached: the topic's delta had no value, as the client detached
@@ -104,6 +110,19 @@ export interface RemoteHost {
   // views show the refused notice
   forgeTool(clientId: string, host: PanelHost, request: RelayedForgeRequest, signal: AbortSignal): Promise<ForgeToolAnswer>;
   forgeDescribe(clientId: string, host: PanelHost, request: RelayedForgeRequest & { readonly approval: boolean }, signal: AbortSignal): Promise<ForgeDescribeAnswer>;
+  // tells exactly that client which of its relayed definitions and built-in entries this host does not run for it, and why
+  // (user.models.verdicts), refused as forgeTool is
+  modelVerdicts(clientId: string, verdicts: ClientModelVerdicts): Promise<void>;
+  // a request to an endpoint of a definition exactly that client relayed with route relay (user.endpoint.*), run on its
+  // computer; a hop's refusal is an ENDPOINT_REFUSED error, endpoint-device-offline while the client is away (an open waits
+  // through its reconnection grace first), and any other failure (CLIENT_FEATURE_MISSING, a halted engine there, the
+  // connection's close) reaches the caller as it is
+  endpoint(clientId: string): EndpointRelayCalls<UserEndpointTarget>;
+  // exactly that client's app indexes a folder on a drive of its computer and answers where the links below it are, once it
+  // holds every change made before the ask (user.links.sync, WINDOWS_LINKS_FEATURE), refused as forgeTool is and by an app for
+  // whom this host is no WSL distribution of its computer; release: this core no longer asks for the folder
+  windowsLinks(clientId: string, request: WindowsLinksRequest, signal?: AbortSignal): Promise<WindowsLinksAnswer>;
+  windowsLinksRelease(clientId: string, folder: WindowsLinksFolder): Promise<void>;
   // exactly that client's theme store and window (user.theme.*), refused as forgeTool is
   themeCall<M extends UserThemeMethod>(clientId: string, method: M, params: UserThemeCalls[M]['params'], signal?: AbortSignal): Promise<UserThemeCalls[M]['result']>;
   // a client's window ended a card's Show in window (user.theme.showEnded); clientId: the client that sent it

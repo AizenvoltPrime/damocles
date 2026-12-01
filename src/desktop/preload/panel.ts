@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { applyHostTheme } from './apply-theme';
 import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from './panel-channels';
 import type { DamoclesBridge } from '../../shared/damocles-bridge';
+import type { HostActionResult } from '../../shared/connect-failure';
 
 // Hydrated on first use, not at preload start: main checks the sender frame's URL, which commits only after the preload has run.
 // Undefined while main refuses the frame (it answers null); the next call asks again, DOMContentLoaded's at the latest, and
@@ -129,6 +130,7 @@ const bridge: DamoclesBridge = {
   hostAction: (action: PanelHostAction): void => {
     ipcRenderer.send(PANEL_CHANNELS.hostAction, action);
   },
+  connectHost: (hostId: string): Promise<HostActionResult> => ipcRenderer.invoke(PANEL_CHANNELS.connectHost, { hostId: String(hostId) }) as Promise<HostActionResult>,
   allowYolo: (anchor: { x: number; y: number; width: number; height: number }): Promise<boolean> =>
     ipcRenderer.invoke(PANEL_CHANNELS.allowYolo, { anchor: { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height } }) as Promise<boolean>,
   getConnection: (): PanelConnection | undefined => current()?.connection,

@@ -6,7 +6,8 @@ import { TabsList } from "reka-ui"
 import { cn } from "@/lib/utils"
 import { definedProps } from "@/lib/definedProps"
 
-const props = defineProps<TabsListProps & { class?: HTMLAttributes["class"] }>()
+// Vue casts an absent Boolean prop to false, which would override reka's own default of looping.
+const props = withDefaults(defineProps<TabsListProps & { class?: HTMLAttributes["class"] }>(), { loop: true })
 
 const delegatedProps = reactiveOmit(props, "class")
 </script>

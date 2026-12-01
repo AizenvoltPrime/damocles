@@ -6,7 +6,8 @@ import { MCP_REMOTE_AVAILABLE_SETTING as DESKTOP_SETTING } from '../../../local-
 import type { RelayedMcpServer } from '../../../../shared/remote-user';
 
 // the relayed MCP servers alone: a daemon listing clientForges also hears that mirror at each attach
-const MCP_ONLY = FEATURES.filter((feature) => feature !== 'clientForges');
+const MCP_ONLY = FEATURES.filter((feature) => feature !== 'clientForges' && feature !== 'userModels');
+const ASKER = { hostId: 'h', attachId: 'a'.repeat(32) };
 
 const notes = (): RelayedMcpServer => ({ name: 'notes', tools: [{ name: 'search', description: 'search it', inputSchema: { type: 'object' } }], resources: true });
 
@@ -37,6 +38,11 @@ describe('main\'s checks of a relayed request', () => {
     userValue: () => undefined,
     hostPolicy: () => ({ allowBypass: false }),
     savedHost: () => true,
+    hostIdOf: () => undefined,
+    hostVerdicts: async () => undefined,
+    endpointHost: () => undefined,
+    relayed: async () => undefined,
+    relayToken: async () => ({ type: 'none' }),
     engineHalted: () => false,
     notifications: { warn: async () => undefined },
     local: { mcpServers: async () => [notes()], mcpCall: vi.fn(async () => ({ content: [] })), ...local } as LocalUserScope,
@@ -94,7 +100,7 @@ describe('main\'s checks of a relayed request', () => {
     const user = await started(relays({}));
     await user.mcpChanged();
     const published: unknown[] = [];
-    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h', false, MCP_ONLY).mirrors;
+    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h', false, MCP_ONLY, ASKER).mirrors;
     expect(published).toEqual([['clientMcp', { servers: [notes()] }]]);
   });
 
@@ -105,7 +111,7 @@ describe('main\'s checks of a relayed request', () => {
     servers = [];
     await user.mcpChanged();
     const published: unknown[] = [];
-    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h', false, MCP_ONLY).mirrors;
+    await user.attach((topic, value) => published.push([topic, value]), 'ssh+h', false, MCP_ONLY, ASKER).mirrors;
     expect(published).toEqual([['clientMcp', { servers: [] }]]);
   });
 
@@ -116,8 +122,8 @@ describe('main\'s checks of a relayed request', () => {
     await user.mcpChanged();
     const older: unknown[] = [];
     const current: unknown[] = [];
-    await user.attach((topic, value) => older.push([topic, value]), 'ssh+old', false, MCP_ONLY.filter((feature) => feature !== CLIENT_MCP_FEATURE)).mirrors;
-    await user.attach((topic, value) => current.push([topic, value]), 'ssh+new', false, MCP_ONLY).mirrors;
+    await user.attach((topic, value) => older.push([topic, value]), 'ssh+old', false, MCP_ONLY.filter((feature) => feature !== CLIENT_MCP_FEATURE), ASKER).mirrors;
+    await user.attach((topic, value) => current.push([topic, value]), 'ssh+new', false, MCP_ONLY, ASKER).mirrors;
     servers = [notes()];
     await user.mcpChanged();
     expect(older).toEqual([]);
@@ -138,6 +144,11 @@ describe('main\'s checks of a global profile answer', () => {
     userValue: () => undefined,
     hostPolicy: () => ({ allowBypass: false }),
     savedHost: () => true,
+    hostIdOf: () => undefined,
+    hostVerdicts: async () => undefined,
+    endpointHost: () => undefined,
+    relayed: async () => undefined,
+    relayToken: async () => ({ type: 'none' }),
     engineHalted: () => false,
     notifications: { warn: async () => undefined },
     local: { memoryProfile: async () => answer } as unknown as LocalUserScope,
@@ -163,6 +174,11 @@ describe('main\'s relay of a global memory apply and search', () => {
     userValue: () => undefined,
     hostPolicy: () => ({ allowBypass: false }),
     savedHost: () => true,
+    hostIdOf: () => undefined,
+    hostVerdicts: async () => undefined,
+    endpointHost: () => undefined,
+    relayed: async () => undefined,
+    relayToken: async () => ({ type: 'none' }),
     engineHalted: () => false,
     notifications: { warn: async () => undefined },
     local: local as LocalUserScope,

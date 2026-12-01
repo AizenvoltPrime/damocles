@@ -1,4 +1,5 @@
 import type { ServedFile, ServedFileAnswer } from '../shared/served-file-url';
+import type { EndpointRelayCalls, ViaHostEndpointTarget } from '../shared/endpoint-relay';
 import type { HostCapabilities } from '../shared/types/messages';
 import type { AppInfo } from './app-info';
 import type { AppPaths } from './app-paths';
@@ -18,6 +19,7 @@ import type { RemoteHost } from './remote-host';
 import type { SecretsStore } from './secrets-store';
 import type { SettingsStore } from './settings-store';
 import type { ShellService } from './shell-service';
+import type { TreeWatcherFactory } from './tree-watcher';
 import type { TrustService } from './trust-service';
 import type { WalkSettings } from './walk-settings';
 import type { PanelHost, WindowService } from './window-service';
@@ -34,6 +36,8 @@ export interface Platform {
   readonly trust: TrustService;
   readonly workspaceFolders: WorkspaceFolders;
   readonly fileWatchers: FileWatcherFactory;
+  // the link index's watches (docs/link-index.md), which leave nothing out
+  readonly treeWatchers: TreeWatcherFactory;
   readonly confinement: FileConfinement;
   readonly notifications: NotificationService;
   readonly paths: AppPaths;
@@ -55,6 +59,10 @@ export interface Platform {
   // set where a chat's browser runs beside its core (desktop's local core, VS Code): the loopback servers of a chat's project and
   // design roots, for its browser tools; never on a daemon's core, whose chats' roots the client serves
   readonly browserServedFiles?: BrowserServedFiles;
+  // set only on desktop's local core: a request to an endpoint of this computer's definition located on a saved host, or a
+  // probe of a draft located there, which main runs on that host's core after checking the URL (endpoint.viaHost.*): a model
+  // request within the definition's base, a saved definition's probe at its origin, a draft's probe as a plain http(s) URL
+  readonly endpointViaHost?: EndpointRelayCalls<ViaHostEndpointTarget>;
 }
 
 export interface BrowserServedFiles {

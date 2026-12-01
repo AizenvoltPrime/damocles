@@ -9,12 +9,16 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import { nativeShellPath, worktreeIsolationBlock, WORKTREE_ISOLATION_REASON, type WorktreeIsolation } from '../worktree-isolation';
 import { parseShellStructure } from '../readonly-shell';
 import { runPermissionGate, type GatePermissionContext } from '../permission-gate';
+import { initPiLoader } from '../pi-loader';
 
 // The QueryDosDeviceW answer for a drive a test maps, by name (`Q:`); any other drive asks Windows.
 const dosDevices = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../dos-devices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../dos-devices')>();
-  return { queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name) };
+  return {
+    queryDosDevice: (name: string): string | undefined => dosDevices.get(name) ?? actual.queryDosDevice(name),
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => dosDevices.get(name) ?? actual.queryDosDeviceLater(name),
+  };
 });
 
 let base: string;
@@ -35,6 +39,10 @@ beforeAll(() => {
   iso = { workingFolder: worktree, projectPath: project, repositoryRoot: project, otherWorktrees: [other], homeDir, environment };
 });
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 const bash = (command: string): string | undefined => worktreeIsolationBlock('Bash', { command }, iso);
 const ps = (command: string): string | undefined => worktreeIsolationBlock('PowerShell', { command }, iso);
@@ -2418,5 +2426,33 @@ describe('worktree isolation (D62)', () => {
     expect(result?.block).toBe(true);
     expect(result?.reason).toContain('Blocked by Damocles policy:');
     expect(result?.reason).toContain(WORKTREE_ISOLATION_REASON);
+  });
+});
+
+describe('worktree isolation of commands with redirections only, and of a compound command\'s redirection', () => {
+  it.each([
+    ['a loop that reads a file', 'while read l; do git status; done < f'],
+    ['a group whose output goes to a file', '{ git status; } > log'],
+    ['a subshell whose errors go nowhere', '( git status ) 2>/dev/null'],
+    ['a command of only a redirection', '> f; git status'],
+    ['a chain through one', 'git status 2>/dev/null && > log || git log'],
+  ])('allows %s in the worktree', (_label, command) => {
+    expect(bash(command)).toBeUndefined();
+  });
+
+  it.each([
+    ['a loop that reads a file', (p: string) => `while read l; do cd ${q(p)}; done < f; git status`],
+    ['a group whose output goes to a file', (p: string) => `{ cd ${q(p)}; } > log; git status`],
+    ['a chain through a command of only a redirection', (p: string) => `> f && cd ${q(p)} && git status`],
+    ['a chain whose cd may fail', (p: string) => `cd ${q(p)} || > log && git status`],
+  ])('blocks %s that leads git into the project folder', (_label, command) => {
+    expectReaches(bash(command(project)), command(project));
+  });
+
+  it('reads the same commands from a parse that adds no segment for them', () => {
+    expect(parseShellStructure('while read l; do git status; done < f').segments).toHaveLength(2);
+    expect(parseShellStructure('{ git status; } > log').segments).toHaveLength(1);
+    expect(parseShellStructure('> f; git status').segments).toHaveLength(1);
+    expect(parseShellStructure('git status 2>/dev/null && > log || git log').segments.map((s) => s.guard)).toEqual([undefined, undefined]);
   });
 });

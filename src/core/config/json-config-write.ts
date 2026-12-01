@@ -46,6 +46,8 @@ export interface JsonConfigWriteOptions {
   readonly confineTo?: string;
   /** The file's scope root (home, project or Damocles data folder), whose own share a link may lead onto; without it, the path's own root. */
   readonly baseFolder?: string;
+  /** Runs on the written temp file before it replaces the target, such as to set an ACL the mode cannot express. */
+  readonly beforeRename?: (tempPath: string) => Promise<void>;
 }
 
 /** Receives the current file text (undefined when the file does not exist) and returns the new text. */
@@ -243,6 +245,7 @@ async function replaceFile(
     await writeFlushed(tempPath, text, nextMode ?? 0o666);
     // open's mode is masked by umask; the kept or required mode is applied exactly.
     if (nextMode !== undefined) await fs.chmod(tempPath, nextMode);
+    await options.beforeRename?.(tempPath);
     const lost = compromised();
     if (lost) throw lost;
     await renameWithRetry(tempPath, target);

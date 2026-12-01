@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
@@ -27,6 +27,12 @@ import type { HooksConfigService } from '../../pi-session/hooks/config';
 import { buildUserDenyResult } from '../../permission-handler/utils';
 import { teamPlanModeStatement } from '../prompts';
 import { BUSY_PROMPT_ERROR, FakeSession } from './fake-session';
+import { initPiLoader } from '../../pi-session/pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 /**
  * Holds `FakeSession` to pi 1.5.2: each scenario runs against a real `AgentSession` on pi-ai's faux provider and
@@ -177,6 +183,7 @@ function teamMemberExtension(cwd: string): ExtensionFactory {
       matchRule: async () => null,
       decide: () => 'ask',
       isPlanFile: () => false,
+      sessionCwd: () => cwd,
       canUseTool: async (name: string, input: Record<string, unknown>) =>
         (name === 'denied' ? buildUserDenyResult(undefined, 'The user rejected this call.') : { behavior: 'allow', updatedInput: input }),
     } as unknown as GatePermissionContext['permissionHandler'],

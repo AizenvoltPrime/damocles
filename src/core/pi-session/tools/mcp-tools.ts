@@ -13,6 +13,7 @@ import { PermissionRulesUnreadable } from '../../permission-handler/permission-s
 import { MCP_RESOURCE_TOOL_NAMES, TOOL_TOOL_SEARCH, type McpResourceToolName } from '../../../shared/tool-names';
 import { NO_RESOURCE_READ, saveMcpOutputToTempFile, transformMcpContent, type ResourceReadReach } from '../mcp/content';
 import { failureForLog } from '../mcp/connect-failure';
+import { RelayedRefusalError, relayedRefusalResult } from '../mcp/relayed-mcp';
 import { resourceToolsExposure } from '../mcp/exposure';
 import { abortableTool } from './abortable-tool';
 import { mcpToolSearchGroup, type McpToolMenuEntry } from './tool-search-tool';
@@ -101,6 +102,7 @@ export function buildMcpPiTool(
           },
         );
       } catch (err) {
+        if (err instanceof RelayedRefusalError) return relayedRefusalResult(err, { isError: true });
         const message = err instanceof Error ? err.message : String(err);
         log('[McpTools] %s failed: %s', descriptor.piName, failureForLog(err));
         // `callTool` throws when the tool is gone: its descriptor is absent, or (for a frozen snapshot)

@@ -424,6 +424,12 @@ export const ExtensionKind = {
   Workspace: 2,
 } as const;
 
+export const ExtensionMode = {
+  Production: 1,
+  Development: 2,
+  Test: 3,
+} as const;
+
 export const TreeItemCollapsibleState = {
   None: 0,
   Collapsed: 1,

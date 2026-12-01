@@ -126,6 +126,9 @@ export interface RemoteConnection {
   // the files of each pending damocles --wait as the latest runs event listed them; empty from a daemon that does not list
   // runs.cliWaits
   cliWaits(): readonly string[];
+  // the endpoint.execute requests clients hold open on the daemon's core as the latest runs event counted them; 0 from a
+  // daemon that does not list runs.modelRequests
+  modelRequests(): number;
   // another device removes the server, named by its device name; the daemon ends this connection next. Only from a daemon
   // that lists REMOVING_FEATURE
   onRemoving(listener: (deviceName: string) => void): Disposable;
@@ -215,9 +218,11 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
   });
   let latestRuns: readonly Run[] | undefined;
   let cliWaits: readonly string[] = [];
+  let modelRequests = 0;
   control.onEvent('runs', (event) => {
     latestRuns = event.runs;
     cliWaits = event.cliWaits ?? [];
+    modelRequests = event.modelRequests ?? 0;
     runListeners.fire(event.runs);
   });
   control.onEvent('removing', ({ deviceName }) => removingListeners.fire(deviceName));
@@ -335,6 +340,7 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
       return subscription;
     },
     cliWaits: () => cliWaits,
+    modelRequests: () => modelRequests,
     onRemoving: removingListeners.add,
     onHandingOver: handingOverListeners.add,
     close,

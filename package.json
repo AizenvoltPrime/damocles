@@ -61,6 +61,20 @@
     }
   },
   "contributes": {
+    "languages": [
+      {
+        "id": "jsonc",
+        "filenamePatterns": [
+          "**/.damocles/pi/agent/models.json"
+        ]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "**/.damocles/pi/agent/models.json",
+        "url": "./node_modules/@earendil-works/pi-coding-agent/schemas/models.schema.json"
+      }
+    ],
     "viewsContainers": {
       "secondarySidebar": [
         {
@@ -112,6 +126,11 @@
       {
         "command": "damocles.newSession",
         "title": "%command.newSession.title%",
+        "category": "Damocles"
+      },
+      {
+        "command": "damocles.openSettings",
+        "title": "%command.openSettings.title%",
         "category": "Damocles"
       },
       {
@@ -506,8 +525,9 @@
         "damocles.team.leadModel": {
           "scope": "resource",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.modelSetting.patternErrorMessage%",
+          "examples": [
             "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
@@ -534,36 +554,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.team.modelDefault%",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.team.leadModel.description%"
+          "description": "%configuration.team.leadModel.description%",
+          "markdownDescription": "%configuration.team.leadModel.markdownDescription%"
         },
         "damocles.team.leadEffort": {
           "scope": "resource",
@@ -592,8 +585,9 @@
         "damocles.team.implementorModel": {
           "scope": "resource",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.modelSetting.patternErrorMessage%",
+          "examples": [
             "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
@@ -620,36 +614,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.team.modelDefault%",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.team.implementorModel.description%"
+          "description": "%configuration.team.implementorModel.description%",
+          "markdownDescription": "%configuration.team.implementorModel.markdownDescription%"
         },
         "damocles.team.implementorEffort": {
           "scope": "resource",
@@ -678,8 +645,9 @@
         "damocles.team.reviewerModel": {
           "scope": "resource",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.modelSetting.patternErrorMessage%",
+          "examples": [
             "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
@@ -706,36 +674,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.team.modelDefault%",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.team.reviewerModel.description%"
+          "description": "%configuration.team.reviewerModel.description%",
+          "markdownDescription": "%configuration.team.reviewerModel.markdownDescription%"
         },
         "damocles.team.reviewerEffort": {
           "scope": "resource",
@@ -1051,8 +992,9 @@
         "damocles.explore.model": {
           "scope": "application",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.modelSetting.patternErrorMessage%",
+          "examples": [
             "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
@@ -1079,36 +1021,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.explore.modelDefault%",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.explore.model.description%"
+          "description": "%configuration.explore.model.description%",
+          "markdownDescription": "%configuration.explore.model.markdownDescription%"
         },
         "damocles.explore.effort": {
           "scope": "application",
@@ -1137,8 +1052,9 @@
         "damocles.background.model": {
           "scope": "application",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.modelSetting.patternErrorMessage%",
+          "examples": [
             "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
@@ -1165,36 +1081,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.background.modelAutomatic%",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.background.model.description%"
+          "description": "%configuration.background.model.description%",
+          "markdownDescription": "%configuration.background.model.markdownDescription%"
         },
         "damocles.background.effort": {
           "scope": "application",
@@ -1223,8 +1112,9 @@
         "damocles.memory.judge": {
           "scope": "application",
           "type": "string",
-          "enum": [
-            "",
+          "pattern": "^(?:jev-typesafe|jev-openrouter|gpt-6-luna-classifier|decision-1-copilot|claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+          "patternErrorMessage": "%configuration.memory.judge.patternErrorMessage%",
+          "examples": [
             "jev-typesafe",
             "jev-openrouter",
             "gpt-6-luna-classifier",
@@ -1255,40 +1145,9 @@
             "github-copilot/gemini-4-argon",
             "github-copilot/gemini-3.8-flash"
           ],
-          "enumItemLabels": [
-            "%configuration.background.modelAutomatic%",
-            "Jev (TypeSafe)",
-            "Jev (OpenRouter)",
-            "GPT-6 Luna (Decisions API)",
-            "Microsoft-Decision-1 (GitHub Copilot)",
-            "Fable 5.2",
-            "Opus 5.5",
-            "Sonnet 5.5",
-            "Haiku 5.5",
-            "GPT-6 Astra",
-            "GPT-6.1 Sol",
-            "GPT-6.1 Terra",
-            "GPT-6 Luna",
-            "Step 5 Preview",
-            "DeepSeek V4 Pro",
-            "DeepSeek V4.1 Flash",
-            "MiniMax M3.1 Flash",
-            "Grok 4.7",
-            "K3",
-            "Kimi for Coding",
-            "Muse Spark 1.3",
-            "Muse Wonder 1.0",
-            "Opus 5.5 (GitHub Copilot)",
-            "Sonnet 5.5 (GitHub Copilot)",
-            "Haiku 5.5 (GitHub Copilot)",
-            "GPT-6 Astra (GitHub Copilot)",
-            "GPT-6.1 Sol (GitHub Copilot)",
-            "GPT-6 Luna (GitHub Copilot)",
-            "Gemini 4 Argon",
-            "Gemini 3.8 Flash"
-          ],
           "default": "",
-          "description": "%configuration.memory.judge.description%"
+          "description": "%configuration.memory.judge.description%",
+          "markdownDescription": "%configuration.memory.judge.markdownDescription%"
         },
         "damocles.memory.judgeEffort": {
           "scope": "application",
@@ -1410,7 +1269,7 @@
     "typecheck:e2e": "tsc -p e2e/desktop/tsconfig.json && tsc -p e2e/remote/tsconfig.json",
     "typecheck:scripts": "tsc -p scripts/tsconfig.json",
     "typecheck:demo": "tsc -p scripts/demo-video/tsconfig.json",
-    "typecheck:tests": "tsc -p tsconfig.tests.json && tsc -p tsconfig.tests.dom.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json && tsc -p tsconfig.tests.hosts.json && tsc -p tsconfig.tests.dom.json",
     "typecheck:webview": "vue-tsc -p tsconfig.webview.json --noEmit",
     "sync:vscodeignore": "node scripts/sync-vscodeignore.ts",
     "vscode:prepublish": "node scripts/sync-vscodeignore.ts && npm run build",
@@ -1430,6 +1289,7 @@
     "generate:settings-schema": "node scripts/generate-settings-schema.ts",
     "generate:theme-schema": "node scripts/generate-theme-schema.ts",
     "generate:theme-art": "node scripts/generate-theme-art.ts",
+    "generate:voice-locks": "node scripts/generate-voice-locks.ts",
     "sync:profiles": "node scripts/sync-agent-profiles.ts"
   },
   "dependencies": {

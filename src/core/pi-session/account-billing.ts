@@ -2,6 +2,7 @@ import type { AccountInfo, ModelInfo } from '../../shared/types/settings';
 import { OPENAI_API_PROVIDER, OPENAI_CODEX_PROVIDER, openaiRuntimeKeyWanted, type OpenAIAuthStatus } from './openai-auth';
 import { isDollarBilled, resolvePiModel, type ModelLookup } from './pi-models';
 import { providerBillsFlat } from './provider-defs';
+import { catalogEntryOfPiModel } from '../../shared/model-vendor';
 import type { SubscriptionProvider } from './usage-thresholds';
 
 /**
@@ -33,7 +34,7 @@ export interface AccountBillingDeps {
 export function subscriptionProvider(deps: AccountBillingDeps): SubscriptionProvider | undefined {
   const mi = deps.modelInfo;
   if (mi?.backend === 'openai') return openaiTokenSource(deps) === 'openai-api-key' ? undefined : 'openai';
-  if (mi?.piProvider) return undefined;
+  if (mi?.piProvider || mi?.origin) return undefined;
   return deps.claudeAuthMode === 'allowance' || deps.claudeAuthMode === 'extra' ? 'anthropic' : undefined;
 }
 
@@ -57,6 +58,8 @@ export function apiKeySource(deps: AccountBillingDeps): string {
   const mi = deps.modelInfo;
   if (mi?.backend === 'openai') return openaiTokenSource(deps);
   if (mi?.piProvider) return mi.piProvider;
+  // a model outside the catalog bills on its own provider's credential, never Claude's
+  if (mi?.origin) return mi.origin.provider;
   return deps.claudeAuthMode;
 }
 
@@ -69,13 +72,15 @@ export function buildAccountInfo(deps: AccountBillingDeps): AccountInfo {
 /** Whether the active credential is dollar-metered (API key or extra-usage), vs a flat subscription. */
 export function dollarBilled(deps: AccountBillingDeps): boolean {
   const piProvider = deps.modelInfo?.piProvider;
-  if (piProvider && deps.flatFeeKeyProviders.has(piProvider)) return false;
+  // a built-in extra model carries no `flatFee` of its own
+  if (piProvider && (providerBillsFlat(piProvider) || deps.flatFeeKeyProviders.has(piProvider))) return false;
   return isDollarBilled(deps.modelInfo, apiKeySource(deps));
 }
 
 /** The live auth state that decides whether a model other than the panel's bills dollars. */
 export interface ModelBillingDeps {
-  supportedModels: readonly ModelInfo[];
+  /** A model value's info (`PiRuntime.modelInfoFor`), which on a daemon's core includes the models the client relays. */
+  modelInfo: (value: string) => ModelInfo | undefined;
   claudeAuthMode: string;
   openai: OpenAIAuthStatus;
   preferApiKey: boolean;
@@ -89,7 +94,7 @@ export interface ModelBillingDeps {
 export function modelDollarBilled(value: string, deps: ModelBillingDeps): boolean {
   return dollarBilled({
     modelValue: value,
-    modelInfo: deps.supportedModels.find((m) => m.value === value),
+    modelInfo: deps.modelInfo(value),
     claudeAuthMode: deps.claudeAuthMode,
     openaiAuthStatus: deps.openai,
     preferApiKey: deps.preferApiKey,
@@ -119,6 +124,6 @@ export function piModelDollarBilled(model: { provider: string; id: string }, dep
   if (model.provider === OPENAI_CODEX_PROVIDER || providerBillsFlat(model.provider)) return false;
   if (model.provider === OPENAI_API_PROVIDER) return !deps.openai.chatgpt || openaiRuntimeKeyWanted(deps.openai, deps.preferApiKey);
   if (model.provider === 'anthropic') return isDollarBilled(undefined, deps.claudeAuthMode);
-  const info = deps.supportedModels.find((m) => m.piProvider === model.provider && (m.piModelId ?? m.value) === model.id);
+  const info = deps.modelInfo(catalogEntryOfPiModel(model.provider, model.id)?.value ?? `${model.provider}/${model.id}`);
   return info ? modelDollarBilled(info.value, deps) : true;
 }

@@ -12,6 +12,7 @@ import { ShellCancelStore } from "../../../../pi-session/tools/shell-cancel-regi
 import { getPiCodingAgent, initPiLoader } from "../../../../pi-session/pi-loader";
 import { createFakePlatform } from "../../../../../__mocks__/fake-platform";
 import { TOOL_ASK_USER_QUESTION, TOOL_BROWSER_REQUEST_INPUT, TOOL_EXIT_PLAN_MODE } from "../../../../../shared/tool-names";
+import { POLICY_BLOCK_MARKER } from "../../../../../shared/types/constants";
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from "../../../../../shared/types/messages";
 import type { HandlerContext, HandlerDependencies } from "../../types";
 
@@ -258,6 +259,52 @@ describe("a switch back to default", () => {
     expect(await first).toBeUndefined();
     expect(await second).toBeUndefined();
     expect(open()).toEqual([]);
+    await handler.dispose();
+  });
+});
+
+describe("an open control-file prompt", () => {
+  const hooks = (): string => file(path.join(workspace, ".damocles", "hooks.json"));
+  const rules = (): string => file(path.join(workspace, ".claude", "settings.json"));
+
+  it("stays open, the main agent's and the subagent's, on a switch to acceptEdits and on YOLO, while the ordinary Edit beside them runs", async () => {
+    const { handler, send, raise, open, approvedUnasked } = chat();
+    const main = raise(editEvent("c1", hooks()));
+    const sub = raise(editEvent("c2", rules()), SUBAGENT);
+    const plain = raise(editEvent("e1", file(path.join(workspace, "plain-control.ts"))));
+    await expect.poll(open).toEqual(["c1", "c2", "e1"]);
+
+    await send({ type: "setPermissionMode", mode: "acceptEdits" });
+    expect(await plain).toBeUndefined();
+    expect(open()).toEqual(["c1", "c2"]);
+
+    await send({ type: "setDangerouslySkipPermissions", enabled: true });
+    expect(open()).toEqual(["c1", "c2"]);
+    expect(approvedUnasked().map((msg) => msg.toolUseId)).toEqual(["e1"]);
+
+    await send({ type: "approveEdit", toolUseId: "c1", approved: false });
+    await send({ type: "approveEdit", toolUseId: "c2", approved: false });
+    expect((await main)?.block).toBe(true);
+    expect((await sub)?.block).toBe(true);
+    await handler.dispose();
+  });
+
+  it("of an Edit is settled as a reject by a switch to plan, while a shell command's stays open", async () => {
+    const { handler, send, raise, open, approvedUnasked } = chat();
+    const edit = raise(editEvent("c1", hooks()), SUBAGENT);
+    const shell = raise(bashEvent("s1", "echo x >> .damocles/hooks.json"));
+    await expect.poll(open).toEqual(["c1", "s1"]);
+
+    await send({ type: "setPermissionMode", mode: "plan" });
+
+    const result = await edit;
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain(POLICY_BLOCK_MARKER);
+    expect(open()).toEqual(["s1"]);
+    // the closed card carries no approver: it was refused, not approved
+    expect(approvedUnasked()).toEqual([{ type: "permissionAutoResolved", toolUseId: "c1", parentToolUseId: SUBAGENT }]);
+    await send({ type: "approveEdit", toolUseId: "s1", approved: false });
+    expect((await shell)?.block).toBe(true);
     await handler.dispose();
   });
 });

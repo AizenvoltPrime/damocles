@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick, shallowRef } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
@@ -8,9 +10,9 @@ import { applyLocale, i18n, initLocaleMessaging } from '@/i18n';
 import { inGreek } from '../../../../__mocks__/greek-locale';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { VSCODE_HOST_CAPABILITIES, type WebviewToExtensionMessage } from '@shared/types/messages';
-import { KEY_PROVIDER_IDS, type SettingsSectionId } from '@shared/settings-sections';
+import { ACCOUNT_PROVIDER_IDS, KEY_PROVIDER_IDS, type SettingsSectionId } from '@shared/settings-sections';
 import { DEFAULT_MODELS } from '@shared/types/constants';
-import type { EffortLevel } from '@shared/types/settings';
+import type { EffortLevel, ModelInfo } from '@shared/types/settings';
 import { settingsViewHandlers, type SettingsHandlerContext } from '@/composables/message-handler/handlers/settings-handlers';
 import { useUIStore } from '@/stores/useUIStore';
 import { useExtensionUiStore } from '@/stores/useExtensionUiStore';
@@ -40,8 +42,38 @@ async function open(host: HostSettings = NO_HOST_SETTINGS, section?: SettingsSec
   return wrapper;
 }
 
+const USER_QWEN: ModelInfo = {
+  value: 'lmstudio/qwen3-32b',
+  displayName: 'Qwen3 32B',
+  description: '',
+  supportsEffort: true,
+  supportedEffortLevels: ['low', 'high'],
+  origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+  pricing: 'unpriced',
+  toolCalling: 'no',
+};
+
 const modal = (): HTMLElement => document.querySelector<HTMLElement>('[data-testid="settings-modal"]')!;
 const row = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="settings-row-${id}"]`);
+
+// A built-in account's action (Manage, Sign in, Add key) opens its sub-page, from the list again when another one is open;
+// its "Sign-in and key" group opens when it starts collapsed. Returns the group.
+async function manage(provider: string): Promise<HTMLElement> {
+  const back = document.querySelector<HTMLElement>('[data-testid="accounts-sub-page-back"]');
+  if (back) {
+    back.click();
+    await nextTick();
+  }
+  row(`account-${provider}`)!.querySelector<HTMLElement>('.sm-account button')!.click();
+  await nextTick();
+  const panel = document.querySelector<HTMLElement>(`[data-testid="builtin-auth-${provider}"]`)!;
+  const toggle = panel.querySelector<HTMLElement>('[data-testid="builtin-auth-toggle"]')!;
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    toggle.click();
+    await flush();
+  }
+  return panel;
+}
 const search = (): HTMLInputElement => document.querySelector<HTMLInputElement>('[data-testid="settings-search"]')!;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -61,6 +93,14 @@ function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = 
 
 function context(): SettingsHandlerContext {
   return { stores: { settingsStore: useSettingsStore(), uiStore: useUIStore(), extensionUiStore: useExtensionUiStore(), voiceJarvisStore: useVoiceJarvisStore() } };
+}
+
+// Core's account statuses with nothing set up; until they arrive every account is unknown, not signed out.
+function signOutEverywhere(): void {
+  const ctx = context();
+  settingsViewHandlers.claudeAuthStatusChanged({ type: 'claudeAuthStatusChanged', mode: 'none' }, ctx);
+  settingsViewHandlers.openaiAuthStatusChanged({ type: 'openaiAuthStatusChanged', status: { chatgpt: { signedIn: false }, codex: { signedIn: false }, apikey: { configured: false } }, preferApiKey: false }, ctx);
+  for (const provider of ACCOUNT_PROVIDER_IDS) settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider, configured: false, external: null, signedIn: false, preferApiKey: false }, ctx);
 }
 
 // happy-dom has no Web Animations; the modal's exit awaits Element.animate().finished.
@@ -137,6 +177,32 @@ describe('SettingsModal structure', () => {
     expect(document.querySelector('[data-testid="settings-scope-empty"]')!.textContent).toContain(t('settingsModal.emptyScope'));
   });
 
+  it('names the settings container on the content column, never on the panel that also holds the nav', async () => {
+    await open();
+    expect(document.querySelector('[role="tabpanel"]')!.classList.contains('@container/settings')).toBe(true);
+    expect(modal().classList.contains('@container/settings')).toBe(false);
+  });
+
+  // Chromium insets a sticky box's constraint rectangle by its scroll container's padding, so rows would show past a stuck bar.
+  it('pads the page inside its scrollport, never the scrollport itself', async () => {
+    await open();
+    const scroller = document.querySelector<HTMLElement>('.sm-content')!;
+    expect([...scroller.children].map((child) => child.className)).toEqual(['sm-content-body']);
+    expect(scroller.querySelector(':scope > .sm-content-body > section')).not.toBeNull();
+    const css = readFileSync(join(__dirname, '..', 'settings.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const declarations = (pattern: RegExp): string[] => [...css.matchAll(pattern)].map((match) => match[1]!);
+    const scrollport = declarations(/\.sm-content\s*\{([^}]*)\}/g);
+    expect(scrollport.length).toBeGreaterThan(0);
+    expect(scrollport.filter((body) => /\bpadding\b/.test(body))).toEqual([]);
+    expect(declarations(/\.sm-content-body\s*\{([^}]*)\}/g).some((body) => /\bpadding\b/.test(body))).toBe(true);
+  });
+
+  // The narrow layout stacks the panel in a column, where a flex item's automatic minimum height is its whole content.
+  it('lets the content column shrink below its content, so the narrow layout scrolls its page', () => {
+    const css = readFileSync(join(__dirname, '..', 'settings.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/\n\.sm-main\s*\{[^}]*\bmin-height:\s*0;/);
+  });
+
   it('moves between sections with Up and Down', async () => {
     await open();
     const chat = document.querySelector<HTMLElement>('[data-testid="settings-nav-chat"]')!;
@@ -180,6 +246,24 @@ describe('state', () => {
     expect(posted).toEqual([{ type: 'requestSettingsState' }]);
   });
 
+  it('shows no status on an account row until core publishes it, never Not set up', async () => {
+    await open(NO_HOST_SETTINGS, 'accounts');
+    const status = (provider: string): Element => row(`account-${provider}`)!.querySelector('[role="status"]')!;
+    for (const provider of ['anthropic', 'openai', ...ACCOUNT_PROVIDER_IDS]) {
+      expect(status(provider).getAttribute('data-state')).toBe('unknown');
+      expect(status(provider).textContent!.trim()).toBe('');
+      expect(status(provider).querySelector('.sm-account-dot')).toBeNull();
+    }
+
+    settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider: 'deepseek', configured: false, external: null, signedIn: false, preferApiKey: false }, context());
+    settingsViewHandlers.claudeAuthStatusChanged({ type: 'claudeAuthStatusChanged', mode: 'none' }, context());
+    await nextTick();
+    expect(status('deepseek').getAttribute('data-state')).toBe('off');
+    expect(status('deepseek').textContent!.trim()).toBe(t('settingsModal.account.notSetUp'));
+    expect(status('anthropic').getAttribute('data-state')).toBe('off');
+    expect(status('openai').getAttribute('data-state')).toBe('unknown');
+  });
+
   it('keeps the results page mounted while the query changes, so nothing is asked for per keystroke', async () => {
     await open();
     await type('budget');
@@ -209,31 +293,36 @@ describe('state', () => {
 });
 
 describe('a request while the modal shows', () => {
-  it('goes to the section and expands the account row it names, again after the user collapsed it', async () => {
+  it('goes to the section and opens the sub-page of the account it names, with its sign-in shown, again after the user went back', async () => {
     const wrapper = await open(NO_HOST_SETTINGS, 'chat');
     await type('budget');
     const target = { section: 'accounts', account: 'openai' } as const;
     await wrapper.setProps({ target: { ...target } });
+    await nextTick();
     expect(search().value).toBe('');
     expect(document.querySelector('[data-testid="settings-nav-accounts"]')!.getAttribute('aria-selected')).toBe('true');
-    const toggle = row('account-openai')!.querySelector<HTMLElement>('button[aria-expanded]')!;
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const toggle = (): HTMLElement => document.querySelector<HTMLElement>('[data-testid="builtin-auth-openai"] [data-testid="builtin-auth-toggle"]')!;
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
 
-    toggle.click();
+    document.querySelector<HTMLElement>('[data-testid="accounts-sub-page-back"]')!.click();
     await nextTick();
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-testid="builtin-auth-openai"]')).toBeNull();
+    expect(row('account-openai')).not.toBeNull();
     await wrapper.setProps({ target: { ...target } });
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await nextTick();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('does not expand the row again when the user comes back to Accounts on their own', async () => {
+  it('does not open the sub-page again when the user comes back to Accounts on their own', async () => {
     const wrapper = await open();
     await wrapper.setProps({ target: { section: 'accounts', account: 'openai' } });
+    await nextTick();
     document.querySelector<HTMLElement>('[data-testid="settings-nav-defaults"]')!.click();
     await nextTick();
     document.querySelector<HTMLElement>('[data-testid="settings-nav-accounts"]')!.click();
     await nextTick();
-    expect(row('account-openai')!.querySelector('button[aria-expanded]')!.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-testid="builtin-auth-openai"]')).toBeNull();
+    expect(row('account-openai')).not.toBeNull();
   });
 });
 
@@ -544,16 +633,20 @@ describe('controls write their messages', () => {
     expect(notice.querySelector('button')).toBeNull();
   });
 
-  it('an account row opens its sign-in panel with a password field', async () => {
+  it('an account row opens its sub-page, whose sign-in panel has a password field', async () => {
+    signOutEverywhere();
     await open(NO_HOST_SETTINGS);
     document.querySelector<HTMLElement>('[data-testid="settings-nav-accounts"]')!.click();
     await nextTick();
-    const button = row('account-deepseek')!.querySelector<HTMLElement>('button[aria-expanded]')!;
+    const button = row('account-deepseek')!.querySelector<HTMLElement>('.sm-account button')!;
+    expect(button.hasAttribute('aria-expanded')).toBe(false);
     button.click();
     await nextTick();
-    const key = row('account-deepseek')!.querySelector<HTMLInputElement>('input')!;
-    expect(key.type).toBe('password');
-    expect(button.getAttribute('aria-expanded')).toBe('true');
+    // a provider with no key opens with "Sign-in and key" shown
+    const panel = document.querySelector<HTMLElement>('[data-testid="builtin-auth-deepseek"]')!;
+    expect(panel.querySelector('[data-testid="builtin-auth-toggle"]')!.getAttribute('aria-expanded')).toBe('true');
+    expect(panel.querySelector<HTMLInputElement>('input')!.type).toBe('password');
+    expect(document.activeElement?.tagName).toBe('H3');
   });
 });
 
@@ -1086,6 +1179,24 @@ describe('Models & accounts model and effort rows', () => {
     expect(posted.filter((message) => message.type === pair.modelMessage)).toHaveLength(2);
   });
 
+  // A user model has no sign-in row, so only core's unavailable mark disables it.
+  it.each(PAIRS)('$name: lists a user model with nothing signed in, offers its effort levels and posts its value', async (pair) => {
+    signOutEverywhere();
+    const store = useSettingsStore();
+    store.setAvailableModels([...DEFAULT_MODELS, USER_QWEN, { ...USER_QWEN, value: 'lmstudio/gone', displayName: 'Gone', unavailable: { reason: 'endpoint-host-offline' }, unavailableDetail: { host: 'gpu-box' } }]);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect(pair.id, pair.model);
+    expect(option('Qwen3 32B').getAttribute('aria-disabled')).toBeNull();
+    expect(option('Gone').getAttribute('aria-disabled')).toBe('true');
+    expect(option('Sonnet 5.5').getAttribute('aria-disabled')).toBe('true');
+    press('Enter', {}, option('Qwen3 32B'));
+    await flush();
+    expect(readPair(pair)).toEqual({ model: USER_QWEN.value, effort: null });
+    expect(posted.filter((message) => message.type === pair.modelMessage).at(-1)).toMatchObject(pair.name === 'Memory judge' ? { judge: USER_QWEN.value } : { model: USER_QWEN.value });
+    await openSelect(pair.id, pair.effort);
+    expect(listed().map(optionLabel).slice(1)).toEqual([t('settingsModal.effort.low'), t('settingsModal.effort.high')]);
+  });
+
   // A hand-edited file can hold `none`, which these settings refuse even for a model that takes it in a chat.
   it.each(PAIRS)('$name: a model change drops a None effort, even for a model whose chat effort takes it', async (pair) => {
     signInEverywhere();
@@ -1113,6 +1224,7 @@ describe('Models & accounts model and effort rows', () => {
   });
 
   it.each(PAIRS)('$name: a model whose provider is signed out is listed disabled with the reason, and shows it when selected', async (pair) => {
+    signOutEverywhere();
     useSettingsStore().setKeyProviderStatus('stepfun', { configured: true, external: null, signedIn: false, preferApiKey: false });
     setPair(pair, 'claude-sonnet-5-5', null);
     await open(NO_HOST_SETTINGS, 'accounts');
@@ -1167,6 +1279,7 @@ describe('Models & accounts model and effort rows', () => {
   });
 
   it('keeps an unavailable option reachable by keyboard, announces its reason, and never selects it', async () => {
+    signOutEverywhere();
     useSettingsStore().setKeyProviderStatus('stepfun', { configured: true, external: null, signedIn: false, preferApiKey: false });
     setPair(PAIRS[0]!, 'step-5-preview', null);
     await open(NO_HOST_SETTINGS, 'accounts');
@@ -1181,8 +1294,128 @@ describe('Models & accounts model and effort rows', () => {
     expect(posted.filter((message) => message.type === PAIRS[0]!.modelMessage)).toEqual([]);
   });
 
+  it('never marks a model Not signed in while its provider\'s status is unpublished', async () => {
+    setPair(PAIRS[0]!, 'claude-sonnet-5-5', null);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect(PAIRS[0]!.id, PAIRS[0]!.model);
+    expect(option('Sonnet 5.5').textContent).not.toContain(t('settings.modelNotSignedIn'));
+    expect(option('DeepSeek V4 Pro').textContent).not.toContain(t('settings.modelNotSignedIn'));
+  });
+
+  const { toolCalling: _chatOnly, ...USER_TOOLS } = USER_QWEN;
+  const USER_OTHER: ModelInfo = { ...USER_TOOLS, value: 'office/mixtral', displayName: 'Mixtral', pricing: 'priced', origin: { kind: 'user', provider: 'office', providerName: 'Office box', preset: 'other' } };
+  const USER_GONE: ModelInfo = { ...USER_TOOLS, value: 'lmstudio/gone', displayName: 'Gone', unavailable: { reason: 'endpoint-host-offline' }, unavailableDetail: { host: 'gpu-box' } };
+  const groups = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.sm-popper [role="group"]')];
+  const groupName = (group: HTMLElement): string => document.getElementById(group.getAttribute('aria-labelledby')!)!.textContent!.trim();
+  const hints = (el: HTMLElement): string[] => [...el.querySelectorAll<HTMLElement>('.sm-option-hint')].map((hint) => hint.textContent!.trim());
+
+  it('lists each model under its provider heading with its logo, and a generic icon for an "Other address" endpoint', async () => {
+    signInEverywhere();
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, USER_QWEN, USER_GONE, USER_OTHER]);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect('damocles.explore.model', 'Explore model');
+    const names = groups().map(groupName);
+    expect(names.slice(0, 2)).toEqual(['Anthropic', 'OpenAI']);
+    expect(names.slice(-2)).toEqual(['LM Studio', 'Office box']);
+    // Default runs outside every group
+    expect(listed()[0]!.closest('[role="group"]')).toBeNull();
+    const lmStudio = groups().find((group) => groupName(group) === 'LM Studio')!;
+    expect([...lmStudio.querySelectorAll<HTMLElement>('[role="option"]')].map(optionLabel)).toEqual(['Qwen3 32B', 'Gone']);
+    expect(lmStudio.querySelector('[data-testid="setting-select-group"] [data-testid="provider-logo"]')).not.toBeNull();
+    const office = groups().find((group) => groupName(group) === 'Office box')!;
+    expect(office.querySelector('[data-testid="setting-select-group"] [data-testid="provider-logo"]')).toBeNull();
+    expect(office.querySelector('[data-testid="setting-select-group"] svg')).not.toBeNull();
+    expect(option('Sonnet 5.5').querySelector('.sm-option-logo')).not.toBeNull();
+  });
+
+  // core lists the catalog, then user providers, then built-in extras: an extra joins its provider's heading wherever it comes
+  it('lists a built-in extra under its provider\'s one heading when a user provider comes between, and a package\'s group with the puzzle', async () => {
+    signInEverywhere();
+    const extra: ModelInfo = { value: 'deepseek/deepseek-r9', displayName: 'DeepSeek R9', description: '', piProvider: 'deepseek', piModelId: 'deepseek-r9' };
+    const packaged: ModelInfo = { value: 'acme/one', displayName: 'Acme One', description: '', origin: { kind: 'extension', provider: 'acme', providerName: 'Acme', packageName: 'pi-acme' } };
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, USER_QWEN, extra, packaged]);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect('damocles.explore.model', 'Explore model');
+    const names = groups().map(groupName);
+    expect(names.filter((name) => name === 'DeepSeek')).toHaveLength(1);
+    const deepseek = groups().find((group) => groupName(group) === 'DeepSeek')!;
+    expect([...deepseek.querySelectorAll<HTMLElement>('[role="option"]')].map(optionLabel)).toEqual(['DeepSeek V4 Pro', 'DeepSeek V4.1 Flash', 'DeepSeek R9']);
+    const acme = groups().find((group) => groupName(group) === 'Acme')!;
+    expect(acme.querySelector('[data-testid="setting-select-group"] .lucide-puzzle')).not.toBeNull();
+  });
+
+  it('names the selected model with its provider when another provider lists a model of that name', async () => {
+    const { toolCalling: _chatOnly, ...qwen } = USER_QWEN;
+    const ollama: ModelInfo = { ...qwen, value: 'ollama/qwen3-32b', origin: { kind: 'user', provider: 'ollama', providerName: 'Ollama' } };
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, qwen, ollama]);
+    setPair(PAIRS[0]!, 'ollama/qwen3-32b', null);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    expect(trigger(PAIRS[0]!.id, PAIRS[0]!.model).textContent).toContain('Qwen3 32B (Ollama)');
+  });
+
+  it('marks an unpriced model with its tag and tooltip, and lists an unavailable user model disabled with its reason', async () => {
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, USER_QWEN, USER_GONE, USER_OTHER]);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect('damocles.background.model', 'Background model');
+    const unpriced = option('Qwen3 32B').querySelector<HTMLElement>('.sm-option-hint')!;
+    expect(unpriced.textContent!.trim()).toBe(t('settingsModal.models.endpoint.unpriced'));
+    expect(unpriced.title).toBe(t('settingsModal.models.endpoint.unpricedTitle'));
+    expect(option('Qwen3 32B').getAttribute('aria-describedby')!.split(' ')).toContain(unpriced.id);
+    expect(hints(option('Mixtral'))).toEqual([]);
+
+    const gone = option('Gone');
+    expect(gone.getAttribute('aria-disabled')).toBe('true');
+    expect(hints(gone)).toEqual([t('settingsModal.models.endpoint.unpriced'), 'gpu-box is not connected']);
+    expect(gone.querySelector('[data-testid="setting-select-note"]')).toBeNull();
+    press('Enter', {}, gone);
+    await flush();
+    expect(posted.filter((message) => message.type === 'setBackgroundModel')).toEqual([]);
+  });
+
+  // The hint never dims the option, which stays a valid pick.
+  it.each([PAIRS[1], PAIRS[0]])('$name: lists a chat-only model with the short line as its second hint, in warning tone, and keeps it selectable', async (pair) => {
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, USER_QWEN]);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await openSelect(pair.id, pair.model);
+    const qwen = option('Qwen3 32B');
+    expect(hints(qwen)).toEqual([t('settingsModal.models.endpoint.unpriced'), t('composer.chatOnly')]);
+    const note = qwen.querySelector<HTMLElement>('[data-testid="setting-select-note"]')!;
+    expect(note.classList.contains('sm-option-note')).toBe(true);
+    expect(note.title).toBe(t('settingsModal.models.endpoint.chatOnlyNote'));
+    expect(qwen.getAttribute('aria-describedby')!.split(' ')).toContain(note.id);
+    expect(qwen.getAttribute('aria-disabled')).toBeNull();
+    expect(qwen.hasAttribute('data-unavailable')).toBe(false);
+    press('Enter', {}, qwen);
+    await flush();
+    expect(readPair(pair).model).toBe(USER_QWEN.value);
+  });
+
+  it.each([
+    { pair: PAIRS[0], noteKey: 'settings.background.userModelNote', descriptionKey: 'settingsModal.rows.backgroundModel.description' },
+    { pair: PAIRS[2], noteKey: 'settings.memoryJudge.userModelNote', descriptionKey: 'settingsModal.rows.memoryJudge.description' },
+  ] as const)('$pair.name: shows its note while a model the user added is chosen, and says Automatic never picks one', async ({ pair, noteKey, descriptionKey }) => {
+    useSettingsStore().setAvailableModels([...DEFAULT_MODELS, USER_QWEN]);
+    setPair(pair, 'claude-sonnet-5-5', null);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    const note = (): HTMLElement | null => row(pair.id)!.querySelector<HTMLElement>('[data-testid="user-model-role-note"]');
+    expect(row(pair.id)!.querySelector('.sm-row-desc')!.textContent).toContain('Automatic never picks a model you added.');
+    expect(t(descriptionKey)).toContain('Automatic never picks a model you added.');
+    expect(note()).toBeNull();
+
+    await choose(pair.id, pair.model, 'Qwen3 32B');
+    expect(note()!.textContent!.trim()).toBe(t(noteKey));
+    expect(note()!.closest('[role="status"]')).not.toBeNull();
+    expect(row(PAIRS[1].id)!.querySelector('[data-testid="user-model-role-note"]')).toBeNull();
+
+    setPair(pair, 'claude-sonnet-5-5', null);
+    await flush();
+    await flush();
+    expect(note()).toBeNull();
+  });
+
   // pi runs a model on a key from the environment or its own config, and Automatic picks it, so the choices count it as signed in.
   it('counts a key pi reads outside Damocles as signed in, and names where it comes from apart from a saved key', async () => {
+    signOutEverywhere();
     const ctx = context();
     settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider: 'minimax', configured: false, external: 'environment', signedIn: false, preferApiKey: false }, ctx);
     settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider: 'stepfun', configured: false, external: 'piConfig', signedIn: false, preferApiKey: false }, ctx);
@@ -1347,8 +1580,7 @@ describe('Prefer API key', () => {
   it('toggles from its label text, which names the switch', async () => {
     await open(NO_HOST_SETTINGS, 'accounts');
     settingsViewHandlers.openaiAuthStatusChanged({ type: 'openaiAuthStatusChanged', status: { chatgpt: { signedIn: true }, codex: { signedIn: false }, apikey: { configured: true } }, preferApiKey: false }, context());
-    row('account-openai')!.querySelector<HTMLElement>('button[aria-expanded]')!.click();
-    await nextTick();
+    await manage('openai');
     const toggle = document.querySelector<HTMLElement>('[data-testid="openai-prefer-api-key"]')!;
     expect(toggle.hasAttribute('aria-label')).toBe(false);
     const label = document.getElementById(toggle.getAttribute('aria-labelledby')!)!;
@@ -1361,8 +1593,7 @@ describe('Prefer API key', () => {
 describe('Show in model picker', () => {
   const pickerSwitch = (provider: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="model-picker-switch-${provider}"]`);
   const expand = async (provider: string): Promise<void> => {
-    row(`account-${provider}`)!.querySelector<HTMLElement>('button[aria-expanded]')!.click();
-    await nextTick();
+    await manage(provider);
   };
 
   it("shows core's visibility, sends a toggle, and holds it until core acknowledges", async () => {
@@ -1423,8 +1654,7 @@ describe('Show in model picker', () => {
 describe('Show in model picker before core has said', () => {
   const pickerSwitch = (provider: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="model-picker-switch-${provider}"]`);
   const expand = async (provider: string): Promise<void> => {
-    row(`account-${provider}`)!.querySelector<HTMLElement>('button[aria-expanded]')!.click();
-    await nextTick();
+    await manage(provider);
   };
 
   // core leaves pickerProviders out until pi has started; a guessed value would snap back after the ack
@@ -1446,7 +1676,7 @@ describe('Show in model picker before core has said', () => {
     store.setWritableKeys(['damocles.model']);
     await open(NO_HOST_SETTINGS, 'accounts');
     await expand('deepseek');
-    expect(row('account-deepseek')!.querySelector('[data-testid="deepseek-auth-panel"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="builtin-auth-deepseek"] [data-testid="deepseek-auth-panel"]')).not.toBeNull();
     expect(pickerSwitch('deepseek')).toBeNull();
 
     store.setWritableKeys(['damocles.model', 'damocles.modelPicker.providers']);
@@ -1472,16 +1702,16 @@ describe('account row status', () => {
 
   it('announces a finished sign-in in one live region only', async () => {
     await open(NO_HOST_SETTINGS, 'accounts');
-    row('account-xai')!.querySelector<HTMLElement>('button[aria-expanded]')!.click();
-    await nextTick();
+    await manage('xai');
     settingsViewHandlers.providerSignInState({ type: 'providerSignInState', provider: 'xai', state: { phase: 'finishing' } }, ctx());
     await nextTick();
     settingsViewHandlers.providerSignInState({ type: 'providerSignInState', provider: 'xai', state: { phase: 'idle' } }, ctx());
     settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider: 'xai', configured: false, external: null, signedIn: true, preferApiKey: false, active: 'signIn' }, ctx());
     await nextTick();
-    const announcing = [...row('account-xai')!.querySelectorAll('[role="status"], [aria-live]')].filter((region) => region.textContent!.trim() === t('settingsModal.account.signedIn'));
+    const page = document.querySelector<HTMLElement>('[data-testid="accounts-sub-page"]')!;
+    const announcing = [...page.querySelectorAll('[role="status"], [aria-live]')].filter((region) => region.textContent!.trim() === t('settingsModal.account.signedIn'));
     expect(announcing).toHaveLength(1);
-    expect(row('account-xai')!.querySelector('[data-testid="provider-sign-in-signed-in"]')!.textContent!.trim()).toBe(t('providerAuth.signIn.signedIn'));
+    expect(page.querySelector('[data-testid="provider-sign-in-signed-in"]')!.textContent!.trim()).toBe(t('providerAuth.signIn.signedIn'));
   });
 });
 
@@ -1514,6 +1744,16 @@ describe('GPT-6 Luna effort None', () => {
     store.setDefaultThinking(thinking, 'gpt-6-luna');
     await open(NO_HOST_SETTINGS, 'defaults');
     expect(segments('damocles.effortByModel')[0]).toBe(t('settingsModal.effort.none'));
+  });
+
+  it('lists a user model for a team role, with the effort levels it offers', async () => {
+    const store = useSettingsStore();
+    store.setAvailableModels([...DEFAULT_MODELS, USER_QWEN]);
+    store.setTeamSettings({ ...store.currentSettings.team, leadModel: USER_QWEN.value });
+    await open(NO_HOST_SETTINGS, 'teams');
+    expect(await selectOptions('damocles.team.leadModel', t('settingsModal.rows.teamLead.label'))).toContain('Qwen3 32B');
+    const efforts = await selectOptions('damocles.team.leadModel', t('settingsModal.rows.teamEffort.label', { role: t('settingsModal.rows.teamLead.label') }));
+    expect(efforts.slice(1)).toEqual([t('settingsModal.effort.low'), t('settingsModal.effort.high')]);
   });
 
   it('is not offered to a team role', async () => {
@@ -1709,6 +1949,50 @@ describe('busy', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  describe('with a section that shows the busy state itself', () => {
+    async function openAway(section: SettingsSectionId): Promise<void> {
+      mounted.push(mount(SettingsModal, {
+        props: { host: NO_HOST_SETTINGS, footer: { kind: 'settingsFiles' }, backdrop: 'dim', target: { section }, busy: true, awaySection: 'accounts' },
+        slots: { away: '<button type="button" data-testid="away-action">Show</button>' },
+        attachTo: document.body,
+        global: { plugins: [i18n] },
+      }));
+      await nextTick();
+    }
+    const usable = (): boolean => !content().hasAttribute('inert') && !content().hasAttribute('aria-busy');
+    async function select(section: SettingsSectionId): Promise<void> {
+      document.querySelector<HTMLElement>(`[data-testid="settings-nav-${section}"]`)!.click();
+      await nextTick();
+    }
+
+    it('keeps that section usable and every other section inert', async () => {
+      await openAway('accounts');
+      expect(usable()).toBe(true);
+      await select('defaults');
+      expect(content().hasAttribute('inert')).toBe(true);
+      expect(content().getAttribute('aria-busy')).toBe('true');
+      await select('accounts');
+      expect(usable()).toBe(true);
+    });
+
+    it('turns the page inert while a search lists every section, that one included', async () => {
+      await openAway('accounts');
+      await type('model');
+      expect(document.querySelector('.sm-title')!.textContent).toContain(t('settingsModal.searchResults'));
+      expect(content().hasAttribute('inert')).toBe(true);
+      expect(content().getAttribute('aria-busy')).toBe('true');
+      await type('');
+      expect(usable()).toBe(true);
+    });
+
+    it('leaves every other section usable again once the tab is no longer busy', async () => {
+      await openAway('defaults');
+      expect(content().hasAttribute('inert')).toBe(true);
+      await mounted.at(-1)!.setProps({ busy: false });
+      expect(usable()).toBe(true);
+    });
   });
 
   it('traps Tab and Shift+Tab among the controls outside the inert page', async () => {

@@ -64,6 +64,7 @@ import { McpClientManager } from '../mcp/mcp-client-manager';
 import { assignServerToolNames } from '../mcp/naming';
 import type { LegacyToolNameInput, NoticeMemory, PersonalToolLists } from '../mcp/tool-name-migration';
 import { renamedRuleNoticeKey, type McpRenamedToolRuleNotice } from '../../../shared/types/mcp';
+import { englishText } from '../../../shared/localized-text';
 import type { PanelGateContext } from '../permission-gate';
 import type { CheckpointService } from '../checkpoint-service';
 import { folderKey } from '../../workspace-folders/folder-key';
@@ -1006,7 +1007,9 @@ describe('folder runtimes on real pi', () => {
 
     const modelRuntime = runtime.modelRuntime!;
     await modelRuntime.refresh({ allowNetwork: false });
-    expect(modelRuntime.getError()).toContain(`the link policy refuses it\n\nFile: ${files.models}`);
+    // pi loads the snapshot, never models.json, whose refusal Damocles' own read names (above) and Settings shows
+    expect(modelRuntime.getError()).not.toContain(files.models);
+    expect(englishText(runtime.userModels.current!.fileError!.message)).toBe('Damocles could not read models.json.');
     await expect(modelRuntime.getAuth('anthropic')).rejects.toThrow(files.auth);
 
     // nothing seeded, saved or created

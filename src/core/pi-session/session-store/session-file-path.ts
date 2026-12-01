@@ -7,9 +7,59 @@ export function piAgentDirIn(damoclesHome: string): string {
   return path.join(damoclesHome, 'pi', 'agent');
 }
 
+/** A project's pi folder (pi's CONFIG_DIR_NAME), which holds its project settings and extensions. */
+export function piProjectConfigDir(cwd: string): string {
+  return path.join(cwd, '.pi');
+}
+
+/** pi's settings file in an agent folder or a project's pi folder (`settings-manager.js:125-126` in pi 1.5.2). */
+export function piSettingsPathIn(configDir: string): string {
+  return path.join(configDir, 'settings.json');
+}
+
+/** The folder pi imports every module of at load, in an agent folder or a project's pi folder (`collectAutoExtensionEntries`, `package-manager.js:2298-2341`). */
+export function piExtensionsDirIn(configDir: string): string {
+  return path.join(configDir, 'extensions');
+}
+
+/** The folders pi installs `packages` into and imports them from, in an agent folder or a project's pi folder (`package-manager.js:2002-2010`, `:2079-2087`). */
+export function piPackageDirsIn(configDir: string): string[] {
+  return [path.join(configDir, 'npm'), path.join(configDir, 'git')];
+}
+
+/** pi's model definitions file in an agent folder, which may hold provider keys (`model-runtime.js:84`). */
+export function piModelsPathIn(agentDir: string): string {
+  return path.join(agentDir, 'models.json');
+}
+
+/** The last valid copy of models.json, which Damocles writes and pi loads in its place. */
+export function piModelsAppliedPathIn(agentDir: string): string {
+  return path.join(agentDir, 'models.applied.json');
+}
+
+/** A remote engine's copy of models.json, without built-in addresses; its own file, since this computer's core may share the agent folder. */
+export function piModelsAppliedRemotePathIn(agentDir: string): string {
+  return path.join(agentDir, 'models.applied.remote.json');
+}
+
+/** Damocles' metadata for the providers of models.json: location, preset, secret header names. */
+export function piModelsSidecarPathIn(agentDir: string): string {
+  return path.join(agentDir, 'models.damocles.json');
+}
+
+/** pi's model catalog cache in an agent folder (`model-runtime.js:88`). */
+export function piModelsStorePathIn(agentDir: string): string {
+  return path.join(agentDir, 'models-store.json');
+}
+
 /** The folder a Damocles home keeps its session leases in, outside every session dir. */
 export function sessionLeaseDirIn(damoclesHome: string): string {
   return path.join(damoclesHome, 'locks', 'sessions');
+}
+
+/** The pre-session-subtree subagent transcript folders of a Damocles home, `<encoded-cwd>/<sessionId>/` below it. */
+export function legacySubagentsDirIn(damoclesHome: string): string {
+  return path.join(damoclesHome, 'pi', 'subagents');
 }
 
 /** The folder every pi session dir lies directly in. */

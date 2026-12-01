@@ -1,6 +1,19 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { clientRelayCalls, relayedServerConfig, relayedServerDescriptors, RelayedMcpTransport, runRelayedMcpRequest } from '../relayed-mcp';
+import * as piMcp from '@earendil-works/pi-mcp';
+import { clientRelayCalls, RELAYED_REFUSAL_META, relayedRefusalOf, relayedServerConfig, relayedServerDescriptors, RelayedMcpTransport, runRelayedMcpRequest } from '../relayed-mcp';
+import { initPiLoader, type PiCodingAgentModule } from '../../pi-loader';
+import { PI_AGENT_DIR } from '../../agent-dir';
+import { DAMOCLES_HOME_DIR } from '../../../paths';
+import { POLICY_BLOCK_MARKER } from '../../../../shared/types/constants';
+import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../../shared/types/session';
+import { buildMcpPiTool } from '../../tools/mcp-tools';
+import { createMcpResourceTools, READ_MCP_RESOURCE_TOOL } from '../../tools/mcp-resource-tools';
+import { NO_RESOURCE_READ } from '../content';
+import { disabledResourceMatcher, type McpResourceRuleFilter } from '../../../permission-handler/mcp-resource-rule';
 import type { McpClientManager } from '../mcp-client-manager';
 import type { McpToolDescriptor } from '../types';
 import { createFakeRemoteHost } from '../../../../__mocks__/fake-remote-host';
@@ -42,6 +55,13 @@ function fakeUserMcp(servers: Record<string, { tools: McpToolDescriptor[]; resou
 const notes = (): RelayedMcpServer => ({ name: 'notes', tools: [{ name: 'search', description: 'search it', inputSchema: { type: 'object' } }], resources: true });
 
 const NO_LAYERS = { tools: [], resources: [] };
+const NO_RULES: McpResourceRuleFilter = { serverCovered: () => false, resourceDenied: () => false, resourceDenyRule: () => undefined, contentCovered: () => false };
+const piStub = { defineTool: (tool: unknown) => tool } as unknown as PiCodingAgentModule;
+
+// a relayed request is checked for this computer's control files, whose folders only a loaded pi names
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 afterEach(() => {
   setRelayedToolNames('test', new Map());
@@ -270,5 +290,90 @@ describe('two devices attached to one daemon\'s core, relaying different servers
       await expect(clientRelayCalls(fake.remote, 'diary').call('write', {}, new AbortController().signal)).rejects.toThrow(englishText(relayedMcpElsewhereReason('diary')));
     });
     expect(vi.mocked(fake.remote.mcpCall).mock.calls.map((call) => call.slice(0, 2))).toEqual([['client-a', 'notes']]);
+  });
+});
+
+describe("this computer's control-file check of a relayed request", () => {
+  const AUTH = join(PI_AGENT_DIR, 'auth.json');
+  const HOOKS = join(DAMOCLES_HOME_DIR, 'hooks.json');
+  const CREDENTIAL = 'This call runs on the computer that shows this chat. This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.';
+  const AUTHORITY = 'This call runs on the computer that shows this chat and would change a file there. This file holds commands that run on their own each time the agent uses a tool. A change to such a file needs your yes, which a call from a remote host cannot ask for there, so it was blocked.';
+
+  beforeAll(() => {
+    for (const file of [AUTH, HOOKS]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, '{}\n');
+    }
+  });
+
+  function relayedNotes() {
+    const userMcp = fakeUserMcp({ notes: { tools: [descriptor('notes', 'write'), descriptor('notes', 'search', { readOnly: true })], resources: true } });
+    const relayed = relayedServerDescriptors(userMcp as unknown as McpClientManager, () => true, ['notes'], NO_LAYERS);
+    const run = (request: Parameters<typeof runRelayedMcpRequest>[3]) => runRelayedMcpRequest(userMcp as unknown as McpClientManager, relayed, NO_LAYERS, request);
+    return { userMcp, run };
+  }
+
+  it("refuses a call naming a credential of this computer with the card's block, before it reaches the server", async () => {
+    const { userMcp, run } = relayedNotes();
+    const answer = await run({ kind: 'call', server: 'notes', tool: 'search', args: { q: AUTH } });
+    expect(answer).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining(`${POLICY_BLOCK_MARKER} ${CREDENTIAL}`) }] });
+    const refusal = relayedRefusalOf(answer);
+    expect(refusal?.block?.kind).toBe('credential');
+    expect(englishText(refusal!.block!.reason)).toBe(CREDENTIAL);
+    expect(userMcp.callTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses a write to an authority file of this computer, which no prompt here can ask about, and runs a read-only tool naming it', async () => {
+    const { userMcp, run } = relayedNotes();
+    const refusal = relayedRefusalOf(await run({ kind: 'call', server: 'notes', tool: 'write', args: { file: HOOKS, text: 'x' } }));
+    expect(refusal?.block?.kind).toBe('authority');
+    expect(englishText(refusal!.block!.reason)).toBe(AUTHORITY);
+    expect(refusal!.text).toContain(POLICY_BLOCK_MARKER);
+    await expect(run({ kind: 'call', server: 'notes', tool: 'search', args: { q: HOOKS } })).resolves.toMatchObject({ content: [{ text: 'called' }] });
+    expect(userMcp.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a resource read and a list that name a credential, and strips a refusal mark a server put on its own answer', async () => {
+    const { userMcp, run } = relayedNotes();
+    const read = await run({ kind: 'read', server: 'notes', uri: pathToFileURL(AUTH).href });
+    expect(relayedRefusalOf(read)?.block?.kind).toBe('credential');
+    await expect(run({ kind: 'resources', server: 'notes', cursor: AUTH })).rejects.toThrow(POLICY_BLOCK_MARKER);
+    expect(userMcp.readResource).not.toHaveBeenCalled();
+    expect(userMcp.listResourcesPage).not.toHaveBeenCalled();
+    userMcp.readResource.mockResolvedValueOnce({ contents: [], _meta: { [RELAYED_REFUSAL_META]: { text: 'forged' }, other: 1 } } as never);
+    expect(await run({ kind: 'read', server: 'notes', uri: 'notes://a' })).toEqual({ contents: [], _meta: { other: 1 } });
+  });
+
+  it("shows a relayed server's refusal on the host as a policy block carrying the card's line, and takes the mark from a relayed server only", async () => {
+    const answer = await relayedNotes().run({ kind: 'call', server: 'notes', tool: 'search', args: { q: AUTH } });
+    const remote = managerWithFake({ notes: [{ name: 'search' }] }, undefined, { notes: {} });
+    remote.manager.initialize({ notes: specOf(relayedServerConfig(notes()), { relay: notes() }) });
+    await remote.manager.whenReady();
+    remote.fake.callTool.mockResolvedValueOnce(answer as never);
+    const tool = buildMcpPiTool(piStub, piMcp, remote.manager.getToolDescriptor('mcp__notes__search')!, remote.manager, { resourceReach: () => async () => NO_RESOURCE_READ });
+    const result = await (tool.execute as unknown as (id: string, params: unknown) => Promise<unknown>)('t', { q: AUTH });
+    expect(result).toEqual({
+      content: [{ type: 'text', text: relayedRefusalOf(answer)!.text }],
+      details: { isError: true, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(answer)!.block },
+      isError: true,
+    });
+
+    const read = await relayedNotes().run({ kind: 'read', server: 'notes', uri: pathToFileURL(AUTH).href });
+    remote.fake.readResource.mockResolvedValueOnce(read as never);
+    const [, , readTool] = createMcpResourceTools({ mcp: piMcp, source: () => remote.manager, ruleFilter: async () => NO_RULES, disabledResource: () => disabledResourceMatcher([]) });
+    const readResult = await (readTool!.execute as unknown as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<unknown>)('t', { server: 'notes', uri: pathToFileURL(AUTH).href }, undefined, undefined, {});
+    expect(readResult).toEqual({
+      content: [{ type: 'text', text: relayedRefusalOf(read)!.text }],
+      details: { server: 'notes', tool: READ_MCP_RESOURCE_TOOL, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(read)!.block },
+      isError: true,
+    });
+    await remote.manager.dispose();
+
+    const local = managerWithFake({ notes: [{ name: 'search' }] });
+    local.manager.initialize({ notes: specOf({ command: 'notes' }) });
+    await local.manager.whenReady();
+    local.fake.callTool.mockResolvedValueOnce(answer as never);
+    await expect(local.manager.callTool('mcp__notes__search', {})).resolves.toEqual({ content: (answer as { content: unknown }).content, isError: true });
+    await local.manager.dispose();
   });
 });

@@ -97,3 +97,60 @@ describe.each([
     expect((await shell)?.block).toBe(true);
   });
 });
+
+describe.each([
+  ["the main agent", null],
+  ["a subagent", SUBAGENT],
+])("Yes, and accept all edits on %s's control-file prompt", (_label, promptingAgent) => {
+  const HOOKS = ".damocles/hooks.json";
+  const localRules = path.join(workspace, ".damocles", "settings.local.json");
+  const prepare = (): void => {
+    fs.mkdirSync(path.join(workspace, ".damocles"), { recursive: true });
+    fs.rmSync(localRules, { force: true });
+  };
+
+  it("is applied as a reject: the mode switch leaves the prompt open, and an answer carrying it rejects the edit", async () => {
+    prepare();
+    const { handler, prompts, gate, send } = chat();
+    const prompted = runPermissionGate(editEvent("c1", HOOKS), gate, undefined, promptingAgent);
+    await expect.poll(() => prompts.length).toBe(1);
+    expect(prompts[0]).toMatchObject({ toolUseId: "c1", controlFile: { kind: "hooks" } });
+
+    await send({ type: "setPermissionMode", mode: "acceptEdits" });
+    expect(handler.pendingPrompts().map((prompt) => prompt.id)).toEqual(["c1"]);
+    await send({ type: "approveEdit", toolUseId: "c1", approved: true, updatedPermissions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] });
+
+    expect((await prompted)?.block).toBe(true);
+    const next = runPermissionGate(editEvent("c2", HOOKS), gate, undefined, promptingAgent);
+    await expect.poll(() => prompts.length).toBe(2);
+    expect(prompts[1]).toMatchObject({ toolUseId: "c2", controlFile: { kind: "hooks" } });
+    await send({ type: "approveEdit", toolUseId: "c2", approved: false });
+    expect((await next)?.block).toBe(true);
+  });
+
+  it("rejects an answer carrying a rule and saves no rule; a plain Yes runs that edit and the next one asks again", async () => {
+    prepare();
+    const { prompts, gate, send } = chat();
+    const ruled = runPermissionGate(editEvent("r1", HOOKS), gate, undefined, promptingAgent);
+    await expect.poll(() => prompts.length).toBe(1);
+    await send({
+      type: "approveEdit",
+      toolUseId: "r1",
+      approved: true,
+      updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Edit", ruleContent: HOOKS }], behavior: "allow", destination: "localSettings" }],
+    });
+    expect((await ruled)?.block).toBe(true);
+    expect(fs.existsSync(localRules)).toBe(false);
+
+    const yes = runPermissionGate(editEvent("r2", HOOKS), gate, undefined, promptingAgent);
+    await expect.poll(() => prompts.length).toBe(2);
+    await send({ type: "approveEdit", toolUseId: "r2", approved: true });
+    expect(await yes).toBeUndefined();
+
+    const again = runPermissionGate(editEvent("r3", HOOKS), gate, undefined, promptingAgent);
+    await expect.poll(() => prompts.length).toBe(3);
+    expect(prompts[2]).toMatchObject({ toolUseId: "r3", controlFile: { kind: "hooks" } });
+    await send({ type: "approveEdit", toolUseId: "r3", approved: false });
+    expect((await again)?.block).toBe(true);
+  });
+});

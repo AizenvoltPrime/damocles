@@ -29,7 +29,7 @@ export interface PermissionWorkspace {
 }
 
 /** A settings file whose rules are read: root anchors its `/path` rules, baseFolder is its scope root (checkConfigPath). */
-interface RuleSource {
+export interface RuleSource {
   readonly file: string;
   readonly root: string;
   readonly baseFolder: string;
@@ -228,6 +228,32 @@ function permissionsOf(filePath: string, content: string, root: string): FilePer
 }
 
 /**
+ * The settings files whose permission rules a chat in `workspace` reads, most specific first (`loadPermissionsByPriority`);
+ * the user files alone with no workspace, and the personal ones only with `personalFiles`.
+ */
+export function permissionRuleSources(workspace: PermissionWorkspace | null): RuleSource[] {
+  const home = os.homedir();
+  const workspacePath = workspace?.path ?? null;
+  const project = (dir: string, file: string): RuleSource | null =>
+    workspacePath ? { file: path.join(workspacePath, dir, file), root: workspacePath, baseFolder: workspacePath } : null;
+  // D34: a worktree chat's personal files are its project's, live; relative rule paths still match the working folder.
+  const personalRoot = workspacePath && workspace?.personalFiles === true ? personalConfigRoot(workspacePath) : null;
+  const personal = (dir: string, file: string): RuleSource | null =>
+    personalRoot && workspacePath ? { file: path.join(personalRoot, dir, file), root: workspacePath, baseFolder: personalRoot } : null;
+  const user = (dir: string, file: string): RuleSource => ({ file: path.join(home, dir, file), root: path.join(home, dir), baseFolder: userConfigBase(path.join(home, dir, file)) });
+  return [
+    personal(".damocles", "settings.local.json"),
+    personal(".claude", "settings.local.json"),
+    project(".damocles", "settings.json"),
+    project(".claude", "settings.json"),
+    user(".damocles", "settings.local.json"),
+    user(".claude", "settings.local.json"),
+    user(".damocles", "settings.json"),
+    user(".claude", "settings.json"),
+  ].filter((source): source is RuleSource => source !== null);
+}
+
+/**
  * Reads permission files most-specific first: `local > project > global`, and within each tier
  * `.damocles` before `.claude` (Claude Code's files are read as a courtesy, so a Damocles rule at
  * the same tier must be able to override one). With no workspace the four workspace paths drop out, and
@@ -252,25 +278,7 @@ export async function loadPermissionsByPriority(
 ): Promise<LoadedPermissions> {
   const result: FilePermissions[] = [];
   const home = os.homedir();
-  const workspacePath = workspace?.path ?? null;
-
-  const project = (dir: string, file: string): RuleSource | null =>
-    workspacePath ? { file: path.join(workspacePath, dir, file), root: workspacePath, baseFolder: workspacePath } : null;
-  // D34: a worktree chat's personal files are its project's, live; relative rule paths still match the working folder.
-  const personalRoot = workspacePath && workspace?.personalFiles === true ? personalConfigRoot(workspacePath) : null;
-  const personal = (dir: string, file: string): RuleSource | null =>
-    personalRoot && workspacePath ? { file: path.join(personalRoot, dir, file), root: workspacePath, baseFolder: personalRoot } : null;
-  const user = (dir: string, file: string): RuleSource => ({ file: path.join(home, dir, file), root: path.join(home, dir), baseFolder: userConfigBase(path.join(home, dir, file)) });
-  const sources = [
-    personal(".damocles", "settings.local.json"),
-    personal(".claude", "settings.local.json"),
-    project(".damocles", "settings.json"),
-    project(".claude", "settings.json"),
-    user(".damocles", "settings.local.json"),
-    user(".claude", "settings.local.json"),
-    user(".damocles", "settings.json"),
-    user(".claude", "settings.json"),
-  ].filter((source): source is RuleSource => source !== null);
+  const sources = permissionRuleSources(workspace);
 
   // Read concurrently: precedence comes from the array index below, not from completion order, so
   // eight serial round-trips on every cache miss buy nothing.

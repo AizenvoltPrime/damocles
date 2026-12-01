@@ -80,6 +80,7 @@ export interface EditorRunResult {
   readonly error?: string;
   readonly bufferWarning?: SearchBufferWarning;
   readonly linksNotSearched?: string;
+  readonly openedElsewhere?: true;
 }
 
 // A Search Editor searches its own project's folder; the view searches the selected project's.
@@ -130,6 +131,8 @@ interface Run extends RecordedSearch {
   bufferWarning: SearchBufferWarning | undefined;
   // SearchDone.linksNotSearched
   linksNotSearched: string | undefined;
+  // SearchDone.openedElsewhere
+  openedElsewhere: boolean;
   // characters of preview and context lines a Search Editor run holds; past EDITOR_CONFIRM_DOCUMENT_BYTES it stops as at the limit
   editorChars: number;
   onEditorDone?: (result: EditorRunResult) => void;
@@ -468,6 +471,7 @@ export class SearchService {
       limitHit: false,
       bufferWarning: admitted.ok ? undefined : 'timedOut',
       linksNotSearched: undefined,
+      openedElsewhere: false,
       editorChars: 0,
     };
     this.runs.set(ownerId, run);
@@ -607,7 +611,10 @@ export class SearchService {
         run.limitHit = true;
       },
       // 1 is ripgrep's "nothing found"; 2 with results is an unreadable file among readable ones.
-      end: (end: SearchRunEnd) => this.finish(run, 'error' in end ? end.error : end.code === 0 || end.code === 1 ? undefined : rgErrorForDisplay(end.stderr), false),
+      end: (end: SearchRunEnd) => {
+        if ('code' in end && end.openedElsewhere === true) run.openedElsewhere = true;
+        this.finish(run, 'error' in end ? end.error : end.code === 0 || end.code === 1 ? undefined : rgErrorForDisplay(end.stderr), false);
+      },
     });
   }
 
@@ -778,6 +785,7 @@ export class SearchService {
         ...(cancelled ? { cancelled: true as const } : {}),
         ...(run.bufferWarning !== undefined ? { bufferWarning: run.bufferWarning } : {}),
         ...(run.linksNotSearched !== undefined ? { linksNotSearched: run.linksNotSearched } : {}),
+        ...(run.openedElsewhere ? { openedElsewhere: true as const } : {}),
       };
       run.sending = run.sending.then(() => {
         if (!run.discarded) this.deps.sendDone(done);
@@ -796,6 +804,7 @@ export class SearchService {
         ...(error !== undefined ? { error } : {}),
         ...(run.bufferWarning !== undefined ? { bufferWarning: run.bufferWarning } : {}),
         ...(run.linksNotSearched !== undefined ? { linksNotSearched: run.linksNotSearched } : {}),
+        ...(run.openedElsewhere ? { openedElsewhere: true as const } : {}),
       });
     });
   }

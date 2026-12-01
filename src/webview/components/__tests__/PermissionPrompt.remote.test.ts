@@ -17,6 +17,7 @@ window.damoclesBridge = {
   onHostNames: () => () => undefined,
   getOffline: () => undefined,
   hostAction: () => undefined,
+  connectHost: async () => ({ ok: true }),
   getConnection: () => undefined,
   onConnection: () => () => undefined,
   allowYolo: async () => false,

@@ -6,7 +6,10 @@ import { mappedDrivePath } from '../../../core/mapped-drives';
 import { folderKey } from '../../../core/workspace-folders/folder-key';
 import { confineEntry, confineExisting, confineMissing, confineOrCreateFolder, confineResolved, type LinkRule, type Project } from '../confine';
 
-vi.mock('../../../core/mapped-drives', () => ({ mappedDrivePath: vi.fn(() => null) }));
+vi.mock('../../../core/mapped-drives', () => {
+  const mappedDrivePath = vi.fn((_root: string): string | null => null);
+  return { mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
+});
 
 const RULES: readonly LinkRule[] = ['withinProject', 'throughLinks'];
 const SHARE = { ok: false, reason: 'outside', refusal: 'share' };

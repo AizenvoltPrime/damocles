@@ -31,6 +31,7 @@ import type { PermissionResult, CanUseToolContext, SettledApproval, McpToolIdent
 import { buildUnaskedDenyResult } from './utils';
 import type { McpResourceRuleFilter } from './mcp-resource-rule';
 import { IMAGE_MODEL_SETTING } from '../pi-session/tools/image-tool-specs';
+import type { ReadRuleCover } from '../pi-session/tools/search-tools';
 import type { FormValues } from '../../shared/types/forms';
 import type { RaisedPrompt } from '../pi-session/session-state';
 import { TOOL_EXIT_PLAN_MODE, TOOL_ASK_USER_QUESTION, TOOL_BROWSER_REQUEST_INPUT, TOOL_EDIT, TOOL_WRITE, TOOL_GENERATE_IMAGE, TOOL_SKILL, THEME_TOOLS, isShellTool } from '../../shared/tool-names';
@@ -166,7 +167,8 @@ export class PermissionHandler {
 
   /**
    * Approve every open approval and skill prompt whose call the gate would now run unasked
-   * (`CanUseToolContext.runsUnasked`), as the user's yes would. A check that throws leaves its prompt open.
+   * (`CanUseToolContext.runsUnasked`), as the user's yes would, and settle as that block every open approval the gate would
+   * now block (`CanUseToolContext.blockedNow`). A check that throws leaves its prompt open.
    */
   private approveUnaskedPrompts(): void {
     const approvedBy: PromptApprover = this.state.dangerouslySkipPermissions ? 'yolo' : this.state.permissionMode;
@@ -178,8 +180,21 @@ export class PermissionHandler {
         return false;
       }
     };
+    const blockedNow = (id: string, pending: { blockedNow?: () => string | undefined }): string | undefined => {
+      try {
+        return pending.blockedNow?.();
+      } catch (err) {
+        log('[PermissionHandler] re-checking open prompt %s for a block failed, leaving it open: %O', id, err);
+        return undefined;
+      }
+    };
     let approved = 0;
     for (const [id, pending] of [...this.state.pendingApprovals]) {
+      const blocked = blockedNow(id, pending);
+      if (blocked !== undefined) {
+        void this.approvalManager.settleBlocked(id, blocked);
+        continue;
+      }
       if (!runsUnasked(id, pending)) continue;
       approved++;
       void this.approvalManager.approveUnasked(id, approvedBy);
@@ -366,8 +381,8 @@ export class PermissionHandler {
     return this.evaluatorManager.decide(toolName, input, rule, requiresUser, asksUnlessRuled);
   }
 
-  /** Whether a `Read` deny or ask rule covers a file, for Grep and Glob to leave it out of their results. */
-  async readRuleFilter(): Promise<(filePath: string) => boolean> {
+  /** Whether a `Read` deny or ask rule covers a file below a search root, for Grep and Glob to leave it out of their results. */
+  async readRuleFilter(): Promise<ReadRuleCover> {
     return this.evaluatorManager.readRuleFilter(this.state.workspacePath);
   }
 

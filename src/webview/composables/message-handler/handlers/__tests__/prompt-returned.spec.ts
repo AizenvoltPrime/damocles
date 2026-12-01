@@ -53,9 +53,15 @@ describe('promptReturned for a prompt pi refused before storing it', () => {
   });
 
   it('names the provider to sign in to when the card names its account', () => {
+    returned({ reason: 'promptRejected', correlationId: 'c1', account: 'xai' });
+
+    expect(toastMock.info).toHaveBeenCalledWith("Sign in to xAI to send messages with this chat's model. Your message is back in the input.");
+  });
+
+  it('asks for an API key, never a sign-in, when the account takes only a key', () => {
     returned({ reason: 'promptRejected', correlationId: 'c1', account: 'deepseek' });
 
-    expect(toastMock.info).toHaveBeenCalledWith("Sign in to DeepSeek to send messages with this chat's model. Your message is back in the input.");
+    expect(toastMock.info).toHaveBeenCalledWith("Add an API key for DeepSeek to send messages with this chat's model. Your message is back in the input.");
   });
 });
 
@@ -65,13 +71,23 @@ describe('promptReturned toast for a model the chat cannot run', () => {
     toastMock.info.mockClear();
   });
 
-  it('tells the user to sign in to the provider whose row settings open at, with the reason below', () => {
-    returned({ reason: 'modelUnavailable', detail: { message: 'Sign in to DeepSeek to use DeepSeek V4 Pro' }, account: 'deepseek' });
+  it('tells the user to set up the provider whose row settings open at, with the reason below', () => {
+    returned({ reason: 'modelUnavailable', detail: { message: 'Add an API key for DeepSeek to use DeepSeek V4 Pro' }, account: 'deepseek' });
 
     expect(toastMock.info).toHaveBeenCalledWith(
-      "Sign in to DeepSeek to send messages with this chat's model. Your message is back in the input.",
-      { description: 'Sign in to DeepSeek to use DeepSeek V4 Pro' },
+      "Add an API key for DeepSeek to send messages with this chat's model. Your message is back in the input.",
+      { description: 'Add an API key for DeepSeek to use DeepSeek V4 Pro' },
     );
+  });
+
+  it("names the key or sign-in core says a provider with no Accounts row takes, as its page opens", () => {
+    returned({ reason: 'modelUnavailable', detail: { message: 'Add an API key for Lab to use Qwen3 32B' }, credential: { providerName: 'Lab', needs: 'apiKey' } });
+    returned({ reason: 'modelUnavailable', detail: { message: 'Sign in to Radius to use R1' }, credential: { providerName: 'Radius', needs: 'signIn' } });
+
+    expect(toastMock.info.mock.calls).toEqual([
+      ["Add an API key for Lab to send messages with this chat's model. Your message is back in the input.", { description: 'Add an API key for Lab to use Qwen3 32B' }],
+      ["Sign in to Radius to send messages with this chat's model. Your message is back in the input.", { description: 'Sign in to Radius to use R1' }],
+    ]);
   });
 
   it('names the provider when nothing can run but one sign-in would let the chat run its model', () => {

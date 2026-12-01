@@ -7,7 +7,7 @@ import { useSettingWritesStore } from './settings-writes';
 import { useLocalizedText } from '@/composables/useLocalizedText';
 import { rowMatches } from './settings-rows';
 import { withoutIsolates } from '@shared/bidi-isolate';
-import { ROW_STAGGER_MS, STAGGERED_ROWS, useSettingsPage } from './settings-view';
+import { rowStaggerDelay, STAGGERED_ROWS, useSettingsPage } from './settings-view';
 
 const props = defineProps<{
   id: string;
@@ -17,6 +17,8 @@ const props = defineProps<{
   description?: string | undefined;
   /** Tells apart the rows one declared id repeats per data item (a Git hosting server); ids, test ids and labels then name it. */
   instance?: string | undefined;
+  /** The row is an item of a list (Models & accounts' Providers), so it renders as an `li` rather than a group. */
+  listItem?: boolean;
 }>();
 
 /** How long "Saved to {file}" stays before it fades (M7). */
@@ -41,7 +43,7 @@ const index = ref(visible.value ? page.nextIndex() : STAGGERED_ROWS);
 watch(visible, (shown) => {
   if (shown) index.value = page.nextIndex();
 });
-const rowDelay = computed(() => (index.value < STAGGERED_ROWS ? `${index.value * ROW_STAGGER_MS}ms` : '0s'));
+const rowDelay = computed(() => rowStaggerDelay(index.value));
 
 watch(visible, (shown) => (shown ? page.show(rowKey.value, meta.value.section) : page.hide(rowKey.value)), { immediate: true });
 onBeforeUnmount(() => page.hide(rowKey.value));
@@ -79,13 +81,14 @@ const labelId = computed(() => `settings-row-label-${rowKey.value}`);
 </script>
 
 <template>
-  <div
+  <component
+    :is="listItem ? 'li' : 'div'"
     v-if="visible"
     class="sm-row"
     :style="{ '--sm-row-delay': rowDelay }"
     :data-testid="`settings-row-${rowKey}`"
-    role="group"
-    :aria-labelledby="labelId"
+    :role="listItem ? undefined : 'group'"
+    :aria-labelledby="listItem ? undefined : labelId"
   >
     <div class="sm-row-text">
       <div class="sm-row-label">
@@ -148,5 +151,5 @@ const labelId = computed(() => `settings-row-label-${rowKey.value}`);
       <slot />
     </div>
     <slot name="expand" />
-  </div>
+  </component>
 </template>

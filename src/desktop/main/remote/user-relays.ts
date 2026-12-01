@@ -1,6 +1,6 @@
 // This computer's user scope as a remote core reaches it (docs/invariants.md "Remote daemon and wire"): the broker's
-// credentials, which the local core resolves and main checks, and the clientAuth, clientUser, clientPolicy, clientMcp and
-// clientForges mirrors each attach publishes. Nothing here ever carries a refresh token, this computer's environment, a
+// credentials, which the local core resolves and main checks, and the clientAuth, clientUser, clientPolicy, clientMcp,
+// clientForges and clientModels mirrors each attach publishes. Nothing here ever carries a refresh token, this computer's environment, a
 // settings file's env, apiKeyHelper, hooks or a stored secret.
 import * as path from 'node:path';
 import type { ContributedConfiguration } from '../../../core/config/contributed-configuration';
@@ -14,7 +14,9 @@ import { englishText } from '../../../shared/localized-text';
 import type { UnreadableRuleFile } from '../../../shared/types/permissions';
 import { PROVIDER_ID_PATTERN } from '../../../shared/types/messages';
 import { CLIENT_FORGES_FEATURE, GIT_HOST, type ClientForges, type ClientForgeServer } from '../../../shared/git-credential';
-import { brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
+import type { ClientModelsSource, ClientModelVerdicts, EndpointLocation, EndpointRoute } from '../../../shared/user-models';
+import { ENDPOINT_TOKEN_PATTERN, type EndpointAsker } from '../../../shared/endpoint-relay';
+import { CLIENT_MODELS_FEATURE, clientModelsOf, type ClientModels, type RelayedClientModels, brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, relayedDigestOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
 
 // an access token or API key; pi's JWTs are a few KB
 export const MAX_SECRET_CHARS: number = 64 * 1024;
@@ -72,7 +74,8 @@ export function checkProvider(provider: string, known: HeldAuth): void {
 /**
  * The answer main sends a daemon, built field by field from the local core's: one of the three types, bounded strings, a
  * bounded non-negative expiresIn (clamped to MAX_BROKER_EXPIRES_IN_MS), and an empty refresh; anything else throws. An API
- * key's env (`brokerEnvOf`) goes only with withEnv, the daemon listing BROKER_ENV_FEATURE.
+ * key's env (`brokerEnvOf`) goes only with withEnv, the daemon listing BROKER_ENV_FEATURE; its forDigest, a definition digest, only
+ * with the env it was read with, since it vouches for the header values the env carries.
  */
 export function brokerAnswerOf(raw: unknown, withEnv = false): BrokerAnswer {
   const answer = raw as Record<string, unknown> | null;
@@ -82,10 +85,13 @@ export function brokerAnswerOf(raw: unknown, withEnv = false): BrokerAnswer {
       return { type: 'none' };
     case 'api_key': {
       const key = boundedString(answer['key'], MAX_SECRET_CHARS, 'key');
-      if (answer['env'] === undefined) return { type: 'api_key', key };
+      const forDigest = answer['forDigest'] === undefined ? undefined : relayedDigestOf(answer['forDigest']);
+      if (answer['forDigest'] !== undefined && forDigest === undefined) throw new Error("The credential answer's forDigest is not a definition digest");
+      const bound = forDigest === undefined ? {} : { forDigest };
+      if (answer['env'] === undefined) return { type: 'api_key', key, ...bound };
       const env = brokerEnvOf(answer['env']);
       if (!env) throw new Error("The credential answer's env is not a bounded set of variables");
-      return withEnv ? { type: 'api_key', key, env } : { type: 'api_key', key };
+      return withEnv ? { type: 'api_key', key, env, ...bound } : { type: 'api_key', key };
     }
     case 'oauth': {
       if (answer['refresh'] !== '') throw new Error('The credential answer carries a refresh token');
@@ -167,6 +173,7 @@ export interface ClientMirrorValues {
 export interface PublishedMirrors extends ClientMirrorValues {
   readonly clientMcp: ClientMcp;
   readonly clientForges: ClientForges;
+  readonly clientModels: ClientModels;
 }
 
 /**
@@ -175,6 +182,50 @@ export interface PublishedMirrors extends ClientMirrorValues {
  */
 export function clientForgesOf(servers: readonly ClientForgeServer[]): ClientForges {
   return { servers: servers.map(({ id, webUrl, gitHosts, hasAccount }) => ({ id, webUrl, gitHosts: gitHosts.filter((host) => GIT_HOST.test(host)), hasAccount })) };
+}
+
+/**
+ * How the engine of the host hostId (this computer's host-store id; undefined for an authority with no saved host) reaches an
+ * endpoint at location: directly for a non-loopback address, an endpoint on that host, or this computer's own endpoint or
+ * loopback address when the host shares this computer's loopback; through another machine otherwise, a loopback address
+ * included, which reaches only the machine running the request.
+ */
+export function routeFor(location: EndpointLocation, loopback: boolean, hostId: string | undefined, sharedLoopback: boolean): EndpointRoute {
+  switch (location.kind) {
+    case 'direct':
+      return loopback && !sharedLoopback ? 'relay' : 'direct';
+    case 'host':
+      return hostId !== undefined && location.hostId === hostId ? 'direct' : 'relay';
+    case 'thisComputer':
+      return sharedLoopback ? 'direct' : 'relay';
+  }
+}
+
+/** A saved host an endpoint lives on, as this computer names it, and whether this computer's core reaches it now. */
+export type EndpointHostOf = (hostId: string) => { readonly name: string; readonly connected: boolean } | undefined;
+
+/**
+ * One host's clientModels from this computer's source: each definition's route for that host, location and loopback dropped,
+ * rebuilt by clientModelsOf. A definition located on a saved host names that host (endpointHost): the receiving host itself on
+ * its direct route, connected, and another host on a relay route, as this computer reaches it now; a host this computer no
+ * longer saves reads as its id, never connected.
+ */
+export function clientModelsFor(source: ClientModelsSource, hostId: string | undefined, sharedLoopback: boolean, endpointHostOf: EndpointHostOf = () => undefined): RelayedClientModels {
+  const definitions = source.definitions.map(({ location, loopback, endpointHost: _endpointHost, ...definition }) => {
+    const route = routeFor(location, loopback, hostId, sharedLoopback);
+    if (location.kind !== 'host' || definition.baseUrl === undefined) return { ...definition, route };
+    const host = endpointHostOf(location.hostId);
+    const connected = route === 'direct' || host?.connected === true;
+    return { ...definition, route, endpointHost: { id: location.hostId, name: host?.name ?? location.hostId, connected } };
+  });
+  const relayed = clientModelsOf({ definitions, builtinEntries: source.builtinEntries, shown: source.shown });
+  if (relayed === undefined) throw new Error("This computer's model definitions are not a clientModels value");
+  return relayed;
+}
+
+/** The ids a host was sent with route relay, a built-in provider's gateway route included, sorted. */
+export function relayRouteIds(models: ClientModels | undefined): string[] {
+  return (models?.definitions ?? []).filter((definition) => definition.route === 'relay').map((definition) => definition.id).sort();
 }
 
 /** The local core's global memory and personal MCP servers, which a remote core reaches only through these checks. */
@@ -188,6 +239,8 @@ export interface LocalUserScope {
   readonly mcpCall: (server: string, tool: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
   readonly mcpResources: (server: string, kind: 'resources' | 'templates', cursor: string | undefined, signal: AbortSignal) => Promise<unknown>;
   readonly mcpReadResource: (server: string, uri: string, signal: AbortSignal) => Promise<unknown>;
+  // what every host's clientModels is built from
+  readonly modelsSource: () => Promise<ClientModelsSource>;
 }
 
 /**
@@ -267,9 +320,19 @@ export interface UserRelaysDeps {
   readonly hostPolicy: (authorityKey: string) => Pick<ClientPolicy, 'allowBypass' | 'defaultPermissionMode' | 'agentForwarding'>;
   // the host store has a record for the authority; the git relay answers nothing to one without
   readonly savedHost: (authorityKey: string) => boolean;
+  // the authority's host-store id, which an endpoint's location names; undefined for one with no saved host (the loopback daemon)
+  readonly hostIdOf: (authorityKey: string) => string | undefined;
+  // a saved host's latest verdicts on this computer's relayed models, which this computer's core shows; undefined: none known
+  readonly hostVerdicts: (hostId: string, verdicts: ClientModelVerdicts | undefined) => Promise<void>;
   readonly local: LocalUserScope;
   // the local core's managed servers once it read its forge files or failed to: never a login or a token
   readonly forges: () => Promise<readonly ClientForgeServer[]>;
+  // the saved host an endpoint lives on and whether this computer reaches it now (EndpointRelay.connected)
+  readonly endpointHost: EndpointHostOf;
+  // this computer's core: the ids an attach was sent with route relay (endpoint.serve.relayed), and the token it answers that
+  // attach's broker for one of them instead of the key (endpoint.serve.token)
+  readonly relayed: (asker: EndpointAsker, definitionIds: readonly string[]) => Promise<void>;
+  readonly relayToken: (asker: EndpointAsker, definitionId: string) => Promise<BrokerAnswer>;
   // this computer's engine is halted, so no read of its sign-ins lands before Restart Engine
   readonly engineHalted: () => boolean;
   // where a user rules file that starts failing to read is told
@@ -278,6 +341,23 @@ export interface UserRelaysDeps {
 }
 
 type Publish = <K extends keyof PublishedMirrors>(topic: K, value: PublishedMirrors[K]) => void;
+
+// pending: its daemon lists CLIENT_PENDING_FEATURE; mcp: CLIENT_MCP_FEATURE; forges: CLIENT_FORGES_FEATURE and the authority is
+// a saved host; models: CLIENT_MODELS_FEATURE, with the clientModels last published to it; hostId: the saved host's id; asker:
+// who the attach is to this computer's core, with the relay route ids last reported for it
+interface RelayAttach {
+  readonly authorityKey: string;
+  readonly sharedLoopback: boolean;
+  readonly pending: boolean;
+  readonly mcp: boolean;
+  readonly forges: boolean;
+  policy: string;
+  readonly models: boolean;
+  readonly hostId: string | undefined;
+  sentModels: ClientModels | undefined;
+  readonly asker: EndpointAsker;
+  sentRelayed: string | undefined;
+}
 
 /**
  * Serves a remote core's user.credentials and keeps each attach's client mirrors current: a sign-in or out in the User tab
@@ -291,9 +371,14 @@ export class UserRelays implements Disposable {
   // why each is not known yet; undefined once a read of it landed
   private authPending: ClientPending | undefined = 'reading';
   private userPending: ClientPending | undefined = 'reading';
-  // each attach's publish, by the authority it attached; pending: its daemon lists CLIENT_PENDING_FEATURE; mcp: its daemon
-  // lists CLIENT_MCP_FEATURE; forges: its daemon lists CLIENT_FORGES_FEATURE and the authority is a saved host
-  private readonly attached = new Map<Publish, { readonly authorityKey: string; readonly sharedLoopback: boolean; readonly pending: boolean; readonly mcp: boolean; readonly forges: boolean; policy: string }>();
+  // each attach's publish, by the authority it attached
+  private readonly attached = new Map<Publish, RelayAttach>();
+  // this computer's definitions as last read, and why they are not known yet (undefined once a read of them landed)
+  private modelsSource: ClientModelsSource | undefined;
+  private modelsPending: ClientPending | undefined = 'reading';
+  private modelsRefresh: Promise<void> = Promise.resolve();
+  // each saved host's latest verdicts, which a new local core is told again
+  private readonly verdicts = new Map<string, ClientModelVerdicts>();
   // the managed servers as last published, and whether a read of them landed
   private forges: ClientForges = { servers: [] };
   private forgesKnown = false;
@@ -335,26 +420,30 @@ export class UserRelays implements Disposable {
    * CLIENT_PENDING_FEATURE starts at once, with the sign-ins and user files marked pending until read, and hears the personal
    * MCP servers and managed servers marked pending, then once read. Any other daemon would read those empty values as none, so its attach waits
    * until the first read of each of the four settled. sharedLoopback: ClientPolicy's. features: the daemon's
-   * welcome.features, which decide the topics it hears.
+   * welcome.features, which decide the topics it hears. asker: who this attach is to this computer's core (EndpointRelay).
    */
-  attach(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[]): { readonly mirrors: Promise<ClientMirrorValues>; readonly subscription: Disposable } {
+  attach(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[], asker: EndpointAsker): { readonly mirrors: Promise<ClientMirrorValues>; readonly subscription: Disposable } {
     let disposed = false;
     const subscription = {
       dispose: () => {
         disposed = true;
+        const attach = this.attached.get(publish);
         this.attached.delete(publish);
+        // the host's verdicts were about this connection's mirror; none are known until another attach hears new ones
+        if (attach?.hostId !== undefined && ![...this.attached.values()].some((other) => other.hostId === attach.hostId)) this.forgetVerdicts(attach.hostId);
       },
     };
-    if (features.includes(CLIENT_PENDING_FEATURE)) return { mirrors: Promise.resolve(this.register(publish, authorityKey, sharedLoopback, features, true)), subscription };
+    if (features.includes(CLIENT_PENDING_FEATURE)) return { mirrors: Promise.resolve(this.register(publish, authorityKey, sharedLoopback, features, true, asker)), subscription };
     const mirrors = Promise.all([this.authRead, this.userRead, this.mcpRead, this.forgesRead])
-      .then(() => (disposed ? this.valuesOf(authorityKey, sharedLoopback, false) : this.register(publish, authorityKey, sharedLoopback, features, false)));
+      .then(() => (disposed ? this.valuesOf(authorityKey, sharedLoopback, false) : this.register(publish, authorityKey, sharedLoopback, features, false, asker)));
     return { mirrors, subscription };
   }
 
   /** The engine halted or started: sign-ins whose last read failed are pending for the reason that holds now; a read under way stays reading. */
   engineHaltedChanged(): void {
-    if (this.authPending === undefined || this.authPending === 'reading') return;
-    this.authPendingBecause(this.deps.engineHalted() ? 'engineStopped' : 'readFailed');
+    const reason = this.deps.engineHalted() ? 'engineStopped' : 'readFailed';
+    if (this.authPending !== undefined && this.authPending !== 'reading') this.authPendingBecause(reason);
+    if (this.modelsPending !== undefined && this.modelsPending !== 'reading') this.modelsPendingBecause(reason);
   }
 
   private valuesOf(authorityKey: string, sharedLoopback: boolean, pending: boolean): ClientMirrorValues {
@@ -366,17 +455,108 @@ export class UserRelays implements Disposable {
   }
 
   // registered with the values it starts from, so no delta reaches it before them
-  private register(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[], pending: boolean): ClientMirrorValues {
+  private register(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[], pending: boolean, asker: EndpointAsker): ClientMirrorValues {
     const values = this.valuesOf(authorityKey, sharedLoopback, pending);
     const mcp = features.includes(CLIENT_MCP_FEATURE);
     // a takeover there could never be answered, so its git keeps the user's own helpers
     const forges = features.includes(CLIENT_FORGES_FEATURE) && this.deps.savedHost(authorityKey);
-    this.attached.set(publish, { authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy) });
+    // every build that lists it lists CLIENT_PENDING_FEATURE too, so a pending value always has a parser there
+    const models = features.includes(CLIENT_MODELS_FEATURE);
+    const attach: RelayAttach = { authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy), models, hostId: this.deps.hostIdOf(authorityKey), sentModels: undefined, asker, sentRelayed: undefined };
+    this.attached.set(publish, attach);
     // an empty list included: a core keeps a detached client's last list, which a reattach must replace; each is marked
     // pending until its first read lands
     if (mcp) publish('clientMcp', pending && this.mcpPending !== undefined ? { servers: [], pending: this.mcpPending } : { servers: this.mcp });
     if (forges) publish('clientForges', !pending || this.forgesKnown ? this.forges : { servers: [], pending: true });
+    if (models) this.publishModels(publish, attach);
     return values;
+  }
+
+  // the attach's clientModels as this computer's definitions stand, unless it already holds that value
+  private publishModels(publish: Publish, attach: RelayAttach): void {
+    const next: ClientModels = this.modelsPending !== undefined || this.modelsSource === undefined
+      ? { definitions: [], builtinEntries: [], shown: {}, pending: this.modelsPending ?? 'reading' }
+      : clientModelsFor(this.modelsSource, attach.hostId, attach.sharedLoopback, this.deps.endpointHost).models;
+    if (attach.sentModels !== undefined && JSON.stringify(next) === JSON.stringify(attach.sentModels)) return;
+    attach.sentModels = next;
+    publish('clientModels', next);
+    this.reportRelayed(attach);
+  }
+
+  // this computer's core serves an attach only the definitions it was sent with route relay, so it hears each change of them
+  private reportRelayed(attach: RelayAttach, again = false): void {
+    const ids = relayRouteIds(attach.sentModels);
+    const text = JSON.stringify(ids);
+    if (!again && text === attach.sentRelayed) return;
+    attach.sentRelayed = text;
+    this.deps.relayed(attach.asker, ids).catch((err: unknown) => this.deps.log(`[remote] telling the engine the relayed models of ${attach.asker.hostId} failed: ${err instanceof Error ? err.message : String(err)}`));
+  }
+
+  /** A host's attach started or ended, or its connection changed: each attach whose definitions name a host hears its connected state. */
+  endpointHostsChanged(): void {
+    for (const [publish, attach] of this.attached) if (attach.models) this.publishModels(publish, attach);
+  }
+
+  /** A new local core knows no attach: it is told each one's relay route ids again. */
+  resendRelayed(): void {
+    for (const attach of this.attached.values()) if (attach.models) this.reportRelayed(attach, true);
+  }
+
+  /** This computer's definitions or shown selection changed (or the local core started): re-reads them, and each attach whose daemon lists userModels hears its own clientModels where it differs. */
+  modelsChanged(): Promise<void> {
+    const refresh = this.modelsRefresh.then(async () => {
+      this.modelsPendingBecause('reading');
+      let next: ClientModelsSource;
+      try {
+        next = await this.deps.local.modelsSource();
+        // what a refusal leaves out does not depend on the host, so one build tells the count
+        const { refused, dropped } = clientModelsFor(next, undefined, false);
+        if (refused.length > 0 || dropped > 0) this.deps.log(`[remote] clientModels: ${refused.length} definitions, entries or shown lists refused, ${dropped} dropped past the size bound`);
+      } catch (err) {
+        this.modelsPendingBecause(this.deps.engineHalted() ? 'engineStopped' : 'readFailed');
+        throw err;
+      }
+      this.modelsSource = next;
+      this.modelsPending = undefined;
+      for (const [publish, attach] of this.attached) if (attach.models) this.publishModels(publish, attach);
+    });
+    this.modelsRefresh = refresh.catch(() => undefined);
+    return refresh;
+  }
+
+  private modelsPendingBecause(reason: ClientPending): void {
+    if (this.modelsPending === undefined || this.modelsPending === reason) return;
+    this.modelsPending = reason;
+    for (const [publish, attach] of this.attached) if (attach.models) this.publishModels(publish, attach);
+  }
+
+  /**
+   * A remote core's verdicts on this computer's relayed models: only ids of definitions and entries this attach was sent cross to
+   * this computer's core, as the host's latest. A host with no saved record has no id the local core could name it by.
+   */
+  async modelVerdicts(authorityKey: string, verdicts: ClientModelVerdicts): Promise<void> {
+    const attach = [...this.attached.values()].find((candidate) => candidate.authorityKey === authorityKey && candidate.models);
+    if (attach === undefined) throw new Error(`${authorityKey} is not attached with userModels`);
+    if (attach.hostId === undefined) return;
+    const sent = attach.sentModels;
+    const definitionIds = new Set(sent?.definitions.map((definition) => definition.id));
+    const providers = new Set(sent?.builtinEntries.map((entry) => entry.provider));
+    const checked: ClientModelVerdicts = {
+      definitions: Object.fromEntries(Object.entries(verdicts.definitions).filter(([id]) => definitionIds.has(id))),
+      builtins: Object.fromEntries(Object.entries(verdicts.builtins).filter(([provider]) => providers.has(provider))),
+    };
+    this.verdicts.set(attach.hostId, checked);
+    await this.deps.hostVerdicts(attach.hostId, checked);
+  }
+
+  /** A new local core starts with no verdicts: it is told each attached host's latest again. */
+  resendVerdicts(): Promise<void> {
+    return Promise.all([...this.verdicts].map(([hostId, verdicts]) => this.deps.hostVerdicts(hostId, verdicts))).then(() => undefined);
+  }
+
+  private forgetVerdicts(hostId: string): void {
+    if (!this.verdicts.delete(hostId)) return;
+    this.deps.hostVerdicts(hostId, undefined).catch((err: unknown) => this.deps.log(`[remote] clearing the model verdicts of ${hostId} failed: ${err instanceof Error ? err.message : String(err)}`));
   }
 
   // a pending value reaches only the attaches whose daemon reads it
@@ -583,15 +763,44 @@ export class UserRelays implements Disposable {
     for (const [publish, attach] of this.attached) if (changed || attach.pending) publish('clientUser', next);
   }
 
-  /** A remote core's broker asks for a provider's credential: always this computer's, checked before it leaves. features: the daemon's welcome.features. */
-  async credentials(authority: string, provider: string, features: readonly string[] = []): Promise<BrokerAnswer> {
+  /**
+   * A remote core's broker asks for a provider's credential: always this computer's, checked before it leaves. features: the
+   * daemon's welcome.features; attachId: the attach the ask arrived on, whose clientModels and token decide a relayed definition.
+   */
+  async credentials(authority: string, provider: string, features: readonly string[] = [], attachId?: string): Promise<BrokerAnswer> {
     // a read under way (the one each local core start makes) lands before an ask is judged against the snapshot
     await this.authRefresh;
     // a provider signed in since the last snapshot is listed once it is re-read; an id that cannot be one never asks
     if (PROVIDER_ID_PATTERN.test(provider) && !Object.hasOwn(this.auth.providers, provider) && Date.now() - this.lastAuthRead >= AUTH_REREAD_MS) await this.authChanged();
     checkProvider(provider, this.auth);
+    await this.modelsRefresh;
+    // which ids are this computer's own definitions is unknown until a read lands, so no credential is answered before
+    if (this.modelsSource === undefined) await this.modelsChanged();
+    const attach = [...this.attached.values()].find((candidate) => candidate.authorityKey === authority && candidate.models && (attachId === undefined || candidate.asker.attachId === attachId));
+    const route = this.relayedRouteTo(attach, provider);
+    if (route === 'relay') {
+      // the host gets this computer's token for the attach, which the machine running the request swaps for the key
+      this.deps.log(`[remote] user.credentials ${provider} for ${authority}: a relay route's token`);
+      const answer = brokerAnswerOf(await this.deps.relayToken(attach!.asker, provider));
+      // only a token leaves for a relay route, so an engine that answered anything else never hands the host a key
+      if (answer.type !== 'none' && !(answer.type === 'api_key' && ENDPOINT_TOKEN_PATTERN.test(answer.key))) throw new Error(`This computer's engine answered the relay route ${provider} with something other than a token`);
+      return answer;
+    }
+    if (route === 'none') {
+      this.deps.log(`[remote] user.credentials ${provider} for ${authority}: answered none, a definition that host was not sent`);
+      return { type: 'none' };
+    }
     this.deps.log(`[remote] user.credentials ${provider} for ${authority}`);
     return brokerAnswerOf(await this.deps.resolveCredential(provider), features.includes(BROKER_ENV_FEATURE));
+  }
+
+  // A user definition's key and header values go only to a host whose clientModels carried it with route direct; one carried
+  // with route relay gets a token, and any other host none. Any other provider id is no user definition's and passes.
+  private relayedRouteTo(attach: RelayAttach | undefined, provider: string): 'direct' | 'relay' | 'none' | 'other' {
+    const definedHere = this.modelsSource?.definitions.some((definition) => definition.id === provider && definition.baseUrl !== undefined) === true;
+    if (!definedHere) return 'other';
+    const definition = attach?.sentModels?.definitions.find((candidate) => candidate.id === provider && candidate.baseUrl !== undefined);
+    return definition?.route ?? 'none';
   }
 
   dispose(): void {

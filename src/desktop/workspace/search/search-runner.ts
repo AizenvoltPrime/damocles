@@ -1,4 +1,5 @@
 import { batchLineBudget, GlobSyntaxError, overrideRules, runWalkedRg, type WalkHost, type WalkIgnore, type WalkStream } from '../../../core/search-walk';
+import { opensElsewhere } from '../../../core/canonical-path';
 
 // Characters of ripgrep's stderr, and of the walk's errors, kept for the error and the log.
 const MAX_STDERR_CHARS = 4096;
@@ -14,8 +15,9 @@ export interface RgEvent {
   readonly data: Record<string, unknown>;
 }
 
-// error: the search could not run; else ripgrep's exit code over the whole search and the start of its stderr
-export type SearchRunEnd = { readonly code: number | null; readonly stderr: string } | { readonly error: string };
+// error: the search could not run; else ripgrep's exit code over the whole search and the start of its stderr, and
+// openedElsewhere: files left out because ripgrep would read another file under their name (`opensElsewhere`)
+export type SearchRunEnd = { readonly code: number | null; readonly stderr: string; readonly openedElsewhere?: boolean } | { readonly error: string };
 
 /** A content search (searchRequest): rg's matching flags, its pattern, and the walk that lists the files. */
 export interface SearchRequest {
@@ -72,6 +74,7 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
       let matched = false;
       let begun = false;
       let dropped = 0;
+      let openedElsewhere = false;
       // an rg run that searched nothing (no closing summary): every later run would fail the same way
       const refused = new Error('ripgrep refused the search');
       const execute = async (): Promise<SearchRunEnd> => {
@@ -94,7 +97,16 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
             flags,
             pattern,
             // .git is walked as any folder; only the excludes keep it out
-            batches: (listing) => (walk = deps.walks.walk({ root: cwd, requireGit: true, ignore: request.walk.ignore, gitFolders: 'list', overrides: request.walk.overrides, lineBudget: Math.max(1, batchLineBudget(rgPath, flags, pattern)), ...(request.walk.followLinks ? { followLinks: true } : {}) }, listing)),
+            batches: async function* (listing) {
+              walk = deps.walks.walk({ root: cwd, requireGit: true, ignore: request.walk.ignore, gitFolders: 'list', overrides: request.walk.overrides, lineBudget: Math.max(1, batchLineBudget(rgPath, flags, pattern)), ...(request.walk.followLinks ? { followLinks: true } : {}) }, listing);
+              for await (const batch of walk) {
+                // the walk lists names as Node reads them, and rg, given a name, opens it the Win32 way
+                const opened = batch.filter((file) => !opensElsewhere(file));
+                if (opened.length < batch.length) openedElsewhere = true;
+                // rg given no file searches its working folder
+                if (opened.length > 0) yield opened;
+              }
+            },
             signal,
             mustRelease: (held) => held.bytes > holdBytes,
             onEvent: (event) => {
@@ -130,7 +142,7 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
           failed = true;
           keepStderr(walk.errors.join('\n'));
         }
-        return { code: failed ? 2 : matched ? 0 : 1, stderr };
+        return { code: failed ? 2 : matched ? 0 : 1, stderr, ...(openedElsewhere ? { openedElsewhere: true } : {}) };
       };
       execute().then((end) => {
         if (dropped > 0) deps.log(`[search] dropped ${dropped} ripgrep events over ${maxEventBytes} bytes`);

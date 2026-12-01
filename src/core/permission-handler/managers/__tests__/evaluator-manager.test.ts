@@ -986,7 +986,7 @@ describe('EvaluatorManager — a rules file that cannot be read', () => {
 
     expect(await evaluator.evaluate('Bash', rm, fakeWorkspace)).toBe('allow');
     expect(await evaluator.matchRule('Read', { file_path: 'a.ts' }, fakeWorkspace)).toBeNull();
-    expect((await evaluator.readRuleFilter(fakeWorkspace))(path.join(fakeWorkspace, 'a.ts'))).toBe(false);
+    expect(await (await (await evaluator.readRuleFilter(fakeWorkspace))(fakeWorkspace))(path.join(fakeWorkspace, 'a.ts'))).toBe(false);
     await expect(evaluator.matchRule('mcp__srv__write', {}, fakeWorkspace, { server: 'srv', tool: 'write' }, { ignoreBypass: true })).rejects.toThrow(PermissionRulesUnreadable);
   });
 });

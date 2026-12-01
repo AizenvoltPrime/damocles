@@ -313,6 +313,9 @@ export const CANCELLED_TOOL_DETAIL_KEY = "damoclesCancelled";
  */
 export const CANCEL_NOTE_DETAIL_KEY = "damoclesCancelNote";
 
+/** A `ControlFileBlock` (types/permissions.ts) on a blocked call's result metadata, which the tool card shows as its reason line. */
+export const CONTROL_FILE_BLOCK_DETAIL_KEY = "damoclesControlFileBlock";
+
 /**
  * An `ExitPlanMode` call's plan version: its ordinal among the `ExitPlanMode` calls on its branch, stamped by
  * core on the result's `details` and on the plan approval request. A call recorded without one has no version.
@@ -385,8 +388,11 @@ export interface StoredSession {
   messageCount?: number;
   tag?: string;
   createdAt?: number;
-  /** The model the conversation resumes on: its branch's latest model change or assistant reply. */
-  model?: { provider: string; id: string };
+  /**
+   * The model the conversation resumes on: its branch's latest model change or assistant reply. `name`: its label in the
+   * model lists, which the desktop core adds as it answers a chat list (`withRecordedModelNames`); never stored.
+   */
+  model?: { provider: string; id: string; name?: string };
   /** The open folder whose session dir holds this session, with that folder's disambiguated label. */
   workspaceFolder?: { key: string; label: string };
   /** The session's latest worktree entry (AD12), when it has one. */

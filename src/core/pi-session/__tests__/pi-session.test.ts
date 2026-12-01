@@ -11,7 +11,7 @@ import { CREDENTIAL_CLIENT_ABSENT, type ClientUser, type HeldAuth } from '../../
 import { MAX_IMAGE_BASE64_LENGTH, type UserContentBlock } from '../../../shared/types/content';
 import { formatUserSteerPrefix, type UserSteerNote } from '../../../shared/steer';
 import type { ForkSpawnArgs } from '../../../shared/types/session';
-import type { AccountInfo, AutoCompactConfig } from '../../../shared/types/settings';
+import type { AccountInfo, AutoCompactConfig, ModelInfo } from '../../../shared/types/settings';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
 import type { Agent, AgentTurnContext, AgentTurnDecision, FinishTurn } from '@earendil-works/pi-agent-core';
 import { inGreek } from '../../../__mocks__/greek-locale';
@@ -195,6 +195,11 @@ const H = vi.hoisted(() => {
       modelRuntime: {
         stream: vi.fn(),
         streamSimple: vi.fn(),
+        streamDeferred: vi.fn(),
+        fetchDeferred: vi.fn(),
+        cancelDeferred: vi.fn(),
+        generateImages: vi.fn(),
+        classify: vi.fn(),
         settleCredentialWrites: async () => undefined,
         getAvailableSnapshot: () => [{ id: 'claude-opus-5-5', name: 'Opus', api: 'anthropic-messages', provider: 'anthropic', contextWindow: 1_000_000 }],
         getModel: (provider: string, id: string) => (provider === 'anthropic' && id === 'claude-opus-5-5'
@@ -214,6 +219,8 @@ const H = vi.hoisted(() => {
         refresh: vi.fn(),
         // a daemon's core registers its anthropic transport at init
         registerProvider: vi.fn(),
+        registerNativeProvider: vi.fn(),
+        unregisterProvider: vi.fn(),
       },
       resourceLoader: {
         reload: vi.fn(async () => undefined),
@@ -464,6 +471,7 @@ import * as designFiles from '../../design/design-files';
 import type { QuestionDecisions } from '../tools/ask-user-question-tool';
 import { PLAN_MODE_EXCLUDED_TOOLS, PI_EXCLUDED_TOOLS, PI_NATIVE_ACTIVE_TOOLS, WEB_TOOLS } from '../pi-models';
 import { buildAccountInfo } from '../account-billing';
+import { setPiProviderLookup } from '../provider-account';
 import { fullActiveToolNames, type ToolStatusDeps } from '../tool-status';
 import { DESIGN_PI_TOOL_NAMES, designRuleSet } from '../../design/rule-set';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
@@ -943,6 +951,79 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
     expect(readFor).toEqual(new Map([['view-a', new Set(['client-a'])], ['view-b', new Set(['client-b'])]]));
     expect(shared.filter((m) => m.type === 'accountInfo' || m.type === 'availableModels')).toEqual([]);
     await panel.dispose();
+  });
+
+  // A device's own credential never serves a provider a host pi package sends, so the fix is the host's own credential.
+  describe('a send on a model of a provider a host pi package sends', () => {
+    const hostOnly = (provider: string) => ({ message: '{0} comes from a pi package installed on this host, so it runs only on a credential set up on this host itself, such as the provider\'s environment variable there.', args: [provider] });
+    const returned = (messages: ExtensionToWebviewMessage[]) => messages.filter((m) => m.type === 'promptReturned' || m.type === 'openSettingsPanel');
+
+    /** A daemon's core whose host holds a credential of its own for Anthropic only, and whose device client-a holds `device`. */
+    async function hostPanel(device: HeldAuth, model: { provider: string; id: string; api: string }, value: string) {
+      const host = createFakeRemoteHost();
+      host.set('clientAuth', 'client-a', device);
+      Object.assign(testPlatform, { remote: host.remote });
+      const modelRuntime = H.getServices().modelRuntime as unknown as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+      const lookup = modelRuntime.getModel;
+      modelRuntime.getModel = (provider, id) => (provider === model.provider && id === model.id ? { ...model, name: id, contextWindow: 200_000 } : lookup(provider, id));
+      modelRuntime.hasConfiguredAuth = (provider) => provider === 'anthropic';
+      // pi's own prompt, before a daemon's core wraps it to pin the run
+      let piPrompt!: ReturnType<typeof vi.fn>;
+      H.setSessionSetup((built) => {
+        piPrompt = (built as unknown as { prompt: ReturnType<typeof vi.fn> }).prompt;
+      });
+      const messages: ExtensionToWebviewMessage[] = [];
+      const panel = new PiSession(makeOptions(messages, { panelId: 'panel-1', model: value }));
+      await panel.initializeEarly();
+      const runtime = PiRuntime.get('/fake/agent');
+      vi.spyOn(runtime, 'packageSendsProvider').mockImplementation((provider) => provider === model.provider);
+      messages.length = 0;
+      return { panel, messages, runtime, piPrompt };
+    }
+
+    it('refuses a package provider\'s model the host holds no credential for with the host-credential reason, and opens This chat', async () => {
+      const info: ModelInfo = { value: 'acme/m1', displayName: 'M1', description: '', origin: { kind: 'extension', provider: 'acme', providerName: 'Acme', packageName: 'pi-acme' }, pricing: 'unpriced' };
+      const { panel, messages, runtime, piPrompt } = await hostPanel({ providers: { acme: { type: 'api_key', hasKey: true, flatFee: false } } }, { provider: 'acme', id: 'm1', api: 'openai-completions' }, info.value);
+      (runtime as unknown as { _userModelInfos: ModelInfo[] })._userModelInfos = [info];
+
+      expect(await panel.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(piPrompt).not.toHaveBeenCalled();
+      expect(returned(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: hostOnly('Acme'), correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await panel.dispose();
+    });
+
+    // the device's OpenAI key reads as signed in, which a package that re-registers openai does not let serve it
+    it('refuses a built-in provider\'s model a host package re-registers, though the device holds its key', async () => {
+      const { panel, messages, piPrompt } = await hostPanel(
+        { providers: { openai: { type: 'api_key', hasKey: true, keySaved: true, flatFee: false } } },
+        { provider: 'openai', id: 'gpt-6-astra', api: 'openai-responses' },
+        'gpt-6-astra',
+      );
+
+      expect(await panel.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(piPrompt).not.toHaveBeenCalled();
+      expect(returned(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: hostOnly('OpenAI'), correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await panel.dispose();
+    });
+
+    // a host takes no sign-in, so an OpenAI sign-in could not make the pick run
+    it('refuses a pick of a re-registered built-in provider\'s model with the host-credential reason, never a sign-in', async () => {
+      const { panel, messages } = await hostPanel({ providers: {} }, { provider: 'openai', id: 'gpt-6-astra', api: 'openai-responses' }, 'claude-opus-5-5');
+      const before = testPlatform.notifications.calls.length;
+
+      await panel.setModel('gpt-6-astra');
+
+      expect(messages.filter((m) => m.type === 'openaiAuthRequired')).toEqual([]);
+      expect(testPlatform.notifications.calls.slice(before).map((call) => call.text)).toEqual([hostOnly('OpenAI')]);
+      expect(panel.currentModel).toBe('claude-opus-5-5');
+      await panel.dispose();
+    });
   });
 });
 
@@ -4271,14 +4352,13 @@ describe('PiSession — subagent model resolution', () => {
   });
 
   // StepFun's model is registered only once its key is stored, so before that it resolves to nothing at all.
-  it('fails an Explore spawn on Step 5 Preview with no StepFun key as signed out, naming the setting', async () => {
+  it('fails an Explore spawn on Step 5 Preview with no StepFun key, naming the setting and the key, never a sign-in', async () => {
     await testPlatform.settings.update('damocles.explore.model', 'step-5-preview', 'user');
     const session = new PiSession(makeOptions([]));
     await session.initializeEarly();
     const res = resolve(session, { name: 'Explore', description: 'd' });
     expect(res.model).toBeUndefined();
-    expect(res.error).toContain('`damocles.explore.model`');
-    expect(res.error).toContain('Sign in to StepFun');
+    expect(res.error).toBe('`damocles.explore.model` is Step 5 Preview, but StepFun has no API key. Add an API key for StepFun, or choose another Explore model in Settings.');
     await session.dispose();
   });
 
@@ -4338,11 +4418,10 @@ describe('PiSession — subagent model resolution', () => {
   it('requires auth on the `provider/modelId` form too, not just curated values', async () => {
     const session = new PiSession(makeOptions([]));
     await session.initializeEarly();
-    // The direct-lookup fallback skips resolvePiModel entirely, so without its own auth check this
-    // form silently re-admits a model auth just rejected.
+    // resolvePiModel resolves the form and finds it unauthed, so the direct-lookup fallback must not re-admit it.
     const res = await withoutAuth(() => resolve(session, { name: 'Game Designer', description: 'd', model: 'anthropic/claude-opus-5-5' }));
     expect(res.model).toBeUndefined();
-    expect(res.error).toContain('not available');
+    expect(res.error).toContain('not signed in');
     await session.dispose();
   });
 
@@ -4430,6 +4509,30 @@ describe('PiSession — subagent model resolution', () => {
     await session.dispose();
   });
 
+  it("refuses an agent that would inherit a key provider's chat model with no key, asking for the key", async () => {
+    await withModels([model('deepseek', 'deepseek-flash')], async () => {
+      const session = new PiSession(makeOptions([], { model: 'deepseek-flash' }));
+      await session.initializeEarly();
+      const res = await withoutAuth(() => resolve(session, { name: 'Game Designer', description: 'd' }));
+      expect(res).toEqual({
+        error: 'Agent "Game Designer" cannot run: this chat\'s model, DeepSeek V4.1 Flash, has no API key. Add an API key for DeepSeek, or pick another model for the chat.',
+      });
+      await session.dispose();
+    });
+  });
+
+  it("refuses an agent whose template names a key provider's model with no key, asking for the key", async () => {
+    await withModels([model('deepseek', 'deepseek-flash')], async () => {
+      const session = new PiSession(makeOptions([]));
+      await session.initializeEarly();
+      const res = await withoutAuth(() => resolve(session, { name: 'Game Designer', description: 'd', model: 'deepseek-flash', filePath: '/agents/gd.md' }));
+      expect(res).toEqual({
+        error: 'Agent "Game Designer" declares model "deepseek-flash", but its provider (DeepSeek) has no API key. Add an API key for that provider, or change the `model:` field in /agents/gd.md.',
+      });
+      await session.dispose();
+    });
+  });
+
   // The chat adopted its model while signed in; the spawn reads today's credentials, not that adoption.
   it('refuses an inheriting agent once the chat model was signed out after the chat adopted it', async () => {
     const session = new PiSession(makeOptions([]));
@@ -4462,6 +4565,120 @@ describe('PiSession — subagent model resolution', () => {
     expect(billing({ name: 'Game Designer', description: 'd' })).toBe(billed);
     expect(billing({ name: 'Game Designer', description: 'd', model: 'anthropic/claude-opus-5-5' })).toBe(billed);
     await session.dispose();
+  });
+
+  describe('on a user model', () => {
+    const qwen = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lmstudio', reasoning: true, input: ['text'], contextWindow: 32_768, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    const QWEN_INFO: ModelInfo = {
+      value: 'lmstudio/qwen3-32b',
+      displayName: 'Qwen3 32B',
+      description: '',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'high'],
+      origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+      pricing: 'unpriced',
+    };
+    async function withUserModel(fn: (session: PiSession) => Promise<void>): Promise<void> {
+      await withModels([qwen], async () => {
+        const session = new PiSession(makeOptions([]));
+        await session.initializeEarly();
+        const internals = PiRuntime.get('/fake/agent') as unknown as { _userModelInfos: ModelInfo[] };
+        internals._userModelInfos = [QWEN_INFO];
+        try {
+          await fn(session);
+        } finally {
+          internals._userModelInfos = [];
+          await session.dispose();
+        }
+      });
+    }
+
+    it('runs a template pinned to a user model, labelled by its name and never dollar-billed', async () => {
+      await withUserModel(async (session) => {
+        expect(resolve(session, { name: 'Game Designer', description: 'd', model: QWEN_INFO.value })).toMatchObject({
+          model: { provider: 'lmstudio', id: 'qwen3-32b' },
+          modelLabel: 'Qwen3 32B',
+          dollarBilled: false,
+        });
+      });
+    });
+
+    it('refuses a template pinned to a user model whose route resolution refused, never reaching it directly', async () => {
+      await withUserModel(async (session) => {
+        const runtime = PiRuntime.get('/fake/agent');
+        const lookup = runtime.modelLookup!;
+        vi.spyOn(runtime, 'modelLookup', 'get').mockReturnValue({ ...lookup, routeRefusal: () => 'uncovered' });
+        const res = resolve(session, { name: 'Game Designer', description: 'd', model: QWEN_INFO.value, filePath: '/agents/gd.md' });
+        expect(res.model).toBeUndefined();
+        expect(res.error).toContain('not available');
+      });
+    });
+
+    it('runs Explore on a picked user model at its effort', async () => {
+      await withUserModel(async (session) => {
+        await testPlatform.settings.update('damocles.explore.model', QWEN_INFO.value, 'user');
+        await testPlatform.settings.update('damocles.explore.effort', 'high', 'user');
+        try {
+          expect(resolve(session, { name: 'Explore', description: 'd' })).toMatchObject({ model: { provider: 'lmstudio', id: 'qwen3-32b' }, thinkingLevel: 'high' });
+        } finally {
+          await testPlatform.settings.update('damocles.explore.model', undefined, 'user');
+          await testPlatform.settings.update('damocles.explore.effort', undefined, 'user');
+        }
+      });
+    });
+
+    // The picker lists the model with this reason, so the error names it rather than calling the model unknown.
+    it('refuses a picked Explore user model whose route is refused with the reason the picker shows', async () => {
+      await withUserModel(async (session) => {
+        const runtime = PiRuntime.get('/fake/agent');
+        const lookup = runtime.modelLookup!;
+        vi.spyOn(runtime, 'modelLookup', 'get').mockReturnValue({ ...lookup, routeRefusal: () => 'uncovered' });
+        vi.spyOn(runtime, 'userModelRefusal').mockImplementation((value) => (value === QWEN_INFO.value ? { message: '{0} is not connected', args: ['nas-box'] } : undefined));
+        await testPlatform.settings.update('damocles.explore.model', QWEN_INFO.value, 'user');
+        try {
+          const res = resolve(session, { name: 'Explore', description: 'd' });
+          expect(res.model).toBeUndefined();
+          expect(res.error).toBe('`damocles.explore.model` is Qwen3 32B, which cannot run: nas-box is not connected. Choose another Explore model in Settings.');
+        } finally {
+          await testPlatform.settings.update('damocles.explore.model', undefined, 'user');
+        }
+      });
+    });
+
+    // A daemon's core knows a client's relayed model only through modelInfoFor, never its own list.
+    it('bills a relayed model by its pricing in a subagent and a team role, never by the Claude auth mode', async () => {
+      const lab = { ...qwen, id: 'm1', provider: 'lab' };
+      const LAB_INFO: ModelInfo = { value: 'lab/m1', displayName: 'Lab M1', description: '', origin: { kind: 'user', provider: 'lab', providerName: 'Lab' }, pricing: 'unpriced' };
+      await withModels([lab], async () => {
+        const session = new PiSession(makeOptions([]));
+        await session.initializeEarly();
+        const runtime = PiRuntime.get('/fake/agent');
+        vi.spyOn(runtime, 'getClaudeAuthStatus').mockReturnValue({ mode: 'apikey' } as never);
+        const infoFor = runtime.modelInfoFor.bind(runtime);
+        vi.spyOn(runtime, 'modelInfoFor').mockImplementation((value) => (value === LAB_INFO.value ? LAB_INFO : infoFor(value)));
+        await testPlatform.settings.update('damocles.team.reviewerModel', LAB_INFO.value, 'user');
+        try {
+          expect(resolve(session, { name: 'Game Designer', description: 'd', model: LAB_INFO.value })).toMatchObject({ model: { provider: 'lab', id: 'm1' }, dollarBilled: false });
+          expect(session.resolveTeamRole('reviewer')).toMatchObject({ model: { provider: 'lab', id: 'm1' }, dollarBilled: false });
+        } finally {
+          await testPlatform.settings.update('damocles.team.reviewerModel', undefined, 'user');
+          await session.dispose();
+        }
+      });
+    });
+
+    it('runs a team role set to a user model at its effort', async () => {
+      await withUserModel(async (session) => {
+        await testPlatform.settings.update('damocles.team.reviewerModel', QWEN_INFO.value, 'user');
+        await testPlatform.settings.update('damocles.team.reviewerEffort', 'low', 'user');
+        try {
+          expect(session.resolveTeamRole('reviewer')).toMatchObject({ model: { provider: 'lmstudio', id: 'qwen3-32b' }, modelLabel: 'Qwen3 32B', thinkingLevel: 'low', dollarBilled: false });
+        } finally {
+          await testPlatform.settings.update('damocles.team.reviewerModel', undefined, 'user');
+          await testPlatform.settings.update('damocles.team.reviewerEffort', undefined, 'user');
+        }
+      });
+    });
   });
 });
 
@@ -10985,9 +11202,9 @@ describe('the chat model is what pi adopted, published after every switch attemp
     expect(live.prompt).not.toHaveBeenCalled();
     expect(live.compact).not.toHaveBeenCalled();
     expect(returnedPrompts(messages)).toEqual([
-      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['StepFun', 'Step 5 Preview'] }, account: 'stepfun', correlationId: 'c1' },
+      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['StepFun', 'Step 5 Preview'] }, account: 'stepfun', correlationId: 'c1' },
       { type: 'openSettingsPanel', section: 'accounts', account: 'stepfun' },
-      { type: 'promptReturned', content: [{ type: 'text', text: '/compact' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['StepFun', 'Step 5 Preview'] }, account: 'stepfun' },
+      { type: 'promptReturned', content: [{ type: 'text', text: '/compact' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['StepFun', 'Step 5 Preview'] }, account: 'stepfun' },
       { type: 'openSettingsPanel', section: 'accounts', account: 'stepfun' },
     ]);
     await session.dispose();
@@ -11013,6 +11230,31 @@ describe('the chat model is what pi adopted, published after every switch attemp
     await configured.session.dispose();
   });
 
+  // A model the user added runs only where they chose it; the factory default's walk is the catalog's.
+  it('starts a new chat on a user model only when it is configured, even when it is the only model that can run', async () => {
+    const qwen = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lmstudio', input: ['text'], contextWindow: 32_768 };
+    const info: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' }, pricing: 'unpriced' };
+    vi.spyOn(PiRuntime.prototype, 'userModelInfos').mockReturnValue([info]);
+    vi.spyOn(PiRuntime, 'currentUserModels').mockReturnValue([info]);
+    const runtime = H.getServices().modelRuntime as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+    const lookup = runtime.getModel;
+    runtime.getModel = (provider, id) => (provider === qwen.provider && id === qwen.id ? qwen : lookup(provider, id));
+    runtime.hasConfiguredAuth = (provider) => provider === 'lmstudio';
+
+    const factory = makeOptions([]);
+    delete factory.model;
+    const unset = new PiSession(factory);
+    await unset.initializeEarly();
+    expect(unset.currentModel).toBe('claude-opus-5-5');
+    expect(createdOn()).toMatchObject({ provider: 'anthropic', id: 'claude-opus-5-5' });
+    await unset.dispose();
+
+    const configured = await started([], { model: info.value });
+    expect(configured.session.currentModel).toBe(info.value);
+    expect(createdOn()).toMatchObject({ provider: 'lmstudio', id: 'qwen3-32b' });
+    await configured.session.dispose();
+  });
+
   // pi given the stale model answers "No API key found" and drops the message.
   it.each([
     ['its key cleared', (provider: string) => provider !== 'deepseek', false],
@@ -11035,9 +11277,9 @@ describe('the chat model is what pi adopted, published after every switch attemp
     expect(live.compact).not.toHaveBeenCalled();
     expect(session.currentModel).toBe('deepseek-flash');
     expect(returnedPrompts(messages)).toEqual([
-      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4.1 Flash'] }, account: 'deepseek', correlationId: 'c1' },
+      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4.1 Flash'] }, account: 'deepseek', correlationId: 'c1' },
       { type: 'openSettingsPanel', section: 'accounts', account: 'deepseek' },
-      { type: 'promptReturned', content: [{ type: 'text', text: '/compact' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4.1 Flash'] }, account: 'deepseek' },
+      { type: 'promptReturned', content: [{ type: 'text', text: '/compact' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4.1 Flash'] }, account: 'deepseek' },
       { type: 'openSettingsPanel', section: 'accounts', account: 'deepseek' },
     ]);
 
@@ -11175,6 +11417,82 @@ describe('the chat model is what pi adopted, published after every switch attemp
       { type: 'openSettingsPanel', section: 'accounts', account: 'anthropic' },
     ]);
     await session.dispose();
+  });
+
+  describe('with only the user\'s own models', () => {
+    const qwen = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lmstudio', input: ['text'], contextWindow: 32_768 };
+    const info: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' }, pricing: 'unpriced' };
+    let restore: () => void = () => undefined;
+    beforeEach(() => {
+      const runtime = H.getServices().modelRuntime as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+      const lookup = runtime.getModel;
+      const auth = runtime.hasConfiguredAuth;
+      runtime.getModel = (provider, id) => (provider === qwen.provider && id === qwen.id ? qwen : lookup(provider, id));
+      runtime.hasConfiguredAuth = (provider) => provider === 'lmstudio';
+      restore = () => {
+        runtime.getModel = lookup;
+        runtime.hasConfiguredAuth = auth;
+      };
+    });
+    afterEach(() => restore());
+
+    const listed = (): void => {
+      (PiRuntime.get('/fake/agent') as unknown as { _userModelInfos: ModelInfo[] })._userModelInfos = [info];
+    };
+
+    // The picker shows the same reason, so the refusal names it rather than asking for a sign-in.
+    it('refuses a send on a user model whose host is offline with that reason, and opens This chat', async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session } = await started(messages, { model: info.value });
+      listed();
+      const runtime = PiRuntime.get('/fake/agent');
+      const lookup = runtime.modelLookup!;
+      vi.spyOn(runtime, 'modelLookup', 'get').mockReturnValue({ ...lookup, routeRefusal: (provider) => (provider === 'lmstudio' ? 'uncovered' : undefined) });
+      vi.spyOn(runtime, 'userModelRefusal').mockImplementation((value) => (value === info.value ? { message: '{0} is not connected', args: ['nas-box'] } : undefined));
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: '{0} is not connected', args: ['nas-box'] }, correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await session.dispose();
+    });
+
+    // A user model the chat could switch to is a model that can run, so the fix is a pick, not a sign-in.
+    it('asks for a pick in This chat on the factory default while a user model can run', async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const factory = makeOptions(messages);
+      delete factory.model;
+      const session = new PiSession(factory);
+      await session.initializeEarly();
+      listed();
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['Anthropic', 'Opus 5.5'] }, correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await session.dispose();
+    });
+
+    // On a daemon's core the device's relayed models are models it can run, though the host's own list lacks them.
+    it('asks for a pick in This chat on a host whose only runnable model the device relays', async () => {
+      (H.getServices().modelRuntime as { hasConfiguredAuth: (provider: string) => boolean }).hasConfiguredAuth = () => false;
+      const messages: ExtensionToWebviewMessage[] = [];
+      const factory = makeOptions(messages, { platform: { ...testPlatform, remote: createFakeRemoteHost().remote }, panelId: 'panel-1' });
+      delete factory.model;
+      const session = new PiSession(factory);
+      await session.initializeEarly();
+      const relayed = vi.spyOn(PiRuntime.get('/fake/agent'), 'relayedModelInfos').mockReturnValue([{ ...info, value: 'nas/qwen3-32b', origin: { kind: 'user', provider: 'nas', providerName: 'NAS' } }]);
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(relayed).toHaveBeenCalled();
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['Anthropic', 'Opus 5.5'] }, correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await session.dispose();
+    });
   });
 
   it("refuses a send and a compaction with nothing signed in, opening Models & accounts at the chat model's provider", async () => {
@@ -11531,9 +11849,158 @@ describe('the chat model is what pi adopted, published after every switch attemp
     expect(piSetModel).not.toHaveBeenCalled();
     expect(session.currentModel).toBe('claude-opus-5-5');
     expect(reported).toEqual(['claude-opus-5-5']);
-    expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Sign in to StepFun to use Step 5 Preview' }));
+    expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Add an API key for StepFun to use Step 5 Preview', actions: ['Open Settings'] }));
     expect(messages.some((m) => m.type === 'notification')).toBe(false);
     await session.dispose();
+  });
+
+  describe("on a model of one of pi's other providers that takes only a key, with none saved", () => {
+    const QWEN = { id: 'qwen3-14b', name: 'Qwen3-14B', api: 'openai-completions', provider: 'vercel-ai-gateway', input: ['text'], contextWindow: 32_768 };
+    const INFO: ModelInfo = { value: 'vercel-ai-gateway/qwen3-14b', displayName: 'Qwen3-14B', description: '', origin: { kind: 'piProvider', provider: 'vercel-ai-gateway', providerName: 'Vercel AI Gateway' } };
+
+    beforeEach(() => {
+      const runtime = H.getServices().modelRuntime as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+      const lookup = runtime.getModel;
+      const auth = runtime.hasConfiguredAuth;
+      runtime.getModel = (provider, id) => (provider === QWEN.provider && id === QWEN.id ? QWEN : lookup(provider, id));
+      runtime.hasConfiguredAuth = (provider) => provider !== QWEN.provider && auth(provider);
+    });
+
+    function listed(): void {
+      (PiRuntime.get('/fake/agent') as unknown as { _userModelInfos: ModelInfo[] })._userModelInfos = [INFO];
+      setPiProviderLookup((provider) => (provider === QWEN.provider ? { name: 'Vercel AI Gateway', apiKey: true, oauth: false } : undefined));
+    }
+
+    it('refuses a pick naming the key it needs, with an action that opens the provider\'s page', async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session, reported, piSetModel } = await started(messages);
+      listed();
+      reported.length = 0;
+      testPlatform.notifications.answerWith((call) => (call.message.includes('Vercel AI Gateway') ? 'Open Settings' : undefined));
+
+      await session.setModel(INFO.value);
+
+      expect(piSetModel).not.toHaveBeenCalled();
+      expect(session.currentModel).toBe('claude-opus-5-5');
+      expect(reported).toEqual(['claude-opus-5-5']);
+      expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Add an API key for Vercel AI Gateway to use Qwen3-14B', actions: ['Open Settings'] }));
+      await vi.waitFor(() => expect(messages).toContainEqual({ type: 'openSettingsPanel', section: 'accounts', subPage: 'piProvider:vercel-ai-gateway' }));
+      await session.dispose();
+    });
+
+    it("refuses a send on a chat started on it, naming the key it needs, and opens the provider's page", async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session } = await started(messages, { model: INFO.value });
+      listed();
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(session.currentModel).toBe(INFO.value);
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['Vercel AI Gateway', 'Qwen3-14B'] }, credential: { providerName: 'Vercel AI Gateway', needs: 'apiKey' }, correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'accounts', subPage: 'piProvider:vercel-ai-gateway' },
+      ]);
+      await session.dispose();
+    });
+  });
+
+  describe("on the user's own endpoint or llama.cpp router model that takes a key, with none saved", () => {
+    const QWEN = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lab', input: ['text'], contextWindow: 32_768 };
+    const INFO: ModelInfo = { value: 'lab/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lab', providerName: 'Lab' }, pricing: 'unpriced' };
+
+    beforeEach(() => {
+      const runtime = H.getServices().modelRuntime as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+      const lookup = runtime.getModel;
+      const auth = runtime.hasConfiguredAuth;
+      runtime.getModel = (provider, id) => (provider === QWEN.provider && id === QWEN.id ? QWEN : lookup(provider, id));
+      runtime.hasConfiguredAuth = (provider) => provider !== QWEN.provider && auth(provider);
+    });
+
+    function listed(router: boolean): void {
+      const runtime = PiRuntime.get('/fake/agent');
+      (runtime as unknown as { _userModelInfos: ModelInfo[] })._userModelInfos = [INFO];
+      setPiProviderLookup((provider) => (provider === QWEN.provider ? { name: 'Lab', apiKey: true, oauth: false } : undefined));
+      const applied = {
+        config: { providers: { lab: { baseUrl: 'http://192.168.1.20:8080/v1', api: 'openai-completions', models: [{ id: QWEN.id }] } } },
+        sidecar: { providers: router ? { lab: { router: 'llama.cpp' } } : {} },
+        stale: [],
+        providerErrors: new Map(),
+      };
+      vi.spyOn(runtime, 'userModels', 'get').mockReturnValue({ current: applied } as never);
+    }
+
+    it.each([
+      ['an endpoint', false, 'endpoint:lab'],
+      ['a router', true, 'llama:lab'],
+    ])("refuses a pick on %s's model naming the key, with an action that opens its own page", async (_kind, router, page) => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session, piSetModel } = await started(messages);
+      listed(router);
+      testPlatform.notifications.answerWith((call) => (call.message.includes('Lab') ? 'Open Settings' : undefined));
+
+      await session.setModel(INFO.value);
+
+      expect(piSetModel).not.toHaveBeenCalled();
+      expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Add an API key for Lab to use Qwen3 32B', actions: ['Open Settings'] }));
+      await vi.waitFor(() => expect(messages).toContainEqual({ type: 'openSettingsPanel', section: 'accounts', subPage: page }));
+      await session.dispose();
+    });
+
+    it("refuses a send on a chat started on an endpoint's model with a title naming the key, and opens its page", async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session } = await started(messages, { model: INFO.value });
+      listed(false);
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['Lab', 'Qwen3 32B'] }, credential: { providerName: 'Lab', needs: 'apiKey' }, correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'accounts', subPage: 'endpoint:lab' },
+      ]);
+      await session.dispose();
+    });
+  });
+
+  // OpenRouter's Manage page lists its pi catalog; the credential is the Accounts row's.
+  describe("on a shown model of an Accounts provider's pi catalog, with that provider signed out", () => {
+    const LLAMA = { id: 'meta/llama-4', name: 'Llama 4', api: 'openai-completions', provider: 'openrouter', input: ['text'], contextWindow: 131_072 };
+    const INFO: ModelInfo = { value: 'openrouter/meta/llama-4', displayName: 'Llama 4', description: '', origin: { kind: 'piProvider', provider: 'openrouter', providerName: 'OpenRouter' } };
+
+    beforeEach(() => {
+      const runtime = H.getServices().modelRuntime as { getModel: (provider: string, id: string) => unknown; hasConfiguredAuth: (provider: string) => boolean };
+      const lookup = runtime.getModel;
+      const auth = runtime.hasConfiguredAuth;
+      runtime.getModel = (provider, id) => (provider === LLAMA.provider && id === LLAMA.id ? LLAMA : lookup(provider, id));
+      runtime.hasConfiguredAuth = (provider) => provider !== LLAMA.provider && auth(provider);
+    });
+
+    const listed = (): void => {
+      (PiRuntime.get('/fake/agent') as unknown as { _userModelInfos: ModelInfo[] })._userModelInfos = [INFO];
+    };
+
+    it("refuses a pick with an action that opens the provider's Accounts row", async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session } = await started(messages);
+      listed();
+      testPlatform.notifications.answerWith((call) => (call.message.includes('OpenRouter') ? 'Open Settings' : undefined));
+
+      await session.setModel(INFO.value);
+
+      expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Sign in to OpenRouter to use Llama 4', actions: ['Open Settings'] }));
+      await vi.waitFor(() => expect(messages).toContainEqual({ type: 'openSettingsPanel', section: 'accounts', account: 'openrouter' }));
+      await session.dispose();
+    });
+
+    it("refuses a send naming the provider's row, and opens it", async () => {
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session } = await started(messages, { model: INFO.value });
+      listed();
+
+      expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
+      expect(returnedPrompts(messages)).toEqual([
+        { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['OpenRouter', 'Llama 4'] }, account: 'openrouter', correlationId: 'c1' },
+        { type: 'openSettingsPanel', section: 'accounts', account: 'openrouter' },
+      ]);
+      await session.dispose();
+    });
   });
 
   it('commits a switch only once pi adopted it, and publishes it', async () => {
@@ -13261,7 +13728,7 @@ describe('a resumed conversation continues on the model and thinking level its f
     expect(await session.sendMessage('go', H.getLastSession()!.sessionId, 'c1', { content: 'go' })).toBe('unsent');
     expect(H.getLastSession()!.prompt).not.toHaveBeenCalled();
     expect(messages.filter((m) => m.type === 'promptReturned' || m.type === 'openSettingsPanel')).toEqual([
-      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Sign in to {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4 Pro'] }, account: 'deepseek', correlationId: 'c1' },
+      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Add an API key for {0} to use {1}', args: ['DeepSeek', 'DeepSeek V4 Pro'] }, account: 'deepseek', correlationId: 'c1' },
       { type: 'openSettingsPanel', section: 'accounts', account: 'deepseek' },
     ]);
     await session.dispose();
@@ -13272,6 +13739,91 @@ describe('a resumed conversation continues on the model and thinking level its f
     expect(unknown.restored).not.toHaveBeenCalled();
     expect(unknown.createdOn).toBe('claude-opus-5-5');
     await unknown.session.dispose();
+  });
+
+  describe('on a model outside the catalog', () => {
+    const QWEN = { id: 'qwen3-32b', name: 'Qwen3 32B', api: 'openai-completions', provider: 'lmstudio', input: ['text'], contextWindow: 32_768 };
+    const NEXT = { id: 'claude-next', name: 'Claude Next', api: 'anthropic-messages', provider: 'anthropic', input: ['text'], contextWindow: 1_000_000 };
+    const LAB = { id: 'm1', name: 'Lab M1', api: 'openai-completions', provider: 'lab', input: ['text'], contextWindow: 32_768 };
+    const QWEN_INFO: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' }, pricing: 'unpriced' };
+    const NEXT_INFO: ModelInfo = { value: 'anthropic/claude-next', displayName: 'Claude Next', description: '' };
+    const SONNET_5 = { id: 'claude-sonnet-5', name: 'Sonnet 5', api: 'anthropic-messages', provider: 'anthropic', input: ['text'], contextWindow: 1_000_000 };
+    const SONNET_5_INFO: ModelInfo = { value: 'anthropic/claude-sonnet-5', displayName: 'Sonnet 5', description: '' };
+
+    function registered(infos: ModelInfo[], providers: string[]): void {
+      const lookup = H.getServices().modelRuntime.getModel;
+      H.getServices().modelRuntime.getModel = (provider: string, id: string) => ([QWEN, NEXT, LAB, SONNET_5].find((m) => m.provider === provider && m.id === id) ?? lookup(provider, id)) as never;
+      vi.spyOn(PiRuntime.prototype, 'userModelInfos').mockReturnValue(infos);
+      vi.spyOn(PiRuntime.prototype, 'userProviderIds').mockReturnValue(new Set(providers));
+    }
+    afterEach(() => vi.restoreAllMocks());
+
+    it("continues on a user provider's model it recorded, at its level", async () => {
+      registered([QWEN_INFO], ['lmstudio']);
+      const { session, restored, createdOn, createdWith, modelValue } = await restore(recorded('lmstudio', 'qwen3-32b', 'high'));
+      expect([createdWith, createdOn]).toEqual(['lmstudio', 'qwen3-32b']);
+      expect(modelValue).toBe(QWEN_INFO.value);
+      expect(restored).toHaveBeenCalledExactlyOnceWith(QWEN_INFO.value, 'high');
+      await session.dispose();
+    });
+
+    it("continues on a built-in provider's extra model while models.json still lists it", async () => {
+      registered([NEXT_INFO], []);
+      const { session, restored, createdOn, createdWith, modelValue } = await restore(recorded('anthropic', 'claude-next', 'medium'));
+      expect([createdWith, createdOn]).toEqual(['anthropic', 'claude-next']);
+      expect(modelValue).toBe(NEXT_INFO.value);
+      expect(restored).toHaveBeenCalledExactlyOnceWith(NEXT_INFO.value, 'medium');
+      await session.dispose();
+    });
+
+    it("continues on a built-in provider's extra model whose id the catalog retired, never on the retirement's successor", async () => {
+      registered([SONNET_5_INFO], []);
+      const { session, restored, createdOn, createdWith, modelValue } = await restore(recorded('anthropic', 'claude-sonnet-5', 'low'));
+      expect([createdWith, createdOn]).toEqual(['anthropic', 'claude-sonnet-5']);
+      expect(modelValue).toBe(SONNET_5_INFO.value);
+      expect(restored).toHaveBeenCalledExactlyOnceWith(SONNET_5_INFO.value, 'low');
+      await session.dispose();
+    });
+
+    it('continues a retired id on its successor once the extra model that defined it is removed', async () => {
+      registered([], []);
+      const { session, createdOn, modelValue } = await restore(recorded('anthropic', 'claude-sonnet-5', 'low'));
+      expect(createdOn).toBe('claude-sonnet-5-5');
+      expect(modelValue).toBe('claude-sonnet-5-5');
+      await session.dispose();
+    });
+
+    it('keeps the panel model for an extra model removed since the conversation ran', async () => {
+      registered([], []);
+      const { session, restored, createdOn, modelValue } = await restore(recorded('anthropic', 'claude-next', 'medium'));
+      expect(restored).not.toHaveBeenCalled();
+      expect(createdOn).toBe('claude-opus-5-5');
+      expect(modelValue).toBe('claude-opus-5-5');
+      await session.dispose();
+    });
+
+    // On a daemon's core another device's relayed id is registered, but routes only for that device.
+    it("shows another device's relayed model it recorded, never hands pi that registration, and refuses sends", async () => {
+      registered([], ['lab']);
+      const runtime = PiRuntime.get('/fake/agent');
+      const real = Object.getOwnPropertyDescriptor(PiRuntime.prototype, 'modelLookup')!.get!;
+      vi.spyOn(runtime, 'modelLookup', 'get').mockImplementation(() => {
+        const lookup = real.call(runtime) as PiRuntime['modelLookup'];
+        return lookup && { ...lookup, routeRefusal: (provider: string, id: string) => (provider === 'lab' ? 'uncovered' : lookup.routeRefusal!(provider, id)) };
+      });
+      const messages: ExtensionToWebviewMessage[] = [];
+      const { session, restored, createdWith, modelValue } = await restore(recorded('lab', 'm1', 'high'), true, messages);
+      expect(modelValue).toBe('lab/m1');
+      expect(restored).toHaveBeenCalledExactlyOnceWith('lab/m1', 'high');
+      expect(createdWith).not.toBe('lab');
+      expect(await session.sendMessage('go', H.getLastSession()!.sessionId, 'c1', { content: 'go' })).toBe('unsent');
+      expect(H.getLastSession()!.prompt).not.toHaveBeenCalled();
+      expect(messages.filter((m) => m.type === 'promptReturned' || m.type === 'openSettingsPanel')).toEqual([
+        expect.objectContaining({ type: 'promptReturned', reason: 'modelUnavailable', correlationId: 'c1' }),
+        { type: 'openSettingsPanel', section: 'chat' },
+      ]);
+      await session.dispose();
+    });
   });
 
   // pi restores a recorded model itself when given none, checking neither Damocles' catalog rules nor the plan.

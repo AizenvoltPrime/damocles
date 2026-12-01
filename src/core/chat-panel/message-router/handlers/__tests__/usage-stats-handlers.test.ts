@@ -9,11 +9,12 @@ vi.mock("../../../../logger", async (importOriginal) => ({
 const H = vi.hoisted(() => ({
   init: vi.fn(),
   getModels: vi.fn(),
+  userModels: [] as Array<{ value: string; displayName: string; description: string }>,
 }));
 
 vi.mock("../../../../pi-session/pi-runtime", () => ({
   PiRuntime: {
-    get: vi.fn(() => ({ init: H.init, modelRuntime: { getModels: H.getModels } })),
+    get: vi.fn(() => ({ init: H.init, modelRuntime: { getModels: H.getModels }, userModelInfos: () => H.userModels })),
   },
 }));
 
@@ -153,6 +154,16 @@ describe("requestUsageStats handler", () => {
       ["github-copilot/gemini-4-argon", "Gemini 4 Argon"],
       ["github-copilot/gpt-5-mini", "GPT-5 mini"],
     ]);
+  });
+
+  it("labels a user model by the name its pickers show while it is defined", async () => {
+    const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    H.getModels.mockReturnValue([{ provider: "lmstudio", id: "qwen3-32b", name: "qwen3-32b", cost: free }]);
+    H.userModels = [{ value: "lmstudio/qwen3-32b", displayName: "Qwen3 32B", description: "" }];
+    const { send, service } = setup(async () => REPORT);
+    await send({ requestId: "r8", query: VALID });
+    expect(service.query.mock.calls[0]![1]).toEqual([{ key: "lmstudio/qwen3-32b", label: "Qwen3 32B", inputRatePerToken: 0 }]);
+    H.userModels = [];
   });
 
   it("posts the early report before the final one even when mapping the early one is slower", async () => {

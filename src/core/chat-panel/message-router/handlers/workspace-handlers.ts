@@ -19,6 +19,14 @@ import { parseFileDragTarget } from "../../../../shared/file-drag";
 import { WORKTREE_ACTIONS } from "../../../../shared/types/messages";
 import { isSettingsAccountId, isSettingsSectionId } from "../../../../shared/settings-sections";
 import { openAppSettingsFor } from "../../open-app-settings";
+import { formatAccountsSubPage, parseAccountsSubPage } from "../../../../shared/user-models";
+
+/** A Models & accounts sub-page from the untrusted webview, in its canonical form; anything else is dropped. */
+function accountsSubPage(section: string | undefined, subPage: unknown): string | undefined {
+  if (section !== "accounts" || typeof subPage !== "string") return undefined;
+  const page = parseAccountsSubPage(subPage);
+  return page === undefined ? undefined : formatAccountsSubPage(page);
+}
 
 function hasPathTraversal(slug: string): boolean {
   return slug.includes("..") || slug.includes("/") || slug.includes("\\");
@@ -84,7 +92,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       if (msg.section !== undefined && !isSettingsSectionId(msg.section)) throw new Error("Unknown settings section");
       if (msg.account !== undefined && !isSettingsAccountId(msg.account)) throw new Error("Unknown settings account");
       if (msg.scope !== undefined && msg.scope !== "machine") throw new Error("Unknown settings scope");
-      openAppSettingsFor(platform, postMessage, ctx.reply, msg.section, msg.account, msg.scope);
+      openAppSettingsFor(platform, postMessage, ctx.reply, msg.section, msg.account, msg.scope, undefined, accountsSubPage(msg.section, msg.subPage));
     },
 
     toggleTerminal: () => {

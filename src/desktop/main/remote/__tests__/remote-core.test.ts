@@ -17,6 +17,7 @@ import type { RelayView } from '../../core-services/host-services';
 import { hostExtras } from '../../core-services/__tests__/host-deps';
 import type { RemoteConnection } from '../connection';
 import { RemoteCore, type RemoteHostedCore } from '../remote-core';
+import { EndpointRelay } from '../endpoint-relay';
 import { CLIENT_MCP_FEATURE, CLIENT_PENDING_FEATURE, UserRelays, type LocalUserScope, type UserRelaysDeps } from '../user-relays';
 
 const EPOCH_A = 'a'.repeat(32);
@@ -184,9 +185,11 @@ function remote(daemon: ReturnType<typeof fakeDaemon>, lastEpoch: string | null,
   const mcp: RelayedMcpServer[] = [];
   // the welcome features each attach built its host services with
   const serviceFeatures: Array<readonly string[]> = [];
-  const relays = new UserRelays({ resolveCredential: async () => ({ type: 'none' }), forges: async () => [], clientAuth: async () => ({ providers: {} }), voice: true, homedir: '/nonexistent', userSettingKeys: () => [], userValue: () => undefined, hostPolicy: () => ({ allowBypass: false }), savedHost: () => true, engineHalted: () => false, notifications: { warn: async () => undefined }, local: { mcpServers: async () => [...mcp] } as unknown as LocalUserScope, log: () => undefined, ...relayDeps });
+  const relays = new UserRelays({ resolveCredential: async () => ({ type: 'none' }), forges: async () => [], clientAuth: async () => ({ providers: {} }), voice: true, homedir: '/nonexistent', userSettingKeys: () => [], userValue: () => undefined, hostPolicy: () => ({ allowBypass: false }), savedHost: () => true, hostIdOf: () => undefined, hostVerdicts: async () => undefined, endpointHost: () => undefined, relayed: async () => undefined, relayToken: async () => ({ type: 'none' }), engineHalted: () => false, notifications: { warn: async () => undefined }, local: { mcpServers: async () => [...mcp] } as unknown as LocalUserScope, log: () => undefined, ...relayDeps });
   // the reads main makes at startup, which an older daemon's attach waits for; main logs a failed one
   for (const read of [relays.authChanged(), relays.userChanged(), relays.mcpChanged(), relays.forgesChanged()]) read.catch(() => undefined);
+  const refused = (): Promise<never> => Promise.reject(new Error('no engine here'));
+  const endpoints = new EndpointRelay({ serve: { open: refused, write: refused, head: refused, read: refused, close: refused }, serveDetach: async () => undefined, located: async () => [], hostsChanged: () => undefined, log: () => undefined });
   const core = new RemoteCore({
     authority: 'loopback',
     hostId: 'loopback',
@@ -217,6 +220,8 @@ function remote(daemon: ReturnType<typeof fakeDaemon>, lastEpoch: string | null,
     subscribe: () => [],
     sharedLoopback: true,
     relays,
+    endpoints,
+    reconnect: () => undefined,
     changed: () => pills.push(core.engineState()),
     keptChats: () => 0,
     reattached: (restarted) => reattached.push(restarted),

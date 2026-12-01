@@ -148,6 +148,26 @@ export const settingsViewHandlers: SettingsViewHandlers = {
   setProviderApiKeyAck: acknowledgedByPanel,
   clearProviderApiKeyAck: acknowledgedByPanel,
   setModelPickerProviderAck: acknowledgedByPanel,
+  userModelsState: (msg, ctx) => {
+    ctx.stores.settingsStore.setUserModels(msg.state);
+  },
+  llamaRouterState: (msg, ctx) => {
+    ctx.stores.settingsStore.setLlamaRouterState(msg.state);
+  },
+  saveUserModelProviderAck: acknowledgedByPanel,
+  deleteUserModelProviderAck: acknowledgedByPanel,
+  saveUserModelsTextAck: acknowledgedByPanel,
+  userModelProbeResult: acknowledgedByPanel,
+  copyUserModelsFileErrorAck: acknowledgedByPanel,
+  userModelsText: acknowledgedByPanel,
+  userModelsTextCheck: acknowledgedByPanel,
+  exportUserModelsResult: acknowledgedByPanel,
+  importUserModelsPreviewResult: acknowledgedByPanel,
+  importUserModelsAck: acknowledgedByPanel,
+  changeBuiltinModelsAck: acknowledgedByPanel,
+  providerCatalog: acknowledgedByPanel,
+  setShownProviderModelsAck: acknowledgedByPanel,
+  addUserModelToHostResult: acknowledgedByPanel,
   memoryJudgeStatus: (msg, ctx) => {
     ctx.stores.settingsStore.setMemoryJudgeStatus(msg.memoryJudge, msg.classifierCredentials);
   },

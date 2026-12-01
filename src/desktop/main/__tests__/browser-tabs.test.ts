@@ -108,6 +108,7 @@ function setup(width = 1200) {
     hostLabel: () => undefined,
     hostNames: () => ({}),
     onHostAction: () => undefined,
+    connectHost: async () => ({ ok: true }),
     onAllowYolo: async () => false,
     connection: () => undefined,
     onQueueAction: () => undefined,

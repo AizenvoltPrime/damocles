@@ -13,6 +13,7 @@ import ConfirmDialogLayout from '@/components/ConfirmDialogLayout.vue';
 import type { SegmentedOption } from '@/components/SegmentedToggle.vue';
 import SettingButton from '../controls/SettingButton.vue';
 import SettingSeg from '../controls/SettingSeg.vue';
+import { useLeaveSaveWait, useSettingsLeaveGuard } from '../leave-guard';
 
 export type ServerFormOutcome = { kind: 'added' | 'saved' | 'removed'; serverId: string; host: string };
 
@@ -96,6 +97,28 @@ function submit(): void {
   clientSecret.value = '';
 }
 
+// Other git hosts compare with the server's as core lists them now, since a confirmed host joins both.
+const savedHosts = computed(() => (props.server?.gitHosts ?? []).filter((host) => host !== webHost).sort());
+const formState = (): string => JSON.stringify([url.value.trim(), kind.value, clientId.value.trim(), clientSecret.value.trim()]);
+let opened = formState();
+const leaveSave = useLeaveSaveWait();
+const leaveThen = useSettingsLeaveGuard({
+  get name() {
+    return props.server?.host ?? t('settingsModal.leave.names.newServer');
+  },
+  dirty: () => formState() !== opened || JSON.stringify([...listedHosts()].sort()) !== JSON.stringify(savedHosts.value),
+  canSave: () => true,
+  save() {
+    submit();
+    return leaveSave.wait();
+  },
+  discard() {
+    opened = formState();
+    gitHosts.value = savedHosts.value.join(', ');
+  },
+});
+defineExpose({ leaveThen });
+
 function confirmRemove(): void {
   removing.value = false;
   if (props.server === undefined || pending.value !== null) return;
@@ -109,6 +132,7 @@ async function handleResult(message: Extract<ExtensionToWebviewMessage, { type: 
   if (message.requestId !== pending.value?.requestId) return;
   const { remove, secretSent } = pending.value;
   pending.value = null;
+  leaveSave.settle(message.ok && !remove);
   if (message.ok) {
     if (!remove) emit('close', { kind: editing.value ? 'saved' : 'added', serverId: message.serverId, host: props.server?.host ?? message.serverId });
     return;

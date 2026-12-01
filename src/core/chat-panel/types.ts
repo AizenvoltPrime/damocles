@@ -59,6 +59,8 @@ export interface AttachedView {
   readonly scope?: SettingsViewScope;
   /** On a daemon's core, the device whose overlay it is: only that device's views' posts and replies reach it. */
   readonly clientId?: string;
+  /** This computer's core: the User tab of a remote chat's settings, whose model list says how that chat's host reaches each model. */
+  readonly remoteChat?: { readonly hostId: string; readonly sharedLoopback: boolean };
 }
 
 export type SettingsViewScope = 'user' | 'machine' | 'project';

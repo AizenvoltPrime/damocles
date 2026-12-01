@@ -40,6 +40,24 @@ export interface OpenAIStub {
 
 export const STUB_MODEL_ID = 'gpt-6-luna';
 
+/** A model `GET /v1/models` lists; `capabilities` set answers Ollama's `POST /api/show` for it. */
+export interface StubListedModel {
+  id: string;
+  contextLength?: number;
+  /** Ollama capability names, such as `completion`, `tools`, `vision`, `thinking`. */
+  capabilities?: string[];
+}
+
+export interface OpenAIStubOptions {
+  tls?: { cert: string; key: string };
+  hostName?: string;
+  listenAddress?: string;
+  /** What `GET /v1/models` lists; defaults to the stub model alone. */
+  models?: StubListedModel[];
+  /** Every request without `Authorization: Bearer <requireKey>` gets a 401; unset, the server is keyless. */
+  requireKey?: string;
+}
+
 /** A reply that only calls the tool `name` with `args`. */
 export const call = (name: string, args: Record<string, unknown>): StubReply => ({ chunks: [], toolCalls: [{ name, arguments: args }] });
 
@@ -97,7 +115,8 @@ function lastUserText(messages: ChatMessage[]): string {
 }
 
 /** An OpenAI chat-completions endpoint on loopback, over HTTP or, given a certificate, HTTPS. */
-export async function startOpenAIStub(options: { tls?: { cert: string; key: string }; hostName?: string; listenAddress?: string } = {}): Promise<OpenAIStub> {
+export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<OpenAIStub> {
+  const listed = options.models ?? [{ id: STUB_MODEL_ID }];
   const requests: RecordedRequest[] = [];
   const replies: StubReply[] = [];
   const subCallReplies = new Map<string, StubReply[]>();
@@ -121,6 +140,42 @@ export async function startOpenAIStub(options: { tls?: { cert: string; key: stri
       if (malformed) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'stub received a malformed JSON body' } }));
+        return;
+      }
+      if (options.requireKey !== undefined && req.headers.authorization !== `Bearer ${options.requireKey}`) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'stub requires its key' } }));
+        return;
+      }
+      // LM Studio's native listing, which reports context lengths and no capabilities.
+      if (req.method === 'GET' && req.url === '/api/v0/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: listed.map((m) => ({ id: m.id, object: 'model', type: 'llm', state: 'not-loaded', max_context_length: m.contextLength ?? 32768 })) }));
+        return;
+      }
+      if (req.method === 'GET' && req.url?.replace(/\?.*$/, '').endsWith('/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: listed.map((m) => ({ id: m.id, object: 'model', owned_by: 'stub' })) }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/show') {
+        // Ollama's own clients send this body without a JSON content type.
+        let show = body as { model?: string };
+        if (typeof body === 'string') {
+          try {
+            show = JSON.parse(body) as { model?: string };
+          } catch {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'stub received a malformed /api/show body' }));
+            return;
+          }
+        }
+        const asked = show.model;
+        const model = listed.find((m) => m.id === asked);
+        res.writeHead(model ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(model
+          ? { model_info: { 'general.architecture': 'stub', 'stub.context_length': model.contextLength ?? 32768 }, ...(model.capabilities ? { capabilities: model.capabilities } : {}) }
+          : { error: `model '${asked}' not found` }));
         return;
       }
       if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {

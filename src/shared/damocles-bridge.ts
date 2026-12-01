@@ -1,6 +1,7 @@
 import type { ChatConnection, HeldMessageAction, HostRemoved } from './host-connection';
 import type { HostColor } from './host-colors';
-import type { HostUpdate } from './host-update';
+import type { AppOutdated, HostUpdate } from './host-update';
+import type { HostActionResult } from './connect-failure';
 
 export interface BridgeHost {
   readonly hostId: string;
@@ -18,10 +19,16 @@ export interface BridgeHost {
   readonly canAllowYolo?: true;
 }
 
-/** A saved host as this computer's host store names it, for pages of this computer's core that show remote data. */
+/** A saved host as this computer's host store names it, and why a Connect would not help while it is away. */
 export interface BridgeHostName {
   readonly name: string;
   readonly color?: HostColor;
+  // Remove Damocles server ran on the host, which is not connected
+  readonly removed?: HostRemoved;
+  // the host is not connected and this app is too old for it
+  readonly appOutdated?: AppOutdated;
+  // the app's updater runs, so an outdated host offers Check for updates; absent in the unpackaged app
+  readonly canCheckForUpdates?: true;
 }
 
 /** `window.damoclesBridge`, exposed by the desktop panel preload through contextBridge; payloads are untyped at that boundary. */
@@ -35,9 +42,12 @@ export interface DamoclesBridge {
   // waits for the user to sign in
   getHost(): BridgeHost | undefined;
   onHost(listener: (host: BridgeHost) => void): () => void;
-  // the banner's Reconnect (Reconnect now, Retry), Sign in, Show log or Edit host, and the update banner's two switches and
-  // Check for updates, on the page's own host
+  // the banner's Reconnect (Reconnect now, Retry), Sign in, Show log or Edit host, and the update banner's two switches, on the
+  // page's own host; Check for updates is the app's own updater, from any chat page
   hostAction(action: 'reconnect' | 'signIn' | 'showLog' | 'editHost' | 'switchWhenIdle' | 'switchNow' | 'checkForUpdates'): void;
+  // the picker's Connect on a saved host an endpoint lives on (any chat page): resolves with how main's attempt ended
+  // (connected, handed to the Connect dialog, or failed); rejects when main refused it (an id that names no saved host)
+  connectHost(hostId: string): Promise<HostActionResult>;
   // the composer's locked YOLO: main asks to allow YOLO on the page's own host, hung from anchor (page CSS pixels), and
   // answers whether the host allows YOLO now; rejects when main refused the ask (no click or key it observed in the shown
   // chat, a popup open) or the ask failed
@@ -49,8 +59,8 @@ export interface DamoclesBridge {
   queueAction(action: HeldMessageAction): void;
   // a remote chat shown read-only from its session mirror while its host is not connected; undefined otherwise
   getOffline(): { readonly hostId: string; readonly hostName: string } | undefined;
-  // a page of this computer's core: every saved host's name and color by host id, from main's init; undefined on a remote
-  // chat's page and before the init, after which onHostNames hears it, and again after a host is added, renamed, recolored or forgotten
+  // every saved host's name, color and away facts by host id, from main's init; undefined before the init, after which
+  // onHostNames hears it, and again after a host is added, renamed, recolored, forgotten, removed or found too new for this app
   getHostNames(): Readonly<Record<string, BridgeHostName>> | undefined;
   onHostNames(listener: (hostNames: Readonly<Record<string, BridgeHostName>>) => void): () => void;
   // a chat page opened its first modal layer or closed its last; the shell's chat gutter, beside the page, shows a scrim meanwhile

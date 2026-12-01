@@ -27,6 +27,7 @@ import { failureOutcomeText } from '../pi-session/subagents/status-note';
 import { assistantContentBlocks, memberHistoryMessages, skippedCallIds, toolResultBlock, type PiAssistantBlock } from './content-blocks';
 import { agentLaunchOf, parseAgentEntries } from '../pi-session/agent-records';
 import { rejectionEndingRun, takeTerminatedCalls } from '../pi-session/terminated-calls';
+import { withControlFileBlock } from '../pi-session/control-file-blocks';
 
 /** A delivery handed to pi: its text as pi matches it, and the images and delivery ids it carries. */
 interface HandedMessage {
@@ -109,6 +110,8 @@ interface SessionEventCallbacks {
   /** Called on each assistant `message_end` and `compaction_end`: the points pi's session totals change. */
   onUsage: () => void;
   call: CurrentCall;
+  /** The member session's id, which keys the gate's control-file blocks. */
+  sessionId: string;
   /** The session's branch, whose turn-stopped record tells an abort's wind-down error from a failure (`windDownRecorded`). */
   branch: () => ReturnType<AgentSession['sessionManager']['getBranch']>;
   /** Each model call's end: its message, if it failed, the card id of what it rendered, and whether it was an abort's wind-down. */
@@ -355,6 +358,7 @@ export class AgentRunner {
         onAssistantText: (text) => { finalResponse = text; },
         onUsage: publishUsage,
         call,
+        sessionId: session.sessionId,
         branch: () => session.sessionManager.getBranch(),
         onCallEnd: (failed, shownId, windDown) => {
           callError = failed && nestedCallError(failed);
@@ -736,6 +740,8 @@ export class AgentRunner {
         }
         // The team path has no `toolMetadata` message, so the result's details ride on this one or reach the card never.
         const block = toolResultBlock(event.toolCallId, event.result, event.isError === true);
+        // tool_execution_end comes before the message_end that persists the gate's block, so the live card takes it from the record
+        const metadata = withControlFileBlock(cb.sessionId, event.toolCallId, block.metadata);
         const result: Extract<ExtensionToWebviewMessage, { type: 'teamAgentToolResult' }> = {
           type: 'teamAgentToolResult', teamId: config.teamId,
           agentId: config.agentId,
@@ -743,7 +749,7 @@ export class AgentRunner {
           result: block.content,
           isError: block.is_error === true,
           ...(block.imageCount !== undefined ? { imageCount: block.imageCount } : {}),
-          ...(block.metadata ? { metadata: block.metadata } : {}),
+          ...(metadata ? { metadata } : {}),
         };
         // pi stores a parallel batch's results only once all of them ended, so a transcript read before then is sent this end.
         cb.call.unstored.set(event.toolCallId, result);

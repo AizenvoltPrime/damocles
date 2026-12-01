@@ -83,7 +83,8 @@ each value is checked. A computed value of a git path variable or `CDPATH` block
 
 On Windows a shell target is also compared as Win32 opens it for a native program (`GetFullPathName`, measured with
 git): the last segment without its trailing dots and spaces, and an earlier segment that ends in a single `.` without
-it. So `git -C <project>.` and `cd /d <project>.\src` in cmd reach the project folder.
+it (`openedForms` in `core/canonical-path.ts`, which leaves a `\\?\` path as written). So `git -C <project>.` and
+`cd /d <project>.\src` in cmd reach the project folder.
 
 git is any command whose leaf name is `git` once `.exe`, `.cmd`, `.bat` or `.com` is removed, on every platform and
 from any folder (`/usr/bin/git`, `.\tools\git.exe`, `git.cmd`). Bash and PowerShell share one reading of git's
@@ -683,7 +684,7 @@ that text becomes a variable's value, a `let` operand or a `[[` arithmetic opera
 `env`, `command`, `builtin`, `exec`, `nohup`, `nice`, `time`, `timeout`, `sudo`, `stdbuf`, `xargs`, `setsid`, `doas`,
 `flock`, `watch`, `parallel`, `ionice`, `taskset`, `chrt`, `script`, `su`, `runuser`, `winpty`, `cross-env`,
 `cross-env-shell` and `npx` are read with their own option tables, short clusters and long-option abbreviations; any
-other option blocks. Each runs its command in a process of its own, except `builtin` and `command` without `-v` or
+other option blocks. The tables are `WRAPPERS` in `readonly-shell.ts`, which the control-file scan's role table reads too. Each runs its command in a process of its own, except `builtin` and `command` without `-v` or
 `-V`. `busybox` runs its applet in a process of its own.
 
 - `env`, `sudo`, `cross-env` and `cross-env-shell` take `NAME=value` operands, checked as assignments.

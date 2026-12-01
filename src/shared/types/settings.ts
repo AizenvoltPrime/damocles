@@ -2,6 +2,7 @@ import type { ASSET_SOURCE_PRECEDENCES, CACHE_WARMING_MODES } from "./constants"
 import type { ModelVendor } from "../model-vendor";
 import type { AccountProviderId } from "../settings-sections";
 import type { LocalizedText } from '../localized-text';
+import type { EndpointPreset, UserModelUnavailableReason } from '../user-models';
 
 export const PERMISSION_MODES = ["default", "acceptEdits", "plan"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
@@ -164,11 +165,11 @@ export interface ModelInfo {
   backend?: "anthropic" | "openai";
   /** Literal model ID sent in the Codex request body; may differ from `value`. */
   openaiModelId?: string;
-  /** Canonical pi provider for catalog models that are neither first-party Anthropic nor OpenAI.
-   *  When set, resolution routes via registry.find(piProvider, value); `backend` stays unset so the
-   *  non-OpenAI reasoning UI path is used. A closed union so a typo can't silently fall through to the
-   *  Anthropic resolution branch. */
-  piProvider?: "stepfun" | "deepseek" | "minimax" | "xai" | "kimi-coding" | "meta" | "github-copilot";
+  /** Canonical pi provider for catalog models that are neither first-party Anthropic nor OpenAI, and for a built-in
+   *  provider's extra model (whose `value` is `<provider>/<id>`, resolved outside the catalog). When set on a catalog
+   *  entry, resolution routes via registry.find(piProvider, value); `backend` stays unset so the non-OpenAI reasoning UI
+   *  path is used. A closed union so a typo can't silently fall through to the Anthropic resolution branch. */
+  piProvider?: "stepfun" | "deepseek" | "minimax" | "xai" | "kimi-coding" | "meta" | "github-copilot" | "openrouter";
   /** pi's model id under `piProvider` when it differs from `value`: a value must be unique across the catalog, and
    *  GitHub Copilot serves ids other providers' entries use (`github-copilot/<pi id>`). */
   piModelId?: string;
@@ -179,11 +180,34 @@ export interface ModelInfo {
   flatFee?: boolean;
   /** The model's training-data cutoff as the system prompt states it ("June 2026"); unset when unknown, which states none. */
   knowledgeCutoff?: string;
-  /** Why the chat cannot run this model: a remote chat's provider endpoint is a loopback address of the client, or the
-   *  provider's sign-in lists the models of the user's plan and this one is not among them. */
-  unavailable?: { reason: "loopback-endpoint"; endpoint: string } | { reason: "not-in-plan"; provider: AccountProviderId };
+  /** Why the chat cannot run this model: a remote chat's provider endpoint is a loopback address of the client, the
+   *  provider's sign-in lists the models of the user's plan and this one is not among them, a user model's reason, or a
+   *  remote chat's model of a provider a host pi package sends, which only the host's own credential serves (`text` names the fix). */
+  unavailable?:
+    | { reason: "loopback-endpoint"; endpoint: string }
+    | { reason: "not-in-plan"; provider: AccountProviderId }
+    | { reason: UserModelUnavailableReason }
+    | { reason: "host-credential"; text: LocalizedText };
   /** A remote chat runs this model on the host's own credential (its environment, AWS profile or Google ADC), since the client holds none for its provider. */
   credentialSource?: "host";
+  /** Set by core for a model outside the catalog; its `value` is `<provider>/<model id>`. `packageName`: the pi package that registered an `extension` model, for the "From <package>" badge. */
+  origin?: { kind: "user" | "host" | "extension" | "piProvider"; provider: string; providerName: string; preset?: EndpointPreset; virtual?: true; packageName?: string };
+  /** Whether any cost field of the model is non-zero; an unpriced model is never dollar-billed. */
+  pricing?: "priced" | "unpriced";
+  /** The gateway `host:port` a built-in provider is routed through. */
+  routedThrough?: string;
+  /** A llama.cpp router model's state: `progress` 0..100 while loading, `detail` the picker's state line, `tooltip` a sleeping model's "Wakes on the next message." */
+  routerState?: { state: "unloaded" | "loading" | "loaded" | "sleeping" | "failed"; progress?: number; detail?: LocalizedText; tooltip?: LocalizedText };
+  /** How the chat reaches a model whose endpoint lives on a machine of its own (docs/custom-models.md "Reach"); absent while `unavailable`. */
+  reach?: LocalizedText;
+  /** The short form of `reach` the picker's group head shows: `Through this computer`, `Through <host>`. */
+  reachChip?: LocalizedText;
+  /** Set only when the server reported the model's capabilities without tool calling. */
+  toolCalling?: "no";
+  /** Set only for a user model whose input lacks images. */
+  imageInput?: false;
+  /** The arguments of an `unavailable` user-model reason. `hostId`: the host-store id of an `endpoint-host-offline` host, which Connect names. */
+  unavailableDetail?: { host?: string; hostId?: string; computer?: string; field?: string; api?: string };
 }
 
 export interface AccountInfo {

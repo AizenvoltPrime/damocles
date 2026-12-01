@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { InMemoryModelsStore, type Api, type Model } from '@earendil-works/pi-ai';
 import { ModelRuntime, SessionManager, SettingsManager, createAgentSession } from '@earendil-works/pi-coding-agent';
-import { accountFailureOf, failureCard, failureText } from '../provider-account';
+import { accountFailureOf, failureCard, failureText, setEndpointHostLookup, setPiProviderLookup } from '../provider-account';
 import { nestedCallError, nestedCallFailure, nestedRunError } from '../nested-call-failures';
 import { customProviderDef } from '../provider-defs';
 import { loadFormatNoApiKeyFoundMessage } from '../../../__mocks__/pi-auth-guidance';
@@ -264,5 +264,40 @@ describe('accountFailureOf, a missing credential in pi\'s own words', () => {
     expect(accountFailureOf('deepseek', 'Provider is not configured: minimax')).toBeUndefined();
     expect(accountFailureOf('deepseek', 'deepseek API error (400): Provider is not configured: deepseek')).toBeUndefined();
     expect(accountFailureOf('deepseek', 'Unknown provider: deepseekx')).toBeUndefined();
+  });
+});
+
+describe("a missing credential of one of pi's other providers", () => {
+  afterEach(() => setPiProviderLookup());
+
+  it('names the provider by its pi name and what its page in Models & accounts takes', () => {
+    setPiProviderLookup((provider) => ({ cerebras: { name: 'Cerebras', apiKey: true, oauth: false }, radius: { name: 'Radius', apiKey: true, oauth: true } })[provider]);
+    expect(englishText(failureText('cerebras', 'gpt-oss-120b', 'Provider is not configured: cerebras'))).toBe(
+      'No Cerebras credential is saved, so gpt-oss-120b could not run. Add an API key in Settings › Models & accounts.');
+    expect(englishText(failureText('radius', 'auto', formatNoApiKeyFoundMessage('radius')))).toBe(
+      'No Radius credential is saved, so auto could not run. Sign in or add an API key in Settings › Models & accounts.');
+    expect(failureCard('cerebras', 'gpt-oss-120b', 'Provider is not configured: cerebras').type).toBe('error');
+    // a provider the lookup does not know keeps the text that names no Accounts row
+    expect(englishText(failureText('lmstudio', 'qwen3', 'Provider is not configured: lmstudio'))).toBe(
+      'No credential is set up for lmstudio, so qwen3 could not run. Pick a model from a provider you are signed in to.');
+  });
+});
+
+describe('a routed request\'s offline refusal', () => {
+  afterEach(() => setEndpointHostLookup());
+
+  it('words the card as the picker\'s reason line, from the refusal pi\'s SDK wrapped, naming the endpoint\'s host', () => {
+    setEndpointHostLookup((provider) => (provider === 'nas' ? 'nas-box' : undefined));
+    const hostCard = failureCard('nas', 'qwen3', 'Connection error.: ENDPOINT_REFUSED:endpoint-host-offline');
+    expect(hostCard.type).toBe('error');
+    expect(hostCard.type === 'error' && englishText(hostCard.message)).toBe('nas-box is not connected');
+    expect(englishText(failureText('lab', 'qwen3', 'ENDPOINT_REFUSED:endpoint-host-offline'))).toBe('The host this model runs on is not connected');
+    const device = failureText('lab', 'qwen3', 'Connection error.: ENDPOINT_REFUSED:endpoint-device-offline');
+    expect(device).toEqual({ message: 'Needs your computer, which is offline' });
+    // the slots of the endpoint's host stayed full past the wait
+    expect(englishText(failureText('nas', 'qwen3', 'Connection error.: ENDPOINT_REFUSED:too-many-open'))).toBe('nas-box has too many model requests open. Try again once one finishes.');
+    expect(englishText(failureText('lab', 'qwen3', 'ENDPOINT_REFUSED:too-many-open'))).toBe('The host this model runs on has too many model requests open. Try again once one finishes.');
+    // any other refusal keeps the text pi recorded
+    expect(englishText(failureText('lab', 'qwen3', 'Connection error.: ENDPOINT_REFUSED:bad-token'))).toBe('Connection error.: ENDPOINT_REFUSED:bad-token');
   });
 });

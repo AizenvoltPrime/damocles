@@ -71,8 +71,9 @@ export function chatOffers(chat: ShellChat, action: ShellChatAction): boolean {
   return chat.actions.includes(action);
 }
 
-/** A chat's recorded pi model as the model lists name it; its pi id when it is outside the catalog. */
+/** A chat's recorded pi model as the model lists name it: core's name, else the catalog's, else its pi id. */
 export function modelLabel(model: NonNullable<ShellChat['model']>): string {
+  if (model.name !== undefined) return model.name;
   const entry = catalogEntryOfPiModel(model.provider, model.id);
   return entry ? catalogModelLabel(entry) : model.id;
 }

@@ -8,66 +8,21 @@ import * as path from 'node:path';
 import { renameWithRetry } from '../../core/config/rename-retry';
 import { networkFileSystem } from '../../core/network-fs';
 import { restrictToUser } from '../../core/owner-only-acl';
+import { HOST_RECORD_NAME, hostTokenPath, parsePidRecord, PID_FILE, RUN_FOLDER_PREFIX, runPaths, runPathsIn, TOKEN_NAME, tokenPath, type PidRecord, type RunPaths } from '../../core/server-folder';
 import { MAX_SHARED_HOME_HOSTS, OTHER_HOSTNAME } from './control-messages';
 import { machineRunKey } from './machine-id';
+
+// The run folder's layout lives in core, whose permission gate keeps every tool out of a daemon's and a terminal host's token.
+export { hostTokenPath, parsePidRecord, runPaths, runPathsIn, tokenPath };
+export type { PidRecord, RunPaths };
 
 export const TOKEN_BYTES = 32;
 // the daemon touches its folder, socket, token and pid file this often; systemd-tmpfiles and macOS periodic remove older files
 export const TOUCH_INTERVAL_MS: number = 24 * 60 * 60 * 1000;
 // another run folder whose pid file was touched within this long shares the home
 export const SHARED_HOME_WINDOW_MS: number = 25 * 60 * 60 * 1000;
-const PID_FILE = 'daemon.pid';
 const SOCKET_NAME = 'daemon.sock';
-const TOKEN_NAME = 'token';
 const HOST_SOCKET_NAME = 'host.sock';
-
-export interface RunPaths {
-  readonly serverDir: string;
-  readonly runDir: string;
-  readonly lockFile: string;
-  // beside the lock, since proper-lockfile removes the lock folder with rmdir: `<hostname> <pid>` of its holder
-  readonly lockOwnerFile: string;
-  // held while a start takes the lock or replaces a gone holder's, so no start reads a lock before its owner file is written
-  readonly lockTakeover: string;
-  readonly pidFile: string;
-  readonly logsDir: string;
-  // each live terminal host's record <pid>.json, its terminals <pid>.terminals and, on Windows, its token <pid>.token
-  readonly terminalHostsDir: string;
-  // zsh's ZDOTDIR for the daemon's integrated shells
-  readonly zshDotDir: string;
-}
-
-export interface PidRecord {
-  readonly version: string;
-  readonly pid: number;
-  // the name another machine sharing the home shows for this daemon; absent from an older daemon's file
-  readonly hostname?: string;
-  // the socket path or the pipe name
-  readonly endpoint: string;
-  // POSIX: the mkdtemp folder holding the socket and the token; null on Windows
-  readonly socketFolder: string | null;
-  readonly updatedAt: number;
-}
-
-export function runPaths(home: string, runKey: string): RunPaths {
-  return runPathsIn(path.join(home, '.damocles', 'server', `run-${runKey}`));
-}
-
-/** The paths of a run folder a daemon made, for a terminal host it started with that folder. */
-export function runPathsIn(runDir: string): RunPaths {
-  const serverDir = path.dirname(runDir);
-  return {
-    serverDir,
-    runDir,
-    lockFile: path.join(runDir, 'daemon.lock'),
-    lockOwnerFile: path.join(runDir, 'daemon.lock.owner'),
-    lockTakeover: path.join(runDir, 'daemon.lock.takeover'),
-    pidFile: path.join(runDir, PID_FILE),
-    logsDir: path.join(runDir, 'logs'),
-    terminalHostsDir: path.join(runDir, 'terminal-hosts'),
-    zshDotDir: path.join(runDir, 'shell-integration', 'zsh'),
-  };
-}
 
 /**
  * Whether `hostname` and `pid` name a process of this host that has ended, as PostgreSQL judges postmaster.pid. Another
@@ -131,11 +86,6 @@ export function hostTerminalsTemp(file: string): string {
   return `${file}.tmp`;
 }
 
-// POSIX: beside the host's socket; Windows: beside its record.
-export function hostTokenPath(paths: RunPaths, record: Pick<PidRecord, 'pid' | 'socketFolder'>): string {
-  return record.socketFolder === null ? path.join(paths.terminalHostsDir, `${record.pid}.token`) : path.join(record.socketFolder, TOKEN_NAME);
-}
-
 async function removeFolderByNames(folder: string, socketName: string): Promise<void> {
   await fs.rm(path.join(folder, socketName), { force: true });
   await fs.rm(path.join(folder, TOKEN_NAME), { force: true });
@@ -167,7 +117,6 @@ export async function removeHostSocketFolder(folder: string): Promise<void> {
   });
 }
 
-const HOST_RECORD_NAME = /^([1-9][0-9]{0,14})\.json$/;
 // a terminal host's log and its rotated files (log-sink.ts), by the host's pid
 export const TERMINAL_HOST_LOG_FILE: RegExp = /^terminal-host-([1-9][0-9]{0,14})(?:\.[1-9])?\.log$/;
 
@@ -225,11 +174,6 @@ export async function removeHostFiles(paths: RunPaths, entry: HostRecordEntry): 
     throw err;
   }
   await removeHostSocketFolder(folder);
-}
-
-// POSIX: beside the socket; Windows: in the run folder.
-export function tokenPath(paths: RunPaths, record: Pick<PidRecord, 'socketFolder'>): string {
-  return record.socketFolder === null ? path.join(paths.runDir, TOKEN_NAME) : path.join(record.socketFolder, TOKEN_NAME);
 }
 
 export function pipeName(): string {
@@ -313,15 +257,6 @@ export async function readToken(file: string): Promise<Uint8Array> {
   const text = (await fs.readFile(file, 'utf8')).trim();
   if (!/^[0-9a-f]{64}$/.test(text)) throw new Error(`${file} does not hold a daemon token`);
   return Buffer.from(text, 'hex');
-}
-
-export function parsePidRecord(raw: unknown): PidRecord | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const value = raw as Record<string, unknown>;
-  const { version, pid, hostname, endpoint, socketFolder, updatedAt } = value;
-  if (typeof version !== 'string' || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || typeof endpoint !== 'string' || endpoint === '') return undefined;
-  if (!(socketFolder === null || (typeof socketFolder === 'string' && path.isAbsolute(socketFolder))) || typeof updatedAt !== 'number') return undefined;
-  return { version, pid, ...(typeof hostname === 'string' && hostname !== '' ? { hostname } : {}), endpoint, socketFolder, updatedAt };
 }
 
 // undefined: no pid file, or one that does not parse
@@ -420,7 +355,7 @@ export async function otherHostsInHome(paths: RunPaths, now: number = Date.now()
   const own = path.basename(paths.runDir);
   const hosts: string[] = [];
   for (const name of names) {
-    if (!name.startsWith('run-') || name === own) continue;
+    if (!name.startsWith(RUN_FOLDER_PREFIX) || name === own) continue;
     const file = path.join(paths.serverDir, name, PID_FILE);
     try {
       const stat = await fs.stat(file);

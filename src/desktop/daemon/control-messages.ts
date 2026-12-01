@@ -49,6 +49,8 @@ export interface RunsEvent {
   readonly runs: readonly Run[];
   // each pending damocles --wait's files, which hold a handOver idle; welcome.features lists runs.cliWaits
   readonly cliWaits?: readonly string[];
+  // the endpoint.execute requests clients hold open, which hold a handOver idle; welcome.features lists runs.modelRequests
+  readonly modelRequests?: number;
 }
 
 // listOwnRuns only: listRuns is frozen, so its Run never carries configuredProviders
@@ -451,7 +453,7 @@ export const CONTROL_TO_CLIENT: Tables<ControlToClient> = {
   events: {
     coreState: parseCoreState,
     clients: obj({ clients: arr(obj({ deviceName: displayText(MAX_DEVICE_NAME_CHARS), self: bool }), MAX_ITEMS) }),
-    runs: obj({ runs: arr(run, MAX_ITEMS), cliWaits: opt(arr(str(MAX_RUN_TITLE_CHARS), MAX_ITEMS)) }),
+    runs: obj({ runs: arr(run, MAX_ITEMS), cliWaits: opt(arr(str(MAX_RUN_TITLE_CHARS), MAX_ITEMS)), modelRequests: opt(count) }),
     removing: obj({ deviceName: displayText(MAX_DEVICE_NAME_CHARS) }),
     handingOver: obj({ deviceName: displayText(MAX_DEVICE_NAME_CHARS) }),
     'mirror.changed': obj({ projectKey: nonEmpty(MAX_PATH_CHARS) }),

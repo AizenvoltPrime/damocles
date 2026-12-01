@@ -31,6 +31,13 @@ const deepseekModel: ModelInfo = { value: 'deepseek-v4-pro', displayName: 'DeepS
 const anthropicModel: ModelInfo = { value: 'claude-opus-4-8', displayName: 'Opus', description: '' };
 const minimaxModel: ModelInfo = { value: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', description: '', piProvider: 'minimax' };
 const TOKEN_PLAN: ReadonlySet<string> = new Set(['minimax']);
+const unpricedUserModel: ModelInfo = {
+  value: 'lmstudio/qwen3-32b',
+  displayName: 'Qwen3 32B',
+  description: '',
+  origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+  pricing: 'unpriced',
+};
 
 function deps(overrides: Partial<AccountBillingDeps>): AccountBillingDeps {
   return {
@@ -162,6 +169,22 @@ describe('dollarBilled', () => {
     expect(dollarBilled(deps({ modelInfo: anthropicModel, claudeAuthMode: 'apikey', flatFeeKeyProviders: TOKEN_PLAN }))).toBe(true);
   });
 
+  it('never bills an unpriced user model in dollars and never reads the Claude auth mode for it', () => {
+    for (const claudeAuthMode of ['apikey', 'extra', 'allowance']) {
+      const local = deps({ modelValue: unpricedUserModel.value, modelInfo: unpricedUserModel, claudeAuthMode });
+      expect(dollarBilled(local)).toBe(false);
+      expect(buildAccountInfo(local)).toEqual({ model: unpricedUserModel.value, dollarBilled: false });
+      expect(subscriptionProvider(local)).toBeUndefined();
+      expect(apiKeySource(local)).not.toBe(claudeAuthMode);
+    }
+  });
+
+  // A built-in extra carries no flatFee of its own, so its provider decides, as for a template pin.
+  it.each(['github-copilot', 'kimi-coding'] as const)('bills an extra %s model flat, as its catalog models', (provider) => {
+    const extra: ModelInfo = { value: `${provider}/next`, displayName: 'Next', description: '', piProvider: provider, piModelId: 'next' };
+    expect(dollarBilled(deps({ modelValue: extra.value, modelInfo: extra, claudeAuthMode: 'apikey' }))).toBe(false);
+  });
+
   it('undefined modelInfo: billing classified purely from the Claude auth mode', () => {
     // No piProvider → isDollarBilled uses the credential label: apikey/extra are metered, allowance isn't.
     expect(dollarBilled(deps({ modelInfo: undefined, claudeAuthMode: 'apikey' }))).toBe(true);
@@ -170,8 +193,9 @@ describe('dollarBilled', () => {
 });
 
 describe('piModelDollarBilled', () => {
+  const lookup = (models: readonly ModelInfo[]) => (value: string) => models.find((m) => m.value === value);
   const billing = (over: Partial<ModelBillingDeps> = {}): ModelBillingDeps => ({
-    supportedModels: [openaiModel, stepfunModel, deepseekModel, anthropicModel, minimaxModel],
+    modelInfo: lookup([openaiModel, stepfunModel, deepseekModel, anthropicModel, minimaxModel]),
     claudeAuthMode: 'allowance',
     openai: { apiKey: true, chatgpt: false, codex: true } as OpenAIAuthStatus,
     preferApiKey: false,
@@ -224,7 +248,7 @@ describe('piModelDollarBilled', () => {
   // A Copilot entry's value is not its pi id, so billing must compare the pi id it resolves to.
   it('bills every GitHub Copilot model flat, by its pi id, while the same id on OpenAI bills as OpenAI does', () => {
     const copilot = DEFAULT_MODELS.filter((m) => m.piProvider === 'github-copilot');
-    const all = billing({ supportedModels: DEFAULT_MODELS });
+    const all = billing({ modelInfo: lookup(DEFAULT_MODELS) });
     expect(copilot).toHaveLength(8);
     for (const info of copilot) {
       expect(piModelDollarBilled({ provider: 'github-copilot', id: info.piModelId! }, all)).toBe(false);
@@ -236,7 +260,7 @@ describe('piModelDollarBilled', () => {
 
   // Copilot and Kimi Code bill a flat plan with every credential, so a template pin outside the catalog bills no dollars.
   it.each([['github-copilot', 'gpt-5-mini'], ['kimi-coding', 'kimi-k3-preview']])('bills a %s model outside the catalog flat', (provider, id) => {
-    const all = billing({ supportedModels: DEFAULT_MODELS });
+    const all = billing({ modelInfo: lookup(DEFAULT_MODELS) });
     expect(DEFAULT_MODELS.some((m) => m.piProvider === provider && (m.piModelId ?? m.value) === id)).toBe(false);
     expect(piModelDollarBilled({ provider, id }, all)).toBe(false);
   });
@@ -246,6 +270,14 @@ describe('piModelDollarBilled', () => {
     for (const provider of providers) {
       const models = DEFAULT_MODELS.filter((m) => m.piProvider === provider);
       expect([provider, providerBillsFlat(provider)]).toEqual([provider, models.every((m) => m.flatFee === true)]);
+    }
+  });
+
+  it('bills an unpriced user model flat whatever the Claude auth mode', () => {
+    const withUser = (claudeAuthMode: string) => billing({ modelInfo: lookup([...DEFAULT_MODELS, unpricedUserModel]), claudeAuthMode });
+    for (const mode of ['apikey', 'extra', 'allowance']) {
+      expect(piModelDollarBilled({ provider: 'lmstudio', id: 'qwen3-32b' }, withUser(mode))).toBe(false);
+      expect(modelDollarBilled(unpricedUserModel.value, withUser(mode))).toBe(false);
     }
   });
 
@@ -286,7 +318,7 @@ describe('piModelDollarBilled', () => {
       expect(result.wired.includes(provider)).toBe(preferApiKey);
       const flat = flatFeeKeyProviders(runtime);
       for (const model of providerModels) {
-        expect(piModelDollarBilled({ provider, id: model.value }, billing({ supportedModels: DEFAULT_MODELS, flatFeeKeyProviders: flat }))).toBe(metered);
+        expect(piModelDollarBilled({ provider, id: model.value }, billing({ modelInfo: lookup(DEFAULT_MODELS), flatFeeKeyProviders: flat }))).toBe(metered);
         expect(dollarBilled(deps({ modelValue: model.value, modelInfo: model, flatFeeKeyProviders: flat }))).toBe(metered);
       }
     }

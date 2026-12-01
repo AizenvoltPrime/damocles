@@ -39,6 +39,7 @@ const sentence = computed((): string => {
   }
   if (update.runningAgents > 0) return counted('hostUpdate.waiting', update.runningAgents, named);
   if (update.cliWaits) return counted('hostUpdate.waitingCliWaits', update.cliWaits, named);
+  if (update.modelRequests) return counted('hostUpdate.waitingModelRequests', update.modelRequests, named);
   const devices = update.otherDevices ?? 0;
   if (update.drainEndsAt !== undefined) return counted('hostUpdate.waitingDrain', devices, { ...named, time: clock.time(update.drainEndsAt) });
   if (terminalsHold(update)) return counted('hostUpdate.waitingTerminals', update.runningTerminals, named);
@@ -49,16 +50,20 @@ const sentence = computed((): string => {
 
 const deadline = computed(() => deadlineParts(props.update.required?.deadline ?? 0, clock, t));
 
-// What the sentence leaves out: a required one's agents, the pending damocles --wait requests, then the terminals a legacy
-// daemon closes, unless they alone hold it and the sentence named them.
+// What the sentence leaves out: a required one's agents, the pending damocles --wait requests, the open model requests, then
+// the terminals a legacy daemon closes, unless they alone hold it and the sentence named them.
 const tail = computed((): string => {
   const update = props.update;
   const parts: string[] = [];
   if (update.runningAgents > 0 && state.value === 'required') parts.push(counted('hostUpdate.requiredAgents', update.runningAgents));
   if (update.runningAgents > 0 && state.value === 'countdown') parts.push(counted('hostUpdate.countdownAgents', update.runningAgents));
   const waits = update.cliWaits ?? 0;
+  const listed = state.value !== 'switching' && state.value !== 'appOutdated';
   if (waits > 0 && state.value === 'countdown') parts.push(counted('hostUpdate.countdownCliWaits', waits));
-  else if (waits > 0 && state.value !== 'switching' && state.value !== 'appOutdated' && !(state.value === 'waiting' && update.runningAgents === 0)) parts.push(counted('hostUpdate.cliWaits', waits));
+  else if (waits > 0 && listed && !(state.value === 'waiting' && update.runningAgents === 0)) parts.push(counted('hostUpdate.cliWaits', waits));
+  const requests = update.modelRequests ?? 0;
+  if (requests > 0 && state.value === 'countdown') parts.push(counted('hostUpdate.countdownModelRequests', requests));
+  else if (requests > 0 && listed && !(state.value === 'waiting' && update.runningAgents === 0 && waits === 0)) parts.push(counted('hostUpdate.modelRequests', requests));
   const pending = update.phase === 'offer' || update.phase === 'waiting';
   const named = (state.value === 'offer' || state.value === 'waiting') && terminalsHold(update);
   if (pending && !named && !update.terminalsSurvive && update.runningTerminals > 0) parts.push(counted('hostUpdate.terminalsClose', update.runningTerminals));

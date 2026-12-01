@@ -10,8 +10,8 @@ import { fileRulePattern, loadPermissionsByPriority, PermissionRulesUnreadable, 
 import { personalFilesTrusted } from '../../worktrees/personal-config';
 import { READ_ONLY_TOOLS, ORCHESTRATION_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_READ, TOOL_GENERATE_IMAGE, TOOL_GREP, TOOL_GLOB, TOOL_LS, TOOL_WEB_FETCH, SHELL_TOOLS, FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
 import { isPlanFilePath } from '../../paths';
-import { canonicalPath, rememberedPathQueries, spelledPath } from '../../canonical-path';
-import { resolveReadPath, resolveToCwd } from '../../pi-session/tools/search-tools';
+import { canonicalPath, openedForms, pathOpenerOf, rememberedPathQueries, rememberedReads, spelledPath, type PathOpener, type PathQueries } from '../../canonical-path';
+import { resolveReadPath, resolveReadPathAsync, resolveToCwd, type ReadRuleCover } from '../../pi-session/tools/search-tools';
 import { MCP_TOOL_PREFIX } from '../../pi-session/mcp/naming';
 import { matchesToolPattern } from '../../pi-session/mcp/exposure';
 import { READ_MCP_RESOURCE, uriRuleCovers, type McpResourceRuleFilter } from '../mcp-resource-rule';
@@ -97,14 +97,33 @@ function memoized(resolve: (target: string) => string): (target: string) => stri
 interface PathResolvers {
   canonical: (target: string) => string;
   spelled: (target: string) => string;
+  /** The name pi's Read opens for a path (`resolveReadPath`). */
+  readPath: (target: string) => string;
   /** The call's own path is matched as written, with no file system call on it (`MatchRuleOptions.pathsAsWritten`). */
   targetAsWritten: boolean;
 }
 
-const pathResolvers = (targetAsWritten = false): PathResolvers => {
-  const queries = rememberedPathQueries();
-  return { canonical: memoized((target) => canonicalPath(target, queries)), spelled: memoized((target) => spelledPath(target, queries)), targetAsWritten };
-};
+const pathResolvers = (targetAsWritten = false, queries: PathQueries = rememberedPathQueries()): PathResolvers => ({
+  canonical: memoized((target) => canonicalPath(target, queries)),
+  spelled: memoized((target) => spelledPath(target, queries)),
+  readPath: memoized((target) => resolveReadPath(target, queries.exists)),
+  targetAsWritten,
+});
+
+/** The forms of a file a file rule matches: as requested, spelled as the file system stores it, and resolved through its links. */
+interface FileForms {
+  readonly requested: string;
+  readonly spelled: string;
+  readonly canonical: string;
+}
+
+/** The `!` patterns listed after a rule for the same tool, which carve paths out of it. */
+function carveOutsOf(ruleTool: string, later: readonly string[]): string[] {
+  return later.flatMap((rule) => {
+    const [, tool, carveOut] = rule.match(RULE_SHAPE) ?? [];
+    return tool === ruleTool && carveOut?.startsWith('!') ? [carveOut.slice(1)] : [];
+  });
+}
 
 export class EvaluatorManager {
   private state: PermissionState;
@@ -227,20 +246,59 @@ export class EvaluatorManager {
       return null;
     }
     const permissions = await this.getPermissions(this.trustedWorkspace(workspacePath));
-    return this.matchAgainstPatterns(toolName, input, permissions, mcpTool, options.pathsAsWritten === true, options.forgeProject);
+    // the call's paths and the rules' folders are read off the host thread
+    const [behavior = null] = await rememberedReads().settleInWaves([(queries) =>
+      this.matchAgainstPatterns(toolName, input, permissions, mcpTool, pathResolvers(options.pathsAsWritten === true, queries), options.forgeProject)]);
+    return behavior;
   }
 
   /**
-   * Whether a `Read` deny or ask rule covers a file a search lists or reads, for Grep and Glob to leave
-   * it out of a search rooted above it. Nothing is covered under YOLO.
+   * Whether a `Read` deny or ask rule covers a file a search lists or reads, for Grep and Glob to leave it out of a search
+   * rooted above it, as `matchRule` judges a Grep of the file, in each path a Win32 program may open for it (`openedForms`).
+   * Per search root, the rules' folders and the root's forms are read once off the host thread; a file the walk found below
+   * the root, which lists no link, then takes the root's forms with its own path below them, and only another file is read,
+   * off the thread too.
+   * Nothing is covered under YOLO.
    */
-  async readRuleFilter(workspacePath: string | null): Promise<(filePath: string) => boolean> {
-    if (this.bypassing()) return () => false;
+  async readRuleFilter(workspacePath: string | null): Promise<ReadRuleCover> {
+    if (this.bypassing()) return async () => async () => false;
     const permissions = await this.getPermissions(this.trustedWorkspace(workspacePath));
-    const resolvers = pathResolvers();
-    return (filePath) => permissions.some((file) =>
-      (['deny', 'ask'] as const).some((behavior) =>
-        file[behavior].some((rule, index, rules) => this.matchesPattern(TOOL_READ, { file_path: filePath }, rule, behavior, file.root, undefined, resolvers, rules.slice(index + 1)))));
+    return async (searchRoot) => {
+      const cwd = this.state.sessionCwd();
+      const root = path.resolve(searchRoot);
+      // one search's reads; a file's forms read here are as current as the walk that found it
+      const reads = rememberedReads();
+      const [tests = []] = await reads.settleInWaves([(queries) => {
+        const resolvers = pathResolvers(false, queries);
+        return permissions.flatMap((file) => (['deny', 'ask'] as const).flatMap((behavior) =>
+          file[behavior].flatMap((rule, index, rules) => this.readRuleTest(rule, behavior, file.root, resolvers, rules.slice(index + 1)) ?? [])));
+      }]);
+      if (tests.length === 0) return async () => false;
+      const [rootForms] = await reads.settleInWaves([(queries) => {
+        const resolvers = pathResolvers(false, queries);
+        return { spelled: resolvers.spelled(root), canonical: resolvers.canonical(root) };
+      }]);
+      const covers = (forms: FileForms): boolean => tests.some((test) => test(forms));
+      const read = async (file: string): Promise<boolean> => {
+        const requested = resolveToCwd(file, cwd);
+        const opened = await resolveReadPathAsync(requested);
+        const [forms] = await reads.settleInWaves([(queries) => {
+          const resolvers = pathResolvers(false, queries);
+          return { requested, spelled: resolvers.spelled(requested), canonical: resolvers.canonical(opened) };
+        }]);
+        return covers(forms!);
+      };
+      return async (file) => {
+        // ripgrep opens a name Win32 rewrites as another file, so each file it may open is judged
+        const opened = openedForms(path.resolve(file));
+        if (opened.length > 1) return (await Promise.all(opened.map(read))).includes(true);
+        const below = path.relative(root, file);
+        // a path resolveToCwd rewrites (a Unicode space) is matched as rewritten, which names another file
+        const listed = below !== '' && !path.isAbsolute(below) && below !== '..' && !below.startsWith(`..${path.sep}`) && resolveToCwd(file, cwd) === path.resolve(file);
+        if (!listed) return read(file);
+        return covers({ requested: path.resolve(file), spelled: path.join(rootForms!.spelled, below), canonical: path.join(rootForms!.canonical, below) });
+      };
+    };
   }
 
   /**
@@ -251,9 +309,12 @@ export class EvaluatorManager {
   async readAskCovers(toolName: string, input: Record<string, unknown>, workspacePath: string | null): Promise<boolean> {
     if (this.bypassing() || !READ_ASK_EDIT_TOOLS.has(toolName)) return false;
     const permissions = await this.getPermissions(this.trustedWorkspace(workspacePath));
-    const resolvers = pathResolvers();
-    return permissions.some((file) => file.ask.some((rule, index, rules) =>
-      rule.match(RULE_SHAPE)?.[1] === TOOL_READ && this.matchesPattern(toolName, input, rule, 'ask', file.root, undefined, resolvers, rules.slice(index + 1))));
+    const [covered = false] = await rememberedReads().settleInWaves([(queries) => {
+      const resolvers = pathResolvers(false, queries);
+      return permissions.some((file) => file.ask.some((rule, index, rules) =>
+        rule.match(RULE_SHAPE)?.[1] === TOOL_READ && this.matchesPattern(toolName, input, rule, 'ask', file.root, undefined, resolvers, rules.slice(index + 1))));
+    }]);
+    return covered;
   }
 
   /**
@@ -378,10 +439,9 @@ export class EvaluatorManager {
     input: Record<string, unknown>,
     permissionsByFile: FilePermissions[],
     mcpTool: McpToolIdentity | undefined,
-    pathsAsWritten: boolean,
+    resolvers: PathResolvers,
     forgeProject: string | undefined,
   ): PermissionBehavior | null {
-    const resolvers = pathResolvers(pathsAsWritten);
     for (const behavior of ['deny', 'ask', 'allow'] as PermissionBehavior[]) {
       for (const filePerms of permissionsByFile) {
         const rules = filePerms[behavior];
@@ -432,17 +492,14 @@ export class EvaluatorManager {
       if (forgeProject === undefined) return false;
       return behavior === 'allow' ? specifier.toLowerCase() === forgeProject.toLowerCase() : matchesToolPattern(specifier.toLowerCase(), forgeProject.toLowerCase());
     }
-    const carveOuts = later.flatMap((rule) => {
-      const [, tool, carveOut] = rule.match(RULE_SHAPE) ?? [];
-      return tool === ruleTool && carveOut?.startsWith('!') ? [carveOut.slice(1)] : [];
-    });
+    const carveOuts = carveOutsOf(ruleTool, later);
     if (searchRule) {
       return this.searchedPaths(toolName, input).some(({ target, contents }) =>
-        this.matchFileSpecifier(TOOL_READ, target, specifier, behavior, root, resolvers, carveOuts, contents));
+        this.matchFileSpecifier(TOOL_READ, target, specifier, behavior, root, resolvers, carveOuts, pathOpenerOf(toolName), contents));
     }
     if (toolName === TOOL_READ || EDIT_RULE_TOOLS.has(toolName)) {
       const filePath = typeof input['file_path'] === 'string' ? input['file_path'] : '';
-      return this.matchFileSpecifier(toolName, filePath, specifier, behavior, root, resolvers, carveOuts);
+      return this.matchFileSpecifier(toolName, filePath, specifier, behavior, root, resolvers, carveOuts, pathOpenerOf(toolName));
     }
     if (toolName === TOOL_WEB_FETCH) return matchesWebFetchSpecifier(ruleTool, specifier, input, behavior);
     return false;
@@ -483,7 +540,8 @@ export class EvaluatorManager {
    * rule never matches above its anchor. An allow rule needs both inside their cwd and matching there.
    * A deny or ask rule matches any form of either. `carveOuts` are the `!` patterns listed after this
    * rule for the same tool in the same list. `contents` matches the inside of the folder at `filePath`,
-   * so `secrets/**` covers a search of `secrets`. `root` is the folder a `/path` rule is relative to.
+   * so `secrets/**` covers a search of `secrets`. `root` is the folder a `/path` rule is relative to. Each path `opener` may open
+   * for the file is matched (`openedForms`): an allow rule must match every one, a deny or ask rule any.
    * See "File rules" in docs/invariants.md.
    */
   private matchFileSpecifier(
@@ -494,10 +552,47 @@ export class EvaluatorManager {
     root: string,
     resolvers: PathResolvers,
     carveOuts: string[],
+    opener: PathOpener,
     contents = false,
   ): boolean {
     // A `!` rule only carves paths out of the rules listed before it.
     if (!filePath || specifier.startsWith('!')) return false;
+    const test = this.fileRuleTest(specifier, behavior, root, resolvers, carveOuts, contents);
+    const formsOf = (requested: string): FileForms => ({
+      requested,
+      spelled: resolvers.targetAsWritten ? requested : resolvers.spelled(requested),
+      canonical: resolvers.targetAsWritten ? requested : resolvers.canonical(toolName === TOOL_READ ? resolvers.readPath(requested) : requested),
+    });
+    const opened = openedForms(resolveToCwd(filePath, this.state.sessionCwd()), opener).map((form) => formsOf(path.resolve(form)));
+    return behavior === 'allow' ? opened.every(test) : opened.some(test);
+  }
+
+  /**
+   * `matchesPattern` of a Read of a file as a test of the file's forms, for a search to judge each file it finds by path
+   * work alone: the cwd and the rule's folders are resolved now, and the test reads nothing. Undefined for a rule that
+   * covers no Read.
+   */
+  private readRuleTest(pattern: string, behavior: 'deny' | 'ask', root: string, resolvers: PathResolvers, later: readonly string[]): ((forms: FileForms) => boolean) | undefined {
+    const [, ruleTool = '', specifier] = pattern.match(RULE_SHAPE) ?? [];
+    if (pattern.startsWith(MCP_TOOL_PREFIX) || specifier === undefined || !namesTool(ruleTool, TOOL_READ)) {
+      return this.matchesPattern(TOOL_READ, {}, pattern, behavior, root, undefined, resolvers, later) ? () => true : undefined;
+    }
+    return this.fileRuleTest(specifier, behavior, root, resolvers, carveOutsOf(ruleTool, later), false);
+  }
+
+  /**
+   * `matchFileSpecifier`'s rule as a test of a file's forms. It resolves the cwd and the rule's folders when built; only an
+   * allow rule's test reads again, the cwd's forms.
+   */
+  private fileRuleTest(
+    specifier: string,
+    behavior: PermissionBehavior,
+    root: string,
+    resolvers: PathResolvers,
+    carveOuts: string[],
+    contents: boolean,
+  ): (forms: FileForms) => boolean {
+    if (specifier.startsWith('!')) return () => false;
     const cwd = this.state.sessionCwd();
 
     const windows = this.windowsPaths;
@@ -558,7 +653,10 @@ export class EvaluatorManager {
       views = [{ folder: base, pattern }, { folder: linked && resolvers.spelled(linked), pattern: rest }, { folder: linked && resolvers.canonical(linked), pattern: rest }];
     }
     const negations = anchor === 'cwd' ? carveOuts.map((carveOut) => `!${shaped(carveOut.replace(/^\.\//, ''))}`) : [];
-    const covers = ({ folder, pattern: glob }: View, target: string): boolean => {
+    const compiled = views.map((view) => ({ ...view, rules: usable ? ignore({ ignorecase: windows }).add([view.pattern, ...negations]) : undefined }));
+    // a deny or ask rule matches in any view, so a view repeating another's folder and pattern adds nothing
+    const distinct = [...new Map(compiled.map((view) => [`${view.folder}\0${view.pattern}`, view])).values()];
+    const covers = ({ folder, pattern: glob, rules }: (typeof compiled)[number], target: string): boolean => {
       const relative = under(folder, target);
       if (relative === null) return false;
       // A `:` is an NTFS stream, which can name another file or folder: it bars an allow, and deny and ask match without it.
@@ -566,22 +664,21 @@ export class EvaluatorManager {
       // A segment keeps its first character, so the path stays one node-ignore accepts (`::1` is an IPv6 UNC host).
       const plain = windows ? relative.replace(/(?<=[^/]):[^/]*/g, '') : relative;
       // An unusable pattern is read as the path it spells, where on Windows `\` separates folders.
-      if (!usable) return fold(plain) === fold(windows ? glob.replace(/\\/g, '/').replace(/^\/|\/+$/g, '') : glob.replace(/^\//, ''));
+      if (rules === undefined) return fold(plain) === fold(windows ? glob.replace(/\\/g, '/').replace(/^\/|\/+$/g, '') : glob.replace(/^\//, ''));
       if (plain === '') return false;
-      const rules = ignore({ ignorecase: windows }).add([glob, ...negations]);
       return contents ? rules.checkIgnore(`${plain}/`).ignored : rules.ignores(plain);
     };
 
-    const requested = resolveToCwd(filePath, cwd);
-    const spelled = resolvers.targetAsWritten ? requested : resolvers.spelled(requested);
-    const canonical = resolvers.targetAsWritten ? requested : resolvers.canonical(toolName === TOOL_READ ? resolveReadPath(requested) : requested);
-    if (behavior === 'allow') {
-      // Unresolved, the file it reaches is unknown, so no path proves it inside the cwd; a tool-wide allow rule still matches.
-      if (resolvers.targetAsWritten) return false;
-      if (under(resolvers.spelled(cwd), spelled) === null || under(resolvers.canonical(path.resolve(cwd)), canonical) === null) return false;
-      return covers(views[1]!, spelled) && covers(views[2]!, canonical);
-    }
-    return views.some((view) => [requested, spelled, canonical].some((target) => covers(view, target)));
+    return ({ requested, spelled, canonical }) => {
+      if (behavior === 'allow') {
+        // Unresolved, the file it reaches is unknown, so no path proves it inside the cwd; a tool-wide allow rule still matches.
+        if (resolvers.targetAsWritten) return false;
+        if (under(resolvers.spelled(cwd), spelled) === null || under(resolvers.canonical(path.resolve(cwd)), canonical) === null) return false;
+        return covers(compiled[1]!, spelled) && covers(compiled[2]!, canonical);
+      }
+      const targets = [...new Set([requested, spelled, canonical])];
+      return distinct.some((view) => targets.some((target) => covers(view, target)));
+    };
   }
 
   dispose(): void {

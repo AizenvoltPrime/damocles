@@ -34,6 +34,11 @@ function parseAuth(text: string, authPath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/** pi's sign-in file in `agentDir`, named as pi names it (`AuthStorage`). */
+export function authFilePath(agentDir: string): string {
+  return path.resolve(agentDir, 'auth.json');
+}
+
 /**
  * Parse `<agentDir>/auth.json` without taking pi's lock: on Windows each lock release leaves the lock directory
  * pending deletion, which fails pi's next `mkdir` of it with EPERM, and pi's writers retry EPERM only 5 times
@@ -44,7 +49,7 @@ function parseAuth(text: string, authPath: string): Record<string, unknown> {
 export function readAuthFile(agentDir: string, { lastGood = true }: { readonly lastGood?: boolean } = {}): Record<string, unknown> | undefined {
   const platform = installedPlatform();
   if (platform?.remote) return clientAuthFile(platform.remote);
-  const authPath = path.resolve(agentDir, 'auth.json');
+  const authPath = authFilePath(agentDir);
   if (!configLinkPolicy(agentConfigBases(agentDir))(authPath)) {
     noticeRefusedConfigRead(authPath, platform?.notifications);
     throw new ConfigReadRefused(authPath);

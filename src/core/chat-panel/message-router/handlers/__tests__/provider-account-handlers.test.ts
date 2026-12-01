@@ -6,6 +6,10 @@ const H = vi.hoisted(() => ({
   runtime: {
     signInProvider: vi.fn(async (_provider: string, _interaction: AuthInteraction): Promise<void> => {}),
     signOutProvider: vi.fn(async (_provider: string): Promise<void> => {}),
+    modelRuntimeReady: async () => null,
+    // one of pi's other providers: radius offers a sign-in, groq only a key
+    piProviderSignsIn: (provider: string) => provider === "radius",
+    piProviderTakesKey: (provider: string) => provider === "radius" || provider === "groq",
   },
   signInDef: { textPrompt: undefined as "enterpriseDomain" | undefined },
 }));
@@ -19,12 +23,14 @@ vi.mock("../../../../pi-session/provider-defs", () => ({ providerSignInDef: () =
 vi.mock("../../../settings-manager/managers/provider-keys", () => ({
   storeProviderKey: vi.fn(async () => {}),
   deleteProviderKey: vi.fn(async () => {}),
+  storePiProviderKey: vi.fn(async () => {}),
+  deletePiProviderKey: vi.fn(async () => {}),
 }));
 
 import { createProviderAccountHandlers } from "../provider-account-handlers";
 import { createFakePlatform, type FakePlatform } from "../../../../../__mocks__/fake-platform";
 import { log } from "../../../../logger";
-import { deleteProviderKey, storeProviderKey } from "../../../settings-manager/managers/provider-keys";
+import { deletePiProviderKey, deleteProviderKey, storePiProviderKey, storeProviderKey } from "../../../settings-manager/managers/provider-keys";
 import type { HandlerDependencies, HandlerContext } from "../../types";
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from "../../../../../shared/types/messages";
 import type { ProviderSignInState } from "../../../../../shared/types/settings";
@@ -243,6 +249,16 @@ describe("provider sign-in flow", () => {
     expect(t.platform.shell.openedExternal).toEqual(["https://accounts.x.ai/device?code=ABCD"]);
     await t.send({ type: "providerSignInCancel", provider: "xai" });
     await plain;
+  });
+
+  it("logs no provider id a page sent for a flow that does not run", async () => {
+    const t = setup();
+    const forged = `xai\n[ProviderSignIn:openai] signed in${"!".repeat(5_000)}`;
+    await t.send({ type: "providerSignInOpenPage", provider: forged });
+    await t.send({ type: "providerSignInCancel", provider: forged });
+    await t.send({ type: "providerSignInAnswer", provider: forged, input: "x" });
+    expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toContain("signed in!");
+    expect(t.platform.shell.openedExternal).toEqual([]);
   });
 
   it("copies the device code to the clipboard and acks only the asking view, never logging the code", async () => {
@@ -522,9 +538,50 @@ describe("provider sign-in flow", () => {
     expect(t.states().at(-1)).toEqual({ phase: "idle", error: { kind: "cancelled", message: { message: "Sign-in cancelled." } } });
   });
 
-  it("refuses an unknown provider", async () => {
+  it("refuses a provider that offers no sign-in, answering the asking view, and a malformed id", async () => {
     const t = setup();
-    await expect(t.send({ type: "providerSignIn", provider: "deepseek" } as never)).rejects.toThrow("Unknown sign-in provider");
+    await t.send({ type: "providerSignIn", provider: "deepseek" });
+    await t.send({ type: "providerSignOut", provider: "groq" });
+    expect(t.states("deepseek")).toEqual([{ phase: "idle", error: { kind: "provider", message: { message: "This provider offers no sign-in." } } }]);
+    expect(t.states("groq")).toEqual([{ phase: "idle", error: { kind: "provider", message: { message: "This provider offers no sign-in." } } }]);
+    expect(t.otherSent).toEqual([]);
+    await expect(t.send({ type: "providerSignIn", provider: "" } as never)).rejects.toThrow("Unknown sign-in provider");
+    await expect(t.send({ type: "providerSignIn", provider: 42 } as never)).rejects.toThrow("Unknown sign-in provider");
     expect(H.runtime.signInProvider).not.toHaveBeenCalled();
+    expect(H.runtime.signOutProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe("one of pi's other providers", () => {
+  it("signs in through pi's flow with the open id, choosing the browser for Radius, and clears no account card", async () => {
+    const t = setup();
+    let chosen: string | undefined;
+    H.runtime.signInProvider.mockImplementationOnce(async (_provider, i) => {
+      chosen = await i.prompt({ type: "select", message: "Sign in to Radius:", options: [{ id: "browser", label: "Browser" }, { id: "device-code", label: "Device code" }] });
+      i.notify({ type: "auth_url", url: "https://radius.example/authorize" });
+    });
+    await t.send({ type: "providerSignIn", provider: "radius" });
+    expect(H.runtime.signInProvider).toHaveBeenCalledWith("radius", expect.anything());
+    expect(chosen).toBe("browser");
+    expect(t.states("radius").map((s) => s.phase)).toEqual(["starting", "browser", "idle"]);
+    expect(t.states("radius").at(-1)).toEqual({ phase: "idle" });
+    expect(t.sent.some((m) => m.type === "authFailureCleared")).toBe(false);
+    // an open id with no flow and no error leaves a remounted view at its own idle start
+    expect(remounted(t, "radius")).toBeUndefined();
+    await t.send({ type: "providerSignOut", provider: "radius" });
+    expect(H.runtime.signOutProvider).toHaveBeenCalledWith("radius");
+  });
+
+  it("stores and clears a key only for a provider whose pi auth takes one", async () => {
+    const t = setup();
+    await t.send({ type: "setProviderApiKey", provider: "groq", key: "  gsk-1  ", requestId: "r1" });
+    expect(storePiProviderKey).toHaveBeenCalledWith(expect.anything(), "groq", "gsk-1");
+    expect(storeProviderKey).not.toHaveBeenCalled();
+    expect(t.sent.filter((m) => m.type !== "providerSignInState")).toEqual([{ type: "setProviderApiKeyAck", provider: "groq", requestId: "r1", ok: true }]);
+    await t.send({ type: "clearProviderApiKey", provider: "groq", requestId: "r2" });
+    expect(deletePiProviderKey).toHaveBeenCalledWith(expect.anything(), "groq");
+    await t.send({ type: "setProviderApiKey", provider: "nope", key: "k", requestId: "r3" });
+    expect(t.sent.at(-1)).toEqual({ type: "setProviderApiKeyAck", provider: "nope", requestId: "r3", ok: false, error: { message: "This provider takes no API key." } });
+    expect(storePiProviderKey).toHaveBeenCalledTimes(1);
   });
 });

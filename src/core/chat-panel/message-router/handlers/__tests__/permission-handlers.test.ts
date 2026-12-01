@@ -308,6 +308,53 @@ describe("approveEdit — saving an always-allow rule", () => {
 
     expect(syncRules).not.toHaveBeenCalled();
   });
+
+  describe("on a control-file prompt", () => {
+    const controlFile = { kind: "hooks" as const, path: "/home/.damocles/hooks.json", reason: l("This command writes to a file of commands that run on their own each time the agent uses a tool.") };
+    const controlCall = (toolUseID: string) => ({ ...shellCall(toolUseID), controlFile });
+    const COMMAND = { command: "echo x >> ~/.damocles/hooks.json" };
+
+    function controlSetup() {
+      syncRules.mockClear();
+      const state = new PermissionState();
+      state.workspacePath = "/folder-a";
+      const posted: ExtensionToWebviewMessage[] = [];
+      const manager = new ApprovalManager(state, { closeDiffView: async () => undefined } as unknown as DiffManager, () => (msg: ExtensionToWebviewMessage) => { posted.push(msg); });
+      const { deps, ctx } = setup();
+      const permissionHandler = { resolveApproval: manager.resolveApproval.bind(manager), savingPermissionRules: vi.fn() };
+      const answer = (toolUseId: string, updatedPermissions?: PermissionUpdate[]) => createPermissionHandlers(deps).approveEdit!(
+        { type: "approveEdit", toolUseId, approved: true, ...(updatedPermissions ? { updatedPermissions } : {}) } as never,
+        { ...ctx, permissionHandler } as unknown as HandlerContext,
+      );
+      const asked = () => posted.flatMap((msg) => (msg.type === "requestPermission" ? [[msg.toolUseId, msg.controlFile?.kind, msg.suggestions]] : []));
+      return { manager, permissionHandler, answer, asked };
+    }
+
+    it.each<[string, PermissionUpdate[]]>([
+      ["a rule", RULE],
+      ["a mode switch", [{ type: "setMode", mode: "acceptEdits", destination: "session" }]],
+    ])("applies a Yes carrying %s as a rejection and saves nothing", async (_label, updatedPermissions) => {
+      const { manager, permissionHandler, answer } = controlSetup();
+      const toolCall = manager.handleShellPermission("Bash", COMMAND, controlCall("t1"));
+
+      await answer("t1", updatedPermissions);
+
+      expect((await toolCall).behavior).toBe("deny");
+      expect(syncRules).not.toHaveBeenCalled();
+      expect(permissionHandler.savingPermissionRules).not.toHaveBeenCalled();
+    });
+
+    it("runs a plain Yes once, offers no rule, and the next call asks again", async () => {
+      const { manager, answer, asked } = controlSetup();
+      const first = manager.handleShellPermission("Bash", COMMAND, controlCall("t1"));
+      await answer("t1");
+      expect((await first).behavior).toBe("allow");
+
+      void manager.handleShellPermission("Bash", COMMAND, controlCall("t2"));
+      expect(asked()).toEqual([["t1", "hooks", undefined], ["t2", "hooks", undefined]]);
+      expect(syncRules).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("resolveDesignApproval", () => {

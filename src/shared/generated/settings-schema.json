@@ -283,8 +283,9 @@
       },
       "damocles.team.leadModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -312,7 +313,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for the team lead agent. Leave empty to use the active panel model."
+        "description": "Model for the team lead agent: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.leadEffort": {
         "type": "string",
@@ -330,8 +331,9 @@
       },
       "damocles.team.implementorModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -359,7 +361,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for implementor role specialists. Leave empty to use the active panel model."
+        "description": "Model for implementor role specialists: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.implementorEffort": {
         "type": "string",
@@ -377,8 +379,9 @@
       },
       "damocles.team.reviewerModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -406,7 +409,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for reviewer role specialists. Leave empty to use the active panel model."
+        "description": "Model for reviewer role specialists: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.reviewerEffort": {
         "type": "string",
@@ -702,8 +705,9 @@
       },
       "damocles.explore.model": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -731,7 +735,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for the Explore subagent. Default uses the small model of the chat's provider (Haiku 5.5, GPT-6 Luna, a key provider's own small model, or GitHub Copilot's Haiku 5.5 for a Copilot chat) at medium effort, and the chat's own model at the chat's effort when that small model is signed out, outside your plan or outside pi's enabledModels. A chosen model whose provider is signed out, which is outside your plan, or which is outside pi's enabledModels, makes Explore fail with an error naming this setting; it never falls back to another model. Applies from user settings only."
+        "description": "Model for the Explore subagent: a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Default. Default uses the small model of the chat's provider (Haiku 5.5, GPT-6 Luna, a key provider's own small model, or GitHub Copilot's Haiku 5.5 for a Copilot chat) at medium effort, and the chat's own model at the chat's effort when that small model is signed out, outside your plan or outside pi's enabledModels. A chosen model whose provider is signed out, which is outside your plan, or which is outside pi's enabledModels, makes Explore fail with an error naming this setting; it never falls back to another model. Applies from user settings only."
       },
       "damocles.explore.effort": {
         "type": "string",
@@ -749,8 +753,9 @@
       },
       "damocles.background.model": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -778,7 +783,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for background work: chat titles, memory extraction, profile summaries, query expansion, the memory quality audit and the desktop app's commit messages. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. A chosen model whose provider is signed out, or that is outside your plan, pauses that work; it never falls back to another provider. The memory merge and rerank judges follow Memory: Judge instead. Applies from user settings only."
+        "description": "Model for background work: chat titles, memory extraction, profile summaries, query expansion, the memory quality audit and the desktop app's commit messages. The value is a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. A chosen model whose provider is signed out, or that is outside your plan, pauses that work; it never falls back to another provider. The memory merge and rerank judges follow Memory: Judge instead. Applies from user settings only."
       },
       "damocles.background.effort": {
         "type": "string",
@@ -796,8 +801,9 @@
       },
       "damocles.memory.judge": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:jev-typesafe|jev-openrouter|gpt-6-luna-classifier|decision-1-copilot|claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a judge Damocles offers. Use a classifier such as jev-typesafe, a catalog model id such as claude-haiku-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "jev-typesafe",
           "jev-openrouter",
           "gpt-6-luna-classifier",
@@ -829,7 +835,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "What judges memory contradictions and reranks memories. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
+        "description": "What judges memory contradictions and reranks memories. The value is a classifier (jev-typesafe, jev-openrouter, gpt-6-luna-classifier or decision-1-copilot), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
       },
       "damocles.memory.judgeEffort": {
         "type": "string",
@@ -2174,8 +2180,9 @@
       },
       "damocles.team.leadModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -2203,7 +2210,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for the team lead agent. Leave empty to use the active panel model."
+        "description": "Model for the team lead agent: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.leadEffort": {
         "type": "string",
@@ -2221,8 +2228,9 @@
       },
       "damocles.team.implementorModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -2250,7 +2258,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for implementor role specialists. Leave empty to use the active panel model."
+        "description": "Model for implementor role specialists: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.implementorEffort": {
         "type": "string",
@@ -2268,8 +2276,9 @@
       },
       "damocles.team.reviewerModel": {
         "type": "string",
-        "enum": [
-          "",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
+        "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
@@ -2297,7 +2306,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "Model for reviewer role specialists. Leave empty to use the active panel model."
+        "description": "Model for reviewer role specialists: a catalog model id, or <provider>/<model> for a model added in Damocles. Leave empty to use the active panel model."
       },
       "damocles.team.reviewerEffort": {
         "type": "string",
@@ -2557,7 +2566,7 @@
         "not": {},
         "errorMessage": "damocles.explore.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.explore.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nModel for the Explore subagent. Default uses the small model of the chat's provider (Haiku 5.5, GPT-6 Luna, a key provider's own small model, or GitHub Copilot's Haiku 5.5 for a Copilot chat) at medium effort, and the chat's own model at the chat's effort when that small model is signed out, outside your plan or outside pi's enabledModels. A chosen model whose provider is signed out, which is outside your plan, or which is outside pi's enabledModels, makes Explore fail with an error naming this setting; it never falls back to another model. Applies from user settings only."
+        "description": "damocles.explore.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nModel for the Explore subagent: a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Default. Default uses the small model of the chat's provider (Haiku 5.5, GPT-6 Luna, a key provider's own small model, or GitHub Copilot's Haiku 5.5 for a Copilot chat) at medium effort, and the chat's own model at the chat's effort when that small model is signed out, outside your plan or outside pi's enabledModels. A chosen model whose provider is signed out, which is outside your plan, or which is outside pi's enabledModels, makes Explore fail with an error naming this setting; it never falls back to another model. Applies from user settings only."
       },
       "damocles.explore.effort": {
         "not": {},
@@ -2569,7 +2578,7 @@
         "not": {},
         "errorMessage": "damocles.background.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.background.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nModel for background work: chat titles, memory extraction, profile summaries, query expansion, the memory quality audit and the desktop app's commit messages. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. A chosen model whose provider is signed out, or that is outside your plan, pauses that work; it never falls back to another provider. The memory merge and rerank judges follow Memory: Judge instead. Applies from user settings only."
+        "description": "damocles.background.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nModel for background work: chat titles, memory extraction, profile summaries, query expansion, the memory quality audit and the desktop app's commit messages. The value is a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. A chosen model whose provider is signed out, or that is outside your plan, pauses that work; it never falls back to another provider. The memory merge and rerank judges follow Memory: Judge instead. Applies from user settings only."
       },
       "damocles.background.effort": {
         "not": {},
@@ -2581,7 +2590,7 @@
         "not": {},
         "errorMessage": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nWhat judges memory contradictions and reranks memories. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
+        "description": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nWhat judges memory contradictions and reranks memories. The value is a classifier (jev-typesafe, jev-openrouter, gpt-6-luna-classifier or decision-1-copilot), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
       },
       "damocles.memory.judgeEffort": {
         "not": {},

@@ -3,7 +3,7 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent';
 import type { BrokerAnswer, HeldAuthEntry } from '../../../shared/remote-user';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
@@ -80,6 +80,22 @@ async function anthropicStub(held: number) {
   return { seen, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }
 
+const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
+
+/**
+ * Sends every request to Anthropic's address to `url`. A daemon's core drops each built-in provider's address from the host's
+ * models.json (docs/invariants.md "Entries under a built-in provider id"), so no host file can point pi's transport at a stub.
+ */
+function routeAnthropicTo(url: string): void {
+  const real = globalThis.fetch;
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const target = input instanceof Request ? input.url : String(input);
+    if (!target.startsWith(`${ANTHROPIC_ORIGIN}/`)) return real(input, init);
+    const routed = url + target.slice(ANTHROPIC_ORIGIN.length);
+    return input instanceof Request ? real(new Request(routed, input), init) : real(routed, init);
+  });
+}
+
 describe('a daemon\'s core bills each Claude request as the client it runs for chose', () => {
   const dirs: string[] = [];
   const sessions: AgentSession[] = [];
@@ -91,6 +107,7 @@ describe('a daemon\'s core bills each Claude request as the client it runs for c
   };
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     for (const session of sessions.splice(0)) session.dispose();
     await PiRuntime.disposeInstance();
     installPlatform(createFakePlatform());
@@ -108,7 +125,7 @@ describe('a daemon\'s core bills each Claude request as the client it runs for c
     const appRoot = tempDir('damocles-allowance-app-');
     writePlugin(path.join(appRoot, 'dist', 'subscription-plugin'), bundled);
     const agentDir = tempDir('damocles-allowance-agent-');
-    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { anthropic: { baseUrl: stub.url } } }));
+    routeAnthropicTo(stub.url);
     fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: [SUBSCRIPTION_SOURCE] }));
     writePlugin(path.join(agentDir, 'git', 'github.com', 'gotgenes', 'pi-anthropic-auth'), plugin('host-copy'));
     const host = createFakeRemoteHost(async (_provider, clientId): Promise<BrokerAnswer> => ({ type: 'oauth', access: `sk-ant-oat01-${clientId}`, expiresIn: HOUR, refresh: '' }));

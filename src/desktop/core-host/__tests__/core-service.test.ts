@@ -32,6 +32,7 @@ const H = vi.hoisted(() => ({
   // each release main asked of the remote chats' browser relay, and the browser setting the relay reads
   browserReleases: [] as unknown[][],
   browserEnabled: undefined as (() => boolean) | undefined,
+  catalogRows: [] as unknown[],
 }));
 
 // a context's page calls, recorded under its authority
@@ -77,6 +78,11 @@ vi.mock('../../../core/workspace-folders/folder-registry', () => ({ settingsFold
 vi.mock('../../../core/pi-session/pi-runtime', () => ({
   PiRuntime: {
     exists: true,
+    unlessRetired: () => ({
+      userProviderIds: () => new Set(['lab']),
+      userModelInfos: () => [{ value: 'lab/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lab', providerName: 'Lab' } }],
+      modelInfoFor: (value: string) => (value === 'lab/qwen3-32b' ? { value, displayName: 'Qwen3 32B', description: '' } : undefined),
+    }),
     onClientAuthChange: (listener: () => void) => {
       H.clientAuthListeners.push(listener);
       return () => undefined;
@@ -123,7 +129,7 @@ vi.mock('../../../core/chat-panel', () => {
     ChatPanelProvider: class {
       getPanelManager = () => panelManager;
       getFolderRegistry = () => ({ onDidChange: none, onDidChangeOwned: none, defaultTarget: () => target, targets: () => [target], ownedFolders: () => [], branchOf: () => undefined });
-      getSessionCatalog = () => ({ onDidChange: none });
+      getSessionCatalog = () => ({ onDidChange: none, list: async () => H.catalogRows, search: async () => H.catalogRows });
       getWebviewPrompts = () => ({});
       getVoiceService = () => ({});
       getBrowserService = () => ({ holdsPages: (chat: unknown) => H.holdsPages(chat), ...browserOf('local') });
@@ -133,6 +139,11 @@ vi.mock('../../../core/chat-panel', () => {
         H.relayedMcpListeners.push(listener);
         return { dispose: () => undefined };
       };
+      onClientModelsSourceChange = () => ({ dispose: () => undefined });
+      clientModelsSource = async () => ({ definitions: [], builtinEntries: [], shown: {} });
+      setHostModelVerdicts = () => undefined;
+      setModelHosts = () => undefined;
+      locatedUserModels = async () => [];
       runRelayedMcp = (request: unknown, signal?: AbortSignal) => {
         H.relayedRuns.push({ request, signal });
         return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('stopped'))));
@@ -247,6 +258,17 @@ function start(teardown: () => Promise<void> = async () => void H.order.push('te
     },
   };
 }
+
+describe('the chat list', () => {
+  it("names each listed chat's recorded model as the model lists do, a user model's included", async () => {
+    const { main } = start();
+    const row = (provider: string, id: string) => ({ id: `${provider}-${id}`, timestamp: 0, preview: '', messageCount: 1, model: { provider, id } });
+    H.catalogRows = [row('lab', 'qwen3-32b'), row('elsewhere', 'm')];
+    const named = [{ ...row('lab', 'qwen3-32b'), model: { provider: 'lab', id: 'qwen3-32b', name: 'Qwen3 32B' } }, row('elsewhere', 'm')];
+    expect(await main.request('catalog.list', { projectKey: '/p', complete: false })).toEqual(named);
+    expect(await main.request('catalog.search', { projectKey: '/p', query: 'q' })).toEqual(named);
+  });
+});
 
 describe('core.shutdown', () => {
   it('disposes the engine, then core\'s services, then lands core\'s config writes and its logs', async () => {
@@ -480,6 +502,21 @@ describe('a remote chat\'s relayed MCP request on this computer\'s core', () => 
       stop.abort();
       await vi.waitFor(() => expect(H.relayedRuns[index]!.signal?.aborted).toBe(true));
     }
+  });
+});
+
+describe('this computer\'s own model requests', () => {
+  it('are served by this computer\'s core and by no daemon\'s core', async () => {
+    const calls = [
+      ['user.models.source', {}],
+      ['user.models.hostVerdicts', { hostId: 'h1' }],
+      ['user.models.hosts', { hosts: [] }],
+      ['user.models.located', {}],
+    ] as const;
+    const local = start().main;
+    for (const [method, params] of calls) await expect((local.request as (name: string, value: unknown) => Promise<unknown>)(method, params)).resolves.not.toThrow();
+    const daemons = start(undefined, { hostId: 'h', clients: { onDidChange: () => ({ dispose: () => undefined }) } }).main;
+    for (const [method, params] of calls) await expect((daemons.request as (name: string, value: unknown) => Promise<unknown>)(method, params), method).rejects.toThrow();
   });
 });
 

@@ -535,6 +535,7 @@ export class SearchHost {
     if (result.bufferWarning === 'timedOut') return { kind: 'error', text: this.deps.t('Matching the open editors took too long, so they were not searched.') };
     if (result.bufferWarning === 'unsupportedRegex') return { kind: 'error', text: this.deps.t('The open editors were not searched: this regular expression works only in ripgrep.') };
     if (result.linksNotSearched !== undefined) return { kind: 'error', text: result.linksNotSearched };
+    if (result.openedElsewhere) return { kind: 'error', text: this.deps.t('Some files were not searched, since Windows programs open their names as other files: a name ending in a dot or a space, or a device name such as NUL.') };
     return undefined;
   }
 

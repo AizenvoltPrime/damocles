@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createFakePlatform } from '../../../../__mocks__/fake-platform';
@@ -13,6 +13,8 @@ import { errorTextOf } from '../../../l10n';
 import type { HandlerContext } from '../../message-router/types';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../../../shared/types/messages';
 import type { FolderTarget } from '../../../workspace-folders/folder-registry';
+import type { ModelInfo } from '../../../../shared/types/settings';
+import { PiRuntime } from '../../../pi-session/pi-runtime';
 
 const A = '/ws/a';
 const folderA = { path: A };
@@ -467,6 +469,71 @@ describe('Explore model setters', () => {
     expect(await sent({ 'damocles.explore.model': 'step-3.7-flash', 'damocles.explore.effort': 'high' })).toStrictEqual({ model: 'step-5-preview', effort: 'high' });
     expect(await sent({ 'damocles.explore.model': 'step-5-preview', 'damocles.explore.effort': 'max' })).toStrictEqual({ model: 'step-5-preview', effort: null });
     expect(await sent({ 'damocles.explore.model': 'gpt-6-luna', 'damocles.explore.effort': 'none' })).toStrictEqual({ model: 'gpt-6-luna', effort: null });
+  });
+});
+
+describe('a user model in the Explore, Background, memory-judge and team role setters', () => {
+  const QWEN: ModelInfo = {
+    value: 'lmstudio/qwen3-32b',
+    displayName: 'Qwen3 32B',
+    description: '',
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'high'],
+    origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio', preset: 'lmstudio' },
+    pricing: 'unpriced',
+  };
+  // the memory judge's choice list reads the user models, the other setters `modelInfo`, which adds the catalog
+  beforeEach(() => {
+    vi.spyOn(PiRuntime, 'currentUserModels').mockReturnValue([QWEN]);
+    const catalog = PiRuntime.modelInfo.bind(PiRuntime);
+    vi.spyOn(PiRuntime, 'modelInfo').mockImplementation((value) => (value === QWEN.value ? QWEN : catalog(value)));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('saves a listed user model with an effort it offers, and refuses one it does not offer', async () => {
+    const { platform, manager } = setup();
+    const explore = new ExploreManager(platform);
+    await explore.setModel(QWEN.value);
+    await explore.setEffort('high');
+    await expect(explore.setEffort('max')).rejects.toThrow(/not supported/);
+    await manager.handleSetBackgroundModel(QWEN.value);
+    await manager.handleSetBackgroundEffort('low');
+    await manager.handleSetMemoryJudge(QWEN.value);
+    await manager.handleSetMemoryJudgeEffort('high');
+    await manager.handleSetTeamRoleModel('reviewer', QWEN.value, undefined);
+    await manager.handleSetTeamRoleEffort('reviewer', 'high', undefined);
+    expect(['damocles.explore.model', 'damocles.explore.effort', 'damocles.background.model', 'damocles.background.effort', 'damocles.memory.judge', 'damocles.memory.judgeEffort', 'damocles.team.reviewerModel', 'damocles.team.reviewerEffort']
+      .map((key) => platform.settings.get(key))).toStrictEqual([QWEN.value, 'high', QWEN.value, 'low', QWEN.value, 'high', QWEN.value, 'high']);
+  });
+
+  it('refuses a user model value the published list does not hold', async () => {
+    const { platform, manager } = setup();
+    await expect(new ExploreManager(platform).setModel('lmstudio/gone')).rejects.toThrow(/not a known model/);
+    await expect(manager.handleSetBackgroundModel('lmstudio/gone')).rejects.toThrow(/not a known model/);
+    await expect(manager.handleSetMemoryJudge('lmstudio/gone')).rejects.toThrow(/not a known memory judge/);
+    await expect(manager.handleSetTeamRoleModel('lead', 'lmstudio/gone', undefined)).rejects.toThrow(/not a known model/);
+    expect(['damocles.explore.model', 'damocles.background.model', 'damocles.memory.judge', 'damocles.team.leadModel'].map((key) => platform.settings.inspect(key)))
+      .toStrictEqual([{}, {}, {}, {}]);
+  });
+
+  it('sends the stored user model pairs with their efforts, and drops an effort the model does not offer', async () => {
+    const permissionHandler = { getPermissionMode: () => 'default', getDangerouslySkipPermissions: () => false } as never;
+    const posted: ExtensionToWebviewMessage[] = [];
+    const user = {
+      'damocles.explore.model': QWEN.value, 'damocles.explore.effort': 'high',
+      'damocles.background.model': QWEN.value, 'damocles.background.effort': 'max',
+      'damocles.memory.judge': QWEN.value, 'damocles.memory.judgeEffort': 'low',
+    };
+    await new ConfigManager((_host, message) => posted.push(message), createFakePlatform({ settings: { user } })).sendCurrentSettings({} as never, permissionHandler, folderA);
+    const update = posted.find((m) => m.type === 'settingsUpdate');
+    const settings = update?.type === 'settingsUpdate' ? update.settings : undefined;
+    expect([settings?.explore, settings?.background, settings?.judge]).toStrictEqual([
+      { model: QWEN.value, effort: 'high' },
+      { model: QWEN.value, effort: null },
+      { choice: QWEN.value, effort: 'low' },
+    ]);
   });
 });
 

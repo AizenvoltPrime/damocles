@@ -15,6 +15,11 @@ vi.mock('../../dos-devices', async (importOriginal) => {
       if (answer instanceof Error) throw answer;
       return answer ?? actual.queryDosDevice(name);
     },
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => {
+      const answer = dosDevices.get(name);
+      if (answer instanceof Error) throw answer;
+      return answer ?? actual.queryDosDeviceLater(name);
+    },
   };
 });
 

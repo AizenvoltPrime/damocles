@@ -8,6 +8,7 @@ import type { ModelInfo } from '../../shared/types/settings';
 import type { LocalizedText } from '../../shared/localized-text';
 import { TOOL_READ, TOOL_GREP, TOOL_GLOB, TOOL_LS, LIVE_OUTPUT_TOOLS } from '../../shared/tool-names';
 import { mapPiToolName, normalizeToolInput, normalizeToolDetails } from './tool-normalization';
+import { withControlFileBlock } from './control-file-blocks';
 import { detectCacheMiss, isCacheMissSignificant } from './cache-stats';
 import { joinResultText, resultImageCount } from './tool-result-text';
 import { partialResultText } from './known-secret-masking';
@@ -948,7 +949,7 @@ export class PiStreamAdapter {
     this._tools.delete(toolCallId);
     const toolName = mapPiToolName(piName);
     const details = (result as { details?: unknown } | undefined)?.details;
-    const metadata = details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined;
+    const metadata = withControlFileBlock(this.deps.sessionId(), toolCallId, details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined);
     const ended = this.toolEndMessages(toolCallId, toolName, result, isError, metadata, durationMs);
     this._unstoredResults.set(toolCallId, ended);
     for (const message of ended) this.emit(message);

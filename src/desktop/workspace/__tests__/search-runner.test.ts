@@ -55,6 +55,25 @@ const pathOf = (event: RgEvent): string => (event.data['path'] as { text: string
 const matchedFiles = (events: readonly RgEvent[]): string[] => [...new Set(events.filter((event) => event.type === 'match').map(pathOf))].sort();
 
 describe('the search runner', () => {
+  // rg given `x.` opens `x`, as `canonical-path.opened-forms.test.ts` shows, so its match would show under the other name
+  it.runIf(process.platform === 'win32')('leaves out a file whose name a Win32 program opens as another file, and says so', async () => {
+    const decoys = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-search-runner-decoys-')));
+    try {
+      const verbatim = (relative: string): string => `\\\\?\\${path.join(decoys, relative)}`;
+      fs.writeFileSync(path.join(decoys, 'x'), 'needle in x\n');
+      fs.writeFileSync(verbatim('x.'), 'only x. here\n');
+      fs.mkdirSync(path.join(decoys, 'd'));
+      fs.writeFileSync(path.join(decoys, 'd', 'f.txt'), 'needle in d\n');
+      fs.mkdirSync(verbatim('d.'));
+      fs.writeFileSync(verbatim('d./f.txt'), 'only d. here\n');
+      const { events, end } = await search({}, decoys);
+      expect(matchedFiles(events)).toEqual(['d/f.txt', 'x']);
+      expect(end).toEqual({ code: 0, stderr: '', openedElsewhere: true });
+    } finally {
+      fs.rmSync(`\\\\?\\${decoys}`, { recursive: true, force: true });
+    }
+  });
+
   it('drops an event past its event bound unread and tells the sink, and searches on', async () => {
     const { events, dropped, end } = await search({ maxEventBytes: 1024 });
     expect(dropped).toBe(1);

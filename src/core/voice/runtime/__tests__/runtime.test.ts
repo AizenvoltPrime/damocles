@@ -1,8 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { REPO_ROOT } from "../../../../__mocks__/source-tree";
 import { INSTALL_SIZE_BYTES } from "../install-sizes";
+import { VOICE_LOCK_DIR } from "../runtime-locks";
 import { checkDiskSpace } from "../../../disk-space";
 import {
   VoiceRuntimeInstaller,
@@ -66,12 +68,8 @@ describe("checkDiskSpace", () => {
   });
 });
 
-/** A requirements file the install finds, which it checks before it changes anything. */
-async function requirementsIn(dir: string): Promise<string> {
-  const file = join(dir, "requirements.txt");
-  await writeFile(file, "");
-  return file;
-}
+/** The committed locks, which the install checks before it changes anything. */
+const lockDir = join(REPO_ROOT, VOICE_LOCK_DIR);
 
 describe("VoiceRuntimeInstaller — smoke-check error path", () => {
   let tmp: string;
@@ -102,7 +100,7 @@ describe("VoiceRuntimeInstaller — smoke-check error path", () => {
       new Error("network blocked in unit test"),
     );
     try {
-      const result = await installer.installAll({ onProgress: () => {}, allowInstall: true, requirementsFile: await requirementsIn(tmp) });
+      const result = await installer.installAll({ onProgress: () => {}, allowInstall: true, lockDir });
       expect(result.ok).toBe(false);
       expect(result.errorMessage && englishText(result.errorMessage)).toMatch(/network|download|smoke check/i);
     } finally {
@@ -188,7 +186,7 @@ describe("VoiceRuntimeInstaller — disk space", () => {
       vi.spyOn(installer, "detectDevice").mockResolvedValue(CPU_NO_SMI);
       const GiB = 1024 * 1024 * 1024;
       vi.spyOn(installer, "checkDisk").mockResolvedValue({ ok: false, freeBytes: 1.24 * GiB, requiredBytes: 12.34 * GiB });
-      const result = await installer.installAll({ allowInstall: true, onProgress: () => {}, requirementsFile: await requirementsIn(tmp) });
+      const result = await installer.installAll({ allowInstall: true, onProgress: () => {}, lockDir });
       expect(result.errorMessage?.args).toEqual([{ number: 12.3 }, tmp, { number: 1.2 }]);
     } finally {
       await rm(tmp, { recursive: true, force: true });

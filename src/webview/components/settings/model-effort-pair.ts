@@ -1,6 +1,8 @@
 import { computed, type ComputedRef } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { DEFAULT_MODELS, ROLE_EFFORT_LEVELS } from '@shared/types/constants';
+import { storeToRefs } from 'pinia';
+import { ROLE_EFFORT_LEVELS } from '@shared/types/constants';
+import { useSettingsStore } from '@/stores/useSettingsStore';
 import type { WebviewToExtensionMessage } from '@shared/types/messages';
 import type { EffortLevel } from '@shared/types/settings';
 import type { SelectOption } from './controls/SettingSelect.vue';
@@ -40,11 +42,12 @@ export interface ModelEffortPair {
 export function useModelEffortPair(options: ModelEffortPairOptions): ModelEffortPair {
   const { t } = useI18n();
   const write = useSettingWrite();
+  const { availableModels } = storeToRefs(useSettingsStore());
 
   const modelValue = computed(() => options.read().model || UNSET_OPTION);
   const effortValue = computed(() => options.read().effort ?? UNSET_OPTION);
   const effortChoices = computed<SelectOption<string>[]>(() => {
-    const supported = DEFAULT_MODELS.find((model) => model.value === options.read().model)?.supportedEffortLevels ?? [];
+    const supported = availableModels.value.find((model) => model.value === options.read().model)?.supportedEffortLevels ?? [];
     const levels = supported.filter((level) => ROLE_EFFORT_LEVELS.includes(level));
     return levels.length === 0 ? [] : [{ value: UNSET_OPTION, label: options.effortUnsetLabel() }, ...effortOptions(levels, t)];
   });
@@ -64,7 +67,7 @@ export function useModelEffortPair(options: ModelEffortPairOptions): ModelEffort
   function setModel(value: string): void {
     const model = value === UNSET_OPTION ? '' : value;
     const { effort } = options.read();
-    const keepsEffort = effort !== null && ROLE_EFFORT_LEVELS.includes(effort) && supportsEffort(model, effort);
+    const keepsEffort = effort !== null && ROLE_EFFORT_LEVELS.includes(effort) && supportsEffort(model, effort, availableModels.value);
     set(keepsEffort ? { model } : { model, effort: null }, options.modelKey, options.modelMessage(model));
   }
 

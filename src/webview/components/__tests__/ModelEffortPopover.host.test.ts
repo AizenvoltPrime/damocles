@@ -14,7 +14,7 @@ const page = vi.hoisted(() => {
   return state;
 });
 
-vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage: vi.fn() }) }));
+vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage: vi.fn(), onMessage: () => () => undefined }) }));
 
 window.damoclesBridge = {
   postMessage: vi.fn(),
@@ -30,6 +30,7 @@ window.damoclesBridge = {
   onHostNames: () => () => undefined,
   getOffline: () => undefined,
   hostAction: () => undefined,
+  connectHost: async () => ({ ok: true }),
   getConnection: () => undefined,
   onConnection: () => () => undefined,
   allowYolo: async () => false,
@@ -70,9 +71,9 @@ describe('the model menu of a remote chat whose host runs some models on its own
     i18n.global.locale.value = 'en';
   });
 
-  it('groups the user\'s sign-in and the host\'s environment, each named as this computer names them, with the host model\'s hint', async () => {
+  it('groups what runs through this computer and the host\'s environment, the host named as this computer names it, with the host model\'s hint', async () => {
     await openMenu([OPUS, GPT, HOSTED]);
-    expect(heads()).toEqual([['client', 'Your sign-in · ALEXIOS-PC'], ['host', 'prod-1\'s environment']]);
+    expect(heads()).toEqual([['client', 'Through your computer'], ['host', 'prod-1\'s environment']]);
     expect(optionsIn('client')).toEqual(['Claude Opus', 'GPT-6']);
     expect(optionsIn('host')).toEqual(['GPT-6 mini']);
     const hints = [...document.body.querySelectorAll('[data-testid="composer-model-hint"]')].map((hint) => hint.textContent?.trim());
@@ -85,7 +86,7 @@ describe('the model menu of a remote chat whose host runs some models on its own
     await openMenu([OPUS, HOSTED]);
     page.listener?.({ hostId: 'h1', name: 'staging', computer: 'ALEXIOS-PC' });
     await nextTick();
-    expect(heads()).toEqual([['client', 'Your sign-in · ALEXIOS-PC'], ['host', 'staging\'s environment']]);
+    expect(heads()).toEqual([['client', 'Through your computer'], ['host', 'staging\'s environment']]);
     expect(document.body.querySelector('[data-testid="composer-model-hint"]')?.textContent?.trim()).toBe('Uses staging\'s OpenAI credentials. Spend counts under staging.');
     page.listener?.({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC' });
   });
@@ -100,6 +101,6 @@ describe('the model menu of a remote chat whose host runs some models on its own
   it('says it in Greek', async () => {
     i18n.global.locale.value = 'el';
     await openMenu([OPUS, HOSTED]);
-    expect(heads()).toEqual([['client', 'Η σύνδεσή σας · ALEXIOS-PC'], ['host', 'Περιβάλλον του prod-1']]);
+    expect(heads()).toEqual([['client', 'Μέσω του υπολογιστή σας'], ['host', 'Περιβάλλον του prod-1']]);
   });
 });

@@ -1,4 +1,5 @@
-// The settings modal's sections in nav order. Main validates openAppSettings and the overlay settings request against this list.
+// The settings modal's sections in nav order. Main validates openAppSettings and the overlay settings request against this list, and
+// VS Code the damocles.openSettings command's argument.
 export const SETTINGS_SECTION_IDS = [
   'chat',
   'defaults',
@@ -28,8 +29,17 @@ export const KEY_PROVIDER_IDS = ['deepseek', 'stepfun', 'minimax', 'xai', 'kimi-
 
 export type KeyProviderId = (typeof KEY_PROVIDER_IDS)[number];
 
-/** Where pi's credential for a key provider comes from when Damocles did not apply it: an environment variable, or pi's own models.json or auth.json. */
-export type ExternalKeySource = 'environment' | 'piConfig';
+/**
+ * Where pi's credential for a provider comes from when Damocles did not apply it: an environment variable, pi's own models.json
+ * or auth.json, or the computer's AWS or Google Cloud credentials.
+ */
+export type ExternalKeySource = 'environment' | 'piConfig' | 'ambient';
+
+/**
+ * One of pi's built-in providers outside the account rows; core checks it against pi's providers before any auth change. pi's
+ * ids are known only at run time, so a union with this type is `string` and checks no spelling.
+ */
+export type PiProviderId = string;
 
 /** Which credential pi uses for a provider: a stored sign-in, the key saved in Damocles, an external key, or none. */
 export type ProviderCredentialActive = 'signIn' | 'apiKey' | 'external' | 'none';
@@ -91,6 +101,8 @@ export function accountSignsIn(account: SettingsAccountId): boolean {
 export interface SettingsTarget {
   readonly section?: SettingsSectionId;
   readonly account?: SettingsAccountId;
+  // a Models & accounts sub-page in formatAccountsSubPage form (src/shared/user-models.ts)
+  readonly subPage?: string;
   // a version of the desktop release index; only main sets it
   readonly release?: string;
   // a saved host's id for the Remote hosts section; only main sets it, after checking the host store

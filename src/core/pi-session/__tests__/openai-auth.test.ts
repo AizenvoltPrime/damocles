@@ -66,6 +66,11 @@ function makeServices(agentDir: string) {
     runtimeKeys,
     stream: vi.fn(),
     streamSimple: vi.fn(),
+    streamDeferred: vi.fn(),
+    fetchDeferred: vi.fn(),
+    cancelDeferred: vi.fn(),
+    generateImages: vi.fn(),
+    classify: vi.fn(),
     settleCredentialWrites: async () => undefined,
     login: vi.fn(async (provider: string, type: 'oauth' | 'api_key', interaction: AuthInteraction, _options?: { getDeviceId?: () => string }) => {
       const state = readState();

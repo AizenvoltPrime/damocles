@@ -452,11 +452,16 @@ describe.runIf(process.platform === 'win32')('config reads and writes under the 
       hostPolicy: () => ({ allowBypass: false }),
       savedHost: () => true,
       engineHalted: () => false,
+      hostIdOf: () => undefined,
+      hostVerdicts: async () => undefined,
+      endpointHost: () => undefined,
+      relayed: async () => undefined,
+      relayToken: async () => ({ type: 'none' }),
       local: { mcpServers: async () => [] } as unknown as LocalUserScope,
       log: (line) => lines.push(line),
     });
     await relays.userChanged();
-    const mirrors = await relays.attach(() => undefined, 'ssh+h1', false, FEATURES).mirrors;
+    const mirrors = await relays.attach(() => undefined, 'ssh+h1', false, FEATURES, { hostId: 'h1', attachId: 'a'.repeat(32) }).mirrors;
     const file = path.join(home, '.claude', 'settings.local.json');
     expect(mirrors.clientUser).toMatchObject({ permissionRules: [], unreadable: { file, reason: { message: 'it links to a network share or WSL path' } } });
     expect(lines).toContain(`[remote] ${file} could not be read (it links to a network share or WSL path); it was never read, so remote chats cannot know its rules`);

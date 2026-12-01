@@ -121,6 +121,18 @@ describe('cmd structure', () => {
     expect(texts('/c >nul(cd x) & cd')).toEqual([['x)', 'cd']]);
   });
 
+  it('gives each redirection\'s file, carets removed and quotes kept, and none for a handle', () => {
+    const redirects = (line: string): string[][][] => readings(line).map((segments) => segments.map((segment) => [...segment.redirects]));
+    expect(redirects('/c echo x > a^&b.txt & type <"x y.txt"')).toEqual([[['a&b.txt'], ['"x y.txt"']]]);
+    expect(redirects('/c npm ci > "out log.txt" 2>&1')).toEqual([[['"out log.txt"']]]);
+    expect(redirects('/c npm ci 2>&1 >>x.log')).toEqual([[['x.log']]]);
+    expect(redirects('/c npm ci 2>&1')).toEqual([[[]]]);
+    expect(redirects('/c type a | more > b')).toEqual([[[], ['b']]]);
+    // delayed expansion computes a `!` in a target as it does in the command's text
+    expect(redirects('/v:on /c echo x > !F!.txt')).toEqual([[[`${X}F${X}.txt`]]]);
+    expect(redirects('/v:off /c echo x > !F!.txt')).toEqual([[['!F!.txt']]]);
+  });
+
   it('removes carriage returns after %NAME%, those from a value included', () => {
     expect(commands('/c c\rd x')).toEqual([[[['cd', ' x']]]]);
     expect(commands('/c c%CR%d x')).toEqual([[[['cd', ' x']]]]);

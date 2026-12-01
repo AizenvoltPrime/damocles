@@ -653,7 +653,12 @@ const SURFACES: Readonly<Record<string, 'trusted' | { readonly exempt: string }>
   'JarvisSettings.vue': { exempt: OWN_ACTION },
   'settings/forge/ForgeHostingGroup.vue': { exempt: OWN_ACTION },
   'settings/forge/ForgeServerForm.vue': { exempt: OWN_ACTION },
+  'settings/models/BuiltinRoute.vue': { exempt: OWN_ACTION },
+  'settings/models/EndpointPage.vue': { exempt: OWN_ACTION },
+  'settings/models/LlamaHuggingFace.vue': { exempt: OWN_ACTION },
+  'settings/models/LlamaRouterPage.vue': { exempt: OWN_ACTION },
   'settings/sections/VoiceSection.vue': { exempt: OWN_ACTION },
+  'settings/SettingsLeaveDialog.vue': { exempt: 'asks about the user\'s own unsaved edits as Settings leaves their page; it only saves or drops them' },
   'CompassHelpDialog.vue': { exempt: NO_DECISION },
   'ImageLightboxLayer.vue': { exempt: NO_DECISION },
 };

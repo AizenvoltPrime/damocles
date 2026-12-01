@@ -48,11 +48,11 @@ class FakeRg implements SearchRun {
   drop(): void {
     if (!this.killed) this.sink.dropped();
   }
-  close(code: number | null): void {
+  close(code: number | null, openedElsewhere = false): void {
     if (this.ended) return;
     this.ended = true;
     setImmediate(() => {
-      if (!this.killed) this.sink.end({ code, stderr: this.stderr.trim() });
+      if (!this.killed) this.sink.end({ code, stderr: this.stderr.trim(), ...(openedElsewhere ? { openedElsewhere } : {}) });
     });
   }
 }
@@ -310,6 +310,24 @@ describe('search service and the walk\'s follow mode', () => {
     spawned[0]!.close(1);
     await settle();
     expect(dones).toEqual([{ searchId: 1, resultCount: 0, fileCount: 0, limitHit: false, ...(followLinks ? { linksNotSearched: notice } : {}) }]);
+  });
+});
+
+describe('search service and names Windows programs open as other files', () => {
+  it('says the run left files out, and says nothing for a run that left none out', async () => {
+    const search = service();
+    search.start(1, query(), true);
+    await settle();
+    spawned[0]!.close(1, true);
+    await settle();
+    search.start(2, query({ pattern: 'y' }), true);
+    await settle();
+    spawned[1]!.close(1);
+    await settle();
+    expect(dones).toEqual([
+      { searchId: 1, resultCount: 0, fileCount: 0, limitHit: false, openedElsewhere: true },
+      { searchId: 2, resultCount: 0, fileCount: 0, limitHit: false },
+    ]);
   });
 });
 

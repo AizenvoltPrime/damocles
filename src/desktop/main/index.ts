@@ -21,6 +21,7 @@ import { deleteRetiredSecrets } from '../../core/config/retired-secrets';
 import { providerKeyStored } from '../../core/pi-session/custom-providers';
 import { PROVIDER_SECRET_KEYS } from '../../core/pi-session/explore-providers';
 import { DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, THEMES_DIR, WORKTREES_ROOT_DIR } from '../../core/paths';
+import { remoteProfileDir } from '../../core/browser/profile-dirs';
 import { resolveSshExecutable, resolveSshKeygenExecutable, type SshClientChoice } from '../../core/system-tools';
 import { folderKey, folderKeyOn } from '../../core/workspace-folders/folder-key';
 import { chatRecordHolding, folderContains, liveWorkingFolders } from '../../core/worktrees/records';
@@ -30,11 +31,13 @@ import { FolderIdentityStore } from '../../core/project-relocation/identity-stor
 import type { Disposable } from '../../platform/disposable';
 import type { InputBoxOptions } from '../../platform/dialog-service';
 import type { PanelOptions } from '../../platform/window-service';
-import type { ChatPermissions, CoreRequests, PanelCreate } from '../core-protocol';
+import type { ChatPermissions, CoreRequests, PanelCreate, SettingsViewRemoteChat } from '../core-protocol';
+import { CLIENT_MODELS_FEATURE } from '../../shared/remote-user';
+import type { HostActionResult } from '../../shared/connect-failure';
 import type { RelayView } from './core-services/host-services';
 import type { StoredSession } from '../../shared/types/session';
 import type { ChatAttachmentInput } from '../../shared/types/chat-attachment';
-import { MAX_OVERLAY_TAGS, OVERLAY_CHANNELS, type HostNotice, type HostUpdateAction, type OverlayAnswer, type OverlayRect, type OverlayRequest, type OverlaySettingsAwayState, type OverlayState, type OverlayThemesResult, type ThemeEditorResult } from '../preload/overlay-channels';
+import { MAX_OVERLAY_TAGS, OVERLAY_CHANNELS, type HostNotice, type HostUpdateAction, type OverlayHostActionResult, type OverlaySettingsHost, type OverlayUpdateHostResult, type OverlayAnswer, type OverlayRect, type OverlayRequest, type OverlaySettingsAwayState, type OverlayState, type OverlayThemesResult, type ThemeEditorResult } from '../preload/overlay-channels';
 import { characterAssets, characterState, parseProjectsFile, PROJECTS_FILE, type PinEdit } from '../../shared/themes/characters';
 import type { NotificationHost, NotificationProject } from '../preload/notifications';
 import { canCheck, type UpdateSnapshot, type VersionInfo } from '../preload/updates';
@@ -292,7 +295,7 @@ import { LIGHT_THEME } from '../theme-palettes';
 import { AppTray } from './tray';
 import { TrustStore } from './trust-store';
 import { transportOutputDocument } from './host-output';
-import { loadAutoUpdater, shellPlatform, UpdateService } from './updater';
+import { loadAutoUpdater, shellPlatform, UpdateService, updaterCacheFolder } from './updater';
 import { mainWalkHost } from './walk-process';
 import type { ChatWorktreeRecord, WorktreeRecord } from '../../core/worktrees/registry';
 import { openWorktreeConflicts } from './worktrees/worktree-conflicts';
@@ -366,7 +369,8 @@ import type { PanelConnection, PanelHostAction, PanelHostLabel, PanelHostNames, 
 import type { HostColor } from '../../shared/host-colors';
 import type { CloseRemoteRow, CloseRemoteStatus, CloseRowHost } from '../preload/overlay-channels';
 import type { Run } from '../daemon/control-messages';
-import type { ChatConnection, HostReconnect } from '../../shared/host-connection';
+import type { ChatConnection, HostReconnect, HostRemoved } from '../../shared/host-connection';
+import { appOutdatedOf, type AppOutdated } from '../../shared/host-update';
 import { registerConnectChannels } from './remote/connect-channels';
 import { ForgeHost, parseForgeLinkRequest } from './forge/forge-host';
 import { runForgeLink } from './forge-link-commands';
@@ -417,7 +421,9 @@ import { remoteServices } from './remote/remote-services';
 import { chatOfSelectedProject, keptChatWithheld, remoteSelection } from './remote/remote-selection';
 import type { RemoteChatRecord } from './remote/remote-state';
 import type { DesignMarkupSendRequest, DesignMarkupSent, DesignTweakKeepRequest, OpenAsProjectRequest, OpenAsProjectResult, ProjectsView, ShellEngine, ShellHost as SavedShellHost } from '../preload/shell-channels';
-import type { HostServicesDeps, HostTrust } from './core-services/host-services';
+import { NO_USER_RELAYS, type HostServicesDeps, type HostTrust } from './core-services/host-services';
+import { EndpointRelay } from './remote/endpoint-relay';
+import { endpointRefusalCode, type EndpointAsker } from '../../shared/endpoint-relay';
 import { ERROR_PAGE_STRINGS } from '../../shared/panel-html';
 import { createProjectTrust, createRemoteTrust, remoteHostTrust, type HostTrustFolder, type RemoteTrustTarget } from './remote/remote-trust';
 import { addRemoteProjectAt } from './remote/remote-project-add';
@@ -432,6 +438,7 @@ import { ForeignViewRelay } from './remote/foreign-view-relay';
 import { LOOPBACK_HOST, PortsController } from './remote/ports/ports-controller';
 import { relayBrowserTool, typedRemoteAddress } from './remote/browser-relay';
 import { hostProjectOf, relayForgeDescribe, relayForgeTool, type ForgeRelayDeps } from './remote/forge-relay';
+import { windowsLinksRelay } from './remote/windows-links';
 import { allowRelayedInstallFlash, RelayedConsents, RelayedInstalls, RelayedPreviews, relayTheme, tellShotGone, type RelayedShotsDeps, type ThemeRelayDeps } from './remote/theme-relay';
 import { rewriteOutbound } from './remote/ports/url-rewrite';
 import { memoryDocument } from './platform/editor-document';
@@ -462,7 +469,8 @@ const APP_ID = app.isPackaged ? 'io.github.aizenvoltprime.damocles' : 'io.github
 // The unpackaged app never shares userData, the safeStorage key or the single-instance lock with an installed copy.
 const APP_NAME = app.isPackaged ? 'damocles' : 'damocles-dev';
 const DISPOSE_TIMEOUT_MS = 10_000;
-// within DISPOSE_TIMEOUT_MS: the wait for the window to close and its pages' requests to settle
+// within DISPOSE_TIMEOUT_MS: the wait for the window to close and its pages' requests to settle; also how long a close or quit
+// waits for the Settings page to take its question about unsaved edits
 const CLOSE_TIMEOUT_MS = 3_000;
 // within DISPOSE_TIMEOUT_MS: the store flush's wait for the work the quit joined
 const QUIT_JOIN_WAIT_MS = 3_000;
@@ -489,6 +497,8 @@ const THEME_E2E_STORE = (() => {
   const publicKeyPem = E2E_HOOKS ? process.env['DAMOCLES_E2E_THEME_STORE_KEY'] : undefined;
   return listUrl !== undefined && publicKeyPem !== undefined && THEME_E2E_DOWNLOADS !== undefined ? { listUrl, publicKeyPem } : undefined;
 })();
+// The Hugging Face origin a llama.cpp router's search asks in its place (unpackaged with the e2e hooks only).
+const HUGGING_FACE_E2E_URL = E2E_HOOKS ? process.env['DAMOCLES_E2E_HUGGING_FACE_URL'] : undefined;
 // how often a pending switch asks the old daemon for its runs (and a daemon of another protocol for its mirror) when it pushes
 // no runs events: a daemon without control.runs, or one of another protocol, whose frozen commands carry no events
 const SWITCH_POLL_MS = 5000;
@@ -743,6 +753,7 @@ class DesktopApp {
       return !terminals || terminals.confirmKill(terminals.quitIds());
     },
     editors: () => this.editorPane?.release() ?? Promise.resolve(true),
+    settings: () => this.overlaySettings?.release(CLOSE_TIMEOUT_MS) ?? Promise.resolve(true),
   });
   // a remote chat's status for the close dialog, while it is open
   private readonly remoteStatusListeners = new Set<(authority: string, panelId: string, status: CloseRemoteStatus) => void>();
@@ -1118,6 +1129,7 @@ class DesktopApp {
     log: (line) => log(line),
   });
   private userRelays: UserRelays | undefined;
+  private endpointRelay: EndpointRelay | undefined;
   private openUrl: OpenUrl | undefined;
   private cliRequests: CliRequests | undefined;
   // settles once the launch's tabs and selection are restored, when a command-line request may open its files
@@ -1383,6 +1395,8 @@ class DesktopApp {
   private readonly sentHostAttention = new Map<string, string>();
   // the hostNames this computer's chat pages last heard, so an unrelated host store change sends nothing
   private sentHostNames = '';
+  // the saved hosts each local core was last told, so a host store change that keeps ids and names tells it nothing
+  private readonly sentModelHosts = new WeakMap<CoreClient, string>();
   private readonly chatWork = new ChatWorkQueue();
   // retention's unloads core has not answered: their chats are not shown meanwhile
   private readonly unloads = new ChatUnloads<DesktopPanel>();
@@ -1702,11 +1716,11 @@ class DesktopApp {
     handleAppProtocol(resourceRoot, {
       panel: (panelId) => this.views?.htmlFor(panelId),
       shell: () => shellHtml(currentTheme(), localization.language),
-      overlay: () => overlayHtml(currentTheme('root'), localization.language),
+      overlay: () => overlayHtml(currentTheme('root'), localization.language, 'overlay'),
       // The overlay bundle, which shows only its toast stack at this path.
-      notifier: () => overlayHtml(currentTheme('root'), localization.language),
+      notifier: () => overlayHtml(currentTheme('root'), localization.language, 'notifier'),
       // The overlay bundle at its theme editor route: trusted UI whole, so its page palette is the trusted one.
-      themeEditor: () => overlayHtml(currentTheme('root'), localization.language),
+      themeEditor: () => overlayHtml(currentTheme('root'), localization.language, 'themeEditor'),
       forgeAvatar: (key) => {
         const client = this.client();
         return client?.forgeAvatarKnown(key) === true ? this.forgeAvatars.get(key) : Promise.resolve(undefined);
@@ -1755,10 +1769,11 @@ class DesktopApp {
       trust: this.trust,
       window: () => this.window,
       showChatReview: (panelId, scope) => this.showChatReview(panelId, scope),
-      openAppSettings: (section, account, scope, forge) => this.openSettings({
+      openAppSettings: (section, account, scope, forge, subPage) => this.openSettings({
         ...(section !== undefined ? { section } : {}),
         ...(account !== undefined ? { account } : {}),
         ...(forge !== undefined ? { forgeServer: forge.server, ...(forge.account !== undefined ? { forgeAccount: forge.account } : {}) } : {}),
+        ...(subPage !== undefined ? { subPage } : {}),
       }, scope),
       toggleTerminal: () => this.toggleTerminal(false),
       terminalToggle: () => this.terminalToggle(),
@@ -1787,6 +1802,7 @@ class DesktopApp {
     });
     installPlatform(this.platform);
     this.userRelays = this.startUserRelays(this.platform, appPaths.resourceRoot);
+    this.endpointRelay = this.startEndpointRelay();
     const worktrees = this.startWorktrees();
     this.authorities = this.startAuthorities(this.platform);
     this.startRemoteHosts(this.hostStore);
@@ -1805,6 +1821,7 @@ class DesktopApp {
     this.startEditor(this.platform, localization);
     // After the editor pane, whose active context core mirrors.
     const worker = (name: Parameters<typeof appPaths.workerEntry>[0]): string => appPaths.workerEntry(name);
+    const programFolders = app.isPackaged ? [appInstallFolder(), await updaterCacheFolder(process.resourcesPath, app.getName(), { log: (line) => log(line), env: process.env })] : undefined;
     this.coreDeps = {
       platform: this.platform,
       trust: this.trust,
@@ -1817,6 +1834,7 @@ class DesktopApp {
         return chat && chat.kind === 'chat' && chat.authority !== 'local' ? chat : undefined;
       },
       servedFile: (request) => this.servedFile(request),
+      viaHost: this.endpointRelay.viaHost,
       clientNetwork: {
         current: () => this.requirePorts().clientNetworks(),
         onDidChange: (listener) => this.requirePorts().onClientNetwork(listener),
@@ -1842,6 +1860,7 @@ class DesktopApp {
       ...(THEME_E2E_DOWNLOADS ? { e2eThemeDownloads: path.resolve(THEME_E2E_DOWNLOADS) } : {}),
       themesOwner: this.themesOwner,
       ...(THEME_E2E_STORE ? { e2eThemeStore: THEME_E2E_STORE } : {}),
+      ...(HUGGING_FACE_E2E_URL !== undefined ? { e2eHuggingFaceUrl: HUGGING_FACE_E2E_URL } : {}),
       paths: {
         resourceRoot: appPaths.resourceRoot,
         unpackedRoot: appPaths.unpackedRoot,
@@ -1859,6 +1878,8 @@ class DesktopApp {
         watchWorker: watchWorkerPath(appPaths),
         remoteMirrors: path.join(this.userDataDir, 'remote'),
         forge: path.join(this.userDataDir, 'forge'),
+        privateData: { folder: this.userDataDir, logs: this.logsDir },
+        ...(programFolders !== undefined ? { programFolders } : {}),
         // core's process.execPath is this same executable
         askpass: askpassPaths(appPaths, process.execPath),
       },
@@ -2034,6 +2055,8 @@ class DesktopApp {
       }),
       this.hostStore.onDidChange(() => {
         this.publishHostNames();
+        // a rename or forget reaches the picker here and every host's relayed endpointHost
+        this.endpointHostsChanged();
         this.forgetUnlistedProjects();
         this.dropSkippedRemoteChatsOfUnlisted();
         for (const key of [...this.locateRefusals.keys()]) if (!this.projectListed(key)) this.locateRefusals.delete(key);
@@ -2488,10 +2511,17 @@ class DesktopApp {
     // The previous core's chats closed with it, and its foreign view proxies.
     this.forgetChatsOf('local');
     this.foreignViews.localCoreStarted();
+    // the previous core's requests through hosts end on those hosts; this core hears each attach's relay route ids anew
+    this.endpointRelay?.localCoreStarted();
+    void core.ready.then(() => this.userRelays?.resendRelayed(), () => undefined);
     // also after a core that ended before it was ready: a remote attach's pending values, or an older daemon's attach, wait for these reads
     void core.ready.catch(() => undefined).then(() => this.userRelays?.authChanged()).catch(this.report('Reading the sign-ins for remote chats'));
     void core.ready.catch(() => undefined).then(() => this.userRelays?.mcpChanged()).catch(this.report('Reading the personal MCP servers for remote chats'));
     void core.ready.catch(() => undefined).then(() => this.userRelays?.forgesChanged()).catch(this.report('Reading the Git hosting servers for remote hosts'));
+    void core.ready.catch(() => undefined).then(() => this.userRelays?.modelsChanged()).catch(this.report('Reading the model definitions for remote chats'));
+    // a new core knows no host: the endpoint form's locations and each host's verdicts on this computer's models
+    void core.ready.then(() => this.feedModelHosts(client), () => undefined).catch(this.report('Telling the engine the saved hosts'));
+    void core.ready.then(() => this.userRelays?.resendVerdicts(), () => undefined).catch(this.report("Telling the engine the hosts' verdicts on this computer's models"));
     // a Forget host while the engine was halted left that host's bindings and host defaults, which this core drops
     void core.ready.then(() => this.keepForgeHosts(client), () => undefined).catch(this.report('Dropping the Git hosting bindings of forgotten hosts'));
     void core.ready.then(() => this.readProjectLooks(client), () => undefined).catch(this.report('Reading the project looks'));
@@ -2582,6 +2612,10 @@ class DesktopApp {
       // a marked personal server or its tools changed: every attached remote core hears the new list
       client.onRelayedMcpChanged(() => {
         this.userRelays?.mcpChanged().catch(this.report('Reading the personal MCP servers for remote chats'));
+      }),
+      // a definition, built-in entry or shown selection changed: every attached remote core hears its host's clientModels
+      client.onModelsSourceChanged(() => {
+        this.userRelays?.modelsChanged().catch(this.report('Reading the model definitions for remote chats'));
       }),
       client.onForeignPost((viewId, message) => this.foreignViews.foreignPost(viewId, message)),
       this.requireScmClient().attach(client),
@@ -2849,6 +2883,7 @@ class DesktopApp {
         hostLabel: (authority) => this.panelHostLabel(authority),
         hostNames: () => this.panelHostNames(),
         onHostAction: (panel, action) => this.panelHostAction(panel, action),
+        connectHost: (hostId) => this.connectModelHost(hostId),
         onAllowYolo: async (panel, anchor) => {
           const rect = parseRect(anchor);
           if (!rect) throw new Error('Malformed allow YOLO anchor');
@@ -2904,6 +2939,7 @@ class DesktopApp {
       settings: this.requirePlatform().settings,
       target: (scope) => this.settingsTarget(scope),
       scopes: () => this.settingsScopes(),
+      hostNames: () => this.panelHostNames(),
       focused: () => webContents.getFocusedWebContents() ?? undefined,
       relaunch: () => {
         void this.lifecycle.relaunch();
@@ -2925,6 +2961,9 @@ class DesktopApp {
         await this.requireRemoteHosts().openConnect(hostId, { purpose: 'signIn' }).catch(this.shellFailure('Connect to Host', 'Damocles could not open the Connect dialog: {0}'));
       },
       hostAway: (authority) => this.settingsHostAway(authority),
+      connectHost: (authority) => this.connectSettingsHost(authority),
+      updateHost: (authority) => this.updateSettingsHost(authority),
+      addToHost: (authority, provider) => this.addToSettingsHost(authority, provider),
       closed: () => this.themeSharing.settingsClosed(),
     });
     const detachSharing = this.themeSharing.attach(overlay, () => overlaySettings.showing());
@@ -2952,10 +2991,11 @@ class DesktopApp {
     }
     // Closing the window closes its chats but keeps their state, so the next window or launch restores them. Unsaved editors
     // go first: kept as backups with "Reopen where I left off", else the user saves or discards them, or cancels the close.
+    // The Settings page's unsaved edits, which have no backup, are asked about the same way just before the editors.
     // Running terminals are asked about first (G22): that question changes nothing, so a cancel leaves the editors untouched.
     window.on('close', (event) => {
       const editor = this.editorPane;
-      if (!this.closeRelease.terminalsAgreed || (editor && !editor.isReleased)) {
+      if (!this.closeRelease.terminalsAgreed || (editor && !editor.isReleased) || overlaySettings.holdsUnsavedEdits()) {
         event.preventDefault();
         this.lifecycle.release().then((close) => {
           if (close && !window.isDestroyed()) window.close();
@@ -3149,7 +3189,9 @@ class DesktopApp {
         panelId = opened.panelId;
         if (opened.chat) this.settingsLocalChat = opened.chat;
       }
-      return panelId === undefined ? undefined : { host: core.client, panelId, ...scoped, page: this.settingsPage('local', core.client, panelId) };
+      const remoteAuthority = selected?.authority ?? this.reopeningSelectedAuthority();
+      const remoteChat = remoteAuthority === undefined ? undefined : this.settingsRemoteChat(remoteAuthority);
+      return panelId === undefined ? undefined : { host: core.client, panelId, ...scoped, page: this.settingsPage('local', core.client, panelId), ...(remoteChat !== undefined ? { remoteChat } : {}) };
     });
   }
 
@@ -3172,8 +3214,105 @@ class DesktopApp {
     const project = projectKey === undefined ? undefined : this.remoteProject(projectKey);
     const projectFile = project ? pathFor(project).join(project.fsPath, '.damocles', 'settings.json') : undefined;
     const color = this.hostColor(authority);
-    const canAllowYolo = this.savedHostRecord(authority) !== undefined;
-    return { host: { authority, name: this.hostName(authority), ...(color !== undefined ? { color } : {}), ...(canAllowYolo ? { canAllowYolo } : {}) }, ...(projectFile !== undefined ? { projectFile } : {}) };
+    const hostId = this.savedHostRecord(authority)?.id;
+    // the held connection, so a heartbeat blip does not drop needs-update; the page applies the grace to the rest
+    const held = this.authorities?.heldConnection(authority);
+    const needsUpdate = held !== undefined && !held.features.includes(CLIENT_MODELS_FEATURE);
+    return {
+      host: { authority, name: this.hostName(authority), ...(color !== undefined ? { color } : {}), ...(hostId !== undefined ? { hostId } : {}), ...this.settingsHostConnection(authority, hostId), ...(needsUpdate ? { needsUpdate } : {}) },
+      ...(projectFile !== undefined ? { projectFile } : {}),
+    };
+  }
+
+  // A settings tab's host connection as the shell's ShellHost for that host reads (the loopback daemon, with no saved record,
+  // by the same rule from Authorities' state): its raw reconnect phase, and the attention its banners show.
+  private settingsHostConnection(authority: string, hostId: string | undefined): Pick<OverlaySettingsHost, 'connected' | 'reconnect' | 'attention' | 'removed' | 'appOutdated' | 'canCheckForUpdates'> {
+    const shell = hostId === undefined ? undefined : this.remoteHosts?.shellHost(hostId);
+    const reconnect = this.reconnectPhaseOf(authority);
+    const host = shell ?? { connection: this.authorities?.state(authority) ?? 'offline', signInNeeded: false, ...(reconnect !== undefined ? { reconnect } : {}) };
+    const attention = hostAttention(host);
+    const away = this.hostAwayFacts(authority, hostId);
+    const canCheckForUpdates = away.appOutdated !== undefined && this.canCheckForUpdates();
+    return {
+      connected: host.connection === 'connected',
+      ...(host.reconnect !== undefined ? { reconnect: host.reconnect } : {}),
+      ...(attention !== undefined ? { attention } : {}),
+      ...away,
+      ...(canCheckForUpdates ? { canCheckForUpdates } : {}),
+    };
+  }
+
+  // Why Connect would not help a saved host that is not connected: its server was removed, which only the user's own Connect
+  // installs again, or this app is too old for it, which only an update of this app mends.
+  private hostAwayFacts(authority: string, hostId: string | undefined): { removed?: HostRemoved; appOutdated?: AppOutdated } {
+    const shell = hostId === undefined ? undefined : this.remoteHosts?.shellHost(hostId);
+    if (shell === undefined || shell.connection === 'connected') return {};
+    const appOutdated = appOutdatedOf(this.pendingSwitches.get(authority)?.update());
+    return { ...(shell.removed !== undefined ? { removed: shell.removed } : {}), ...(appOutdated !== undefined ? { appOutdated } : {}) };
+  }
+
+  // The host a remote chat's User tab names to this computer's core: a saved host only, since an endpoint's location and a
+  // host's verdicts name it by its host-store id; its name and needs-update reach that core in user.models.hosts.
+  private settingsRemoteChat(authority: string): SettingsViewRemoteChat | undefined {
+    const record = this.savedHostRecord(authority);
+    if (!record) return undefined;
+    return { hostId: record.id, sharedLoopback: this.remoteHosts?.sharesClientLoopback(authority) === true };
+  }
+
+  // Connect in a remote chat's settings.
+  private async connectSettingsHost(authority: string): Promise<OverlayHostActionResult> {
+    const hostId = this.savedHostRecord(authority)?.id;
+    if (hostId === undefined) return { ok: false, error: l('{0} is not a saved host, so Settings cannot connect it.', this.hostName(authority)) };
+    return this.connectHostAttempt(hostId, 'Settings');
+  }
+
+  // A page's Connect: the host's shared attempt, unwatched; ok once its engine, where this computer runs one for it, is ready,
+  // else why not.
+  private async connectHostAttempt(hostId: string, from: string): Promise<HostActionResult> {
+    const authority = this.authorityOfHost(hostId);
+    const host = this.hostName(authority);
+    const connections = this.requireRemoteConnections();
+    try {
+      await connections.outcome(connections.connect(hostId, false, { user: true }));
+    } catch (err) {
+      log(`[connect] connecting ${authority} from ${from} failed: ${errorText(err)}`);
+      return { ok: false, failure: failureOf(err) };
+    }
+    const remote = this.remoteCores.get(authority);
+    if (!remote) return this.authorities?.connection(authority) !== undefined ? { ok: true } : { ok: false, error: l('{0} is not connected.', host) };
+    return remote.host.ready().then((): HostActionResult => ({ ok: true }), (err: unknown) => {
+      log(`[connect] ${authority}'s engine did not start after Connect from ${from}: ${errorText(err)}`);
+      return { ok: false, error: l("The engine on {0} did not start: {1}", host, verbatim(errorMessage(err))) };
+    });
+  }
+
+  // Update in a remote chat's settings: Switch now of the host's pending switch, so a daemon that predates userModels is
+  // replaced only where the update flow would replace it, never one other devices keep or one newer than this app.
+  private async updateSettingsHost(authority: string): Promise<OverlayUpdateHostResult> {
+    const host = this.hostName(authority);
+    const connection = this.authorities?.connection(authority);
+    if (!connection) return { outcome: 'failed', error: l('{0} is not connected.', host) };
+    if (connection.features.includes(CLIENT_MODELS_FEATURE)) return { outcome: 'current' };
+    const pending = this.pendingSwitches.get(authority);
+    if (pending === undefined) {
+      return { outcome: 'failed', error: this.olderInUse.has(connection) ? l('{0} keeps its Damocles server while other devices use it, so this app cannot switch it now.', host) : l('{0} runs a Damocles server this app does not replace.', host) };
+    }
+    try {
+      return (await pending.switchNow()) ? { outcome: 'started' } : { outcome: 'kept' };
+    } catch (err) {
+      log(`[settings] updating ${authority} from Settings failed: ${errorText(err)}`);
+      return { outcome: 'failed', error: l("Couldn't update Damocles on {0}: {1}", host, verbatim(errorMessage(err))) };
+    }
+  }
+
+  // Add to <host> from a remote chat's settings: the host's engine writes this device's built-in entry into its own list.
+  private async addToSettingsHost(authority: string, provider: string): Promise<OverlayHostActionResult> {
+    const host = this.hostName(authority);
+    const connection = this.authorities?.connection(authority);
+    const core = this.remoteCores.get(authority)?.host.current();
+    if (!connection || !core) return { ok: false, error: l('{0} is not connected.', host) };
+    if (!connection.features.includes(CLIENT_MODELS_FEATURE)) return { ok: false, error: l('Needs a newer Damocles on {0}', host) };
+    return core.client.addUserModelToHost(provider);
   }
 
   // The authority whose core closed the selected chat, which reopens selected (reselectRemote), while no chat is selected.
@@ -4253,7 +4392,7 @@ class DesktopApp {
         timestamp: row.timestamp,
         ...(design !== undefined ? { design } : {}),
         ...(tag !== undefined ? { tag } : {}),
-        ...(row.model ? { model: { provider: row.model.provider, id: row.model.id } } : {}),
+        ...(row.model ? { model: { provider: row.model.provider, id: row.model.id, ...(typeof row.model.name === 'string' ? { name: row.model.name } : {}) } } : {}),
         // a chat another device runs on the host is shown by its core's activity, though this window has not loaded it
         status: statusOf(chat ? this.activityOf(chat) : this.sessionActivity.get(`${authorityKeyOfProject(projectKey)}\n${row.id}`)),
         loaded: chat !== undefined,
@@ -6418,6 +6557,20 @@ class DesktopApp {
           })),
           state: (hostId: string) => this.requireRemoteHosts().connectionOf(hostId),
           connectStep: (hostId: string) => this.requireRemoteConnections().attempt(hostId),
+          // a user.endpoint open as it arrives from the host's current attach, so a spec can name what no host engine of this
+          // build would ask for; answers the refusal code, or 'opened' after closing what opened
+          endpointOpenAsHost: async (hostId: string, definitionId: string, suffix: string) => {
+            const asker = this.requireEndpointRelay().askerOf(hostId);
+            if (asker === undefined) throw new Error(`${hostId} has no attach`);
+            const calls = this.requireEndpointRelay().forward(asker);
+            try {
+              const { handle } = await calls.open({ target: { definitionId, suffix }, method: 'POST', headers: [['content-type', 'application/json']], bodyBytes: 0, purpose: 'model' });
+              await calls.close({ handle });
+              return 'opened';
+            } catch (err) {
+              return endpointRefusalCode(err) ?? (err instanceof Error ? err.message : String(err));
+            }
+          },
           // shutdownNow and handOver { when: 'now' } settle once the daemon ended this connection, as the app's own switch does, so
           // nothing the spec does next reaches a daemon stopping
           control: async (hostId: string, command: keyof ClientToControl['requests'], params: object) => {
@@ -6437,7 +6590,7 @@ class DesktopApp {
           latency: (authorityKey: string) => this.latency?.latency(authorityKey),
           // the picker a remote core's dialogs.pickFile or dialogs.pickFolder opens, answered as core would be
           pick: (authorityKey: string, kind: 'file' | 'folder', { title, ...options }: { readonly title?: string; readonly defaultPath?: string; readonly buttonLabel?: string }) => {
-            const { dialogs } = this.remoteServicesOf(authorityKey, this.authorities?.connection(authorityKey)?.features ?? []).platform;
+            const { dialogs } = this.remoteServicesOf(authorityKey, this.authorities?.connection(authorityKey)?.features ?? [], undefined).platform;
             const named = { ...options, ...(title !== undefined ? { title: verbatim(title) } : {}) };
             const { buttonLabel, ...file } = named;
             return kind === 'file' ? dialogs.pickFile(file) : dialogs.pickFolder({ ...file, ...(buttonLabel !== undefined ? { buttonLabel: verbatim(buttonLabel) } : {}) });
@@ -7219,7 +7372,9 @@ class DesktopApp {
       authority,
       hostId: this.hostIdOf(authority),
       connection: () => this.authorities?.connection(authority),
-      services: (features) => this.remoteServicesOf(authority, features),
+      reconnect: () => this.reconnectPhaseOf(authority),
+      services: (features, asker) => this.remoteServicesOf(authority, features, asker),
+      endpoints: this.requireEndpointRelay(),
       lastEpoch: this.remoteState?.coreEpoch(authority) ?? null,
       openTabs: (core, rejoin, kept) => this.openRemoteChats(core, rejoin, kept).finally(() => {
         // an install of this host that expired while it was away ends its card now
@@ -7241,6 +7396,7 @@ class DesktopApp {
         this.overlaySettings?.authorityChanged(authority);
         this.shellStateChanged();
         this.refreshMenuState();
+        this.endpointHostsChanged();
       },
       keptChats: () => this.requireRemoteState().chats(authority).length,
       reattached: (restarted) => {
@@ -7446,8 +7602,20 @@ class DesktopApp {
         mcpCall: (server, tool, args, signal) => this.core.run('A personal MCP server for a remote chat', (core) => core.client.mcpCall(server, tool, args, signal)),
         mcpResources: (server, kind, cursor, signal) => this.core.run('A personal MCP server for a remote chat', (core) => core.client.mcpResources(server, kind, cursor, signal)),
         mcpReadResource: (server, uri, signal) => this.core.run('A personal MCP server for a remote chat', (core) => core.client.mcpReadResource(server, uri, signal)),
+        modelsSource: () => this.core.run('Model definitions for remote chats', (core) => core.client.modelsSource()),
       },
+      hostIdOf: (authorityKey) => {
+        const hostId = this.savedHostIdOf(authorityKey);
+        return hostId !== undefined && this.hostStore?.host(hostId) !== undefined ? hostId : undefined;
+      },
+      hostVerdicts: (hostId, verdicts) => this.core.run("A host's verdicts on this computer's models", (core) => core.client.setHostModelVerdicts(hostId, verdicts)),
       forges: async () => (await this.core.run('Reading the Git hosting servers for remote hosts', (core) => core.client.forgeServersRead())).servers,
+      endpointHost: (hostId) => {
+        const record = this.hostStore?.host(hostId);
+        return record ? { name: record.name, connected: this.endpointRelay?.connected(hostId) === true } : undefined;
+      },
+      relayed: (asker, definitionIds) => this.core.run("Telling the engine a host's relayed models", (core) => core.client.endpointRelayed(asker, definitionIds)),
+      relayToken: (asker, definitionId) => this.core.run('A relay route token for a remote chat', (core) => core.client.endpointToken(asker, definitionId)),
       engineHalted: () => this.core.halted(),
       notifications: platform.notifications,
       hostPolicy: (authorityKey) => {
@@ -7486,6 +7654,41 @@ class DesktopApp {
   private requireUserRelays(): UserRelays {
     if (!this.userRelays) throw new Error('Remote user relays used before startup finished');
     return this.userRelays;
+  }
+
+  // The routed-endpoint calls through main: a host's to this computer's core, and this computer's core's to a host's.
+  private startEndpointRelay(): EndpointRelay {
+    const what = 'An endpoint request from a remote chat';
+    const relay = new EndpointRelay({
+      serve: {
+        open: (params, signal) => this.core.run(what, (core) => core.client.endpointServe().open(params, signal)),
+        write: (params, signal) => this.core.run(what, (core) => core.client.endpointServe().write(params, signal)),
+        head: (params, signal) => this.core.run(what, (core) => core.client.endpointServe().head(params, signal)),
+        read: (params, signal) => this.core.run(what, (core) => core.client.endpointServe().read(params, signal)),
+        close: (params) => this.core.run(what, (core) => core.client.endpointServe().close(params)),
+      },
+      // an attach's end also closes the watches this computer holds for its folders (remote/windows-links.ts)
+      serveDetach: (asker) => this.core.run("Ending a host's endpoint requests", async (core) => {
+        await Promise.all([core.client.endpointDetach(asker), core.client.windowsLinksRelease(asker)]);
+      }),
+      located: () => this.core.run('An endpoint request through a host', (core) => core.client.locatedModels()),
+      hostsChanged: () => this.endpointHostsChanged(),
+      log: (line) => log(line),
+    });
+    this.disposables.push(relay);
+    return relay;
+  }
+
+  private requireEndpointRelay(): EndpointRelay {
+    if (!this.endpointRelay) throw new Error('The endpoint relay used before startup finished');
+    return this.endpointRelay;
+  }
+
+  // A host's attach or connection changed: the picker's reach reasons, here and in each host's relayed models, follow it.
+  private endpointHostsChanged(): void {
+    this.userRelays?.endpointHostsChanged();
+    const local = this.core.current();
+    if (local?.isReady()) this.feedModelHosts(local.client).catch(this.report('Telling the engine the saved hosts'));
   }
 
   // The roots a remote core's path may name on its host: its live chat worktrees (keyed by root key) before its projects, each
@@ -7609,7 +7812,10 @@ class DesktopApp {
 
   // A remote core's services: main's own, with the refusals and the host store's trust for this authority.
   // features: the welcome of the connection serving that core, which Authorities.connection hides while it is suspect
-  private remoteServicesOf(authority: string, features: readonly string[]): Omit<HostServicesDeps, 'endpoint'> {
+  // asker: the attach these services serve, whose credential asks and user.endpoint calls are its own (EndpointRelay.forward);
+  // undefined builds them for their platform alone, with no attach to answer for
+  private remoteServicesOf(authority: string, features: readonly string[], asker: EndpointAsker | undefined): Omit<HostServicesDeps, 'endpoint'> {
+    const endpoint = asker === undefined ? NO_USER_RELAYS.endpoint : this.requireEndpointRelay().forward(asker);
     const deps = this.requireCoreDeps();
     const wsl = this.hostAuthority(authority);
     const credentialDaemon = { takesForgeAnswers: features.includes(CREDENTIAL_ORIGIN_FEATURE), verifiesErase: features.includes(VERIFIED_ERASE_FEATURE) };
@@ -7645,7 +7851,8 @@ class DesktopApp {
       ui: { ask: deps.ui.ask, askpass: deps.ui.askpass, worktrees: this.worktreesOf(authority).ui() },
       notices: this.hostNotices(authority),
       user: {
-        credentials: (provider) => this.requireUserRelays().credentials(authority, provider, this.authorities?.connection(authority)?.features ?? []),
+        // the attach's own features: Authorities.connection hides a suspect connection, whose answer would lose its env
+        credentials: (provider) => this.requireUserRelays().credentials(authority, provider, features, asker?.attachId),
         speak: (viewId, text) => this.foreignViews.speak(authority, viewId, text),
         gitCredential: (request, signal) => this.gitCredentialClient().handle(this.hostIdOf(authority), request, credentialDaemon, signal),
         browserTool: (request, signal) => relayBrowserTool({
@@ -7672,6 +7879,14 @@ class DesktopApp {
         forgeTool: ({ clientId: _clientId, ...call }, signal) => relayForgeTool(this.forgeRelayDeps(authority), call, signal),
         forgeDescribe: ({ clientId: _clientId, ...call }, signal) => relayForgeDescribe(this.forgeRelayDeps(authority), call, signal),
         theme: (method, params, signal) => relayTheme(this.themeRelayDeps(authority), method, params, signal),
+        modelVerdicts: (verdicts) => this.requireUserRelays().modelVerdicts(authority, verdicts),
+        ...windowsLinksRelay({
+          hostKind: wsl?.kind,
+          asker,
+          sync: (attach, request) => this.core.run('Link locations for a WSL distribution', (core) => core.client.windowsLinks(attach, request)),
+          release: (attach, folder) => this.core.run('Link locations for a WSL distribution', (core) => core.client.windowsLinksRelease(attach, folder)),
+        }),
+        endpoint,
       },
       base: {
         render: deps.render,
@@ -7855,6 +8070,19 @@ class DesktopApp {
     if (picked) this.openConnect(picked.id);
   }
 
+  // A chat picker's Connect names a host only through one of this computer's models located there, whatever core the page shows.
+  // One only a watched attempt goes on with (a container to build) opens the Connect dialog, which shows how it ends.
+  private async connectModelHost(hostId: string): Promise<HostActionResult> {
+    const located = await this.core.run('Checking the host a chat asks to connect', (core) => core.client.locatedModels());
+    if (!located.some((definition) => definition.hostId === hostId)) throw new Error(`No model of yours runs on host ${hostId}`);
+    if (!this.hostStore?.host(hostId)) throw new Error(`No saved host ${hostId}`);
+    if (this.requireRemoteConnections().needsWatchedAttempt(hostId)) {
+      this.openConnect(hostId);
+      return { ok: false, watched: true };
+    }
+    return this.connectHostAttempt(hostId, 'a chat model picker');
+  }
+
   // The banner's and the offline placeholder's Reconnect, and the failure's Retry: an attempt at once; one only a watched
   // attempt goes on with (a container to build) opens the Connect dialog, whose attempt the user watches.
   private reconnectHost(hostId: string): void {
@@ -8012,7 +8240,7 @@ class DesktopApp {
       },
       engineHalted: () => this.core.halted(),
       releaseBrowser: () => this.core.run('Forget host', (core) => core.client.releaseBrowser(authority)),
-      profileFolder: path.join(DAMOCLES_HOME_DIR, 'browser-profiles', authority),
+      profileFolder: remoteProfileDir(authority),
       forgetChats: () => {
         this.offlineQueue?.forgetAuthority(authority);
         this.lastChats.forgetAuthority(authority);
@@ -8026,7 +8254,7 @@ class DesktopApp {
   }
 
   private controlMasterDeps(): ControlMasterDeps {
-    return systemControlMasterDeps(path.join(DAMOCLES_HOME_DIR, 'ssh', 'cm'), () => this.sshClient(), (line) => log(line));
+    return systemControlMasterDeps(path.join(keyFolder(DAMOCLES_HOME_DIR), 'cm'), () => this.sshClient(), (line) => log(line));
   }
 
   // The SSH client path setting, read at each ssh start; a user setting only, never a project's.
@@ -8077,6 +8305,8 @@ class DesktopApp {
     }
     this.overlaySettings?.authorityChanged(authority);
     this.shellStateChanged();
+    // the relay's connected state follows the loop's phase past its grace, never a raw suspect
+    this.endpointRelay?.reconnectChanged();
   }
 
   // The authority is usable again: resumed on the same connection, or attached fresh with its chats rejoined or restored.
@@ -8747,6 +8977,7 @@ class DesktopApp {
         waitsForOtherClients: connection.features.includes(SHUTDOWN_WHEN_IDLE_CLIENTS_FEATURE),
         listRuns: async () => (await connection.control.request('listRuns', {})).runs,
         cliWaits: () => connection.cliWaits(),
+        modelRequests: () => connection.modelRequests(),
         otherDevices: () => otherDeviceCount(connection.devices()),
         shutdownWhenIdle: () => connection.control.request('shutdownWhenIdle', {}),
         shutdownNow: () => shutDownNow(connection, (line) => log(line)),
@@ -9063,7 +9294,7 @@ class DesktopApp {
 
   private shellHostOf(authority: string): SavedShellHost | undefined {
     const hostId = this.savedHostIdOf(authority);
-    return hostId === undefined ? undefined : this.remoteHosts?.shellHosts().find((candidate) => candidate.hostId === hostId);
+    return hostId === undefined ? undefined : this.remoteHosts?.shellHost(hostId);
   }
 
   // What the authority's saved host waits for the user to do, as the shell's and the chat pages' banners say it.
@@ -9072,10 +9303,15 @@ class DesktopApp {
     return host === undefined ? undefined : hostAttention(host);
   }
 
-  // Every saved host's name and color, which this computer's chat pages label remote /stats rows with; core never names a host.
+  // Every saved host's name and color, which chat pages label remote /stats rows and the picker's endpoint hosts with, and why
+  // Connect would not help while it is away; core never names a host.
   private panelHostNames(): PanelHostNames {
-    const names: Record<string, { name: string; color?: HostColor }> = {};
-    for (const host of this.hostStore?.hosts() ?? []) names[host.id] = { name: host.name, ...(host.color !== undefined ? { color: host.color } : {}) };
+    const names: Record<string, PanelHostNames[string]> = {};
+    const canCheckForUpdates = this.canCheckForUpdates();
+    for (const host of this.hostStore?.hosts() ?? []) {
+      const away = this.hostAwayFacts(this.authorityOfHost(host.id), host.id);
+      names[host.id] = { name: host.name, ...(host.color !== undefined ? { color: host.color } : {}), ...away, ...(away.appOutdated && canCheckForUpdates ? { canCheckForUpdates } : {}) };
+    }
     if (LOOPBACK) names['loopback'] = { name: this.hostName('loopback') };
     return names;
   }
@@ -9086,6 +9322,7 @@ class DesktopApp {
     if (sent === this.sentHostNames) return;
     this.sentHostNames = sent;
     this.views?.broadcastHostNames(names);
+    this.overlaySettings?.hostNamesChanged();
   }
 
   // Every chat page of a host whose banner state changed hears it; the shell's banner follows the same ShellState publish.
@@ -9097,11 +9334,19 @@ class DesktopApp {
       if (this.sentHostAttention.get(host.hostId) === attention) continue;
       this.sentHostAttention.set(host.hostId, attention);
       views.broadcastHost(host.authorityKey, this.panelHostLabel(host.authorityKey));
+      this.overlaySettings?.hostChanged(host.authorityKey);
     }
+    // the removal and too-new facts the picker words an endpoint host with
+    this.publishHostNames();
   }
 
   // A remote chat page's banner: Reconnect or Sign in, on that page's own host.
   private panelHostAction(panel: DesktopPanel, action: PanelHostAction): void {
+    // the app's own updater, which the picker offers on any chat page for an endpoint host too new for this app
+    if (action === 'checkForUpdates') {
+      runUpdateAction('check', this.aboutDeps()).catch(this.shellFailure('Check for updates', 'Damocles could not check for updates: {0}'));
+      return;
+    }
     const hostId = this.savedHostIdOf(panel.authority);
     if (hostId === undefined) {
       log(`[views] a chat of ${panel.authority} asked for ${action}, but no saved host serves it`);
@@ -9125,10 +9370,6 @@ class DesktopApp {
     }
     if (action === 'switchNow') {
       this.switchHostNow(hostId).catch(this.shellFailure('Switch now', 'Damocles could not switch the host to this version: {0}'));
-      return;
-    }
-    if (action === 'checkForUpdates') {
-      this.hostUpdateAction(hostId, action).catch(this.shellFailure('Check for updates', 'Damocles could not check for updates: {0}'));
       return;
     }
     void reportFailure(async () => this.reconnectHost(hostId), this.shellFailure('Reconnect', 'Damocles could not reconnect to the host: {0}'))();
@@ -9342,6 +9583,8 @@ class DesktopApp {
     // after the loop took the state, so a drop it reconnects never reads as offline
     this.overlaySettings?.authorityChanged(authorityKey);
     this.shellStateChanged();
+    // a loss the loop keeps no phase for emits no reconnect event, so the relay reads it here too
+    this.endpointRelay?.reconnectChanged();
   }
 
   // Developer: Open Folder Through Local Daemon... (dev and e2e only): a local folder opened as a loopback project.
@@ -9650,6 +9893,22 @@ class DesktopApp {
   // bindings and host defaults of every other.
   private keepForgeHosts(client: CoreClient): Promise<void> {
     return keepKnownHosts(this.hostStore, client, (line) => log(line));
+  }
+
+  // The saved hosts an endpoint's location may name, by id and this computer's name for each, with how this computer reaches
+  // each now (EndpointRelay); a store not read yet names none.
+  private feedModelHosts(client: CoreClient): Promise<void> {
+    const hosts = this.hostStore?.hosts().map((record) => ({
+      id: record.id,
+      name: record.name,
+      connected: this.endpointRelay?.connected(record.id) === true,
+      ...(this.endpointRelay?.needsUpdate(record.id) === true ? { needsUpdate: true as const } : {}),
+    })) ?? [];
+    const sent = JSON.stringify(hosts);
+    if (this.sentModelHosts.get(client) === sent) return Promise.resolve();
+    return client.setModelHosts(hosts).then(() => {
+      this.sentModelHosts.set(client, sent);
+    });
   }
 
   // The saved host record an authority key names; undefined for a key no saved host holds (loopback included).
@@ -11842,6 +12101,11 @@ const CLI_PATH_PLATFORM: NodeJS.Platform = process.platform;
 // main's own log, <userData>/logs/Damocles.log
 const MAIN_LOG_NAME = 'Damocles';
 
+// The installed app, which holds the damocles command's bin folder: <install> on Windows and Linux, Damocles.app on macOS.
+function appInstallFolder(): string {
+  return process.platform === 'darwin' ? path.resolve(process.resourcesPath, '..', '..') : path.dirname(process.execPath);
+}
+
 // The damocles command on PATH: <install>\resources\bin on Windows, Damocles.app/Contents/Resources/bin on macOS.
 function appCliPath(): CliPath {
   return createCliPath({
@@ -11849,7 +12113,7 @@ function appCliPath(): CliPath {
     userDataDir: app.getPath('userData'),
     ...(process.platform === 'win32' ? { registry: () => windowsRegistry(USER_ENVIRONMENT_KEY), broadcast: broadcastEnvironmentChange } : {}),
     ...(process.platform === 'darwin' ? {
-      appBundle: path.resolve(process.resourcesPath, '..', '..'),
+      appBundle: appInstallFolder(),
       osascript: async (script: string) => {
         const { exit, stderr } = await runProcess({ file: '/usr/bin/osascript', args: ['-e', script], stdio: ['ignore', 'pipe', 'pipe'] });
         return { code: exit?.code ?? null, stderr: stderr.toString('utf8') };

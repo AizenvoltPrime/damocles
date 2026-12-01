@@ -5,10 +5,13 @@ import type { ToolCallEvent, ToolCallEventResult, AgentBeforeSettleEvent, Sessio
 import type { PermissionHandler, CanUseToolContext } from '../permission-handler';
 import type { McpToolIdentity } from '../permission-handler/types';
 import { PermissionRulesUnreadable } from '../permission-handler/permission-settings';
-import type { PermissionBehavior, PermissionDetail, PermissionFact, PermissionUpdate } from '../../shared/types/permissions';
+import type { ControlFilePrompt, PermissionBehavior, PermissionDetail, PermissionFact, PermissionUpdate } from '../../shared/types/permissions';
+import { controlFileVerdict, type ControlVerdict } from './control-file-gate';
+import { recordControlFileBlock } from './control-file-blocks';
 import type { MemoryService } from '../memory';
 import type { CompassService } from '../compass';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
+import type { ModelInfo } from '../../shared/types/settings';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../shared/types/constants';
 import { IGNORED_TOOLS, SUBAGENT_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_AGENT, TOOL_GENERATE_IMAGE, TOOL_GLOB, TOOL_GREP, TOOL_IMPORT_ASSET, TOOL_LS, TOOL_READ, TOOL_THEME_SET, TOOL_WEB_FETCH, LIVE_OUTPUT_TOOLS, SHELL_TOOLS, WRITE_TOOLS, FORGE_WRITE_TOOLS, THEME_TOOLS, isMcpResourceToolName } from '../../shared/tool-names';
 import { themeCallSource, themeImagePrompt, type ThemeAssetSource } from '../../shared/themes/asset-source';
@@ -78,6 +81,8 @@ export interface SystemPromptEnv {
   /** Gates the output-form guidance. Required, not optional: an omitted flag would render the
    *  `/context` preview thinking-on while the live turn runs thinking-off. */
   thinkingDisabled: boolean;
+  /** The user's own models, which the model section names by display name and pi model id. */
+  userModels?: readonly ModelInfo[];
 }
 
 /**
@@ -567,6 +572,12 @@ export interface PreToolUseHookGate {
  * not exempt, because a settings deny or ask rule may name the file it reads, and an undecided check
  * cannot show that none does. Never terminating, so the model can re-plan.
  */
+/** The session a gated call belongs to. `recordsTerminated`: its run reads the terminating blocks (`terminated-calls.ts`). */
+export interface GateSession {
+  readonly id: string;
+  readonly recordsTerminated?: true;
+}
+
 export function gateErrorFallback(): ToolCallEventResult {
   return { block: true, reason: formatPolicyBlockReason('This tool could not be approved, so it was blocked by default for safety.') };
 }
@@ -583,7 +594,7 @@ export function gateErrorFallback(): ToolCallEventResult {
  * `parentToolUseId` is non-null for a nested subagent's tool call (inherit-parent-mode gating): it is the
  * spawning `Agent` tool-call id, threaded into the approval flow so prompts attach to the subagent card.
  *
- * `recordSessionId` names the session whose run reads the terminating blocks (`terminated-calls.ts`); without it none is recorded.
+ * `session` keys the call's control-file block (`control-file-blocks.ts`); without it no block is recorded for the card.
  */
 export async function runPermissionGate(
   event: ToolCallEvent,
@@ -591,12 +602,12 @@ export async function runPermissionGate(
   signal: AbortSignal | undefined,
   parentToolUseId: string | null = null,
   preToolUse?: PreToolUseHookGate,
-  recordSessionId?: string,
+  session?: GateSession,
 ): Promise<ToolCallEventResult | undefined> {
   // Opened at entry because pi emits `tool_execution_start`, which shows the card's Stop, before this gate runs.
   const stopSignal = LIVE_OUTPUT_TOOLS.has(mapPiToolName(event.toolName)) ? panel.shellCancel.admit(event.toolCallId, signal) : undefined;
   try {
-    const result = await decideToolCall(event, panel, signal, parentToolUseId, preToolUse, stopSignal, recordSessionId);
+    const result = await decideToolCall(event, panel, signal, parentToolUseId, preToolUse, stopSignal, session);
     if (stopSignal && result?.block) panel.shellCancel.releaseAdmitted(event.toolCallId);
     return result;
   } catch (err) {
@@ -615,12 +626,12 @@ async function decideToolCall(
   parentToolUseId: string | null,
   preToolUse: PreToolUseHookGate | undefined,
   stopSignal: AbortSignal | undefined,
-  recordSessionId: string | undefined,
+  session: GateSession | undefined,
 ): Promise<ToolCallEventResult | undefined> {
   const damoclesName = mapPiToolName(event.toolName);
   // pi keeps no `terminate` on the result it stores, so the run's outcome reads it from this record.
   const terminating = (reason: string, cause: TerminateCause): ToolCallEventResult => {
-    if (recordSessionId !== undefined) recordTerminatedCall(recordSessionId, { toolCallId: event.toolCallId, toolName: damoclesName, cause });
+    if (session?.recordsTerminated === true) recordTerminatedCall(session.id, { toolCallId: event.toolCallId, toolName: damoclesName, cause });
     return { block: true, reason, terminate: true };
   };
   const category = toolCategory(damoclesName);
@@ -686,11 +697,31 @@ async function decideToolCall(
     return refused === undefined ? { root: real } : { refused };
   };
 
+  // The control files (docs/permissions.md "Control files"), judged once on the input as the hooks left it.
+  let control: Promise<ControlVerdict> | undefined;
+  const controlCheck = (): Promise<ControlVerdict> => (control ??= GATE_ALLOW_ALWAYS.has(damoclesName)
+    ? Promise.resolve(undefined)
+    : callFacts().then((facts) => controlFileVerdict(
+      damoclesName,
+      normalizeToolInput(event.toolName, event.input as Record<string, unknown>),
+      panel.permissionHandler.sessionCwd(),
+      { ...(facts.shellVerdict ? { shellVerdict: facts.shellVerdict } : {}), mcpReadOnly },
+    )));
+  const controlAsk = async (): Promise<ControlFilePrompt | undefined> => {
+    const verdict = await controlCheck();
+    return verdict !== undefined && 'ask' in verdict ? verdict.ask : undefined;
+  };
+
   // D62, a design chat's posture, one writer per design file and the theme tools' main-chat rule apply in every mode and before
-  // a hook's force-allow, to the input as a hook rewrote it.
+  // a hook's force-allow, to the input as a hook rewrote it. So do the credential and state files, reads of a credential included.
   // A write whose target reaches a network host is in no design folder, designs folder or worktree, which all lie on the chat's own
   // drives or hosts, so only the design rule judges it, and without touching it.
   const isolationBlock = async (): Promise<ToolCallEventResult | undefined> => {
+    const controlled = await controlCheck();
+    if (controlled !== undefined && 'reason' in controlled) {
+      if (controlled.block !== undefined && session !== undefined) recordControlFileBlock(session.id, event.toolCallId, controlled.block);
+      return { block: true, reason: formatPolicyBlockReason(controlled.reason) };
+    }
     const design = panel.designScope?.();
     const isolation = panel.worktreeIsolation?.();
     if (!design && parentToolUseId !== null && THEME_TOOLS.has(damoclesName)) return { block: true, reason: formatPolicyBlockReason(NESTED_THEME_REFUSAL) };
@@ -744,12 +775,14 @@ async function decideToolCall(
       if (result.decision === 'allow') {
         const isolated = await isolationBlock();
         if (isolated) return isolated;
-        // A hook's allow in a design chat still leaves a non-read-only MCP call to `gateVerdict`, which asks the user (PD-4, PD-25).
-        if (!onlyUserApproves) {
+        // A hook's allow in a design chat still leaves a non-read-only MCP call to `gateVerdict`, which asks the user (PD-4, PD-25),
+        // and so it does a write to an authority file.
+        const authorityWrite = await controlAsk();
+        if (!onlyUserApproves && authorityWrite === undefined) {
           preToolUse.onDecision(damoclesName, 'allow', result.reason, false);
           return proceed();
         }
-        log('[PermissionGate] a PreToolUse hook allowed %s, which only the user can approve in a design chat', damoclesName);
+        log('[PermissionGate] a PreToolUse hook allowed %s, which only the user can approve %s', damoclesName, authorityWrite !== undefined ? 'for a control file' : 'in a design chat');
       }
     }
   }
@@ -815,6 +848,7 @@ async function decideToolCall(
         ...(forgeCard ?? {}),
         ...(pathCard ? { permissionDetail: pathCard } : {}),
         runsUnasked: () => runsUnasked(call, panel),
+        ...(call.controlFile !== undefined ? { controlFile: call.controlFile, blockedNow: () => blockedNow(call, panel) } : {}),
         ...(requiresUser ? { requiresUser: true as const, rule: call.rule } : { rule: call.rule }),
         ...(call.reachesNetwork ? { reachesNetwork: true as const } : {}),
         ...(call.outsideFolder ? { outsideFolder: true as const } : {}),
@@ -843,7 +877,13 @@ async function decideToolCall(
 
   const { shellVerdict, reachesNetwork: networkPath, outsidePage, pageRefusal, grantedPage } = await callFacts();
   if (pageRefusal !== undefined) return { block: true, reason: formatPolicyBlockReason(pageRefusal) };
-  const ruleOptions = { ...(networkPath ? { pathsAsWritten: true as const } : {}), ...(forgeProject !== undefined ? { forgeProject } : {}) };
+  // A write to an authority file asks under YOLO too, where a deny rule still denies it, so its rules are read under YOLO.
+  const controlFile = await controlAsk();
+  const ruleOptions = {
+    ...(networkPath ? { pathsAsWritten: true as const } : {}),
+    ...(forgeProject !== undefined ? { forgeProject } : {}),
+    ...(controlFile !== undefined ? { ignoreBypass: true as const } : {}),
+  };
   let rule = onlyUserApproves
     ? await panel.permissionHandler.matchRule(damoclesName, input, mcpTool, { ignoreBypass: true })
     : await panel.permissionHandler.matchRule(decidedAs.name, decidedAs.input, mcpTool, ruleOptions);
@@ -862,6 +902,7 @@ async function decideToolCall(
   const call: GatedCall = {
     name: decidedAs.name, input: decidedAs.input, mcpReadOnly, rule, ...(shellVerdict ? { shellVerdict } : {}), ...(networkPath ? { reachesNetwork: true as const } : {}), ...(outsidePage ? { outsideFolder: true as const } : {}),
     ...(parentToolUseId !== null ? { nested: true as const } : {}), ...(decidedAs.name !== damoclesName ? { tool: damoclesName } : {}),
+    ...(controlFile !== undefined ? { controlFile } : {}),
   };
   const verdict = gateVerdict(call, panel);
   if (verdict.kind === 'block') return { block: true, reason: formatPolicyBlockReason(verdict.reason) };
@@ -941,6 +982,8 @@ export interface GatedCall {
   nested?: true;
   /** The Damocles tool a call decided as another tool's is (`permissionCallOf`); absent when `name` is it. */
   tool?: string;
+  /** It writes to an authority file (`controlFileVerdict`): only the user's yes runs it, in every mode. */
+  controlFile?: ControlFilePrompt;
 }
 
 /** Whether a call asks when no settings rule decides it, in every mode: its path may reach a network host, or it grants a folder. */
@@ -990,6 +1033,14 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
     return panel.permissionHandler.decide(name, input, rule, false, asksUnlessRuled(call)) === 'allow' ? RUN : APPROVAL;
   }
 
+  // A write to an authority file: plan mode and a read-only agent still block it, a deny rule denies it, and otherwise only the
+  // user's yes runs it, whatever YOLO, an allow rule or the mode says (docs/permissions.md "Control files").
+  if (call.controlFile !== undefined) {
+    const blocked = writeModeBlock(call, panel);
+    if (blocked !== undefined) return blocked;
+    return rule === 'deny' ? { kind: 'block', reason: SETTINGS_RULE_DENY } : USER_APPROVAL;
+  }
+
   // A design chat (PD-4, PD-25); `designWriteBlock` already refused writes outside its folder and unproven shell commands.
   if (panel.designScope?.()) {
     if (isForgeTool(name)) return { kind: 'block', reason: DESIGN_CHAT_FORGE_REFUSAL };
@@ -1037,19 +1088,8 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
     // read-only verdict alone, since with no rule it would prompt for every shell command.
     return byRule();
   }
-  if (category === 'write' && (planMode || readOnlyAgent)) {
-    // The plan file is on this computer's drives, so a path reaching a network host is never it, and is not touched.
-    const isPlanFileEdit =
-      planMode &&
-      call.reachesNetwork !== true &&
-      (name === TOOL_EDIT || name === TOOL_WRITE) &&
-      panel.permissionHandler.isPlanFile(typeof input['file_path'] === 'string' ? (input['file_path'] as string) : '');
-    if (!isPlanFileEdit) {
-      return { kind: 'block', reason: planMode
-        ? 'Plan mode is active — only read-only tools are allowed until you exit the plan.'
-        : 'You are a read-only agent — only read-only tools are allowed.' };
-    }
-  }
+  const writeBlocked = writeModeBlock(call, panel);
+  if (writeBlocked !== undefined) return writeBlocked;
 
   // Read tools (incl. known extension read tools + read-only MCP tools) auto-allow, still honoring
   // settings deny rules. The evaluator answers ask for them only when an ask rule names the call, and
@@ -1064,6 +1104,29 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
 
   // Gating tools (Edit/Write/Bash/PowerShell) + unknown tools: full approval flow.
   return APPROVAL;
+}
+
+/** Plan mode's and a read-only agent's block of a write-category tool; the plan file is plan mode's one carve-out. */
+function writeModeBlock(call: GatedCall, panel: GatePermissionContext): GateVerdict | undefined {
+  const { name, input } = call;
+  const planMode = panel.isPlanMode();
+  if (toolCategory(name) !== 'write' || !(planMode || panel.readOnlyShell === true)) return undefined;
+  // The plan file is on this computer's drives, so a path reaching a network host is never it, and is not touched.
+  const isPlanFileEdit =
+    planMode &&
+    call.reachesNetwork !== true &&
+    (name === TOOL_EDIT || name === TOOL_WRITE) &&
+    panel.permissionHandler.isPlanFile(typeof input['file_path'] === 'string' ? (input['file_path'] as string) : '');
+  if (isPlanFileEdit) return undefined;
+  return { kind: 'block', reason: planMode
+    ? 'Plan mode is active — only read-only tools are allowed until you exit the plan.'
+    : 'You are a read-only agent — only read-only tools are allowed.' };
+}
+
+/** Why the gate would block `call` under the current permission state, for an open prompt a mode change settles. */
+export function blockedNow(call: GatedCall, panel: GatePermissionContext): string | undefined {
+  const verdict = gateVerdict(call, panel);
+  return verdict.kind === 'block' ? verdict.reason : undefined;
 }
 
 const UNPROVEN: ReadOnlyVerdict = { readOnly: false, reason: 'no read-only verdict was taken for this command' };

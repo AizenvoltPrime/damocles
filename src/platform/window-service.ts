@@ -83,7 +83,8 @@ export interface WindowService {
   // settingsInPanel false is asked; one that shows the modal inside the chat page has nowhere else to show it.
   // scope 'machine': a remote chat's settings open on its host's tab, whichever tab the open modal shows
   // forge: Accounts > Git hosting at a server's row, with an account's Manage open (ids as ForgeService names them)
-  openAppSettings(section: SettingsSectionId | undefined, account?: SettingsAccountId, scope?: 'machine', forge?: AppSettingsForgeTarget): void;
+  // subPage: a Models & accounts sub-page in formatAccountsSubPage form, already checked by parseAccountsSubPage
+  openAppSettings(section: SettingsSectionId | undefined, account?: SettingsAccountId, scope?: 'machine', forge?: AppSettingsForgeTarget, subPage?: string): void;
   // Shows or hides the window's terminal pane as the Toggle Terminal command does; only a host whose capabilities say
   // windowLayout true is asked.
   toggleTerminal(): void;

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as path from 'node:path';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { createFakeRemoteHost } from '../../../__mocks__/fake-remote-host';
@@ -14,6 +15,12 @@ import { clientProviderEndpoints } from '../custom-providers';
 import type { ModelInfo } from '../../../shared/types/settings';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
 import type { OpenAIAuthStatus } from '../openai-auth';
+import { initPiLoader } from '../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 describe('deferred tools whose user-scope service a daemon\'s core cannot reach', () => {
   const reach = (browser: boolean) => ({ browser, forge: true, theme: true, relayedTool: () => true });
@@ -38,7 +45,7 @@ describe('deferred tools whose user-scope service a daemon\'s core cannot reach'
 describe('loopback provider endpoints in a remote chat\'s model list', () => {
   it('recognises loopback hosts only', () => {
     for (const url of ['http://127.0.0.1:8080/v1', 'http://localhost:1234', 'http://[::1]:9/v1', 'https://api.localhost/x']) expect(isLoopbackEndpoint(url), url).toBe(true);
-    for (const url of ['http://0.0.0.0:11434', 'http://localhost.:1234', 'http://api.localhost./x', 'http://[::ffff:127.0.0.1]:8080', 'http://[::ffff:7f00:1]/v1', 'http://[::]:9', 'http://127.1:8080', 'http://0x7f000001/v1', 'http://[0:0:0:0:0:0:0:1]/v1']) expect(isLoopbackEndpoint(url), url).toBe(true);
+    for (const url of ['http://0.0.0.0:11434', 'http://localhost.:1234', 'http://api.localhost./x', 'http://[::ffff:127.0.0.1]:8080', 'http://[::ffff:7f00:1]/v1', 'http://[::]:9', 'http://[::ffff:0.0.0.0]:8080', 'http://127.1:8080', 'http://0x7f000001/v1', 'http://[0:0:0:0:0:0:0:1]/v1']) expect(isLoopbackEndpoint(url), url).toBe(true);
     for (const url of ['https://api.anthropic.com', 'http://10.0.0.5:8080', 'http://128.0.0.1', 'http://[::ffff:a00:5]/v1', 'http://localhost.example.com', 'not a url']) expect(isLoopbackEndpoint(url), url).toBe(false);
   });
 
@@ -78,7 +85,7 @@ describe('a direct call of a tool whose user-scope service is unavailable', () =
   const call = async (): Promise<{ result: Awaited<ReturnType<typeof runPermissionGate>>; asked: ReturnType<typeof vi.fn> }> => {
     const asked = vi.fn();
     const panel = {
-      permissionHandler: { canUseTool: asked, decide: () => 'allow', matchRule: async () => null, isPlanFile: () => false },
+      permissionHandler: { canUseTool: asked, decide: () => 'allow', matchRule: async () => null, isPlanFile: () => false, sessionCwd: () => path.resolve('/repo') },
       isPlanMode: () => false,
       shellCancel: new ShellCancelStore().forContext(() => undefined),
     } as unknown as GatePermissionContext;

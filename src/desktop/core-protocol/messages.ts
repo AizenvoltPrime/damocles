@@ -15,6 +15,7 @@ import { RELOCATION_STEPS, type Coded, type MovedFromCandidate, type PreflightAn
 import { FORGE_AVATAR_MAX_BYTES } from '../../shared/forge/accounts';
 import { MAX_FORGE_TOOL_TEXT_CHARS, type ForgeDescribeAnswer, type ForgeToolAnswer, type ForgeToolRequest, type RelayedForgeRequest } from '../../shared/forge/tools';
 import type { PermissionDetail, PermissionUpdate } from '../../shared/types/permissions';
+import { CONTROL_FILE_BLOCK_KINDS } from '../../shared/control-file-block';
 import type { AvatarMime } from '../../core/forge/avatars';
 import type { ForgeServerOverride } from '../../core/forge/types';
 import { isCanonicalWebUrl } from '../../core/forge/server-url';
@@ -52,8 +53,11 @@ import type { TerminalToggle } from '../../platform/window-service';
 import type { OpenFolder } from '../../platform/workspace-folders';
 import { GIT_HOST, parseCredentialFields, parseCredentialOrigin, isCredentialValue, MAX_CREDENTIAL_PASSWORD_CHARS, MAX_CREDENTIAL_USERNAME_CHARS, MAX_REFUSED_MESSAGE_CHARS, PASSWORD_HASH, type GitCredentialAnswer, type GitCredentialFields, type ClientForges, type GitCredentialOrigin, type GitCredentialRequest } from '../../shared/git-credential';
 import type { PageSpec } from '../../shared/panel-html';
-import { brokerEnvOf, CLIENT_PENDING_REASONS, MAX_BROKER_ENV_NAME_CHARS, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_CONTENT_CHARS, MAX_GLOBAL_MEMORY_ID_CHARS, MAX_GLOBAL_MEMORY_LABEL_CHARS, MAX_GLOBAL_MEMORY_TAGS, MAX_HELD_MEMORY_QUEUES, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, MAX_RELAYED_MCP_TIMEOUT_MS, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, type BrokerAnswer, type BrowserToolAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type ListedGlobalMemory, type GlobalMemoryWrite, type HeldAuth, type HeldMemoryQueue, type RelayedGlobalMemory, type RelayedMcpServer, type SearchedGlobalMemory } from '../../shared/remote-user';
+import { brokerEnvOf, CLIENT_PENDING_REASONS, clientModelsOf, type ClientModels, MAX_BROKER_ENV_NAME_CHARS, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_CONTENT_CHARS, MAX_GLOBAL_MEMORY_ID_CHARS, MAX_GLOBAL_MEMORY_LABEL_CHARS, MAX_GLOBAL_MEMORY_TAGS, MAX_HELD_MEMORY_QUEUES, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, MAX_RELAYED_MCP_TIMEOUT_MS, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, relayedDigestOf, type BrokerAnswer, type BrowserToolAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type ListedGlobalMemory, type GlobalMemoryWrite, type HeldAuth, type HeldMemoryQueue, type RelayedGlobalMemory, type RelayedMcpServer, type SearchedGlobalMemory } from '../../shared/remote-user';
 import type { RelayedServedFile, ServedFile, ServedFileAnswer } from '../../shared/served-file-url';
+import { ENDPOINT_BODY_MAX_BYTES, ENDPOINT_CHUNK_MAX_BYTES, ENDPOINT_HANDLE_PATTERN, ENDPOINT_HEADERS_MAX, ENDPOINT_SUFFIX_MAX, ENDPOINT_URL_MAX, isEndpointHeader, type EndpointAsker, type EndpointHandleParams, type EndpointHeadResult, type EndpointHeaders, type EndpointOpenParams, type EndpointOpenResult, type EndpointReadResult, type EndpointWriteParams, type EndpointWriteResult, type ExecuteEndpointTarget, type ServeEndpointTarget, type UserEndpointTarget, type ViaHostEndpointTarget } from '../../shared/endpoint-relay';
+import { USER_MODEL_BOUNDS, USER_MODEL_UNAVAILABLE_REASONS, type LocatedDefinition, type ClientModelsSource, type ClientModelsSourceDefinition, type ClientModelVerdicts, type EndpointLocation } from '../../shared/user-models';
+import { MAX_WINDOWS_LINKS, WINDOWS_DRIVE_LETTER, WINDOWS_LINKS_DIGEST, type WindowsLinksAnswer, type WindowsLinksFolder, type WindowsLinksRequest } from '../../shared/windows-links';
 import { MAX_COMPUTER_NAME_CHARS, MAX_READ_SPRITE_REF_CHARS, MAX_READ_SPRITES, MAX_RELAYED_THEME_PNG_BYTES, MAX_SHEET_REF_CHARS, MAX_SHEET_REFS, MAX_RELAYED_THEME_TEXT_CHARS, MAX_THEME_UPLOAD_BYTES, THEME_PREVIEW_VIEWS, THEME_READ_ABOUT, THEME_UPLOAD_CHUNK_BYTES, type RelayedThemeProject, type ThemeCommitAnswer, type ThemeContentPart, type ThemePreviewView, type ThemeReadAnswer, type ThemeRendered, type ThemeReadRequest, type ThemeShowEnded, type ThemeShot, type ThemeShotCaptured, type ThemeShotTaken, type ThemeStageAnswer, type ThemeStageRequest, type UserThemeCalls, type ThemeChat } from '../../shared/themes/relay';
 import type { UserProfile } from '../../shared/types/memory';
 import { JOURNEY_FAILURES, type DesignCapture, type DesignJourneyRun, type DesignPreviewAnswer, type DesignPreviewFile, type DesignPreviewInfo, type DesignProbeResult, type DesignRender, type DesignRenderRequest, type JourneyStep } from '../../shared/types/design';
@@ -207,6 +211,7 @@ export interface CoreRequests {
   >;
   'dialogs.pickFolder': Call<PickFolderOptions, string | undefined>;
   'dialogs.pickFile': Call<PickFileOptions, string | undefined>;
+  'dialogs.pickSaveFile': Call<PickFileOptions, string | undefined>;
   'clipboard.writeText': Call<{ readonly text: string }, void>;
   'shell.openExternal': Call<{ readonly url: string }, boolean>;
   'shell.openFolder': Call<{ readonly path: string }, boolean>;
@@ -291,6 +296,28 @@ export interface CoreRequests {
   // the call's target, and a write's approval card when approval is set; only bounded, masked text comes back
   'user.forge.tool': Call<{ readonly clientId: string; readonly viewId?: string } & RelayedForgeRequest, ForgeToolAnswer>;
   'user.forge.describe': Call<{ readonly clientId: string; readonly viewId?: string; readonly approval: boolean } & RelayedForgeRequest, ForgeDescribeAnswer>;
+  // a daemon's core (feature userModels): which of exactly that client's relayed definitions and built-in entries this host
+  // does not run for it, and why; ids, reasons and a field name only
+  'user.models.verdicts': Call<{ readonly clientId: string; readonly verdicts: ClientModelVerdicts }, void>;
+  // a daemon's core on WSL 2 (feature user.links): where the links below a folder on a drive of exactly that client's computer
+  // are, once its watch reported every change made before the ask; its main answers only a WSL distribution of its computer
+  'user.links.sync': Call<{ readonly clientId: string } & WindowsLinksRequest, WindowsLinksAnswer>;
+  'user.links.release': Call<{ readonly clientId: string } & WindowsLinksFolder, void>;
+  // a daemon's core (feature userModels): a request to an endpoint of a definition exactly the client clientId relayed with route
+  // relay, named by its id and a path below its base (shared/endpoint-relay.ts); that client's main asks its own core
+  'user.endpoint.open': Call<{ readonly clientId: string } & EndpointOpenParams<UserEndpointTarget>, EndpointOpenResult>;
+  'user.endpoint.write': Call<{ readonly clientId: string } & EndpointWriteParams, EndpointWriteResult>;
+  'user.endpoint.head': Call<{ readonly clientId: string } & EndpointHandleParams, EndpointHeadResult>;
+  'user.endpoint.read': Call<{ readonly clientId: string } & EndpointHandleParams, EndpointReadResult>;
+  'user.endpoint.close': Call<{ readonly clientId: string } & EndpointHandleParams, void>;
+  // this computer's core: a request to an endpoint of its own definition located on a host, or a probe of a draft located there,
+  // which main sends to that host's core as endpoint.execute after checking the URL: a model request within the definition's
+  // base, a saved definition's probe at its origin, a draft's probe as a plain http(s) URL
+  'endpoint.viaHost.open': Call<EndpointOpenParams<ViaHostEndpointTarget>, EndpointOpenResult>;
+  'endpoint.viaHost.write': Call<EndpointWriteParams, EndpointWriteResult>;
+  'endpoint.viaHost.head': Call<EndpointHandleParams, EndpointHeadResult>;
+  'endpoint.viaHost.read': Call<EndpointHandleParams, EndpointReadResult>;
+  'endpoint.viaHost.close': Call<EndpointHandleParams, void>;
   // a daemon's core: a chat's theme tool's store and window work, run by exactly the client clientId names, whose own core
   // alone writes; its main refuses while the theme tools are off there
   'user.theme.read': Call<{ readonly clientId: string } & UserThemeCalls['read']['params'], UserThemeCalls['read']['result']>;
@@ -515,7 +542,8 @@ export interface MainRequests {
   'review.submit': Call<{ readonly panelId: string; readonly drafts: readonly unknown[] }, unknown>;
   // the settings modal attached to a chat (PanelManager.attachView); its posts come back as settingsView.post
   // scope: the settings overlay tab it serves (absent: a local chat's overlay); the view shows only the keys that scope writes
-  'settingsView.attach': Call<{ readonly panelId: string; readonly attachment: number; readonly scope?: SettingsViewScope }, void>;
+  // remoteChat: this computer's core only, the User tab of a remote chat's settings, whose model rows read that host's verdicts
+  'settingsView.attach': Call<{ readonly panelId: string; readonly attachment: number; readonly scope?: SettingsViewScope; readonly remoteChat?: SettingsViewRemoteChat }, void>;
   'settingsView.dispatch': Call<{ readonly attachment: number; readonly message: unknown }, void>;
   'settingsView.detach': Call<{ readonly attachment: number }, void>;
   // a view main made for a panel core holds, whose page holds the panel's token as viewKey; answers the panel's id, or null
@@ -792,6 +820,40 @@ export interface MainRequests {
   'user.mcp.call': Call<{ readonly server: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>> }, unknown>;
   'user.mcp.resources': Call<{ readonly server: string; readonly kind: 'resources' | 'templates'; readonly cursor?: string }, unknown>;
   'user.mcp.readResource': Call<{ readonly server: string; readonly uri: string }, unknown>;
+  // this computer's core: what every host's clientModels is built from (main classifies each definition's route per host), the
+  // latest verdicts a host's core sent (absent: none known, the host is away or lacks userModels), and the saved hosts' ids and
+  // names, each with whether this computer reaches its endpoints (connected) or is attached to a daemon that predates them (needsUpdate)
+  'user.models.source': Call<object, ClientModelsSource>;
+  'user.models.hostVerdicts': Call<{ readonly hostId: string; readonly verdicts?: ClientModelVerdicts }, void>;
+  'user.models.hosts': Call<{ readonly hosts: readonly { readonly id: string; readonly name: string; readonly connected: boolean; readonly needsUpdate?: true }[] }, void>;
+  // this computer's core: each of its definitions located on a saved host, relayable to hosts or not, with the base its
+  // requests are composed from; main checks an endpoint.viaHost request against it
+  'user.models.located': Call<object, readonly LocatedDefinition[]>;
+  // this computer's core: a remote core's user.endpoint call, with the attach it arrived on as main knows it (never from its
+  // params); relayed replaces that attach's ids of definitions sent with route relay, token answers the broker for one of them,
+  // and detach ends the attach's tokens and requests
+  'endpoint.serve.open': Call<{ readonly asker: EndpointAsker } & EndpointOpenParams<ServeEndpointTarget>, EndpointOpenResult>;
+  'endpoint.serve.write': Call<{ readonly asker: EndpointAsker } & EndpointWriteParams, EndpointWriteResult>;
+  'endpoint.serve.head': Call<{ readonly asker: EndpointAsker } & EndpointHandleParams, EndpointHeadResult>;
+  'endpoint.serve.read': Call<{ readonly asker: EndpointAsker } & EndpointHandleParams, EndpointReadResult>;
+  'endpoint.serve.close': Call<{ readonly asker: EndpointAsker } & EndpointHandleParams, void>;
+  'endpoint.serve.relayed': Call<{ readonly asker: EndpointAsker; readonly definitionIds: readonly string[] }, void>;
+  'endpoint.serve.token': Call<{ readonly asker: EndpointAsker; readonly definitionId: string }, BrokerAnswer>;
+  'endpoint.serve.detach': Call<{ readonly asker: EndpointAsker }, void>;
+  // this computer's core: a WSL distribution's user.links call, with the attach main took it from; release without a folder
+  // releases every folder of that attach
+  'links.relay.sync': Call<{ readonly asker: EndpointAsker } & WindowsLinksRequest, WindowsLinksAnswer>;
+  'links.relay.release': Call<{ readonly asker: EndpointAsker; readonly drive?: string; readonly folder?: string }, void>;
+  // a daemon's core (feature userModels): a request a client's main resolved from its own definition located on this host;
+  // the daemon takes it only from a client connection
+  'endpoint.execute.open': Call<EndpointOpenParams<ExecuteEndpointTarget>, EndpointOpenResult>;
+  'endpoint.execute.write': Call<EndpointWriteParams, EndpointWriteResult>;
+  'endpoint.execute.head': Call<EndpointHandleParams, EndpointHeadResult>;
+  'endpoint.execute.read': Call<EndpointHandleParams, EndpointReadResult>;
+  'endpoint.execute.close': Call<EndpointHandleParams, void>;
+  // a daemon's core (feature userModels): Add to <host> for the request's actor, which writes that client's relayed built-in entry
+  // into the host's own list
+  'userModels.addToHost': Call<{ readonly provider: string }, { readonly ok: boolean; readonly error?: LocalizedText }>;
   // this computer's core: a remote chat's GitHub or GitLab tool on the host project main mapped its folder to; viewId: the
   // remote chat's view, under whose proxy a refusal is recorded for its notice's actions
   'user.forge.tool': Call<{ readonly request: ForgeToolRequest; readonly viewId?: string; readonly toolCallId: string }, ForgeToolAnswer>;
@@ -846,6 +908,15 @@ export type ScmCommitOutcome =
 
 export type SettingsViewScope = 'user' | 'machine' | 'project';
 
+/**
+ * The host of a remote chat whose User tab a settings view serves: this computer's host-store id and its loopback policy. Its
+ * name and whether it needs an update are user.models.hosts', so they change with no re-attach.
+ */
+export interface SettingsViewRemoteChat {
+  readonly hostId: string;
+  readonly sharedLoopback: boolean;
+}
+
 // One theme as this computer's core lists it; main validates `theme` again before it shows or paints anything of it.
 export type ThemeListing =
   // storeUpdate (feature themes): the community store lists another version of this store theme
@@ -857,7 +928,8 @@ export type MentionTargetData = { readonly projectKey: string; readonly relative
 
 export interface CoreEvents {
   // forgeServer and forgeAccount: only this computer's core, which runs the Git hosting accounts, sends them
-  'window.openAppSettings': { readonly section?: SettingsSectionId; readonly account?: SettingsAccountId; readonly scope?: 'machine'; readonly forgeServer?: string; readonly forgeAccount?: string };
+  // subPage: a Models & accounts sub-page in formatAccountsSubPage form, which main checks with parseAccountsSubPage
+  'window.openAppSettings': { readonly section?: SettingsSectionId; readonly account?: SettingsAccountId; readonly scope?: 'machine'; readonly forgeServer?: string; readonly forgeAccount?: string; readonly subPage?: string };
   'window.toggleTerminal': object;
   // after the chats mirror shows the change; sessionId: the stored session the chat is on, which lets a client that does not
   // view the chat (another device) show it running in its chat list
@@ -886,6 +958,8 @@ export interface CoreEvents {
   'user.clientAuthChanged': object;
   // this computer's core: the personal MCP servers marked available on remote hosts or their tools changed, so user.mcp.servers answers differently
   'user.mcpChanged': object;
+  // this computer's core: a definition, built-in entry or shown selection changed, so user.models.source answers differently
+  'user.modelsChanged': object;
   // a daemon's core: a URL an agent shell printed, for the daemon's port detection
   'ports.urlSeen': { readonly host: 'localhost' | '127.0.0.1' | '0.0.0.0'; readonly port: number };
   // files of a held design a Write or Edit changed, debounced; '/' separated below the design folder
@@ -994,6 +1068,8 @@ export interface MirrorTopics {
   clientMcp: ClientDelta<ClientMcp>;
   // a client's managed git servers (feature clientForges), whose takeover this core's spawns apply for that client
   clientForges: ClientDelta<ClientForges>;
+  // per client, as clientMcp (feature userModels): the definitions and built-in entries it relays, rebuilt by clientModelsOf
+  clientModels: ClientDelta<ClientModels>;
   // the daemon's: the names of FEATURES each client's attach listed that core reads, value undefined when it detached; a
   // client's is dropped
   clientFeatures: ClientDelta<{ readonly features: readonly string[] }>;
@@ -1065,6 +1141,8 @@ export interface CoreInit {
   // this computer's core, e2e hooks only (feature themes): DAMOCLES_E2E_THEME_STORE_LIST, an https://e2e.test/<name> list
   // read from e2eThemeDownloads, and DAMOCLES_E2E_THEME_STORE_KEY, the test public key (SPKI PEM) the list is signed with
   readonly e2eThemeStore?: { readonly listUrl: string; readonly publicKeyPem: string };
+  // this computer's core, e2e hooks only: DAMOCLES_E2E_HUGGING_FACE_URL, the origin a llama.cpp router's Hugging Face search asks
+  readonly e2eHuggingFaceUrl?: string;
   // this computer's core (feature themes): this app among those that share the themes folder, the same at every run of it,
   // which a keep-changes countdown's mark names (COUNTDOWN_OWNER)
   readonly themesOwner?: string;
@@ -1080,6 +1158,10 @@ export interface CoreInit {
     readonly remoteMirrors?: string;
     // this computer's core: <userData>/forge, holding the Git hosting servers, accounts and bindings; never a daemon's core
     readonly forge?: string;
+    // this computer's core: <userData> and <userData>/logs, which the permission gate keeps every tool out of but the logs; never a daemon's core
+    readonly privateData?: { readonly folder: string; readonly logs: string };
+    // AppPaths.programFolders: the packaged app's install folder and its update download folder, or a server package's install folder
+    readonly programFolders?: readonly string[];
     readonly askpass: AskpassPaths;
   };
   // <userData>/logs, and whether a sink mirrors its lines to stdout (the unpackaged app)
@@ -1112,6 +1194,7 @@ export interface CoreInit {
     readonly clientLanguage?: Readonly<Record<string, MirrorTopics['language']>>;
     readonly clientMcp?: Readonly<Record<string, ClientMcp>>;
     readonly clientForges?: Readonly<Record<string, ClientForges>>;
+    readonly clientModels?: Readonly<Record<string, ClientModels>>;
     readonly clientFeatures?: Readonly<Record<string, MirrorTopics['clientFeatures']['value'] & object>>;
     // this computer's core: each remote authority's, by authority
     readonly clientNetwork?: Readonly<Record<string, { readonly allowedPorts: readonly number[]; readonly allowLocalNetwork: boolean }>>;
@@ -1224,6 +1307,7 @@ const systemThemeMirror: Parser<MirrorTopics['systemTheme']> = obj({ looks: obj(
 const browserToolAnswer: Parser<BrowserToolAnswer> = obj({
   content: arr(either(obj({ type: oneOf(['text'] as const), text }), obj({ type: oneOf(['image'] as const), data: text, mimeType: id })), MAX_ACTIONS),
   isError: opt(bool),
+  controlFileBlock: opt(obj({ kind: oneOf(CONTROL_FILE_BLOCK_KINDS), reason: localizedMessage })),
 });
 const globalMemoryKind = oneOf(['fact', 'preference', 'episode', 'note'] as const);
 const memoryId = nonEmpty(MAX_GLOBAL_MEMORY_ID_CHARS);
@@ -1514,6 +1598,7 @@ const brokerEnv: Parser<Readonly<Record<string, string>>> = (raw) => {
   const env = envRecord(raw);
   return env !== INVALID && brokerEnvOf(env) !== undefined ? env : INVALID;
 };
+const relayedDigest: Parser<string> = (raw) => relayedDigestOf(raw) ?? INVALID;
 const brokerAnswer: Parser<BrokerAnswer> = either(
   obj({
     type: oneOf(['oauth'] as const),
@@ -1526,7 +1611,7 @@ const brokerAnswer: Parser<BrokerAnswer> = either(
     accountId: opt(label),
     availableModelIds: opt(planModelIds),
   }),
-  either(obj({ type: oneOf(['api_key'] as const), key: nonEmpty(MAX_MESSAGE_CHARS), env: opt(brokerEnv) }), obj({ type: oneOf(['none'] as const) })),
+  either(obj({ type: oneOf(['api_key'] as const), key: nonEmpty(MAX_MESSAGE_CHARS), env: opt(brokerEnv), forDigest: opt(relayedDigest) }), obj({ type: oneOf(['none'] as const) })),
 );
 // a pushed token's bounds (security's credential-wire): a provider id as pi names one, extras at most 2048 characters
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -1547,6 +1632,27 @@ const pushedCredential: Parser<PushedCredential> = obj({
 const authType = oneOf(['oauth', 'api_key', 'none'] as const);
 const clientPending = opt(oneOf(CLIENT_PENDING_REASONS));
 const clientMcp: Parser<ClientMcp> = obj({ servers: arr(relayedMcpServer, MAX_ITEMS), pending: clientPending });
+// a refused definition, entry or shown list is left out rather than closing the connection (clientModelsOf)
+const clientModels: Parser<ClientModels> = (raw) => clientModelsOf(raw)?.models ?? INVALID;
+const endpointLocation: Parser<EndpointLocation> = either(obj({ kind: oneOf(['direct', 'thisComputer'] as const) }), obj({ kind: oneOf(['host'] as const), hostId: id }));
+const sourceDefinitionShape = obj({ location: endpointLocation, loopback: bool });
+// main rebuilds every other field with clientModelsOf once it set the definition's route for a host
+const clientModelsSourceDefinition: Parser<ClientModelsSourceDefinition> = (raw) => {
+  const located = sourceDefinitionShape(raw);
+  return located === INVALID ? INVALID : { ...(raw as object), ...located } as ClientModelsSourceDefinition;
+};
+const clientModelsSourceShape = obj({ definitions: arr(clientModelsSourceDefinition, MAX_ITEMS), builtinEntries: arr(value, MAX_ITEMS), shown: value });
+const clientModelsSource: Parser<ClientModelsSource> = (raw) => {
+  const shaped = clientModelsSourceShape(raw);
+  return shaped === INVALID ? INVALID : shaped as unknown as ClientModelsSource;
+};
+// a definition's own field name or an API name, which this computer's core shows inside its own sentence
+const VERDICT_FIELD = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const verdictField: Parser<string> = (raw) => (typeof raw === 'string' && VERDICT_FIELD.test(raw) ? raw : INVALID);
+const clientModelVerdicts: Parser<ClientModelVerdicts> = obj({
+  definitions: dict(obj({ reason: oneOf(USER_MODEL_UNAVAILABLE_REASONS), field: opt(verdictField) }), MAX_ID_CHARS, USER_MODEL_BOUNDS.providers),
+  builtins: dict(oneOf(['add-to-host', 'present'] as const), MAX_ID_CHARS, USER_MODEL_BOUNDS.providers),
+});
 const clientAuth: Parser<ClientAuth> = obj({
   providers: dict(obj({ type: authType, expiresIn: opt(int(0, Number.MAX_SAFE_INTEGER)), hasKey: bool, keySaved: opt(bool), flatFee: bool, allowance: opt(bool), availableModelIds: opt(planModelIds), preferApiKey: opt(bool) }), MAX_ID_CHARS, MAX_ITEMS),
   pending: clientPending,
@@ -1775,6 +1881,32 @@ const themeUploadStart = { sessionId: key, sha256: sha256Hex, bytes: int(1, MAX_
 const themeUploadChunk = { uploadId: id, offset: int(0, MAX_THEME_UPLOAD_BYTES), data: bytes(THEME_UPLOAD_CHUNK_BYTES) };
 const themeUploadAck = obj({ received: int(0, MAX_THEME_UPLOAD_BYTES), complete: bool });
 const themePreview = { stageId: id, promptId: id, on: bool };
+// the routed-endpoint calls (shared/endpoint-relay.ts): every family checks the same bounds on every hop
+const ENDPOINT_ATTACH_ID = /^[0-9a-f]{32}$/;
+const endpointHandle: Parser<string> = (raw) => (typeof raw === 'string' && ENDPOINT_HANDLE_PATTERN.test(raw) ? raw : INVALID);
+const endpointHeader: Parser<readonly [string, string]> = (raw) =>
+  Array.isArray(raw) && raw.length === 2 && typeof raw[0] === 'string' && typeof raw[1] === 'string' && isEndpointHeader(raw[0], raw[1]) ? [raw[0], raw[1]] : INVALID;
+const endpointHeaders = arr(endpointHeader, ENDPOINT_HEADERS_MAX) as Parser<EndpointHeaders>;
+const endpointAsker: Parser<EndpointAsker> = obj({ hostId: id, attachId: (raw) => (typeof raw === 'string' && ENDPOINT_ATTACH_ID.test(raw) ? raw : INVALID) });
+const windowsDrive: Parser<string> = (raw) => (typeof raw === 'string' && WINDOWS_DRIVE_LETTER.test(raw) ? raw : INVALID);
+const windowsLinksDigest: Parser<string> = (raw) => (typeof raw === 'string' && WINDOWS_LINKS_DIGEST.test(raw) ? raw : INVALID);
+const windowsLinksFolderShape = { drive: windowsDrive, folder: str(MAX_PATH_CHARS) };
+const windowsLinksRequestShape = { ...windowsLinksFolderShape, known: opt(windowsLinksDigest) };
+const windowsLinksAnswer: Parser<WindowsLinksAnswer> = obj({ digest: windowsLinksDigest, paths: opt(arr(filePath, MAX_WINDOWS_LINKS)) });
+const endpointOpenShape = { method: oneOf(['GET', 'POST', 'DELETE'] as const), headers: endpointHeaders, bodyBytes: int(0, ENDPOINT_BODY_MAX_BYTES), purpose: oneOf(['model', 'probe'] as const) };
+const userEndpointTarget = obj({ definitionId: providerId, suffix: str(ENDPOINT_SUFFIX_MAX) });
+const endpointUrl = nonEmpty(ENDPOINT_URL_MAX);
+const viaHostEndpointTarget = obj({ hostId: id, url: endpointUrl, definitionId: opt(providerId), askedBy: opt(id) });
+const executeEndpointTarget = obj({ url: endpointUrl });
+const endpointWriteShape = { handle: endpointHandle, offset: int(0, ENDPOINT_BODY_MAX_BYTES), data: bytes(ENDPOINT_CHUNK_MAX_BYTES) };
+const endpointHandleShape = { handle: endpointHandle };
+const endpointOpened = obj({ handle: endpointHandle });
+const endpointWritten = obj({ received: int(0, ENDPOINT_BODY_MAX_BYTES) });
+const endpointHead: Parser<EndpointHeadResult> = either<EndpointHeadResult, EndpointHeadResult>(
+  obj({ state: oneOf(['pending'] as const) }),
+  obj({ state: oneOf(['answered'] as const), status: int(100, 599), headers: endpointHeaders }),
+);
+const endpointRead = obj({ data: bytes(ENDPOINT_CHUNK_MAX_BYTES), done: bool });
 const themePreviewAnswer = obj({ showing: bool, refused: opt(oneOf(THEME_SHOW_REFUSALS)) });
 const themeShot = obj({ shotId: id, url: nonEmpty(MAX_ID_CHARS * 2), width: int(1, MAX_SHOT_SIDE), height: int(1, MAX_SHOT_SIDE) });
 const captureRefused = obj({ kind: oneOf(['refused'] as const), reason: oneOf(THEME_CAPTURE_REFUSALS) });
@@ -1967,6 +2099,10 @@ const CORE_REQUESTS: Tables<CoreToMain>['requests'] = {
     obj({ title: opt(localizedLabel), defaultPath: opt(filePath), filters: opt(dict(arr(label, MAX_ACTIONS), MAX_LABEL_CHARS, MAX_ACTIONS)) }),
     maybe(filePath),
   ),
+  'dialogs.pickSaveFile': method(
+    obj({ title: opt(localizedLabel), defaultPath: opt(filePath), filters: opt(dict(arr(label, MAX_ACTIONS), MAX_LABEL_CHARS, MAX_ACTIONS)) }),
+    maybe(filePath),
+  ),
   'clipboard.writeText': method(obj({ text }), done),
   'shell.openExternal': method(obj({ url: message }), bool),
   'shell.openFolder': method(obj({ path: filePath }), bool),
@@ -2058,6 +2194,19 @@ const CORE_REQUESTS: Tables<CoreToMain>['requests'] = {
   'user.mcp.readResource': method(obj({ clientId: id, server: label, uri: message }), value),
   'user.forge.tool': method(obj({ clientId: id, viewId: opt(id), ...relayedForgeShape }), forgeToolAnswer),
   'user.forge.describe': method(obj({ clientId: id, viewId: opt(id), approval: bool, ...relayedForgeShape }), forgeDescribeAnswer),
+  'user.models.verdicts': method(obj({ clientId: id, verdicts: clientModelVerdicts }), done),
+  'user.links.sync': method(obj({ clientId: id, ...windowsLinksRequestShape }) as Parser<{ readonly clientId: string } & WindowsLinksRequest>, windowsLinksAnswer),
+  'user.links.release': method(obj({ clientId: id, ...windowsLinksFolderShape }), done),
+  'user.endpoint.open': method(obj({ clientId: id, target: userEndpointTarget, ...endpointOpenShape }), endpointOpened),
+  'user.endpoint.write': method(obj({ clientId: id, ...endpointWriteShape }), endpointWritten),
+  'user.endpoint.head': method(obj({ clientId: id, ...endpointHandleShape }), endpointHead),
+  'user.endpoint.read': method(obj({ clientId: id, ...endpointHandleShape }), endpointRead),
+  'user.endpoint.close': method(obj({ clientId: id, ...endpointHandleShape }), done),
+  'endpoint.viaHost.open': method(obj({ target: viaHostEndpointTarget, ...endpointOpenShape }), endpointOpened),
+  'endpoint.viaHost.write': method(obj(endpointWriteShape), endpointWritten),
+  'endpoint.viaHost.head': method(obj(endpointHandleShape), endpointHead),
+  'endpoint.viaHost.read': method(obj(endpointHandleShape), endpointRead),
+  'endpoint.viaHost.close': method(obj(endpointHandleShape), done),
   'user.theme.read': method(obj({ clientId: id, request: themeReadRequest, chat: themeChatId, folder: opt(filePath) }), themeReadAnswer),
   'user.theme.uploadStart': method(obj({ clientId: id, ...themeUploadStart }), obj({ uploadId: id })),
   'user.theme.uploadChunk': method(obj({ clientId: id, ...themeUploadChunk }), themeUploadAck),
@@ -2140,6 +2289,7 @@ const MIRROR_TOPICS: Tables<MainToCore>['mirrors'] = {
   clientLanguage: clientDelta(obj({ language: oneOf(['en', 'el'] as const) })),
   clientMcp: clientDelta(clientMcp),
   clientForges: clientDelta(clientForges),
+  clientModels: clientDelta(clientModels),
   clientFeatures: clientDelta(clientFeatures),
   clientNetwork: obj({ authority: filePath, ...clientNetworkShape }),
   systemTheme: systemThemeMirror,
@@ -2189,7 +2339,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'review.anchor': method(obj({ panelId: id, comment: value }), maybe(text)),
   'review.stale': method(obj({ panelId: id, checks: rows }), rows),
   'review.submit': method(obj({ panelId: id, drafts: rows }), value),
-  'settingsView.attach': method(obj({ panelId: id, attachment: int(1, Number.MAX_SAFE_INTEGER), scope: opt(oneOf(['user', 'machine', 'project'] as const)) }), done),
+  'settingsView.attach': method(obj({ panelId: id, attachment: int(1, Number.MAX_SAFE_INTEGER), scope: opt(oneOf(['user', 'machine', 'project'] as const)), remoteChat: opt(obj({ hostId: id, sharedLoopback: bool })) }), done),
   'settingsView.dispatch': method(obj({ attachment: int(1, Number.MAX_SAFE_INTEGER), message: value }), done),
   'settingsView.detach': method(attachmentRef, done),
   'views.join': method(obj({ viewId: id, viewKey: key, sessionId: opt(id), joining: viewKey }), either(obj({ panelId: id }), nul)),
@@ -2394,6 +2544,26 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'user.mcp.call': method(obj({ server: label, tool: label, args: mcpArgs }), value),
   'user.mcp.resources': method(obj({ server: label, kind: mcpResourceKind, cursor: opt(message) }), value),
   'user.mcp.readResource': method(obj({ server: label, uri: message }), value),
+  'user.models.source': method(nothing, clientModelsSource),
+  'user.models.hostVerdicts': method(obj({ hostId: id, verdicts: opt(clientModelVerdicts) }), done),
+  'user.models.hosts': method(obj({ hosts: arr(obj({ id, name: label, connected: bool, needsUpdate: opt(yes) }), MAX_ITEMS) }), done),
+  'user.models.located': method(nothing, arr(obj({ id: providerId, hostId: id, baseUrl: endpointUrl }), USER_MODEL_BOUNDS.providers)),
+  'endpoint.serve.open': method(obj({ asker: endpointAsker, target: userEndpointTarget, ...endpointOpenShape }), endpointOpened),
+  'endpoint.serve.write': method(obj({ asker: endpointAsker, ...endpointWriteShape }), endpointWritten),
+  'endpoint.serve.head': method(obj({ asker: endpointAsker, ...endpointHandleShape }), endpointHead),
+  'endpoint.serve.read': method(obj({ asker: endpointAsker, ...endpointHandleShape }), endpointRead),
+  'endpoint.serve.close': method(obj({ asker: endpointAsker, ...endpointHandleShape }), done),
+  'endpoint.serve.relayed': method(obj({ asker: endpointAsker, definitionIds: arr(providerId, USER_MODEL_BOUNDS.providers) }), done),
+  'endpoint.serve.token': method(obj({ asker: endpointAsker, definitionId: providerId }), brokerAnswer),
+  'endpoint.serve.detach': method(obj({ asker: endpointAsker }), done),
+  'links.relay.sync': method(obj({ asker: endpointAsker, ...windowsLinksRequestShape }) as Parser<{ readonly asker: EndpointAsker } & WindowsLinksRequest>, windowsLinksAnswer),
+  'links.relay.release': method(obj({ asker: endpointAsker, drive: opt(windowsDrive), folder: opt(str(MAX_PATH_CHARS)) }), done),
+  'endpoint.execute.open': method(obj({ target: executeEndpointTarget, ...endpointOpenShape }), endpointOpened),
+  'endpoint.execute.write': method(obj(endpointWriteShape), endpointWritten),
+  'endpoint.execute.head': method(obj(endpointHandleShape), endpointHead),
+  'endpoint.execute.read': method(obj(endpointHandleShape), endpointRead),
+  'endpoint.execute.close': method(obj(endpointHandleShape), done),
+  'userModels.addToHost': method(obj({ provider: providerId }), obj({ ok: bool, error: opt(localizedLabel) })),
   'user.forge.tool': method(obj({ request: forgeToolRequest, viewId: opt(id), toolCallId: id }), forgeToolAnswer),
   'user.forge.describe': method(obj({ request: forgeToolRequest, viewId: opt(id), toolCallId: id, approval: bool }), forgeDescribeAnswer),
   'themes.relay.read': method(obj({ authority: filePath, request: themeReadRequest, chat: themeChatId, project: opt(themeProject) }), themeReadAnswer),
@@ -2424,7 +2594,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
 export const CORE_TO_MAIN: Tables<CoreToMain> = {
   requests: CORE_REQUESTS,
   events: {
-    'window.openAppSettings': obj({ section: opt(section), account: opt(account), scope: opt(oneOf(['machine'] as const)), forgeServer: opt(label), forgeAccount: opt(label) }),
+    'window.openAppSettings': obj({ section: opt(section), account: opt(account), scope: opt(oneOf(['machine'] as const)), forgeServer: opt(label), forgeAccount: opt(label), subPage: opt(label) }),
     'window.toggleTerminal': nothing,
     'chat.activity': obj({ panelId: id, activity: chatActivity, sessionId: opt(id) }),
     'chat.turnSettled': obj({ panelId: id, outcome: turnOutcome }),
@@ -2444,6 +2614,7 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     'panel.foreignPost': obj({ viewId: id, message: value }),
     'user.clientAuthChanged': nothing,
     'user.mcpChanged': nothing,
+    'user.modelsChanged': nothing,
     'ports.urlSeen': obj({ host: oneOf(['localhost', '127.0.0.1', '0.0.0.0'] as const), port: int(1, 65535) }),
     'design.changed': obj({ designId, paths: arr(filePath, MAX_CHANGED_PATHS) }),
     'forge.chooseAccountRows': obj(chooseAccountRowsShape),
@@ -2508,6 +2679,7 @@ export const parseCoreInit: Parser<CoreInit> = obj({
   e2eForgeServers: opt(obj({ 'github.com': opt(forgeServerOverride), 'gitlab.com': opt(forgeServerOverride) })),
   e2eThemeDownloads: opt(filePath),
   e2eThemeStore: opt(obj({ listUrl: str(MAX_INSTALL_URL_CHARS), publicKeyPem: nonEmpty(4096) })),
+  e2eHuggingFaceUrl: opt(message),
   themesOwner: opt((raw) => (typeof raw === 'string' && COUNTDOWN_OWNER.test(raw) ? raw : INVALID)),
   git: obj({ available: bool, reason: opt(message), path: opt(filePath), version: opt(obj({ major: int(0, 1_000_000), minor: int(0, 1_000_000), patch: int(0, 1_000_000) })) }),
   paths: obj({
@@ -2527,6 +2699,8 @@ export const parseCoreInit: Parser<CoreInit> = obj({
     watchWorker: filePath,
     remoteMirrors: opt(filePath),
     forge: opt(filePath),
+    privateData: opt(obj({ folder: filePath, logs: filePath })),
+    programFolders: opt(arr(filePath, MAX_ITEMS)),
     askpass: obj({ askpass: filePath, sshAskpass: filePath, node: filePath, main: filePath, credentialRelay: opt(obj({ helper: filePath, handle: filePath, nonce: credentialNonce, relayNonces: opt(arr(credentialNonce, MAX_RELAY_NONCES)) })) }),
   }),
   logs: obj({ dir: filePath, echo: bool }),
@@ -2550,6 +2724,7 @@ export const parseCoreInit: Parser<CoreInit> = obj({
     clientLanguage: opt(dict(MIRROR_TOPICS.language, MAX_ID_CHARS, MAX_ITEMS)),
     clientMcp: opt(dict(clientMcp, MAX_ID_CHARS, MAX_ITEMS)),
     clientForges: opt(dict(clientForges, MAX_ID_CHARS, MAX_ITEMS)),
+    clientModels: opt(dict(clientModels, MAX_ID_CHARS, MAX_ITEMS)),
     clientFeatures: opt(dict(clientFeatures, MAX_ID_CHARS, MAX_ITEMS)),
     clientNetwork: opt(dict(obj(clientNetworkShape), MAX_PATH_CHARS, MAX_ITEMS)),
     systemTheme: opt(systemThemeMirror),

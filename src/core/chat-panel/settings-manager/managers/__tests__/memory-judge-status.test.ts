@@ -28,6 +28,7 @@ describe('memory-judge status', () => {
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     fs.rmSync(path.join(PI_AGENT_DIR, 'auth.json'), { force: true });
     await PiRuntime.disposeInstance();
   });
@@ -113,6 +114,14 @@ describe('memory-judge status', () => {
   it('reports a stored judge outside the catalog as unrecognized before pi starts', async () => {
     const platform = createFakePlatform({ settings: { user: { 'damocles.memory.judge': 'claude-opus-1' } } });
     expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } } });
+  });
+
+  // pi lists the user's models only once it has loaded them, so a value of that form cannot be called unrecognized before.
+  it('keeps a chosen user model judge unknown before pi starts, listed or not', async () => {
+    const platform = createFakePlatform({ settings: { user: { 'damocles.memory.judge': 'lmstudio/qwen3-32b' } } });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' } });
+    vi.spyOn(PiRuntime, 'currentUserModels').mockReturnValue([{ value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } }]);
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' } });
   });
 
   it('keeps the judge model unknown while pi is loaded but no chat has started it', async () => {

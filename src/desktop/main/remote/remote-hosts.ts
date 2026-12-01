@@ -309,26 +309,34 @@ export class RemoteHosts implements ConnectActions {
 
   /** Every saved host for ShellState. */
   shellHosts(): ShellHost[] {
-    return this.deps.store.hosts().map((record) => {
-      const os = hostOs(record);
-      const skew = this.skew(record.id);
-      return {
-        hostId: record.id,
-        kind: record.kind,
-        ...(record.kind === 'container' ? { container: { origin: record.origin, ...(record.image !== undefined ? { image: record.image } : {}), ...(record.via !== undefined ? { via: record.via } : {}) } } : {}),
-        authorityKey: this.authorityOf(record.id),
-        name: record.name,
-        ...(record.color !== undefined ? { color: record.color } : {}),
-        ...(os !== undefined ? { os } : {}),
-        connection: this.connectionOf(record.id),
-        signInNeeded: this.deps.connections.signInNeeded(record.id),
-        ...this.removed(record.id),
-        ...(skew !== undefined ? { clockSkewMs: skew } : {}),
-        ...this.quality(record.id),
-        ...this.update(record.id),
-        ...(this.deps.canCheckForUpdates() ? { canCheckForUpdates: true as const } : {}),
-      };
-    });
+    return this.deps.store.hosts().map((record) => this.shellHostOf(record));
+  }
+
+  /** One saved host as ShellState lists it; undefined for a host the store does not hold. */
+  shellHost(hostId: string): ShellHost | undefined {
+    const record = this.deps.store.host(hostId);
+    return record === undefined ? undefined : this.shellHostOf(record);
+  }
+
+  private shellHostOf(record: HostRecord): ShellHost {
+    const os = hostOs(record);
+    const skew = this.skew(record.id);
+    return {
+      hostId: record.id,
+      kind: record.kind,
+      ...(record.kind === 'container' ? { container: { origin: record.origin, ...(record.image !== undefined ? { image: record.image } : {}), ...(record.via !== undefined ? { via: record.via } : {}) } } : {}),
+      authorityKey: this.authorityOf(record.id),
+      name: record.name,
+      ...(record.color !== undefined ? { color: record.color } : {}),
+      ...(os !== undefined ? { os } : {}),
+      connection: this.connectionOf(record.id),
+      signInNeeded: this.deps.connections.signInNeeded(record.id),
+      ...this.removed(record.id),
+      ...(skew !== undefined ? { clockSkewMs: skew } : {}),
+      ...this.quality(record.id),
+      ...this.update(record.id),
+      ...(this.deps.canCheckForUpdates() ? { canCheckForUpdates: true as const } : {}),
+    };
   }
 
   /** Every saved host as its card shows it, most recently used first. */

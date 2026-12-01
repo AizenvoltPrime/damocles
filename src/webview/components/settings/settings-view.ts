@@ -9,6 +9,11 @@ import type { HostRowsGroup, SettingsRowMeta } from './settings-rows';
 export const ROW_STAGGER_MS = 25;
 export const STAGGERED_ROWS = 12;
 
+/** A row's `--sm-row-delay` for the slot it took from `SettingsPage.nextIndex`. */
+export function rowStaggerDelay(index: number): string {
+  return index < STAGGERED_ROWS ? `${index * ROW_STAGGER_MS}ms` : '0s';
+}
+
 /**
  * One rendered page of the modal: a section, or the search results across sections. The page is keyed on the section,
  * so its rows stay mounted while the query changes, and each query restarts the stagger for the rows it shows.
@@ -185,6 +190,26 @@ export function provideAllowHostYolo(allow: () => AllowHostYolo | undefined): vo
 
 export function useAllowHostYolo(): () => AllowHostYolo | undefined {
   return inject(ALLOW_HOST_YOLO, () => undefined);
+}
+
+/** A host as this computer names it, and the host's own words for why a Connect would not bring it back while it is away. */
+export interface SettingsHostState {
+  readonly name: string;
+  readonly away?: { readonly kind: 'appOutdated' | 'removed'; readonly text: string } | undefined;
+}
+
+/** A saved host by its host-store id, the attached chat's host for none; undefined for a host this computer has no record of. */
+export type SettingsHostStates = (hostId: string | undefined) => SettingsHostState | undefined;
+
+// Provided only by the desktop settings overlay, the only settings view of a remote chat.
+const HOST_STATES: InjectionKey<SettingsHostStates> = Symbol('settingsHostStates');
+
+export function provideSettingsHostStates(states: SettingsHostStates): void {
+  provide(HOST_STATES, states);
+}
+
+export function useSettingsHostStates(): SettingsHostStates | undefined {
+  return inject(HOST_STATES, undefined);
 }
 
 /** The host whose machine scope the modal edits (a remote chat's host tab), as this computer names it; undefined elsewhere. */

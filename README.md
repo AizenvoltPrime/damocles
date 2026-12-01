@@ -26,12 +26,13 @@ Damocles is also a VS Code extension. The extension runs the same agent, chat an
 - **Chat**: sidebar or editor panels with diff approval, live shell output, tool overlays, a prompt navigator and session history. See [Chat interface](docs/chat.md).
 - **Context and cost**: a context ring, `/context`, `/usage` for subscription limits and `/stats` for spend across projects. See [Context stats](docs/chat.md#context-stats).
 - **Models**: Anthropic, OpenAI, GitHub Copilot, StepFun, DeepSeek, MiniMax, xAI, Kimi Code and Meta models, picked per panel with per-model reasoning effort. See [Models](docs/models.md).
+- **Your own models**: local and self-hosted endpoints (LM Studio, Ollama, vLLM, LiteLLM and any OpenAI, Anthropic or Google compatible server), llama.cpp routers, pi's other providers and gateway routes, edited in Settings or as `models.json`, also from chats on remote hosts. See [Your own models](docs/custom-models.md).
 - **Agents and teams**: custom agent templates, background subagents, `/steer`, resume after an interruption, and teams of 2-5 specialists. See [Agents and teams](docs/agents.md).
 - **Plan mode**: the agent writes a plan to a per-session file and waits for your approval before it changes anything. See [Plan mode](docs/plan-mode.md).
 - **Design mode**: the agent designs in a linked design chat that writes only its design folder, checks each screen against your components and tokens, and sends you an approved version to plan against. See [Design mode](docs/design-mode.md).
 - **Checkpoints and rewind**: roll back files, fork a conversation into a new panel, or rewind to before a compaction. See [Checkpoints](docs/checkpoints.md).
 - **Compaction and caching**: manual and automatic compaction with per-model budgets, and prompt cache warming. See [Compaction](docs/compaction.md).
-- **Permissions**: per-panel modes, YOLO, and allow, deny and ask rules compatible with Claude Code's settings files. See [Permissions](docs/permissions.md).
+- **Permissions**: per-panel modes, YOLO, and allow, deny and ask rules compatible with Claude Code's settings files; credentials and the files that grant permissions stay guarded in every mode. See [Permissions](docs/permissions.md).
 - **Hooks**: your own commands before and after tools, on prompt submit, on completion and when approval is needed. See [Hooks](docs/hooks.md).
 - **Persistent memory**: facts, preferences, episodes and observations in SQLite, extracted automatically and injected when relevant. See [Persistent memory](docs/persistent-memory.md).
 - **Compass**: an opt-in tree-sitter code graph with search, blast radius, review context and dead-code tools. See [Compass](docs/compass.md).
@@ -94,12 +95,13 @@ Sign in from Settings › Models & accounts, opened by the gear in the chat head
 | GitHub Copilot | **Sign in with GitHub** |
 | xAI, Kimi Code, Meta, OpenRouter | An API key, or the provider's sign-in button |
 | StepFun, DeepSeek, MiniMax, TypeSafe | An API key |
+| pi's other providers (Groq, Mistral, Google, Amazon Bedrock, Azure and more) | An API key, pi's sign-in where the provider has one, or a credential already set on this computer |
 
 The Claude "allowance" mode very likely violates Anthropic's Terms of Service; read the warning in [Authentication](docs/authentication.md#claude-anthropic) before you use it. Billing, key precedence and each provider's details are in [Authentication](docs/authentication.md).
 
 ### Desktop credential storage
 
-The desktop app encrypts the secrets you save (MCP sign-ins, the OpenAI API key, the OpenRouter, TypeSafe, StepFun, DeepSeek, MiniMax, xAI, Kimi Code, Meta and voice keys) with your operating system's credential store and keeps the encrypted file, `secrets.json`, in its data folder. When it cannot reach that store, it keeps secrets in memory only, tells you so the first time you save one, and you have to enter them again after a restart.
+The desktop app encrypts the secrets you save (MCP sign-ins, the OpenAI API key, the OpenRouter, TypeSafe, StepFun, DeepSeek, MiniMax, xAI, Kimi Code, Meta and voice keys, and the keys and secret headers of pi's other providers and your own endpoints) with your operating system's credential store and keeps the encrypted file, `secrets.json`, in its data folder. When it cannot reach that store, it keeps secrets in memory only, tells you so the first time you save one, and you have to enter them again after a restart.
 
 - **Windows:** the Data Protection API (DPAPI) of your Windows account. It is always available, so there is nothing to set up.
 - **macOS:** the login keychain, as the "Damocles Safe Storage" item. If macOS asks whether Damocles may use it, choose **Always Allow**. If you denied access, open Keychain Access, find "Damocles Safe Storage" and allow Damocles under **Access Control**, or delete the item so the app creates it again.
@@ -164,12 +166,13 @@ macOS builds are signed ad hoc, and Linux packages are not signed. The procedure
 | [Chat interface](docs/chat.md) | Messages, diffs, tool cards and overlays, sessions, context stats, `/usage` and `/stats` |
 | [Models](docs/models.md) | Available models, per-panel selection, reasoning effort and effort badges |
 | [Authentication](docs/authentication.md) | Signing in to each provider, billing and key precedence |
+| [Your own models](docs/custom-models.md) | `models.json`, endpoints, llama.cpp routers, pi's other providers, gateway routes, import and export, and your models in remote chats |
 | [Agents and teams](docs/agents.md) | Subagents, custom agents, steering, resuming and collaborative teams |
 | [Plan mode](docs/plan-mode.md) | Plan files, what runs while planning, approval and binding a plan |
 | [Design mode](docs/design-mode.md) | Design chats, the design folder, checks, decisions, versions and approval, the desktop preview, Open in browser and DesignParity |
 | [Checkpoints](docs/checkpoints.md) | File checkpoints, rewind, forking and rewinding to before a compaction |
 | [Compaction](docs/compaction.md) | Manual and automatic compaction, per-model budgets and prompt cache warming |
-| [Permissions](docs/permissions.md) | Permission modes, YOLO and allow, deny and ask rules |
+| [Permissions](docs/permissions.md) | Permission modes, YOLO, control files and allow, deny and ask rules |
 | [Hooks](docs/hooks.md) | `hooks.json` format, events, the stdin and stdout contract and examples |
 | [Persistent memory](docs/persistent-memory.md) | Memory kinds and scopes, extraction, injection, judges, tools and panels |
 | [Compass](docs/compass.md) | The workspace knowledge graph and its tools |

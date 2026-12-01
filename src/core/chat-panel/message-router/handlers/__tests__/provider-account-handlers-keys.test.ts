@@ -84,14 +84,33 @@ describe.each(KEY_PROVIDER_IDS)("%s key handlers", (provider) => {
   });
 });
 
-describe("an unknown key provider", () => {
-  it("throws for the router to report and stores nothing", async () => {
+describe("a provider that takes no key", () => {
+  it("is refused to the asking view when pi lists no such provider, and a malformed request throws, storing nothing", async () => {
     const { platform, posted, send } = setup();
-    await expect(send({ type: "setProviderApiKey", provider: "nope", key: "k", requestId: "r1" } as never)).rejects.toThrow("Unknown key provider");
-    await expect(send({ type: "clearProviderApiKey", provider: "constructor", requestId: "r2" } as never)).rejects.toThrow("Unknown key provider");
-    await expect(send({ type: "setProviderApiKey", provider: "typesafe", key: 42, requestId: "r3" } as never)).rejects.toThrow("Malformed API key");
+    vi.spyOn(PiRuntime, "get").mockReturnValue({ modelRuntimeReady: async () => null, piProviderTakesKey: () => false } as unknown as PiRuntime);
+    await send({ type: "setProviderApiKey", provider: "nope", key: "k", requestId: "r1" });
+    await send({ type: "clearProviderApiKey", provider: "constructor", requestId: "r2" });
+    expect(posted).toEqual([
+      { type: "setProviderApiKeyAck", provider: "nope", requestId: "r1", ok: false, error: { message: "This provider takes no API key." } },
+      { type: "clearProviderApiKeyAck", provider: "constructor", requestId: "r2", ok: false, error: { message: "This provider takes no API key." } },
+    ]);
+    await expect(send({ type: "setProviderApiKey", provider: "", key: "k", requestId: "r3" } as never)).rejects.toThrow("Unknown key provider");
+    await expect(send({ type: "setProviderApiKey", provider: "typesafe", key: 42, requestId: "r4" } as never)).rejects.toThrow("Malformed API key");
     expect(await platform.secrets.keys()).toEqual([]);
-    expect(posted).toEqual([]);
+  });
+
+  it("stores the key of one of pi's other providers under its own secret, clearing no account card", async () => {
+    const { platform, posted, send } = setup();
+    vi.spyOn(PiRuntime, "get").mockReturnValue({ modelRuntimeReady: async () => null, piProviderTakesKey: (id: string) => id === "groq" } as unknown as PiRuntime);
+    await send({ type: "setProviderApiKey", provider: "groq", key: " gsk-key ", requestId: "r1" });
+    expect(await platform.secrets.keys()).toEqual(["damocles.piProvider.groq/apiKey"]);
+    expect(await platform.secrets.get("damocles.piProvider.groq/apiKey")).toBe("gsk-key");
+    await send({ type: "clearProviderApiKey", provider: "groq", requestId: "r2" });
+    expect(await platform.secrets.keys()).toEqual([]);
+    expect(posted).toEqual([
+      { type: "setProviderApiKeyAck", provider: "groq", requestId: "r1", ok: true },
+      { type: "clearProviderApiKeyAck", provider: "groq", requestId: "r2", ok: true },
+    ]);
   });
 });
 

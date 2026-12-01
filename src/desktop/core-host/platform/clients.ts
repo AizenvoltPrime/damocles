@@ -1,7 +1,7 @@
 import type { Disposable } from '../../../platform/disposable';
 import type { ClientSnapshots, ClientTopic, RemoteHost } from '../../../platform/remote-host';
 import type { PanelHost, TerminalToggle } from '../../../platform/window-service';
-import { heldClientAuth, type ClientMcp, type ClientPending, type HeldAuth, type RelayedMcpServer } from '../../../shared/remote-user';
+import { heldClientAuth, type ClientMcp, type ClientModels, type ClientPending, type HeldAuth, type RelayedMcpServer } from '../../../shared/remote-user';
 import type { ClientForges } from '../../../shared/git-credential';
 import type { ThemeShowEnded } from '../../../shared/themes/relay';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../../../shared/themes/install';
@@ -22,6 +22,7 @@ export function createClientSnapshots(endpoint: CoreEndpoint, init: CoreInit): C
   const mcp = new Map<string, readonly RelayedMcpServer[]>(Object.entries(init.mirrors.clientMcp ?? {}).map(([clientId, value]) => [clientId, value.servers]));
   const mcpPending = new Map<string, ClientPending>(Object.entries(init.mirrors.clientMcp ?? {}).flatMap(([clientId, value]) => (value.pending === undefined ? [] : [[clientId, value.pending] as const])));
   const forges = new Map<string, ClientForges>(Object.entries(init.mirrors.clientForges ?? {}));
+  const models = new Map<string, ClientModels>(Object.entries(init.mirrors.clientModels ?? {}));
   const features = new Map<string, readonly string[]>(Object.entries(init.mirrors.clientFeatures ?? {}).map(([clientId, value]) => [clientId, value.features]));
   // the daemon publishes clientAuth on every attach and without a value on every detach
   const attached = new Set(Object.keys(init.mirrors.clientAuth));
@@ -56,6 +57,7 @@ export function createClientSnapshots(endpoint: CoreEndpoint, init: CoreInit): C
       return value.servers;
     }, true),
     track('clientForges', forges, (value: ClientForges) => value),
+    track('clientModels', models, (value: ClientModels) => value),
     track('clientFeatures', features, (value: MirrorTopics['clientFeatures']['value'] & object) => value.features),
     endpoint.onMirror('actingClient', (patch) => {
       acting = patch.clientId;
@@ -82,6 +84,7 @@ export function createClientSnapshots(endpoint: CoreEndpoint, init: CoreInit): C
     mcpPending: (clientId) => mcpPending.get(clientId),
     mcpClients: () => [...mcp.keys()],
     forges: (clientId) => forges.get(clientId),
+    models: (clientId) => models.get(clientId),
     features: (clientId) => features.get(clientId),
     onDidChange: (cb) => changed.add(cb),
     dispose: () => {
@@ -167,6 +170,16 @@ export function createRemoteHost(endpoint: CoreEndpoint, init: CoreInit & { read
       const viewId = viewIdOf(host);
       return endpoint.request('user.forge.describe', { clientId, ...(viewId !== undefined ? { viewId } : {}), ...request }, signal);
     },
+    modelVerdicts: (clientId, verdicts) => endpoint.request('user.models.verdicts', { clientId, verdicts }),
+    windowsLinks: (clientId, request, signal) => endpoint.request('user.links.sync', { clientId, ...request }, signal),
+    windowsLinksRelease: (clientId, folder) => endpoint.request('user.links.release', { clientId, ...folder }),
+    endpoint: (clientId) => ({
+      open: (params, signal) => endpoint.request('user.endpoint.open', { clientId, ...params }, signal),
+      write: (params, signal) => endpoint.request('user.endpoint.write', { clientId, ...params }, signal),
+      head: (params, signal) => endpoint.request('user.endpoint.head', { clientId, ...params }, signal),
+      read: (params, signal) => endpoint.request('user.endpoint.read', { clientId, ...params }, signal),
+      close: (params) => endpoint.request('user.endpoint.close', { clientId, ...params }),
+    }),
     themeCall: (clientId, method, params, signal) =>
       (endpoint.request as (name: string, params: unknown, signal?: AbortSignal) => Promise<never>)(`user.theme.${method}`, { clientId, ...params }, signal),
     onThemeShowEnded: (listener) => showEnded.add(listener),

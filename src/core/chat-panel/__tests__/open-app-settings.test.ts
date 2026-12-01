@@ -34,10 +34,10 @@ describe("openAppSettingsFor", () => {
     openAppSettingsFor(platform, post, chat, "integrations", undefined, "machine");
     openAppSettingsFor(platform, post, chat, "accounts", undefined, undefined, { server: "gitlab.com", account: "gitlab.com|7" });
     expect(openAppSettings.mock.calls).toEqual([
-      ["voice", undefined, undefined, undefined],
-      ["accounts", "openai", undefined, undefined],
-      ["integrations", undefined, "machine", undefined],
-      ["accounts", undefined, undefined, { server: "gitlab.com", account: "gitlab.com|7" }],
+      ["voice", undefined, undefined, undefined, undefined],
+      ["accounts", "openai", undefined, undefined, undefined],
+      ["integrations", undefined, "machine", undefined, undefined],
+      ["accounts", undefined, undefined, { server: "gitlab.com", account: "gitlab.com|7" }, undefined],
     ]);
     expect(posted).toEqual([]);
   });

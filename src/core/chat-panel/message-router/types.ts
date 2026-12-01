@@ -89,10 +89,16 @@ export interface HandlerDependencies {
   broadcastAccountState: (what: string, row: string, read: () => Promise<ExtensionToWebviewMessage | undefined>) => Promise<void>;
   postClaudeAuthState?: (host: PanelHost) => void;
   postProviderSignInState?: (host: PanelHost) => void;
+  /** Posts `userModelsState` through its one publisher, for a settings view that (re)mounted; `view` is the attached view that asked. */
+  postUserModelsState?: (host: PanelHost, view?: AttachedView) => void;
+  /** Every settings view attached to a panel, for the views whose state is their own (a remote chat's User tab). */
+  attachedViews?: () => readonly AttachedView[];
   /** The Git hosting accounts state and sign-ins, for a settings view that (re)mounted; only where `forge` runs. */
   postForgeState?: (host: PanelHost) => void;
   /** Git hosting accounts: set only in this computer's desktop core (HostCapabilities.forgeAccounts). */
   forge?: ForgeService;
+  /** Development builds' DAMOCLES_E2E_HUGGING_FACE_URL (e2e hooks only): the Hugging Face stand-in the router search asks. */
+  huggingFaceUrl?: string;
   folderRegistry: WorkspaceFolderRegistry;
   /**
    * Resolves to the panel's instance on its new folder; a handler continues with it, never with `ctx.session`.

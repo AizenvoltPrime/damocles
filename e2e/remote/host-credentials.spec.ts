@@ -25,7 +25,7 @@ test('with no OpenAI credential on this computer, a turn on prod-1 uses its envi
   const fixture = await sshd('prod-1');
   // the daemon takes its login shell's environment at start; bash -l reads ~/.profile, as the fixture user has no ~/.bash_profile
   await fixture.sh(`test ! -e ~/.bash_profile && printf 'export OPENAI_API_KEY=%s\\n' '${HOST_KEY}' >> ~/.profile`, TARGET_USER);
-  const stub = await startTargetStub(home, fixture, TARGET_USER, false);
+  const stub = await startTargetStub(home, fixture, TARGET_USER, 'none');
   try {
     const desktop = await launch({ env: remoteEnv(ssh, mirror) });
     const { app } = desktop;

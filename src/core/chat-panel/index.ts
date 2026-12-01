@@ -33,7 +33,7 @@ import { effortBadgeApplies } from "../pi-session/pi-models";
 import { memoryJudgeStatus } from "./settings-manager/managers/memory-judge-status";
 import { providerAuthStatus } from "./settings-manager/managers/provider-keys";
 import { keyProviderOfSecret, TYPESAFE_SECRET_KEY } from "../pi-session/provider-defs";
-import { ACCOUNT_PROVIDER_IDS, type AccountProviderId } from "../../shared/settings-sections";
+import { ACCOUNT_PROVIDER_IDS, type AccountProviderId, type SettingsSectionId } from "../../shared/settings-sections";
 import { broadcastImageGenerationState } from "./message-router/handlers/settings-handlers";
 import { publishPanelsAccountInfo, publishUnstartedPanelsAccountInfo, republishAccountInfo } from "./message-router/handlers/account-info";
 import { openaiAuthStatusMessage } from "./message-router/handlers/openai-handlers";
@@ -47,6 +47,7 @@ import type { ChatSession } from "../chat-session";
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from "../../shared/types/messages";
 import { errorTextOf, headlineOf, l } from "../l10n";
 import type { LocalizedText } from "../../shared/localized-text";
+import type { ClientModelVerdicts, ClientModelsSource, LocatedDefinition } from "../../shared/user-models";
 import { log } from "../logger";
 import { perfSpan } from "../perf";
 import { checkpointMaxFileSizeBytes } from "../pi-session/checkpoint-service";
@@ -111,6 +112,8 @@ export interface ChatPanelHostDeps {
   forgeRepositories?: (folder: string) => Promise<ChatRepository>;
   /** The desktop theme tools: only this computer's desktop core has them. */
   themeTools?: ThemeAgentHost;
+  /** Development builds' DAMOCLES_E2E_HUGGING_FACE_URL, passed only with the e2e hooks on: the Hugging Face stand-in. */
+  huggingFaceUrl?: string;
 }
 
 export class ChatPanelProvider {
@@ -454,9 +457,11 @@ export class ChatPanelProvider {
       restoreRetryChanged: (panelId) => this.panelManager.restoreRetryChanged(panelId),
       webviewPrompts: this.webviewPrompts,
       withViewGate: (host, joining, run) => this.panelManager.withViewGate(host, joining, run),
+      attachedViews: () => this.panelManager.allAttachedViews(),
       worktrees: () => this.panelManager.worktrees,
       broadcastAccountState: (what, row, read) => this.broadcastAccountState(what, row, read),
       ...(hostDeps.forge ? { forge: hostDeps.forge } : {}),
+      ...(hostDeps.huggingFaceUrl !== undefined ? { huggingFaceUrl: hostDeps.huggingFaceUrl } : {}),
     });
 
     this.panelManager = new PanelManager({
@@ -733,6 +738,40 @@ export class ChatPanelProvider {
   async runRelayedMcp(request: RelayedMcpRequest, signal?: AbortSignal): Promise<unknown> {
     const { userMcp, servers, exposure } = await this.relayedMcp();
     return runRelayedMcpRequest(userMcp, servers, exposure, request, signal);
+  }
+
+  /** What main relays to every host as its `clientModels`, secret-free; this computer's core only. */
+  async clientModelsSource(): Promise<ClientModelsSource> {
+    return PiRuntime.get().clientModelsSource();
+  }
+
+  /** This computer's definitions located on a saved host, relayable or not, which main checks `endpoint.viaHost` against. */
+  async locatedUserModels(): Promise<readonly LocatedDefinition[]> {
+    return PiRuntime.get().locatedUserModels();
+  }
+
+  /**
+   * Hears every applied change of models.json, the sidecar or the stored secrets, after which `clientModelsSource` may differ,
+   * and also every host verdict and saved-host change (`PiRuntime.onUserModelsChange`), so a listener may hear no difference.
+   */
+  onClientModelsSourceChange(listener: () => void): Disposable {
+    return { dispose: PiRuntime.onUserModelsChange(listener) };
+  }
+
+  /** A host's verdicts on what this computer relays it, undefined while none are known, for a remote chat's User tab. */
+  setHostModelVerdicts(hostId: string, verdicts: ClientModelVerdicts | undefined): void {
+    PiRuntime.get().setHostModelVerdicts(hostId, verdicts);
+  }
+
+  /** The saved hosts a Location may name: host-store id, display name, whether this computer reaches it now, and whether it needs an update. */
+  setModelHosts(hosts: readonly { id: string; name: string; connected: boolean; needsUpdate?: true }[]): void {
+    PiRuntime.get().setModelHosts(hosts);
+  }
+
+  /** Add to <host> from a remote chat's User tab (main routes it here on the host's core), for the requesting device. */
+  async addUserModelToHost(provider: string, clientId: string | undefined): Promise<{ ok: boolean; error?: LocalizedText }> {
+    const error = await PiRuntime.get().addRelayedBuiltinToHost(clientId, provider);
+    return error === undefined ? { ok: true } : { ok: false, error };
   }
 
   /** Hears every change that may change what relayedMcpServers answers: the marks, the exposures, the config, a server's tools. */
@@ -1124,6 +1163,13 @@ export class ChatPanelProvider {
 
   cancelSession(): void {
     this.panelManager.cancelSession();
+  }
+
+  /** Opens the settings at `section` in the chat panel last active, else in a new one once its page is ready. */
+  async openSettings(section: SettingsSectionId | undefined): Promise<void> {
+    const target = await this.panelManager.promptTarget(undefined);
+    if (!target) return;
+    openAppSettingsFor(this.platform, (host, message) => this.panelManager.postMessage(host, message), target.host, section);
   }
 
   reloadActiveSession(): Promise<void> {

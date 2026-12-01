@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import type { ToolCall } from '@shared/types/session';
-import { CANCELLED_TOOL_DETAIL_KEY } from '@shared/types/session';
+import { CANCELLED_TOOL_DETAIL_KEY, CONTROL_FILE_BLOCK_DETAIL_KEY } from '@shared/types/session';
+import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '@shared/types/constants';
 import type { TeamAgentContentBlock, TeamAgentHistoryMessage } from '@shared/types/team';
 import { wrapSteerMessage } from '@shared/steer';
 import { englishText } from '@shared/localized-text';
@@ -125,6 +126,34 @@ describe('useTeamStore.handleAgentToolResult', () => {
 
     expect(toolCallById(store, AGENT, 'tc-1').status).toBe('running');
     expect(toolCallById(store, AGENT, 'tc-2').status).toBe('completed');
+  });
+
+  it('shows a policy block as Blocked with its reason and keeps its control-file detail, live and on reopen', () => {
+    const reason = 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.';
+    const text = `This tool call was blocked automatically and the user was not consulted. ${POLICY_BLOCK_MARKER} ${reason}`;
+    const metadata = { [CONTROL_FILE_BLOCK_DETAIL_KEY]: { kind: 'credential', reason: { message: reason } } };
+    const store = useTeamStore();
+    store.handleAgentAssistant(AGENT, 'msg-1', [toolUse('tc-1', 'Read', { file_path: '/h/auth.json' })], 1);
+    store.handleAgentToolResult(AGENT, 'tc-1', text, true, metadata);
+
+    expect(toolCallById(store, AGENT, 'tc-1')).toMatchObject({ status: 'blocked', feedback: reason, metadata });
+
+    store.handleAgentDataLoaded('agent-2', [
+      persisted('assistant', toolUse('tc-2', 'Read', { file_path: '/h/auth.json' })),
+      persisted('toolResult', toolResult('tc-2', text, { is_error: true, metadata })),
+    ]);
+    expect(toolCallById(store, 'agent-2', 'tc-2')).toMatchObject({ status: 'blocked', feedback: reason, metadata });
+  });
+
+  it('shows a rejection at a prompt as denied, and an ordinary error as failed', () => {
+    const store = useTeamStore();
+    store.handleAgentAssistant(AGENT, 'msg-1', [toolUse('tc-1', 'Bash', { command: 'rm x' }), toolUse('tc-2', 'Bash', { command: 'nope' })], 1);
+    store.handleAgentToolResult(AGENT, 'tc-1', `The user doesn't want to proceed with this tool use. The tool use was rejected. ${FEEDBACK_MARKER} not now`, true);
+    store.handleAgentToolResult(AGENT, 'tc-2', 'command not found', true);
+
+    expect(toolCallById(store, AGENT, 'tc-1')).toMatchObject({ status: 'denied', feedback: 'not now' });
+    expect(toolCallById(store, AGENT, 'tc-2').status).toBe('failed');
+    expect(toolCallById(store, AGENT, 'tc-2')).not.toHaveProperty('feedback');
   });
 
   it('no-ops for an agent with no transcript', () => {

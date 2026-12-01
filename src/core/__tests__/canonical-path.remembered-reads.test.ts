@@ -1,0 +1,106 @@
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { canonicalPath, rememberedReads, spelledPath, type PathPlacement } from '../canonical-path';
+
+/** While `recording`, every path a synchronous file system call is given. */
+const syncReads = vi.hoisted(() => ({ recording: false, paths: [] as string[] }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const recorded = <F extends (...args: never[]) => unknown>(read: F): F => ((...args: Parameters<F>) => {
+    if (syncReads.recording) syncReads.paths.push(String(args[0]));
+    return read(...args);
+  }) as F;
+  return {
+    ...actual,
+    realpathSync: Object.assign(recorded(actual.realpathSync), { native: recorded(actual.realpathSync.native) }),
+    lstatSync: recorded(actual.lstatSync),
+    readlinkSync: recorded(actual.readlinkSync),
+  };
+});
+
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dam-remembered-reads-')));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+describe('rememberedReads', () => {
+  it('settles the path functions off the host thread to what they give on it, and its queries reuse those answers', async () => {
+    fs.mkdirSync(path.join(root, 'real', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'real', 'sub', 'a.txt'), 'a');
+    fs.symlinkSync(path.join(root, 'real'), path.join(root, 'junction'), 'junction');
+    const targets = [path.join(root, 'junction', 'sub', 'a.txt'), path.join(root, 'junction', 'missing', 'b.txt'), path.join(root, 'real', 'sub', 'a.txt')];
+    const reads = rememberedReads();
+    syncReads.paths.length = 0;
+    syncReads.recording = true;
+    let settled: string[][];
+    try {
+      settled = await Promise.all(targets.map((target) => reads.settle((queries) => [spelledPath(target, queries), canonicalPath(target, queries)])));
+      for (const target of targets) {
+        spelledPath(target, reads.queries);
+        canonicalPath(target, reads.queries);
+      }
+    } finally {
+      syncReads.recording = false;
+    }
+    expect(syncReads.paths).toEqual([]);
+    expect(settled).toEqual(targets.map((target) => [spelledPath(target), canonicalPath(target)]));
+  });
+
+  it('settles each compute in waves, off the host thread, to what it gives on it, whatever its guesses were', async () => {
+    fs.mkdirSync(path.join(root, 'waves', 'real', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'waves', 'real', 'sub', 'a.txt'), 'a');
+    fs.symlinkSync(path.join(root, 'waves', 'real'), path.join(root, 'waves', 'junction'), 'junction');
+    const targets = [path.join(root, 'waves', 'junction', 'sub', 'a.txt'), path.join(root, 'waves', 'junction', 'missing', 'b.txt'), path.join(root, 'waves', 'REAL', 'sub', 'a.txt')];
+    const reads = rememberedReads();
+    syncReads.paths.length = 0;
+    syncReads.recording = true;
+    let settled: string[][];
+    try {
+      settled = await reads.settleInWaves(targets.map((target) => (queries) => [spelledPath(target, queries), canonicalPath(target, queries)]));
+    } finally {
+      syncReads.recording = false;
+    }
+    expect(syncReads.paths).toEqual([]);
+    expect(settled).toEqual(targets.map((target) => [spelledPath(target), canonicalPath(target)]));
+  });
+
+  // worktree isolation's link walk lstats every folder above a path before the canonical walk climbs it a realpath at a time
+  it('settles a climb up a long missing path in a few runs once lstat answered its folders missing', async () => {
+    const target = path.join(root, ...Array.from({ length: 100 }, (_, k) => `missing${k}`));
+    let runs = 0;
+    const [settled] = await rememberedReads().settleInWaves([(queries) => {
+      runs++;
+      for (let folder = target; folder !== root; folder = path.dirname(folder)) queries.lstat(folder);
+      return canonicalPath(target, queries);
+    }]);
+    expect(settled).toBe(canonicalPath(target));
+    expect(runs).toBeLessThanOrEqual(4);
+  });
+
+  it('places drives and shares only through the placement it is given, off the host thread in a settle', async () => {
+    await expect(rememberedReads().settleInWaves([(queries) => queries.dosDevice('Z:')])).rejects.toThrow('no placement');
+    expect(() => rememberedReads().queries.shareFolder('dam')).toThrow('no placement');
+    const asked: string[] = [];
+    const placement: PathPlacement = {
+      dosDevice: (name) => (asked.push(`now ${name}`), null),
+      dosDeviceLater: async (name) => (asked.push(`later ${name}`), '\\Device\\Mup\\server\\share'),
+      shareFolder: (name) => (asked.push(`now ${name}`), { missing: true }),
+      shareFolderLater: async (name) => (asked.push(`later ${name}`), { folder: root }),
+    };
+    const [placed] = await rememberedReads({ placement }).settleInWaves([(queries) => [queries.dosDevice('Z:'), queries.shareFolder('dam')]]);
+    expect(placed).toEqual(['\\Device\\Mup\\server\\share', { folder: root }]);
+    expect(asked).toEqual(['later Z:', 'later dam']);
+  });
+
+  it('passes on what compute throws itself', async () => {
+    await expect(rememberedReads().settle((queries) => {
+      queries.lstat(root);
+      throw new Error('compute failed');
+    })).rejects.toThrow('compute failed');
+    await expect(rememberedReads().settleInWaves([(queries) => {
+      queries.lstat(root);
+      throw new Error('compute failed');
+    }])).rejects.toThrow('compute failed');
+  });
+});

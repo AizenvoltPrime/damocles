@@ -27,6 +27,7 @@ function bridge(initial: Label | undefined, hostNames?: Record<string, { name: s
     onHostNames: () => () => undefined,
     getOffline: vi.fn(),
     hostAction: vi.fn(),
+    connectHost: vi.fn(async () => ({ ok: true })),
     getConnection: vi.fn(),
     onConnection: vi.fn(() => () => {}),
     allowYolo: vi.fn(async () => false),

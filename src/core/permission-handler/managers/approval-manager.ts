@@ -1,6 +1,8 @@
 import type { DiffManager } from '../diff-manager';
 import type { FileEditInput, FileWriteInput } from '../../../shared/types/content';
-import type { PermissionDetail, PermissionUpdate, PromptApprover } from '../../../shared/types/permissions';
+import type { ControlFilePrompt, PermissionDetail, PermissionUpdate, PromptApprover } from '../../../shared/types/permissions';
+import type { LocalizedText } from '../../../shared/localized-text';
+import { controlFileApprovedStatus } from '../../control-files';
 import { registerAbortablePrompt, unaskedCheck, postApprovedUnasked, type PermissionState } from '../state';
 import type { CanUseToolContext, PermissionResult, ApprovalResult, PostMessageFn, PermissionRequiredNotifier, SettledApproval, PendingApproval } from '../types';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
@@ -31,8 +33,14 @@ function generatePatternSuggestions(toolName: string, input: Record<string, unkn
   }];
 }
 
+/** A control-file prompt's fields: the reason block, and the after-answer line that says the next change asks again. */
+function controlFileFields(context: CanUseToolContext, shell: boolean): { controlFile?: ControlFilePrompt; approvedStatus?: LocalizedText } {
+  return context.controlFile ? { controlFile: context.controlFile, approvedStatus: controlFileApprovedStatus(shell) } : {};
+}
+
 const UNASKED_DENY_DEFAULT = 'Damocles could not ask the user for approval, so this tool call was denied';
 const ABORTED_BEFORE_ANSWER = 'The session was aborted before this approval was answered';
+const MALFORMED_CONTROL_FILE_ANSWER = 'The answer to the approval prompt for this file was not a plain yes or no, so the call was blocked. Try the call again to ask once more.';
 
 export class ApprovalManager {
   private state: PermissionState;
@@ -86,6 +94,7 @@ export class ApprovalManager {
       title: l('Change a file your Read rules ask about?'),
       subtitle: l('no preview of it is shown before you answer'),
       facts: [{ label: l('File'), value: visibleText(filePath) }],
+      ...controlFileFields(context, false),
     };
     const result = await this.requestPermissionFromWebview(toolName, input, context, detail, {
       message: `Damocles is waiting for your approval to change ${filePath}`,
@@ -106,12 +115,12 @@ export class ApprovalManager {
     context: CanUseToolContext
   ): Promise<PermissionResult> {
     const command = typeof input['command'] === 'string' ? input['command'] : JSON.stringify(input);
-    const suggestions = generatePatternSuggestions(toolName, input);
+    const suggestions = context.controlFile ? [] : generatePatternSuggestions(toolName, input);
     const result = await this.requestPermissionFromWebview(
       toolName,
       input,
       context,
-      { command, ...(suggestions.length ? { suggestions } : {}) },
+      { command, ...(suggestions.length ? { suggestions } : {}), ...controlFileFields(context, true) },
       { message: `Damocles is waiting for your approval to run: ${command}`, command },
     );
 
@@ -136,7 +145,10 @@ export class ApprovalManager {
     input: Record<string, unknown>,
     context: CanUseToolContext
   ): Promise<PermissionResult> {
-    const fields = { ...context.permissionDetail, ...(context.suggestions?.length ? { suggestions: context.suggestions } : {}) };
+    const { alwaysAllowLabel: _ruleOption, ...detail } = context.permissionDetail ?? {};
+    const fields = context.controlFile
+      ? { ...detail, ...controlFileFields(context, false) }
+      : { ...context.permissionDetail, ...(context.suggestions?.length ? { suggestions: context.suggestions } : {}) };
     const result = await this.requestPermissionFromWebview(toolName, input, context, fields, {
       message: `Damocles is waiting for your approval to use ${toolName}`,
     });
@@ -218,6 +230,7 @@ export class ApprovalManager {
         ...(filePath !== undefined ? { filePath } : {}),
         prompt,
         imageModel,
+        ...controlFileFields(context, false),
         owner: this.state.promptOwner(context.parentToolUseId),
         ...(context.parentToolUseId !== undefined ? { parentToolUseId: context.parentToolUseId } : {}),
       };
@@ -298,7 +311,7 @@ export class ApprovalManager {
         context.signal.removeEventListener('abort', abortHandler);
       };
 
-      const suggestions = generatePatternSuggestions(toolName, input as unknown as Record<string, unknown>);
+      const suggestions = context.controlFile ? [] : generatePatternSuggestions(toolName, input as unknown as Record<string, unknown>);
       const request: ExtensionToWebviewMessage = {
         type: 'requestPermission',
         toolUseId,
@@ -311,6 +324,7 @@ export class ApprovalManager {
         ...(context.parentToolUseId !== undefined ? { parentToolUseId: context.parentToolUseId } : {}),
         ...(diffResult.editLineNumber !== undefined ? { editLineNumber: diffResult.editLineNumber } : {}),
         ...(suggestions.length ? { suggestions } : {}),
+        ...controlFileFields(context, false),
       };
 
       registerAbortablePrompt({
@@ -423,13 +437,43 @@ export class ApprovalManager {
       return null;
     }
 
+    // The renderer is not trusted to offer only Yes and No: a control-file answer carrying a rule or a mode is a policy block,
+    // never the user's rejection, since the prompt offered no such answer.
+    if (pending.controlFile) {
+      if ((options?.updatedPermissions?.length ?? 0) > 0) {
+        log('[ApprovalManager] a control-file answer for %s carried a rule or mode change, applied as a block', toolUseId);
+        await this.settle(toolUseId, pending, { approved: false, customMessage: MALFORMED_CONTROL_FILE_ANSWER });
+        return { workspacePath: pending.workspacePath, savesRules: false };
+      }
+      await this.settle(toolUseId, pending, {
+        approved,
+        userAnswered: true,
+        ...(options?.customMessage !== undefined ? { customMessage: options.customMessage } : {}),
+      });
+      return { workspacePath: pending.workspacePath, savesRules: false };
+    }
+
     await this.settle(toolUseId, pending, {
       approved,
       userAnswered: true,
       ...(options?.customMessage !== undefined ? { customMessage: options.customMessage } : {}),
       ...(options?.updatedPermissions?.length ? { updatedPermissions: options.updatedPermissions } : {}),
     });
-    return { workspacePath: pending.workspacePath };
+    return { workspacePath: pending.workspacePath, savesRules: true };
+  }
+
+  /** Settle an open prompt the gate now blocks (a control-file write once plan mode is on) as that unasked block. */
+  async settleBlocked(toolUseId: string, reason: string): Promise<void> {
+    const pending = this.state.removePendingApproval(toolUseId);
+    if (!pending) {
+      return;
+    }
+    this.getPostMessage()?.({
+      type: 'permissionAutoResolved',
+      toolUseId,
+      ...(pending.parentToolUseId !== undefined ? { parentToolUseId: pending.parentToolUseId } : {}),
+    });
+    await this.settle(toolUseId, pending, { approved: false, customMessage: reason });
   }
 
   /** Approve an open prompt that `approvedBy` no longer asks about, exactly as the user's yes would. */

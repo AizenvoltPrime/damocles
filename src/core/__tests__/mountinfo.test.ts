@@ -39,11 +39,12 @@ describe('mountinfo', () => {
       '155 85 0:92 / /mnt/share rw,noatime - drvfs \\134\\134srv\\134share rw,uid=1000',
       '156 85 0:80 /data /mnt/v rw,relatime - virtiofs drvfs rw',
     ].join('\n'))).toEqual([
-      { mountPoint: '/mnt/c', prefix: [] },
-      { mountPoint: '/Docker/host', prefix: ['Program Files', 'Docker', 'Docker', 'resources'] },
-      { mountPoint: '/home/me/ad', prefix: ['Users', 'me', 'AppData'] },
-      { mountPoint: '/mnt/w', prefix: ['Program Files'] },
-      { mountPoint: '/mnt/x', prefix: [] },
+      { mountPoint: '/mnt/c', prefix: [], drive: 'c' },
+      { mountPoint: '/Docker/host', prefix: ['Program Files', 'Docker', 'Docker', 'resources'], drive: 'c' },
+      { mountPoint: '/home/me/ad', prefix: ['Users', 'me', 'AppData'], drive: 'c' },
+      { mountPoint: '/mnt/w', prefix: ['Program Files'], drive: 'c' },
+      { mountPoint: '/mnt/x', prefix: [], drive: 'c' },
+      // the drive's letter only where the mount names it
       { mountPoint: '/mnt/y', prefix: [] },
       { mountPoint: '/mnt/share', prefix: [] },
       { mountPoint: '/mnt/v', prefix: ['data'] },

@@ -19,7 +19,7 @@ node scripts/protocol-compat.ts [--check]  # after a wire contract change
 
 Packaging and the other commands: `package.json` and `docs/development.md`.
 
-Generated files are committed; rerun the generator after changing its input: `generate:icons` (`resources/icon.png`), `generate:profiles` (`agent-profiles/`), `generate:design-skills` (`design-skills/`), `generate:settings-schema` (desktop settings), `generate:theme-schema` (`src/shared/themes/schema.ts`), `generate:theme-art` (`scripts/generate-theme-art.ts`, `src/core/themes/pixel-sprite.ts`), `generate:file-icons` (`material-icon-theme` bump), `generate:reference-words`.
+Generated files are committed; rerun the generator after changing its input: `generate:icons` (`resources/icon.png`), `generate:profiles` (`agent-profiles/`), `generate:design-skills` (`design-skills/`), `generate:settings-schema` (desktop settings), `generate:theme-schema` (`src/shared/themes/schema.ts`), `generate:theme-art` (`scripts/generate-theme-art.ts`, `src/core/themes/pixel-sprite.ts`), `generate:file-icons` (`material-icon-theme` bump), `generate:reference-words`, `generate:voice-locks` (needs uv; `python/damocles_voice_sidecar/locks/` from its `requirements*.txt`).
 
 `patches/*.patch` are generated from the dependency's build, never edited by hand (`patches/README.md`).
 
@@ -47,6 +47,7 @@ Engine and sessions:
 - `agent_before_settle` returns `{ entries: [...event.entries, draft] }` and holds a turn with `continue: true`, never `session.prompt()`. Register turn deciders with `installTurnDecider`, never by assigning `agent.finishTurn`.
 - A conversation is live in one panel of one process (`claimStoredSession` plus a lease); a write without a live session uses `writeUnderSessionLease`; nothing appends to a deleted session file. Every run start passes `PiSession.runStartRefusal` ("Session store").
 - Internal model calls use `PiRuntime.runStructuredCompletion` or `runClassification`. Never mutate `process.env` for per-session config.
+- pi reads only `models.applied.json`; `models.json`, its snapshot and `models.damocles.json` are written only through `pi-session/user-models/`, and a key never enters them or reaches a remote engine except as that device's relayed credential ("Agent auth store").
 - Spend follows `src/shared/usage-accounting.ts`; never bill from `history-loader.ts`.
 - Memory injection is a delta; never register a `context` handler or rewrite a past injection, which breaks the prompt-cache prefix ("Memory injection").
 - Tool-result image data never travels in a message or sits in a Pinia store: send `imageCount`, fetch with `requestToolResultImages`.
@@ -60,6 +61,7 @@ Tools and permissions:
 - A custom tool named like a pi built-in (`bash`, `grep`, `find`, `write`, `ls`, `read`) replaces it: keep the exact lowercase name and add no `excludeTools` entry.
 - The shell process-lifetime path has no timer or process-table read; `createShellJob` stays the first statement after `spawn` ("Shell cancellation and process lifetime").
 - The MCP client is `@earendil-works/pi-mcp`; never load pi's built-in MCP extension. Nested agents get MCP as `customTools` frozen at spawn.
+- Control files (credentials, Damocles' state, permission, hook, MCP and pi code config) follow `src/core/control-files.ts` in every mode, YOLO included, before any hook's force-allow ("Permissions and plan mode").
 - Worktree isolation (D62, `docs/worktree-isolation.md`) and the design write rules (D64, D65, "Design mode") apply in every mode, YOLO included, before any hook's force-allow.
 - Repository-authored input (instructions, skills, hooks, `.pi/`, MCP, permission rules) applies only in a trusted folder. Damocles reads other tools' config and writes only under `.damocles`, except the user-run actions listed in "Desktop host".
 - Command and skill roots are walked only by `src/core/assets/` ("Asset discovery and links").
@@ -95,8 +97,8 @@ Design mode ("Design mode"):
 | --- | --- |
 | `plan` | Proven read-only shell (`proven-shell.ts`) runs, other shell prompts; writes outside the plan file blocked |
 | `default` | Diff card for Edit/Write; prompts shell, GenerateImage and forge writes |
-| `acceptEdits` | Auto-approves Edit/Write/GenerateImage; prompts shell and forge writes |
-| YOLO | Approves all except D62/D64/D65, a design chat's non-read-only MCP, FinishDesign approval and theme cards |
+| `acceptEdits` | Auto-approves Edit/Write/GenerateImage except on control files; prompts shell and forge writes |
+| YOLO | Approves all except control files (an authority write still prompts and reads rules), D62/D64/D65, a design chat's non-read-only MCP, FinishDesign approval and theme cards |
 
 Rules combine deny > ask > allow across settings files; an ask rule prompts in every mode. Detail: `docs/permissions.md` and "Permissions and plan mode".
 

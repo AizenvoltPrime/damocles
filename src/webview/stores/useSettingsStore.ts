@@ -14,10 +14,11 @@ import {
 } from '@shared/types/voice';
 import { DEFAULT_WAKE_PHRASE } from '@shared/wake-phrase';
 import { DEFAULT_MODELS, DEFAULT_CACHE_WARMING, DEFAULT_SUBAGENT_CONCURRENCY, UPLOAD_FOLDER_MAX_ENTRIES, UPLOAD_FOLDER_MAX_SIZE } from '@shared/types/constants';
-import { ACCOUNT_PROVIDER_IDS, SIGN_IN_PROVIDER_IDS, type AccountProviderId, type ProviderCredentialActive, type SignInProviderId } from '@shared/settings-sections';
+import { SIGN_IN_PROVIDER_IDS, type ProviderCredentialActive, type SignInProviderId } from '@shared/settings-sections';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import type { LocalizedText } from '@shared/localized-text';
 import type { ForgeAccountsState, ForgeSignInState } from '@shared/forge/accounts';
+import type { LlamaRouterState, UserModelsState } from '@shared/user-models';
 
 /** A Tools switch: a group's master switch or one tool's. */
 export type ToolSwitch = { readonly group: ToolGroup } | { readonly tool: string };
@@ -110,20 +111,23 @@ const LIVE_MCP_STATUSES = new Set<McpServerStatusInfo["status"]>([
 
 type OpenAIAuthStatusView = Extract<ExtensionToWebviewMessage, { type: "openaiAuthStatusChanged" }>["status"];
 
-function signedOutOpenAIStatus(): OpenAIAuthStatusView {
-  return { chatgpt: { signedIn: false }, codex: { signedIn: false }, apikey: { configured: false } };
-}
+export type ClaudeAuthMode = Extract<ExtensionToWebviewMessage, { type: "claudeAuthStatusChanged" }>["mode"];
 
 export type KeyProviderStatus = Omit<Extract<ExtensionToWebviewMessage, { type: "providerAuthStatusChanged" }>, "type" | "provider">;
 
-function noKeyProviderStatus(): Record<AccountProviderId, KeyProviderStatus> {
-  return Object.fromEntries(
-    ACCOUNT_PROVIDER_IDS.map((provider) => [provider, { configured: false, external: null, signedIn: false, preferApiKey: false }]),
-  ) as Record<AccountProviderId, KeyProviderStatus>;
+/** A provider holds a status only once core sent it; until then it is unknown, never signed out. */
+export type KeyProviderStatuses = Partial<Record<string, KeyProviderStatus>>;
+
+/** A provider without an entry runs no sign-in flow. */
+export type ProviderSignInStates = Record<SignInProviderId, ProviderSignInState> & Partial<Record<string, ProviderSignInState>>;
+
+function idleProviderSignIns(): ProviderSignInStates {
+  return Object.assign(Object.create(null), Object.fromEntries(SIGN_IN_PROVIDER_IDS.map((provider) => [provider, { phase: "idle" }]))) as ProviderSignInStates;
 }
 
-function idleProviderSignIns(): Record<SignInProviderId, ProviderSignInState> {
-  return Object.fromEntries(SIGN_IN_PROVIDER_IDS.map((provider) => [provider, { phase: "idle" }])) as Record<SignInProviderId, ProviderSignInState>;
+// Provider ids come from core, a remote one's included: in a record without a prototype `__proto__` or `constructor` is a key like any other.
+function withEntry<R extends Partial<Record<string, unknown>>>(record: R, key: string, value: R[string]): R {
+  return Object.assign(Object.create(null) as R, record, { [key]: value });
 }
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -134,6 +138,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const availableModels = computed<ModelInfo[]>(() => {
     return baseAvailableModels.value.length > 0 ? baseAvailableModels.value : DEFAULT_MODELS;
   });
+  /** Core's `userModelsState`; null until it arrives, which the Models & accounts list and its forms wait for. */
+  const userModels = shallowRef<UserModelsState | null>(null);
+  /** Core's `llamaRouterState` of each llama.cpp router a page watched, by provider id. */
+  const llamaRouters = shallowRef<Readonly<Record<string, LlamaRouterState>>>({});
   const accountInfo = ref<AccountInfo | null>(null);
   /** The user closed the allowance notice; it shows again once the account state stops reporting it and reports it anew. */
   const allowanceNoticeDismissed = ref(false);
@@ -186,17 +194,18 @@ export const useSettingsStore = defineStore('settings', () => {
   const voiceConfig = ref<VoiceConfig>({ ...INITIAL_VOICE_CONFIG });
   const voiceHasApiKey = ref(false);
   const voiceRuntimeStatus = ref<VoiceRuntimeStatus>({ kind: 'not-needed' });
-  const openaiAuthStatus = ref<OpenAIAuthStatusView>(signedOutOpenAIStatus());
+  // Each account status is null (or, for a key provider, absent) until core publishes it: unknown, never signed out.
+  const openaiAuthStatus = ref<OpenAIAuthStatusView | null>(null);
   const openaiPreferApiKey = ref(false);
   // Undefined when core cannot tell, as a daemon's core reports it.
   const openaiActive = ref<ProviderCredentialActive | undefined>(undefined);
   const openaiChatGPTAuthInFlight = ref(false);
   const openaiChatGPTAuthError = ref<LocalizedText | null>(null);
-  const claudeAuthMode = ref<"none" | "apikey" | "allowance" | "extra">("none");
+  const claudeAuthMode = ref<ClaudeAuthMode | null>(null);
   const claudeAuthBusy = ref(false);
   const claudeAuthError = ref<LocalizedText | null>(null);
   const claudeSignInWaiting = ref(false);
-  const keyProviderStatus = ref(noKeyProviderStatus());
+  const keyProviderStatus = ref<KeyProviderStatuses>(Object.create(null));
   const providerSignInState = ref(idleProviderSignIns());
   // Null until core's first forgeAccountsChanged, while Git hosting shows its loading skeleton.
   const forgeAccounts = shallowRef<ForgeAccountsState | null>(null);
@@ -280,6 +289,18 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function setAvailableModels(models: ModelInfo[]) {
     baseAvailableModels.value = models;
+  }
+
+  function setUserModels(state: UserModelsState) {
+    userModels.value = state;
+    const listed = new Set(state.providers.map((provider) => provider.id));
+    if (Object.keys(llamaRouters.value).some((id) => !listed.has(id))) {
+      llamaRouters.value = Object.fromEntries(Object.entries(llamaRouters.value).filter(([id]) => listed.has(id)));
+    }
+  }
+
+  function setLlamaRouterState(state: LlamaRouterState) {
+    llamaRouters.value = { ...llamaRouters.value, [state.providerId]: state };
   }
 
   // buildAccountInfo returns a whole snapshot, so it replaces the previous one rather than merging into it.
@@ -509,7 +530,7 @@ export const useSettingsStore = defineStore('settings', () => {
     openaiChatGPTAuthError.value = error;
   }
 
-  function setClaudeAuthMode(mode: "none" | "apikey" | "allowance" | "extra") {
+  function setClaudeAuthMode(mode: ClaudeAuthMode) {
     claudeAuthMode.value = mode;
   }
 
@@ -526,12 +547,12 @@ export const useSettingsStore = defineStore('settings', () => {
     claudeSignInWaiting.value = value;
   }
 
-  function setKeyProviderStatus(provider: AccountProviderId, status: KeyProviderStatus) {
-    keyProviderStatus.value[provider] = status;
+  function setKeyProviderStatus(provider: string, status: KeyProviderStatus) {
+    keyProviderStatus.value = withEntry(keyProviderStatus.value, provider, status);
   }
 
-  function setProviderSignInState(provider: SignInProviderId, state: ProviderSignInState) {
-    providerSignInState.value[provider] = state;
+  function setProviderSignInState(provider: string, state: ProviderSignInState) {
+    providerSignInState.value = withEntry(providerSignInState.value, provider, state);
   }
 
   function setForgeAccounts(state: ForgeAccountsState) {
@@ -570,6 +591,8 @@ export const useSettingsStore = defineStore('settings', () => {
     workspaceWritable.value = true;
     writableKeys.value = undefined;
     baseAvailableModels.value = [];
+    userModels.value = null;
+    llamaRouters.value = {};
     accountInfo.value = null;
     allowanceNoticeDismissed.value = false;
     mcpServers.value = [];
@@ -595,16 +618,16 @@ export const useSettingsStore = defineStore('settings', () => {
     voiceConfig.value = { ...INITIAL_VOICE_CONFIG };
     voiceHasApiKey.value = false;
     voiceRuntimeStatus.value = { kind: 'not-needed' };
-    openaiAuthStatus.value = signedOutOpenAIStatus();
+    openaiAuthStatus.value = null;
     openaiPreferApiKey.value = false;
     openaiActive.value = undefined;
     openaiChatGPTAuthInFlight.value = false;
     openaiChatGPTAuthError.value = null;
-    claudeAuthMode.value = "none";
+    claudeAuthMode.value = null;
     claudeAuthBusy.value = false;
     claudeAuthError.value = null;
     claudeSignInWaiting.value = false;
-    keyProviderStatus.value = noKeyProviderStatus();
+    keyProviderStatus.value = Object.create(null);
     providerSignInState.value = idleProviderSignIns();
     forgeAccounts.value = null;
     forgeSignIns.value = {};
@@ -620,6 +643,10 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     currentSettings,
     availableModels,
+    userModels,
+    setUserModels,
+    llamaRouters,
+    setLlamaRouterState,
     accountInfo,
     showAllowanceNotice,
     mcpServers,

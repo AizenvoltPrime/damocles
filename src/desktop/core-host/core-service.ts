@@ -8,12 +8,16 @@ import { currentRelocations } from '../../core/project-relocation/current';
 import type { PanelManager } from '../../core/chat-panel/panel-manager';
 import type { AttachedView, CompassViewsHandle, HostInstance } from '../../core/chat-panel/types';
 import { log } from '../../core/logger';
+import { createWindowsLinkRelay } from '../../core/link-index';
 import { runCheckpointMaintenance, setCheckpointGitAvailability } from '../../core/pi-session/checkpoints';
 import { setMcpSecretStorage } from '../../core/pi-session/mcp/mcp-auth';
 import { PiRuntime } from '../../core/pi-session/pi-runtime';
+import { withRecordedModelNames } from '../../core/pi-session/pi-models';
+import { createEndpointExecute } from '../../core/pi-session/user-models';
 import { SessionDesign } from '../../core/design/session-design';
 import { designPreviewAnswer, readPreviewFile } from '../../core/design/design-preview';
 import type { DesignPreviewAnswer } from '../../shared/types/design';
+import type { StoredSession } from '../../shared/types/session';
 import { isSafeAgentPathId } from '../../shared/agent-path-id';
 import { getPiCodingAgent } from '../../core/pi-session/pi-loader';
 import { writeSessionFile } from '../../core/pi-session/session-store/session-file-write';
@@ -104,6 +108,8 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     ...(options.forge ? { forge: options.forge } : {}),
     forgeRepositories: options.forgeRepositories,
     ...(options.themeTools ? { themeTools: options.themeTools } : {}),
+    // honored only with the e2e hooks on, as e2eForgeServers is
+    ...(platform.init.e2eHooks && platform.init.e2eHuggingFaceUrl !== undefined ? { huggingFaceUrl: platform.init.e2eHuggingFaceUrl } : {}),
   });
   // e2e only: names the proxies resolve to fixed answers, each lookup taking the next one
   const fixedAnswers = new Map<string, { readonly answers: readonly (readonly string[])[]; next: number }>();
@@ -139,6 +145,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   const panelManager = provider.getPanelManager();
   const registry = provider.getFolderRegistry();
   const catalog = provider.getSessionCatalog();
+  const withModelNames = (rows: readonly StoredSession[]): StoredSession[] => withRecordedModelNames(rows, PiRuntime.exists ? PiRuntime.unlessRetired() : null);
   platform.setChatPrompts(provider.getWebviewPrompts());
 
   setupAutoDisable(provider.getVoiceService(), subscriptions, {
@@ -313,7 +320,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     const mirrored = await mirroredProjectFolder(path.dirname(platform.init.logs.dir), hostId, folder);
     if (mirrored === undefined) throw new Error('The folder is not a project folder of the session mirror');
     // a session names its folders as they were; this computer's journal knows the host's moves since
-    return mirrored === null ? [] : listMirroredSessions(mirrored, query ?? '', os ?? process.platform, (named, recordedAt) => currentHostPathOf(currentRelocations().aliases, hostId, named, recordedAt), project);
+    return mirrored === null ? [] : withModelNames(await listMirroredSessions(mirrored, query ?? '', os ?? process.platform, (named, recordedAt) => currentHostPathOf(currentRelocations().aliases, hostId, named, recordedAt), project));
   });
   endpoint.serve('chats.startInWorktree', async ({ viewId, projectKey, worktreeId }) => {
     const host = panels.attach(viewId);
@@ -436,8 +443,8 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     }
     return true;
   });
-  endpoint.serve('catalog.list', ({ projectKey, complete }) => (complete ? catalog.listComplete(projectKey) : catalog.list(projectKey)));
-  endpoint.serve('catalog.search', ({ projectKey, query }) => catalog.search(projectKey, query));
+  endpoint.serve('catalog.list', async ({ projectKey, complete }) => withModelNames(await (complete ? catalog.listComplete(projectKey) : catalog.list(projectKey))));
+  endpoint.serve('catalog.search', async ({ projectKey, query }) => withModelNames(await catalog.search(projectKey, query)));
   endpoint.serve('catalog.rename', ({ sessionId, name }) => catalog.rename(sessionId, name));
   endpoint.serve('catalog.tag', ({ sessionId, tag }) => catalog.tag(sessionId, tag));
   endpoint.serve('catalog.delete', ({ sessionId }) => catalog.delete(sessionId));
@@ -478,12 +485,61 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   // the daemon stamps the pushing client as the actor, so the token lands only in that client's broker entries
   endpoint.serve('user.credentials.push', ({ provider, credential }) => PiRuntime.get().acceptPushedCredential(currentActor(), provider, credential));
   endpoint.serve('user.clientAuth', () => PiRuntime.get().clientAuthSnapshot());
-  // a daemon's core has no user scope of its own to relay
+  // a daemon's core has no user scope of its own to relay, and no saved hosts or models of this computer's to read
   if (!platform.remote) {
     const stopClientAuth = PiRuntime.onClientAuthChange(() => endpoint.emit('user.clientAuthChanged', {}));
     subscriptions.push({ dispose: stopClientAuth });
     subscriptions.push(provider.onRelayedMcpChange(() => endpoint.emit('user.mcpChanged', {})));
+    subscriptions.push(provider.onClientModelsSourceChange(() => endpoint.emit('user.modelsChanged', {})));
+    endpoint.serve('user.models.source', () => provider.clientModelsSource());
+    endpoint.serve('user.models.hostVerdicts', ({ hostId, verdicts }) => provider.setHostModelVerdicts(hostId, verdicts));
+    endpoint.serve('user.models.hosts', ({ hosts }) => provider.setModelHosts(hosts));
+    endpoint.serve('user.models.located', () => provider.locatedUserModels());
   }
+  // a remote core's user.endpoint calls, with the attach main took them from; only this computer's core serves them
+  if (!platform.remote) {
+    const serve = (): ReturnType<PiRuntime['endpointServe']> => PiRuntime.get().endpointServe();
+    endpoint.serve('endpoint.serve.open', (params, signal) => serve().open(params, signal));
+    endpoint.serve('endpoint.serve.write', (params, signal) => serve().write(params, signal));
+    endpoint.serve('endpoint.serve.head', (params, signal) => serve().head(params, signal));
+    endpoint.serve('endpoint.serve.read', (params, signal) => serve().read(params, signal));
+    endpoint.serve('endpoint.serve.close', (params) => serve().close(params));
+    endpoint.serve('endpoint.serve.relayed', ({ asker, definitionIds }) => serve().relayed(asker, definitionIds));
+    endpoint.serve('endpoint.serve.token', ({ asker, definitionId }) => serve().token(asker, definitionId));
+    endpoint.serve('endpoint.serve.detach', ({ asker }) => serve().detach(asker));
+    // a WSL distribution's folders on this computer's drives, after main checked the attach is one of a distribution of this computer
+    const links = createWindowsLinkRelay({ watchers: platform.treeWatchers, log: (line) => log('%s', line) });
+    endpoint.serve('links.relay.sync', ({ asker, ...request }) => links.sync(asker, request));
+    endpoint.serve('links.relay.release', ({ asker, drive, folder }) => {
+      // only an attach's end names neither, and releases every folder of it
+      if ((drive === undefined) !== (folder === undefined)) throw new Error('A release names both a drive and a folder, or neither');
+      links.release(asker, drive === undefined || folder === undefined ? undefined : { drive, folder });
+    });
+    subscriptions.push(links);
+  }
+  // a daemon's core: a client's main runs its own definition located on this host here; the daemon stamps that client as the
+  // request's actor, which keys the request's limits, and its detach ends its requests
+  const { remote } = platform;
+  if (remote) {
+    const execute = createEndpointExecute();
+    const caller = (): string => {
+      const clientId = currentActor();
+      if (clientId === undefined) throw new Error('An endpoint request reached this core with no client');
+      return clientId;
+    };
+    endpoint.serve('endpoint.execute.open', (params, signal) => execute.open({ ...params, caller: caller() }, signal));
+    endpoint.serve('endpoint.execute.write', (params, signal) => execute.write({ ...params, caller: caller() }, signal));
+    endpoint.serve('endpoint.execute.head', (params, signal) => execute.head({ ...params, caller: caller() }, signal));
+    endpoint.serve('endpoint.execute.read', (params, signal) => execute.read({ ...params, caller: caller() }, signal));
+    endpoint.serve('endpoint.execute.close', (params) => execute.close({ ...params, caller: caller() }));
+    // a lost connection reads as detached too, so its requests' upstreams abort rather than wait out its grace
+    subscriptions.push(remote.clients.onDidChange(({ topic, clientId, detached }) => {
+      if (topic === 'clientAuth' && detached === true && clientId !== undefined) execute.dropCaller(clientId);
+    }));
+    subscriptions.push({ dispose: () => execute.dispose() });
+  }
+  // a daemon's core: the request's actor is the device whose relayed built-in entry its list takes
+  endpoint.serve('userModels.addToHost', ({ provider: providerId }) => provider.addUserModelToHost(providerId, currentActor()));
   // this computer's global memory and personal MCP servers for remote chats; main checks every answer before it leaves
   const memory = provider.getMemoryService();
   endpoint.serve('user.memory.search', ({ query, k, tiers, injection, since, until, includeForgotten }) => memory.relaySearch(query, k, tiers, injection === true, {
@@ -535,7 +591,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   endpoint.serve('review.anchor', ({ panelId, comment }) => requireInstance(panelId).session.chatReviewAnchor(comment as Parameters<Session['chatReviewAnchor']>[0]));
   endpoint.serve('review.stale', ({ panelId, checks }) => requireInstance(panelId).session.chatReviewStale(checks as Parameters<Session['chatReviewStale']>[0]));
   endpoint.serve('review.submit', ({ panelId, drafts }) => requireInstance(panelId).session.submitReview(drafts as Parameters<Session['submitReview']>[0]));
-  endpoint.serve('settingsView.attach', ({ panelId, attachment, scope }) => {
+  endpoint.serve('settingsView.attach', ({ panelId, attachment, scope, remoteChat }) => {
     const clientId = currentActor();
     const view: AttachedView = {
       post: (message) => endpoint.emit('settingsView.post', { attachment, message }),
@@ -545,6 +601,8 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
       },
       ...(scope !== undefined ? { scope } : {}),
       ...(clientId !== undefined ? { clientId } : {}),
+      // a host a client names is that client's own; a daemon's core reads none
+      ...(remoteChat !== undefined && !platform.remote ? { remoteChat } : {}),
     };
     const handle = panelManager.attachView(panelId, view);
     settingsViews.set(attachment, { panelId, view, handle });

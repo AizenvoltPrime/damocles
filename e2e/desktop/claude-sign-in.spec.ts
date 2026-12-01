@@ -1,7 +1,7 @@
 import { activeChat, expect, test } from './support/fixtures';
 import { seedSubscriptionPlugin } from './support/hermetic';
 import { chatInput } from './support/ui';
-import { closeSettingsModal, openSettingsModal, settingsModal, settingsRow } from './support/settings';
+import { closeSettingsModal, openBuiltinAccount, openSettingsModal, settingsModal } from './support/settings';
 
 test('Claude sign-in starts from its button and waits inline, with paste and cancel, across a modal reopen', async ({ home, launch }) => {
   // Installed as a download leaves it, so signing in fetches nothing; every launch's git is kept off GitHub (hermeticEnv).
@@ -20,7 +20,7 @@ test('Claude sign-in starts from its button and waits inline, with paste and can
   const openedUrls = () => app.evaluate(() => (globalThis as { openedUrls?: string[] }).openedUrls ?? []);
 
   let overlay = await openSettingsModal(app, 'accounts');
-  await settingsRow(overlay, 'account-anthropic').getByRole('button', { name: /Sign in/ }).click();
+  await openBuiltinAccount(overlay, 'anthropic', /Sign in/);
   const panel = () => settingsModal(overlay).getByTestId('claude-auth-panel');
   const signIn = () => panel().getByRole('button', { name: 'Sign in with Claude' });
   const waiting = () => panel().getByTestId('claude-sign-in-waiting');
@@ -30,12 +30,13 @@ test('Claude sign-in starts from its button and waits inline, with paste and can
   await expect(waiting()).toBeVisible();
   await expect.poll(openedUrls).toHaveLength(1);
   expect(new URL((await openedUrls())[0]!).hostname).toBe('claude.ai');
-  await expect(overlay.getByRole('dialog').filter({ has: overlay.getByRole('textbox') })).toHaveCount(0);
+  // the Settings dialog itself holds textboxes (the provider page's gateway address)
+  await expect(overlay.locator('[role="dialog"]:not([data-testid="settings-modal"])').filter({ has: overlay.getByRole('textbox') })).toHaveCount(0);
 
   // The settings view reopened mid-sign-in shows the same wait.
   await closeSettingsModal(overlay);
   overlay = await openSettingsModal(app, 'accounts');
-  await settingsRow(overlay, 'account-anthropic').getByRole('button').first().click();
+  await openBuiltinAccount(overlay, 'anthropic');
   await expect(waiting()).toBeVisible();
 
   // A pasted URL reaches pi: one from another sign-in fails its state check and is reported.

@@ -18,6 +18,7 @@ import { McpResourceServerGoneError, printableServerName, quotedServerName } fro
 import type { McpModule } from '../mcp/mcp-client-loader';
 import { formatSize, saveMcpBinaryToTempFile, saveMcpOutputToTempFile } from '../mcp/content';
 import { failureForLog } from '../mcp/connect-failure';
+import { RelayedRefusalError, relayedRefusalResult } from '../mcp/relayed-mcp';
 import { isAttachableImageMimeType, isTextMimeType } from '../../../shared/mcp-resource-mime';
 import { classifyInlineImage } from '../../../shared/inline-image';
 import { abortableTool } from './abortable-tool';
@@ -362,6 +363,7 @@ export function createMcpResourceTools(options: McpResourceToolsOptions): ToolDe
       try {
         result = await requireSource().readResource(serverName, uri, callOptions(signal, uiOf(ctx), server));
       } catch (error) {
+        if (error instanceof RelayedRefusalError) return relayedRefusalResult(error, { server: serverName, tool: READ_MCP_RESOURCE_TOOL });
         throw permanent(error);
       }
       const filter = await ruleFilter(READ_MCP_RESOURCE_TOOL);

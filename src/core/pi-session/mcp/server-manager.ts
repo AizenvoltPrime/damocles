@@ -31,7 +31,7 @@ import { resolveMcpServerValues } from './config-value';
 import { hasScopeChallenge } from './mcp-auth-flow';
 import { failureForLog, McpServerConnectError } from './connect-failure';
 import { launcherPipe } from './launcher-transport';
-import { resolveNpxBinary } from './npx-resolver';
+import { NpxInstallError, resolveNpxBinary } from './npx-resolver';
 import { stdioEnvironment } from './stdio-env';
 import { stripBidiControls, stripControlChars } from '../untrusted-text';
 import { log } from '../../logger';
@@ -298,7 +298,11 @@ export class McpServerManager {
     let args = definition.args ?? [];
 
     if (command === 'npx' || command === 'npm') {
-      const resolved = await resolveNpxBinary(command, args);
+      const resolved = await resolveNpxBinary(command, args).catch((error: unknown) => {
+        if (!(error instanceof NpxInstallError)) throw error;
+        const stderrTail = sanitizeStderrTail(error.stderr);
+        throw new McpServerConnectError(error.message, { ...(stderrTail ? { stderrTail } : {}), logText: error.message });
+      });
       if (resolved) {
         command = resolved.isJs ? 'node' : resolved.binPath;
         args = resolved.isJs ? [resolved.binPath, ...resolved.extraArgs] : resolved.extraArgs;

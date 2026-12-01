@@ -105,9 +105,19 @@ export function onPinReleased(listener: (pin: ClientPin) => void): Disposable {
   return { dispose: () => { releaseListeners.delete(listener); } };
 }
 
+const movedListeners = new Set<(pin: ClientPin, previous: string) => void>();
+
+/** Hears each turn moved to another device, with the device it left. */
+export function onPinMoved(listener: (pin: ClientPin, previous: string) => void): Disposable {
+  movedListeners.add(listener);
+  return { dispose: () => { movedListeners.delete(listener); } };
+}
+
 /** Moves a turn to another device: its credentials, billing and account state follow clientId; its user rules and policy stay as pinned at its start. */
 export function repin(pin: ClientPin, clientId: string): void {
+  const previous = pin.clientId;
   (pin as { clientId: string | undefined }).clientId = clientId;
+  if (previous !== undefined && previous !== clientId) for (const listener of [...movedListeners]) listener(pin, previous);
 }
 
 /** Runs a sub-call with its turn's pin, else the acting client's, marked as a sub-call. */
@@ -161,6 +171,28 @@ export function entryHoldsCredential(entry: HeldAuthEntry | undefined): entry is
   return entry?.type === 'oauth' || entry?.hasKey === true;
 }
 
+// which provider ids a client's own credential may serve on this core; unset: every one its clientAuth lists
+let clientCredentialGate: ((clientId: string, providerId: string) => boolean) | undefined;
+
+/**
+ * A daemon's core: limits the providers a client's clientAuth entry serves, so a relayed user id is served only through a
+ * registration the client holds and never sends its key to another device's address, the host's own definition or a provider
+ * a host pi package sends, whose code decides where a credential goes.
+ */
+export function gateClientCredentials(gate: (clientId: string, providerId: string) => boolean): Disposable {
+  clientCredentialGate = gate;
+  return { dispose: () => { if (clientCredentialGate === gate) clientCredentialGate = undefined; } };
+}
+
+/** Whether the gate lets the client's own credential serve the provider on this core. */
+export function clientEntryServes(clientId: string, providerId: string): boolean {
+  return clientCredentialGate?.(clientId, providerId) ?? true;
+}
+
+function servesCredential(clientId: string, providerId: string, entry: HeldAuthEntry | undefined): entry is HeldAuthEntry {
+  return entryHoldsCredential(entry) && clientEntryServes(clientId, providerId);
+}
+
 /** Why `pin`'s device's sign-ins (its clientAuth) or user rules (as pinned) are not known yet, else undefined; never read as none. */
 export function clientPending(remote: RemoteHost, pin: ClientPin = currentPin(remote)): ClientPending | undefined {
   const clientId = pin.clientId;
@@ -192,14 +224,15 @@ export function credentialOwner(remote: RemoteHost, providerId: string, pin: Cli
   const reason = clientPending(remote, pin);
   if (reason !== undefined) return { kind: 'pending', clientId, reason };
   const entry = remote.clients.auth(clientId)?.providers[providerId];
-  return entryHoldsCredential(entry) ? { kind: 'client', clientId, entry } : { kind: 'host', clientId };
+  return servesCredential(clientId, providerId, entry) ? { kind: 'client', clientId, entry } : { kind: 'host', clientId };
 }
 
 /** The providers the pinned (else acting) client holds a credential for, from its clientAuth; never reads one. */
 export function clientCredentialProviders(remote: RemoteHost): string[] {
   const clientId = currentPin(remote).clientId;
-  const providers = clientId === undefined ? {} : remote.clients.auth(clientId)?.providers ?? {};
-  return Object.keys(providers).filter((id) => entryHoldsCredential(providers[id])).sort();
+  if (clientId === undefined) return [];
+  const providers = remote.clients.auth(clientId)?.providers ?? {};
+  return Object.keys(providers).filter((id) => servesCredential(clientId, id, providers[id])).sort();
 }
 
 /** Whether the pinned (else acting) client holds a credential for a provider; without one the broker answers none and pi uses the host's own. */

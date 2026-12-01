@@ -49,9 +49,11 @@ export function registerAbortablePrompt(options: {
 }
 
 /** What an open prompt keeps so it can be decided again when the permission state changes. */
-export function unaskedCheck(context: CanUseToolContext): { runsUnasked?: () => boolean; parentToolUseId?: string | null } {
+export function unaskedCheck(context: CanUseToolContext): { runsUnasked?: () => boolean; blockedNow?: () => string | undefined; controlFile?: true; parentToolUseId?: string | null } {
   return {
     ...(context.runsUnasked ? { runsUnasked: context.runsUnasked } : {}),
+    ...(context.blockedNow ? { blockedNow: context.blockedNow } : {}),
+    ...(context.controlFile ? { controlFile: true as const } : {}),
     ...(context.parentToolUseId !== undefined ? { parentToolUseId: context.parentToolUseId } : {}),
   };
 }

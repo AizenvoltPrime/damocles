@@ -14,6 +14,10 @@ if (process.platform === "win32") {
 // this: in a worker thread, `process.env` writes do not reach `os.homedir()`.
 process.env["USERPROFILE"] = home;
 process.env["HOME"] = home;
+// npm and npx export the real user's config paths, which would steer npm's lookup (`npm-config-files.ts`) out of the test home.
+for (const name of Object.keys(process.env)) {
+  if (/^npm_config_(userconfig|globalconfig|prefix)$/i.test(name)) delete process.env[name];
+}
 // `os.tmpdir()` reads TEMP then TMP on Windows and TMPDIR then TMP then TEMP on POSIX. Under the run
 // root, whatever a test leaves in its temp dir is removed by the global teardown.
 const tmp = mkdtempSync(join(inject("testHomeRoot"), "t-"));

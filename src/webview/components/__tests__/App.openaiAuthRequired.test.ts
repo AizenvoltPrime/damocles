@@ -38,7 +38,7 @@ describe('a model that needed OpenAI sign-in', () => {
 
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'openaiAuthRequired', modelValue: 'gpt-6.1-sol' } }));
     await nextTick();
-    settings.setOpenAIAuthStatus({ ...settings.openaiAuthStatus, chatgpt: { ...settings.openaiAuthStatus.chatgpt, signedIn: true } }, false);
+    settings.setOpenAIAuthStatus({ chatgpt: { signedIn: true }, codex: { signedIn: false }, apikey: { configured: false } }, false);
     await nextTick();
 
     expect(posted.filter((m) => m.type === 'setActiveModel')).toEqual([]);

@@ -46,6 +46,8 @@ export interface CmdSegment {
   readonly piped: boolean;
   /** Each way cmd may take the command token. */
   readonly commands: readonly CmdCommand[];
+  /** The file each redirection opens, carets removed and quotes kept; a handle (`>&2`) opens none. */
+  readonly redirects: readonly string[];
 }
 
 export interface CmdLine {
@@ -189,8 +191,9 @@ function expand(text: string, lookup: (name: string) => CmdVariable): string[] |
 export function cmdSegments(phase1: string, delayed: boolean | undefined): CmdSegment[][] | CmdBlocked {
   const unreturned = phase1.replaceAll('\r', '');
   const text = unreturned.includes('\n') ? unreturned.slice(0, unreturned.indexOf('\n')) : unreturned;
-  const bodies: Array<{ readonly text: string; readonly piped: boolean }> = [];
+  const bodies: Body[] = [];
   let current = '';
+  let targets: string[] = [];
   let quoted = false;
   let piped = false;
   const end = (pipe: boolean): CmdBlocked | undefined => {
@@ -198,22 +201,26 @@ export function cmdSegments(phase1: string, delayed: boolean | undefined): CmdSe
     current = '';
     quoted = false;
     if (body.startsWith(':')) return { blocked: 'cmd reads a label, which this check cannot follow.' };
-    if (body.trim() !== '') bodies.push({ text: body, piped: piped || pipe });
+    if (body.trim() !== '') bodies.push({ text: body, piped: piped || pipe, redirects: targets });
+    targets = [];
     piped = pipe;
     return undefined;
   };
-  // A redirection at `at` and its target, which are data; returns the index of its last character.
+  // A redirection at `at`, which leaves the command's text, and its target; returns the index of its last character.
   const redirection = (at: number): number => {
     if (DIGIT_BEFORE_REDIRECTION.test(current)) current = current.slice(0, -1);
     let j = at + 1;
     if (text[at] === '>' && text[j] === '>') j++;
     if (text[j] === '&' && /\d/.test(text[j + 1] ?? '')) return j + 1;
     while (j < text.length && DELIMITER.test(text[j]!)) j++;
+    let target = '';
     for (let inQuote = false; j < text.length; j++) {
       if (text[j] === '"') inQuote = !inQuote;
       else if (!inQuote && TARGET_END.test(text[j]!)) break;
       else if (!inQuote && text[j] === '^') j++;
+      target += text[j] ?? '';
     }
+    if (target !== '') targets.push(target);
     current += ' ';
     return j - 1;
   };
@@ -242,12 +249,20 @@ export function cmdSegments(phase1: string, delayed: boolean | undefined): CmdSe
  * each part of a command holding a `!` (`cmdCommands`) also loses its carets. A pipe's sides keep their text, which the
  * child cmd that runs each reads with its own delayed expansion.
  */
-function cmdDelayed(bodies: ReadonlyArray<{ readonly text: string; readonly piped: boolean }>, delayed: boolean | undefined): CmdSegment[][] {
-  const off = bodies.map(({ text, piped }) => ({ text, piped, commands: cmdCommands(delayed === false ? text : text.replaceAll('!', COMPUTED_TEXT)) }));
+function cmdDelayed(bodies: readonly Body[], delayed: boolean | undefined): CmdSegment[][] {
+  const phase5 = (part: string): string => (delayed === false ? part : part.replaceAll('!', COMPUTED_TEXT));
+  const off = bodies.map(({ text, piped, redirects }) => ({ text, piped, redirects: redirects.map(phase5), commands: cmdCommands(phase5(text)) }));
   const differs = delayed !== false && bodies.some(({ text, piped }) => !piped && text.includes('!') && text.includes('^'));
   if (!differs) return [off];
-  const on = bodies.map(({ text, piped }, k) => (piped ? off[k]! : { text, piped, commands: cmdCommands(text, true) }));
+  const on = bodies.map(({ text, piped }, k) => (piped ? off[k]! : { text, piped, redirects: off[k]!.redirects, commands: cmdCommands(text, true) }));
   return delayed ? [on] : [off, on];
+}
+
+/** A command's text after phase 2, before phase 5 reads its `!`. */
+interface Body {
+  readonly text: string;
+  readonly piped: boolean;
+  readonly redirects: readonly string[];
 }
 
 /** Phase 5 of one part of a command: where it holds a `!`, each caret goes and keeps the next character, and `!` is computed. */

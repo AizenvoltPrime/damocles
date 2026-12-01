@@ -38,6 +38,7 @@ import {
   WORKERS,
 } from '../verify-desktop-package.ts';
 import { parse } from 'yaml';
+import { buildLockName, packagesLockName, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../../src/core/voice/runtime/runtime-locks.ts';
 import { ASAR_UNPACK } from '../../src/desktop/main/platform/unpacked-assets';
 import { CREDENTIAL_RELAY_SCRIPTS } from '../../esbuild.config.ts';
 import { desktopArtifacts } from '../release-targets.ts';
@@ -783,6 +784,10 @@ describe('verifyPackage', () => {
       'python/damocles_voice_sidecar/damocles_voice_sidecar/__main__.py',
       'python/damocles_voice_sidecar/damocles_voice_sidecar/models/MODEL_MANIFEST.json',
       ...Object.keys(WAKE_FILES).map((file) => `python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/${file}`),
+      ...voiceLockVariants()
+        .filter((variant) => variant.pbsTriple === VOICE_RUNTIME_PLATFORMS.find((entry) => entry.platform === platform)!.pbsTriple)
+        .flatMap((variant) => [buildLockName(variant), packagesLockName(variant)])
+        .map((name) => `python/damocles_voice_sidecar/locks/${name}`),
       'node_modules/web-tree-sitter/tree-sitter.wasm',
       'node_modules/koffi/package.json',
       'node_modules/@devcontainers/cli/devcontainer.js',
@@ -844,6 +849,14 @@ describe('verifyPackage', () => {
     expect(failures(results)).toEqual([]);
     expect(fuseTarget).toBe(join(app, 'Damocles.exe'));
     expect(ASAR_UNPACK.length).toBeGreaterThan(0);
+  });
+
+  // the voice installer hands pip its platform's locks by path from app.asar.unpacked
+  it('fails a package without one of its platform\'s voice install locks', async () => {
+    const { repoRoot, app, unpacked } = fakeApp('win32');
+    rmSync(join(unpacked, 'python', 'damocles_voice_sidecar', 'locks', 'x86_64-pc-windows-msvc-py311-cu118-build.txt'));
+    const results: Result[] = await verifyPackage({ platform: 'win32', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE });
+    expect(failures(results)).toEqual(['voice install locks']);
   });
 
   // Electron loads main as ESM under "type": "module", which the repo's own package.json declares

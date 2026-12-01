@@ -4,6 +4,7 @@ import type { TeamState, TeamRunSummary, TeamPhase, TeamAgent, TeamAgentStatus, 
 import type { ToolCall } from '@shared/types/session';
 import { isImageBlock, type ImageBlock } from '@shared/types/content';
 import { resolveCancelledStatus, TERMINAL_TOOL_STATUSES } from './tool-cancelled-status';
+import { extractDenialFeedback, refusedStatus, type DenialFeedback } from '@/composables/message-handler/utils';
 import { ownEntry } from '@/utils/ownEntry';
 import { addAgentUsage, emptyAgentUsage, subtractAgentUsage, type AgentUsageTotals } from '@shared/usage-accounting';
 import type { EffortBadgeLevel } from '@shared/effort-badge';
@@ -47,7 +48,17 @@ function restoredToolStatus(call: PersistedToolUse, result: PersistedToolResult 
   if (call.abandoned) return 'abandoned';
   if (call.live && !result) return 'running';
   if (!result) return 'unrecorded';
-  return resolveCancelledStatus(result.is_error === true ? 'failed' : 'completed', result.metadata);
+  return resultStatus(result.content, result.is_error === true, result.metadata);
+}
+
+/** A result's card status: an error carrying a denial marker is a block or a rejection, as on every other card. */
+function resultStatus(result: string, isError: boolean, metadata: Record<string, unknown> | undefined): ToolCall['status'] {
+  const denial = denialOf(result, isError);
+  return resolveCancelledStatus(isError ? (denial !== undefined ? refusedStatus(denial) : 'failed') : 'completed', metadata);
+}
+
+function denialOf(result: string, isError: boolean): DenialFeedback | undefined {
+  return isError ? extractDenialFeedback(result) : undefined;
 }
 
 /**
@@ -504,13 +515,15 @@ export const useTeamStore = defineStore('team', () => {
         // The live-output keys are dropped, not set to undefined, so a later spread cannot resurrect them.
         const { liveOutput: _clearedOutput, liveOutputTruncated: _clearedTruncated, cancelRequested: _clearedCancel, ...withoutLiveOutput } = t;
         const mergedMetadata = metadata === undefined ? t.metadata : { ...t.metadata, ...metadata };
+        const feedback = denialOf(result, isError === true)?.text;
         return {
           ...withoutLiveOutput,
           result,
           ...(isError !== undefined && { isError }),
           ...(imageCount !== undefined && { imageCount }),
           ...(mergedMetadata !== undefined && { metadata: mergedMetadata }),
-          status: resolveCancelledStatus(isError ? 'failed' : 'completed', mergedMetadata),
+          ...(feedback !== undefined && { feedback }),
+          status: resultStatus(result, isError === true, mergedMetadata),
         };
       });
       updated[i] = { ...m, toolCalls: updatedTools };
@@ -597,6 +610,7 @@ export const useTeamStore = defineStore('team', () => {
           .filter((b): b is PersistedToolUse => b.type === 'tool_use')
           .map(t => {
             const result = results.get(t.id);
+            const feedback = result ? denialOf(result.content, result.is_error === true)?.text : undefined;
             return {
               id: t.id,
               name: t.name,
@@ -604,6 +618,7 @@ export const useTeamStore = defineStore('team', () => {
               status: restoredToolStatus(t, result),
               ...(t.abandoned && { abandonReason: t.abandoned }),
               ...(result ? { result: result.content, isError: result.is_error === true } : {}),
+              ...(feedback !== undefined ? { feedback } : {}),
               ...(result?.imageCount !== undefined ? { imageCount: result.imageCount } : {}),
               ...(result?.metadata ? { metadata: result.metadata } : {}),
             };

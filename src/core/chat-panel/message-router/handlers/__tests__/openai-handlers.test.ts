@@ -81,6 +81,11 @@ function makeServices() {
   const modelRuntime = {
     stream: vi.fn(),
     streamSimple: vi.fn(),
+    streamDeferred: vi.fn(),
+    fetchDeferred: vi.fn(),
+    cancelDeferred: vi.fn(),
+    generateImages: vi.fn(),
+    classify: vi.fn(),
     settleCredentialWrites: async () => undefined,
     login: vi.fn(async (provider: string, _type: "oauth", _interaction: AuthInteractionLike, _options?: unknown) => {
       creds[provider] = { type: "oauth", expires: 123 };

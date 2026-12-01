@@ -22,6 +22,16 @@ export function modelLabel(info: ModelInfo): string {
   return shared ? `${info.displayName} (${MODEL_VENDOR_NAMES[modelVendor(info)]})` : info.displayName;
 }
 
+/**
+ * {@link modelLabel} for a model of `listed`: a model outside the catalog is qualified with its provider ("Qwen3 32B
+ * (LM Studio)") when another listed model has the same name.
+ */
+export function listedModelLabel(info: ModelInfo, listed: readonly ModelInfo[]): string {
+  if (info.origin === undefined) return modelLabel(info);
+  const shared = listed.some((other) => other.value !== info.value && other.displayName === info.displayName);
+  return shared ? `${info.displayName} (${info.origin.providerName})` : info.displayName;
+}
+
 /** Every vendor with a catalog model, in catalog order. */
 export const MODEL_VENDORS: readonly ModelVendor[] = [...new Set(DEFAULT_MODELS.map(modelVendor))];
 

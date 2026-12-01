@@ -1,11 +1,12 @@
 import type { Api, Model, ModelThinkingLevel, ThinkingLevel } from '@earendil-works/pi-ai';
 import type { SubCallPurpose } from '../usage-stats/subcall-ledger';
 import type { SettingsStore } from '../../platform/settings-store';
-import type { EffortLevel } from '../../shared/types/settings';
-import { DEFAULT_MODELS, migrateLegacyModelValue, supportedRoleEffort } from '../../shared/types/constants';
+import type { EffortLevel, ModelInfo } from '../../shared/types/settings';
+import { migrateLegacyModelValue, supportedRoleEffort } from '../../shared/types/constants';
 import type { OpenAIAuthStatus } from './openai-auth';
 import { effortToPiThinking, resolvePiModel, PI_SMALL_FAST_ANTHROPIC, PI_SMALL_FAST_OPENAI, type ModelLookup } from './pi-models';
 import { CUSTOM_PROVIDER_DEFS } from './provider-defs';
+import { modelInfoFor } from './user-models';
 
 /** Every purpose that runs through `PiRuntime.runStructuredCompletion`; `/btw` runs as a chat turn instead. */
 export type StructuredSubCallPurpose = Exclude<SubCallPurpose, 'btw'>;
@@ -39,7 +40,7 @@ export function subCallReasoning(clamp: ClampThinkingLevel, model: Model<Api>, l
 export const BACKGROUND_MODEL_SETTING = 'damocles.background.model';
 export const BACKGROUND_EFFORT_SETTING = 'damocles.background.effort';
 
-/** The models Automatic tries for background work, in order; the first one resolved and signed in wins. */
+/** The models Automatic tries for background work, in order; the first one resolved and signed in wins. Catalog values only. */
 export const AUTOMATIC_BACKGROUND_MODELS: readonly string[] = [
   PI_SMALL_FAST_ANTHROPIC,
   PI_SMALL_FAST_OPENAI,
@@ -66,11 +67,12 @@ export function resolveAutomaticModel(registry: ModelLookup, openai: OpenAIAuthS
   return null;
 }
 
-/** Why a picked model cannot run: outside the catalog, its provider signed out, or outside the plan of its provider's sign-in. */
+/** Why a picked model cannot run: neither in the catalog nor a published user model, its provider signed out, or outside the plan of its provider's sign-in. */
 export type PickedModelUnavailable = 'unrecognized' | 'signed-out' | 'not-in-plan';
 
 /**
- * A picked catalog model and its stored effort when supported, else why it cannot run; never another provider's model.
+ * A picked catalog or user model (`userModels`, the published list) and its stored effort when supported, else why it
+ * cannot run; never another provider's model.
  */
 export function resolvePickedModel(
   picked: string,
@@ -78,25 +80,28 @@ export function resolvePickedModel(
   registry: ModelLookup,
   openai: OpenAIAuthStatus,
   preferApiKey: boolean,
+  userModels: readonly ModelInfo[] = [],
 ): SubCallModel | { unavailable: PickedModelUnavailable } {
-  if (!DEFAULT_MODELS.some((m) => m.value === picked)) return { unavailable: 'unrecognized' };
+  const info = modelInfoFor(picked, userModels);
+  if (!info) return { unavailable: 'unrecognized' };
   const resolved = resolvePiModel(picked, registry, openai, preferApiKey);
   if (resolved.notInPlan) return { unavailable: 'not-in-plan' };
   if (!resolved.model || !resolved.authed) return { unavailable: 'signed-out' };
-  const effort = supportedRoleEffort(picked, storedEffort);
+  const effort = supportedRoleEffort(picked, storedEffort, info);
   return effort === null ? { model: resolved.model } : { model: resolved.model, effort };
 }
 
-/** The Background model (`damocles.background.*`, user settings only). Automatic ignores the stored effort. */
+/** The Background model (`damocles.background.*`, user settings only). Automatic ignores the stored effort and never runs a user model. */
 export function resolveBackgroundModel(
   registry: ModelLookup,
   settings: Pick<SettingsStore, 'get'>,
   openai: OpenAIAuthStatus,
   preferApiKey: boolean,
+  userModels: readonly ModelInfo[] = [],
 ): SubCallModel | null {
   const picked = migrateLegacyModelValue(settings.get<string>(BACKGROUND_MODEL_SETTING, ''));
   if (picked === '') return resolveAutomaticModel(registry, openai, preferApiKey);
-  const resolved = resolvePickedModel(picked, settings.get<string>(BACKGROUND_EFFORT_SETTING, ''), registry, openai, preferApiKey);
+  const resolved = resolvePickedModel(picked, settings.get<string>(BACKGROUND_EFFORT_SETTING, ''), registry, openai, preferApiKey, userModels);
   return 'unavailable' in resolved ? null : resolved;
 }
 

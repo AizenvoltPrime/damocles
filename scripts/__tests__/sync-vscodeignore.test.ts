@@ -71,6 +71,13 @@ describe('the generated .vscodeignore allowlist', () => {
     expect(block).toContain('!node_modules/@earendil-works/pi-schema/**/typebox-LICENSE');
   });
 
+  // Damocles validates models.json against pi's models schema; pi itself reads none of its schemas.
+  it('keeps pi\'s models schema and none of its other schemas', () => {
+    const schemas = allowPatterns('@earendil-works/pi-coding-agent').filter((pattern) => pattern.includes('/schemas/'));
+    expect(schemas).toEqual(['@earendil-works/pi-coding-agent/schemas/models.schema.json']);
+    expect(block).toContain('!node_modules/@earendil-works/pi-coding-agent/schemas/models.schema.json');
+  });
+
   it('ships no pi package whole', () => {
     expect(block.filter((line) => /^!node_modules\/@earendil-works\/pi-[^/]+\/\*\*$/.test(line))).toEqual([]);
   });

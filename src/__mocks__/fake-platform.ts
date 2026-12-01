@@ -19,6 +19,7 @@ import type { Platform } from '../platform/platform';
 import type { SecretsStore } from '../platform/secrets-store';
 import type { SettingInspection, SettingsChange, SettingsFolder, SettingsScope, SettingsStore } from '../platform/settings-store';
 import type { ShellService } from '../platform/shell-service';
+import { UNWATCHED_TREES, type TreeWatcherFactory } from '../platform/tree-watcher';
 import type { TrustChange, TrustService } from '../platform/trust-service';
 import type { PanelHost, PanelOptions, WindowService } from '../platform/window-service';
 import type { OpenFolder, WorkspaceFolders } from '../platform/workspace-folders';
@@ -64,6 +65,14 @@ export interface FakePlatformInit {
    * Without it workers resolve under a folder that does not exist, so no test runs whatever the repository's `dist/` holds.
    */
   readonly appRoot?: string;
+  /** AppPaths.privateData, the desktop's userData and its logs folder; absent, as on VS Code. */
+  readonly privateData?: { readonly folder: string; readonly logs: string };
+  /** AppPaths.hostPermissionSettings; absent, as on desktop. */
+  readonly hostPermissionSettings?: (folder: string) => readonly string[];
+  /** AppPaths.programFolders; absent, as for a development build. */
+  readonly programFolders?: readonly string[];
+  /** AppPaths.credentialStores; absent, as on desktop. */
+  readonly credentialStores?: readonly string[];
   readonly version?: string;
   /** Defaults to 'vscode'. */
   readonly host?: 'vscode' | 'desktop';
@@ -73,6 +82,8 @@ export interface FakePlatformInit {
   readonly capabilities?: Partial<HostCapabilities>;
   /** WindowService.chatBrowserPane; defaults to false, the VS Code value. */
   readonly chatBrowserPane?: boolean;
+  /** Defaults to watches that report every tree unwatched, so the link index walks each folder at the time of a check (`installIndexedPlatform` tracks folders as production does). */
+  readonly treeWatchers?: TreeWatcherFactory;
 }
 
 export interface FakeSecretsStore extends SecretsStore {
@@ -173,12 +184,15 @@ export interface FakeQuickPickCall {
 export interface FakeDialogService extends DialogService {
   readonly pickFolderCalls: readonly PickFolderOptions[];
   readonly pickFileCalls: readonly PickFileOptions[];
+  readonly pickSaveFileCalls: readonly PickFileOptions[];
   readonly inputBoxCalls: readonly FakeInputBoxCall[];
   readonly quickPickCalls: readonly FakeQuickPickCall[];
   /** The default answers undefined (cancelled). */
   answerPickFolder(responder: DialogAnswer<PickFolderOptions>): void;
   /** The default answers undefined (cancelled). */
   answerPickFile(responder: DialogAnswer<PickFileOptions>): void;
+  /** The default answers undefined (cancelled). */
+  answerPickSaveFile(responder: DialogAnswer<PickFileOptions>): void;
   /** The default answers undefined (cancelled); an abort before the answer settles resolves undefined, as the host dismisses the box. */
   answerInputBox(responder: DialogAnswer<InputBoxOptions>): void;
   /** Answers an item id; the default answers undefined (dismissed). An abort before the answer settles resolves undefined. */
@@ -642,9 +656,11 @@ function createLifecycle(): FakeHostLifecycle {
 function createDialogs(): FakeDialogService {
   const pickFolderCalls: PickFolderOptions[] = [];
   const pickFileCalls: PickFileOptions[] = [];
+  const pickSaveFileCalls: PickFileOptions[] = [];
   const inputBoxCalls: FakeInputBoxCall[] = [];
   let pickFolderAnswer: DialogAnswer<PickFolderOptions> = () => undefined;
   let pickFileAnswer: DialogAnswer<PickFileOptions> = () => undefined;
+  let pickSaveFileAnswer: DialogAnswer<PickFileOptions> = () => undefined;
   let inputBoxAnswer: DialogAnswer<InputBoxOptions> = () => undefined;
   const quickPickCalls: FakeQuickPickCall[] = [];
   let quickPickAnswer: (items: readonly QuickPickItem[], opts: QuickPickOptions) => string | undefined | Promise<string | undefined> = () => undefined;
@@ -669,6 +685,7 @@ function createDialogs(): FakeDialogService {
   return {
     pickFolderCalls,
     pickFileCalls,
+    pickSaveFileCalls,
     inputBoxCalls,
     quickPickCalls,
     pickFolder: (opts) => {
@@ -678,6 +695,10 @@ function createDialogs(): FakeDialogService {
     pickFile: (opts) => {
       pickFileCalls.push(opts);
       return Promise.resolve(pickFileAnswer(opts));
+    },
+    pickSaveFile: (opts) => {
+      pickSaveFileCalls.push(opts);
+      return Promise.resolve(pickSaveFileAnswer(opts));
     },
     inputBox: (opts, signal) => {
       inputBoxCalls.push({ options: opts, signal });
@@ -692,6 +713,9 @@ function createDialogs(): FakeDialogService {
     },
     answerPickFile: (next) => {
       pickFileAnswer = next;
+    },
+    answerPickSaveFile: (next) => {
+      pickSaveFileAnswer = next;
     },
     answerInputBox: (next) => {
       inputBoxAnswer = next;
@@ -995,12 +1019,17 @@ const WORKER_FILES: Readonly<Record<WorkerName, string>> = {
 
 const NO_WORKERS_ROOT = path.join(os.tmpdir(), `damocles-fake-platform-no-workers-${randomUUID()}`);
 
-function createAppPaths(root: string | undefined): AppPaths {
+function createAppPaths(init: FakePlatformInit): AppPaths {
+  const root = init.appRoot;
   const resourceRoot = root ?? path.resolve(__dirname, '..', '..');
   return {
     resourceRoot,
     unpackedRoot: resourceRoot,
     workerEntry: (name) => path.join(root ?? NO_WORKERS_ROOT, 'dist', WORKER_FILES[name]),
+    ...(init.privateData !== undefined ? { privateData: init.privateData } : {}),
+    ...(init.hostPermissionSettings !== undefined ? { hostPermissionSettings: init.hostPermissionSettings } : {}),
+    ...(init.programFolders !== undefined ? { programFolders: init.programFolders } : {}),
+    ...(init.credentialStores !== undefined ? { credentialStores: init.credentialStores } : {}),
   };
 }
 
@@ -1022,9 +1051,10 @@ export function createFakePlatform(init: FakePlatformInit = {}): FakePlatform {
     trust: createTrustService(init.trusted ?? true, workspaceFolders),
     workspaceFolders,
     fileWatchers: createFileWatcherFactory(workspaceFolders),
+    treeWatchers: init.treeWatchers ?? UNWATCHED_TREES,
     confinement: lazyVsCodeFileConfinement,
     notifications: createNotificationService(),
-    paths: createAppPaths(init.appRoot),
+    paths: createAppPaths(init),
     appInfo: { version: init.version ?? '0.0.0-test', host: init.host ?? 'vscode' },
     localization: createLocalization(init.language ?? 'en'),
     clipboard: createClipboard(),

@@ -1,6 +1,6 @@
 # Authentication
 
-This page covers how Damocles stores credentials and how to sign in to each model provider: Claude, OpenAI, the key-based providers, OpenRouter, TypeSafe and GitHub Copilot.
+This page covers how Damocles stores credentials and how to sign in to each model provider: Claude, OpenAI, the key-based providers, OpenRouter, TypeSafe, GitHub Copilot and pi's other providers.
 
 ## How credentials are kept
 
@@ -58,6 +58,16 @@ GitHub Copilot has a sign-in and no key field. Click **Sign in with GitHub** in 
 - **A chat whose model cannot run sends nothing.** A message goes back to the input with the reason. With only Copilot signed in and no model set anywhere, Damocles opens This chat to pick a model, and when a resumed chat's Copilot model is no longer in your plan, This chat to pick one your plan includes. Agents and team roles that would run on the chat's model say why they cannot start.
 - **Billing.** Copilot requests count against your plan's premium requests, not dollars, so Damocles bills them as a flat fee, a template `model:` pin on a Copilot model outside this list included: costs show as estimates and `damocles.maxBudgetUsd` does not apply. `/stats` shows Copilot spend at API-equivalent prices, and settings lists and `/stats` name a Copilot model whose name another provider's model has as, for example, "Opus 5.5 (GitHub Copilot)". `/usage` shows no Copilot limits.
 - **Risk.** pi's sign-in identifies itself with a Copilot editor's client id, as other third-party clients do. GitHub can change or end access for such clients at any time, and a sign-in that works today may stop working.
+
+## pi's other providers
+
+pi ships about 30 more providers, such as Groq, Mistral, Google, Amazon Bedrock and Azure. Settings › Models & accounts › Add a model › Another pi provider lists them, by pi's own id and name; a provider whose id Damocles' Accounts rows already cover is left out (Anthropic, OpenAI and its Codex sign-in, and the providers above). Its page offers what pi's provider takes:
+
+- **API key.** Stored in the secret store as `damocles.piProvider.<id>/apiKey` (the id URI-encoded), never in `models.json` or `auth.json`, and applied to pi in memory as a runtime key at startup and on every change. Clearing it removes it. A key saved here is used instead of the provider's environment variable.
+- **Sign-in.** Only where pi's provider offers one (Radius in this version). It runs pi's own flow and stores the sign-in in `auth.json`; a sign-in beats the key saved in Damocles, as for the providers above, and **Sign out** removes only the sign-in.
+- **A credential Damocles did not set.** An environment variable (`GROQ_API_KEY`), a key or command in pi's `models.json` or `auth.json`, or this computer's AWS or Google Cloud credentials show read-only on the page, for example "Uses GROQ_API_KEY from this computer". Change them where they are set; Damocles only reads them.
+
+A provider shows in the list once you save a key, sign in, or choose models for it. A chat on one of its models whose credential is missing says which provider to set up, by pi's name. A remote host's engine refuses these keys and sign-ins: they are set on this computer. A chat on a host still uses them for your turns, as it uses your Accounts sign-ins: the host asks this computer for the key or access token of that turn's device and keeps it in memory only, and the models you chose for a provider show in the host's picker too. Keys of your own endpoints reach a host the same way ([Your own models](custom-models.md#your-models-in-a-chat-on-a-host)).
 
 ## GitHub and GitLab accounts
 

@@ -40,6 +40,7 @@ import { skippedToolCalls } from '../abandoned-tool-calls';
 import { turnStoppedToolCallIds, windDownRecorded } from '../session-store/turn-stopped';
 import type { ToolAbandonReason } from '../../../shared/types/session';
 import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
+import { withControlFileBlock } from '../control-file-blocks';
 import { runUsageMeter, sameAgentUsage } from '../session-usage';
 import { emptyAgentUsage, type AgentUsageTotals } from '../../../shared/usage-accounting';
 import type { EffortBadgeLevel } from '../../../shared/effort-badge';
@@ -288,7 +289,7 @@ export class SubagentStreamBridge {
         } else {
           const resultText = joinResultText(event.result);
           const details = (event.result as { details?: unknown } | undefined)?.details;
-          const metadata = details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined;
+          const metadata = withControlFileBlock(this.session?.sessionId ?? '', event.toolCallId, details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined);
           // The details go first, so a card never shows its end status without them, as in the main chat's adapter.
           // A stopped call lands as completed, and its marker alone tells the card apart from a success.
           if (event.isError && metadata?.[CANCELLED_TOOL_DETAIL_KEY] !== true) {

@@ -1,0 +1,7 @@
+# Damocles voice runtime: added to requirements.txt on the cu121 torch channel
+# only. Edit this file, then run `npm run generate:voice-locks`.
+#
+# cuda-python>=12.3 unlocks NeMo's CUDA conditional-graph RNNT decoder; without
+# it NeMo logs "No conditional node support for Cuda" and decodes more slowly.
+# cu118 drivers cannot load cuda-python 12.x, and the package is CUDA-only.
+cuda-python>=12.3,<13

@@ -31,3 +31,24 @@ describe('useSettingsStore.setAccountInfo', () => {
     expect(store.accountInfo).toBeNull();
   });
 });
+
+describe('the account statuses', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('start unknown, never signed out, and a reset makes them unknown again', () => {
+    const store = useSettingsStore();
+    const unknown = (): unknown[] => [store.claudeAuthMode, store.openaiAuthStatus, store.keyProviderStatus.deepseek, store.keyProviderStatus['github-copilot']];
+    expect(unknown()).toEqual([null, null, undefined, undefined]);
+
+    store.setClaudeAuthMode('none');
+    store.setOpenAIAuthStatus({ chatgpt: { signedIn: false }, codex: { signedIn: false }, apikey: { configured: false } }, false);
+    store.setKeyProviderStatus('deepseek', { configured: false, external: null, signedIn: false, preferApiKey: false });
+    store.setKeyProviderStatus('github-copilot', { configured: false, external: null, signedIn: false, preferApiKey: false });
+    expect(unknown().every((status) => status !== null && status !== undefined)).toBe(true);
+
+    store.$reset();
+    expect(unknown()).toEqual([null, null, undefined, undefined]);
+  });
+});

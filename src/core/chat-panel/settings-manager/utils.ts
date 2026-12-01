@@ -10,11 +10,17 @@ import { errorTextOf, l } from "../../l10n";
 import { LocalizedError, type LocalizedText } from "../../../shared/localized-text";
 import { settingsViewWriteScope } from "../settings-view-scope";
 import type { PermissionUpdate, PermissionRuleValue, PermissionUpdateDestination } from "../../../shared/types/permissions";
-import { DEFAULT_MODELS, DEFAULT_CONTEXT_WINDOW, ROLE_EFFORT_LEVELS, thinkingDisableApplies } from "../../../shared/types/constants";
+import { DEFAULT_CONTEXT_WINDOW, ROLE_EFFORT_LEVELS, thinkingDisableApplies } from "../../../shared/types/constants";
+import { PiRuntime } from "../../pi-session/pi-runtime";
 import type { EffortLevel } from "../../../shared/types/settings";
 
 /** The permission arrays a rule may be filed under; also the guard against a hostile `behavior`. */
 const PERMISSION_BEHAVIORS: readonly string[] = ["allow", "deny", "ask"];
+
+/** Throws unless `model` is '' (the setting's unset choice), a catalog model or one of the user's models pi lists. */
+export function assertKnownModel(model: string): void {
+  if (model !== "" && PiRuntime.modelInfo(model) === undefined) throw new LocalizedError(l("Model \"{0}\" is not a known model", model));
+}
 
 /**
  * Throws when `effort` is not in the model's `supportedEffortLevels`. Used by
@@ -23,7 +29,7 @@ const PERMISSION_BEHAVIORS: readonly string[] = ["allow", "deny", "ask"];
  */
 export function assertEffortSupported(model: string, effort: EffortLevel | null): void {
   if (effort === null) return;
-  const modelInfo = DEFAULT_MODELS.find(m => m.value === model);
+  const modelInfo = PiRuntime.modelInfo(model);
   if (!modelInfo?.supportedEffortLevels?.includes(effort)) {
     throw new LocalizedError(l("Effort \"{0}\" is not supported by model \"{1}\"", effort, model));
   }
@@ -49,7 +55,7 @@ export function coerceRoleEffortForModel(model: string, effort: EffortLevel | nu
  */
 export function coerceEffortForModel(model: string, effort: EffortLevel | null): EffortLevel | null {
   if (!effort) return null;
-  const modelInfo = DEFAULT_MODELS.find(m => m.value === model);
+  const modelInfo = PiRuntime.modelInfo(model);
   if (!modelInfo?.supportedEffortLevels?.includes(effort)) return null;
   return effort;
 }
@@ -61,7 +67,7 @@ export function coerceEffortForModel(model: string, effort: EffortLevel | null):
  * so the panel shows what runs. `null` only for a model without effort levels.
  */
 export function defaultEffortForModel(model: string): EffortLevel | null {
-  const info = DEFAULT_MODELS.find(m => m.value === model);
+  const info = PiRuntime.modelInfo(model);
   const levels = info?.supportedEffortLevels ?? [];
   const fromMedium = ROLE_EFFORT_LEVELS.slice(ROLE_EFFORT_LEVELS.indexOf('medium'));
   return coerceEffortForModel(model, info?.defaultEffort ?? null)
@@ -71,14 +77,14 @@ export function defaultEffortForModel(model: string): EffortLevel | null {
 }
 
 export function thinkingDisableAppliesToModel(model: string): boolean {
-  return thinkingDisableApplies(DEFAULT_MODELS.find(m => m.value === model));
+  return thinkingDisableApplies(PiRuntime.modelInfo(model));
 }
 
 export function getContextWindowForModel(modelId: string): number {
   if (/\[1m\]/.test(modelId)) {
     return 1_000_000;
   }
-  const modelInfo = DEFAULT_MODELS.find(m => m.value === modelId);
+  const modelInfo = PiRuntime.modelInfo(modelId);
   return modelInfo?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 }
 

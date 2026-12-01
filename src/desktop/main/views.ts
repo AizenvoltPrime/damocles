@@ -7,8 +7,10 @@ import type { PanelHost, PanelOptions } from '../../platform/window-service';
 import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { browserPageHtml, type BrowserPageStrings } from '../../shared/browser-page-html';
 import { chatPageHtml, errorPageHtml, type ErrorPageStrings, type PageSpec } from '../../shared/panel-html';
+import type { HostActionResult } from '../../shared/connect-failure';
 import { CHAT_WORKER_SRC } from '../app-urls';
 import { PAGE_STATE_TYPES } from '../core-protocol';
+import { HOST_ID } from '../daemon/control-messages';
 import { PANEL_CHANNELS, PANEL_HOST_ACTIONS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from '../preload/panel-channels';
 import { onWindowActivated, onWindowDeactivated } from './activation-focus';
 import { GestureGrant, isActivationKey, isPrimaryClick } from './clipboard-gestures';
@@ -189,10 +191,13 @@ interface PanelViewsDeps {
   readonly language: () => string;
   // the host of a remote chat's authority as this computer's host store names it, never as its core does; undefined for a local chat
   readonly hostLabel: (authority: string) => PanelHostLabel | undefined;
-  // every saved host's name and color by host id, which a page of this computer's core labels remote rows with
+  // every saved host's name, color and away facts by host id, which chat pages name a host by id with
   readonly hostNames: () => PanelHostNames;
   // a remote chat page's banner asked to reconnect, sign in, show the log or edit its own host
   readonly onHostAction: (panel: DesktopPanel, action: PanelHostAction) => void;
+  // a chat page's Connect on a saved host by its id (the picker's offline endpoint host), answered with how the attempt ended;
+  // throws for an id that names none
+  readonly connectHost: (hostId: string) => Promise<HostActionResult>;
   // a remote chat page's locked YOLO asked to allow YOLO on its own host, anchor as the page sent it; resolves whether it is allowed
   readonly onAllowYolo: (panel: DesktopPanel, anchor: unknown) => Promise<boolean>;
   // a remote chat's connection and held messages, which its page reads at init; undefined for a local chat
@@ -279,6 +284,7 @@ export class DesktopPanel implements PanelHost {
   private readonly invokeChannels: string[] = [];
   // a click or activation key main observed in a remote chat's page, which its Allow YOLO ask takes
   private readonly yoloGesture = new GestureGrant<true>();
+  private readonly connectGesture = new GestureGrant<true>();
   // the chat's page shows a modal layer (PANEL_CHANNELS.modal); false again once its page navigates or goes away
   private modal = false;
   private readonly owner: PanelViews;
@@ -317,7 +323,7 @@ export class DesktopPanel implements PanelHost {
     this.onIpc(PANEL_CHANNELS.init, (event) => {
       const host = this.authority === 'local' ? undefined : deps.hostLabel(this.authority);
       const connection = this.kind === 'chat' && this.authority !== 'local' ? deps.connection(this) : undefined;
-      const hostNames = this.kind === 'chat' && this.authority === 'local' ? deps.hostNames() : undefined;
+      const hostNames = this.kind === 'chat' ? deps.hostNames() : undefined;
       const init: PanelInit = { state: this.state, theme: this.theme(), ...(host ? { host } : {}), ...(this.offline ? { offline: this.offline } : {}), ...(connection ? { connection } : {}), ...(hostNames ? { hostNames } : {}) };
       event.returnValue = init;
     }, (event) => { event.returnValue = null; });
@@ -337,11 +343,19 @@ export class DesktopPanel implements PanelHost {
       this.messages.fire(message);
     });
     this.onIpc(PANEL_CHANNELS.hostAction, (_event, action) => {
-      if (this.kind !== 'chat' || this.authority === 'local' || !(PANEL_HOST_ACTIONS as readonly unknown[]).includes(action)) {
+      const ownHost = action !== 'checkForUpdates';
+      if (this.kind !== 'chat' || (ownHost && this.authority === 'local') || !(PANEL_HOST_ACTIONS as readonly unknown[]).includes(action)) {
         deps.log(`[views] panel ${this.panelId}: dropped a host action it may not ask for`);
         return;
       }
       deps.onHostAction(this, action as PanelHostAction);
+    });
+    this.handleIpc(PANEL_CHANNELS.connectHost, async (payload) => {
+      const gesture = this.connectGesture.take() === true;
+      const hostId = typeof payload === 'object' && payload !== null && !Array.isArray(payload) && Object.keys(payload).length === 1 ? (payload as { hostId?: unknown }).hostId : undefined;
+      if (this.kind !== 'chat' || typeof hostId !== 'string' || !HOST_ID.test(hostId)) throw new Error('This page may not ask to connect a host');
+      if (!gesture || !this.visible || deps.popupOpen()) throw new Error('Only a click or key in the shown chat asks to connect a host');
+      return deps.connectHost(hostId);
     });
     this.handleIpc(PANEL_CHANNELS.allowYolo, async (payload) => {
       const gesture = this.yoloGesture.take() === true;
@@ -388,15 +402,23 @@ export class DesktopPanel implements PanelHost {
     });
 
     const contents = this.view.webContents;
-    if (this.kind === 'chat' && this.authority !== 'local') {
+    if (this.kind === 'chat') {
+      const remote = this.authority !== 'local';
       // Only input the browser process routes reaches these: page script's synthetic events never do.
       contents.on('before-input-event', (_event, input) => {
-        if (isActivationKey(input)) this.yoloGesture.grant(true);
+        if (!isActivationKey(input)) return;
+        this.connectGesture.grant(true);
+        if (remote) this.yoloGesture.grant(true);
       });
       contents.on('before-mouse-event', (_event, mouse) => {
-        if (isPrimaryClick(mouse, process.platform)) this.yoloGesture.grant(true);
+        if (!isPrimaryClick(mouse, process.platform)) return;
+        this.connectGesture.grant(true);
+        if (remote) this.yoloGesture.grant(true);
       });
-      contents.on('blur', () => this.yoloGesture.clear());
+      contents.on('blur', () => {
+        this.connectGesture.clear();
+        this.yoloGesture.clear();
+      });
     }
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument) deps.onDocumentGone(this);
@@ -644,6 +666,7 @@ export class DesktopPanel implements PanelHost {
   close(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.connectGesture.clear();
     this.yoloGesture.clear();
     if (!this.webContents.isDestroyed()) {
       for (const [channel, handler] of this.ipcHandlers) this.webContents.ipc.removeListener(channel, handler);
@@ -902,9 +925,9 @@ export class PanelViews {
     for (const panel of this.panels.values()) if (panel.kind === 'chat' && panel.authority === authority) panel.sendHost(host);
   }
 
-  /** Every chat page of this computer's core hears the saved hosts' new names and colors. */
+  /** Every chat page hears the saved hosts' new names, colors and away facts. */
   broadcastHostNames(hostNames: PanelHostNames): void {
-    for (const panel of this.panels.values()) if (panel.kind === 'chat' && panel.authority === 'local') panel.sendHostNames(hostNames);
+    for (const panel of this.panels.values()) if (panel.kind === 'chat') panel.sendHostNames(hostNames);
   }
 
   broadcastTheme(): void {

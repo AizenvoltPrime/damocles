@@ -36,6 +36,7 @@ export {
   type ScmCommitOutcome,
   type ScmMirrorPatch,
   type ScmRepositoryEntry,
+  type SettingsViewRemoteChat,
   type SettingsViewScope,
   type ThemeCaptureTaken,
   type ThemeListing,

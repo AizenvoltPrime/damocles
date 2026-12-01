@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ArrowDownToLine, ArrowLeft, Bot, Box, Check, CircleArrowUp, Clock, FileText, FolderPlus, Key, KeyRound, Laptop, LoaderCircle, Pencil, Plug, Server, ServerOff, Settings2, Shield, SquareTerminal, Timer, TriangleAlert, Users, X } from 'lucide-vue-next';
+import { ArrowDownToLine, ArrowLeft, Bot, Box, Check, CircleArrowUp, Clock, FileText, FolderPlus, Key, KeyRound, Laptop, LoaderCircle, Pencil, Plug, Server, ServerOff, Settings2, Shield, Sparkles, SquareTerminal, Timer, TriangleAlert, Users, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { hostUpdateState, hostUpdateTone, terminalsHold } from '@/components/banner-tone';
 import CountdownClock from '@/components/CountdownClock.vue';
@@ -80,10 +80,12 @@ const notResponding = computed(() => props.runs !== undefined && props.runs !== 
 const blockers = computed(() => {
   const current = update.value;
   if (!current || (current.phase !== 'offer' && current.phase !== 'waiting')) return [];
-  const rows: Array<{ key: 'agents' | 'cliWaits' | 'devices' | 'closes' | 'survive'; text: string }> = [];
+  const rows: Array<{ key: 'agents' | 'cliWaits' | 'modelRequests' | 'devices' | 'closes' | 'survive'; text: string }> = [];
   if (current.runningAgents > 0) rows.push({ key: 'agents', text: t(`hostUpdate.card.${updateState.value === 'countdown' ? 'stopping' : 'agents'}`, current.runningAgents, { named: { count: current.runningAgents } }) });
   const waits = current.cliWaits ?? 0;
   if (waits > 0) rows.push({ key: 'cliWaits', text: t(`hostUpdate.card.${updateState.value === 'countdown' ? 'cliWaitsStopping' : 'cliWaits'}`, waits, { named: { count: waits } }) });
+  const requests = current.modelRequests ?? 0;
+  if (requests > 0) rows.push({ key: 'modelRequests', text: t(`hostUpdate.card.${updateState.value === 'countdown' ? 'modelRequestsStopping' : 'modelRequests'}`, requests, { named: { count: requests } }) });
   const devices = current.otherDevices ?? 0;
   if (devices > 0) {
     // a legacy daemon is never drained, so its other computers only disconnect
@@ -412,6 +414,11 @@ async function save(name: string): Promise<void> {
                 />
                 <FileText
                   v-else-if="blocker.key === 'cliWaits'"
+                  aria-hidden="true"
+                  class="size-3.5 shrink-0 text-(--d-muted)"
+                />
+                <Sparkles
+                  v-else-if="blocker.key === 'modelRequests'"
                   aria-hidden="true"
                   class="size-3.5 shrink-0 text-(--d-muted)"
                 />

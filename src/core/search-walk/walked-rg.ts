@@ -56,6 +56,8 @@ export interface WalkedRgOptions extends RgRunOptions {
   readonly batches: (signal: AbortSignal) => AsyncIterable<readonly string[]>;
   // a file's held events are read past (scanFile) and released or dropped once this answers true
   readonly mustRelease: (held: HeldEvents) => boolean;
+  // asked of each file with a match, rg's path for it, before any of its events show: false drops them all, a rejection fails the search
+  readonly admit?: (file: string) => Promise<boolean>;
 }
 
 // rg reads no config file and no ignore file, git folder or git config for the files it is given, and reads each file as its own
@@ -181,6 +183,16 @@ function lineReader(maxBytes: number, onLine: (line: string) => void, onDropped:
   };
 }
 
+/** A run's file from its `begin` event to its `end`: its held events, how far it is read, and how its events show (`drop`: none). */
+interface RunFile {
+  readonly path: string;
+  held: RgLineEvent[];
+  matches: number;
+  bytes: number;
+  readonly scan: FileScan;
+  mode: 'hold' | 'stream' | 'cut' | 'drop';
+}
+
 /** Whose file is part-way through the sink: while one run's file is, every other run's lines wait for that file's end. */
 interface SinkTurn {
   owner: object | undefined;
@@ -190,6 +202,7 @@ interface SinkTurn {
 /** What a walked run shares with the other runs of its search. */
 interface WalkedRun {
   readonly mustRelease: (held: HeldEvents) => boolean;
+  readonly admit: ((file: string) => Promise<boolean>) | undefined;
   readonly sink: SinkTurn;
   // the search stopped (done(), a failed run, the caller's abort): the run is killed and its lines dropped
   readonly kill: AbortSignal;
@@ -224,7 +237,7 @@ function runOnce(options: RgRunOptions, cwd: string | undefined, args: readonly 
     const self = {};
     let stopped = false;
     let summary = false;
-    let file: { path: string; held: RgLineEvent[]; matches: number; bytes: number; scan: FileScan; mode: 'hold' | 'stream' | 'cut' } | undefined;
+    let file: RunFile | undefined;
     // rg's lines not yet handled, in order: they wait while the run reads a file, or while another run's file holds the sink
     let queue: string[] = [];
     let head = 0;
@@ -248,12 +261,30 @@ function runOnce(options: RgRunOptions, cwd: string | undefined, args: readonly 
       if (walked) walked.sink.owner = self;
       onEvent(event);
     };
-    const onFileEvent = (event: RgLineEvent, mustRelease: (held: HeldEvents) => boolean): void => {
+    const onFileEvent = (event: RgLineEvent, { mustRelease, admit }: WalkedRun): void => {
       if (event.type === 'begin') {
-        file = { path: decodeRgText(event.data?.path), held: [], matches: 0, bytes: 0, scan: { clean: 0, end: false }, mode: 'hold' };
+        const begun: RunFile = { path: decodeRgText(event.data?.path), held: [], matches: 0, bytes: 0, scan: { clean: 0, end: false }, mode: 'hold' };
+        file = begun;
+        if (admit === undefined) return;
+        // the run's lines wait, as for a read, until the file is admitted
+        scanning = true;
+        admit(begun.path).then((admitted) => {
+          scanning = false;
+          if (!admitted) begun.mode = 'drop';
+          drain();
+        }, (error: unknown) => {
+          scanning = false;
+          failure = { error };
+          child.kill();
+          drain();
+        });
         return;
       }
       if (file === undefined) return;
+      if (file.mode === 'drop') {
+        if (event.type === 'end') file = undefined;
+        return;
+      }
       if (event.type === 'end') {
         const binaryOffset = event.data?.binary_offset;
         if (file.mode === 'hold') {
@@ -313,7 +344,7 @@ function runOnce(options: RgRunOptions, cwd: string | undefined, args: readonly 
         return;
       }
       if (event.type === 'summary') summary = true;
-      if (walked) onFileEvent(event, walked.mustRelease);
+      if (walked) onFileEvent(event, walked);
       else onEvent(event);
       stopIfDone();
     };
@@ -414,7 +445,7 @@ export async function runWalkedRg(options: WalkedRgOptions): Promise<void> {
     stop.abort();
     return true;
   };
-  const walked: WalkedRun = { mustRelease: options.mustRelease, sink: { owner: undefined, waiting: new Set() }, kill: stop.signal };
+  const walked: WalkedRun = { mustRelease: options.mustRelease, admit: options.admit, sink: { owner: undefined, waiting: new Set() }, kill: stop.signal };
   const live = new Set<Promise<void>>();
   let failure: { error: unknown } | undefined;
   try {

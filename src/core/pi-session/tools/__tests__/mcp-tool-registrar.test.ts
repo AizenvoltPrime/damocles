@@ -180,7 +180,9 @@ describe('MCP registration across extension instances (real FolderRuntime)', () 
         },
       });
       const shutdown = async () => {
-        for (const handler of own.get('session_shutdown') ?? []) await handler({ type: 'session_shutdown', reason: 'quit' });
+        // pi hands every handler the ending session's context
+        const ctx = { sessionManager: { getSessionId: () => 'shut-down-session' } };
+        for (const handler of own.get('session_shutdown') ?? []) await handler({ type: 'session_shutdown', reason: 'quit' }, ctx);
       };
       return { ...instance, shutdown };
     };

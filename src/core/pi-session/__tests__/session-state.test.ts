@@ -92,6 +92,11 @@ const H = vi.hoisted(() => {
       modelRuntime: {
         stream: vi.fn(),
         streamSimple: vi.fn(),
+        streamDeferred: vi.fn(),
+        fetchDeferred: vi.fn(),
+        cancelDeferred: vi.fn(),
+        generateImages: vi.fn(),
+        classify: vi.fn(),
         settleCredentialWrites: async () => undefined,
         getAvailableSnapshot: () => [{ id: 'claude-opus-4-8', name: 'Opus', api: 'anthropic-messages', provider: 'anthropic', contextWindow: 1_000_000 }],
         getModel: (provider: string, id: string) => (provider === 'anthropic' && id === 'claude-opus-4-8'
@@ -117,6 +122,8 @@ const H = vi.hoisted(() => {
   let services = makeServices();
 
   const fakePi = {
+    // the gate's control-file check reads pi's bin folder below it
+    getAgentDir: () => '/fake/agent',
     createAgentSessionServices: vi.fn(async () => services),
     createAgentSessionFromServices: vi.fn(async () => ({ session: makeFakeSession() })),
     createAgentSessionRuntime: vi.fn(async (factory: (o: { sessionManager: unknown; cwd: string; agentDir: string }) => Promise<{ session: unknown }>, opts: { cwd: string; agentDir: string; sessionManager: unknown }) => {

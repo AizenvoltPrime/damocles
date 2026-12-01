@@ -4,7 +4,7 @@ import { PROVIDER_SECRET_KEYS } from '../../src/core/pi-session/explore-provider
 import { logFiles } from './support/app';
 import { activeChat, expect, test } from './support/fixtures';
 import { askHostPassword, chatInput, hostPromptAnswer, postFromWebview, promptReady } from './support/ui';
-import { openSettingsModal, settingsModal, settingsRow, waitForSettingsState } from './support/settings';
+import { openBuiltinAccount, openSettingsModal, settingsModal, waitForSettingsState } from './support/settings';
 
 const SECRET = 'sk-or-e2e-7f3a91';
 const KEY_PROMPT = 'Enter the e2e API key';
@@ -72,7 +72,7 @@ test('with the settings modal open, a host prompt renders in it, takes a masked 
   await expect(dialog).toBeHidden();
   await expect(settingsModal(overlay)).toBeVisible();
   expect(await hostPromptAnswer(app)).toBe(SECRET);
-  await settingsRow(overlay, 'account-typesafe').getByRole('button', { name: /Add key|Replace key/ }).click();
+  await openBuiltinAccount(overlay, 'typesafe', /Add key|Replace key/);
   await expect(overlay.getByTestId('memory-judge')).toHaveText('Memory judge: Jev (OpenRouter)');
 
   // A sink writes a line on a later turn of main's event loop, so the logs are read once the app has quit.
@@ -93,8 +93,8 @@ test('a host prompt raised from the modal\'s ChatGPT sign-in takes clicks, typin
 
   const overlay = await openSettingsModal(app, 'accounts');
   const modal = settingsModal(overlay);
-  // The OpenAI row expands into its sign-in panel.
-  await settingsRow(overlay, 'account-openai').getByRole('button').first().click();
+  // The OpenAI row opens its page with the sign-in panel.
+  await openBuiltinAccount(overlay, 'openai');
   const signIn = modal.getByRole('button', { name: 'Sign in with ChatGPT' });
   await signIn.click();
 

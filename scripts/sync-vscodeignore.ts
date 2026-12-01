@@ -416,14 +416,20 @@ function isLicenseFile(name: string, parentDirName: string): boolean {
  * source, but a few packages also ship docs/examples whose *assets* (PNG screenshots, example
  * package.json/wasm) share an extension with real runtime files and would otherwise be negated back in.
  * The pi harness's `docs/` (incl. a 1.5 MB `docs/images/exy.png`) and `examples/` (a 380 KB
- * `doom-overlay/doom/build/doom.wasm`, sample manifests) are pure documentation, and its `schemas/`
- * holds editor JSON Schemas its theme files cite only by `https://pi.dev` URL; none is read at
- * runtime. For these packages we scope the keep-globs to each runtime top-level dir instead of the whole
+ * `doom-overlay/doom/build/doom.wasm`, sample manifests) are pure documentation; neither is read at
+ * runtime, and pi reads none of its `schemas/`.
+ * For these packages we scope the keep-globs to each runtime top-level dir instead of the whole
  * package, so the dead dirs are simply never negated. Only listed here when the dead dir actually holds
  * keep-extension files (so we don't pay extra patterns for packages whose docs are markdown-only).
  */
 const NARROW_DROP_DIRS: Record<string, Set<string>> = {
   '@earendil-works/pi-coding-agent': new Set(['docs', 'examples', 'schemas']),
+};
+
+/** Files under a dropped dir that ship anyway, by package-relative path; a missing one fails the run. */
+const NARROW_KEEP_FILES: Record<string, readonly string[]> = {
+  // MODELS_SCHEMA_PATH in src/core/pi-session/user-models/validate.ts
+  '@earendil-works/pi-coding-agent': ['schemas/models.schema.json'],
 };
 
 /** Extensionless files that are safe to drop from a narrowed package (ownership/build/CLI-shim). */
@@ -548,6 +554,10 @@ function runtimeKeepPatterns(pkgName: string, dir: string): string[] {
       const base = prefixBase(pkgName, prefix);
       for (const name of [...names].sort()) globs.push(`${base}/**/${name}`);
     }
+  }
+  for (const file of NARROW_KEEP_FILES[pkgName] ?? []) {
+    if (!existsSync(join(dir, file))) throw new Error(`${pkgName}/${file}, which NARROW_KEEP_FILES ships, is missing; update scripts/sync-vscodeignore.ts.`);
+    globs.push(`${pkgName}/${file}`);
   }
   globs.sort();
   return globs.length ? globs : [`${pkgName}/**`];

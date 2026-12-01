@@ -4,7 +4,7 @@ import type { ElectronApplication } from '@playwright/test';
 import { coreQuitLog, logBeforeQuit, logFiles, mainLog, quitLog } from './support/app';
 import { activeChat, expect, test } from './support/fixtures';
 import { OS_KEYRING_ENV, type HermeticHome } from './support/hermetic';
-import { closeSettingsModal, openSettingsModal, settingsRow, waitForSettingsState } from './support/settings';
+import { closeSettingsModal, openBuiltinAccount, openSettingsModal, settingsRow, waitForSettingsState } from './support/settings';
 import { chatInput } from './support/ui';
 
 // Leading words of the notice in src/core/volatile-secrets-notice.ts.
@@ -20,16 +20,15 @@ function expectNoLogHolds(home: HermeticHome, text: string): void {
 /** Saves the DeepSeek key through the settings modal, as a user does, and waits for the host's answer to this save. */
 async function saveDeepseekKey(app: ElectronApplication, key: string): Promise<void> {
   const overlay = await openSettingsModal(app, 'accounts');
-  const row = settingsRow(overlay, 'account-deepseek');
-  await row.getByRole('button', { name: /Add key|Replace key/ }).click();
-  const input = row.getByLabel('API Key', { exact: true });
+  const { panel, status } = await openBuiltinAccount(overlay, 'deepseek', /Add key|Replace key/);
+  const input = panel.getByLabel('API Key', { exact: true });
   await expect(input).toHaveAttribute('type', 'password');
   await input.fill(key);
   await input.press('Enter');
   // The panel clears the field and says so only on the host's ok for this request; the modal mounts afresh for each save.
   await expect(input).toHaveValue('');
-  await expect(row.getByRole('status').filter({ hasText: 'API key saved' })).toBeVisible();
-  await expect(row.getByRole('status').first()).toHaveText('Key saved');
+  await expect(panel.getByRole('status').filter({ hasText: 'API key saved' })).toBeVisible();
+  await expect(status).toHaveText('Key saved');
   await closeSettingsModal(overlay);
 }
 

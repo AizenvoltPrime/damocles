@@ -16,9 +16,10 @@ export function openAppSettingsFor(
   account?: SettingsAccountId,
   scope?: 'machine',
   forge?: AppSettingsForgeTarget,
+  subPage?: string,
 ): void {
   if (!platform.capabilities.settingsInPanel) {
-    platform.window.openAppSettings(section, account, scope, forge);
+    platform.window.openAppSettings(section, account, scope, forge, subPage);
     return;
   }
   if (host === undefined) return;
@@ -28,5 +29,6 @@ export function openAppSettingsFor(
     type: "openSettingsPanel",
     ...(section !== undefined ? { section } : {}),
     ...(account !== undefined ? { account } : {}),
+    ...(subPage !== undefined ? { subPage } : {}),
   });
 }

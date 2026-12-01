@@ -24,6 +24,12 @@ import { authenticateMcpServer, createMcpAuthProviderFactory, shutdownOAuth } fr
 import { stopCallbackServer } from '../mcp-callback-server';
 import { startFakeOAuthServer, type FakeOAuthServer } from './fake-oauth-server';
 import { installLogSink } from '../../../logger';
+import { NpxInstallError, resolveNpxBinary } from '../npx-resolver';
+
+vi.mock('../npx-resolver', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../npx-resolver')>()),
+  resolveNpxBinary: vi.fn(async () => null),
+}));
 
 const echoServer = join(fileURLToPath(new URL('.', import.meta.url)), 'fixtures', 'echo-server.mjs');
 
@@ -635,6 +641,27 @@ describe('McpServerManager: real stdio server (SDK echo fixture)', () => {
     expect(tail.startsWith('\u{1F600}')).toBe(true);
     expect(Array.from(tail)).toHaveLength(MCP_STDERR_TAIL_CHARS);
   }, 30_000);
+
+  it('runs the program an npx server resolved to under node, with the arguments after the package', async () => {
+    vi.mocked(resolveNpxBinary).mockResolvedValueOnce({ binPath: echoServer, extraArgs: [], isJs: true });
+    const pool = stdioManager();
+    await pool.connect('echo', spec({ command: 'npx', args: ['-y', 'echo-server'] }));
+
+    expect(resolveNpxBinary).toHaveBeenCalledWith('npx', ['-y', 'echo-server']);
+    expect(pool.getConnection('echo')?.status).toBe('connected');
+  }, 30_000);
+
+  it('fails an npx server whose package could not be installed, with npm\'s output as the stderr tail and never in the log', async () => {
+    vi.mocked(resolveNpxBinary).mockRejectedValueOnce(new NpxInstallError('Damocles could not install some-mcp-server: npm exited with code 1.', 'npm error code E404\n\u001b[31mnot found\u001b[0m'));
+    const pool = stdioManager();
+    const error = await pool.connect('npx', spec({ command: 'npx', args: ['-y', 'some-mcp-server'] })).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpServerConnectError);
+    expect((error as McpServerConnectError).message).toBe('Damocles could not install some-mcp-server: npm exited with code 1.');
+    expect((error as McpServerConnectError).stderrTail).toContain('npm error code E404\n');
+    expect((error as McpServerConnectError).stderrTail).not.toContain('\u001b');
+    expect(failureForLog(error)).not.toContain('E404');
+  });
 
   it('reports a crashed stdio server as lost, once', async () => {
     const onConnectionLost = vi.fn();

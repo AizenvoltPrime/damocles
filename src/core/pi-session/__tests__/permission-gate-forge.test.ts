@@ -18,7 +18,12 @@ import { FORGE_PI_TOOL_NAMES } from '../tools/forge-tool-specs';
 import { deferredToolNames, loadableToolNames } from '../tools/deferred-tools';
 import type { DesignScope } from '../../design/design-write-rule';
 import { setLocalForgeAccounts } from '../../user-scope';
-import { getPiCodingAgent } from '../pi-loader';
+import { getPiCodingAgent, initPiLoader } from '../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 // The GitHub and GitLab tools at the gate (docs/invariants.md "Permissions and plan mode"): reads run in every mode, writes ask
 // in default and acceptEdits, run in YOLO, are blocked in plan mode, for read-only agents and team reviewers, and nothing of

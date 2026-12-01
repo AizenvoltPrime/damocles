@@ -25,16 +25,43 @@ export async function openSettingsModal(app: ElectronApplication, section?: Sett
   return overlay;
 }
 
+/** A built-in account's sub-page, opened from its row's action, and its "Sign-in and key" group shown. */
+export interface BuiltinAccountPage {
+  page: Locator;
+  /** The sign-in and key panel. */
+  panel: Locator;
+  /** The account's status line in the page header. */
+  status: Locator;
+}
+
+/** `action`: the row button's name; without one, the button that opens the account's page, whatever it is labelled. */
+export async function openBuiltinAccount(overlay: Page, account: string, action?: RegExp): Promise<BuiltinAccountPage> {
+  const row = settingsRow(overlay, `account-${account}`);
+  await (action === undefined ? row.locator(`[data-opener="builtin:${account}"]`) : row.getByRole('button', { name: action }).first()).click();
+  const panel = overlay.getByTestId(`builtin-auth-${account}`);
+  const toggle = panel.getByTestId('builtin-auth-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const page = overlay.getByTestId('accounts-sub-page');
+  return { page, panel, status: page.getByTestId('builtin-provider-status') };
+}
+
+/** Back from a sub-page to the Models & accounts list. */
+export async function backToAccounts(overlay: Page): Promise<void> {
+  await overlay.getByTestId('accounts-sub-page-back').click();
+  await expect(overlay.getByTestId('accounts-sub-page')).toHaveCount(0);
+}
+
 /**
  * Waits on the Accounts page until core has answered the modal's state request. The modal starts from reset stores whose
  * defaults look like real answers; core posts the Memory judge status after the settings and every account's status, and
- * only that post fills the TypeSafe row's judge line. Leaves the row collapsed.
+ * only that post fills TypeSafe's judge line. Leaves the provider list shown.
  */
 export async function waitForSettingsState(overlay: Page): Promise<void> {
-  const toggle = settingsRow(overlay, 'account-typesafe').getByRole('button', { name: /Add key|Replace key/ });
-  await toggle.click();
+  await openBuiltinAccount(overlay, 'typesafe');
   await expect(overlay.getByTestId('memory-judge')).toBeVisible();
-  await toggle.click();
+  await backToAccounts(overlay);
   await expect(overlay.getByTestId('memory-judge')).toHaveCount(0);
 }
 

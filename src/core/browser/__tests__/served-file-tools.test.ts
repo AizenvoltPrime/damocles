@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RemoteHost } from '../../../platform/remote-host';
 import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING } from '../../../shared/remote-user';
+import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
 import { relayedBrowserTools, REMOTE_TAB_FILE_REFUSAL } from '../../pi-session/tools/browser-relay';
 import { buildBrowserPiTools } from '../../pi-session/tools/browser-tools';
 import { ChatServedFiles, outsideRootsRefusal, SERVED_FILES_CLIENT_TOO_OLD, SERVED_FOLDERS_CLIENT_TOO_OLD, type ServedFileRoots } from '../served-files';
@@ -186,6 +187,15 @@ describe('a remote chat\'s relayed browser tools', () => {
     const answer = await tools.get('BrowserNavigate')!.execute('t', { url: 'file:///home/u/reports/a.html' });
     expect(browserTool).toHaveBeenCalledWith(chat, 'chat', 'BrowserNavigate', { url: 'file:///home/u/reports/a.html' }, undefined, { kind: 'folder', folder: '/home/u/reports', relPath: 'a.html', displayRoot: '/home/u/reports' });
     expect(answer).toMatchObject({ isError: true, content: [{ type: 'text', text: SERVED_FOLDERS_CLIENT_TOO_OLD }] });
+  });
+
+  it("puts the client's control-file block on the result's details, for the card", async () => {
+    const block = { kind: 'credential' as const, reason: { message: 'This call runs on the computer that shows this chat. {0}', args: [{ message: 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.' }] } };
+    const text = 'This tool call was blocked automatically and the user was not consulted. Blocked by Damocles policy: x';
+    const tools = relayed(vi.fn(async () => ({ content: [{ type: 'text' as const, text }], isError: true, controlFileBlock: block })));
+    expect(await tools.get('BrowserNavigate')!.execute('t', { url: 'http://localhost:5173/' })).toEqual({ content: [{ type: 'text', text }], details: { [CONTROL_FILE_BLOCK_DETAIL_KEY]: block }, isError: true });
+    const ok = relayed(vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] })));
+    expect(await ok.get('BrowserNavigate')!.execute('t', { url: 'http://localhost:5173/' })).toEqual({ content: [{ type: 'text', text: 'ok' }], details: undefined });
   });
 
   it('asks to update an app too old to serve root files', async () => {

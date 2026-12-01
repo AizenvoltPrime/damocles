@@ -19,7 +19,10 @@ import type { BrokerAnswer, GlobalMemorySearchFilters, HeldAuth, HeldMemoryQueue
 import type { ThemeShowEndReason } from '../../shared/themes/agent';
 import type { ThemeShowEnded } from '../../shared/themes/relay';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../../shared/themes/install';
-import type { CoreEvents, MirrorHostOs, PushedCredential } from '../core-protocol/messages';
+import type { WindowsLinksAnswer, WindowsLinksFolder, WindowsLinksRequest } from '../../shared/windows-links';
+import type { CoreEvents, MirrorHostOs, PushedCredential, SettingsViewRemoteChat } from '../core-protocol/messages';
+import type { ClientModelVerdicts } from '../../shared/user-models';
+import type { EndpointAsker, EndpointRelayCalls, ExecuteEndpointTarget, ServeEndpointTarget } from '../../shared/endpoint-relay';
 import type { DesignPreviewAnswer, DesignPreviewFile } from '../../shared/types/design';
 import type { MarkupJsonInput } from '../../shared/design-markup';
 import type { LocalizedText } from '../../shared/localized-text';
@@ -439,7 +442,7 @@ export class CoreClient implements Disposable {
   }
 
   /** Attaches the settings modal to a chat; its posts and its detach arrive for that attachment id until it detaches. */
-  attachSettingsView(panelId: string, attachment: number, view: { post(message: ExtensionToWebviewMessage): void; detached(): void }, scope?: 'user' | 'machine' | 'project'): Promise<Disposable> {
+  attachSettingsView(panelId: string, attachment: number, view: { post(message: ExtensionToWebviewMessage): void; detached(): void }, scope?: 'user' | 'machine' | 'project', remoteChat?: SettingsViewRemoteChat): Promise<Disposable> {
     const subscriptions = [
       this.endpoint.onEvent('settingsView.post', (event) => {
         if (event.attachment === attachment) view.post(event.message as ExtensionToWebviewMessage);
@@ -455,7 +458,7 @@ export class CoreClient implements Disposable {
         void this.request('settingsView.detach', { attachment }).catch(() => undefined);
       },
     };
-    return this.request('settingsView.attach', { panelId, attachment, ...(scope !== undefined ? { scope } : {}) }).then(() => handle, (err: unknown) => {
+    return this.request('settingsView.attach', { panelId, attachment, ...(scope !== undefined ? { scope } : {}), ...(remoteChat !== undefined ? { remoteChat } : {}) }).then(() => handle, (err: unknown) => {
       for (const subscription of subscriptions) subscription.dispose();
       throw err;
     });
@@ -642,6 +645,79 @@ export class CoreClient implements Disposable {
 
   onRelayedMcpChanged(listener: () => void): Disposable {
     return this.endpoint.onEvent('user.mcpChanged', () => listener());
+  }
+
+  // this computer's core: what each host's clientModels is built from, and its change
+  modelsSource(): Promise<Result<'user.models.source'>> {
+    return this.request('user.models.source', {});
+  }
+
+  onModelsSourceChanged(listener: () => void): Disposable {
+    return this.endpoint.onEvent('user.modelsChanged', () => listener());
+  }
+
+  // this computer's core: a host's latest verdicts on this device's relayed models (undefined: none known), and the saved hosts
+  setHostModelVerdicts(hostId: string, verdicts: ClientModelVerdicts | undefined): Promise<void> {
+    return this.request('user.models.hostVerdicts', { hostId, ...(verdicts !== undefined ? { verdicts } : {}) });
+  }
+
+  setModelHosts(hosts: Params<'user.models.hosts'>['hosts']): Promise<void> {
+    return this.request('user.models.hosts', { hosts });
+  }
+
+  // this computer's core: its definitions located on saved hosts, which endpoint.viaHost is checked against
+  locatedModels(): Promise<Result<'user.models.located'>> {
+    return this.request('user.models.located', {});
+  }
+
+  // this computer's core: a host attach's user.endpoint calls, with the attach main took them from as the asker
+  endpointServe(): EndpointRelayCalls<ServeEndpointTarget, { readonly asker: EndpointAsker }> {
+    return {
+      open: (params, signal) => this.endpoint.request('endpoint.serve.open', params, signal),
+      write: (params, signal) => this.endpoint.request('endpoint.serve.write', params, signal),
+      head: (params, signal) => this.endpoint.request('endpoint.serve.head', params, signal),
+      read: (params, signal) => this.endpoint.request('endpoint.serve.read', params, signal),
+      close: (params) => this.endpoint.request('endpoint.serve.close', params),
+    };
+  }
+
+  // this computer's core: the ids an attach was sent with route relay, the token for one of them, and the attach's end
+  endpointRelayed(asker: EndpointAsker, definitionIds: readonly string[]): Promise<void> {
+    return this.request('endpoint.serve.relayed', { asker, definitionIds });
+  }
+
+  endpointToken(asker: EndpointAsker, definitionId: string): Promise<BrokerAnswer> {
+    return this.request('endpoint.serve.token', { asker, definitionId });
+  }
+
+  endpointDetach(asker: EndpointAsker): Promise<void> {
+    return this.request('endpoint.serve.detach', { asker });
+  }
+
+  /** A WSL distribution's attach asks where the links below a folder on this computer's drives are. */
+  windowsLinks(asker: EndpointAsker, request: WindowsLinksRequest): Promise<WindowsLinksAnswer> {
+    return this.request('links.relay.sync', { asker, ...request });
+  }
+
+  /** Releases that folder for the attach, or every folder of the attach. */
+  windowsLinksRelease(asker: EndpointAsker, folder?: WindowsLinksFolder): Promise<void> {
+    return this.request('links.relay.release', { asker, ...folder });
+  }
+
+  // a daemon's core (feature userModels): requests to this computer's definitions located on that host
+  endpointExecute(): EndpointRelayCalls<ExecuteEndpointTarget> {
+    return {
+      open: (params, signal) => this.endpoint.request('endpoint.execute.open', params, signal),
+      write: (params, signal) => this.endpoint.request('endpoint.execute.write', params, signal),
+      head: (params, signal) => this.endpoint.request('endpoint.execute.head', params, signal),
+      read: (params, signal) => this.endpoint.request('endpoint.execute.read', params, signal),
+      close: (params) => this.endpoint.request('endpoint.execute.close', params),
+    };
+  }
+
+  // a daemon's core: Add to <host> of this device's relayed built-in entry
+  addUserModelToHost(provider: string): Promise<Result<'userModels.addToHost'>> {
+    return this.request('userModels.addToHost', { provider });
   }
 
   speak(viewId: string, text: string): Promise<void> {

@@ -36,7 +36,7 @@ test('this computer\'s /stats counts a remote chat\'s turns from the session mir
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   await fixture.sh(`test ! -e ~/.bash_profile && printf 'export OPENAI_API_KEY=%s\\n' '${HOST_KEY}' >> ~/.profile`, TARGET_USER);
-  const stub = await startTargetStub(home, fixture, TARGET_USER, false);
+  const stub = await startTargetStub(home, fixture, TARGET_USER, 'none');
   try {
     const { app } = await launch({ env: remoteEnv(ssh, mirror) });
     // a local project, whose chat shows this computer's /stats later

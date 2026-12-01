@@ -6,6 +6,7 @@ import { processLauncher } from "../../process-launcher";
 import { VOICE_EXTRACT_WORKER_MARKER, type ExtractEvent, type ExtractWorkerData } from "./extract-protocol";
 import type { GpuDetection } from "./gpu-detect";
 import { requireVoiceRuntimePlatform, type PbsTriple } from "./supported-platforms";
+import type { VoiceLocks } from "./runtime-locks";
 import tarballChecksums from "./tarball-checksums.json" with { type: "json" };
 import { errorTextOf, l, verbatim, withDetail } from "../../l10n";
 import { LocalizedError, type LocalizedText } from "../../../shared/localized-text";
@@ -294,6 +295,9 @@ export type SpawnCaptureResult = {
   stderr: string;
 };
 
+// Python's os.devnull, which pip compares PIP_CONFIG_FILE with to load no config file.
+const PYTHON_DEVNULL: string = process.platform === "win32" ? "nul" : "/dev/null";
+
 async function spawnAndCapture(
   cmd: string,
   args: string[],
@@ -302,9 +306,15 @@ async function spawnAndCapture(
     signal?: AbortSignal;
     onLine?: SpawnLineCallback;
     envOverride?: Record<string, string>;
+    /** Hide every pip config file and `PIP_*` variable from the run. */
+    isolatePip?: boolean;
   },
 ): Promise<SpawnCaptureResult> {
   const env = cleanSubprocessEnv();
+  if (options.isolatePip === true) {
+    for (const key of Object.keys(env)) if (/^PIP_/i.test(key)) delete env[key];
+    env["PIP_CONFIG_FILE"] = PYTHON_DEVNULL;
+  }
   if (options.envOverride !== undefined) {
     for (const [key, value] of Object.entries(options.envOverride)) {
       env[key] = value;
@@ -376,9 +386,8 @@ export async function createVenv(opts: CreateVenvOptions): Promise<string> {
 
 export type InstallPipOptions = {
   venvPython: string;
-  requirementsFile: string;
-  gpuKind: GpuDetection["kind"];
-  torchWheelChannel?: "cu121" | "cu118" | "cpu";
+  /** The hash-pinned locks of this install's platform, Python version and torch channel (`voiceLocksIn`). */
+  locks: VoiceLocks;
   signal?: AbortSignal;
   onProgress?: RuntimeInstallProgressCallback;
   /**
@@ -389,25 +398,85 @@ export type InstallPipOptions = {
   envOverride?: Record<string, string>;
 };
 
-export function pickTorchWheelChannel(
-  gpuKind: GpuDetection["kind"],
-  cudaChannel: "cu121" | "cu118" | undefined,
-): "cu121" | "cu118" | "cpu" {
-  if (gpuKind === "cpu") return "cpu";
-  return cudaChannel ?? "cu121";
+// Settings that only choose where pip fetches files from; every file is hash-pinned, so they cannot change what is installed.
+const PIP_SOURCE_SETTINGS = {
+  "index-url": "value",
+  "extra-index-url": "list",
+  "find-links": "list",
+  "no-index": "flag",
+  "trusted-host": "list",
+  cert: "value",
+  "client-cert": "value",
+  proxy: "value",
+  timeout: "value",
+  retries: "value",
+} as const satisfies Record<string, "value" | "list" | "flag">;
+
+type PipSourceSetting = keyof typeof PIP_SOURCE_SETTINGS;
+
+// pip's order for `pip install`: a later section overrides an earlier one.
+const PIP_SECTION_RANK: Record<string, number> = { global: 0, install: 1, ":env:": 2 };
+
+const isPipSourceSetting = (name: string): name is PipSourceSetting => Object.hasOwn(PIP_SOURCE_SETTINGS, name);
+
+/** A Python `repr` of a string, as `pip config list` prints each value; null for any other text. */
+export function parsePythonStringRepr(text: string): string | null {
+  const quote = text[0];
+  if ((quote !== "'" && quote !== "\"") || text.length < 2 || !text.endsWith(quote)) return null;
+  let out = "";
+  for (let i = 1; i < text.length - 1; i++) {
+    const char = text[i]!;
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const escape = text[++i];
+    const hexLength = escape === "x" ? 2 : escape === "u" ? 4 : escape === "U" ? 8 : 0;
+    if (hexLength > 0) {
+      const hex = text.slice(i + 1, i + 1 + hexLength);
+      if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== hexLength) return null;
+      out += String.fromCodePoint(parseInt(hex, 16));
+      i += hexLength;
+      continue;
+    }
+    const simple: Record<string, string> = { "\\": "\\", "'": "'", "\"": "\"", n: "\n", r: "\r", t: "\t" };
+    if (escape === undefined || simple[escape] === undefined) return null;
+    out += simple[escape];
+  }
+  return out;
 }
 
-const BUILD_TOOLS_PINS: readonly string[] = [
-  "pip>=25.0,<26",
-  "setuptools>=75,<76",
-  "wheel>=0.45,<1",
-];
-
-const TORCH_VERSION: string = "2.4.1";
-const TORCH_FAMILY_PINS: readonly string[] = [
-  `torch==${TORCH_VERSION}`,
-  `torchaudio==${TORCH_VERSION}`,
-];
+/**
+ * The command-line options that carry the user's pip settings that only pick where files come from (a mirror, a proxy,
+ * a certificate), read from `pip config list`. Everything else pip's config can set (`requirement`, `target`, `no-binary`)
+ * is dropped: those change what is installed, and an extra `requirement` brings its own hashes.
+ */
+export function pipSourceOptions(configList: string): string[] {
+  const chosen = new Map<PipSourceSetting, { rank: number; value: string }>();
+  for (const line of configList.split(LINE_BREAK)) {
+    const match = /^([^.=]+)\.([^=]+)=(.*)$/.exec(line.trim());
+    if (match === null) continue;
+    const name = match[2]!;
+    const rank = PIP_SECTION_RANK[match[1]!];
+    const value = parsePythonStringRepr(match[3]!);
+    if (rank === undefined || !isPipSourceSetting(name) || value === null) continue;
+    if ((chosen.get(name)?.rank ?? -1) <= rank) chosen.set(name, { rank, value });
+  }
+  const options: string[] = [];
+  for (const [name, kind] of Object.entries(PIP_SOURCE_SETTINGS) as Array<[PipSourceSetting, "value" | "list" | "flag"]>) {
+    const value = chosen.get(name)?.value.trim();
+    if (value === undefined || value.length === 0) continue;
+    if (kind === "flag") {
+      // pip's strtobool.
+      if (["y", "yes", "t", "true", "on", "1"].includes(value.toLowerCase())) options.push(`--${name}`);
+    } else if (kind === "list") {
+      for (const item of value.split(/\s+/)) if (item.length > 0) options.push(`--${name}`, item);
+    } else {
+      options.push(`--${name}`, value);
+    }
+  }
+  return options;
+}
 
 async function runPip(
   venvPython: string,
@@ -426,6 +495,7 @@ async function runPip(
   return spawnAndCapture(venvPython, args, {
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.envOverride !== undefined ? { envOverride: opts.envOverride } : {}),
+    isolatePip: true,
     onLine: (line) => {
       if (opts.onProgress === undefined) return;
       opts.onProgress({ stage: "installing-pip", pct: opts.pct, message: verbatim(line.slice(0, 240)) });
@@ -449,93 +519,44 @@ function lastLines(result: SpawnCaptureResult): string {
 // An exit code is the process's own, never a quantity, so it is passed as written.
 const exitCodeOf = (result: SpawnCaptureResult): string => String(result.exitCode);
 
+/**
+ * Installs the build tools lock, then the packages lock, each in pip's hash-checking mode with no dependency resolution, so
+ * pip installs exactly the locked files whatever index, mirror or folder serves them.
+ */
 export async function installPipRequirements(opts: InstallPipOptions): Promise<void> {
-  const channel = pickTorchWheelChannel(opts.gpuKind, opts.torchWheelChannel === "cpu" ? undefined : opts.torchWheelChannel);
-  const torchIndexUrl = `https://download.pytorch.org/whl/${channel}`;
   const envOverride = opts.envOverride;
+  const signal = opts.signal !== undefined ? { signal: opts.signal } : {};
 
-  const bootstrap = await runPip(
-    opts.venvPython,
-    ["-m", "pip", "install", "--upgrade", "--prefer-binary", ...BUILD_TOOLS_PINS],
-    {
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(opts.onProgress !== undefined ? { onProgress: opts.onProgress } : {}),
-      ...(envOverride !== undefined ? { envOverride } : {}),
-      pct: 78,
-      message: l("Pinning build tools (pip, setuptools, wheel)..."),
-    },
-  );
-  if (bootstrap.exitCode !== 0) {
-    throw stepFailure(l("Pinning the build tools (pip, setuptools, wheel) failed with exit code {0}.", exitCodeOf(bootstrap)), lastLines(bootstrap));
+  const settings = await spawnAndCapture(opts.venvPython, ["-m", "pip", "config", "list"], signal);
+  if (settings.exitCode !== 0) {
+    throw stepFailure(l("Reading pip's settings failed with exit code {0}.", exitCodeOf(settings)), lastLines(settings));
+  }
+  const hashChecked = [
+    "-m", "pip", "--isolated", "install", "--require-hashes", "--no-deps",
+    // pip trusts a wheel it built from an sdist, found in its cache, on the sdist hash stored beside it, which whoever writes the cache controls.
+    "--no-cache-dir",
+    ...pipSourceOptions(settings.stdout),
+  ];
+  const step = {
+    ...signal,
+    ...(opts.onProgress !== undefined ? { onProgress: opts.onProgress } : {}),
+    ...(envOverride !== undefined ? { envOverride } : {}),
+  };
+
+  const buildTools = await runPip(opts.venvPython, [...hashChecked, "-r", opts.locks.build], {
+    ...step,
+    pct: 78,
+    message: l("Installing the build tools (pip, setuptools, wheel, pybind11)..."),
+  });
+  if (buildTools.exitCode !== 0) {
+    throw stepFailure(l("Installing the build tools failed with exit code {0}.", exitCodeOf(buildTools)), lastLines(buildTools));
   }
 
-  const torchInstall = await runPip(
-    opts.venvPython,
-    [
-      "-m", "pip", "install",
-      "--prefer-binary",
-      // --index-url <pytorch> + --extra-index-url <pypi>: pip prefers the
-      // PyTorch CDN for torch wheels (the CUDA-tagged ones only live there)
-      // but falls back to PyPI for transitive deps the PyTorch mirror
-      // doesn't carry. Without the PyPI fallback, indirect packages
-      // (sympy, networkx, fsspec, etc.) periodically 404 on the PyTorch
-      // CDN and the install collapses.
-      "--index-url", torchIndexUrl,
-      "--extra-index-url", "https://pypi.org/simple",
-      ...TORCH_FAMILY_PINS,
-    ],
-    {
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(opts.onProgress !== undefined ? { onProgress: opts.onProgress } : {}),
-      ...(envOverride !== undefined ? { envOverride } : {}),
-      pct: 82,
-      message: l("Installing torch family from {0} channel...", channel),
-    },
-  );
-  if (torchInstall.exitCode !== 0) {
-    throw stepFailure(l("Installing the torch packages failed with exit code {0}.", exitCodeOf(torchInstall)), lastLines(torchInstall));
-  }
-
-  if (channel === "cu121") {
-    // cu121 only: cuda-python wheels track the CUDA toolkit major
-    // version and NeMo requires >=12.3. cu118 drivers cannot load
-    // cuda-python 12.x at runtime, so we don't install it there.
-    // Without this NeMo emits "No conditional node support for Cuda"
-    // and the RNNT decoder falls back to a slower path.
-    const cudaPython = await runPip(
-      opts.venvPython,
-      [
-        "-m", "pip", "install",
-        "--prefer-binary",
-        "cuda-python>=12.3,<13",
-      ],
-      {
-        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-        ...(opts.onProgress !== undefined ? { onProgress: opts.onProgress } : {}),
-        ...(envOverride !== undefined ? { envOverride } : {}),
-        pct: 84,
-        message: l("Installing cuda-python (NeMo CUDA-graph decoder)..."),
-      },
-    );
-    if (cudaPython.exitCode !== 0) {
-      throw stepFailure(l("Installing cuda-python failed with exit code {0}.", exitCodeOf(cudaPython)), lastLines(cudaPython));
-    }
-  }
-
+  // An isolated build would fetch the sdists' build dependencies unhashed; these builds use the venv's hash-pinned tools.
   const result = await runPip(
     opts.venvPython,
-    [
-      "-m", "pip", "install",
-      "--prefer-binary",
-      "-r", opts.requirementsFile,
-    ],
-    {
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(opts.onProgress !== undefined ? { onProgress: opts.onProgress } : {}),
-      ...(envOverride !== undefined ? { envOverride } : {}),
-      pct: 85,
-      message: l("Installing Python packages..."),
-    },
+    [...hashChecked, "--no-build-isolation", "--extra-index-url", opts.locks.torchIndexUrl, "-r", opts.locks.packages],
+    { ...step, pct: 82, message: l("Installing Python packages...") },
   );
   if (result.exitCode !== 0) {
     throw stepFailure(l("Installing the Python packages failed with exit code {0}.", exitCodeOf(result)), lastLines(result));

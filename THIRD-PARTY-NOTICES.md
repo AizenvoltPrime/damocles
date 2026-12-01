@@ -213,7 +213,7 @@ SOFTWARE.
 
 ## jsonc-parser
 
-Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) bundles jsonc-parser 3.3.1 to read VS Code color themes written as JSON with comments (`src/core/themes/vscode-import.ts`). It reads no file itself.
+Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) bundles jsonc-parser 3.3.1 to read VS Code color themes written as JSON with comments (`src/core/themes/vscode-import.ts`) and `models.json` (`src/core/pi-session/user-models/`). It reads no file itself.
 
 - **Source**: https://github.com/microsoft/node-jsonc-parser
 - **License**: MIT
@@ -222,6 +222,137 @@ Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) b
 The MIT License (MIT)
 
 Copyright (c) Microsoft
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Ajv and its runtime dependencies
+
+Damocles Core (`dist/extension.cjs`, the desktop app's `dist/core-host.js` and each server package's `dist/core-host.js`) bundles Ajv 8.20.0 to validate `models.json` against pi's shipped JSON Schema (`src/core/pi-session/user-models/validate.ts`), and with it the three packages Ajv's draft 2020-12 validator loads: fast-deep-equal 3.1.3, fast-uri 3.1.0 and json-schema-traverse 1.0.0. None of them reads a file.
+
+### Ajv
+
+- **Source**: https://github.com/ajv-validator/ajv
+- **License**: MIT
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015-2021 Evgeny Poberezkin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### fast-deep-equal
+
+- **Source**: https://github.com/epoberezkin/fast-deep-equal
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2017 Evgeny Poberezkin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### fast-uri
+
+- **Source**: https://github.com/fastify/fast-uri
+- **License**: BSD-3-Clause
+
+```
+Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae
+Copyright (c) 2021-present The Fastify team
+All rights reserved.
+
+The Fastify team members are listed at https://github.com/fastify/fastify#team.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * The names of any contributors may not be used to endorse or promote
+      products derived from this software without specific prior written
+      permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS AND CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+                                  *   *   *
+
+The complete list of contributors can be found at:
+- https://github.com/garycourt/uri-js/graphs/contributors
+```
+
+### json-schema-traverse
+
+- **Source**: https://github.com/epoberezkin/json-schema-traverse
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2017 Evgeny Poberezkin
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1042,7 +1173,8 @@ Apache License 2.0, whose full text is the next section.
 
 Every component this file lists as Apache-2.0 is distributed under the following license: Material Color
 Utilities, `@mozilla/readability`, the vendored pdf.js, and the voice sidecar's NeMo Toolkit, sherpa-onnx,
-sherpa-onnx-core, SentencePiece, wake model, Hugging Face Transformers, diffusers, accelerate and cuda-python.
+sherpa-onnx-core, SentencePiece, wake model, Hugging Face Transformers, diffusers, accelerate, cuda-python and the
+SGLang mark (Copyright 2023-2024 SGLang Team).
 
 ```
                                  Apache License
@@ -1381,7 +1513,7 @@ These npm packages ship inside the VSIX, the desktop app or both. esbuild bundle
 - **monaco-editor** (v0.57.0) — MIT, Copyright (c) 2016 - present Microsoft Corporation — https://github.com/microsoft/monaco-editor
   — the desktop app's file and diff editor. Monaco vendors further components (among them marked and DOMPurify); their notices are in Monaco's `ThirdPartyNotices.txt`, which the desktop app ships as `resources/monaco-editor-ThirdPartyNotices.txt`, and DOMPurify's license comment stays in the bundle.
 - **koffi** (v3.1.6) — MIT, Copyright (C) 2026 Niels Martignène <niels.martignene@protonmail.com> — https://github.com/Koromix/koffi
-  — Windows API calls (job objects, process identity and kill, ports, DOS device paths); shipped as `node_modules/koffi` with its license file in the desktop app and in Windows server packages, never bundled.
+  — Windows API calls (job objects, process identity and kill, ports, DOS device paths, network share folders); shipped as `node_modules/koffi` with its license file in the VSIX, the desktop app and Windows server packages, never bundled.
 - **electron-updater** (v6.8.9) — MIT, Copyright (c) 2015 Loopline Systems — https://github.com/electron-userland/electron-builder
   — the desktop app's update client; shipped as `node_modules/electron-updater` with its dependencies and their license files.
 - **@parcel/watcher** (v2.6.0) — MIT, Copyright (c) 2017-present Devon Govett — https://github.com/parcel-bundler/watcher
@@ -1717,7 +1849,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Provider logos: Lobe Icons — MIT
 
-The model provider logos in `src/webview/components/icons/provider-logos.ts` (Anthropic Claude, OpenAI, DeepSeek, StepFun, MiniMax, xAI, Kimi, Meta, OpenRouter, Google Gemini and GitHub Copilot) are SVGs copied from `@lobehub/icons-static-svg` 1.45.0 (https://github.com/lobehub/lobe-icons), with their `<title>` and sizing attributes removed. The logos are trademarks of their respective owners.
+The model provider logos in `src/webview/components/icons/provider-logos.ts` (Anthropic Claude, OpenAI, DeepSeek, StepFun, MiniMax, xAI, Kimi, Meta, OpenRouter, Google Gemini and GitHub Copilot) are SVGs copied from `@lobehub/icons-static-svg` 1.45.0 (https://github.com/lobehub/lobe-icons), with their `<title>` and sizing attributes removed. The endpoint and model-family logos in `src/webview/components/icons/endpoint-logos.ts` (LM Studio, Ollama, vLLM, Qwen, Gemma, ChatGLM, Cohere and Perplexity) and the pi provider logos in `src/webview/components/icons/pi-provider-logos.ts` (Amazon Bedrock, Ling, Azure, Baseten, Cerebras, Cloudflare, Fireworks, Vertex AI, Groq, Hugging Face, Mistral, Moonshot, NVIDIA, OpenCode, Together, Vercel, Xiaomi MiMo and Z.ai) are SVGs copied from `@lobehub/icons-static-svg` 1.106.0 the same way, with their gradient ids renamed. The logos are trademarks of their respective owners.
 
 ```
 MIT License
@@ -1742,6 +1874,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## llama.cpp, SGLang and LiteLLM marks
+
+`src/webview/components/icons/endpoint-logos.ts` holds three project marks as SVG. The logos are trademarks of their respective owners; Damocles uses them only to name those servers.
+
+- llama.cpp: `ui/lib/ui/static/favicon.svg` of https://github.com/ggml-org/llama.cpp, with its fill replaced by `currentColor`. MIT License, Copyright (c) 2023-2026 The ggml authors; the license text is the MIT text above with that copyright line.
+- SGLang: the vector paths of `assets/logo_square.svg` of https://github.com/sgl-project/sglang, without its blurred shadow layer, and with the code glyph that the source embeds as a PNG redrawn as a vector path. Apache License 2.0 (see the Apache License 2.0 section), Copyright 2023-2024 SGLang Team.
+- LiteLLM: `litellm/proxy/_experimental/out/assets/logos/litellm_monogram.svg` of https://github.com/BerriAI/litellm, with its style block turned into a fill attribute. MIT License, Copyright (c) 2023 Berri AI; the license text is the MIT text above with that copyright line.
 
 ---
 

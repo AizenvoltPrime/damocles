@@ -17,9 +17,9 @@ export function hostUpdateTone(update: Pick<HostUpdate, 'phase' | 'required'>): 
 
 export type HostUpdateState = HostUpdate['phase'] | 'required' | 'countdown';
 
-/** A server from before terminals survived a switch whose open terminals alone hold it: no agent runs and no damocles --wait is pending. */
-export function terminalsHold(update: Pick<HostUpdate, 'terminalsSurvive' | 'runningAgents' | 'runningTerminals' | 'cliWaits'>): boolean {
-  return !update.terminalsSurvive && update.runningAgents === 0 && (update.cliWaits ?? 0) === 0 && update.runningTerminals > 0;
+/** A server from before terminals survived a switch whose open terminals alone hold it: no agent runs and no damocles --wait or model request is pending. */
+export function terminalsHold(update: Pick<HostUpdate, 'terminalsSurvive' | 'runningAgents' | 'runningTerminals' | 'cliWaits' | 'modelRequests'>): boolean {
+  return !update.terminalsSurvive && update.runningAgents === 0 && (update.cliWaits ?? 0) === 0 && (update.modelRequests ?? 0) === 0 && update.runningTerminals > 0;
 }
 
 /** What every update surface shows: a required switch that is still pending reads as required, then as its countdown. */

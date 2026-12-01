@@ -21,6 +21,7 @@ import { CoreHost } from '../core-host';
 import { WebviewPrompts } from '../../../core/chat-panel/webview-prompts';
 import type { AttachedView } from '../../../core/chat-panel/types';
 import type { OverlayHost } from '../overlay';
+import type { SettingsViewRemoteChat } from '../../core-protocol';
 import { fakeHandleWhileOpen } from './fake-popup-channels';
 
 const A = path.join(path.resolve(os.tmpdir(), 'overlay-settings-root'), 'alpha');
@@ -52,6 +53,7 @@ function fakeOverlay() {
       dismissed.push(kind);
       answer?.({ kind: 'dismissed' });
     },
+    guardLeave: () => undefined,
   };
   return {
     overlay: overlay as unknown as OverlayHost,
@@ -120,6 +122,7 @@ async function setup() {
       return panelId === undefined || host === undefined ? undefined : { host, panelId, page: pageOf(panelId) };
     },
     scopes: () => undefined,
+    hostNames: () => ({}),
     focused: () => undefined,
     relaunch,
     resetLayout,
@@ -131,6 +134,9 @@ async function setup() {
     allowYolo: async () => false,
     signIn: async () => undefined,
     hostAway: () => ({ state: 'reconnecting' }),
+    connectHost: async () => ({ ok: false }),
+    updateHost: async () => ({ outcome: 'kept' }),
+    addToHost: async () => ({ ok: false }),
     closed,
   });
   harness.routed.length = 0;
@@ -187,7 +193,8 @@ describe('OverlaySettings', () => {
         seen.push([scope, settings.showing()]);
         return undefined;
       },
-      scopes: () => ({ host: { authority: 'loopback', name: 'Local daemon' } }),
+      scopes: () => ({ host: { authority: 'loopback', name: 'Local daemon', connected: true } }),
+      hostNames: () => ({}),
       focused: () => undefined,
       relaunch: vi.fn(),
       resetLayout: vi.fn(),
@@ -199,6 +206,9 @@ describe('OverlaySettings', () => {
       allowYolo: async () => false,
       signIn: async () => undefined,
       hostAway: () => ({ state: 'reconnecting' }),
+      connectHost: async () => ({ ok: false }),
+      updateHost: async () => ({ outcome: 'kept' }),
+      addToHost: async () => ({ ok: false }),
     });
     await expect(settings.show({ section: 'accounts', account: 'openai' })).rejects.toThrow('No chat could be opened');
     expect(seen).toEqual([['user', true]]);
@@ -243,6 +253,135 @@ describe('OverlaySettings', () => {
     expect(fake.dismissed).toEqual(['settings']);
     expect(harness.manager.attachedView(second.panelId)).toBeUndefined();
     expect(fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsAttached)).toEqual([]);
+  });
+
+  // a re-attach to another chat remounts the page, so unsaved models.json or form edits would go with it unasked
+  it('asks the page before a re-attach replaces a page with unsaved edits, stays on Keep editing, and follows once it is clean', async () => {
+    const { harness, fake, settings, first, second, select } = await setup();
+    void settings.show({});
+    await tick();
+    const asks = (): number[] => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsLeaveAsked).map((entry) => (entry.payload as { askId: number }).askId);
+    const attaches = () => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsAttached);
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    select(second.panelId);
+    settings.selectionChanged();
+    await tick();
+    expect(asks()).toHaveLength(1);
+    expect(attaches()).toEqual([]);
+
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: asks()[0], leave: false });
+    await tick();
+    expect(attaches()).toEqual([]);
+    expect(harness.manager.attachedView(first.panelId)).toBeDefined();
+    // while the page keeps its edits, a later change asks nothing more
+    settings.selectionChanged();
+    await tick();
+    expect(asks()).toHaveLength(1);
+
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: false });
+    await tick();
+    expect(attaches()).toEqual([{ channel: OVERLAY_CHANNELS.settingsAttached, payload: { generation: 2, page: pageOf(second.panelId) } }]);
+    expect(harness.manager.attachedView(second.panelId)).toBeDefined();
+  });
+
+  it('re-attaches once the page saved or discarded its edits in answer to the question', async () => {
+    const { harness, fake, settings, second, select } = await setup();
+    void settings.show({});
+    await tick();
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    select(second.panelId);
+    settings.selectionChanged();
+    await tick();
+    const ask = fake.sent.find((entry) => entry.channel === OVERLAY_CHANNELS.settingsLeaveAsked)!.payload as { askId: number };
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: ask.askId, leave: true });
+    await tick();
+    expect(harness.manager.attachedView(second.panelId)).toBeDefined();
+  });
+
+  it('asks nothing for a re-attach while the page reports no unsaved edits', async () => {
+    const { harness, fake, settings, second, select } = await setup();
+    void settings.show({});
+    await tick();
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: false });
+    select(second.panelId);
+    settings.selectionChanged();
+    await tick();
+    expect(fake.sent.some((entry) => entry.channel === OVERLAY_CHANNELS.settingsLeaveAsked)).toBe(false);
+    expect(harness.manager.attachedView(second.panelId)).toBeDefined();
+  });
+
+  // closing the window or quitting would end the page and its unsaved models.json or form edits with it
+  it('asks the page about its unsaved edits before a close or quit, goes on once it saved or discarded them, and stays on Keep editing', async () => {
+    const { fake, settings } = await setup();
+    const asks = (): number[] => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsLeaveAsked).map((entry) => (entry.payload as { askId: number }).askId);
+    expect(await settings.release(3_000)).toBe(true);
+    void settings.show({});
+    await tick();
+    expect(await settings.release(3_000)).toBe(true);
+    expect(asks()).toEqual([]);
+
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    expect(settings.holdsUnsavedEdits()).toBe(true);
+    const kept = settings.release(3_000);
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveTaken, { askId: asks()[0] });
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: asks()[0], leave: false });
+    expect(await kept).toBe(false);
+    expect(settings.holdsUnsavedEdits()).toBe(true);
+
+    const left = settings.release(3_000);
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: asks()[1], leave: true });
+    expect(await left).toBe(true);
+    // the window's own close event that follows asks nothing more, though the page has not reported itself clean yet
+    expect(settings.holdsUnsavedEdits()).toBe(false);
+    expect(await settings.release(3_000)).toBe(true);
+    expect(asks()).toHaveLength(2);
+
+    // edits made after a close the user cancelled at a later question are asked about again
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: false });
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    expect(settings.holdsUnsavedEdits()).toBe(true);
+  });
+
+  it("goes on with a close when the page does not take the question within the bound, and waits for the user's answer once it took it", async () => {
+    const { fake, settings, lines } = await setup();
+    const asks = (): number[] => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsLeaveAsked).map((entry) => (entry.payload as { askId: number }).askId);
+    void settings.show({});
+    await tick();
+    fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+    vi.useFakeTimers();
+    try {
+      let answer: boolean | undefined;
+      void settings.release(3_000).then((leave) => (answer = leave));
+      await vi.advanceTimersByTimeAsync(2_750);
+      expect(answer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(answer).toBe(true);
+      expect(lines).toContain('[settings] the page did not take the question about its unsaved edits within 3000 ms; going on without its answer');
+      // a late answer to that question changes nothing
+      fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: asks()[0], leave: false });
+
+      fake.fire(OVERLAY_CHANNELS.settingsDirty, { dirty: true });
+      answer = undefined;
+      void settings.release(3_000).then((leave) => (answer = leave));
+      fake.fire(OVERLAY_CHANNELS.settingsLeaveTaken, { askId: asks()[1] });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(answer).toBeUndefined();
+      fake.fire(OVERLAY_CHANNELS.settingsLeaveAnswer, { askId: asks()[1], leave: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answer).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a malformed report that the page took the question', async () => {
+    const { fake, settings, lines } = await setup();
+    void settings.show({});
+    await tick();
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveTaken, { askId: '1' });
+    fake.fire(OVERLAY_CHANNELS.settingsLeaveTaken, { askId: 1, extra: true });
+    expect(lines.filter((line) => line === '[settings] dropped a malformed report that the page took a question')).toHaveLength(2);
   });
 
   it('shows nothing when its window closes while it is still finding the chat to attach to', async () => {
@@ -672,7 +811,7 @@ describe('OverlaySettings scope tabs', () => {
       // the Connect dialog a sign-in opens, until it closes
       connectDialog: (): Promise<void> => Promise.resolve(),
       // the selected chat's host, and what finding its chat waits for
-      host: { authority: 'loopback', name: 'Local daemon' } as SettingsScopes['host'],
+      host: { authority: 'loopback', name: 'Local daemon', connected: true } as SettingsScopes['host'],
       holdTarget: (): Promise<void> | undefined => undefined,
       // the selection moved to a local chat, which shows no tabs
       selectedLocal: false,
@@ -683,10 +822,19 @@ describe('OverlaySettings scope tabs', () => {
       chatGone: false,
       // runs each time a lookup finds no remote chat, before main reads why
       noChat: (): void => undefined,
+      // the scope host's Connect, Update and Add to <host>, as main was asked them, and what each waits for before it answers
+      hostCalls: [] as Array<readonly string[]>,
+      holdAction: (): Promise<void> | undefined => undefined,
+      // the host a User-tab target names, and what each attach was given
+      remoteChat: undefined as SettingsViewRemoteChat | undefined,
+      remoteChats: [] as Array<SettingsViewRemoteChat | undefined>,
+      // this computer's saved hosts as main names them, with their away facts
+      hostNames: {} as Record<string, { name: string; appOutdated?: { outdated: 'runs' | 'floor'; serverVersion: string }; removed?: { by?: string } }>,
     };
     const host = (): SettingsViewHost => ({
-      attachSettingsView: async (panelId, attachment, view, scope) => {
+      attachSettingsView: async (panelId, attachment, view, scope, remoteChat) => {
         hooks.attaches++;
+        hooks.remoteChats.push(remoteChat);
         await hooks.hold(scope);
         if (hooks.refuse(scope)) throw new Error('No open chat panel');
         const scoped: AttachedView = scope === undefined ? view : { ...view, scope };
@@ -707,12 +855,13 @@ describe('OverlaySettings scope tabs', () => {
         await hooks.holdTarget();
         hooks.targets.push(scope);
         if (hooks.selectedLocal) return { host: localCore, panelId: local.panelId, page: pageOf(local.panelId) };
-        if (scope === 'user') return { host: localCore, panelId: local.panelId, scope, page: pageOf(local.panelId) };
+        if (scope === 'user') return { host: localCore, panelId: local.panelId, scope, page: pageOf(local.panelId), ...(hooks.remoteChat !== undefined ? { remoteChat: hooks.remoteChat } : {}) };
         if (hooks.remoteUp && !hooks.chatGone) return { host: remoteCore, panelId: remote.panelId, scope: scope ?? 'machine', page: REMOTE_PAGE };
         hooks.noChat();
         return undefined;
       },
       scopes: () => (hooks.selectedLocal ? undefined : { host: hooks.host }),
+      hostNames: () => hooks.hostNames,
       focused: () => undefined,
       relaunch: vi.fn(),
       resetLayout: vi.fn(),
@@ -730,6 +879,21 @@ describe('OverlaySettings scope tabs', () => {
         await hooks.connectDialog();
       },
       hostAway: () => (hooks.remoteUp ? undefined : typeof hooks.away === 'string' ? { state: hooks.away } : hooks.away),
+      connectHost: async (authority) => {
+        hooks.hostCalls.push(['connect', authority]);
+        await hooks.holdAction();
+        return hooks.remoteUp ? { ok: true } : { ok: false, error: { message: 'Could not connect to {0}', args: [authority] } };
+      },
+      updateHost: async (authority) => {
+        hooks.hostCalls.push(['update', authority]);
+        await hooks.holdAction();
+        return { outcome: 'started' };
+      },
+      addToHost: async (authority, provider) => {
+        hooks.hostCalls.push(['add', authority, provider]);
+        await hooks.holdAction();
+        return { ok: true };
+      },
     });
     harness.routed.length = 0;
     const attachedEvents = () => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsAttached).map((entry) => entry.payload);
@@ -780,7 +944,7 @@ describe('OverlaySettings scope tabs', () => {
     expect(attachedEvents()).toHaveLength(1);
     settings.coreReady('loopback');
     await tick();
-    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon' }, active: 'project' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon', connected: true }, active: 'project' } });
     expect(awayEvents()).toEqual(['reconnecting', null]);
     expect(harness.routed).toEqual([]);
     expect(await send(3)).toEqual([remote.panelId]);
@@ -808,7 +972,7 @@ describe('OverlaySettings scope tabs', () => {
     hooks.away = 'offline';
     settings.authorityChanged('loopback');
     await expect(fake.invoke(OVERLAY_CHANNELS.settingsScope, { scope: 'user' })).resolves.toEqual({ ok: true, value: 'user' });
-    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon' }, active: 'user' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon', connected: true }, active: 'user' } });
     expect(awayEvents()).toEqual(['reconnecting', 'offline', null]);
     expect(await send(3)).toEqual([local.panelId]);
     hooks.remoteUp = true;
@@ -848,7 +1012,7 @@ describe('OverlaySettings scope tabs', () => {
     hooks.refuse = () => !hooks.remoteUp;
     const click = fake.invoke(OVERLAY_CHANNELS.settingsScope, { scope: 'project' });
     await tick();
-    expect(attachedEvents()).toEqual([{ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon' }, active: 'project' } }]);
+    expect(attachedEvents()).toEqual([{ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon', connected: true }, active: 'project' } }]);
     hooks.remoteUp = false;
     settings.coreEnded(remoteCore);
     release();
@@ -862,7 +1026,7 @@ describe('OverlaySettings scope tabs', () => {
     hooks.remoteUp = true;
     settings.coreReady('loopback');
     await tick();
-    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon' }, active: 'project' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon', connected: true }, active: 'project' } });
     expect(awayEvents()).toEqual(['reconnecting', null]);
     expect(await send(3)).toEqual([remote.panelId]);
   });
@@ -875,7 +1039,7 @@ describe('OverlaySettings scope tabs', () => {
     hooks.chatGone = true;
     remote.host.close();
     await tick();
-    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon' }, active: 'user' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon', connected: true }, active: 'user' } });
     expect(awayEvents()).toEqual([]);
     expect(await send(3)).toEqual([local.panelId]);
   });
@@ -893,7 +1057,7 @@ describe('OverlaySettings scope tabs', () => {
     settings.coreEnded(remoteCore);
     await tick();
     expect(awayEvents()).toEqual([]);
-    expect(attachedEvents().at(-1)).toEqual({ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon' }, active: 'machine' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon', connected: true }, active: 'machine' } });
     expect(await send(2)).toEqual([remote.panelId]);
   });
 
@@ -911,7 +1075,7 @@ describe('OverlaySettings scope tabs', () => {
   it('moves a waiting tab to the User tab for an Accounts target, which ends the wait', async () => {
     const { settings, local, attachedEvents, awayEvents, send } = await projectTabLost();
     await settings.show({ section: 'accounts' });
-    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon' }, active: 'user' } });
+    expect(attachedEvents().at(-1)).toEqual({ generation: 3, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon', connected: true }, active: 'user' } });
     expect(awayEvents()).toEqual(['reconnecting', null]);
     expect(await send(3)).toEqual([local.panelId]);
   });
@@ -927,7 +1091,7 @@ describe('OverlaySettings scope tabs', () => {
     expect(await send(1)).toEqual([remote.panelId]);
 
     await expect(fake.invoke(OVERLAY_CHANNELS.settingsScope, { scope: 'user' })).resolves.toEqual({ ok: true, value: 'user' });
-    expect(attachedEvents()).toEqual([{ generation: 2, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon' }, active: 'user' } }]);
+    expect(attachedEvents()).toEqual([{ generation: 2, page: pageOf(local.panelId), scopes: { host: { name: 'Local daemon', connected: true }, active: 'user' } }]);
     expect(await send(2)).toEqual([local.panelId]);
   });
 
@@ -967,7 +1131,7 @@ describe('OverlaySettings scope tabs', () => {
     await tick();
     let release!: () => void;
     hooks.holdTarget = () => new Promise<void>((resolve) => (release = resolve));
-    hooks.host = { authority: 'ssh+h2', name: 'staging' };
+    hooks.host = { authority: 'ssh+h2', name: 'staging', connected: true };
     settings.selectionChanged();
     await tick();
     await expect(fake.invoke(OVERLAY_CHANNELS.settingsAllowYolo, { anchor })).rejects.toThrow('re-attaching');
@@ -978,17 +1142,159 @@ describe('OverlaySettings scope tabs', () => {
     expect(hooks.allowYolo).toEqual([{ authority: 'ssh+h2', anchor }]);
   });
 
-  it('tells the page which host main may ask to allow YOLO on, in the request, each attach and a rename', async () => {
+  it('tells the page the host\'s saved id, in the request, each attach and a rename', async () => {
     const { fake, settings, hooks, attachedEvents } = await scoped();
-    hooks.host = { authority: 'ssh+h1', name: 'prod', color: 'danger', canAllowYolo: true };
+    hooks.host = { authority: 'ssh+h1', name: 'prod', color: 'danger', hostId: 'h1', connected: true };
     void settings.show({});
     await tick();
-    expect(fake.requests.at(-1)).toMatchObject({ scopes: { host: { name: 'prod', color: 'danger', canAllowYolo: true } } });
+    expect(fake.requests.at(-1)).toMatchObject({ scopes: { host: { name: 'prod', color: 'danger', hostId: 'h1' } } });
     await fake.invoke(OVERLAY_CHANNELS.settingsScope, { scope: 'project' });
-    expect(attachedEvents().at(-1)).toMatchObject({ scopes: { host: { name: 'prod', color: 'danger', canAllowYolo: true } } });
-    hooks.host = { authority: 'ssh+h1', name: 'prod-1', canAllowYolo: true };
+    expect(attachedEvents().at(-1)).toMatchObject({ scopes: { host: { name: 'prod', color: 'danger', hostId: 'h1' } } });
+    hooks.host = { authority: 'ssh+h1', name: 'prod-1', hostId: 'h1', connected: true };
     settings.hostChanged('ssh+h1');
-    expect(fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload)).toEqual([{ name: 'prod-1', canAllowYolo: true }]);
+    expect(fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload)).toEqual([{ name: 'prod-1', hostId: 'h1', connected: true }]);
+  });
+
+  it("pushes the host's connection, raw reconnect phase, attention and needs-update on each change, once per change", async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: true, needsUpdate: true };
+    void settings.show({});
+    await tick();
+    expect(fake.requests.at(-1)).toMatchObject({ scopes: { host: { name: 'prod', connected: true, needsUpdate: true } } });
+    const pushed = () => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload);
+    settings.authorityChanged('ssh+h1');
+    expect(pushed()).toEqual([]);
+    // a heartbeat suspect goes out raw, with its since: the page applies the grace
+    const suspect = { phase: 'suspect' as const, since: 1000 };
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false, reconnect: suspect, needsUpdate: true };
+    settings.authorityChanged('ssh+other');
+    settings.authorityChanged('ssh+h1');
+    settings.authorityChanged('ssh+h1');
+    const waiting = { phase: 'waiting' as const, since: 1000, retryAt: 9000 };
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false, reconnect: waiting, needsUpdate: true };
+    settings.authorityChanged('ssh+h1');
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false, attention: 'signIn' };
+    settings.authorityChanged('ssh+h1');
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: true };
+    settings.coreReady('ssh+h1');
+    expect(pushed()).toEqual([
+      { name: 'prod', connected: false, reconnect: suspect, needsUpdate: true },
+      { name: 'prod', connected: false, reconnect: waiting, needsUpdate: true },
+      { name: 'prod', connected: false, attention: 'signIn' },
+      { name: 'prod', connected: true },
+    ]);
+  });
+
+  // the Connect block offers Check for updates for a host this app is too old for, and the removal's words with Connect
+  it("pushes a removed server and this app being too old for the host to the page", async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: true };
+    void settings.show({});
+    await tick();
+    const pushed = () => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload);
+    const appOutdated = { outdated: 'floor' as const, serverVersion: '4.2.0' };
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: false, attention: 'offline', appOutdated, canCheckForUpdates: true };
+    settings.hostChanged('ssh+h1');
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: false, attention: 'offline', removed: { by: 'LAPTOP' } };
+    settings.hostChanged('ssh+h1');
+    expect(pushed()).toEqual([
+      { name: 'prod', hostId: 'h1', connected: false, attention: 'offline', appOutdated, canCheckForUpdates: true },
+      { name: 'prod', hostId: 'h1', connected: false, attention: 'offline', removed: { by: 'LAPTOP' } },
+    ]);
+  });
+
+  it("attaches a remote chat's User tab naming its host, and looks up no chat again when only the host's name, connection or needs-update change", async () => {
+    const { settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: true };
+    hooks.remoteChat = { hostId: 'h1', sharedLoopback: false };
+    void settings.show({ section: 'accounts' });
+    await tick();
+    expect(hooks.remoteChats).toEqual([{ hostId: 'h1', sharedLoopback: false }]);
+    const lookups = hooks.targets.length;
+    // this computer's core reads the host's name and needs-update from user.models.hosts, so the attachment stays
+    hooks.host = { authority: 'ssh+h1', name: 'prod-2', hostId: 'h1', connected: true, needsUpdate: true };
+    settings.authorityChanged('ssh+h1');
+    settings.hostChanged('ssh+h1');
+    await tick();
+    expect(hooks.targets).toHaveLength(lookups);
+    expect(hooks.remoteChats).toHaveLength(1);
+  });
+
+  it("refuses Connect, Update and Add to <host> while the selection moved to another host's chat the tab does not show yet", async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false };
+    void settings.show({});
+    await tick();
+    let release!: () => void;
+    hooks.holdTarget = () => new Promise<void>((resolve) => (release = resolve));
+    hooks.host = { authority: 'ssh+h2', name: 'staging', connected: false };
+    settings.selectionChanged();
+    await tick();
+    const reattaching = { message: 'The settings are re-attaching to another chat.' };
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, {})).resolves.toEqual({ ok: true, value: { ok: false, error: reattaching } });
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsUpdateHost, {})).resolves.toEqual({ ok: true, value: { outcome: 'failed', error: reattaching } });
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: 'openai' })).resolves.toEqual({ ok: true, value: { ok: false, error: reattaching } });
+    expect(hooks.hostCalls).toEqual([]);
+    hooks.holdTarget = () => undefined;
+    release();
+    await tick();
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, {})).resolves.toEqual({ ok: true, value: { ok: true } });
+    expect(hooks.hostCalls).toEqual([['connect', 'ssh+h2']]);
+  });
+
+  it('refuses Connect as re-attaching while the selection moved to a local chat whose attach has not landed', async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false };
+    void settings.show({});
+    await tick();
+    hooks.holdTarget = () => new Promise<void>(() => undefined);
+    hooks.selectedLocal = true;
+    settings.selectionChanged();
+    await tick();
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, {})).resolves.toEqual({ ok: true, value: { ok: false, error: { message: 'The settings are re-attaching to another chat.' } } });
+    expect(hooks.hostCalls).toEqual([]);
+  });
+
+  it('answers Connect, Update and Add to <host> once the modal closed under them, without waiting for the host', async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false };
+    void settings.show({});
+    await tick();
+    hooks.holdAction = () => new Promise<void>(() => undefined);
+    const connect = fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, {});
+    const update = fake.invoke(OVERLAY_CHANNELS.settingsUpdateHost, {});
+    const add = fake.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: 'openai' });
+    fake.close();
+    await expect(connect).resolves.toEqual({ ok: true, value: { ok: false } });
+    await expect(update).resolves.toEqual({ ok: true, value: { outcome: 'kept' } });
+    await expect(add).resolves.toEqual({ ok: true, value: { ok: false } });
+  });
+
+  it('opens the sign-in of the selected chat\'s host on its User tab while that host waits for one and no tab waits', async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: false, attention: 'signIn' };
+    void settings.show({ section: 'accounts' });
+    await tick();
+    await fake.invoke(OVERLAY_CHANNELS.settingsSignIn, {});
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: false, reconnect: { phase: 'signIn', since: 1 } };
+    await fake.invoke(OVERLAY_CHANNELS.settingsSignIn, {});
+    hooks.host = { authority: 'ssh+h1', name: 'prod', hostId: 'h1', connected: false, reconnect: { phase: 'running', since: 1 } };
+    await fake.invoke(OVERLAY_CHANNELS.settingsSignIn, {});
+    expect(hooks.signIns).toEqual(['ssh+h1', 'ssh+h1']);
+  });
+
+  it("runs Connect, Update and Add to <host> for the selected chat's host only, and refuses a malformed request", async () => {
+    const { fake, settings, hooks } = await scoped();
+    hooks.host = { authority: 'ssh+h1', name: 'prod', connected: false };
+    void settings.show({});
+    await tick();
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, {})).resolves.toEqual({ ok: true, value: { ok: true } });
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsUpdateHost, {})).resolves.toEqual({ ok: true, value: { outcome: 'started' } });
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: 'openai' })).resolves.toEqual({ ok: true, value: { ok: true } });
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsConnectHost, { authority: 'ssh+evil' })).rejects.toThrow('Malformed');
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: 'openai', authority: 'ssh+evil' })).rejects.toThrow('Malformed');
+    await expect(fake.invoke(OVERLAY_CHANNELS.settingsAddToHost, { provider: '../x' })).rejects.toThrow('Malformed');
+    expect(hooks.hostCalls).toEqual([['connect', 'ssh+h1'], ['update', 'ssh+h1'], ['add', 'ssh+h1', 'openai']]);
   });
 
   it("opens on the User tab while the host's core is unavailable", async () => {
@@ -1023,13 +1329,39 @@ describe('OverlaySettings scope tabs', () => {
     expect(fake.requests.at(-1)).toMatchObject({ section: 'appearance', scopes: { active: 'user' } });
   });
 
-  it('tells the open modal\'s host tab its new name and color once that host changed, and no other host\'s change', async () => {
-    const { fake, settings } = await scoped();
+  it("pushes this computer's saved hosts with their away facts once the modal showed, again on each change, and only while it shows", async () => {
+    const { fake, settings, hooks } = await scoped();
+    const pushed = () => fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsHostNames).map((entry) => entry.payload);
+    hooks.hostNames = { h1: { name: 'prod' } };
+    settings.hostNamesChanged();
+    expect(pushed()).toEqual([]);
     void settings.show({});
     await tick();
+    expect(pushed()).toEqual([]);
+    fake.shown();
+    expect(pushed()).toEqual([{ h1: { name: 'prod' } }]);
+
+    settings.hostNamesChanged();
+    const appOutdated = { outdated: 'runs' as const, serverVersion: '9.1.0' };
+    hooks.hostNames = { h1: { name: 'prod', appOutdated }, h2: { name: 'lab', removed: {} } };
+    settings.hostNamesChanged();
+    expect(pushed()).toEqual([{ h1: { name: 'prod' } }, { h1: { name: 'prod', appOutdated }, h2: { name: 'lab', removed: {} } }]);
+
+    fake.close();
+    await tick();
+    hooks.hostNames = {};
+    settings.hostNamesChanged();
+    expect(pushed()).toHaveLength(2);
+  });
+
+  it('tells the open modal\'s host tab its new name and color once that host changed, and no other host\'s change', async () => {
+    const { fake, settings, hooks } = await scoped();
+    void settings.show({});
+    await tick();
+    hooks.host = { authority: 'loopback', name: 'Local daemon 2', connected: true };
     settings.hostChanged('ssh+other');
     settings.hostChanged('loopback');
-    expect(fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload)).toEqual([{ name: 'Local daemon' }]);
+    expect(fake.sent.filter((entry) => entry.channel === OVERLAY_CHANNELS.settingsScopeHost).map((entry) => entry.payload)).toEqual([{ name: 'Local daemon 2', connected: true }]);
   });
 
   it('attaches the previous tab again when core refuses the new one, once', async () => {
@@ -1068,7 +1400,7 @@ describe('OverlaySettings scope tabs', () => {
     let release = holdAttaches(hooks);
     const toProject = fake.invoke(OVERLAY_CHANNELS.settingsScope, { scope: 'project' });
     await tick();
-    expect(attachedEvents()).toEqual([{ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon' }, active: 'project' } }]);
+    expect(attachedEvents()).toEqual([{ generation: 2, page: REMOTE_PAGE, scopes: { host: { name: 'Local daemon', connected: true }, active: 'project' } }]);
     sendFor(fake, 2, 'requestSettingsState');
     sendFor(fake, 2, 'setBudgetLimit');
     await tick();
@@ -1144,7 +1476,7 @@ describe('OverlaySettings scope tabs', () => {
 
   it('ends the wait before it attaches a tab of another host, even one under the same name', async () => {
     const { fake, settings, hooks } = await projectTabLost();
-    hooks.host = { authority: 'ssh+h2', name: 'Local daemon' };
+    hooks.host = { authority: 'ssh+h2', name: 'Local daemon', connected: true };
     settings.selectionChanged();
     await tick();
     const order = fake.sent
@@ -1191,7 +1523,7 @@ describe('OverlaySettings scope tabs', () => {
     settings.authorityChanged('loopback');
     let release!: () => void;
     hooks.holdTarget = () => new Promise<void>((resolve) => (release = resolve));
-    hooks.host = { authority: 'ssh+h2', name: 'staging' };
+    hooks.host = { authority: 'ssh+h2', name: 'staging', connected: true };
     settings.selectionChanged();
     await tick();
     await expect(fake.invoke(OVERLAY_CHANNELS.settingsSignIn, {})).resolves.toEqual({ ok: true, value: undefined });

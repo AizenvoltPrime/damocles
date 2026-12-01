@@ -202,6 +202,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'ExtensionToWebviewMessage[type="moreObservationsLoaded"].observations[].title': NAME,
   'ExtensionToWebviewMessage[type="partial"].data.content[][type="text"].text': MODEL,
   'ExtensionToWebviewMessage[type="prefillInput"].text': USER,
+  // models.json as the raw editor opens it
+  'ExtensionToWebviewMessage[type="userModelsText"].text': USER,
   'ExtensionToWebviewMessage[type="promptReturned"].content[][type="text"].text': USER,
   'ExtensionToWebviewMessage[type="promptReturned"].parts[].content[][type="text"].text': USER,
   // a forge write's comment or merge request text as the model wrote it and the server receives it

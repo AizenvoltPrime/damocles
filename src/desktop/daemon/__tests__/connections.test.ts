@@ -202,14 +202,14 @@ describe('daemon connections', () => {
     const running = await Promise.race([daemon.exited, new Promise<string>((resolve) => setTimeout(() => resolve('running'), 200))]);
     expect(running).toBe('running');
     other.protocol.close('done');
-    expect(await daemon.exited).toBe('handOver, and no agent run, damocles --wait or other client is left');
+    expect(await daemon.exited).toBe('handOver, and no agent run, damocles --wait, model request or other client is left');
   });
 
   it('serves handOverIfIdle: with no agent run and no damocles --wait, answers now and exits handed over', async () => {
     const client = await connectClient(await daemon.connect());
     expect(client.outcome.kind === 'welcome' && client.outcome.welcome.features).toContain('control.handOverIfIdle');
     expect(await client.control.request('handOverIfIdle', {})).toEqual({ when: 'now' });
-    expect(await daemon.exited).toBe('handOver now, and no agent run or damocles --wait was pending');
+    expect(await daemon.exited).toBe('handOver now, and no agent run, damocles --wait or model request was pending');
     expect(await readPidFile(daemon.paths.pidFile)).toBeUndefined();
   });
 
@@ -375,7 +375,7 @@ describe('daemon connections inside the grace', () => {
       },
       control: {} as never,
       mirrorWatches: mirrorWatches(),
-      runs: { runs: () => [], cliWaits: () => [], onChange: () => ({ dispose: () => undefined }) },
+      runs: { runs: () => [], cliWaits: () => [], modelRequests: () => 0, onChange: () => ({ dispose: () => undefined }) },
       connectionsChanged: (connected) => presence.push(connected),
       connectionClosed: (id) => closed.push(id),
       agentUpstream: () => undefined,
@@ -508,7 +508,7 @@ describe('daemon connections inside the grace', () => {
     };
     const { connections, socket } = harness(64 * 1024, {
       control: { attach: () => undefined } as never,
-      runs: { runs: () => current, cliWaits: () => [], onChange: (listener) => (changed.add(listener), { dispose: () => { changed.delete(listener); } }) },
+      runs: { runs: () => current, cliWaits: () => [], modelRequests: () => 0, onChange: (listener) => (changed.add(listener), { dispose: () => { changed.delete(listener); } }) },
     });
     const watcher = await connectClient(await socket(), { clientId: 'watcher' });
     const other = await connectClient(await socket(), { clientId: 'other' });
@@ -532,20 +532,22 @@ describe('daemon connections inside the grace', () => {
     expect(changed.size).toBe(0);
   });
 
-  it('sends the pending damocles --wait requests with each runs event, which listRuns leaves out', async () => {
+  it('sends the pending damocles --wait requests and the open model requests with each runs event, which listRuns leaves out', async () => {
     let waits: readonly string[] = [];
+    let requests = 0;
     const changed = new Set<() => void>();
     const { connections, socket } = harness(64 * 1024, {
       control: { attach: () => undefined } as never,
-      runs: { runs: () => [], cliWaits: () => waits, onChange: (listener) => (changed.add(listener), { dispose: () => { changed.delete(listener); } }) },
+      runs: { runs: () => [], cliWaits: () => waits, modelRequests: () => requests, onChange: (listener) => (changed.add(listener), { dispose: () => { changed.delete(listener); } }) },
     });
     const watcher = await connectClient(await socket(), { clientId: 'watcher' });
-    const seen: Array<readonly string[] | undefined> = [];
-    watcher.control.onEvent('runs', ({ cliWaits }) => seen.push(cliWaits));
+    const seen: Array<[readonly string[] | undefined, number | undefined]> = [];
+    watcher.control.onEvent('runs', ({ cliWaits, modelRequests }) => seen.push([cliWaits, modelRequests]));
     await watcher.control.request('attach', { terminalIdleDays: 7, watchRuns: true });
     waits = ['COMMIT_EDITMSG'];
+    requests = 2;
     for (const listener of [...changed]) listener();
-    await vi.waitFor(() => expect(seen).toEqual([[], ['COMMIT_EDITMSG']]));
+    await vi.waitFor(() => expect(seen).toEqual([[[], 0], [['COMMIT_EDITMSG'], 2]]));
     watcher.protocol.close('done');
     await connections.endAll();
   });

@@ -12,7 +12,10 @@ import { LocalServedRoots } from '../local-served-roots';
 import { previewCsp } from '../serve-policy';
 
 // no drive letter maps a share, so a realpath on one is the project's own or refused
-vi.mock('../../mapped-drives', () => ({ mappedDrivePath: vi.fn(() => null) }));
+vi.mock('../../mapped-drives', () => {
+  const mappedDrivePath = vi.fn((_root: string): string | null => null);
+  return { mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
+});
 
 interface Answer {
   readonly status: number;

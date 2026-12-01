@@ -10,17 +10,20 @@ import type { TerminalToggle } from '../../platform/window-service';
 import type { OpenFolder } from '../../platform/workspace-folders';
 import { createCoreEndpoint, processActor, type CoreEndpoint, type CoreTransport, type MainEndpoint } from '../core-protocol';
 import { MAX_ITEMS } from '../core-protocol/messages';
-import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../shared/remote-user';
+import { CLIENT_FEATURE_MISSING, CLIENT_MODELS_FEATURE, CREDENTIAL_CLIENT_ABSENT } from '../../shared/remote-user';
 import { USER_FORGE_FEATURE } from '../../shared/forge/tools';
 import { THEMES_FEATURE } from '../../shared/themes/relay';
+import { WINDOWS_LINKS_FEATURE } from '../../shared/windows-links';
 import type { PendingKind } from '../../core/pi-session/session-state';
 import { DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_RENDER_CLIENT_ABSENT, DESIGN_RENDER_PREDATES } from '../../shared/design-render';
 import { journeyNeedsScrollFeature } from '../../shared/design-journey';
 import type { JourneyStep } from '../../shared/types/design';
 import { CodecError } from '../../remote/codec';
+import { endpointRefusal } from '../../shared/endpoint-relay';
 import type { ChatEntry, ClientAuth, ClientPolicy, ClientUser, CoreEvents, CoreMirrorTopics, CorePanelOps, CoreRequests, EditorMirror, MainEvents, MainPanelOps, MainRequests, MirrorTopics, Params, Result } from '../core-protocol/messages';
 import { ACTOR_INTENT_EXPIRY_MS, createActorOutbox } from './actor-outbox';
 import type { DaemonState } from './daemon-state';
+import { createModelRequests } from './model-requests';
 import { createPanelRetention, type PanelRetention } from './panel-retention';
 import type { RunRegistry } from './run-registry';
 import { createViewKeys, joinView } from './views-join';
@@ -49,13 +52,18 @@ export interface NoClientContext {
  * predates the request would close its connection on the name): for client inside a client's work the actor alone, else the
  * first client of the route's order that lists it; a pinnedClient route refuses a client without it with
  * CLIENT_FEATURE_MISSING. A client-side route's needs may be read from the request, for params an older client's parser refuses.
+ * A pinnedClient route's absent replaces CREDENTIAL_CLIENT_ABSENT as its refusal, and with waitsLost a request for a client
+ * inside its reconnection grace waits until it resumes, attaches again or its connection closes, instead of refusing at once;
+ * quiet logs nothing for a request that reaches the client, which a streamed reply sends hundreds of.
  */
 export type CoreRequestRoute<M extends keyof CoreRequests> =
   | { readonly to: 'client' | 'workClient' | 'issuingClient' | 'viewClient' | 'chatClient'; readonly noClient: (params: Params<CoreRequests, M>, context: NoClientContext) => Result<CoreRequests, M> | Promise<Result<CoreRequests, M>>; readonly needs?: string | ((params: Params<CoreRequests, M>) => string | undefined) }
   | { readonly to: 'daemon' }
-  | { readonly to: 'pinnedClient'; readonly needs?: string }
+  | { readonly to: 'pinnedClient'; readonly needs?: string; readonly absent?: string; readonly waitsLost?: true; readonly quiet?: true }
   | { readonly to: 'refused' };
 
+// the refusal core's routed fetch reads as the turn's device being away (shared/endpoint-relay.ts)
+const ENDPOINT_DEVICE_OFFLINE = endpointRefusal('endpoint-device-offline').message;
 const nothing = (): undefined => undefined;
 const answer = <R>(value: R) => (): R => value;
 const noClientFor = (what: string) => (): never => {
@@ -90,6 +98,8 @@ export const CORE_REQUEST_ROUTES: { readonly [M in keyof CoreRequests]: CoreRequ
   'notifications.show': { to: 'client', noClient: nothing },
   'dialogs.pickFolder': { to: 'client', noClient: nothing },
   'dialogs.pickFile': { to: 'client', noClient: nothing },
+  // only the user's models export saves through it, which a remote engine refuses
+  'dialogs.pickSaveFile': { to: 'refused' },
   // only the browser service, which runs on the client's own core, writes the clipboard
   'clipboard.writeText': { to: 'refused' },
   'shell.openExternal': { to: 'client', noClient: answer(false) },
@@ -158,6 +168,23 @@ export const CORE_REQUEST_ROUTES: { readonly [M in keyof CoreRequests]: CoreRequ
   // the turn's device runs a chat's GitHub and GitLab tools with its own accounts
   'user.forge.tool': { to: 'pinnedClient', needs: USER_FORGE_FEATURE },
   'user.forge.describe': { to: 'pinnedClient', needs: USER_FORGE_FEATURE },
+  // a device's verdicts on its relayed models are its own; an app without the feature has no parser for them
+  'user.models.verdicts': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE },
+  // the device whose drives the folder lies on answers for it; its main refuses any host but a WSL distribution of its computer
+  'user.links.sync': { to: 'pinnedClient', needs: WINDOWS_LINKS_FEATURE },
+  'user.links.release': { to: 'pinnedClient', needs: WINDOWS_LINKS_FEATURE },
+  // a request to the turn's device's endpoint runs only there; a new request waits through that device's reconnection grace
+  'user.endpoint.open': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE, absent: ENDPOINT_DEVICE_OFFLINE, waitsLost: true },
+  'user.endpoint.write': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE, absent: ENDPOINT_DEVICE_OFFLINE, quiet: true },
+  'user.endpoint.head': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE, absent: ENDPOINT_DEVICE_OFFLINE, quiet: true },
+  'user.endpoint.read': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE, absent: ENDPOINT_DEVICE_OFFLINE, quiet: true },
+  'user.endpoint.close': { to: 'pinnedClient', needs: CLIENT_MODELS_FEATURE, absent: ENDPOINT_DEVICE_OFFLINE },
+  // only this computer's core asks main to reach a host; a daemon's core never names an address for another machine
+  'endpoint.viaHost.open': { to: 'refused' },
+  'endpoint.viaHost.write': { to: 'refused' },
+  'endpoint.viaHost.head': { to: 'refused' },
+  'endpoint.viaHost.read': { to: 'refused' },
+  'endpoint.viaHost.close': { to: 'refused' },
   // the turn's device changes its own app's look, its core the only writer of its theme files
   'user.theme.read': { to: 'pinnedClient', needs: THEMES_FEATURE },
   'user.theme.uploadStart': { to: 'pinnedClient', needs: THEMES_FEATURE },
@@ -241,6 +268,7 @@ export const CORE_EVENT_ROUTES: Readonly<Record<keyof CoreEvents, CoreEventRoute
   'panel.foreignPost': 'dropped',
   'user.clientAuthChanged': 'dropped',
   'user.mcpChanged': 'dropped',
+  'user.modelsChanged': 'dropped',
   'ports.urlSeen': 'registry',
   'design.changed': { to: 'allClients', needs: 'design.changed' },
   // only this computer's core keeps Git hosting accounts
@@ -292,12 +320,14 @@ export const CORE_PANEL_OP_ROUTES: Readonly<Record<keyof CorePanelOps, 'actingCl
 };
 
 /**
- * core: sent to core as is; view: params.viewId is the client's view, sent as core's; restore: that view becomes the
+ * core: sent to core as is; coreQuiet: as core, as the client's work, but the client does not become the acting one, since the
+ * request is no user action on this host; view: params.viewId is the client's view, sent as core's; restore: that view becomes the
  * client's; deliver: chats.deliver's view ids; unload: the panel rule first; join: views-join.ts; settingsView: attachment
  * ids mapped per client; commit: the token's client recorded; e2e: only with the daemon's e2e hooks; sessionFile: sent to core
- * as is, and core's notOwned answers a client whose attach did not list SESSION_FILE_REFUSAL_FEATURE as outside.
+ * as is, and core's notOwned answers a client whose attach did not list SESSION_FILE_REFUSAL_FEATURE as outside; modelRequest:
+ * as coreQuiet, and the run registry counts the request it opens while it is open (model-requests.ts).
  */
-export type MainRequestRoute = 'core' | 'view' | 'restore' | 'deliver' | 'unload' | 'join' | 'settingsView' | 'commit' | 'e2e' | 'sessionFile' | 'refused';
+export type MainRequestRoute = 'core' | 'coreQuiet' | 'modelRequest' | 'view' | 'restore' | 'deliver' | 'unload' | 'join' | 'settingsView' | 'commit' | 'e2e' | 'sessionFile' | 'refused';
 
 export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainRequestRoute>> = {
   // the daemon sends it itself before it exits
@@ -409,6 +439,33 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'memory.deliverHeld': 'core',
   'memory.discardHeld': 'core',
   'user.mcp.servers': 'refused',
+  // this computer's core only
+  'user.models.source': 'refused',
+  'user.models.hostVerdicts': 'refused',
+  'user.models.hosts': 'refused',
+  'user.models.located': 'refused',
+  // only this computer's core serves a host's user.endpoint calls
+  'endpoint.serve.open': 'refused',
+  'endpoint.serve.write': 'refused',
+  'endpoint.serve.head': 'refused',
+  'endpoint.serve.read': 'refused',
+  'endpoint.serve.close': 'refused',
+  'endpoint.serve.relayed': 'refused',
+  'endpoint.serve.token': 'refused',
+  'endpoint.serve.detach': 'refused',
+  // only this computer's core indexes its drives for a WSL distribution
+  'links.relay.sync': 'refused',
+  'links.relay.release': 'refused',
+  // a client's main, for its own definition located on this host; only a client connection sends a MainRequest, and the
+  // request's actor is that client, whose requests core counts and drops at its detach; a chat elsewhere polls them hundreds
+  // of times a reply, which must not make that device this host's acting client; an open one holds a hand-over
+  'endpoint.execute.open': 'modelRequest',
+  'endpoint.execute.write': 'modelRequest',
+  'endpoint.execute.head': 'modelRequest',
+  'endpoint.execute.read': 'modelRequest',
+  'endpoint.execute.close': 'modelRequest',
+  // the request's actor is the device whose relayed built-in entry the host's list takes
+  'userModels.addToHost': 'core',
   // a daemon's core keeps no Git hosting accounts
   'forge.avatar': 'refused',
   'forge.repoAccounts': 'refused',
@@ -556,11 +613,12 @@ export const MIRROR_TOPIC_ROUTES: Readonly<Record<keyof MirrorTopics, 'union' | 
   clientLanguage: 'daemonOwned',
   clientMcp: 'perClient',
   clientForges: 'perClient',
+  clientModels: 'perClient',
   clientFeatures: 'daemonOwned',
 };
 
 // The names of FEATURES core reads of each client (clientFeatures): what the client's attach listed of these.
-export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE];
+export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE, WINDOWS_LINKS_FEATURE];
 
 // A prompt kind an older client's parser refuses: chat.activity names it only to a client whose attach listed its feature.
 export const PENDING_KIND_NEEDS: Readonly<Partial<Record<PendingKind, string>>> = { themeChange: THEMES_FEATURE, themeScreenshot: THEMES_FEATURE, themeInstall: THEMES_FEATURE };
@@ -590,6 +648,7 @@ export interface ClientMirrors {
   readonly clientLanguage: Map<string, MirrorTopics['language']>;
   readonly clientMcp: Map<string, MirrorTopics['clientMcp']['value'] & object>;
   readonly clientForges: Map<string, MirrorTopics['clientForges']['value'] & object>;
+  readonly clientModels: Map<string, MirrorTopics['clientModels']['value'] & object>;
   readonly clientFeatures: Map<string, MirrorTopics['clientFeatures']['value'] & object>;
   actingClient: MirrorTopics['actingClient'];
 }
@@ -608,14 +667,15 @@ export function createClientMirrors(): ClientMirrors {
     clientLanguage: new Map(),
     clientMcp: new Map(),
     clientForges: new Map(),
+    clientModels: new Map(),
     clientFeatures: new Map(),
     actingClient: {},
   };
 }
 
-type PerClientTopic = 'clientAuth' | 'clientUser' | 'clientPolicy' | 'clientEditor' | 'clientTerminal' | 'clientLanguage' | 'clientMcp' | 'clientForges' | 'clientFeatures';
-type PerClientValue = ClientAuth | ClientUser | ClientPolicy | EditorMirror | TerminalToggle | MirrorTopics['language'] | (MirrorTopics['clientMcp']['value'] & object) | (MirrorTopics['clientForges']['value'] & object) | (MirrorTopics['clientFeatures']['value'] & object);
-const PER_CLIENT_TOPICS: readonly PerClientTopic[] = ['clientAuth', 'clientUser', 'clientPolicy', 'clientEditor', 'clientTerminal', 'clientLanguage', 'clientMcp', 'clientForges', 'clientFeatures'];
+type PerClientTopic = 'clientAuth' | 'clientUser' | 'clientPolicy' | 'clientEditor' | 'clientTerminal' | 'clientLanguage' | 'clientMcp' | 'clientForges' | 'clientModels' | 'clientFeatures';
+type PerClientValue = ClientAuth | ClientUser | ClientPolicy | EditorMirror | TerminalToggle | MirrorTopics['language'] | (MirrorTopics['clientMcp']['value'] & object) | (MirrorTopics['clientForges']['value'] & object) | (MirrorTopics['clientModels']['value'] & object) | (MirrorTopics['clientFeatures']['value'] & object);
+const PER_CLIENT_TOPICS: readonly PerClientTopic[] = ['clientAuth', 'clientUser', 'clientPolicy', 'clientEditor', 'clientTerminal', 'clientLanguage', 'clientMcp', 'clientForges', 'clientModels', 'clientFeatures'];
 
 /** What the router learns of a client's connection besides its channel. */
 export interface ClientLink {
@@ -726,6 +786,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
   const { core, log } = deps;
   // by the hello's client id
   const sessions = new Map<string, Session>();
+  const modelRequests = createModelRequests(deps.registry);
   // core's view id -> each view that shows it, by the daemon's view key
   const viewers = new Map<string, Map<string, Viewer>>();
   let nextViewKey = 0;
@@ -789,6 +850,34 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       session.client.drained().then(resolve, reject);
     }).finally(() => subscription?.dispose());
   };
+  // told after a client attached, detached, was lost or resumed; a microtask later, so a re-attach's detach and attach both landed
+  const sessionWatchers = new Set<() => void>();
+  const sessionsChanged = (): void => queueMicrotask(() => {
+    for (const watcher of [...sessionWatchers]) watcher();
+  });
+  // the client's session once it is present again, or undefined once no live session of it is left (its grace ended)
+  const presentOrGone = (clientId: string, signal: AbortSignal): Promise<Session | undefined> => new Promise((resolve, reject) => {
+    const settle = (): void => {
+      sessionWatchers.delete(check);
+      signal.removeEventListener('abort', aborted);
+    };
+    const check = (): void => {
+      const current = sessions.get(clientId);
+      if (!present(current) && live(current)) return;
+      settle();
+      resolve(present(current) ? current : undefined);
+    };
+    const aborted = (): void => {
+      settle();
+      reject(signal.reason instanceof Error ? signal.reason : new Error(`The wait for client ${clientId} was cancelled`));
+    };
+    if (signal.aborted) {
+      aborted();
+      return;
+    }
+    sessionWatchers.add(check);
+    signal.addEventListener('abort', aborted, { once: true });
+  });
   const liveViewers = (viewId: string): Viewer[] => [...(viewers.get(viewId)?.values() ?? [])].filter((viewer) => live(viewer.session));
   const viewerOf = (session: Session, viewId: string): Viewer | undefined => liveViewers(viewId).find((viewer) => viewer.session === session);
   const capable = (session: Session, needs: string | undefined): boolean => needs === undefined || session.client.features?.has(needs) === true;
@@ -1089,18 +1178,23 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       if (!handler) throw new Error(`No daemon handler for ${method}`);
       serveCore(method, handler as never);
     } else if (route.to === 'pinnedClient') {
+      const absent = route.absent ?? CREDENTIAL_CLIENT_ABSENT;
       serveCore(method, (async (params: { provider?: string; clientId: string; viewId?: string }, signal: AbortSignal) => {
-        const session = sessions.get(params.clientId);
+        let session = sessions.get(params.clientId);
         const what = params.provider === undefined ? method : `${method} for ${params.provider}`;
+        if (route.waitsLost === true && live(session) && session.client.lost()) {
+          log(`[core-host] ${what}: client ${params.clientId} is inside its reconnection grace; waiting for it`);
+          session = await presentOrGone(params.clientId, signal);
+        }
         if (!present(session)) {
           log(`[core-host] ${what}: client ${params.clientId} is not attached`);
-          throw new Error(CREDENTIAL_CLIENT_ABSENT);
+          throw new Error(absent);
         }
         if (!capable(session, route.needs)) {
           log(`[core-host] ${what}: client ${params.clientId} attached without ${route.needs}`);
           throw new Error(CLIENT_FEATURE_MISSING);
         }
-        log(`[core-host] ${what} from client ${params.clientId} (${session.client.id})`);
+        if (route.quiet !== true) log(`[core-host] ${what} from client ${params.clientId} (${session.client.id})`);
         // a client lost while it answers is absent at once: its answer would arrive only on its resume
         const asking = new AbortController();
         const cancel = (): void => asking.abort();
@@ -1108,7 +1202,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
         const lostWhileAsking = session.client.onLostChange(() => {
           if (session.client.lost()) asking.abort();
         });
-        const gone = new Promise<never>((_resolve, reject) => asking.signal.addEventListener('abort', () => reject(new Error(CREDENTIAL_CLIENT_ABSENT)), { once: true }));
+        const gone = new Promise<never>((_resolve, reject) => asking.signal.addEventListener('abort', () => reject(new Error(absent)), { once: true }));
         const { viewId, ...rest } = params;
         const clientView = viewId === undefined ? undefined : viewerOf(session, viewId)?.viewId;
         const sent = clientView === undefined ? rest : { ...rest, viewId: clientView };
@@ -1116,7 +1210,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
           return await Promise.race([(session.endpoint.request as (name: string, value: unknown, abort: AbortSignal) => Promise<unknown>)(method, sent, asking.signal), gone]);
         } catch (err) {
           // the connection closed, was replaced or was lost while the client answered: the turn waits for that device as for an absent one
-          if (session.closed || session.client.lost()) throw new Error(CREDENTIAL_CLIENT_ABSENT);
+          if (session.closed || session.client.lost()) throw new Error(absent);
           throw err;
         } finally {
           signal.removeEventListener('abort', cancel);
@@ -1440,6 +1534,12 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
         case 'core':
           serve(method, (params, signal) => forward(method, params, signal));
           break;
+        case 'coreQuiet':
+          (endpoint.serve as (name: string, run: (params: unknown, signal: AbortSignal) => unknown) => void)(method, (params, signal) => processActor.run(client.clientId, () => forward(method, params, signal)));
+          break;
+        case 'modelRequest':
+          (endpoint.serve as (name: string, run: (params: unknown, signal: AbortSignal) => unknown) => void)(method, (params, signal) => processActor.run(client.clientId, () => modelRequests.call(client.clientId, method, params, () => forward(method, params, signal))));
+          break;
         case 'view':
           serve(method, (params: { viewId: string }, signal) => forward(method, { ...params, viewId: coreViewOf(session, params.viewId) }, signal));
           break;
@@ -1489,7 +1589,8 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
               session.attachments.set(params.attachment, attachment);
               attachments.set(attachment, { session, attachment: params.attachment });
               try {
-                return await forward(method, { ...params, attachment }, signal);
+                // remoteChat names a host of the client's own, which only its own core reads
+                return await forward(method, { panelId: params.panelId, attachment, ...(params.scope !== undefined ? { scope: params.scope } : {}) }, signal);
               } catch (err) {
                 session.attachments.delete(params.attachment);
                 attachments.delete(attachment);
@@ -1582,6 +1683,16 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
           case 'language':
             publishClientValue('clientLanguage', client.clientId, patch as MirrorTopics['language']);
             return;
+          case 'clientModels': {
+            // the endpoint's parser already left out every refused definition (clientModelsOf)
+            const { value } = patch as MirrorTopics['clientModels'];
+            if (client.features?.has(CLIENT_MODELS_FEATURE) !== true || value === undefined) {
+              log(`[core-host] dropped ${client.id}'s clientModels: ${value === undefined ? 'it has no value' : 'its attach did not list userModels'}`);
+              return;
+            }
+            publishClientValue(topic, client.clientId, value);
+            return;
+          }
           case 'clientAuth':
           case 'clientUser':
           case 'clientPolicy':
@@ -1658,6 +1769,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
     session.closed = true;
     // attach detaches a replaced session before it registers the newer one, so a live session is always the current one
     sessions.delete(session.client.clientId);
+    modelRequests.dropClient(session.client.clientId);
     session.endpoint.close(reason);
     for (const disposable of session.disposables.splice(0)) disposable.dispose();
     for (const [clientViewId, viewId] of [...session.views]) {
@@ -1676,6 +1788,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
     // a core that ended keeps its clients' values for the next core's init; the connection drops them when it closes
     if (!ended) for (const topic of PER_CLIENT_TOPICS) publishClientValue(topic, session.client.clientId, undefined);
     publishActing();
+    sessionsChanged();
   };
 
   return {
@@ -1708,12 +1821,14 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
         if (client.lost()) {
           heldAuth = deps.mirrors.clientAuth.get(client.clientId) ?? heldAuth;
           publishClientValue('clientAuth', client.clientId, undefined);
+          modelRequests.dropClient(client.clientId);
         } else if (heldAuth !== undefined) {
           publishClientValue('clientAuth', client.clientId, heldAuth);
           heldAuth = undefined;
         }
         publishActing();
         if (!client.lost()) outbox.present(client.clientId, session, () => present(session));
+        sessionsChanged();
       }));
       publishActing();
       serveClient(session);
@@ -1723,12 +1838,14 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       // a snapshot the wire refuses detaches a session already whole; what its work held follows the snapshot
       snapshot(session);
       if (present(session)) outbox.present(client.clientId, session, () => present(session));
+      sessionsChanged();
       return { dispose: () => detach(session, 'the client detached') };
     },
     dispose: () => {
       ended = true;
       outbox.dispose();
       for (const session of [...sessions.values()]) detach(session, 'Damocles Core stopped');
+      modelRequests.dispose();
       for (const disposable of disposables.splice(0)) disposable.dispose();
       retention.dispose();
       for (const panelId of chats.keys()) deps.registry.removePanel(panelId);

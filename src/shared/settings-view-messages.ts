@@ -53,6 +53,22 @@ export const SETTINGS_VIEW_MESSAGES = [
   "forgeAccountActionResult",
   "setModelPickerProviderAck",
   "memoryJudgeStatus",
+  "userModelsState",
+  "saveUserModelProviderAck",
+  "deleteUserModelProviderAck",
+  "saveUserModelsTextAck",
+  "userModelProbeResult",
+  "copyUserModelsFileErrorAck",
+  "userModelsText",
+  "userModelsTextCheck",
+  "exportUserModelsResult",
+  "importUserModelsPreviewResult",
+  "importUserModelsAck",
+  "changeBuiltinModelsAck",
+  "providerCatalog",
+  "setShownProviderModelsAck",
+  "llamaRouterState",
+  "addUserModelToHostResult",
 ] as const;
 
 export type SettingsViewMessageType = Within<(typeof SETTINGS_VIEW_MESSAGES)[number], ExtensionToWebviewMessage["type"]>;
@@ -182,6 +198,24 @@ export const SETTINGS_VIEW_REQUESTS = [
   "mcpSetToolExposure",
   "mcpSetResourceExposure",
   "mcpReloadConfig",
+  // the user's model providers; a remote engine accepts only reads, Add to <host> and its host tab's writes (`refusedHere`, user-model-handlers.ts)
+  "requestUserModels",
+  "saveUserModelProvider",
+  "deleteUserModelProvider",
+  "saveUserModelsText",
+  "probeUserModelEndpoint",
+  "openUserModelsFile",
+  "copyUserModelsFileError",
+  "requestUserModelsText",
+  "checkUserModelsText",
+  "exportUserModels",
+  "importUserModelsPreview",
+  "importUserModels",
+  "changeBuiltinModels",
+  "requestProviderCatalog",
+  "setShownProviderModels",
+  "llamaRouterRequest",
+  "addUserModelToHost",
 ] as const;
 
 export type SettingsViewRequestType = Within<(typeof SETTINGS_VIEW_REQUESTS)[number], WebviewToExtensionMessage["type"]>;

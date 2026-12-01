@@ -1,0 +1,11 @@
+# Damocles voice runtime: the build tools, installed into the venv before
+# requirements.txt. Edit this file, then run `npm run generate:voice-locks`;
+# the installer reads only the hash-pinned locks in locks/.
+#
+# pip builds the source-only packages (requirements-source-allowed.txt) with
+# --no-build-isolation, from these hash-checked tools: an isolated build would
+# fetch its build dependencies unhashed. texterrors imports pybind11 at build time.
+pip>=25.0,<26
+setuptools>=75,<76
+wheel>=0.45,<1
+pybind11>=2.12,<4

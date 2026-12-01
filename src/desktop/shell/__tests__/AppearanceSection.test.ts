@@ -107,7 +107,7 @@ describe('the theme schedule page', () => {
   });
 
   it("does not say the scope holds nothing under it on a remote chat's User tab", async () => {
-    await open('appearance', { host: { name: 'Build box' }, active: 'user' });
+    await open('appearance', { host: { name: 'Build box', connected: true }, active: 'user' });
     expect(byTestId('settings-scope-user')).not.toBeNull();
     await click(byTestId('theme-schedule-edit'));
     expect(byTestId('schedule-page')).not.toBeNull();

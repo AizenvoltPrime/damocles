@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, type Component } from 'vue';
+import { ref, computed, watch, useId, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ListboxRoot, ListboxItem } from 'reka-ui';
 import DockPromptOptions from './DockPromptOptions.vue';
@@ -7,15 +7,17 @@ import { FilePlus, GitPullRequestCreateArrow, ImagePlus, MessageSquare, PencilLi
 import PermissionDestinationPicker from './PermissionDestinationPicker.vue';
 import HostBadge from './HostBadge.vue';
 import { isShellTool, TOOL_EDIT, TOOL_FORGE_COMMENT, TOOL_FORGE_JOB_ACTION, TOOL_FORGE_OPEN_MERGE_REQUEST, TOOL_GENERATE_IMAGE, TOOL_WRITE, WRITE_TOOLS } from '@shared/tool-names';
-import type { PermissionContent, PermissionFact, PermissionUpdate, PermissionUpdateDestination, PromptOwner } from '@shared/types/permissions';
+import type { ControlFilePrompt, PermissionContent, PermissionFact, PermissionUpdate, PermissionUpdateDestination, PromptOwner } from '@shared/types/permissions';
 import type { LocalizedText } from '@shared/localized-text';
 import type { FilePatchOmitted } from '@shared/types/file-patch';
 import { MAX_PROMPT_ANSWER_CHARS } from '@shared/types/constants';
 import { buildFileDiff, fileChangeSource } from '@/utils/parseUnifiedDiff';
 import { useDockPromptDigits } from '@/composables/useDockPrompt';
-import { useAttentionCard } from '@/composables/useAttention';
+import { playAttention, useAttentionCard } from '@/composables/useAttention';
+import { prefersReducedMotion } from '@/utils/reducedMotion';
 import { useDockCardVisibility } from '@/composables/useDockCardVisibility';
 import TrustedCheckingNote from './TrustedCheckingNote.vue';
+import ControlFileReason from './ControlFileReason.vue';
 import { useFolderRelativePath } from '@/composables/useFolderRelativePath';
 import { useDiffStore } from '@/stores/useDiffStore';
 import { useEditorStore } from '@/stores/useEditorStore';
@@ -54,6 +56,8 @@ const props = defineProps<{
   facts?: PermissionFact[] | undefined;
   content?: PermissionContent | undefined;
   alwaysAllowLabel?: LocalizedText | undefined;
+  /** A write to an authority file: the card says why it asks and offers only Yes and No. */
+  controlFile?: ControlFilePrompt | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -165,6 +169,7 @@ const canOpenDiff = computed(() => diffSource.value !== null && props.filePath !
 // On desktop Open diff shows the Monaco proposal the host sent for this card.
 function openDiff() {
   if (!props.filePath || !diffSource.value) return;
+  if (props.controlFile) revealToolCard();
   if (settingsStore.hostCapabilities.monaco && editorStore.openProposal(props.toolUseId)) return;
   diffStore.expandDiff({
     filePath: props.filePath,
@@ -173,8 +178,24 @@ function openDiff() {
   });
 }
 
+// The transcript card of the call this prompt approves, when its row is rendered (ToolCallCard's data-tool-call-id).
+function revealToolCard() {
+  const card = document.querySelector<HTMLElement>(`[data-tool-call-id="${CSS.escape(props.toolUseId)}"]`);
+  if (!card) return;
+  card.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  playAttention(card);
+}
+
+const reasonId = useId();
+const controlFileKind = computed(() => {
+  const file = props.controlFile;
+  if (!file) return null;
+  const kind = t(`permission.controlFile.kinds.${file.kind}`);
+  return isShell.value ? t('permission.controlFile.kindWithPath', { kind, path: displayPath(file.path) }) : kind;
+});
+
 const suggestionLabel = computed(() => {
-  if (!props.suggestions?.length) return null;
+  if (props.controlFile || !props.suggestions?.length) return null;
   const first = props.suggestions.find(s => s.type === 'addRules' && s.behavior === 'allow');
   if (!first || first.type !== 'addRules' || !first.rules[0]) return null;
   const rule = first.rules[0];
@@ -185,6 +206,7 @@ const suggestionLabel = computed(() => {
 // titled write's path may reach a network host, which acceptEdits still asks for.
 const offersAcceptAllEdits = computed(() => WRITE_TOOLS.has(props.toolName ?? '')
   && props.title === undefined
+  && props.controlFile === undefined
   && settingsStore.currentSettings.permissionMode === 'default');
 
 const options = computed(() => {
@@ -294,6 +316,7 @@ watch(() => props.toolUseId, resetState);
   <div
     v-if="visible"
     class="d-dock-shadow rounded-14"
+    :class="controlFile && 'd-leave-tuck'"
     data-trusted
   >
     <!-- One bounded element that scrolls inside itself under its answers, so the whole card always fits the page. -->
@@ -402,9 +425,15 @@ watch(() => props.toolUseId, resetState);
       </header>
 
       <div
-        v-if="agentLine || unsavedNote || isShell || isGeneric || isGenerateImage"
+        v-if="agentLine || unsavedNote || isShell || isGeneric || isGenerateImage || controlFile"
         class="space-y-2 px-3 pt-2.5 text-12.5"
       >
+        <ControlFileReason
+          v-if="controlFile && !isShell"
+          :id="reasonId"
+          :kind="controlFileKind ?? ''"
+          :reason="controlFile.reason"
+        />
         <div
           v-if="agentLine"
           class="text-(--d-muted)"
@@ -418,12 +447,21 @@ watch(() => props.toolUseId, resetState);
         >
           {{ t('prompts.permission.unsavedChanges') }}
         </div>
-        <div
-          v-if="isShell"
-          class="max-h-40 overflow-y-auto rounded-8 border border-(--d-border) bg-(--d-code) px-2.5 py-2 font-mono text-xs break-all whitespace-pre-wrap"
-        >
-          {{ command }}
-        </div>
+        <template v-if="isShell">
+          <div
+            class="max-h-40 overflow-y-auto rounded-8 border border-(--d-border) bg-(--d-code) px-2.5 py-2 font-mono text-xs break-all whitespace-pre-wrap"
+            data-testid="permission-command"
+          >
+            {{ command }}
+          </div>
+          <ControlFileReason
+            v-if="controlFile"
+            :id="reasonId"
+            :kind="controlFileKind ?? ''"
+            :reason="controlFile.reason"
+            :path-title="controlFile.path"
+          />
+        </template>
         <template v-else-if="hasDetail">
           <dl
             v-if="facts?.length"
@@ -538,6 +576,7 @@ watch(() => props.toolUseId, resetState);
         >
           <DockPromptOptions
             :aria-label="heading"
+            :aria-describedby="controlFile ? reasonId : undefined"
             :aria-disabled="!isVisible || undefined"
           >
             <ListboxItem

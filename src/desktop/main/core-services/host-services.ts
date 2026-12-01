@@ -7,7 +7,10 @@ import type { PanelHost } from '../../../platform/window-service';
 import type { GitCredentialAnswer } from '../../../shared/git-credential';
 import type { UserThemeCalls, UserThemeMethod } from '../../../shared/themes/relay';
 import type { PageSpec } from '../../../shared/panel-html';
+import type { ClientModelVerdicts } from '../../../shared/user-models';
+import { endpointRefusal, type EndpointRelayCalls, type UserEndpointTarget, type ViaHostEndpointTarget } from '../../../shared/endpoint-relay';
 import { LOCAL_CLIENT_ID, type BrokerAnswer, type BrowserToolAnswer } from '../../../shared/remote-user';
+import type { WindowsLinksAnswer, WindowsLinksFolder, WindowsLinksRequest } from '../../../shared/windows-links';
 import { desktopHostCapabilities } from '../../local-services/capabilities';
 import type { DesktopEditorService, HostDiffView } from '../platform/editor-service';
 import { DIFF_TITLE_NAME, type CoreInit, type CoreRequests, type Params, type Result, type CredentialKind, type MainEndpoint, type MirrorTopics, type PanelCreate, type StateScope } from '../../core-protocol';
@@ -32,7 +35,7 @@ export interface HostState {
 }
 
 export type HostPlatform = Pick<Platform, 'appInfo' | 'secrets' | 'notifications' | 'clipboard' | 'shell' | 'window' | 'lifecycle' | 'workspaceFolders'> & {
-  readonly dialogs: Pick<Platform['dialogs'], 'pickFolder' | 'pickFile'>;
+  readonly dialogs: Pick<Platform['dialogs'], 'pickFolder' | 'pickFile' | 'pickSaveFile'>;
   readonly editor: DesktopEditorService;
 };
 
@@ -95,6 +98,13 @@ export interface HostUser {
   forgeDescribe(request: CoreRequests['user.forge.describe']['params'], signal: AbortSignal): Promise<CoreRequests['user.forge.describe']['result']>;
   // a remote chat's theme tool on this computer's store and window (remote/theme-relay.ts)
   theme<M extends UserThemeMethod>(method: M, params: UserThemeCalls[M]['params'], signal: AbortSignal): Promise<UserThemeCalls[M]['result']>;
+  // the host's verdicts on this computer's relayed models, which this computer's core shows (remote/user-relays.ts)
+  modelVerdicts(verdicts: ClientModelVerdicts): Promise<void>;
+  // where the links below a folder on this computer's drives are, for a WSL distribution of this computer only (remote/windows-links.ts)
+  windowsLinks(request: WindowsLinksRequest): Promise<WindowsLinksAnswer>;
+  windowsLinksRelease(folder: WindowsLinksFolder): Promise<void>;
+  // the host's requests to this computer's endpoints, served by this computer's core with this attach as the asker (remote/endpoint-relay.ts)
+  readonly endpoint: EndpointRelayCalls<UserEndpointTarget>;
 }
 
 /** What the local core's host services answer: it asks this computer's PiRuntime and voice service itself. */
@@ -115,6 +125,16 @@ export const NO_USER_RELAYS: HostUser = {
   forgeTool: () => Promise.reject(new Error('GitHub and GitLab tools are relayed only from a remote core')),
   forgeDescribe: () => Promise.reject(new Error('GitHub and GitLab tools are relayed only from a remote core')),
   theme: () => Promise.reject(new Error('Theme tools are relayed only from a remote core')),
+  modelVerdicts: () => Promise.reject(new Error('Model verdicts come only from a remote core')),
+  windowsLinks: () => Promise.reject(new Error('Link locations are relayed only to a WSL distribution')),
+  windowsLinksRelease: () => Promise.reject(new Error('Link locations are relayed only to a WSL distribution')),
+  endpoint: {
+    open: () => Promise.reject(endpointRefusal('not-relayed')),
+    write: () => Promise.reject(endpointRefusal('unknown-handle')),
+    head: () => Promise.reject(endpointRefusal('unknown-handle')),
+    read: () => Promise.reject(endpointRefusal('unknown-handle')),
+    close: () => Promise.reject(endpointRefusal('unknown-handle')),
+  },
 };
 
 /** Main's own UI core's engine reaches: log tabs, the trash, questions, credential prompts and the worktree dialogs. */
@@ -147,6 +167,7 @@ export interface HostServicesDeps {
   readonly e2eForgeServers?: CoreInit['e2eForgeServers'];
   readonly e2eThemeDownloads?: CoreInit['e2eThemeDownloads'];
   readonly e2eThemeStore?: CoreInit['e2eThemeStore'];
+  readonly e2eHuggingFaceUrl?: CoreInit['e2eHuggingFaceUrl'];
   readonly themesOwner?: CoreInit['themesOwner'];
   readonly paths: CoreInit['paths'];
   readonly logs: CoreInit['logs'];
@@ -160,6 +181,8 @@ export interface HostServicesDeps {
   readonly foreignOwner?: (viewId: string) => RelayView | undefined;
   // this computer's core only: browser.servedFileUrl, a root file of a local chat view from main's served root of it
   readonly servedFile?: (request: CoreRequests['browser.servedFileUrl']['params']) => Promise<CoreRequests['browser.servedFileUrl']['result']>;
+  // this computer's core only: its requests to its own definitions' endpoints located on saved hosts (remote/endpoint-relay.ts)
+  readonly viaHost?: EndpointRelayCalls<ViaHostEndpointTarget>;
   // this computer's core only: each remote authority's forwarded local ports and local-network switch, which its browser
   // context's proxy applies; a change publishes before the forward that caused it is used
   readonly clientNetwork?: { current(): NonNullable<CoreInit['mirrors']['clientNetwork']>; onDidChange(listener: (patch: MirrorTopics['clientNetwork']) => void): Disposable };
@@ -238,6 +261,7 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
     ...(deps.e2eForgeServers ? { e2eForgeServers: deps.e2eForgeServers } : {}),
     ...(deps.e2eThemeDownloads ? { e2eThemeDownloads: deps.e2eThemeDownloads } : {}),
     ...(deps.e2eThemeStore ? { e2eThemeStore: deps.e2eThemeStore } : {}),
+    ...(deps.e2eHuggingFaceUrl !== undefined ? { e2eHuggingFaceUrl: deps.e2eHuggingFaceUrl } : {}),
     ...(deps.themesOwner !== undefined ? { themesOwner: deps.themesOwner } : {}),
     git: deps.git,
     paths: deps.paths,
@@ -373,6 +397,7 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
       }));
     endpoint.serve('dialogs.pickFolder', (options) => dialogs.pickFolder(options));
     endpoint.serve('dialogs.pickFile', (options) => dialogs.pickFile(options));
+    endpoint.serve('dialogs.pickSaveFile', (options) => dialogs.pickSaveFile(options));
     endpoint.serve('clipboard.writeText', ({ text }) => platform.clipboard.writeText(text));
     endpoint.serve('shell.openExternal', ({ url }) => shell.openExternal(url));
     endpoint.serve('shell.openFolder', ({ path }) => shell.openFolder(path));
@@ -436,6 +461,22 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
     endpoint.serve('user.mcp.readResource', (params, signal) => deps.user.mcpReadResource(params, signal));
     endpoint.serve('user.forge.tool', (params, signal) => deps.user.forgeTool(params, signal));
     endpoint.serve('user.forge.describe', (params, signal) => deps.user.forgeDescribe(params, signal));
+    endpoint.serve('user.models.verdicts', ({ verdicts }) => deps.user.modelVerdicts(verdicts));
+    endpoint.serve('user.links.sync', ({ clientId: _clientId, ...request }) => deps.user.windowsLinks(request));
+    endpoint.serve('user.links.release', ({ clientId: _clientId, ...folder }) => deps.user.windowsLinksRelease(folder));
+    endpoint.serve('user.endpoint.open', ({ clientId: _clientId, ...params }, signal) => deps.user.endpoint.open(params, signal));
+    endpoint.serve('user.endpoint.write', ({ clientId: _clientId, ...params }, signal) => deps.user.endpoint.write(params, signal));
+    endpoint.serve('user.endpoint.head', ({ clientId: _clientId, ...params }, signal) => deps.user.endpoint.head(params, signal));
+    endpoint.serve('user.endpoint.read', ({ clientId: _clientId, ...params }, signal) => deps.user.endpoint.read(params, signal));
+    endpoint.serve('user.endpoint.close', ({ clientId: _clientId, ...params }) => deps.user.endpoint.close(params));
+    // a remote core never names an address for this computer to reach on another host
+    const { viaHost } = deps;
+    const noViaHost = (): Promise<never> => Promise.reject(new Error('Only this computer\'s core reaches an endpoint through a host'));
+    endpoint.serve('endpoint.viaHost.open', (params, signal) => (viaHost ? viaHost.open(params, signal) : noViaHost()));
+    endpoint.serve('endpoint.viaHost.write', (params, signal) => (viaHost ? viaHost.write(params, signal) : noViaHost()));
+    endpoint.serve('endpoint.viaHost.head', (params, signal) => (viaHost ? viaHost.head(params, signal) : noViaHost()));
+    endpoint.serve('endpoint.viaHost.read', (params, signal) => (viaHost ? viaHost.read(params, signal) : noViaHost()));
+    endpoint.serve('endpoint.viaHost.close', (params) => (viaHost ? viaHost.close(params) : noViaHost()));
     endpoint.serve('user.theme.read', ({ clientId: _clientId, ...params }, signal) => deps.user.theme('read', params, signal));
     endpoint.serve('user.theme.uploadStart', ({ clientId: _clientId, ...params }, signal) => deps.user.theme('uploadStart', params, signal));
     endpoint.serve('user.theme.uploadChunk', ({ clientId: _clientId, ...params }, signal) => deps.user.theme('uploadChunk', params, signal));
@@ -488,8 +529,8 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
 
   serve();
   const subscriptions: Disposable[] = [
-    endpoint.onEvent('window.openAppSettings', ({ section, account, scope, forgeServer, forgeAccount }) =>
-      platform.window.openAppSettings(section, account, scope, forgeServer === undefined ? undefined : { server: forgeServer, ...(forgeAccount !== undefined ? { account: forgeAccount } : {}) })),
+    endpoint.onEvent('window.openAppSettings', ({ section, account, scope, forgeServer, forgeAccount, subPage }) =>
+      platform.window.openAppSettings(section, account, scope, forgeServer === undefined ? undefined : { server: forgeServer, ...(forgeAccount !== undefined ? { account: forgeAccount } : {}) }, subPage)),
     endpoint.onEvent('window.toggleTerminal', () => platform.window.toggleTerminal()),
     endpoint.onPanel((panelId, envelope) => {
       if (envelope.op === 'create') {

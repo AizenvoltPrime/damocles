@@ -332,24 +332,25 @@ body {
  * About shown alone (not among search results) has no outer scroll: the version card keeps its height and What's new
  * takes the rest of the page, its virtualized list the only scroller.
  */
-.sm-content:has(> section:only-of-type > .about-whats-new) {
+.sm-content:has(> .sm-content-body > section:only-of-type > .about-whats-new) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) > section {
+.sm-content-body:has(> section:only-of-type > .about-whats-new),
+.sm-content-body:has(> section:only-of-type > .about-whats-new) > section {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
   min-height: 0;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) .about-card {
+.sm-content-body:has(> section:only-of-type > .about-whats-new) .about-card {
   flex: none;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) .about-whats-new.sm-row {
+.sm-content-body:has(> section:only-of-type > .about-whats-new) .about-whats-new.sm-row {
   flex: 1 1 0;
   flex-flow: column nowrap;
   align-items: stretch;
@@ -357,18 +358,18 @@ body {
   padding-bottom: 0;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) .about-whats-new .sm-row-text {
+.sm-content-body:has(> section:only-of-type > .about-whats-new) .about-whats-new .sm-row-text {
   flex: none;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) .whats-new {
+.sm-content-body:has(> section:only-of-type > .about-whats-new) .whats-new {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
   min-height: 0;
 }
 
-.sm-content:has(> section:only-of-type > .about-whats-new) .whats-new-scroll {
+.sm-content-body:has(> section:only-of-type > .about-whats-new) .whats-new-scroll {
   flex: 1 1 0;
   height: auto;
   min-height: 0;

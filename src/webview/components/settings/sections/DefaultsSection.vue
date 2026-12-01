@@ -147,7 +147,7 @@ function setIdeContext(enabled: boolean): void {
   <SettingsRow id="damocles.model">
     <SettingSelect
       :model-value="defaultModel"
-      :options="modelOptions(availableModels, unavailableHint)"
+      :options="modelOptions(availableModels, t, unavailableHint)"
       :label="t('settingsModal.rows.defaultModel.label')"
       @update:model-value="setDefaultModel"
     />

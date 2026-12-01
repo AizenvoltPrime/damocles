@@ -319,7 +319,7 @@ const outsideListing: Parser<OutsideListing> = either(
 );
 const browseResult: Parser<BrowseResult> = either(obj({ ok: okTrue, path: filePath, folders: arr(nonEmpty(MAX_PATH_CHARS), MAX_ITEMS) }), obj({ ok: okFalse, reason: oneOf(['missing', 'failed'] as const) }));
 const rgEvent: Parser<RgEvent> = obj({ type: nonEmpty(64), data: data(MAX_DATA_CHARS) as Parser<Record<string, unknown>> });
-const searchEnd: Parser<SearchRunEnd> = either(obj({ code: either(int(-(2 ** 31), 2 ** 32), nul), stderr: message }), obj({ error: message }));
+const searchEnd: Parser<SearchRunEnd> = either(obj({ code: either(int(-(2 ** 31), 2 ** 32), nul), stderr: message, openedElsewhere: opt(bool) }), obj({ error: message }));
 const hostRoot: Parser<HostRoot> = obj({ key, root: filePath });
 const formatResolution: Parser<FormatResolution> = either(
   either(

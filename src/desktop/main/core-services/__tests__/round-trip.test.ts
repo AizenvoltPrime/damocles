@@ -269,6 +269,15 @@ describe('mirrored services', () => {
     ]) expect(parseCoreInit(withSystem(bad))).toBe(INVALID);
   });
 
+  it('parseCoreInit keeps the private data folder and the program folders the permission gate guards', () => {
+    const { host } = connect();
+    const privateData = { folder: path.resolve('/user-data'), logs: path.resolve('/user-data/logs') };
+    const programFolders = [path.resolve('/app/resources')];
+    const parsed = parseCoreInit(structuredClone({ ...host.init, paths: { ...host.init.paths, privateData, programFolders } }));
+    expect(parsed !== INVALID && parsed.paths.privateData).toEqual(privateData);
+    expect(parsed !== INVALID && parsed.paths.programFolders).toEqual(programFolders);
+  });
+
   it('trust reads the mirror; requestTrust is answered after the grant reached core', async () => {
     const trustedFolder = path.resolve('/projects/trusted');
     const asked = path.resolve('/projects/asked');

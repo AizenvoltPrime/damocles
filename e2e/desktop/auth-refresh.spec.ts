@@ -2,7 +2,7 @@ import { activeChat, expect, test } from './support/fixtures';
 import { hermeticEnv, writeUserSettings } from './support/hermetic';
 import { SecondProcess } from './support/second-process';
 import { chatInput } from './support/ui';
-import { openSettingsModal, settingsRow } from './support/settings';
+import { openBuiltinAccount, openSettingsModal, settingsRow } from './support/settings';
 
 test('a login written by another process updates the billing the chat shows and the open settings modal without a reload', async ({ home, launch }) => {
   // An Anthropic model with no credential bills nothing, so the composer shows its cost as an estimate.
@@ -45,13 +45,12 @@ for (const [provider, secret] of [
     const { app } = await launch();
     await expect(chatInput(await activeChat(app))).toBeVisible();
     const overlay = await openSettingsModal(app, 'accounts');
-    const account = settingsRow(overlay, `account-${provider}`);
-    await account.getByRole('button', { name: /Add key/ }).click();
-    const key = account.getByLabel('API key', { exact: false }).first();
+    const account = await openBuiltinAccount(overlay, provider, /Add key/);
+    const key = account.panel.getByLabel('API key', { exact: false }).first();
     await expect(key).toHaveAttribute('type', 'password');
     await key.fill(secret);
     await key.press('Enter');
-    await expect(account.getByRole('status').first()).toHaveText('Key saved');
+    await expect(account.status).toHaveText('Key saved');
     await expect(key).toHaveValue('');
     expect(await overlay.content()).not.toContain(secret);
   });

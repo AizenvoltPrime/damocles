@@ -9,6 +9,7 @@ import { log } from '../logger';
 import { l } from '../l10n';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 import { serializeSettingWrite } from '../settings-write-chain';
+import { makeOwnerOnly } from '../owner-only-acl';
 import { userSettingWriteError } from '../config/user-settings-write';
 import { timed } from '../perf';
 import { initPiLoader, getPiCodingAgent, loadPiAi, loadedPiAi, type PiCodingAgentModule } from './pi-loader';
@@ -57,9 +58,9 @@ import {
   type ClassifierModelRef,
 } from './classifier-model';
 import { CLASSIFIER_PROBE_AFTER_MS, createClassifierBreakers, credentialRejectionOf, type ClassifierOutcome } from './classifier-breaker';
-import type { ClassifierCredential, ClassifierProvider, EffortLevel, MemoryJudge, MemoryJudgeUnavailable } from '../../shared/types/settings';
+import type { ClassifierCredential, ClassifierProvider, EffortLevel, MemoryJudge, MemoryJudgeUnavailable, ModelInfo } from '../../shared/types/settings';
 import { MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING, forcedClassifierOf, isKnownMemoryJudgeChoice } from '../../shared/memory-judge';
-import { migrateLegacyModelValue } from '../../shared/types/constants';
+import { DEFAULT_MODELS, migrateLegacyModelValue } from '../../shared/types/constants';
 import {
   LEGACY_SUBSCRIPTION_REPOS,
   classifySubscriptionSource,
@@ -76,6 +77,7 @@ import {
   OPENAI_CODEX_PROVIDER,
   OPENAI_PREFER_API_KEY_SETTING,
   openaiAuthStatus,
+  openaiResolvesToCodex,
   openaiRuntimeKeyWanted,
   readOpenAIAuthFromDisk,
   readPreferOpenAIApiKey,
@@ -86,25 +88,87 @@ import { syncOpenAIRuntimeKey } from './openai-runtime-key';
 import { migrateOpenAIApiKey } from './openai-key-migration';
 import { OPENAI_KEY_MOVED_MARKER_PATH, PROVIDER_KEY_SWEEP_MARKER_PATH } from '../paths';
 import { planModelsOf, preferApiKeySetting, readPreferProviderApiKey, readProviderSignIns, type ProviderSignIns } from './provider-auth';
+import { setEndpointHostLookup, setPiProviderLookup } from './provider-account';
 import { FolderRuntime, type ExtensionLoadError, type UserAssets } from './folder-runtime';
 import { MCP_RESOURCE_EXPOSURE_SETTING, MCP_TOOL_EXPOSURE_SETTING, renamedRuleNoticeKey, type McpRenamedToolRuleLocation } from '../../shared/types/mcp';
 import { folderKey } from '../workspace-folders/folder-key';
-import { KEY_PROVIDER_IDS, isKeyProviderId, type ExternalKeySource, type KeyProviderId, type SignInProviderId } from '../../shared/settings-sections';
+import { ACCOUNT_PROVIDER_IDS, KEY_PROVIDER_IDS, isKeyProviderId, isSignInProviderId, type ExternalKeySource, type KeyProviderId, type PiProviderId, type SignInProviderId } from '../../shared/settings-sections';
 import { withSettingsPolicy } from './settings-policy';
 import { platform } from '../platform-host';
+import { linkIndexFor } from '../link-index';
 import type { Platform } from '../../platform/platform';
 import type { Disposable } from '../../platform/disposable';
+import type { ClientModelVerdicts, ClientModelsSource, EndpointLocation, LocatedDefinition, RelayedBuiltinEntry } from '../../shared/user-models';
 import type { SettingsChange } from '../../platform/settings-store';
 import type { RemoteHost } from '../../platform/remote-host';
 import type { FileWatcher, FileWatcherFactory } from '../../platform/file-watcher';
 import { IMAGE_SETTINGS_SECTION } from './tools/image-tool-specs';
 import { fetchSubscriptionUsage } from './subscription-usage';
 import { UsageMonitor, type UsageThresholdCrossing } from './usage-thresholds';
-import { apiKeyAnswerOf, BrokeredCredentialStore, oauthAnswerOf } from './credential-broker';
+import { apiKeyAnswerOf, BrokeredCredentialStore, oauthAnswerOf, resolvedWithDeviceCredential } from './credential-broker';
 import { installClientAvailability } from './client-availability';
+import { ownRegistration, packageSendsProvider, trackPackageRegistrations, type PackageRegistration } from './package-registrations';
 import { allowanceProvider, builtinAnthropicTransport, clientClaudeAuthStatus, loadAllowanceTransport, subscriptionPluginDir } from './allowance-transport';
-import { logAuthReadFailure, readAuthFile } from './auth-file';
-import { clientKeySaved, clientPrefersApiKey, credentialOwner, credentialSourceOf, outsidePins, runPinnedSubcall } from '../client-snapshots';
+import { authFilePath, logAuthReadFailure, readAuthFile } from './auth-file';
+import { piModelsStorePathIn } from './session-store/session-file-path';
+import {
+  UserModelsStore,
+  PI_PROVIDER_SECRET_PREFIX,
+  BUILTIN_ACCOUNTS,
+  RelayRegistrar,
+  UserModelSaveRefused,
+  addToHostChanges,
+  builtinChangeErrors,
+  listedModelIds,
+  own as ownEntry,
+  buildClientModelsSource,
+  mainApiOf,
+  builtinApiBases,
+  localBuiltinRoute,
+  pinnedBuiltinRoute,
+  routeHostCredential,
+  routeRequests,
+  servedBuiltinBases,
+  type BuiltinApiBases,
+  type RoutedModel,
+  locatedDefinitions,
+  relayedCredential,
+  relayedCredentialAnswer,
+  relayedModelInfos,
+  createEndpointServe,
+  singleApiOf,
+  viaHostFetch,
+  withLocationReach,
+  userModelReasonText,
+  type EndpointServe,
+  type ModelHost,
+  type ServedCredential,
+  type ServedDefinition,
+  apiDisplayName,
+  bindStoredSecretsToOrigin,
+  userModelInfo,
+  builtinModelInfos,
+  extensionModelInfos,
+  extensionPackageName,
+  extensionProviderIds,
+  extensionProviders,
+  modelInfoFor,
+  USER_MODEL_SECRET_PREFIX,
+  overlayRefusal,
+  pickableUserProviderIds,
+  piProviders,
+  providerEnvVarsOf,
+  secretsBoundTo,
+  shownModelInfos,
+  syncPiProviderKeys,
+  syncUserModels,
+  userModelInfos,
+  withRouterStates,
+  type ApiStreamSimple,
+  type ExtensionInputs,
+} from './user-models';
+
+import { clientKeySaved, clientPrefersApiKey, credentialOwner, credentialSourceOf, currentPin, gateClientCredentials, outsidePins, runPin, runPinnedSubcall } from '../client-snapshots';
 import { MODEL_PICKER_SETTING, MODEL_VENDORS, vendorPiProviders, type ModelVendor } from '../../shared/model-vendor';
 import { planModelIdsOf, type BrokerAnswer, type HeldAuth, type HeldAuthEntry } from '../../shared/remote-user';
 
@@ -127,6 +191,7 @@ const OPENROUTER_CATALOG_REFRESH_TIMEOUT_MS = 30_000;
 /** pi rewrites auth.json as a truncate then a write, which a watcher reports as more than one event. */
 const AUTH_REPUBLISH_DEBOUNCE_MS = 150;
 
+const userModelsListeners = new Set<() => void>();
 const clientAuthListeners = new Set<() => void>();
 function notifyClientAuthListeners(): void {
   for (const listener of [...clientAuthListeners]) {
@@ -172,13 +237,21 @@ export interface CustomProviderSyncOutcome {
 }
 /** Every plan provider's models are refused while auth.json cannot be read, so an unreadable file never turns plan gating off. */
 const NO_PLAN_MODELS: ReadonlySet<string> = new Set();
-// keySynced: the runtime's key sync for the change published every account input but the Claude and OpenAI rows; else the runtime told the judge status alone
-const authFileListeners = new Set<(keySynced: boolean) => void>();
 
-function notifyAuthFileListeners(keySynced: boolean): void {
+/** The provider of a `provider/modelId` value; '' for a value without one. */
+function providerOfValue(value: string): string {
+  const slash = value.indexOf('/');
+  return slash > 0 ? value.slice(0, slash) : '';
+}
+
+// keySynced: the runtime's key sync for the change published every account input but the Claude and OpenAI rows; else the runtime told the judge status alone
+// clientId: on a daemon's core, the device whose own clientAuth changed
+const authFileListeners = new Set<(keySynced: boolean, clientId?: string) => void>();
+
+function notifyAuthFileListeners(keySynced: boolean, clientId?: string): void {
   for (const listener of [...authFileListeners]) {
     try {
-      listener(keySynced);
+      listener(keySynced, clientId);
     } catch (err) {
       log('[PiRuntime] auth file listener failed: %O', err);
     }
@@ -186,10 +259,15 @@ function notifyAuthFileListeners(keySynced: boolean): void {
 }
 
 /** An account input changed and no key sync publishes it: the judge status hears it here, and the auth-file listeners publish the rest. */
-function notifyUnsyncedAccountChange(): void {
+function notifyUnsyncedAccountChange(clientId?: string): void {
   notifyClientAuthListeners();
   notifyMemoryJudgeListeners();
-  notifyAuthFileListeners(false);
+  notifyAuthFileListeners(false, clientId);
+}
+
+/** SHA-256 of `value`'s JSON, so what a digest covers is compared without keeping it. */
+function digestOf(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 const openaiCredentialListeners = new Set<() => void>();
@@ -410,12 +488,12 @@ export type MemoryJudgeResolution =
   | { kind: 'none'; forced?: { choice: string; reason: MemoryJudgeUnavailable } };
 
 /**
- * models.json's text, null when it is absent, undefined (logged) when it exists but could not be read or `linkPolicy`, pi's own
- * for the file, refuses it (told to the user once).
+ * The models snapshot's text, null when it is absent, undefined (logged) when it exists but could not be read or `linkPolicy`,
+ * pi's own for the file, refuses it (told to the user once).
  */
 async function readModelsConfig(file: string, linkPolicy: (file: string) => boolean, notifications: ConfigNotices): Promise<string | null | undefined> {
   if (!linkPolicy(file)) {
-    log('[PiRuntime] models.json links to a network share or WSL path, so it is not read');
+    log('[PiRuntime] %s links to a network share or WSL path, so it is not read', path.basename(file));
     noticeRefusedConfigRead(file, notifications);
     return undefined;
   }
@@ -423,7 +501,27 @@ async function readModelsConfig(file: string, linkPolicy: (file: string) => bool
     return await readFile(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    log('[PiRuntime] models.json could not be read: %s', err instanceof Error ? err.message : String(err));
+    log('[PiRuntime] %s could not be read: %s', path.basename(file), err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}
+
+/** The `name` a folder's package.json gives, undefined when it has none or the file cannot be read as JSON. */
+async function packageJsonName(dir: string): Promise<string | undefined> {
+  const file = path.join(dir, 'package.json');
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log('[PiRuntime] %s could not be read: %s', file, describeAuthError(err));
+    return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(text);
+    const name = value !== null && typeof value === 'object' ? (value as Record<string, unknown>)['name'] : undefined;
+    return typeof name === 'string' && name !== '' ? name : undefined;
+  } catch (err) {
+    log('[PiRuntime] %s is not JSON: %s', file, describeAuthError(err));
     return undefined;
   }
 }
@@ -448,10 +546,58 @@ export class PiRuntime {
   /** pi's link policy for the user-scope files under the agent dir, which Damocles' own reads of them follow too. */
   private readonly _linkPolicy: (file: string) => boolean;
   private _modelRuntime: ModelRuntime | null = null;
-  /** models.json's text as last read before pi loaded it, null while absent, undefined when that read failed. */
+  /** The models snapshot's text as last read before pi loaded it, null while absent, undefined when that read failed. */
   private _modelsConfigRead: string | null | undefined = null;
-  /** `reloadChangedModelsConfig` runs one at a time, so each compares with what the one before it loaded. */
+  /** `reloadChangedModelsConfig` and the models.json watch run one at a time, so each compares with what the one before it loaded. */
   private _modelsConfigReload: Promise<void> = Promise.resolve();
+  /** Reapply requests made, and the count the latest user models step started at, which covers every request before it. */
+  private _userModelsAsked = 0;
+  private _userModelsCovered = 0;
+  /** The queued reapply or chat start step no step has started since; a request meanwhile joins it. */
+  private _userModelsQueued: Promise<void> | null = null;
+  private _modelsReloadQueued: Promise<void> | null = null;
+  /** Digests of what the user models listeners and clientAuth read, as last notified; undefined forces the next notice. */
+  private _userModelsNotified: { models: string; clientAuth: string } | undefined;
+  /** models.json, the snapshot pi loads in its place, and the sidecar (docs/invariants.md "Agent auth store"). */
+  private readonly _userModels: UserModelsStore;
+  /** Every chat API pi registers, read once pi-ai's API registry is loaded in init. */
+  private _chatApis: readonly string[] = [];
+  /** pi-ai's own stream per API, which the secret-header overlays call; null before init loads it. */
+  private _apiStream: ((api: string) => ApiStreamSimple | undefined) | null = null;
+  /** pi's built-in provider ids, which a models.json entry only adjusts; read in init. */
+  private _builtinProviderIds: ReadonlySet<string> = new Set(ACCOUNT_PROVIDER_IDS);
+  /** pi's catalog model before any models.json layer; null before init loads pi-ai. */
+  private _builtinModel: ((provider: string, modelId: string) => Model<Api> | undefined) | null = null;
+  /** The addresses pi's catalog gives a built-in provider's models; null before init loads pi-ai. */
+  private _builtinAddresses: ((provider: string) => ReadonlySet<string>) | null = null;
+  /** pi's catalog models of a built-in provider; null before init loads pi-ai. */
+  private _builtinModelList: ((provider: string) => Model<Api>[]) | null = null;
+  /** pi's own address of each API of a built-in provider's chat and image models, by provider; filled as asked. */
+  private readonly _builtinApiBases = new Map<string, BuiltinApiBases | undefined>();
+  private _builtinImageModelList: ((provider: string) => readonly RoutedModel[]) | null = null;
+  /** The environment variables pi reads a provider's API key from; null before init loads pi-ai. */
+  private _providerEnvVars: ((provider: string) => readonly string[]) | null = null;
+  /** A daemon's core: its clients' relayed definitions as pi holds them, and the gate on whose credential serves them. */
+  private _relay: RelayRegistrar | null = null;
+  private _relayGate: Disposable | null = null;
+  /** This computer's core: each host's verdicts on what this computer relays, and the hosts a Location may name. */
+  private readonly _hostModelVerdicts = new Map<string, ClientModelVerdicts>();
+  private _localSourceOf: { applied: unknown; source: ClientModelsSource } | undefined;
+  private readonly _localSourceRefusals = new Map<string, string>();
+  private _modelHosts: readonly ModelHost[] = [];
+  /** This computer's core: its serving of hosts' requests for the definitions it relays with route `relay`; made at first use. */
+  private _endpointServe: EndpointServe | null = null;
+  /** The `name` of the package.json in each folder an extension provider's file sits in or under, undefined for none; read once. */
+  private readonly _packageJsonNames = new Map<string, string | undefined>();
+  /** The pickable user models and built-in extras pi holds, as `availableModels` carries them after the catalog. */
+  private _userModelInfos: ModelInfo[] = [];
+  /** `_userModelInfos` before the llama.cpp routers' states are laid over it. */
+  private _userModelInfosBase: ModelInfo[] = [];
+  /** Each discovered llama.cpp router's model states, by provider id and model id (`setRouterModelStates`). */
+  private readonly _routerStates = new Map<string, ReadonlyMap<string, NonNullable<ModelInfo['routerState']>>>();
+  /** The catalog with models.json overrides and gateway routes applied (`builtinModelInfos`). */
+  private _catalogModels: readonly ModelInfo[] = DEFAULT_MODELS;
+  private _userModelsWatch: Disposable | null = null;
   /** `modelRuntimeReady()` callers waiting for init to create the model runtime. */
   private readonly _modelRuntimeWaiters = new Set<(models: ModelRuntime) => void>();
   /** User-scope settings for package operations; the subscription plugin is only ever listed there. */
@@ -462,6 +608,8 @@ export class PiRuntime {
   private readonly _folderPromises = new Map<string, Promise<FolderRuntime>>();
   /** Folder runtimes whose creation (including its subscription check) has finished. */
   private readonly _folders = new Map<string, FolderRuntime>();
+  /** Each folder's place in the link index, held from its `folder()` request until it is disposed or its creation fails. */
+  private readonly _linkTracks = new Map<string, Disposable>();
   /** Folder creation flushes provider registrations into the shared `ModelRuntime`, and subscription
    *  operations unregister and re-register them, so all of them run one at a time on this chain. */
   private _providerSync: Promise<void> = Promise.resolve();
@@ -523,8 +671,8 @@ export class PiRuntime {
   private readonly _providerPreferRetry = createApplyRetry('provider Prefer API key', PREFER_APPLY_RETRY_DELAYS_MS, () => void this.syncCustomProviders((key) => this._platform.secrets.get(key)));
   /** Whether each key provider's key is saved, from the last custom-provider sync that read its secret; absent before. */
   private readonly _providerKeySaved = new Map<KeyProviderId, boolean>();
-  /** Key providers whose pi sign-in is running; the custom-provider sync leaves them alone until it ends. */
-  private readonly _signingIn = new Set<SignInProviderId>();
+  /** Providers whose pi sign-in is running; the custom-provider sync leaves them alone until it ends. */
+  private readonly _signingIn = new Set<string>();
   /** Each provider's plan model ids from auth.json's last read; null until read, and cleared when auth.json or a sign-in changes. */
   private _planModels: ReadonlyMap<string, ReadonlySet<string>> | null = null;
   /** The custom-provider sync running now; syncs never overlap, since each decides from inputs read before its awaits. */
@@ -536,6 +684,10 @@ export class PiRuntime {
   private _clientsListener: Disposable | null = null;
   /** A daemon's core: whether the host has a credential of its own for a provider (`hostHasOwnAuth`); null on a local core. */
   private _hostOwnAuth: ((provider: string) => boolean) | null = null;
+  /** A daemon's core: the installed pi packages' registrations pi composes now, by provider id; null on a local core. */
+  private _packageRegistrations: ((provider: string) => readonly PackageRegistration[]) | null = null;
+  /** A daemon's core: a change of the package registrations republishes the model lists once, after the registrations of one load. */
+  private _packageChangeQueued = false;
   /** A daemon's core: the bundled subscription plugin did not load, so an allowance client's Claude requests bill extra usage. */
   private _allowanceUnavailable = false;
   /** Granting trust admits a folder's project layer, which needs a reload to reach its loader. */
@@ -586,6 +738,16 @@ export class PiRuntime {
     this._agentDir = agentDir;
     this._linkPolicy = configLinkPolicy(agentConfigBases(agentDir, os.homedir()));
     this._platform = platform();
+    this._userModels = new UserModelsStore({
+      agentDir,
+      resourceRoot: this._platform.paths.resourceRoot,
+      chatApis: () => this._chatApis,
+      notifications: this._platform.notifications,
+      reservedIds: () => new Set([...this._builtinProviderIds, ...(this._modelRuntime ? extensionProviderIds(this._modelRuntime) : [])]),
+      linkPolicy: this._linkPolicy,
+      ownerOnly: makeOwnerOnly,
+      ...(this._platform.remote ? { remoteEngine: { builtinIds: () => this._builtinProviderIds } } : {}),
+    });
     this._classifierBreakers.onChange(() => notifyMemoryJudgeListeners());
     this._clientsListener = this._platform.remote ? this._watchClients(this._platform.remote) : null;
     // a daemon's core never reads the secret: its key presence is each client's clientAuth
@@ -745,10 +907,10 @@ export class PiRuntime {
 
   /**
    * Fires after auth.json changed in a way no flow of this process publishes (another app, the pi CLI, pi's own token refresh),
-   * or on a daemon's core a clientAuth delta the broker observed, once the account state was republished. Subscribing does
-   * not create the singleton.
+   * or on a daemon's core a clientAuth delta the broker observed, with the device whose delta it was, once the account state
+   * was republished. Subscribing does not create the singleton.
    */
-  static onAuthFileChange(listener: (keySynced: boolean) => void): () => void {
+  static onAuthFileChange(listener: (keySynced: boolean, clientId?: string) => void): () => void {
     authFileListeners.add(listener);
     return () => {
       authFileListeners.delete(listener);
@@ -842,7 +1004,468 @@ export class PiRuntime {
       getModel: (provider, modelId) => runtime.getModel(provider, modelId),
       hasConfiguredAuth: (provider) => runtime.hasConfiguredAuth(provider),
       planModelIds: (provider) => this.planModelIds(provider),
+      routeRefusal: (provider, modelId) => {
+        const model = runtime.getModel(provider, modelId);
+        if (!model) return undefined;
+        const remote = this._platform.remote;
+        // a relayed id runs only for a client that holds its registration; any other client's request would carry its key there
+        const relayed = remote && this._relay ? this._relay.routeRefusal(currentPin(remote).clientId, provider, model.api) : undefined;
+        return relayed ?? overlayRefusal(runtime, provider, model) ?? this._hostOfflineRefusal(provider);
+      },
     };
+  }
+
+  /** models.json, its snapshot and the sidecar of this runtime's agent dir. */
+  get userModels(): UserModelsStore {
+    return this._userModels;
+  }
+
+  /** Every chat API pi registers; empty before init. */
+  get chatApis(): readonly string[] {
+    return this._chatApis;
+  }
+
+  /** pi's built-in provider ids and Damocles' account providers; a new endpoint may not take one. */
+  get builtinProviderIds(): ReadonlySet<string> {
+    return this._builtinProviderIds;
+  }
+
+  /** The environment variables pi reads `provider`'s API key from; empty before init. */
+  providerEnvVars(provider: string): readonly string[] {
+    return this._providerEnvVars?.(provider) ?? [];
+  }
+
+  /** What tells an extension provider apart and names its package, read from the models.json snapshot and the folders' last loads. */
+  extensionInputs(): ExtensionInputs {
+    // a relayed definition is a client's, never a pi package's
+    const modelsJsonIds = new Set([...Object.keys(this._userModels.current?.config.providers ?? {}), ...(this._relay?.registeredIds() ?? [])]);
+    return {
+      builtinIds: this._builtinProviderIds,
+      modelsJsonIds,
+      packageOf: (providerId) => {
+        const file = this._extensionProviderPath(providerId);
+        return file === undefined ? undefined : extensionPackageName(file, (dir) => this._packageJsonNames.get(dir));
+      },
+    };
+  }
+
+  private _extensionProviderPath(providerId: string): string | undefined {
+    return [...this._folders.values()].map((folder) => folder.extensionProviderPath(providerId)).find((found) => found !== undefined);
+  }
+
+  /** Reads the package.json names `extensionInputs().packageOf` needs for the extension providers pi holds now, each folder once. */
+  private async _readExtensionPackages(modelRuntime: ModelRuntime): Promise<void> {
+    const { builtinIds, modelsJsonIds } = this.extensionInputs();
+    for (const provider of extensionProviders(modelRuntime, builtinIds, modelsJsonIds)) {
+      const file = this._extensionProviderPath(provider.id);
+      if (file === undefined) continue;
+      for (const dir of [path.dirname(file), path.dirname(path.dirname(file))]) {
+        if (!this._packageJsonNames.has(dir)) this._packageJsonNames.set(dir, await packageJsonName(dir));
+      }
+    }
+  }
+
+  /** The pickable user models and built-in extras pi holds, which follow the catalog in every model list. */
+  userModelInfos(): readonly ModelInfo[] {
+    return this._userModelInfos;
+  }
+
+  /** Lays a llama.cpp router's discovered model states over the user model list; undefined forgets them. */
+  setRouterModelStates(providerId: string, states: ReadonlyMap<string, NonNullable<ModelInfo['routerState']>> | undefined): void {
+    if (states === undefined) this._routerStates.delete(providerId);
+    else this._routerStates.set(providerId, states);
+    this._refreshUserModelInfos();
+  }
+
+  /** The user model list from its base: each router's states, then how a chat here reaches each model's location. */
+  private _refreshUserModelInfos(): void {
+    this._userModelInfos = withLocationReach(withRouterStates(this._userModelInfosBase, this._routerStates), {
+      locate: (provider) => this._locationOf(provider),
+      routes: this._platform.endpointViaHost !== undefined,
+      hosts: this._modelHosts,
+    });
+  }
+
+  /** A provider's location in this machine's own list and its one API; undefined for a provider whose location is not Settings'. */
+  private _locationOf(provider: string): { location: EndpointLocation; api: string | undefined } | undefined {
+    const applied = this._userModels.current;
+    const definition = applied ? ownEntry(applied.config.providers, provider) : undefined;
+    const entry = applied?.sidecar && definition !== undefined && !applied.stale.includes(provider) ? ownEntry(applied.sidecar.providers, provider) : undefined;
+    // a location this version cannot read is refused by the sync, never reached from here
+    return entry === undefined || definition === undefined || entry.location.kind === 'unknown' ? undefined : { location: entry.location, api: singleApiOf(definition) };
+  }
+
+  /** A model of this machine's own list located on a host this computer is not attached to now: a send refuses it. */
+  private _hostOfflineRefusal(provider: string): 'uncovered' | undefined {
+    const location = this._locationOf(provider)?.location;
+    if (location?.kind !== 'host') return undefined;
+    return this._modelHosts.some((host) => host.id === location.hostId && host.connected) ? undefined : 'uncovered';
+  }
+
+  /** The catalog as models.json changes it (overridden names and context windows, gateway routes), then the user's models. */
+  supportedModels(): ModelInfo[] {
+    // under the legacy Codex grant a GPT catalog value resolves to `openai-codex`, which an `openai` route never reaches
+    const codex = openaiResolvesToCodex(this.getOpenAIAuthStatus(), this.preferOpenAIApiKey());
+    const direct = ({ routedThrough: _gateway, ...info }: ModelInfo): ModelInfo => info;
+    const catalog = codex ? this._catalogModels.map((info) => (info.backend === 'openai' ? direct(info) : info)) : this._catalogModels;
+    return piSupportedModels(this._userModelInfos, catalog);
+  }
+
+  /** pi's catalog model of a built-in provider before any models.json layer; undefined before init. */
+  builtinModel(provider: string, modelId: string): Model<Api> | undefined {
+    return this._builtinModel?.(provider, modelId);
+  }
+
+  /** A model value's info: its catalog entry, else the user model with that value. */
+  modelInfoFor(value: string): ModelInfo | undefined {
+    const found = modelInfoFor(value, this._userModelInfos, this._catalogModels);
+    if (found || !this._relay) return found;
+    // a daemon's core: a model the pinned (else acting) client relays and this host runs for it
+    return this.relayedModelInfos(new Set(), providerOfValue(value)).find((info) => info.value === value && info.unavailable === undefined);
+  }
+
+  /** Why a user model the pickers list cannot run here, in the reason line's words; undefined for any other model. */
+  userModelRefusal(value: string): LocalizedText | undefined {
+    // a client relays no catalog value
+    const relayed = this._relay && !this._catalogModels.some((info) => info.value === value) ? this.relayedModelInfos(new Set(), providerOfValue(value)) : [];
+    const listed = [...this._userModelInfos, ...relayed].find((info) => info.value === value);
+    return listed === undefined ? undefined : userModelReasonText(listed);
+  }
+
+  /**
+   * A daemon's core: why a built-in provider's model cannot run for the pinned (else acting) client, whose gateway route sends
+   * it through its computer while the model's API takes no routed fetch; undefined for any other model.
+   */
+  builtinRouteUnavailable(model: Pick<Model<Api>, 'provider' | 'api'>): Pick<ModelInfo, 'unavailable' | 'unavailableDetail'> | undefined {
+    const remote = this._platform.remote;
+    if (!remote || !this._relay || !this._builtinProviderIds.has(model.provider)) return undefined;
+    if (this._relay.routeRefusal(currentPin(remote).clientId, model.provider, model.api) === undefined) return undefined;
+    return { unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: apiDisplayName(model.api) } };
+  }
+
+  /** `modelInfoFor` on the singleton, the catalog alone while none exists; never creates it. */
+  static modelInfo(value: string): ModelInfo | undefined {
+    const runtime = PiRuntime._instance;
+    return runtime ? runtime.modelInfoFor(value) : modelInfoFor(value, []);
+  }
+
+  /** The singleton's `userModelInfos()`, empty while none exists; never creates it. */
+  static currentUserModels(): readonly ModelInfo[] {
+    return PiRuntime._instance?._userModelInfos ?? [];
+  }
+
+  /** The providers whose models a recorded session continues on as `provider/id`. */
+  userProviderIds(): ReadonlySet<string> {
+    const own = pickableUserProviderIds(this._userModels.current, this._builtinProviderIds);
+    return this._relay ? new Set([...own, ...this._relay.registeredIds()]) : own;
+  }
+
+  /**
+   * A daemon's core: the models the pinned (else acting) client relays, as its views list them: what this host runs for it, what
+   * it does not with the reason, and its built-in providers' extra models the host's list lacks. Values the host's own lists show keep the host's entry.
+   * `only` limits them to that provider's models.
+   */
+  relayedModelInfos(shown: ReadonlySet<string>, only?: string): ModelInfo[] {
+    const remote = this._platform.remote;
+    const relay = this._relay;
+    const runtime = this._modelRuntime;
+    if (!remote || !relay || !runtime) return [];
+    const clientId = currentPin(remote).clientId;
+    if (clientId === undefined) return [];
+    const held = relay.valueOf(clientId);
+    const value = held === undefined || only === undefined ? held : {
+      ...held,
+      definitions: held.definitions.filter((definition) => definition.id === only),
+      builtinEntries: held.builtinEntries.filter((entry) => entry.provider === only),
+      shown: Object.hasOwn(held.shown, only) ? { [only]: held.shown[only]! } : {},
+    };
+    const infos = relayedModelInfos({
+      value,
+      verdicts: relay.verdictsOf(clientId),
+      serves: (provider) => relay.serves(clientId, provider),
+      attached: remote.clients.attached(clientId),
+      modelInfo: (provider, modelId, providerName) => {
+        const model = runtime.getModel(provider, modelId);
+        return model ? userModelInfo(model, { kind: 'user', provider, providerName }) : undefined;
+      },
+      shown,
+    });
+    const values = new Set([...shown, ...infos.map((info) => info.value)]);
+    // the client's selection of pi's other providers' models: every host has those providers
+    const selected = shownModelInfos(runtime, this._builtinProviderIds, value?.shown ?? {}).filter((info) => !values.has(info.value));
+    return [...infos, ...selected];
+  }
+
+  /** A daemon's core: what this host does not run of the client's relayed definitions, by id, and which of its built-in entries (`RelayedBuiltinEntry`) it lacks. */
+  relayVerdicts(clientId: string): ClientModelVerdicts | undefined {
+    return this._relay?.verdictsOf(clientId);
+  }
+
+  /**
+   * A daemon's core: writes the client's built-in entry for `provider` into this host's own list (Add to <host>), no key copied. Resolves
+   * the refusal to show, else undefined.
+   */
+  async addRelayedBuiltinToHost(clientId: string | undefined, provider: string): Promise<LocalizedText | undefined> {
+    if (!this._platform.remote) return l('Only a chat on a host adds your models to that host\'s list.');
+    await this.init();
+    const account = BUILTIN_ACCOUNTS.find((candidate) => candidate.provider === provider);
+    const entry: RelayedBuiltinEntry | undefined = clientId === undefined || !account ? undefined : this._relay?.builtinEntryOf(clientId, provider);
+    if (!entry || !account) return l('Your computer no longer lists extra models for {0}.', provider);
+    const listedIds = listedModelIds(account.account, DEFAULT_MODELS);
+    try {
+      await this.changeUserModels(async () => {
+        const host = this._userModels.current ? ownEntry(this._userModels.current.config.providers, provider) : undefined;
+        const hostExtraIds = new Set((Array.isArray(host?.['models']) ? host['models'] : []).flatMap((model: unknown) => (typeof (model as { id?: unknown })?.id === 'string' ? [(model as { id: string }).id] : [])));
+        await this._userModels.changeBuiltins(provider, addToHostChanges(entry, hostExtraIds), (change, extraIds) => builtinChangeErrors(change, { supports: account.supports, listedIds, extraIds }));
+      });
+    } catch (err) {
+      if (err instanceof UserModelSaveRefused) return err.errors[0]?.message ?? l('Damocles could not add the models.');
+      throw err;
+    }
+    return undefined;
+  }
+
+  /** This computer's core: what main relays to every host (`clientModels`), from the snapshot pi loaded. */
+  async clientModelsSource(): Promise<ClientModelsSource> {
+    if (this._platform.remote) throw new Error('A remote host\'s core relays no models of its own');
+    await this.init();
+    return this._localSource();
+  }
+
+  /** The source of the snapshot pi loaded, built once per snapshot, which logs what it leaves out when that first appears or changes. */
+  private _localSource(): ClientModelsSource {
+    const applied = this._userModels.current;
+    if (this._localSourceOf !== undefined && this._localSourceOf.applied === applied) return this._localSourceOf.source;
+    const source = buildClientModelsSource(applied, {
+      builtinIds: this._builtinProviderIds,
+      builtinApi: (provider) => mainApiOf(this._builtinModels(provider)),
+      logged: this._localSourceRefusals,
+    });
+    this._localSourceOf = { applied, source };
+    return source;
+  }
+
+  /** This computer's core: its definitions located on a saved host, relayable or not, from the snapshot pi loaded. */
+  async locatedUserModels(): Promise<LocatedDefinition[]> {
+    if (this._platform.remote) throw new Error('A remote host\'s core locates no models on hosts');
+    await this.init();
+    return locatedDefinitions(this._userModels.current, this._builtinProviderIds);
+  }
+
+  /** This computer's core: the user provider ids it relays to hosts. */
+  relayedUserIds(): ReadonlySet<string> {
+    return new Set(this._localSource().definitions.filter((definition) => definition.builtinBaseUrl === undefined).map((definition) => definition.id));
+  }
+
+  private _builtinModels(provider: string): Model<Api>[] {
+    return this._builtinModelList?.(provider) ?? [];
+  }
+
+  /**
+   * A daemon's core: whether an installed pi package's registration that pi composes now decides where or how the provider's
+   * requests go, so no device's own credential serves it (docs/custom-models.md "Models from installed pi packages").
+   */
+  packageSendsProvider(provider: string): boolean {
+    const registrations = this._packageRegistrations?.(provider) ?? [];
+    if (registrations.length === 0) return false;
+    const builtinApis = this._builtinProviderIds.has(provider) ? new Set<string>(this._builtinModels(provider).map((model) => model.api)) : undefined;
+    return packageSendsProvider(registrations, builtinApis);
+  }
+
+  private _packageRegistrationChanged(provider: string): void {
+    this._broker?.forgetProvider(provider);
+    if (this._packageChangeQueued) return;
+    this._packageChangeQueued = true;
+    queueMicrotask(() => {
+      this._packageChangeQueued = false;
+      this._notifyUserModelsListeners();
+    });
+  }
+
+  /** pi's own address of each API a built-in provider's chat and image models use; undefined before init and for a provider with none. */
+  builtinApiBases(provider: string): BuiltinApiBases | undefined {
+    if (!this._builtinModelList) return undefined;
+    if (!this._builtinApiBases.has(provider)) {
+      this._builtinApiBases.set(provider, builtinApiBases(this._builtinModels(provider), this._builtinImageModelList?.(provider) ?? []));
+    }
+    return this._builtinApiBases.get(provider);
+  }
+
+  /** This computer's core: a host's latest verdicts on what this computer relays it; undefined while none are known. */
+  setHostModelVerdicts(hostId: string, verdicts: ClientModelVerdicts | undefined): void {
+    if (verdicts === undefined) this._hostModelVerdicts.delete(hostId);
+    else this._hostModelVerdicts.set(hostId, verdicts);
+    this._notifyUserModelsListeners();
+  }
+
+  hostModelVerdicts(hostId: string): ClientModelVerdicts | undefined {
+    return this._hostModelVerdicts.get(hostId);
+  }
+
+  /** This computer's core: the saved hosts a Location may name, by host-store id, with whether this computer is attached to each. */
+  setModelHosts(hosts: readonly ModelHost[]): void {
+    const next = hosts.map(({ id, name, connected, needsUpdate }) => ({ id, name, connected, ...(needsUpdate ? { needsUpdate } : {}) }));
+    // main reads the models source again at each notice, so an unchanged list tells no one
+    if (JSON.stringify(next) === JSON.stringify(this._modelHosts)) return;
+    this._modelHosts = next;
+    this._refreshUserModelInfos();
+    this._notifyUserModelsListeners();
+  }
+
+  modelHosts(): readonly ModelHost[] {
+    return this._modelHosts;
+  }
+
+  /** This computer's core: serving the requests hosts send for the definitions it relayed them with route `relay`. */
+  endpointServe(): EndpointServe {
+    if (this._platform.remote) throw new Error('A remote host\'s core serves no endpoint requests');
+    this._endpointServe ??= createEndpointServe({
+      definition: (id) => {
+        const definition = this._relayedUserDefinition(id);
+        return definition?.baseUrl === undefined
+          ? this._servedBuiltinRoute(id)
+          : { id, baseUrl: definition.baseUrl, api: definition.api, ...(definition.authHeader !== undefined ? { authHeader: definition.authHeader } : {}), location: definition.location };
+      },
+      credential: async (id) => {
+        await this.init();
+        const definition = this._relayedUserDefinition(id);
+        return definition === undefined ? undefined : this._relayedServedCredential(definition);
+      },
+      viaHost: this._platform.endpointViaHost,
+    });
+    return this._endpointServe;
+  }
+
+  /** Fires after a user models step changed what its listeners read, and at each host verdict or Location host change. Subscribing does not create the singleton. */
+  static onUserModelsChange(listener: () => void): () => void {
+    userModelsListeners.add(listener);
+    return () => {
+      userModelsListeners.delete(listener);
+    };
+  }
+
+  private async _applyModelsFile(): Promise<void> {
+    try {
+      await this._userModels.applyModelsFile();
+    } catch (err) {
+      log('[PiRuntime] models.json was not applied; pi keeps the last snapshot: %s', describeAuthError(err));
+    }
+  }
+
+  /**
+   * After a snapshot pi has loaded: the stored secrets reach pi (this computer's core only), then the model list, and the listeners
+   * whose inputs changed. Reads the store's latest result, which a watch's apply may have moved past the caller's.
+   */
+  private async _userModelsApplied(): Promise<void> {
+    const modelRuntime = this._modelRuntime;
+    if (!modelRuntime || this._disposed) return;
+    // every secret event and request before this point is read below
+    this._userModelsCovered = this._userModelsAsked;
+    const applied = this._userModels.current;
+    const viaHost = this._platform.endpointViaHost;
+    const secretsRead = new Map<string, string>();
+    const getSecret = async (key: string): Promise<string | undefined> => {
+      const value = await this._platform.secrets.get(key);
+      secretsRead.set(key, value === undefined ? '' : createHash('sha256').update(value).digest('hex'));
+      return value;
+    };
+    let signIns: ProviderSignIns | undefined;
+    // a daemon's core applies its own list's keys too, which the host tab stores through its clients (platform.secrets)
+    if (applied && this._apiStream) {
+      try {
+        const result = await syncUserModels(applied, {
+          modelRuntime,
+          getSecret,
+          apiStream: this._apiStream,
+          reservedIds: new Set([...this._builtinProviderIds, ...extensionProviderIds(modelRuntime)]),
+          ...(viaHost !== undefined ? { hostFetch: (hostId: string, providerId: string) => viaHostFetch(hostId, providerId, viaHost, 'model') } : {}),
+          signal: this._syncAbort.signal,
+        });
+        if (result.failed.length > 0) log('[PiRuntime] user model secrets not applied for: %s', result.failed.join(', '));
+      } catch (err) {
+        log('[PiRuntime] user model secret sync failed: %s', describeAuthError(err));
+      }
+    }
+    if (!this._platform.remote) {
+      try {
+        signIns = readProviderSignIns(this._agentDir);
+        const read = signIns;
+        await syncPiProviderKeys({
+          modelRuntime,
+          providerIds: piProviders(modelRuntime, this._builtinProviderIds).map((provider) => provider.id),
+          getSecret,
+          signedIn: (provider) => read?.[provider]?.type === 'oauth',
+          signal: this._syncAbort.signal,
+        });
+      } catch (err) {
+        log('[PiRuntime] pi provider key sync failed: %s', describeAuthError(err));
+      }
+    }
+    if (this._disposed) return;
+    try {
+      const piModel = (provider: string, id: string): Model<Api> | undefined => modelRuntime.getModel(provider, id);
+      const builtinAddresses = this._builtinAddresses;
+      const builtin = builtinModelInfos(applied, { catalog: DEFAULT_MODELS, piModel, builtinAddresses: (provider) => builtinAddresses?.(provider) ?? new Set() });
+      await this._readExtensionPackages(modelRuntime);
+      if (this._disposed) return;
+      const own = userModelInfos(applied, this._builtinProviderIds, piModel);
+      const infos = [
+        // a daemon's core lists its own models.json as the host's list
+        ...(this._platform.remote ? own.map((info): ModelInfo => (info.origin ? { ...info, origin: { ...info.origin, kind: 'host' } } : info)) : own),
+        ...builtin.extras,
+        ...shownModelInfos(modelRuntime, this._builtinProviderIds, applied?.sidecar?.shown ?? {}),
+        ...extensionModelInfos(modelRuntime, this.extensionInputs()),
+      ];
+      // a built-in extra the shown selection also names is listed once
+      const byValue = new Map<string, ModelInfo>();
+      for (const info of infos) if (!byValue.has(info.value)) byValue.set(info.value, info);
+      this._userModelInfosBase = [...byValue.values()];
+      this._refreshUserModelInfos();
+      this._catalogModels = builtin.catalog;
+    } catch (err) {
+      // a chat start awaits this step, so a definition that cannot be listed keeps the last list instead of failing every start
+      log('[PiRuntime] listing the user models failed; the picker keeps the last list: %s', describeAuthError(err));
+    }
+    const notified = this._userModelsNotified;
+    const digests = await this._userModelsDigests(modelRuntime, applied, secretsRead, signIns);
+    if (this._disposed) return;
+    this._userModelsNotified = digests;
+    // the providers clientAuth lists for remote hosts follow the relayed definitions
+    if (!this._platform.remote && (digests === undefined || digests.clientAuth !== notified?.clientAuth)) notifyClientAuthListeners();
+    if (digests === undefined || digests.models !== notified?.models) this._notifyUserModelsListeners();
+  }
+
+  /**
+   * Digests of what the user models listeners and clientAuth read after a user models step, so an unchanged step notifies no one;
+   * a secret enters only as its name and its value's SHA-256. Undefined when they cannot be read, which notifies.
+   */
+  private async _userModelsDigests(modelRuntime: ModelRuntime, applied: UserModelsStore['current'], secretsRead: ReadonlyMap<string, string>, signIns: ProviderSignIns | undefined): Promise<{ models: string; clientAuth: string } | undefined> {
+    try {
+      const stored = (await this._platform.secrets.keys()).filter((key) => key.startsWith(USER_MODEL_SECRET_PREFIX) || key.startsWith(PI_PROVIDER_SECRET_PREFIX)).sort();
+      const secrets = [stored, [...secretsRead].sort()];
+      const providers = modelRuntime.getProviders().map(({ id, name }) => [id, name]);
+      const piStatuses = piProviders(modelRuntime, this._builtinProviderIds).map(({ id }) => [id, modelRuntime.getProviderAuthStatus(id), signIns?.[id]?.type]);
+      const relayed = this._platform.remote ? [] : [...this.relayedUserIds()].sort();
+      const definitions = applied && [applied.config, applied.sidecar, applied.fileError, [...applied.providerErrors], applied.stale];
+      return {
+        models: digestOf([definitions, this._userModelInfosBase, this._catalogModels, secrets, providers, piStatuses, modelRuntime.getError()]),
+        clientAuth: digestOf([providers, relayed, secrets, piStatuses]),
+      };
+    } catch (err) {
+      log('[PiRuntime] what the user models step changed could not be read, so it notifies: %s', describeAuthError(err));
+      return undefined;
+    }
+  }
+
+  private _notifyUserModelsListeners(): void {
+    if (this._disposed) return;
+    for (const listener of [...userModelsListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        log('[PiRuntime] user models listener failed: %s', describeAuthError(err));
+      }
+    }
   }
 
   /**
@@ -853,7 +1476,7 @@ export class PiRuntime {
   planModelIds(provider: string): ReadonlySet<string> | undefined {
     if (this._platform.remote) return planModelsOf(readProviderSignIns(this._agentDir)).get(provider);
     // pi's login may write a new list at any point before it returns, so that provider's reads bypass the cache meanwhile.
-    const signingIn = (this._signingIn as ReadonlySet<string>).has(provider);
+    const signingIn = this._signingIn.has(provider);
     if (this._planModels && !signingIn) return this._planModels.get(provider);
     const signIns = readProviderSignIns(this._agentDir);
     if (signIns === undefined) return NO_PLAN_MODELS;
@@ -938,11 +1561,19 @@ export class PiRuntime {
       ),
     );
     this._folderPromises.set(key, created);
+    if (!this._linkTracks.has(key)) this._linkTracks.set(key, linkIndexFor(this._platform).track(cwd));
     // A failed creation must not stick, so a later request retries; its caller still sees the rejection.
     created.catch(() => {
-      if (this._folderPromises.get(key) === created) this._folderPromises.delete(key);
+      if (this._folderPromises.get(key) !== created) return;
+      this._folderPromises.delete(key);
+      this._untrackLinks(key);
     });
     return created;
+  }
+
+  private _untrackLinks(key: string): void {
+    this._linkTracks.get(key)?.dispose();
+    this._linkTracks.delete(key);
   }
 
   /** Dispose the folder runtime for `key` (its folder left the workspace). Waits out an in-flight creation. */
@@ -951,6 +1582,7 @@ export class PiRuntime {
     if (!pending) return;
     this._folderPromises.delete(key);
     this._folders.delete(key);
+    this._untrackLinks(key);
     let folder: FolderRuntime;
     try {
       folder = await pending;
@@ -1019,6 +1651,7 @@ export class PiRuntime {
       trust: this._platform.trust,
       fileWatchers: this._platform.fileWatchers,
       notifications: this._platform.notifications,
+      extensionProvidersLoading: (ids) => this._relay?.yieldTo(ids),
     });
     try {
       await folder.createServices();
@@ -1047,6 +1680,8 @@ export class PiRuntime {
     // A folder removed mid-creation stays out of the map; `disposeFolder` disposes it once this resolves.
     if (isCurrent()) {
       this._folders.set(folder.key, folder);
+      // its packages' ids now read as the host's through the published folder; a folder never published keeps them the host's
+      this._relay?.extensionsLoaded(folder.extensionProviderIds());
       notifyMemoryJudgeListeners();
     }
     return folder;
@@ -1167,6 +1802,9 @@ export class PiRuntime {
     this._accountChangeUnpublished = true;
     await this.syncCustomProviders((key) => this._platform.secrets.get(key));
     if (this._disposed) return;
+    // a sign-in to one of pi's other providers outranks its saved key, as for the account providers
+    await this._queueUserModelsApplied();
+    if (this._disposed) return;
     notifyAuthFileListeners(true);
   }
 
@@ -1258,7 +1896,7 @@ export class PiRuntime {
 
   /** The sync skips a provider while it signs in, and that sign-in's final sync applies the flag. */
   private _providerPreferUnapplied(provider: KeyProviderId): boolean {
-    return !(this._signingIn as ReadonlySet<string>).has(provider) && readPreferProviderApiKey(this._platform.settings, provider) !== this._appliedProviderPrefer.get(provider);
+    return !this._signingIn.has(provider) && readPreferProviderApiKey(this._platform.settings, provider) !== this._appliedProviderPrefer.get(provider);
   }
 
   /** A provider whose flag differs from the one the last sync applied, outside a sign-in and this process's own write, which apply it themselves. */
@@ -1305,15 +1943,15 @@ export class PiRuntime {
   }
 
   /**
-   * A daemon's core: a client's clientAuth changed, after the broker dropped its cached credentials for the changed providers.
+   * A daemon's core: `clientId`'s clientAuth changed, after the broker dropped its cached credentials for the changed providers.
    * The one publisher of the change once the broker exists (`observesClientAuth`): the key sync's end, or, while init has not
    * succeeded, the auth-file listeners. A credential never decides whether init succeeds, so a delta never retries it.
    */
-  async credentialsChanged(): Promise<void> {
+  async credentialsChanged(clientId?: string): Promise<void> {
     const initialized = await this._initSucceeded();
     if (this._disposed) return;
     if (!initialized) {
-      notifyUnsyncedAccountChange();
+      notifyUnsyncedAccountChange(clientId);
       return;
     }
     await this._resyncOpenAI('a clientAuth change', true);
@@ -1321,7 +1959,7 @@ export class PiRuntime {
     this._accountChangeUnpublished = true;
     await this.syncCustomProviders((key) => this._platform.secrets.get(key));
     if (this._disposed) return;
-    notifyAuthFileListeners(true);
+    notifyAuthFileListeners(true, clientId);
   }
 
   /** Outside a run, pi's availability reads add the acting client's credentials on each call, so a new acting client republishes the account state at once. */
@@ -1379,7 +2017,76 @@ export class PiRuntime {
   private _adoptModelRuntime(modelRuntime: ModelRuntime): void {
     const remote = this._platform.remote;
     this._modelRuntime = modelRuntime;
+    setPiProviderLookup((provider) => {
+      const found = piProviders(modelRuntime, this._builtinProviderIds).find((p) => p.id === provider);
+      if (found) return { name: found.name, apiKey: found.auth.apiKey !== undefined, oauth: found.auth.oauth !== undefined };
+      const relayed = this._relay ? this.relayedModelInfos(new Set(), provider) : [];
+      // a user's endpoint takes its key in its own form in Models & accounts
+      const own = [...this._userModelInfos, ...relayed].find((info) => info.origin?.provider === provider && (info.origin.kind === 'user' || info.origin.kind === 'host'));
+      return own?.origin ? { name: own.origin.providerName, apiKey: true, oauth: false } : undefined;
+    });
+    setEndpointHostLookup((provider) => {
+      if (remote) return this._relay?.valueOf(currentPin(remote).clientId ?? '')?.definitions.find((definition) => definition.id === provider)?.endpointHost?.name;
+      const location = this._locationOf(provider)?.location;
+      return location?.kind === 'host' ? this._modelHosts.find((host) => host.id === location.hostId)?.name ?? location.hostId : undefined;
+    });
     this._hostOwnAuth = remote ? installClientAvailability(modelRuntime, remote, { read: (provider, options) => this._broker!.read(provider, options) }) : null;
+  }
+
+  /**
+   * A daemon's core: each request takes the registry's model as composed now, since a session keeps the Model object it was
+   * given and pi re-seats it only for an extension's registration: a relayed id re-registered for another device, or taken by
+   * the host's own list, never sends to the address it had. Outermost, so the fallback strip and the pinned device's gateway
+   * route apply to the model it takes.
+   */
+  private _currentModelPerRequest(modelRuntime: ModelRuntime): void {
+    const current = <M extends Model<Api>>(model: M): M => {
+      const fresh = modelRuntime.getModel(model.provider, model.id);
+      const gone = !fresh && this._relay?.registrationGone(model.provider) === true;
+      // also where no resolution asked first (a route changed mid-turn): the run's own device decides; a built-in provider's
+      // route refuses in its own transport (pinnedBuiltinRoute)
+      const refused = !this._builtinProviderIds.has(model.provider) && this._relay?.routeRefusal(runPin()?.clientId, model.provider, (fresh ?? model).api) !== undefined;
+      if (gone || refused) throw new LocalizedError(l('{0} is no longer on this host.', `${model.provider}/${model.id}`), { cause: 'credential' });
+      return (fresh ?? model) as M;
+    };
+    const stream = modelRuntime.stream.bind(modelRuntime);
+    const streamSimple = modelRuntime.streamSimple.bind(modelRuntime);
+    modelRuntime.stream = ((model, context, options) => stream(current(model), context, options)) as ModelRuntime['stream'];
+    modelRuntime.streamSimple = (model, context, options) => streamSimple(current(model), context, options);
+  }
+
+  /**
+   * A daemon's core: registers what its clients relay and gates their credentials, so a client's key serves a relayed id only
+   * through a registration it holds, never the host's own definition, a provider a host pi package sends (`packageSendsProvider`)
+   * or another device's.
+   */
+  private _startRelay(remote: RemoteHost, modelRuntime: ModelRuntime): void {
+    this._relayGate?.dispose();
+    this._relay?.dispose();
+    const apiStream = this._apiStream;
+    if (!apiStream) throw new Error('pi-ai\'s API streams are not loaded');
+    const relay = new RelayRegistrar({
+      remote,
+      runtime: modelRuntime,
+      apiStream,
+      reach: {
+        endpoint: (clientId) => remote.endpoint(clientId),
+        badToken: (id) => this._broker?.forgetProvider(id),
+      },
+      builtinIds: () => this._builtinProviderIds,
+      hostFileDefines: (id) => this._userModels.current !== undefined && ownEntry(this._userModels.current.config.providers, id) !== undefined,
+      hostExtensionDefines: (id) => this._extensionProviderPath(id) !== undefined,
+      hostBuiltinEntry: (provider) => {
+        const entry = this._userModels.current ? ownEntry(this._userModels.current.config.providers, provider) : undefined;
+        return entry !== null && typeof entry === 'object' ? entry : undefined;
+      },
+      registrationChanged: (id) => this._broker?.forgetProvider(id),
+      changed: () => this._notifyUserModelsListeners(),
+    });
+    this._relay = relay;
+    const builtinIds = (): ReadonlySet<string> => this._builtinProviderIds;
+    this._relayGate = gateClientCredentials((clientId, providerId) =>
+      (builtinIds().has(providerId) && !this.packageSendsProvider(providerId)) || relay.serves(clientId, providerId));
   }
 
   private async _doInit(): Promise<void> {
@@ -1393,30 +2100,63 @@ export class PiRuntime {
     this._broker = remote
       ? new BrokeredCredentialStore({
           remote,
-          credentialsChanged: () => {
-            this.credentialsChanged().catch((err: unknown) => log('[PiRuntime] applying a clientAuth change failed: %s', describeAuthError(err)));
+          credentialsChanged: (clientId) => {
+            this.credentialsChanged(clientId).catch((err: unknown) => log('[PiRuntime] applying a clientAuth change failed: %s', describeAuthError(err)));
           },
+          relayedDigest: (clientId, providerId) => this._relay?.relayedVersion(clientId, providerId)?.digest,
         })
       : null;
+    const compat = await import('@earendil-works/pi-ai/compat');
+    this._chatApis = compat.getApiProviders().map((provider) => provider.api);
+    this._apiStream = (api) => compat.getApiProvider(api)?.streamSimple;
+    this._builtinModel = (provider, modelId) => compat.getModel(provider as never, modelId as never) as Model<Api> | undefined;
+    this._builtinModelList = (provider) => compat.getModels(provider as never) as Model<Api>[];
+    this._builtinAddresses = (provider) => new Set((compat.getModels(provider as never) as Model<Api>[]).map((model) => model.baseUrl));
+    this._builtinImageModelList = (provider) => (compat.getImageProviders() as string[]).includes(provider) ? compat.getImageModels(provider as never) : [];
+    this._builtinApiBases.clear();
+    // pi's ModelRuntime configures Radius itself, so pi-ai's getProviders() does not list it
+    this._builtinProviderIds = new Set<string>([...compat.getProviders(), 'radius', ...ACCOUNT_PROVIDER_IDS]);
+    this._providerEnvVars = providerEnvVarsOf(compat.findEnvKeys);
+    // pi loads only the snapshot, so a models.json that does not validate never reaches it
+    await this._applyModelsFile();
+    this._throwIfDisposed();
     this._modelsConfigRead = await readModelsConfig(this._modelsPath(), this._linkPolicy, this._platform.notifications);
     // pi's availability checks read every provider's credential, so they must never run inside a turn's pin
     const modelRuntime = await outsidePins(() => pi.ModelRuntime.create({
-      ...(this._broker ? { credentials: this._broker } : { authPath: path.join(this._agentDir, 'auth.json') }),
+      ...(this._broker ? { credentials: this._broker } : { authPath: authFilePath(this._agentDir) }),
       modelsPath: this._modelsPath(),
       modelsStorePath: this._modelsStorePath(),
       linkPolicy: this._linkPolicy,
     }));
     if (remote) {
+      // before any registration, so every one a package makes is recorded
+      this._packageRegistrations = trackPackageRegistrations(modelRuntime, (provider) => this._packageRegistrationChanged(provider));
       // pi also starts this pass itself, from every provider (un)registration and session bind, in its caller's context
       const refresh = modelRuntime.refresh.bind(modelRuntime);
       modelRuntime.refresh = (options) => outsidePins(() => refresh(options));
       const shaped = await loadAllowanceTransport(pi, subscriptionPluginDir(this._platform.paths.resourceRoot));
       this._allowanceUnavailable = shaped === undefined;
-      modelRuntime.registerProvider('anthropic', allowanceProvider(remote, await builtinAnthropicTransport(), shaped));
+      modelRuntime.registerProvider('anthropic', ownRegistration(allowanceProvider(remote, await builtinAnthropicTransport(), shaped)));
     }
     stripServerSideFallbacks(modelRuntime);
+    // every API of a routed built-in provider: a host's snapshot holds no built-in address, and this computer's sends every API
+    // to the provider-level one
+    routeRequests(modelRuntime, remote
+      ? pinnedBuiltinRoute({ routeOf: (clientId, provider) => this._relay?.routeOf(clientId, provider), apiBases: (provider) => this.builtinApiBases(provider), endpoint: (clientId) => remote.endpoint(clientId) })
+      : localBuiltinRoute(() => this._userModels.current, (provider) => this.builtinApiBases(provider), (provider) => this._builtinAddresses?.(provider) ?? new Set()));
+    if (remote) {
+      routeHostCredential(modelRuntime, {
+        routeOf: (clientId, provider) => this._relay?.routeOf(clientId, provider),
+        apiBases: (provider) => this.builtinApiBases(provider),
+        builtinAddresses: () => this._userModels.current?.builtinAddresses,
+        resolvedWithDeviceCredential,
+      });
+    }
+    bindStoredSecretsToOrigin(modelRuntime);
+    if (remote) this._currentModelPerRequest(modelRuntime);
     this._throwIfDisposed();
     this._adoptModelRuntime(modelRuntime);
+    if (remote) this._startRelay(remote, modelRuntime);
     for (const resolve of this._modelRuntimeWaiters) resolve(modelRuntime);
     this._modelRuntimeWaiters.clear();
     const userSettings = withSettingsPolicy(pi.SettingsManager.create(this._agentDir, this._agentDir, { linkPolicy: this._linkPolicy }));
@@ -1433,6 +2173,7 @@ export class PiRuntime {
     // Fires for a key changed in another window too, so that window's change reaches this runtime and its breakers.
     this._secretsListener = this._platform.secrets.onDidChange((key) => {
       if (keyProviderOfSecret(key)) void this.syncCustomProviders((k) => this._platform.secrets.get(k));
+      if (key.startsWith(USER_MODEL_SECRET_PREFIX) || key.startsWith(PI_PROVIDER_SECRET_PREFIX)) void this._queueUserModelsApplied();
     });
     // Before the auth.json watcher and before init resolves, which every OpenAI sign-in awaits.
     const keyChangeToPublish = await this._withOpenAICredentialSync(async () => {
@@ -1481,6 +2222,15 @@ export class PiRuntime {
     });
     this._setupUserWatchers();
     this._setupAuthWatcher();
+    await this._queueUserModelsApplied();
+    this._throwIfDisposed();
+    this._userModelsWatch?.dispose();
+    this._userModelsWatch = this._userModels.watch(this._platform.fileWatchers, () => {
+      void this._onModelsChain(async () => {
+        await this._reloadChangedModelsConfig();
+        await this._userModelsApplied();
+      });
+    });
     // Folder settings managers were created with the trust state of their creation; the project layer and the folder's
     // resources follow each later change, read per folder since a change's lists may not name every folder.
     this._trustListener?.dispose();
@@ -1800,26 +2550,68 @@ export class PiRuntime {
 
   /** pi's models store, where a networked catalog refresh saves what it fetched. */
   private _modelsStorePath(): string {
-    return path.join(this._agentDir, 'models-store.json');
+    return piModelsStorePathIn(this._agentDir);
   }
 
+  /** The snapshot pi loads in place of models.json; a remote engine's is a file of its own. */
   private _modelsPath(): string {
-    return path.join(this._agentDir, 'models.json');
+    return this._userModels.snapshotPath;
+  }
+
+  private _onModelsChain(step: () => Promise<void>): Promise<void> {
+    const run = this._modelsConfigReload.then(step);
+    this._modelsConfigReload = run.catch(() => undefined);
+    return run;
+  }
+
+  /** A user models step on the models chain; it joins one queued and not yet started, and runs nothing once a later-started step read past it. */
+  private _queueUserModelsApplied(): Promise<void> {
+    this._userModelsAsked++;
+    if (this._userModelsQueued) return this._userModelsQueued;
+    const queued = this._onModelsChain(() => {
+      this._userModelsQueued = null;
+      return this._userModelsCovered < this._userModelsAsked ? this._userModelsApplied() : Promise.resolve();
+    });
+    this._userModelsQueued = queued;
+    return queued;
   }
 
   /**
-   * Loads models.json into pi's model runtime again when its text changed since pi last loaded it, so a chat starts on the
-   * provider entries the file names then (docs/invariants.md "Agent auth store").
+   * Runs a Settings change of models.json and its secrets, then the same step as a chat start, all on the models chain, so no chat
+   * start syncs secrets between the change's snapshot write and its secret writes.
+   */
+  changeUserModels(change: () => Promise<void>): Promise<void> {
+    return this._onModelsChain(async () => {
+      await change();
+      await this._applyModelsFile();
+      await this._reloadChangedModelsConfig();
+      await this._userModelsApplied();
+    });
+  }
+
+  /**
+   * Validates models.json into the snapshot, then loads the snapshot into pi's model runtime again when its text changed since pi
+   * last loaded it, so a chat starts on the provider entries the file names then (docs/invariants.md "Agent auth store"). A call
+   * while one waits to start joins it, since that one reads the file after both asked.
    */
   reloadChangedModelsConfig(): Promise<void> {
-    const reload = this._modelsConfigReload.then(() => this._reloadChangedModelsConfig());
-    this._modelsConfigReload = reload.catch(() => undefined);
-    return reload;
+    if (this._modelsReloadQueued) return this._modelsReloadQueued;
+    const queued = this._onModelsChain(async () => {
+      this._modelsReloadQueued = null;
+      await this._applyModelsFile();
+      await this._reloadChangedModelsConfig();
+      await this._userModelsApplied();
+    });
+    this._modelsReloadQueued = queued;
+    return queued;
   }
 
   private async _reloadChangedModelsConfig(): Promise<void> {
     const modelRuntime = this._modelRuntime;
     if (!modelRuntime || this._disposed) return;
+    // before pi reloads the snapshot and the host's secrets apply: a relayed registration of an id the host's file now defines
+    // must not compose over that entry, and its unregister must not remove the overlay those secrets register
+    this._relay?.recompute();
     const text = await readModelsConfig(this._modelsPath(), this._linkPolicy, this._platform.notifications);
     // an unreadable file keeps what pi loaded, since pi's own read of it would fail too
     if (text === undefined || text === this._modelsConfigRead) return;
@@ -1830,21 +2622,30 @@ export class PiRuntime {
   }
 
   /**
-   * Re-discover extensions in every folder's loader and flush their provider registrations into the
+   * Re-discover extensions in every folder's loader and flush their provider and virtual model registrations into the
    * shared model runtime, without recreating services or disposing in-flight sessions, so a plugin swap
-   * does not tear down Team/btw/subagent conversations. No Damocles extension registers a native
-   * provider, so only the provider-config channel is flushed.
+   * does not tear down Team/btw/subagent conversations. The model lists follow once the flush is done.
    */
   private async _hotReloadExtensions(folders: readonly FolderRuntime[]): Promise<HotReloadResult> {
     const modelRuntime = this._modelRuntime;
     if (!modelRuntime) return { registered: new Map(), errors: [] };
+    // read before the reload replaces them: a package removed since registers nothing that would take its own back
+    const previous = folders.filter((f) => !f.disposed).map((f) => f.extensionRegistrations());
     for (const folder of folders) await folder.reloadBare();
     const loaded = folders.filter((f) => !f.disposed).map((f) => f.services.resourceLoader.getExtensions());
     // `registerProvider` merges over the previous registration, so a replaced plugin's fields would
     // survive; unregistering first gives cold-start parity. No await may separate the unregister loop
     // from the register loop, or the built-in provider would serve a request in between.
-    const names = new Set(loaded.flatMap((ext) => ext.runtime.pendingProviderRegistrations.map((p) => p.name)));
+    const names = new Set([
+      ...previous.flatMap((registrations) => registrations.providers),
+      ...loaded.flatMap((ext) => [
+        ...ext.runtime.pendingProviderRegistrations.map((p) => p.name),
+        ...ext.runtime.pendingNativeProviderRegistrations.map((p) => p.provider.id),
+      ]),
+    ]);
     for (const name of names) modelRuntime.unregisterProvider(name);
+    // pi's unregisterProvider leaves a provider's virtual models registered
+    for (const { provider, id } of previous.flatMap((registrations) => registrations.virtualModels)) modelRuntime.unregisterVirtualModel(provider, id);
     const registered = new Map<string, string>();
     for (const ext of loaded) {
       for (const { name, config, extensionPath } of ext.runtime.pendingProviderRegistrations) {
@@ -1856,6 +2657,24 @@ export class PiRuntime {
         }
       }
       ext.runtime.pendingProviderRegistrations = [];
+      for (const { provider, extensionPath } of ext.runtime.pendingNativeProviderRegistrations) {
+        try {
+          modelRuntime.registerNativeProvider(provider);
+          registered.set(provider.id, extensionPath);
+        } catch (err) {
+          log('[PiRuntime] native provider re-register failed (%s): %s', provider.id, describeAuthError(err));
+        }
+      }
+      ext.runtime.pendingNativeProviderRegistrations = [];
+      // after the providers, since a virtual model may sit beside the physical models of a provider registered above
+      for (const { definition } of ext.runtime.pendingVirtualModelRegistrations) {
+        try {
+          modelRuntime.registerVirtualModel(definition);
+        } catch (err) {
+          log('[PiRuntime] virtual model re-register failed (%s/%s): %s', definition.provider, definition.id, describeAuthError(err));
+        }
+      }
+      ext.runtime.pendingVirtualModelRegistrations = [];
     }
     const errors = loaded.flatMap((ext) => ext.errors);
     for (const { path: extPath, error } of errors) {
@@ -1865,6 +2684,7 @@ export class PiRuntime {
     const refreshed = await outsidePins(() => modelRuntime.refresh({ allowNetwork: false }));
     for (const [provider, err] of refreshed.errors) log('[PiRuntime] hot-reload refresh: provider %s failed: %s', provider, describeAuthError(err));
     if (refreshed.aborted) log('[PiRuntime] hot-reload refresh aborted before completing');
+    await this._queueUserModelsApplied();
     return { registered, errors };
   }
 
@@ -2006,16 +2826,28 @@ export class PiRuntime {
     }
   }
 
+  /** Whether `provider` is one of pi's other providers (no Accounts row) whose auth offers a sign-in; false before init. */
+  piProviderSignsIn(provider: string): boolean {
+    return this._modelRuntime !== null && piProviders(this._modelRuntime, this._builtinProviderIds).some((p) => p.id === provider && p.auth.oauth !== undefined);
+  }
+
+  /** Whether `provider` is one of pi's other providers (no Accounts row) whose auth takes an API key; false before init. */
+  piProviderTakesKey(provider: string): boolean {
+    return this._modelRuntime !== null && piProviders(this._modelRuntime, this._builtinProviderIds).some((p) => p.id === provider && p.auth.apiKey !== undefined);
+  }
+
   /**
-   * Sign in to a key provider with pi's OAuth flow, driven by `interaction`. pi's login keeps the runtime key Damocles
-   * applied, so the custom-provider sync that follows applies the precedence rule. pi's error text can carry an OAuth
-   * response, so a failure is rethrown for the caller to classify and never logged here.
+   * Sign in to a key provider, or to one of pi's other providers that offers a sign-in, with pi's OAuth flow, driven by
+   * `interaction`. pi's login keeps the runtime key Damocles applied, so the key syncs that follow apply the precedence rule.
+   * pi's error text can carry an OAuth response, so a failure is rethrown for the caller to classify and never logged here.
    */
-  async signInProvider(provider: SignInProviderId, interaction: AuthInteraction): Promise<void> {
+  async signInProvider(provider: SignInProviderId | PiProviderId, interaction: AuthInteraction): Promise<void> {
     this._refuseRemoteSignIn();
     await this.init();
     const modelRuntime = this._modelRuntime;
     if (!modelRuntime) throw new Error('PiRuntime.signInProvider: runtime not initialized');
+    const open = !isSignInProviderId(provider);
+    if (open && !this.piProviderSignsIn(provider)) throw new Error(`PiRuntime.signInProvider: ${provider} offers no sign-in`);
     if (this._signingIn.has(provider)) throw new Error(`A ${provider} sign-in is already running`);
     this._signingIn.add(provider);
     let signedIn = false;
@@ -2036,6 +2868,7 @@ export class PiRuntime {
       this._planModels = null;
       if (signedIn) this._accountChangeUnpublished = true;
       await this.syncCustomProviders((key) => this._platform.secrets.get(key));
+      if (open) await this._queueUserModelsApplied();
     }
     // The sync reports no change when no saved key was applied, so the minted key's catalog and breaker are refreshed here.
     if (signedIn && provider === 'openrouter') {
@@ -2044,12 +2877,17 @@ export class PiRuntime {
     }
   }
 
-  /** Remove a key provider's stored sign-in, never a stored key, then re-apply the saved key the sign-in outranked. */
-  async signOutProvider(provider: SignInProviderId): Promise<void> {
+  /**
+   * Remove the stored sign-in of a key provider, or of one of pi's other providers, never a stored key, then re-apply the saved
+   * key the sign-in outranked.
+   */
+  async signOutProvider(provider: SignInProviderId | PiProviderId): Promise<void> {
     this._refuseRemoteSignIn();
     await this.init();
     const modelRuntime = this._modelRuntime;
     if (!modelRuntime) throw new Error('PiRuntime.signOutProvider: runtime not initialized');
+    const open = !isSignInProviderId(provider);
+    if (open && !this.piProviderSignsIn(provider)) throw new Error(`PiRuntime.signOutProvider: ${provider} offers no sign-in`);
     const stored = readProviderSignIns(this._agentDir);
     if (stored === undefined) throw new Error('auth.json could not be read, so the sign-in was left in place');
     if (stored[provider]?.type === 'oauth') {
@@ -2067,6 +2905,7 @@ export class PiRuntime {
     this._planModels = null;
     this._accountChangeUnpublished = true;
     await this.syncCustomProviders((key) => this._platform.secrets.get(key));
+    if (open) await this._queueUserModelsApplied();
   }
 
   /**
@@ -2357,6 +3196,10 @@ export class PiRuntime {
     await this.init();
     const runtime = this._modelRuntime!;
     if (!runtime.getProvider(provider)) throw new Error(`pi knows no provider ${provider}`);
+    const relayed = this._relayedUserDefinition(provider);
+    if (relayed) return this._relayedAnswer(relayed);
+    // a definition of this computer's models.json that is not offered to hosts keeps its key here too
+    if (this._unrelayedUserId(provider)) return { type: 'none' };
     const credential = await this._brokeredCredential(provider);
     if (credential?.type !== 'oauth') return apiKeyAnswerOf(credential) ?? { type: 'none' };
     const held = force ? readAuthFile(this._agentDir)?.[provider] as { type?: unknown; expires?: unknown } | undefined : undefined;
@@ -2367,6 +3210,63 @@ export class PiRuntime {
     const stored = readAuthFile(this._agentDir)?.[provider];
     if (typeof stored !== 'object' || stored === null) throw new Error(`The ${provider} sign-in changed while it was read`);
     return oauthAnswerOf(stored as Record<string, unknown>, Date.now());
+  }
+
+  /** A provider of this computer's models.json under no built-in id whose definition the source does not offer to hosts. */
+  private _unrelayedUserId(provider: string): boolean {
+    const applied = this._userModels.current;
+    return !this._builtinProviderIds.has(provider) && applied !== undefined && ownEntry(applied.config.providers, provider) !== undefined && !this.relayedUserIds().has(provider);
+  }
+
+  /** This computer's core: the user provider a host may register from this computer's source, with its header names; undefined for any other id. */
+  private _relayedUserDefinition(provider: string): ClientModelsSource['definitions'][number] | undefined {
+    if (this._builtinProviderIds.has(provider)) return undefined;
+    return this._localSource().definitions.find((definition) => definition.id === provider && definition.builtinBaseUrl === undefined);
+  }
+
+  /** This computer's core: a built-in provider's gateway route as hosts are sent it, served at each routed API's own address. */
+  private _servedBuiltinRoute(provider: string): ServedDefinition | undefined {
+    if (!this._builtinProviderIds.has(provider)) return undefined;
+    const gateway = this._localSource().definitions.find((definition) => definition.id === provider && definition.builtinBaseUrl !== undefined)?.builtinBaseUrl;
+    if (gateway === undefined) return undefined;
+    const bases = this.builtinApiBases(provider);
+    if (bases === undefined) return undefined;
+    return { id: provider, baseUrl: gateway, api: bases.mainApi, location: { kind: 'direct' }, builtinBases: servedBuiltinBases(gateway, bases) };
+  }
+
+  /**
+   * The broker's answer for a relayed user provider: pi's key as this computer resolves it, its own stored or keyless
+   * placeholder key or a hand-written `$ENV` or `!command`, and each header value as `DAMOCLES_H_<n>`, bound to the digest of
+   * the same definition object whose header names it indexes.
+   */
+  private _relayedAnswer(definition: ClientModelsSource['definitions'][number]): Promise<BrokerAnswer> {
+    return relayedCredentialAnswer(this._relayedAnswerInputs(definition));
+  }
+
+  /** The key and configured headers this computer adds to a host's routed request for a definition, in place of its token. */
+  private async _relayedServedCredential(definition: ClientModelsSource['definitions'][number]): Promise<ServedCredential | undefined> {
+    const credential = await relayedCredential(this._relayedAnswerInputs(definition));
+    if (credential === undefined) return undefined;
+    const headers = definition.headerNames.flatMap((name, index): [string, string][] => {
+      const value = credential.headers[index];
+      return value === undefined ? [] : [[name, value]];
+    });
+    return { key: credential.key, headers };
+  }
+
+  private _relayedAnswerInputs(definition: ClientModelsSource['definitions'][number]): Parameters<typeof relayedCredential>[0] {
+    const runtime = this._modelRuntime!;
+    const applied = this._userModels.current;
+    const entry = applied?.sidecar ? ownEntry(applied.sidecar.providers, definition.id) : undefined;
+    const provider = applied ? ownEntry(applied.config.providers, definition.id) : undefined;
+    return {
+      providerId: definition.id,
+      headerNames: definition.headerNames,
+      digest: definition.digest,
+      storedHeaderNames: entry !== undefined && secretsBoundTo(entry, provider) ? entry.secretHeaderNames : [],
+      auth: () => runtime.getAuth(definition.id),
+      secret: (key) => this._platform.secrets.get(key),
+    };
   }
 
   /**
@@ -2406,7 +3306,18 @@ export class PiRuntime {
     const providers: Record<string, HeldAuthEntry> = {};
     const flatFee = this.flatFeeKeyProviders();
     const claudeAllowance = this.getClaudeAuthStatus().mode === 'allowance';
+    const relayed = this.relayedUserIds();
     for (const { id } of runtime.getProviders()) {
+      if (this._unrelayedUserId(id)) continue;
+      if (relayed.has(id)) {
+        // a relayed user provider's key is pi's request auth here, a hand-written `$ENV` or `!command` included, checked without running it
+        const hasKey = await runtime.checkAuth(id).then((check) => check !== undefined, (err: unknown) => {
+          log('[PiRuntime] checking the credential of %s for remote hosts failed: %s', id, describeAuthError(err));
+          return false;
+        });
+        providers[id] = { type: hasKey ? 'api_key' : 'none', hasKey, flatFee: false };
+        continue;
+      }
       const stored = file?.[id] as { type?: unknown; expires?: unknown; availableModelIds?: unknown } | undefined;
       const plan = stored?.type === 'oauth' ? planModelIdsOf(stored.availableModelIds) : undefined;
       const type = stored?.type === 'oauth' ? 'oauth' : (listed.get(id) ?? 'none');
@@ -2788,7 +3699,7 @@ export class PiRuntime {
   private _resolveBackgroundModel(): SubCallModel | null {
     const registry = this.modelLookup;
     if (!registry || this._folders.size === 0) return null;
-    return resolveBackgroundModel(registry, this._platform.settings, this.getOpenAIAuthStatus(), this.preferOpenAIApiKey());
+    return resolveBackgroundModel(registry, this._platform.settings, this.getOpenAIAuthStatus(), this.preferOpenAIApiKey(), this._userModelInfos);
   }
 
   /** The one place a structured sub-call's model is chosen by purpose: the judging jobs follow the Memory judge, the rest the Background model. */
@@ -2853,7 +3764,7 @@ export class PiRuntime {
     const effort = clamp ? clamp(model, level) : model.reasoning ? level : 'off';
     // The API key and ChatGPT share `openai`, so the provider alone does not name the credential; the rule does.
     const dollarBilled = piModelDollarBilled(model, {
-      supportedModels: piSupportedModels(),
+      modelInfo: (value) => this.modelInfoFor(value),
       claudeAuthMode: this.getClaudeAuthStatus().mode,
       openai: this.getOpenAIAuthStatus(),
       preferApiKey: this.preferOpenAIApiKey(),
@@ -2969,7 +3880,7 @@ export class PiRuntime {
     const registry = this._modelRuntime;
     const settings = this._platform.settings;
     const choice = migrateLegacyModelValue(settings.get<string>(MEMORY_JUDGE_SETTING, ''));
-    if (!isKnownMemoryJudgeChoice(choice)) return { kind: 'none', forced: { choice, reason: 'unrecognized' } };
+    if (!isKnownMemoryJudgeChoice(choice, this._userModelInfos)) return { kind: 'none', forced: { choice, reason: 'unrecognized' } };
     const models = this._folders.size > 0 ? this.modelLookup : null;
     const classifierOf = (ref: ClassifierModelRef) => registry?.getModelOfType('classifier', ref.provider, ref.id);
     if (choice === '') {
@@ -2991,7 +3902,7 @@ export class PiRuntime {
       return model ? { kind: 'classifier', ref, model, fallback: null } : { kind: 'none', forced: { choice, reason: 'not-in-catalog' } };
     }
     if (!models) return { kind: 'none', forced: { choice, reason: 'signed-out' } };
-    const picked = resolvePickedModel(choice, settings.get<string>(MEMORY_JUDGE_EFFORT_SETTING, ''), models, openai.status, openai.preferApiKey);
+    const picked = resolvePickedModel(choice, settings.get<string>(MEMORY_JUDGE_EFFORT_SETTING, ''), models, openai.status, openai.preferApiKey, this._userModelInfos);
     return 'unavailable' in picked ? { kind: 'none', forced: { choice, reason: picked.unavailable } } : { kind: 'model', ...picked };
   }
 
@@ -3103,6 +4014,7 @@ export class PiRuntime {
     const pending = [...this._folderPromises.values()];
     this._folderPromises.clear();
     this._folders.clear();
+    for (const key of [...this._linkTracks.keys()]) this._untrackLinks(key);
     for (const creation of pending) {
       let folder: FolderRuntime;
       try {
@@ -3136,7 +4048,10 @@ export class PiRuntime {
       log('[PiRuntime] Removing saved MCP outputs failed: %O', err);
     }
     this._modelRuntime = null;
+    setPiProviderLookup();
+    setEndpointHostLookup();
     this._hostOwnAuth = null;
+    this._packageRegistrations = null;
     this._userSettings = null;
     this._initPromise = null;
   }
@@ -3145,6 +4060,12 @@ export class PiRuntime {
   private _releaseInputs(): void {
     this._broker?.dispose();
     this._broker = null;
+    this._relayGate?.dispose();
+    this._relayGate = null;
+    this._relay?.dispose();
+    this._relay = null;
+    this._endpointServe?.dispose();
+    this._endpointServe = null;
     this._openaiKeyListener?.dispose();
     this._openaiKeyListener = null;
     this._preferSettingsListener?.dispose();
@@ -3161,6 +4082,8 @@ export class PiRuntime {
     this._userTargets = null;
     this._authWatch?.dispose();
     this._authWatch = null;
+    this._userModelsWatch?.dispose();
+    this._userModelsWatch = null;
     this._classifierBreakers.dispose();
     this._secretsListener?.dispose();
     this._secretsListener = null;

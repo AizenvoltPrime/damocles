@@ -5,7 +5,7 @@ import type { FileIconTheme } from '../local-services/desktop-configuration';
 import type { ChatConnection, HostRemoved } from '../../shared/host-connection';
 import type { HostColor } from '../../shared/host-colors';
 import type { HostAttention } from './shell-channels';
-import type { HostUpdate } from '../../shared/host-update';
+import type { AppOutdated, HostUpdate } from '../../shared/host-update';
 
 export type ThemeKind = 'dark' | 'light';
 
@@ -50,8 +50,14 @@ export const PANEL_HOST_ACTIONS: readonly PanelHostAction[] = ['reconnect', 'sig
 
 export type { ChatConnection as PanelConnection, HeldMessage as PanelQueuedMessage, HeldMessageAction as PanelQueueAction } from '../../shared/host-connection';
 
-// Every saved host's name and color by host id, as this computer's host store keeps them.
-export type PanelHostNames = Readonly<Record<string, { readonly name: string; readonly color?: HostColor }>>;
+// Every saved host's name and color by host id, as this computer's host store keeps them, with what its banners say while it is away.
+export type PanelHostNames = Readonly<Record<string, {
+  readonly name: string;
+  readonly color?: HostColor;
+  readonly removed?: HostRemoved;
+  readonly appOutdated?: AppOutdated;
+  readonly canCheckForUpdates?: true;
+}>>;
 
 // Answer to the synchronous init request the preload sends once at load.
 export interface PanelInit {
@@ -63,7 +69,7 @@ export interface PanelInit {
   readonly offline?: { readonly hostId: string; readonly hostName: string };
   // present only for a chat of a remote core: its connection and held messages, which PANEL_CHANNELS.connection updates
   readonly connection?: ChatConnection;
-  // present only for a chat of this computer's core, whose /stats rows and MCP rows may name a host by id
+  // present for every chat: /stats and MCP rows, and the model picker's endpoint hosts, name a host by id
   readonly hostNames?: PanelHostNames;
 }
 
@@ -82,8 +88,10 @@ export const PANEL_CHANNELS = {
   themeApplied: 'damocles:panel:theme-applied',
   // main → renderer, PanelHostLabel after the chat's host was renamed, recolored, went away or came back
   host: 'damocles:panel:host',
-  // renderer → main, a PanelHostAction on the page's own host
+  // renderer → main, a PanelHostAction on the page's own host; checkForUpdates, the app's own, from any chat page
   hostAction: 'damocles:panel:host-action',
+  // renderer → main, invoke { hostId }: a chat page's Connect on a saved host, answered with the attempt's HostActionResult
+  connectHost: 'damocles:panel:connect-host',
   // renderer → main, invoke { anchor }: the composer's locked YOLO asks to allow YOLO on the page's own host, anchor in page
   // CSS pixels, from a click or key main observed in the shown chat; answers whether the host allows YOLO now, rejects a refusal
   allowYolo: 'damocles:panel:allow-yolo',
@@ -91,7 +99,7 @@ export const PANEL_CHANNELS = {
   connection: 'damocles:panel:connection',
   // renderer → main, a PanelQueueAction on one of the page's held messages
   queueAction: 'damocles:panel:queue-action',
-  // main → renderer, PanelHostNames after a host was added, renamed, recolored or forgotten; this computer's chats only
+  // main → renderer, PanelHostNames after a host was added, renamed, recolored, forgotten, removed or found too new; every chat
   hostNames: 'damocles:panel:host-names',
   // renderer → main, boolean: a chat page shows a modal layer, whose scrim the shell's chat gutter continues
   modal: 'damocles:panel:modal',

@@ -17,7 +17,7 @@ import { connectAnswering, secretPrompt } from './support/host-settings-ui';
 import { addHost, dropConnection, exitControlMaster, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { chatShowing, closeRemoteDialog, exited, requestQuit, stubOAuth, targetCoreLog, targetSessions } from './support/remote-runs';
 import { secondDevice } from './support/second-device';
-import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { newRemoteChat, routeToStub, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
 // pi's ls, read-only, so the turn's second model request follows without a prompt
@@ -48,7 +48,7 @@ const bearers = (stub: OpenAIStub, account: string): number => stub.requests.fil
 test('with this computer offline when the quit dialog opens, the row shows how long its token stays valid; online, Keep running pushes a fresh token before the app exits', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     const env = { env: remoteEnv(ssh, mirror) };
@@ -91,7 +91,7 @@ test('with this computer offline when the quit dialog opens, the row shows how l
 test('offline when the quit dialog opens, Keep running leaves the run on the token the row showed, and it waits with Sign-in needed once that token expires', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     const env = { env: remoteEnv(ssh, mirror) };
@@ -136,7 +136,7 @@ test('offline when the quit dialog opens, Keep running leaves the run on the tok
 test('a token that expires while the app is closed makes the turn wait for its device, and that device attaching again resumes it', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     const env = { env: remoteEnv(ssh, mirror) };
@@ -178,12 +178,13 @@ test('a token that expires while the app is closed makes the turn wait for its d
 test('another attached device shows Sign-in needed with Continue with my sign-in, and only that click moves the turn to its own token', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }, testInfo) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   const other = await secondDevice(fixture, 'prod-1', mirror);
   let failure: unknown;
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     writeUserSettings(other.home, { 'damocles.model': STUB_MODEL_ID });
+    routeToStub(other.home, stub);
     const first = await launch({ env: remoteEnv(ssh, mirror) });
     await stubOAuth(first.app, 'alice', 60_000);
     const { key } = await connect(first.app);
@@ -240,7 +241,7 @@ test('a host that asks its password again after a drop shows Sign in on the chat
   const password = newPassword();
   await usePasswords(fixture, { dev: password });
   const asks = "dev@127.0.0.1's password:";
-  const stub = await startTargetStub(home, fixture, 'dev', false);
+  const stub = await startTargetStub(home, fixture, 'dev', 'route');
   try {
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID });
     const { app } = await launch({ env: remoteEnv(ssh, mirror) });

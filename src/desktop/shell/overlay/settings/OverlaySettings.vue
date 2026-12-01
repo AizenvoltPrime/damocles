@@ -9,7 +9,13 @@ import SettingsModal, { type SettingsFooter } from '@/components/settings/Settin
 import ExtensionUiDialog from '@/components/ExtensionUiDialog.vue';
 import { Button } from '@/components/ui/button';
 import { BANNER_TONE } from '@/components/banner-tone';
-import { provideAllowHostYolo, type AllowHostYolo } from '@/components/settings/settings-view';
+import { provideAllowHostYolo, provideSettingsHostStates, type AllowHostYolo, type SettingsHostState } from '@/components/settings/settings-view';
+import type { HostRemoved } from '@shared/host-connection';
+import type { AppOutdated } from '@shared/host-update';
+import { lazyModelsJsonEditor, provideModelsJsonEditor } from '@/components/settings/models/models-json-editor';
+import { provideScopeHost, type ScopeHostAction, type ScopeHostAway } from '@/components/settings/models/scope-host';
+import { provideAttachmentGeneration } from '@/components/settings/attachment-generation';
+import { useHostConnection } from '@/composables/useHostConnection';
 import { MCP_HOST_SERVERS_ROW, NO_HOST_SETTINGS, type HostSettings, type HostSettingsSection, type SettingsScopeView } from '@/components/settings/settings-rows';
 import { useSettingWritesStore } from '@/components/settings/settings-writes';
 import { settingsViewHandlers, type SettingsHandlerContext, type SettingsViewHandlers } from '@/composables/message-handler/handlers/settings-handlers';
@@ -20,9 +26,10 @@ import { useVoiceJarvisStore } from '@/stores/useVoiceJarvisStore';
 import { acceleratorLabel } from '@shared/accelerator';
 import { KEEP_CHANGES_MS } from '@shared/themes/agent';
 import {
-  TOGGLE_WALLPAPERS_ACCELERATOR, type DamoclesOverlayApi, type OverlaySettingsAway, type OverlaySettingsAwayState, type OverlaySettingsPage, type OverlaySettingsScope, type OverlaySettingsScopes,
+  TOGGLE_WALLPAPERS_ACCELERATOR, type DamoclesOverlayApi, type OverlaySettingsAway, type OverlaySettingsAwayState, type OverlaySettingsHostNames, type OverlaySettingsPage, type OverlaySettingsScope, type OverlaySettingsScopes,
 } from '../../../preload/overlay-channels';
-import { ran } from '../popup-answer';
+import { answerOf, ran } from '../popup-answer';
+import { failureMessage } from '../connect-text';
 import SettingsScopeTabs from './SettingsScopeTabs.vue';
 import AboutSection from './AboutSection.vue';
 import AppearanceSection from './AppearanceSection.vue';
@@ -153,6 +160,7 @@ const props = defineProps<{
   forgeServer?: string | undefined;
   forgeSignIn?: boolean | undefined;
   forgeAccount?: string | undefined;
+  subPage?: string | undefined;
   scopes?: OverlaySettingsScopes | undefined;
 }>();
 
@@ -426,10 +434,39 @@ const pending = ref<OverlaySettingsScope | undefined>();
 const failed = ref<OverlaySettingsScope | undefined>();
 // the host or Project tab shown waits for its host's core: its page stays, inert, until main attaches it again
 const away = shallowRef<OverlaySettingsAwayState | undefined>();
-const awayState = computed((): OverlaySettingsAway | undefined => away.value?.state);
+// The host tab clicked while its host is not connected, which main cannot attach: shown with the host's state, with the
+// User tab's attachment kept, until the host connects or another tab is clicked.
+const localHostTab = ref(false);
+// The host as the main window shows it (docs/invariants.md "Desktop host"): a drop shorter than OFFLINE_GRACE_MS shows nothing.
+const hostView = useHostConnection(() => {
+  const host = scopes.value?.host;
+  return host && { hostId: host.hostId, connected: host.connected, reconnect: host.reconnect, attention: host.attention };
+});
+type HostAway = 'reconnecting' | 'signIn' | 'failed' | 'offline';
+const hostAway = computed((): HostAway | undefined => {
+  const host = scopes.value?.host;
+  if (!host) return undefined;
+  const kind = hostView.kind.value;
+  if (kind !== undefined && kind !== 'reconnected') return kind;
+  // an attempt the reconnect loop does not run
+  return !host.connected && host.reconnect === undefined && host.attention === undefined ? 'reconnecting' : undefined;
+});
+// Main's wait follows the raw phase, so a wait the host's connection explains shows only once the host shows away.
+const CONNECTION_AWAY: ReadonlySet<OverlaySettingsAway> = new Set(['reconnecting', 'signIn', 'failed', 'offline']);
+const shownAway = computed((): OverlaySettingsAwayState | undefined => {
+  const waiting = away.value;
+  const inGrace = scopes.value?.host.reconnect !== undefined && hostView.shown.value === undefined;
+  if (waiting && !(inGrace && CONNECTION_AWAY.has(waiting.state))) return waiting;
+  return localHostTab.value && hostAway.value ? { state: hostAway.value } : undefined;
+});
+const awayState = computed((): OverlaySettingsAway | undefined => shownAway.value?.state);
 // A click during the wait leaves the waiting tab selected and its page mounted until main answers it.
 const shownPending = computed(() => (awayState.value === undefined ? pending.value : undefined));
-const shownScope = computed(() => (scopes.value === undefined ? undefined : shownPending.value ?? scopes.value.active));
+const shownScope = computed(() => (scopes.value === undefined ? undefined : shownPending.value ?? (localHostTab.value ? 'machine' : scopes.value.active)));
+// The host tab's Models & accounts shows the block that connects its host instead of the waiting page; a
+// reconnect or a sign-in keeps the page, under main's banner.
+const hostListAway = computed(() => shownScope.value === 'machine'
+  && (localHostTab.value || awayState.value === 'offline' || awayState.value === 'failed'));
 
 function tabName(scope: OverlaySettingsScope): string {
   if (scope === 'machine') return scopes.value?.host.name ?? '';
@@ -441,29 +478,74 @@ const AWAY_ICONS = { reconnecting: RefreshCw, signIn: KeyRound, failed: Triangle
 const AWAY_MOTION: Partial<Record<OverlaySettingsAway, string>> = { reconnecting: 'd-pulsing', restarting: 'd-spinning' };
 // danger asks for the user; warning heals by itself
 const awayTone = computed(() => {
-  if (awayState.value === 'switchOffered') return BANNER_TONE.info;
+  if (awayState.value === 'switchOffered' || outdated.value) return BANNER_TONE.info;
   return BANNER_TONE[awayState.value === 'halted' || awayState.value === 'failed' ? 'danger' : 'warning'];
 });
 // Reconnecting and restarting end by themselves, so their banner offers nothing to do.
 const offersActions = computed(() => awayState.value !== undefined && awayState.value !== 'reconnecting' && awayState.value !== 'restarting');
+// This app too old for the host, which only an update mends; a removed server, which only the user's Connect installs again.
+const outdated = computed(() => {
+  const host = scopes.value?.host;
+  return host && !host.connected ? host.appOutdated : undefined;
+});
+// the words of the update banner and the removal notice; main sends either fact only while the host is not connected
+function awayWords(host: { readonly name: string; readonly appOutdated?: AppOutdated; readonly removed?: HostRemoved }): SettingsHostState['away'] {
+  const update = host.appOutdated;
+  if (update) return { kind: 'appOutdated', text: t(update.outdated === 'floor' ? 'hostUpdate.appOutdatedFloor' : 'hostUpdate.appOutdated', { host: host.name, from: update.serverVersion }) };
+  const removed = host.removed;
+  if (removed) return { kind: 'removed', text: removed.by !== undefined ? t('remote.removed.by', { host: host.name, device: removed.by }) : t('remote.removed.found', { host: host.name }) };
+  return undefined;
+}
+const scopeHostAway = computed(() => {
+  const host = scopes.value?.host;
+  return host && !host.connected ? awayWords(host) : undefined;
+});
+const outdatedText = computed(() => (scopeHostAway.value?.kind === 'appOutdated' ? scopeHostAway.value.text : undefined));
+function removedText(): string | undefined {
+  return scopeHostAway.value?.kind === 'removed' ? scopeHostAway.value.text : undefined;
+}
+// This computer's saved hosts, which main sends once the modal shows.
+const hostNames = shallowRef<OverlaySettingsHostNames>({});
+// A model row's host as the Connect block words it: the scope host from its own facts, any other from main's saved hosts.
+provideSettingsHostStates((hostId) => {
+  const scope = scopes.value?.host;
+  if (scope && (hostId === undefined || hostId === scope.hostId)) return { name: scope.name, away: scopeHostAway.value };
+  const saved = hostId === undefined || !Object.hasOwn(hostNames.value, hostId) ? undefined : hostNames.value[hostId];
+  return saved && { name: saved.name, away: awayWords(saved) };
+});
+
 // the words the chat's connection banner, the editor's offline placeholder, the title bar's engine pill and the update banner
 // use for the same states
-const awayText = computed(() => {
+function connectionText(state: HostAway): string {
   const name = scopes.value?.host.name ?? '';
-  const current = away.value;
-  switch (current?.state) {
+  if (outdatedText.value) return outdatedText.value;
+  const removed = state === 'offline' || state === 'failed' ? removedText() : undefined;
+  if (removed !== undefined) return removed;
+  switch (state) {
     case 'reconnecting': return t('remote.banner.reconnecting', { name });
     case 'signIn': return t('remote.banner.signIn', { name });
     case 'failed': return t('remote.banner.announce.failed', { name });
     case 'offline': return t('remote.editor.offline', { name });
+  }
+}
+const awayText = computed(() => {
+  const name = scopes.value?.host.name ?? '';
+  const current = shownAway.value;
+  if (current === undefined) return '';
+  switch (current.state) {
     case 'switchOffered': return t('hostUpdate.settingsRunning', current.update.runningAgents, { named: { host: name, count: current.update.runningAgents, version: current.update.serverVersion } });
     case 'restarting': return t('engine.hostRestarting', { host: name });
     case 'halted': return t('engine.hostStopped', { host: name });
-    default: return '';
+    default: return connectionText(current.state);
   }
 });
 // Switch now can stop running agents, so the choice stays on the update banner the user sees once Settings close.
 const awayHint = computed(() => (awayState.value === 'switchOffered' ? t('settingsScope.switchOnBanner') : ''));
+// The Connect block counts down to the next attempt as the shell's banner does; the live region above never counts.
+const blockText = computed(() => {
+  const seconds = hostView.seconds.value;
+  return awayState.value === 'reconnecting' && !outdated.value && seconds !== undefined && seconds > 0 ? t('remote.banner.reconnectingIn', { name: scopes.value?.host.name ?? '', seconds }) : awayText.value;
+});
 
 // The desktop app's own settings are this computer's, so only the User tab lists them.
 const DESKTOP = computed((): HostSettings => (shownScope.value === undefined || shownScope.value === 'user' ? DESKTOP_SETTINGS.value : NO_HOST_SETTINGS));
@@ -482,6 +564,8 @@ const scopeView = computed((): SettingsScopeView | undefined => {
   if (current === undefined || tab === undefined) return undefined;
   const writable = settingsStore.writableKeys;
   const hidden = tab === 'user' ? {} : { hidden: USER_TAB_SECTIONS };
+  // the page belongs to the User tab's core, so it lists none of its rows: Models & accounts offers Connect
+  if (localHostTab.value) return { listed: (meta) => meta.section === 'accounts', ...hidden };
   if (shownPending.value !== undefined || (tab !== 'user' && writable === undefined)) {
     return { listed: () => false, loading: t('settingsScope.loading', { tab: tabName(tab) }), ...hidden };
   }
@@ -501,6 +585,8 @@ const scopeView = computed((): SettingsScopeView | undefined => {
 const footer = computed((): SettingsFooter => {
   const current = scopes.value;
   if (current === undefined) return { kind: 'settingsFiles' };
+  // the files open through the attached core, so a tab shown without its attach offers none
+  if (shownScope.value !== current.active) return { kind: 'settingsFiles', files: [] };
   if (current.active === 'machine') return { kind: 'settingsFiles', files: [{ scope: 'user', label: t('settingsScope.editHostFile', { host: current.host.name }) }] };
   return { kind: 'settingsFiles', files: current.active === 'user' ? [{ scope: 'user' }] : [{ scope: 'project' }, { scope: 'local' }] };
 });
@@ -508,8 +594,23 @@ const footer = computed((): SettingsFooter => {
 // A click while another waits for main supersedes it: main attaches them in order, and only the last click's answer counts.
 let lastClick = 0;
 async function selectScope(scope: OverlaySettingsScope): Promise<void> {
+  // another tab replaces the page, which asks first about unsaved work
+  if (scopes.value && scope !== shownScope.value && modal.value && !(await modal.value.confirmLeave())) return;
   const current = scopes.value;
-  if (!current || pending.value === scope || (pending.value === undefined && current.active === scope)) return;
+  if (!current) return;
+  // main cannot attach the tab of a host that is not connected, so its Connect block shows over the attached tab
+  const offlineHost = scope === 'machine' && current.active !== 'machine' && hostAway.value !== undefined;
+  if (pending.value === undefined && (offlineHost || localHostTab.value)) {
+    lastClick++;
+    failed.value = undefined;
+    localHostTab.value = offlineHost;
+    if (offlineHost || current.active === scope) return;
+  }
+  if (pending.value === scope || (pending.value === undefined && current.active === scope)) return;
+  await attachScope(scope);
+}
+
+async function attachScope(scope: OverlaySettingsScope): Promise<void> {
   const click = ++lastClick;
   pending.value = scope;
   failed.value = undefined;
@@ -522,6 +623,76 @@ async function selectScope(scope: OverlaySettingsScope): Promise<void> {
     if (click === lastClick) pending.value = undefined;
   }
 }
+
+// The host tab shown without an attach attaches once its host connects, by its Connect or any other way.
+watch(() => scopes.value?.host.connected === true && hostAway.value === undefined, (connected) => {
+  if (!connected || !localHostTab.value) return;
+  localHostTab.value = false;
+  void attachScope('machine');
+});
+
+// The log opens as editor tabs behind the modal, so the modal makes way for them.
+async function showHostLog(hostId: string): Promise<void> {
+  if (modal.value && !(await modal.value.confirmLeave())) return;
+  if (await ran(props.api.showHostLog(hostId))) modal.value?.close();
+}
+
+// the app's own updater, as the host's update banner runs it
+async function checkForUpdates(hostId: string): Promise<void> {
+  await ran(props.api.hostUpdateAction(hostId, 'checkForUpdates'));
+}
+
+// Edit host is the host's own row in Remote hosts, which only the User tab lists.
+async function editHost(hostId: string): Promise<void> {
+  await selectScope('user');
+  if (scopes.value?.active !== 'user' || shownScope.value !== 'user') return;
+  target.value = { section: 'remoteHosts', host: hostId };
+}
+
+// The Connect block's words and actions for the host's state: main's, as its banners show them.
+const blockAway = computed((): ScopeHostAway | undefined => {
+  const state = awayState.value;
+  if (state === undefined || !CONNECTION_AWAY.has(state)) return undefined;
+  const kind = state as HostAway;
+  const host = scopes.value?.host;
+  const actions: ScopeHostAction[] = [];
+  const hostId = host?.hostId;
+  if (outdated.value) {
+    if (hostId !== undefined && host?.canCheckForUpdates) actions.push({ id: 'checkForUpdates', label: t('hostUpdate.checkUpdates'), run: () => checkForUpdates(hostId) });
+    return { kind: 'appOutdated', text: blockText.value, actions };
+  }
+  if (kind === 'signIn' && host) actions.push({ id: 'signIn', label: t('remote.banner.signInAction', { name: host.name }), run: signIn });
+  if (kind === 'failed' && hostId !== undefined) {
+    actions.push({ id: 'showLog', label: t('remote.banner.showLog'), run: () => showHostLog(hostId) });
+    actions.push({ id: 'editHost', label: t('remote.banner.editHost'), run: () => editHost(hostId) });
+  }
+  return { kind, text: blockText.value, actions };
+});
+
+// Connect, Update and Add to <host> on the remote chat's host, which main runs; a closed answer means the modal is leaving.
+provideScopeHost({
+  available: () => scopes.value !== undefined,
+  hostId: () => scopes.value?.host.hostId,
+  connected: () => hostAway.value === undefined,
+  needsUpdate: () => scopes.value?.host.needsUpdate === true,
+  outdated: () => outdated.value !== undefined,
+  disconnected: () => hostListAway.value,
+  away: () => blockAway.value,
+  async connect() {
+    const answer = await answerOf(props.api.connectScopeHost());
+    // the host tab shown without an attach attaches now; one that waited re-attaches by itself
+    if (answer?.ok === true && localHostTab.value) {
+      localHostTab.value = false;
+      await attachScope('machine');
+    }
+    // a failed attempt's code is worded as the Connect dialog words it, in the language shown when it renders
+    if (answer?.failure) return { ok: false, error: failureMessage(answer.failure, scopes.value?.host.name ?? '') };
+    return answer;
+  },
+  update: () => answerOf(props.api.updateScopeHost()),
+  addToHost: (provider) => answerOf(props.api.addToScopeHost(provider)),
+});
+provideAttachmentGeneration(attachment);
 
 // Show User settings leaves with its banner, so focus moves to the tab it opened.
 async function showUser(): Promise<void> {
@@ -561,6 +732,7 @@ const target = shallowRef<SettingsTarget>({
   ...(props.forgeServer !== undefined ? { forgeServer: props.forgeServer } : {}),
   ...(props.forgeSignIn !== undefined ? { forgeSignIn: props.forgeSignIn } : {}),
   ...(props.forgeAccount !== undefined ? { forgeAccount: props.forgeAccount } : {}),
+  ...(props.subPage !== undefined ? { subPage: props.subPage } : {}),
 });
 
 function dispatch(message: ExtensionToWebviewMessage): void {
@@ -590,6 +762,7 @@ attach(props.generation, props.page);
 stops.push(props.bridge.onMessage(dispatch));
 stops.push(props.api.onSettingsAttached(({ generation, page, scopes: next }) => {
   scopes.value = next;
+  localHostTab.value = false;
   // a re-attach of the previous tab follows a failed switch, which stays reported
   if (next === undefined || next.active === failed.value) failed.value = undefined;
   attach(generation, page);
@@ -599,6 +772,7 @@ stops.push(props.api.onSettingsTarget((next) => (target.value = next)));
 stops.push(props.api.onSettingsScopeHost((host) => {
   if (scopes.value) scopes.value = { ...scopes.value, host };
 }));
+stops.push(props.api.onSettingsHostNames((next) => (hostNames.value = next)));
 stops.push(props.api.onSettingsAway((next) => {
   // a tab that failed to open during the wait can be tried again once the wait ended
   if (next === null && away.value !== undefined) failed.value = undefined;
@@ -611,19 +785,35 @@ onBeforeUnmount(() => {
 });
 
 function editSettingsFile(scope: SettingsFileScope, key?: string): void {
-  props.bridge.postMessage({ type: 'openSettingsFileInChat', scope, ...(key === undefined ? {} : { key }) });
-  modal.value?.close();
+  modal.value?.leaveThen(() => {
+    props.bridge.postMessage({ type: 'openSettingsFileInChat', scope, ...(key === undefined ? {} : { key }) });
+    modal.value?.close();
+  });
 }
 provide(EDIT_SETTINGS_FILE, editSettingsFile);
 provide(REMOTE_HOSTS_TARGET, computed(() => target.value.host));
+// Monaco loads only when the models.json page first opens.
+provideModelsJsonEditor(lazyModelsJsonEditor(() => import('./ModelsJsonMonaco.vue')));
 const allowHostYolo: AllowHostYolo = async (anchor) => {
   const answer = await props.api.allowHostYolo({ x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height });
   return answer.ok && answer.value;
 };
 // follows each attach: a tab of a host main never asks about (no saved record) gets none
-provideAllowHostYolo(() => (scopes.value?.host.canAllowYolo ? allowHostYolo : undefined));
+provideAllowHostYolo(() => (scopes.value?.host.hostId !== undefined ? allowHostYolo : undefined));
 
 const modal = ref<InstanceType<typeof SettingsModal> | null>(null);
+
+// Main ends or re-attaches the modal only after the page answered for its unsaved edits, as the modal's own ways out do.
+watch(() => modal.value?.dirty() === true, (dirty) => props.api.setSettingsDirty(dirty));
+stops.push(props.api.onSettingsLeaveAsked((askId) => {
+  // a close or quit waits for the user's answer only once the page said it took the question
+  props.api.takeSettingsLeave(askId);
+  const asked = modal.value ? modal.value.confirmLeave() : Promise.resolve(true);
+  asked.then((leave) => props.api.answerSettingsLeave(askId, leave), (error: unknown) => {
+    console.error('[settings] asking about unsaved edits failed', error);
+    props.api.answerSettingsLeave(askId, false);
+  });
+}));
 </script>
 
 <template>
@@ -633,10 +823,11 @@ const modal = ref<InstanceType<typeof SettingsModal> | null>(null);
     :attachment="attachment"
     :scope-view="scopeView"
     :chat-host="scopes && scopes.active !== 'user' ? scopes.host.name : undefined"
-    :machine-host="scopes?.active === 'machine' ? scopes.host : undefined"
+    :machine-host="shownScope === 'machine' ? scopes!.host : undefined"
     :host="DESKTOP"
     :footer="footer"
     :busy="awayState !== undefined"
+    :away-section="hostListAway ? 'accounts' : undefined"
     backdrop="dim"
     :target="target"
     @closed="emit('closed')"
@@ -649,12 +840,15 @@ const modal = ref<InstanceType<typeof SettingsModal> | null>(null);
       <SettingsScopeTabs
         :scopes="scopes"
         :pending="shownPending"
+        :selected="localHostTab ? 'machine' : undefined"
+        :host-away="hostAway"
+        :host-away-text="hostAway ? connectionText(hostAway) : undefined"
         @select="selectScope"
       />
     </template>
     <template
       v-if="scopes"
-      #away
+      #away="{ section: awaySection }"
     >
       <!-- text only and always mounted, so a screen reader hears each state once and never the button -->
       <p
@@ -665,18 +859,19 @@ const modal = ref<InstanceType<typeof SettingsModal> | null>(null);
         {{ awayText }} {{ awayHint }}
       </p>
       <Transition name="t-banner">
+        <!-- Models & accounts says it with its own Connect block -->
         <div
-          v-if="awayState"
+          v-if="awayState && !(hostListAway && awaySection === 'accounts')"
           class="mx-7 mt-3.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border px-2.5 py-2 text-11.5 leading-[1.45] transition-colors duration-200 ease-out in-[.sm-narrow]:mx-4"
           :class="awayTone"
           data-testid="settings-scope-away"
           :data-state="awayState"
         >
           <component
-            :is="AWAY_ICONS[awayState]"
+            :is="outdated ? CircleArrowUp : AWAY_ICONS[awayState]"
             aria-hidden="true"
             class="mt-0.5 size-3.25 shrink-0 self-start"
-            :class="AWAY_MOTION[awayState]"
+            :class="!outdated && AWAY_MOTION[awayState]"
           />
           <span class="min-w-0 flex-1">
             <span
@@ -733,7 +928,7 @@ const modal = ref<InstanceType<typeof SettingsModal> | null>(null);
       #scopeBanner="{ section: pageSection }"
     >
       <div
-        v-if="!scopeView?.loading"
+        v-if="!scopeView?.loading && !localHostTab"
         class="mb-1 flex items-center gap-2 rounded-lg bg-(--d-panel) px-2.5 py-2 text-11.5 leading-[1.45] text-(--d-muted)"
         data-testid="settings-scope-banner"
         role="note"

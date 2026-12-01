@@ -55,6 +55,7 @@ interface RemoteHooks {
   openFolder(hostId: string, folder: string, trust: boolean, deadlineMs: number): Promise<string>;
   setInstallFolder(hostId: string, folder: string | null): Promise<unknown>;
   connectStep(hostId: string): ConnectStepEvent | undefined;
+  endpointOpenAsHost(hostId: string, definitionId: string, suffix: string): Promise<string>;
   logs(hostId: string): Promise<{ daemon: string; bridgeStderr: string }>;
   writeBytes(projectKey: string, relativePath: string, base64: string): Promise<void>;
   readBytes(projectKey: string, relativePath: string): Promise<string>;
@@ -84,6 +85,8 @@ export const remoteHosts = (app: ElectronApplication): Promise<RemoteHost[]> => 
 export const hostState = (app: ElectronApplication, hostId: string): Promise<string> => remote(app, 'state', hostId);
 export const control = (app: ElectronApplication, hostId: string, command: string, params: Record<string, unknown> = {}): Promise<unknown> => remote(app, 'control', hostId, command, params);
 export const dropConnection = (app: ElectronApplication, hostId: string): Promise<void> => remote(app, 'dropConnection', hostId);
+/** A user.endpoint open as the host's current attach would send it: the refusal code this computer answers, or 'opened'. */
+export const endpointOpenAsHost = (app: ElectronApplication, hostId: string, definitionId: string, suffix: string): Promise<string> => remote(app, 'endpointOpenAsHost', hostId, definitionId, suffix);
 /** Ends the host's transport as a network drop does; with hold, every attempt's transport fails until releaseTransport. */
 export const cutTransport = (app: ElectronApplication, hostId: string, options: { hold: boolean }): Promise<void> => remote(app, 'cutTransport', hostId, options);
 export const releaseTransport = (app: ElectronApplication, hostId: string): Promise<void> => remote(app, 'releaseTransport', hostId);

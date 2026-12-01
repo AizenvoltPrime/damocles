@@ -2,9 +2,11 @@
 // both import this file.
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from './types/messages';
 import type { PermissionMode } from './types/settings';
-import type { UnreadableRuleFile } from './types/permissions';
+import type { ControlFileBlock, UnreadableRuleFile } from './types/permissions';
 import type { LocalizedText } from './localized-text';
 import { isSwitchableToolGroup, TOOL_GROUP_SETTINGS, TOOLS_DISABLED_SETTING, type ToolGroup } from './types/tools';
+import { PROVIDER_ID_PATTERN } from './types/messages';
+import { USER_MODEL_BOUNDS, type RelayedBuiltinEntry, type RelayedDefinition, type UserModelDefinitionModel } from './user-models';
 
 /** The client id a local core's init names for its one client, main. A daemon names each client by its hello's stable clientId. */
 export const LOCAL_CLIENT_ID = 'local';
@@ -27,9 +29,17 @@ export type BrokerAnswer =
       readonly accountId?: string;
       readonly availableModelIds?: readonly string[];
     }
-  // env: the credential's own stored env (a Cloudflare account and gateway), never the sender's environment
-  | { readonly type: 'api_key'; readonly key: string; readonly env?: Readonly<Record<string, string>> }
+  // env: the credential's own stored env (a Cloudflare account and gateway), never the sender's environment; forDigest (feature
+  // userModels): the digest of the relayed definition version whose headerNames index the env's DAMOCLES_H_<n>
+  | { readonly type: 'api_key'; readonly key: string; readonly env?: Readonly<Record<string, string>>; readonly forDigest?: string }
   | { readonly type: 'none' };
+
+const RELAYED_DIGEST = /^[0-9a-f]{64}$/;
+
+/** A relayed definition's digest as every sender and parser takes it: 64 lowercase hex digits, else undefined. */
+export function relayedDigestOf(value: unknown): string | undefined {
+  return typeof value === 'string' && RELAYED_DIGEST.test(value) ? value : undefined;
+}
 
 /** The most variables an API key answer's env carries, and the longest name and value. */
 export const MAX_BROKER_ENV_VARS = 16;
@@ -394,6 +404,8 @@ export const FOREIGN_SETTING_POSTS: ReadonlySet<string> = new Set([
 export interface BrowserToolAnswer {
   readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string } | { readonly type: 'image'; readonly data: string; readonly mimeType: string }>;
   readonly isError?: boolean;
+  /** This computer's control-file check refused the call; the remote core's tool card shows it. */
+  readonly controlFileBlock?: ControlFileBlock;
 }
 
 // the agent's scope id of a chat's main agent and its human, as a relayed browser tool names it
@@ -580,3 +592,248 @@ export interface ClientMcp {
 
 /** The longest relayed request timeout: past it a Node timer fires at once. */
 export const MAX_RELAYED_MCP_TIMEOUT_MS = 2_147_483_647;
+
+/** Gates the clientModels mirror and a daemon's core's read of it; a daemon whose welcome lacks it closes the connection on that topic. */
+export const CLIENT_MODELS_FEATURE = 'userModels';
+
+/**
+ * A client's clientModels mirror (feature userModels): the definitions a daemon's core may register for that client, each with
+ * its route for that host; builtinEntries serve only Add to <host> and are never registered; shown is the shown-model selection by
+ * pi provider id. Never a key, a header value or a value pi resolves. pending: not read yet, holding nothing else.
+ */
+export interface ClientModels {
+  readonly definitions: readonly RelayedDefinition[];
+  readonly builtinEntries: readonly RelayedBuiltinEntry[];
+  readonly shown: Readonly<Record<string, readonly string[]>>;
+  readonly pending?: ClientPending;
+}
+
+/** A clientModels value as clientModelsOf rebuilt it: refused names each definition, entry or shown list left out and why, never a value. */
+export interface RelayedClientModels {
+  readonly models: ClientModels;
+  readonly refused: readonly string[];
+  // definitions and entries left out from the end so the value fits USER_MODEL_BOUNDS.mirrorValueBytes
+  readonly dropped: number;
+}
+
+/** The longest string and the deepest nesting a relayed definition holds; the local builder (relay.ts) keeps to them too. */
+export const MAX_RELAYED_TEXT_CHARS = 2048;
+export const MAX_RELAYED_JSON_DEPTH = 16;
+// a host-store id (daemon/control-messages.ts HOST_ID) and a host name (MAX_HOST_NAME_LENGTH code points, each at most two units)
+const RELAYED_HOST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_RELAYED_HOST_NAME_CHARS = 256;
+// an HTTP field name (RFC 9110 token)
+const RELAYED_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+const THINKING_LEVELS: ReadonlySet<string> = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+// fields that carry a key or a header value in models.json; a part holding one is never relayed
+const SECRET_FIELDS: readonly string[] = ['apiKey', 'headers'];
+
+class RelayRefusal extends Error {}
+
+const refuse = (why: string): never => {
+  throw new RelayRefusal(why);
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// pi reads `!command` and `$NAME` in a value as a command or an environment variable on the machine that loads it
+function relayedText(value: unknown, what: string, minChars = 0): string {
+  if (typeof value !== 'string' || value.length < minChars || value.length > MAX_RELAYED_TEXT_CHARS) return refuse(`${what} is not a bounded string`);
+  if (value.startsWith('!') || value.includes('$')) return refuse(`${what} holds a ! or $ value`);
+  return value;
+}
+
+function relayedRecord(value: unknown, what: string): Record<string, unknown> {
+  if (!isRecord(value)) return refuse(`${what} is not an object`);
+  for (const field of SECRET_FIELDS) if (Object.hasOwn(value, field)) refuse(`${what} carries ${field}`);
+  return value;
+}
+
+function relayedJson(value: unknown, what: string, depth = 0): unknown {
+  if (depth > MAX_RELAYED_JSON_DEPTH) return refuse(`${what} is nested too deep`);
+  if (typeof value === 'string') return relayedText(value, what);
+  if (typeof value === 'boolean' || value === null) return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : refuse(`${what} is not a finite number`);
+  if (Array.isArray(value)) return value.map((item) => relayedJson(item, what, depth + 1));
+  const record = relayedRecord(value, what);
+  return Object.fromEntries(Object.entries(record).map(([key, item]) => [relayedText(key, what), relayedJson(item, what, depth + 1)]));
+}
+
+const relayedObject = (value: unknown, what: string): Record<string, unknown> => relayedJson(relayedRecord(value, what), what) as Record<string, unknown>;
+
+// an http(s) address with no userinfo and no query, which could hold a secret
+function relayedUrl(value: unknown, what: string): string {
+  const text = relayedText(value, what, 1);
+  if (!URL.canParse(text) || text.includes('?')) return refuse(`${what} is not an address that may be relayed`);
+  const url = new URL(text);
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '' || url.hostname === '') return refuse(`${what} is not an address that may be relayed`);
+  return text;
+}
+
+const relayedCount = (value: unknown, what: string): number =>
+  (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : refuse(`${what} is not a count`));
+
+const relayedProviderId = (value: unknown, what: string): string =>
+  (typeof value === 'string' && PROVIDER_ID_PATTERN.test(value) ? value : refuse(`${what} is not a provider id`));
+
+// only what a host can rebuild field by field; a model with any other field is not relayed, so the host never registers another model
+export const RELAYED_MODEL_FIELDS: readonly string[] = ['id', 'name', 'api', 'reasoning', 'thinkingLevelMap', 'input', 'cost', 'contextWindow', 'maxTokens', 'samplingParams', 'compat'];
+const COST_FIELDS: readonly string[] = ['input', 'output', 'cacheRead', 'cacheWrite'];
+
+function relayedModel(value: unknown): UserModelDefinitionModel {
+  const raw = relayedRecord(value, 'a model');
+  if (Object.keys(raw).some((field) => !RELAYED_MODEL_FIELDS.includes(field))) return refuse('a model has a field that is not relayed');
+  const model: UserModelDefinitionModel = { id: relayedText(raw['id'], 'a model id', 1) };
+  if (raw['name'] !== undefined) model.name = relayedText(raw['name'], 'a model name');
+  if (raw['api'] !== undefined) model.api = relayedText(raw['api'], 'a model api', 1);
+  if (raw['reasoning'] !== undefined) model.reasoning = typeof raw['reasoning'] === 'boolean' ? raw['reasoning'] : refuse('a model reasoning is not a boolean');
+  if (raw['thinkingLevelMap'] !== undefined) {
+    const levels = relayedRecord(raw['thinkingLevelMap'], 'a thinking level map');
+    model.thinkingLevelMap = Object.fromEntries(Object.entries(levels).map(([level, mapped]) => {
+      if (!THINKING_LEVELS.has(level)) refuse('a thinking level map names an unknown level');
+      return [level, mapped === null ? null : relayedText(mapped, 'a thinking level')];
+    }));
+  }
+  if (raw['input'] !== undefined) {
+    const input = raw['input'];
+    if (!Array.isArray(input) || input.length > 2 || !input.every((kind) => kind === 'text' || kind === 'image')) return refuse('a model input is not text or image');
+    model.input = [...(input as ('text' | 'image')[])];
+  }
+  if (raw['cost'] !== undefined) {
+    const cost = relayedRecord(raw['cost'], 'a model cost');
+    if (Object.keys(cost).some((field) => !COST_FIELDS.includes(field))) return refuse('a model cost has a field that is not relayed');
+    const price = (key: string): number => {
+      const amount = cost[key];
+      return typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 ? amount : refuse('a model cost is not a price');
+    };
+    model.cost = { input: price('input'), output: price('output'), cacheRead: price('cacheRead'), cacheWrite: price('cacheWrite') };
+  }
+  if (raw['contextWindow'] !== undefined) model.contextWindow = relayedCount(raw['contextWindow'], 'a context window');
+  if (raw['maxTokens'] !== undefined) model.maxTokens = relayedCount(raw['maxTokens'], 'a max tokens');
+  if (raw['samplingParams'] !== undefined) model.samplingParams = relayedObject(raw['samplingParams'], 'sampling params');
+  if (raw['compat'] !== undefined) model.compat = relayedObject(raw['compat'], 'a model compat');
+  return model;
+}
+
+function relayedModels(value: unknown): UserModelDefinitionModel[] {
+  if (!Array.isArray(value) || value.length > USER_MODEL_BOUNDS.modelsPerProvider) return refuse('models is not a bounded list');
+  return value.map(relayedModel);
+}
+
+function relayedDefinition(value: unknown): RelayedDefinition {
+  const raw = relayedRecord(value, 'the definition');
+  const route = raw['route'];
+  if (route !== 'direct' && route !== 'relay') return refuse('its route is unknown');
+  const headerNames = raw['headerNames'];
+  if (!Array.isArray(headerNames) || headerNames.length > USER_MODEL_BOUNDS.secretHeaders) return refuse('headerNames is not a bounded list');
+  const definition: RelayedDefinition = {
+    id: relayedProviderId(raw['id'], 'its id'),
+    digest: typeof raw['digest'] === 'string' && RELAYED_DIGEST.test(raw['digest']) ? raw['digest'] : refuse('its digest is not a sha256'),
+    name: relayedText(raw['name'], 'its name'),
+    api: relayedText(raw['api'], 'its api', 1),
+    route,
+    headerNames: headerNames.map((name) => (typeof name === 'string' && RELAYED_HEADER_NAME.test(name) ? relayedText(name, 'a header name') : refuse('a header name is not a field name'))),
+    models: relayedModels(raw['models']),
+  };
+  if (raw['authHeader'] !== undefined) definition.authHeader = typeof raw['authHeader'] === 'boolean' ? raw['authHeader'] : refuse('authHeader is not a boolean');
+  // a new provider id names its endpoint; a built-in's gateway route names only the override and registers no model
+  if ((raw['baseUrl'] === undefined) === (raw['builtinBaseUrl'] === undefined)) return refuse('it names neither or both of baseUrl and builtinBaseUrl');
+  if (raw['baseUrl'] !== undefined) definition.baseUrl = relayedUrl(raw['baseUrl'], 'baseUrl');
+  else {
+    definition.builtinBaseUrl = relayedUrl(raw['builtinBaseUrl'], 'builtinBaseUrl');
+    if (definition.models.length > 0) refuse('a gateway route carries models');
+  }
+  if (raw['endpointHost'] !== undefined) {
+    const host = relayedRecord(raw['endpointHost'], 'endpointHost');
+    if (definition.baseUrl === undefined) return refuse('endpointHost names a host for a built-in\'s gateway route');
+    const { id: hostId, name: hostName, connected } = host;
+    // the name is only shown, never read by pi, so a $ or ! in it is no refusal
+    if (typeof hostId !== 'string' || !RELAYED_HOST_ID.test(hostId) || typeof hostName !== 'string' || hostName.length === 0 || hostName.length > MAX_RELAYED_HOST_NAME_CHARS || typeof connected !== 'boolean') return refuse('endpointHost is not a host');
+    definition.endpointHost = { id: hostId, name: hostName, connected };
+  }
+  return definition;
+}
+
+function relayedBuiltinEntry(value: unknown): RelayedBuiltinEntry {
+  const raw = relayedRecord(value, 'the entry');
+  const overrides = relayedRecord(raw['modelOverrides'], 'modelOverrides');
+  if (Object.keys(overrides).length > USER_MODEL_BOUNDS.modelsPerProvider) return refuse('modelOverrides is not a bounded list');
+  return {
+    provider: relayedProviderId(raw['provider'], 'its provider'),
+    digest: typeof raw['digest'] === 'string' && RELAYED_DIGEST.test(raw['digest']) ? raw['digest'] : refuse('its digest is not a sha256'),
+    models: relayedModels(raw['models']),
+    modelOverrides: Object.fromEntries(Object.entries(overrides).map(([modelId, override]) => {
+      // an address of its own would send this device's credential elsewhere once the host's list takes the entry
+      if (isRecord(override) && Object.hasOwn(override, 'baseUrl')) refuse('a model override carries baseUrl');
+      if (isRecord(override) && Object.keys(override).some((field) => !RELAYED_MODEL_FIELDS.includes(field))) refuse('a model override has a field that is not relayed');
+      return [relayedText(modelId, 'an overridden model id', 1), relayedObject(override, 'a model override')];
+    })),
+  };
+}
+
+function relayedShown(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > USER_MODEL_BOUNDS.modelsPerProvider) return refuse('the shown list is not a bounded list');
+  return value.map((id) => relayedText(id, 'a shown model id', 1));
+}
+
+// each part kept, or named in refused with why; a throw other than a refusal is a bug and propagates
+function keepRelayed<T>(parts: readonly unknown[], max: number, label: (raw: unknown, index: number) => string, rebuild: (raw: unknown) => T, refused: string[]): T[] {
+  const kept: T[] = [];
+  parts.forEach((raw, index) => {
+    if (kept.length >= max) {
+      refused.push(`${label(raw, index)}: past the bound of ${max}`);
+      return;
+    }
+    try {
+      kept.push(rebuild(raw));
+    } catch (err) {
+      if (!(err instanceof RelayRefusal)) throw err;
+      refused.push(`${label(raw, index)}: ${err.message}`);
+    }
+  });
+  return kept;
+}
+
+// a provider id is no secret, so a refusal names it; any other part by its index
+const partLabel = (kind: string, named: unknown, index: number): string =>
+  (typeof named === 'string' && PROVIDER_ID_PATTERN.test(named) ? `${kind} ${named}` : `${kind} ${index}`);
+
+const jsonBytes = (value: unknown): number => utf8.encode(JSON.stringify(value)).length;
+
+/**
+ * A clientModels value rebuilt field by field, as main sends it and the daemon takes it: a definition, built-in entry or shown list
+ * that holds a `!` or `$` value, a key or header value field, an address with userinfo or a query or that is not http(s), more
+ * than USER_MODEL_BOUNDS.secretHeaders header names, a model field outside RELAYED_MODEL_FIELDS, an override's own address or a
+ * value outside its bounds is left out (refused), and past USER_MODEL_BOUNDS.mirrorValueBytes definitions, then entries, then shown
+ * lists are dropped from the end. Undefined when raw is not such a value.
+ */
+export function clientModelsOf(raw: unknown): RelayedClientModels | undefined {
+  if (!isRecord(raw)) return undefined;
+  const pending = raw['pending'];
+  if (pending !== undefined) return CLIENT_PENDING_REASONS.includes(pending as ClientPending) ? { models: { definitions: [], builtinEntries: [], shown: {}, pending: pending as ClientPending }, refused: [], dropped: 0 } : undefined;
+  const { definitions, builtinEntries, shown } = raw;
+  if (!Array.isArray(definitions) || !Array.isArray(builtinEntries) || !isRecord(shown)) return undefined;
+  const refused: string[] = [];
+  const keptDefinitions = keepRelayed(definitions, USER_MODEL_BOUNDS.providers, (part, index) => partLabel('definition', isRecord(part) ? part['id'] : undefined, index), relayedDefinition, refused);
+  const keptEntries = keepRelayed(builtinEntries, USER_MODEL_BOUNDS.providers, (part, index) => partLabel('built-in entry', isRecord(part) ? part['provider'] : undefined, index), relayedBuiltinEntry, refused);
+  const keptShown = keepRelayed(Object.entries(shown), USER_MODEL_BOUNDS.providers, (part, index) => partLabel('shown list', (part as [string, unknown])[0], index), (part) => {
+    const [provider, ids] = part as [string, unknown];
+    return [relayedProviderId(provider, 'its provider'), relayedShown(ids)] as const;
+  }, refused);
+  const models = { definitions: keptDefinitions, builtinEntries: keptEntries, shown: Object.fromEntries(keptShown) };
+  // JSON.stringify writes no spaces, so an array item costs its own bytes and, beside another item, one comma
+  let bytes = jsonBytes(models);
+  let dropped = 0;
+  while (bytes > USER_MODEL_BOUNDS.mirrorValueBytes) {
+    const list: unknown[] = models.definitions.length > 0 ? models.definitions : models.builtinEntries;
+    if (list.length > 0) {
+      bytes -= jsonBytes(list.pop()) + (list.length > 0 ? 1 : 0);
+    } else {
+      // the shown lists last; an empty value always fits
+      models.shown = Object.fromEntries(Object.entries(models.shown).slice(0, -1));
+      bytes = jsonBytes(models);
+    }
+    dropped++;
+  }
+  return { models, refused, dropped };
+}

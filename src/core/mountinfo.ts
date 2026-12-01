@@ -39,6 +39,8 @@ export interface WindowsDriveMount {
   readonly mountPoint: string;
   // the drive's folder the mount point shows, as segments below the drive's root
   readonly prefix: readonly string[];
+  // the drive's letter, lower case, where the mount names it (9p, drvfs); a virtiofs mount names only its tag
+  readonly drive?: string;
 }
 
 const driveFolder = (path: string | undefined): string[] | undefined => {
@@ -48,12 +50,20 @@ const driveFolder = (path: string | undefined): string[] | undefined => {
 
 // 9p names the drive folder in its aname's `path=`, which it writes unescaped; drvfs in its source; virtiofs only by its tag,
 // so a virtiofs mount of a drive's subfolder reads as the drive's root. A folder that cannot be read is the drive's root.
+const drivePath = (row: MountRow): string | undefined => (row.type === '9p' ? row.superOptions.split(/[,;]/).find((option) => option.startsWith('path='))?.slice(5) : row.type === 'drvfs' ? row.source : undefined);
+
 function drivePrefix(row: MountRow): string[] {
-  const path = row.type === '9p' ? row.superOptions.split(/[,;]/).find((option) => option.startsWith('path='))?.slice(5) : row.type === 'drvfs' ? row.source : undefined;
-  return [...(driveFolder(path) ?? []), ...row.root.split('/').filter(Boolean)];
+  return [...(driveFolder(drivePath(row)) ?? []), ...row.root.split('/').filter(Boolean)];
+}
+
+/** The Windows drive a mountinfo row mounts, with the drive folder it shows; undefined for any other file system. */
+export function windowsDriveMount(row: MountRow): WindowsDriveMount | undefined {
+  if (!isWindowsDrive(row)) return undefined;
+  const letter = /^([A-Za-z]):/.exec(drivePath(row) ?? '')?.[1];
+  return { mountPoint: row.mountPoint, prefix: drivePrefix(row), ...(letter !== undefined ? { drive: letter.toLowerCase() } : {}) };
 }
 
 /** The Windows drives a WSL distro's mountinfo lists (WSL 1's drvfs, WSL 2's 9p and virtiofs), with the drive folder each shows. */
 export function windowsDriveMounts(mountinfo: string): WindowsDriveMount[] {
-  return mountRows(mountinfo).filter(isWindowsDrive).map((row) => ({ mountPoint: row.mountPoint, prefix: drivePrefix(row) }));
+  return mountRows(mountinfo).flatMap((row) => windowsDriveMount(row) ?? []);
 }

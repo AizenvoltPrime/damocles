@@ -8,12 +8,13 @@ import { useDiffStore } from '@/stores/useDiffStore';
 import { useEditorStore } from '@/stores/useEditorStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useOverlayEscape } from '@/composables/useOverlayEscape';
-import type { PermissionUpdate, PromptOwner } from '@shared/types/permissions';
+import type { ControlFileKind, ControlFilePrompt, PermissionUpdate, PromptOwner } from '@shared/types/permissions';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import { usePermissionStore } from '@/stores/usePermissionStore';
 import { createPermissionHandlers } from '@/composables/message-handler/handlers/permission-handlers';
 import type { HandlerContext } from '@/composables/message-handler/types';
-import { i18n } from '@/i18n';
+import { focusDockPrompt } from '@/composables/useDockPrompt';
+import { applyLocale, i18n } from '@/i18n';
 
 /**
  * Keys 1..n answer the lone permission card from anywhere in the panel, but a digit typed into the composer
@@ -348,5 +349,208 @@ describe('what the card says about the change', () => {
     expect(wrapper.get('[data-testid="permission-title"]').text()).toBe(i18n.global.t('permission.runCommand'));
     expect(wrapper.text()).toContain('rm -rf build');
     expect(wrapper.find('[data-testid="permission-open-diff"]').exists()).toBe(false);
+  });
+});
+
+// A write to an authority file asks in every mode, says why, and offers only Yes and No.
+describe('a control-file prompt', () => {
+  const ALWAYS = 'Damocles always asks before changing it, in every permission mode.';
+  const FILE_REASONS: ReadonlyArray<[ControlFileKind, string, string]> = [
+    ['permissionRules', 'Permission rules', 'This file decides what the agent may do without asking you.'],
+    ['hooks', 'Hooks', 'This file holds commands that run on their own each time the agent uses a tool.'],
+    ['mcp', 'MCP servers', 'Each entry in this file is a program that starts on this computer and gives the agent new tools.'],
+    ['piSettings', 'pi settings', "This file holds pi's settings, including a command that runs before every shell command and the packages pi loads."],
+    ['piExtensions', 'pi extensions', 'Files in this folder are code that pi loads and runs each time it starts.'],
+  ];
+  const HOOKS_PATH = '/home/a/.damocles/hooks.json';
+  const SHELL_HOOKS: ControlFilePrompt = { kind: 'hooks', path: HOOKS_PATH, reason: { message: 'This command writes to a file of commands that run on their own each time the agent uses a tool.' } };
+  const SETTINGS: ControlFilePrompt = { kind: 'permissionRules', path: '/home/a/.damocles/settings.json', reason: { message: FILE_REASONS[0]![2] } };
+  const optionValues = (wrapper: VueWrapper) => wrapper.findAll('[role="option"]').map((o) => o.attributes('data-testid')!.replace('permission-option-', ''));
+  const region = (wrapper: VueWrapper) => wrapper.get('[role="region"][aria-label="Permission request"]');
+
+  it.each(FILE_REASONS)('names a %s file on the Edit card, says what it does, and that Damocles always asks', (kind, label, reason) => {
+    const wrapper = card({ filePath: '/home/a/x', controlFile: { kind, path: '/home/a/x', reason: { message: reason } } });
+
+    expect(wrapper.get('[data-testid="permission-control-file-kind"]').text()).toBe(label);
+    expect(wrapper.get('[data-testid="permission-control-file-reason"]').text()).toBe(reason);
+    expect(region(wrapper).text()).toContain(ALWAYS);
+  });
+
+  it('renders the reason in Greek from the core catalog, which holds every reason', async () => {
+    await applyLocale('el');
+    try {
+      const wrapper = card({ controlFile: { kind: 'piExtensions', path: '/x', reason: { message: FILE_REASONS[4]![2] } } });
+      expect(wrapper.get('[data-testid="permission-control-file-reason"]').text()).toBe('Τα αρχεία σε αυτόν τον φάκελο είναι κώδικας που το pi φορτώνει και εκτελεί κάθε φορά που ξεκινά.');
+      expect(wrapper.get('[data-testid="permission-control-file-kind"]').text()).toBe('Επεκτάσεις pi');
+    } finally {
+      await applyLocale('en');
+    }
+  });
+
+  it('puts the reason first in the Edit card body, before the agent line', () => {
+    const wrapper = card({ controlFile: SETTINGS, agentDescription: 'Tidy rules' });
+    const body = wrapper.get('[data-testid="permission-control-file"]').element.parentElement!;
+
+    expect(body.firstElementChild).toBe(wrapper.get('[data-testid="permission-control-file"]').element);
+  });
+
+  it('shows the command and then the reason on the shell card, whose first line names the kind and the path', () => {
+    const wrapper = card({ toolName: 'Bash', command: `node add-hook.mjs >> ${HOOKS_PATH}`, patch: undefined, controlFile: SHELL_HOOKS });
+    const command = wrapper.get('[data-testid="permission-command"]').element;
+    const reason = wrapper.get('[data-testid="permission-control-file"]').element;
+
+    expect(command.nextElementSibling).toBe(reason);
+    expect(wrapper.get('[data-testid="permission-control-file-kind"]').text()).toBe(`Hooks · ${HOOKS_PATH}`);
+    expect(wrapper.get('[data-testid="permission-control-file-reason"]').text()).toBe(SHELL_HOOKS.reason.message);
+    expect(region(wrapper).text()).toContain(ALWAYS);
+  });
+
+  it('describes its options by the reason block', () => {
+    const wrapper = card({ controlFile: SETTINGS });
+    const reasonId = wrapper.get('[data-testid="permission-control-file"]').attributes('id');
+
+    expect(reasonId).toBeTruthy();
+    expect(wrapper.get('[role="listbox"]').attributes('aria-describedby')).toBe(reasonId);
+    expect(card().get('[role="listbox"]').attributes('aria-describedby')).toBeUndefined();
+  });
+
+  it('offers only Yes and No, even with a suggested rule, a rule label and default mode, and opens no destination picker', () => {
+    useSettingsStore().setPermissionMode('default');
+    const wrapper = card({ controlFile: SETTINGS, suggestions: [SUGGESTION], alwaysAllowLabel: { message: 'Yes, and allow this file' } });
+
+    expect(optionValues(wrapper)).toEqual(['yes', 'no']);
+    expect(wrapper.get('[data-testid="permission-option-yes"]').attributes('aria-keyshortcuts')).toBe('1 Enter');
+    expect(wrapper.get('[data-testid="permission-option-no"]').attributes('aria-keyshortcuts')).toBe('2 Escape');
+    expect(wrapper.text()).not.toContain('accept all edits');
+    press('3');
+    press('4');
+    expect(wrapper.emitted('approve')).toBeUndefined();
+  });
+
+  it.each([['1', [true]], ['2', [false]]] as const)('answers %s with its option', (key, answer) => {
+    const wrapper = card({ toolName: 'Bash', command: 'x', patch: undefined, controlFile: SHELL_HOOKS });
+
+    press(key);
+
+    expect(wrapper.emitted('approve')).toEqual([answer]);
+  });
+
+  it('takes Enter as Yes on the focused options', async () => {
+    const wrapper = card({ controlFile: SETTINGS });
+    focusDockPrompt(wrapper.get('[data-testid="permission-card"]').element as HTMLElement);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wrapper.get('[data-testid="permission-option-yes"]').attributes()).toHaveProperty('data-highlighted');
+
+    press('Enter', wrapper.get('[role="listbox"]').element);
+
+    expect(wrapper.emitted('approve')).toEqual([[true]]);
+  });
+
+  it('takes Escape as No and clicking No as No', async () => {
+    const escaped = card({ controlFile: SETTINGS });
+    press('Escape', escaped.get('[data-testid="permission-options"]').element);
+    expect(escaped.emitted('approve')).toEqual([[false]]);
+
+    const clicked = card({ controlFile: SETTINGS, toolUseId: 'p-2' });
+    await clicked.get('[data-testid="permission-option-no"]').trigger('click');
+    expect(clicked.emitted('approve')).toEqual([[false]]);
+  });
+
+  it('sends feedback text as a rejection', async () => {
+    const wrapper = card({ controlFile: SETTINGS });
+    const input = wrapper.get('[data-testid="permission-feedback"]');
+
+    expect(input.attributes('placeholder')).toBe('Or tell Damocles what to do instead…');
+    await input.setValue('only add the ask rule');
+    await input.trigger('keydown', { key: 'Enter' });
+
+    expect(wrapper.emitted('approve')).toEqual([[false, { customMessage: 'only add the ask rule' }]]);
+  });
+
+  it('tucks away when answered', () => {
+    expect(card({ controlFile: SETTINGS }).classes()).toContain('d-leave-tuck');
+    expect(card().classes()).not.toContain('d-leave-tuck');
+  });
+
+  it('opens the diff as any card does and also scrolls the waiting tool card into view and rings it once', async () => {
+    const toolCard = document.createElement('div');
+    toolCard.dataset['toolCallId'] = 'p-1';
+    const scrolled: ScrollIntoViewOptions[] = [];
+    toolCard.scrollIntoView = (options?: boolean | ScrollIntoViewOptions) => { scrolled.push(options as ScrollIntoViewOptions); };
+    document.body.appendChild(toolCard);
+    const wrapper = card({ controlFile: SETTINGS });
+
+    await wrapper.get('[data-testid="permission-open-diff"]').trigger('click');
+
+    expect(useDiffStore().expandedDiff).toEqual({ filePath: 'src/a.ts', tool: 'Edit', source: { kind: 'patch', patch: PATCH } });
+    expect(scrolled).toHaveLength(1);
+    expect(scrolled[0]).toMatchObject({ block: 'center' });
+    expect(toolCard.classList.contains('d-attention')).toBe(true);
+  });
+
+  it('leaves the transcript where it is when an ordinary card opens its diff', async () => {
+    const toolCard = document.createElement('div');
+    toolCard.dataset['toolCallId'] = 'p-1';
+    let scrolled = false;
+    toolCard.scrollIntoView = () => { scrolled = true; };
+    document.body.appendChild(toolCard);
+
+    await card().get('[data-testid="permission-open-diff"]').trigger('click');
+
+    expect(scrolled).toBe(false);
+    expect(toolCard.classList.contains('d-attention')).toBe(false);
+  });
+
+  it('keeps the control-file data the request carries for the card', () => {
+    const store = usePermissionStore();
+    const ctx = { stores: { permissionStore: store, streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} }, sessionStore: { trackFileAccess: () => {} }, subagentStore: {} } } as unknown as HandlerContext;
+    createPermissionHandlers().requestPermission!({
+      type: 'requestPermission', toolUseId: 't-1', toolName: 'Bash', toolInput: {}, command: 'x', owner: { kind: 'main' }, controlFile: SHELL_HOOKS,
+      approvedStatus: { message: 'You allowed this command. The next change to this file asks again.' },
+    }, ctx);
+
+    expect(store.pendingPermissions['t-1']!.controlFile).toEqual(SHELL_HOOKS);
+  });
+});
+
+describe('after a control-file prompt is answered', () => {
+  const APPROVED = { message: 'You allowed this edit. The next change to this file asks again.' };
+  function pending(store: ReturnType<typeof usePermissionStore>, controlFile = true) {
+    store.addPermission('t-1', {
+      owner: { kind: 'main' }, toolName: 'Edit', approvedStatus: APPROVED,
+      ...(controlFile ? { controlFile: { kind: 'hooks' as const, path: '/h', reason: { message: 'r' } } } : {}),
+    });
+  }
+
+  it('shows the approvedStatus line core sent after Yes and remembers the answer for the tool card', () => {
+    const store = usePermissionStore();
+    pending(store);
+
+    store.settleAnswer('t-1', true, false);
+
+    expect(store.pendingPermissions).toEqual({});
+    expect(store.approvedStatus).toEqual(APPROVED);
+    expect(store.controlFileAnswers).toEqual({ 't-1': 'allowed' });
+  });
+
+  it('shows Rejected. after No, feedback included, and remembers the answer', () => {
+    const store = usePermissionStore();
+    pending(store);
+
+    store.settleAnswer('t-1', false, false);
+
+    expect(store.approvedStatus).toEqual({ key: 'permission.controlFile.rejected' });
+    expect(i18n.global.t('permission.controlFile.rejected')).toBe('Rejected.');
+    expect(store.controlFileAnswers).toEqual({ 't-1': 'rejected' });
+  });
+
+  it('remembers nothing for an ordinary prompt and shows nothing after its No', () => {
+    const store = usePermissionStore();
+    pending(store, false);
+
+    store.settleAnswer('t-1', false, false);
+
+    expect(store.approvedStatus).toBeNull();
+    expect(store.controlFileAnswers).toEqual({});
   });
 });

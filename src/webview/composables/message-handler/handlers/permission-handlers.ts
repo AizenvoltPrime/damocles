@@ -74,6 +74,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
         ...(msg.content !== undefined && { content: msg.content }),
         ...(msg.alwaysAllowLabel !== undefined && { alwaysAllowLabel: msg.alwaysAllowLabel }),
         ...(msg.approvedStatus !== undefined && { approvedStatus: msg.approvedStatus }),
+        ...(msg.controlFile !== undefined && { controlFile: msg.controlFile }),
       });
       permissionStore.clearApprovedStatus();
     },

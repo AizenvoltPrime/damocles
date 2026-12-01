@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakePlatform } from "../../../../__mocks__/fake-platform";
 import { englishText } from "../../../../shared/localized-text";
+import { VOICE_LOCK_DIR, pythonVersionsFor, voiceLocksIn } from "../runtime-locks";
 
 const calls = vi.hoisted(() => ({
   detectGpu: vi.fn(),
@@ -57,9 +58,11 @@ describe("VoiceRuntimeInstaller.installAll platform gate", () => {
     installFakePlatform();
     tmp = await mkdtemp(join(tmpdir(), "damocles-unsupported-"));
     root = join(tmp, "voice");
-    // The install checks this file before it changes anything.
-    await mkdir(join(tmp, "python", "damocles_voice_sidecar"), { recursive: true });
-    await writeFile(join(tmp, "python", "damocles_voice_sidecar", "requirements.txt"), "");
+    // The install checks the Windows x64 CPU locks before it changes anything.
+    await mkdir(join(tmp, VOICE_LOCK_DIR), { recursive: true });
+    const pythonVersion = pythonVersionsFor("x86_64-pc-windows-msvc")[0]!;
+    const locks = voiceLocksIn(join(tmp, VOICE_LOCK_DIR), { pbsTriple: "x86_64-pc-windows-msvc", pythonVersion, channel: "cpu" });
+    for (const lock of [locks.build, locks.packages]) await writeFile(lock, "");
     calls.detectGpu.mockResolvedValue({ kind: "cpu", reason: "no-smi" });
     calls.checkDiskSpace.mockResolvedValue({ ok: true, freeBytes: 1, requiredBytes: 1 });
     calls.ensureCxxToolchain.mockResolvedValue(null);

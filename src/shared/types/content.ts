@@ -1,6 +1,7 @@
 import type { AgentUsageTotals } from '../usage-accounting';
-import type { ToolAbandonReason } from './session';
+import type { CONTROL_FILE_BLOCK_DETAIL_KEY, ToolAbandonReason } from './session';
 import type { LocalizedText } from '../localized-text';
+import type { ControlFileBlock } from './permissions';
 
 export interface TextBlock {
   type: "text";
@@ -138,6 +139,8 @@ export type ToolResultMetadata = Record<string, unknown> & {
   refusal?: LocalizedText;
   /** DesignCheck's and FinishDesign's summary when the width checks did not run (D86). */
   widthChecks?: { skipped: LocalizedText };
+  /** Why the gate refused the call on a control file. */
+  [CONTROL_FILE_BLOCK_DETAIL_KEY]?: ControlFileBlock;
 };
 
 export interface HistoryMessage {

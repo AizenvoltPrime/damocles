@@ -91,6 +91,11 @@ export function openaiRuntimeKeyWanted(status: Pick<OpenAIAuthStatus, 'apiKey' |
   return status.apiKey && (preferApiKey || !status.chatgpt);
 }
 
+/** Whether GPT requests resolve to the legacy Codex grant's `openai-codex`, whose ChatGPT address an `openai` route never reaches (`resolvePiModel`). */
+export function openaiResolvesToCodex(status: Pick<OpenAIAuthStatus, 'apiKey' | 'chatgpt' | 'codex'>, preferApiKey: boolean): boolean {
+  return status.codex && !status.chatgpt && !(preferApiKey && status.apiKey);
+}
+
 /**
  * Whether pi sends `openai` requests with an API key (the secret, a stored api_key or `OPENAI_API_KEY`), not the
  * ChatGPT token, which OpenAI's Decisions API rejects. `hasConfiguredAuth` is pi's answer for `openai`.

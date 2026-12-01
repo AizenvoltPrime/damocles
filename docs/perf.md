@@ -499,6 +499,192 @@ Findings:
 - **The follow mode costs at most a few percent on a tree with no links.** The medians of "on" stayed within 1.1 of "off" in every run (0.95 to 1.10, and 1.006 and 1.012 in runs 5 and 6), and its process CPU stayed within about 3% of "off" (one 15.6 ms clock tick) or below it. The run-to-run spread of one variant (126 to 142 ms on a quiet machine) is wider than the difference between them.
 - **The walk without the flag costs what the base walk did** (off/base 1.11, 1.05, 1.00, 0.95, 0.99 and 1.01, inside the spread above), so Grep and Glob, which never set it, walk as before.
 
+### Control-file verdict per shell call
+
+`controlFileVerdict` (`docs/invariants.md` "Permissions and plan mode") runs for every tool call and builds its `ControlIndex` anew each time. Measured with a scratch Vitest harness on the hermetic test home (whose `%TEMP%` path holds an 8.3 name, so each entry's spelling takes an extra wave), driving the 17 commands of the "blocks rg where its standard input may be no file or pipe" test, 63 control entries, Node 24.21.0, Windows 11. Before and after ran alternately twice on one machine under varying load; the ranges span both runs.
+
+| | Before | After |
+|---|---|---|
+| `ControlIndex.load`, median | 75 to 85 ms (63 settles, 1,389 runs of the path functions) | 11 to 25 ms (3 waves, 174 runs) |
+| Typical verdict, median of 80 | 103 to 106 ms | 16 to 37 ms |
+| `cd ~ && PATH=/tmp/bin:$PATH && ...`, one verdict | 2.3 to 4.9 s | 0.12 to 0.25 s |
+| The test's 17 calls through `runPermissionGate` | 3.0 to 7.3 s | 0.76 to 1.05 s |
+
+- **The index load was CPU, not I/O.** `settle` makes one read per run and reruns the path functions from the start, about 22 runs per entry. `settleInWaves` answers each lacking read with a guess (an existing folder, spelled as written, with no link), makes every guessed read at once, and keeps only a run that lacked none; one pass over all entries costs 3 to 6 ms.
+- **A word holding `$PATH` is one path of about 250 segments.** `onChatHosts` walked every prefix for each ancestor `canonicalPath` asked about, so the walk was quadratic in segments with a `path.join` per step; it now keeps each folder's first link for the decision. The canonical walk up that path, which does not exist, then made about 500 synchronous lstat and realpath calls on the host thread; the call's own reads now settle in waves too (below).
+- **Per call, besides the above:** `npmConfigFiles` 0.2 to 0.4 ms (a cache hit; its key, the whole environment, did not change between calls), `daemonTokenFiles` 0.1 to 0.2 ms, `controlEntries` 0.5 to 1 ms, the bash and PowerShell parses under 0.3 ms for all 17. Each `TextScan` looks up an environment variable once, since on win32 a lookup lists the whole environment.
+- **Per process, once:** pi's loader, `npmConfigFiles`' first resolution (about 8 ms: npm on PATH and its config files), and the PowerShell wildcard case table (`ps-wildcard.ts`, about 10 ms for the pass over 65,536 code units, built on the first case-insensitive match and kept at module level).
+
+The call's own paths were then still read with synchronous lstat, realpath and readlink calls on the host thread, after the index load. They now settle in waves over the index's answers, each run of the verdict through fresh `onChatHosts` wrappers, and a lacking read of a path lstat already answered missing is guessed missing, so the climb up the `$PATH` word takes 3 waves instead of a wave per segment. Measured 2026-11-29 with a scratch Vitest harness on the hermetic test home (hermetic `%TEMP%` with an 8.3 name, 63 control entries, `auth.json` present), Node 24.21.0, Windows 11, i7-13650HX; before and after alternated in one process (the before rounds ran the old code path behind a switch), two rounds each, medians of 20 to 40 calls (10 for the `$PATH` word). Wall is the call's own time; longest task is `monitorEventLoopDelay`'s maximum (1 ms resolution) over the call, the host thread's longest stretch without a turn.
+
+| | Before, wall | Before, longest task | After, wall | After, longest task |
+|---|---|---|---|---|
+| `ControlIndex.load` | 24 ms | 11 ms | 24 to 28 ms | 12 ms |
+| `cd ~ && git log \| rg foo` | 30 to 31 ms | 12 ms | 37 to 43 ms | 9 to 11 ms |
+| Read of a file in the project | 25 to 28 ms | 9 to 13 ms | 25 to 30 ms | 11 to 13 ms |
+| `cd ~ && PATH=/tmp/bin:$PATH && git log \| rg foo` | 271 to 283 ms | 249 to 263 ms | 234 to 241 ms | 77 to 85 ms |
+| Synchronous file system calls, `$PATH` verdict | 1,035 | | 0 | |
+| Synchronous file system calls, the Read | 5 | | 0 | |
+
+- **The verdict's synchronous reads were one task.** Before, the `$PATH` verdict's 250 to 300 ms ran as one stretch on the host thread after the load. After, the longest stretch is one run of the verdict on guessed answers (about a thousand guessed reads of a path of about 10 KB, whose string work is the cost), and the reads themselves, about 1,040 made in two waves, wait on the thread pool; the third run has every answer.
+- **A typical verdict costs one or two more runs.** A command whose paths exist settles in one or two waves, each a run of the verdict, so it takes about 7 to 12 ms more wall time, none of it a longer task.
+
+Each run of the verdict still asked Windows synchronously, through koffi on the host thread, where a drive is mapped (`QueryDosDeviceW` in `onChatHosts`, once for every path it read, uncached) and which folder a loopback share holds (`NetShareGetInfo`), and a rule match (`EvaluatorManager.matchRule`, a Read's `resolveReadPath` included) read its paths with synchronous calls. Both placements are now `PathQueries` reads settled in waves like the file reads (`queryDosDeviceLater`, `localShareFolderLater` on koffi's worker pool), and the rule match runs in `settleInWaves` too. Measured 2026-11-30 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11, i7-13650HX, `Z:` a mapped network drive; "before" ran the synchronous placement in `onChatHosts` and the synchronous rule match behind a switch, two rounds of medians each (30 calls, 10 for the `$PATH` word). Other test processes loaded the machine throughout, which about tripled every time against the runs above; the spread between rounds is wider than most differences.
+
+| | Before, wall | Before, longest task | Before, synchronous calls | After, wall | After, longest task | After, synchronous calls |
+|---|---|---|---|---|---|---|
+| Read of a file in the project | 52 to 61 ms | 10 to 14 ms | 42 `QueryDosDeviceW` | 50 to 85 ms | 10 to 20 ms | 0 |
+| `cd ~ && git log \| rg foo` | 150 to 240 ms | 21 to 32 ms | 877 `QueryDosDeviceW` | 126 to 169 ms | 10 to 15 ms | 0 |
+| `cd ~ && PATH=/tmp/bin:$PATH && git log \| rg foo` | 1,048 to 1,399 ms | 115 to 156 ms | 16,333 `QueryDosDeviceW` | 1,131 to 1,222 ms | 136 to 158 ms | 0 |
+| Read of `Z:\work\notes.txt` | 43 to 55 ms | 9 to 14 ms | 8 `QueryDosDeviceW` | 42 to 75 ms | 10 to 18 ms | 0 |
+| Read of `\\localhost\<share>\...` | 112 to 175 ms | 41 to 72 ms | 6 `NetShareGetInfo` | 125 to 191 ms | 47 to 74 ms | 0 |
+| `matchRule` of a Read under a `Read` rule | 3.2 to 5.9 ms | under 2 ms | 23 file system | 3.3 to 5.0 ms | under 2 ms | 0 |
+
+- **The calls were many, not slow.** `QueryDosDeviceW` answers from the session's device map in microseconds, but `onChatHosts` asked it for every read of every run, 16,333 times for the `$PATH` word; each answer is now asked once per decision and kept for that decision only, since a drive can be mapped again between calls.
+- **A drive a run has not placed costs one more wave, which counts against no bound.** A run lacking a drive's placement guesses a network drive whose server it cannot name, so it reads nothing on the drive (a guess of "local" made the guessed run read paths on the mapped `Z:` for real, and the call waited on the share); the next wave reads below it. A wave that guessed a placement takes none of `MAX_WAVES`, since a decision names few drives and shares and each is answered once; ending the run at its first unplaced drive instead cost a wave per drive letter, 26 for a `\\?\GLOBALROOT` path, and about 1 s.
+
+The round that added wrapper text, rg configuration, other users' homes, inline code names, git repository discovery and the asynchronous Win32 placement made a verdict cost several times more again. Measured 2026-11-30 with a scratch Vitest harness on the hermetic test home (8.3 `%TEMP%`, 63 control entries), Node 24.21.0, Windows 11, i7-13650HX: "before" is the round's code (a copy of the staged tree in `%TEMP%`), "after" this change, run alternately, medians of 9 calls of `controlFileVerdict`, ranges over three alternations; runs, reads and koffi calls counted for one verdict by wrapping `settleInWaves`, `fs/promises` and `queryDosDeviceLater`. The machine's load varied by about 25% between rounds.
+
+| | Before | After |
+|---|---|---|
+| Typical shell verdict (the 11 commands of "runs ordinary bare words…" but its `git add`) | 26 to 97 ms, most 35 to 60; 3 runs | 25 to 46 ms, most 25 to 32; 2 runs (1 when it reads nothing new) |
+| `cd ~ && git log \| rg foo` | 84 to 101 ms; 15 runs (4 waves of 131, 7, 6, 6 reads, then 9 one-read settle runs) | 36 to 59 ms; 2 runs (one wave of 172 reads) |
+| `cd ~ && PATH=/tmp/bin:$PATH && git log \| rg foo` | 662 to 798 ms; 15 runs | 186 to 198 ms; 3 runs (943 and 253 reads) |
+| Read of a file in the project | 27 to 32 ms; 3 runs | 25 to 32 ms; 2 runs |
+| `git add f0 … f1499` | 2,887 to 3,177 ms; 3 runs, 4,504 reads, 2.75 s of runs | 445 to 552 ms; 2 runs, 3,002 reads, 0.26 to 0.48 s of runs |
+| "runs ordinary bare words…" alone (12 calls through `runPermissionGate`) | 3,665 to 3,779 ms | 743 to 1,396 ms |
+| `permission-gate.control-files.test.ts`, tests | 95.8 s | 72.8 s |
+
+- **A repository climb took a wave per folder.** `repositoryOf` asked a folder's `.git` and then, when missing, its `HEAD`; a guessed `HEAD` ended the climb there, so each folder up to the root took a wave of one to seven reads, and past `MAX_WAVES` a whole run of the verdict per read. Every folder's `.git`, `HEAD`, `objects` and `refs` of every climb are now asked first, so the climb takes one wave; the 15 failed opens of a guessed `.git/HEAD` remain, made in parallel in that wave.
+- **Every verdict spent a run on the session drive's placement.** The first run lacked `QueryDosDeviceW` of `C:`, guessed it a network drive and read nothing, at the full CPU cost of a run (about 0.9 s for the 1,500 names). The drives of the session folder and the home are now asked beside the index load; one async koffi call per verdict, as before.
+- **The rest was CPU per word, done several times per run.** Each name was classified, listed below and spelled again by `reaches`, `ancestorOf` and `finish`, and `covers` and `below` ran `dirname`, `relative` and string building per entry. A run's index now keeps spellings, canonical paths, forms, classes and entries below a folder for that run, `spelledPath` reuses the run's spelled folders, a folder holding no entry skips the entry loop (`holdersOf`), a siblings entry's folder and name are worked out once at load, `onChatHosts` walks each path once per run, and a hard link's exact identity is read only for a file `lstat` shows with another name (1,500 fewer reads for the 1,500 names).
+- **Not the cost:** parsing (bash and PowerShell under 1% of a verdict's samples), `/etc/passwd` (never read on Windows, and only for a user switch elsewhere), rg's configuration (no read without `RIPGREP_CONFIG_PATH`), inline-code names and the listers' shallow words.
+- **What remains of a typical verdict is the index load:** 63 entries, 174 runs in two waves of 223 and 146 reads, 17 to 25 ms of the 25 to 32; the second wave comes mostly from the 8.3 test home. A long list of names costs about 90 to 160 µs of CPU per name and run, spread over path normalisation, the 63-entry comparison and `onChatHosts`' walk, with no single hotspot left.
+
+#### The link index in the verdict
+
+A walker that follows links also reads the links below the folders it walks (`docs/link-index.md` "The check"). Measured 2026-11-30 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11, a project of 50 folders holding one junction into itself; "before" ran the same tree with the link pass switched off, alternating with "after" call by call, medians of 15 calls, two runs. Untracked: the test platform's watches report every tree unwatched, so each lookup walks at the time of the check; tracked: the project indexed by `nodeTreeWatchers`, as an open project is.
+
+| | Before | After, untracked | After, tracked |
+|---|---|---|---|
+| Commands that follow no link (`ls src`, `rg foo`, `echo agent`, `cd ~/.damocles && ls`, `cd ~ && git log \| rg foo`, a Read) | 29 to 46 ms | within 2 ms either way | within 4 ms either way |
+| `rg -L foo`, `grep -R foo .`, `node build.js src` | 29 to 38 ms | 6 to 10 ms more | within 3 ms either way |
+| `npm install lodash`, `git checkout main`, `cd ~/.damocles/pi && git status` (a program it does not know, and git on Windows, follow; their words name no folder) | 31 to 42 ms | 2 to 3 ms more | at most 1 ms more |
+| `permission-gate.control-files.test.ts`, tests | 73.1 s | 70.5 s | |
+
+- **The cost is one more run, and only where a lookup is not in memory.** A run that asks for a folder no tracked or kept index holds current leaves it to `LinkReads.fetch` and runs again over the same remembered reads, which take one wave. A tracked folder answers from memory (`LinkIndex.linksNow`, 8 µs for `src/core` of this repository) and adds no run, except on Windows where it holds links, which are read again ("Links read at the check, copy destinations and chains" below).
+- **A tree outside the project that its links lead into is walked once.** Measured 2026-11-30 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11: a project whose `node_modules` holds one junction per package into a store outside it, as a pnpm subpackage opened alone does, `npx tsc -p .` in it (a program Damocles does not know, so it follows links), single calls. Where no watch can be opened, the store is walked at each check; tracked, the index keeps each package folder (`docs/link-index.md` "Kept folders").
+
+  | Store | No watch, each check | Tracked, first following check | Tracked, later following checks | A check that follows no link (`ls src`) during the first walk, and after |
+  |---|---|---|---|---|
+  | 100 packages, 20,000 entries | 280 to 440 ms | 360 to 420 ms | 117 to 142 ms | 61 to 68 ms; 26 to 35 ms |
+  | 250 packages, 250,000 entries | 1.7 to 1.9 s, blocked as undecided | 4.7 s | 283 to 334 ms | 75 ms; 32 to 36 ms |
+
+  The later checks read no link: `LinkIndex.links` was not called once in them (measured before Windows read an index's links again at each check, below). What they cost over a check in the same tree with no links (33 to 57 ms) is the verdict judging each of the 100 or 250 links leading out of the project, about 1 ms a link.
+- **The first walk of this repository** (about 2.5 s, node_modules included) kept its time and took the event loop's longest task from 19 to 22 ms down to 11 to 18 ms and the heap's peak from about 45 to 60 MB to 20 to 26 MB, once the walk took its folders from one depth-first stack of names (four listings at a time, a turn every 1,024 entries of one listing) instead of a promise per folder waiting on a limiter. The slots are shared by every walk of the process, so several walks at once (a fetch of many folders, a project opening while checks walk) keep that many listings in flight in all, not that many each; they are now two ("Links read at the check, copy destinations and chains" below).
+- **A command that names a folder outside the project no longer walks it at each check.** Measured 2026-12-01 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11: a tracked project of 50 folders holding one junction into itself, and a folder of 30 folders beside it; medians of 15 calls, before and after, the second run of each.
+
+  | Command | Before | After |
+  |---|---|---|
+  | `ls src`, `echo agent` (follow no link) | 27.3, 24.8 ms | 27.9, 24.8 ms |
+  | `rg -L foo`, `grep -R foo .`, `npx tsc -p .` (follow links in the indexed project) | 26.0, 25.6, 29.4 ms | 25.7, 25.2, 28.3 ms |
+  | `cp a.txt ../other/`, PowerShell `Test-Path ../other`, `Get-ChildItem ../other -Name` (now follow no link there) | 34.0, 33.8, 34.5 ms | 28.1, 26.9, 28.2 ms |
+  | `code ../other` (kept from its first check) | 33.4 ms | 28.1 ms |
+
+  Before, each of the last four walked the folder beside the project at every check, and past the check-time cap (200,000 entries) was blocked as undecided; `control-file-gate.outside-links.test.ts` pins that they now run against a folder past a cap scaled to 50.
+- **Keeping a folder costs a walk and a watch, nothing per check.** The test keeping 257 folders one check at a time (`link-index.test.ts`, "walks a folder at the time of the check once the kept folders are at their bound") takes 0.9 s with the test's own setup of 258 junctions; a keep reads the folder's real path, asks Windows whether its drive is mapped and stats and lists it (about 0.2 ms each, measured alone), and compares it with the decision's credential entries, which the decision already read, and a lookup waits only for the tracked folders that may hold its folder.
+
+#### Links read at the check, copy destinations and chains
+
+A check now places each watched folder it may answer from (`checkRoots`, one `lstat` each, beside the control index load), on Windows reads again the links it takes from an index (one `readlink` each), follows a copy's destination where the copy writes through its links, and a fetch follows a chain of links whole (`docs/link-index.md` "The check"). Measured 2026-12-01 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11, i7-13650HX; "before" ran the earlier code paths behind a switch, alternating with "after" call by call, medians of 15 calls. `proj`: a tracked project of 50 folders holding one junction into itself and a destination folder of 30; `pnpm`: a tracked project of 400 packages holding 2,000 junctions between them, as pnpm's `node_modules/.pnpm` does; `chain`: 12 folders outside every tracked one, each holding a junction to the next.
+
+| Command | Before | After |
+|---|---|---|
+| `ls src`, `echo agent` (follow no link) @proj | 37.1, 35.6 ms | 38.4, 36.6 ms |
+| `rg -L foo`, `grep -R foo .`, `npx tsc -p .` @proj | 35.7, 35.3, 39.8 ms | 39.7, 39.9, 42.7 ms |
+| `cp -r src dst`, `cp a.txt dst/`, PowerShell `Copy-Item -Recurse src dst` @proj | 39.6, 38.0, 42.5 ms | 40.5, 39.4, 42.1 ms |
+| `rg -L foo`, `npx tsc -p .` @pnpm | 45.8, 59.8 ms | 158.4, 166.0 ms |
+| `grep -R x .` @chain | 258.8 ms | 66.6 ms |
+
+- **On Windows a project's links cost a `readlink` each per following check.** Windows retargets a junction in place with no watch event, so the index's text cannot decide where a link leads. 2,000 `readlink` calls all at once take about 130 ms on this machine (`lstat` about 185 ms; both at about 300 µs a call on NTFS with Defender, two at a time 475 ms), which is the 110 ms the `pnpm` rows gained, plus one more run of the verdict where an answer held a link (4 ms in `proj`). Linux and macOS replace a link only by a new one, which the watch reports, so they read none. Resolving each link through the decision's own reads instead (`canonical` per link, as the review proposed) cost 440 to 810 ms for the same 2,000 links: each run of the verdict in waves walked every link's path again.
+- **A chain of links takes one fetch.** The 12 links took 13 runs of the verdict before, one per link; the fetch now reads each folder a link leads to in turn, placed by the decision's own reads, and the verdict runs twice. A fetch places only the links whose text leaves every folder already read, so the 2,000 links inside `pnpm` place none.
+- **Copy destinations** cost nothing measurable here: `cp -r src dst` and `Copy-Item -Recurse` follow `dst` inside the tracked project from memory, and `cp a.txt dst/` judges one more path.
+- **Two walk slots** (`WALK_CONCURRENCY`, half of libuv's pool, as `folder-probe.ts` takes): the first walk of this repository, `node_modules` included, took 4.3 s against 2.7 s with four, medians of 4, and an `lstat` made during it 0.3 ms against 0.8 ms.
+
+#### Computed words in an indexed folder
+
+A computed word given to a command that follows links (`node build.js "$OUT"`, `make "$TARGET"`, `npx tsc -p "$P"`, any unknown program, everything under xargs) may name any link below the folder it runs in, so the check judges every link there (`linksNamed`). In the test platform, which tracks no folder, each such check walks the folder (a review measured 2.7 to 3.0 s a verdict there, against 30 to 60 ms for other commands); an indexed chat folder answers where its links are from memory, and `installIndexedPlatform` (`src/__mocks__/indexed-platform.ts`) tracks a test's folders that way. Measured 2026-12-02 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11, i7-13650HX: a project tracked with `nodeTreeWatchers` (`installIndexedPlatform`), 400 package folders with 2,000 junctions between them as pnpm's `node_modules/.pnpm` holds, medians of 15 verdicts; "before" read again every link of each folder a decision asked about, all at once, "after" only the links a run judges, each once a decision, eight at a time (`LinkReads.now`). Before and after alternated, two rounds each; the first round of each ran under heavier load.
+
+| Command | Before | After | `readlink` calls, before and after |
+|---|---|---|---|
+| `ls src`, `echo agent` | 13 to 17 ms | 11 to 20 ms | 0 |
+| `rg -L foo` | 56 to 59 ms | 51 to 71 ms | 2,000 |
+| `node build.js "$OUT"`, `make "$TARGET"`, `npx tsc -p "$P"` | 57 to 64 ms (one round 69 to 232 ms) | 53 to 55 ms (one round 71 to 82 ms) | 2,000 |
+| `rg -L foo node_modules/.pnpm/p1*` | 112 to 142 ms | 85 to 104 ms | 4,000, then 2,000 |
+
+- **What a computed word costs over another command is its links' reads and one more run.** On Windows a junction is retargeted in place with no watch event and no change to its folder, only to its own change time, and an `lstat` costs about what a `readlink` costs (2,000 `lstat` calls 53 ms against 28 ms of `readlink` here), so no cheaper exact signal exists: each link the check judges is read again, once a decision, and the verdict runs again over the reads. That is about 40 ms for 2,000 junctions, so about 20 µs a link; at that rate a node_modules of 10,000 junctions would add about 0.2 s to each such verdict. Linux and macOS read none.
+- **A link read for two folders is read once.** A pattern's literal folder and the folders it matches, or a link's folder and the walked folder above it, each read the same links before; the decision now keeps each link's read.
+- **Only the links a run judges are read.** A reader's pattern (`cat store/a*/next/x`) judges only the links whose names it matches; before, every link below its literal folder was read.
+- **Eight reads at a time.** 2,000 `readlink` calls on NTFS took 28 ms all at once, 30 ms eight at a time, 56 ms four at a time and 88 ms two at a time (medians of 12, scratch script); an `lstat` made meanwhile waited 25 to 35 ms behind them all at once and 0.2 to 0.4 ms eight at a time.
+- **A folder outside every indexed one is walked at the check.** After `cd` out of the indexed folders into one the index may not keep (one holding a credential entry, one above a tracked folder), such a command walks it at its time, up to 200,000 entries ("Kept folders" in `docs/link-index.md`).
+
+#### Folders keyed by exact spelling
+
+The index and the check key folders by their exact spelling, since two folders may differ only in case (`docs/link-index.md` "What is indexed"). Measured 2026-12-01 with a scratch Vitest harness on the hermetic test home, Node 24.21.0, Windows 11, i7-13650HX: a project tracked with `nodeTreeWatchers` (`installIndexedPlatform`) whose `node_modules/.pnpm` holds 2,000 package folders with 5 junctions each between them, 10,000 junctions in all; "before" a scratch copy of the index and the check that keyed folders without case, each with its own index of the project, alternating with "after" call by call, medians of 15 verdicts, two rounds.
+
+| Command | Before | After |
+|---|---|---|
+| `ls src`, `echo agent` | 25.1 to 29.7 ms | 25.0 to 31.7 ms |
+| `rg -L foo`, `grep -R foo .` | 538 to 576 ms | 548 to 588 ms |
+| `npx tsc -p .`, `node build.js "$OUT"` | 551 to 659 ms | 542 to 669 ms |
+
+- **Exact keys cost nothing measurable.** A lookup `lstat`s a folder only where its spelling differs in case from an indexed folder's, which a check's canonical paths do not on Windows: both are the native real path.
+- **A following command here costs about 55 µs a junction**: each link read again at the check (Windows retargets one in place unreported) and judged by the verdict, as in the 2,000-junction rows above.
+
+#### Polled folders
+
+A polled folder (WSL's mount of a Windows drive, WSL 1, a tree past its share of inotify watches) is validated at each check that needs it by an `lstat` of every folder and link it holds (`docs/link-index.md` "Watching"). Measured 2026-12-01 with a scratch script on a tree of 300 × 100 = 30,000 empty folders, Node 24.21.0, two walk slots; "before" relisted a changed folder by passing every stamp, "after" by the stamps kept for that folder.
+
+| File system | First walk | Validation, nothing changed | 100 folders changed, before | after |
+|---|---|---|---|---|
+| NTFS (Windows 11) | 9.1 s | 4.4 s | 4.2, 5.2 s | 3.8, 4.1 s |
+| ext4 (WSL 2, Ubuntu 24.04) | 3.3 s | 1.9 s | 2.2, 1.8 s | 1.9, 1.4 s |
+| 9p mount of the Windows drive (WSL 2) | 70 s | 28 s | 34, 32 s | 37, 34 s |
+
+- **The cost is the `lstat` of every folder, not the relisting.** Keeping stamps by folder removed a pass over all 30,000 stamps per changed folder, a few hundred milliseconds at most here; the reads themselves dominate, about 1 ms each over 9p. Refusing a large polled folder would make each check walk it at its time instead, which costs the first walk's time (70 s over 9p) and is blocked as undecided past 200,000 entries, so a large polled folder stays validated. A project on a Windows drive opened from WSL is best opened from the Linux file system, or through VS Code's WSL window on a copy there.
+- **One inotify watch per folder holds the event loop no longer.** The first walk of 20,000 folders on WSL 2's ext4 with a watch set per folder as the walk enters it, against no watch, two runs: 1,134 and 1,123 ms against 1,056 and 1,191 ms, longest stall (`monitorEventLoopDelay`) 5.5 and 5.3 ms against 4.8 and 4.4 ms, p99 1.9 and 1.7 ms against 1.4 and 1.6 ms. `inotify_add_watch` runs once per folder between the walk's own awaits, so it needs no batching.
+
+- **A check naming a subfolder validates only that subfolder and the folders on the way to it.** Measured 2026-12-01 in WSL 2 (Ubuntu-24.04, Node 18.19.1) on the 9p mount, a tree of 30 × 100 × 10 = 30,000 folders with 200 junctions: a following check of the root took 68 to 84 s (every stamp), of a 10-folder subfolder 78 s before and 41 to 53 ms after, of a 1,000-folder subfolder 0.76 to 0.98 s after; the filter over the 30,000 stamps in memory is part of each. The first walk of the tree took 88 to 159 s on that machine under load.
+- **A stamp takes about 440 bytes** (a scratch measurement of 200,000 stamps shaped as the index keeps them, 80-character paths, Node 24.21.0), so a polled folder is bounded as a kept one is, at 1,000,000 entries (`docs/link-index.md` "Watching").
+
+#### Folders on a Windows drive answered by the Windows side
+
+A WSL 2 daemon's core asks the app of its computer where the links below a folder on `/mnt/<drive>` are instead of polling it (`docs/link-index.md` "Folders on a Windows drive"). Measured 2026-12-01 on Windows 11 (i7-13650HX) with WSL 2 Ubuntu-24.04 (kernel 6.18, Node 18.19.1 in WSL, Node 24.21.0 on Windows), with a scratch harness outside the repository: the Windows side's relay and its native watch in a Windows Node process, the WSL side's `LinkIndex` in a Node process `wsl.exe` started, the two talking over `wsl.exe`'s pipes as the app talks to the daemon; the app's own hops (main, Damocles Core, the daemon) are not in it. The tree: 30 × 100 × 10 = 30,000 empty folders under `%TEMP%`, 200 junctions, each check `LinkIndex.links` of the root.
+
+| | First check | Following check, nothing changed | Following check of one subfolder | Check right after a link was made in WSL |
+|---|---|---|---|---|
+| Polled (before) | 159 s | 68 to 84 s | 78 s | 35 to 79 s, the link seen 10 of 10 |
+| Answered by the Windows side (after) | 8.5 to 9.5 s (below) | 0.20 to 0.23 s | 5 ms | 0.22 to 0.25 s, the link seen 10 of 10 |
+
+- **The Windows side's answer costs 2 to 3 ms when nothing changed** (the digest alone) and 3 to 13 ms when a link came or went (every path again); its first answer is its own first walk of the tree.
+- **The first check waits for the Windows side's first walk.** Re-measured 2026-12-01 with the same harness and tree (the relay's drive placement stubbed, every path being on `C:`): with the relay answering after 5 s that the folder was still being indexed, as it did before, the first check polled the folder over 9p and asked again 30 s later, 34.8 s in both runs; with the relay answering once its walk is done, 8.5, 8.8 and 9.5 s in three runs, following checks 0.09 to 0.11 s.
+- **What remains of a following check is the WSL side's `readlink` of each link below the folder,** about 1 ms each over 9p here, since what a link names is read where the check runs at each use. A folder of 10,000 junctions (a large pnpm tree) would take seconds a check this way; carrying each link's change time in the answer, which a retarget in place changes, would let the WSL side read only the links whose time changed.
+- **Polling here was slower than the earlier measurement** (68 to 84 s against 28 s for a validation of 30,000 folders), with the same tree shape one level deeper; the machine was under other load during these runs.
+
+### Read-rule filter per Grep
+
+With a `Read` deny or ask rule, Grep and Glob leave out each file a rule covers (`EvaluatorManager.readRuleFilter`, `docs/invariants.md` "Permissions and plan mode"). The filter resolved every file it was asked about on the host thread: `spelledPath` and `canonicalPath` of the file, and `existsSync` of pi's Read fallback names, about 4 synchronous calls a file, so a large tree or a share that does not answer held core's thread for the whole search. It now reads the rules' folders and the root's forms once per search off the thread and judges a walked file by string work; a file it cannot place that way is read off the thread on its own.
+
+Measured 2026-11-29 with a scratch Vitest harness: Grep of `needle` with `limit` 10,000 over a folder of 5,000 one-line files `f0.txt` to `f4999.txt` in the hermetic `%TEMP%` (an 8.3 name, so each file's forms differ from its path), one user rule `Read(f1*.txt)` (1,111 files covered), the session folder the searched folder, bundled rg, Node 24.21.0, Windows 11, i7-13650HX. "Before" is the earlier filter rebuilt in the harness (`matchesPattern` per file over resolvers reading on the calling thread), "No rule" a filter that covers nothing; the three alternated, 4 rounds of 5 runs, medians per round. Longest task is `monitorEventLoopDelay`'s maximum over the search.
+
+| | Wall | Longest task | Synchronous file system calls |
+|---|---|---|---|
+| Before | 2,078 to 2,225 ms | 1,265 to 1,320 ms | 20,017 |
+| After | 300 to 305 ms | 118 to 122 ms | 0 |
+| No rule | 221 to 234 ms | 47 to 51 ms | 0 |
+
+- **What remains is CPU per file.** A walked file costs `path.relative` against each distinct view of each rule for each distinct form (the requested, spelled and canonical forms, deduplicated, against the cwd's forms, deduplicated) and a precompiled `ignore` test, about 15 µs a file here; a run's files are judged in the task that reads its output, so the longest task grows with rg's batch (`BATCH_COMMAND_LINE`).
+
 ## Process launcher (S2 measurements)
 
 libuv's `uv_spawn` calls `CreateProcessW` synchronously on the thread that starts a process, so every start Damocles owns is meant to run on the process launcher (`src/core/process-launcher/`, `docs/invariants.md` "Shell cancellation and process lifetime"). The host thread pays one `postMessage` per request.

@@ -32,6 +32,8 @@ import { MENU_CONTENT, MENU_ITEM } from '@/components/chat-header/menuStyles';
 import SettingsNav from './SettingsNav.vue';
 import SettingsPage from './SettingsPage.vue';
 import SettingButton from './controls/SettingButton.vue';
+import SettingsLeaveDialog from './SettingsLeaveDialog.vue';
+import { createSettingsLeave, provideSettingsLeave, type SettingsLeaveGuard } from './leave-guard';
 import { normalizeQuery, SETTINGS_ROWS, type HostSettings, type SettingsRowMeta, type SettingsScopeView, type SettingsSectionMeta } from './settings-rows';
 import { provideSettingsBanner, provideSettingsBusy, provideSettingsChatHost, provideSettingsFiles, provideSettingsMachineHost, provideSettingsTarget, type SettingsBanner, type SettingsMachineHost } from './settings-view';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
@@ -43,7 +45,7 @@ export interface SettingsFooterFile {
   readonly label?: string;
 }
 
-/** How the footer reaches the full settings: the host's own Settings UI, or the chat's settings.json editor (every file unless files names them). */
+/** How the footer reaches the full settings: the host's own Settings UI, or the chat's settings.json editor (every file unless files names them; an empty files offers none). */
 export type SettingsFooter = { readonly kind: 'hostSettings' } | { readonly kind: 'settingsFiles'; readonly files?: readonly SettingsFooterFile[] };
 
 const props = defineProps<{
@@ -68,6 +70,8 @@ const props = defineProps<{
   machineHost?: SettingsMachineHost | undefined;
   /** The shown tab's settings cannot be changed now: the page stays, inert, under the away slot's banner. */
   busy?: boolean | undefined;
+  /** A section that shows the busy state itself (a host tab's Models & accounts offers Connect): its page stays usable. */
+  awaySection?: SettingsSectionId | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -126,6 +130,9 @@ const matches = ref(0);
 
 const activeMeta = computed(() => sections.value.find((section) => section.id === active.value) ?? sections.value[0]!);
 const pageSections = computed(() => (query.value ? sections.value : [activeMeta.value]));
+// The section shown, undefined while a search lists every section.
+const shownSection = computed(() => (query.value ? undefined : activeMeta.value.id));
+const contentBusy = computed(() => props.busy === true && (props.awaySection === undefined || shownSection.value !== props.awaySection));
 const contentKey = computed(() => `${active.value}\0${props.pageKey ?? ''}`);
 const showNav = computed(() => !narrow.value || narrowPage.value === 'nav');
 const showMain = computed(() => !narrow.value || narrowPage.value === 'section' || query.value !== '');
@@ -134,7 +141,58 @@ const panelId = useId();
 const leaving = ref(false);
 const { zIndex, isTop, root } = useOverlayDialog(() => (typed.value !== '' ? clearSearch() : close()));
 
+// A page's unsaved work is asked about before any way out of the page: a close, another section, a search, the narrow
+// list, main's target, and the host's scope tabs through confirmLeave.
+const asked = shallowRef<SettingsLeaveGuard | null>(null);
+const leaveSaving = ref(false);
+let answerLeave: ((ok: boolean) => void) | null = null;
+const leave = createSettingsLeave(
+  (guard) => new Promise<boolean>((resolve) => {
+    asked.value = guard;
+    answerLeave = resolve;
+  }),
+  // a page its own save leaves (a saved form returns to its list) answers through that save
+  (guard) => {
+    if (asked.value === guard && !leaveSaving.value) answerAsked(false);
+  },
+);
+provideSettingsLeave(leave);
+
+function answerAsked(ok: boolean): void {
+  asked.value = null;
+  leaveSaving.value = false;
+  answerLeave?.(ok);
+  answerLeave = null;
+}
+
+async function saveAndLeave(): Promise<void> {
+  const guard = asked.value;
+  if (!guard || leaveSaving.value) return;
+  leaveSaving.value = true;
+  const saved = await guard.save();
+  // Keep editing during the save has answered already
+  if (asked.value === guard) answerAsked(saved);
+}
+
+function discardAndLeave(): void {
+  asked.value?.discard();
+  answerAsked(true);
+}
+
 const searchInput = shallowRef<HTMLInputElement | null>(null);
+
+// A search replaces the page, so its first character waits for the page's answer.
+const search = computed({
+  get: () => typed.value,
+  set(next: string) {
+    if (query.value !== '' || normalizeQuery(next) === '') {
+      typed.value = next;
+      return;
+    }
+    leave.leaveThen(() => (typed.value = next));
+    if (typed.value !== next && searchInput.value) searchInput.value.value = typed.value;
+  },
+});
 
 function clearSearch(): void {
   typed.value = '';
@@ -163,26 +221,36 @@ watch(() => props.pageKey, () => (subPage.value = undefined));
 
 // The user's own choice drops the request, so returning to Accounts does not expand its row again.
 function select(section: SettingsSectionId): void {
-  request.value = null;
-  goTo(section);
+  leave.leaveThen(() => {
+    request.value = null;
+    goTo(section);
+  });
 }
 
 watch(() => props.target, (next) => {
   if (!next) return;
-  request.value = next;
-  if (next.section) goTo(next.section);
+  leave.leaveThen(() => {
+    request.value = next;
+    if (next.section) goTo(next.section);
+  });
 });
 
 function back(): void {
-  narrowPage.value = 'nav';
-  void nextTick(() => root.value?.querySelector<HTMLElement>(`[data-testid="settings-nav-${activeMeta.value.id}"]`)?.focus());
+  leave.leaveThen(() => {
+    narrowPage.value = 'nav';
+    void nextTick(() => root.value?.querySelector<HTMLElement>(`[data-testid="settings-nav-${activeMeta.value.id}"]`)?.focus());
+  });
 }
 
 const scrim = shallowRef<HTMLElement | null>(null);
 const EXIT = { duration: 160, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' } as const;
 
+function close(): void {
+  if (!leaving.value) leave.leaveThen(() => void exit());
+}
+
 // The exit's `finished` is the end signal: a CSS transition that never starts fires no transitionend, and the overlay would never answer main.
-async function close(): Promise<void> {
+async function exit(): Promise<void> {
   if (leaving.value) return;
   leaving.value = true;
   const panel = root.value;
@@ -199,11 +267,16 @@ async function close(): Promise<void> {
 onKeyStroke((event) => event.key.toLowerCase() === 'f' && (isMac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey, (event) => {
   if (!isTop.value) return;
   event.preventDefault();
-  narrowPage.value = 'nav';
-  void nextTick(() => {
-    searchInput.value?.focus();
-    searchInput.value?.select();
-  });
+  const toSearch = (): void => {
+    narrowPage.value = 'nav';
+    void nextTick(() => {
+      searchInput.value?.focus();
+      searchInput.value?.select();
+    });
+  };
+  // the narrow nav replaces the page
+  if (narrow.value) leave.leaveThen(toSearch);
+  else toSearch();
 }, { target: document });
 
 const banner = shallowRef<SettingsBanner | null>(null);
@@ -253,7 +326,7 @@ watch(() => props.busy === true, (busy) => {
   else if (!root.value?.contains(focused)) void nextTick(focusScopeTab);
 }, { flush: 'pre' });
 
-defineExpose({ close, focusScopeTab });
+defineExpose({ close, focusScopeTab, confirmLeave: leave.confirm, leaveThen: leave.leaveThen, dirty: leave.dirty });
 </script>
 
 <template>
@@ -319,7 +392,7 @@ defineExpose({ close, focusScopeTab });
           />
           <input
             ref="searchInput"
-            v-model="typed"
+            v-model="search"
             type="search"
             spellcheck="false"
             autocomplete="off"
@@ -356,7 +429,7 @@ defineExpose({ close, focusScopeTab });
         />
         <template v-if="!narrow || !query">
           <DropdownMenu
-            v-if="footer.kind === 'settingsFiles'"
+            v-if="footer.kind === 'settingsFiles' && footerFiles.length > 0"
             v-model:open="footerOpen"
           >
             <DropdownMenuTrigger
@@ -396,7 +469,7 @@ defineExpose({ close, focusScopeTab });
             </DropdownMenuContent>
           </DropdownMenu>
           <button
-            v-else
+            v-else-if="footer.kind === 'hostSettings'"
             type="button"
             class="sm-footer-link w-full"
             data-testid="settings-footer"
@@ -411,11 +484,13 @@ defineExpose({ close, focusScopeTab });
         </template>
       </aside>
 
+      <!-- /settings queries measure this column: rows stack below 28rem, field pairs share a line from 45rem, card grids take 2 columns from 34rem and 3 from 48rem.
+           Its layout containment makes it the containing block of a position: fixed descendant, so dialogs portal out. -->
       <section
         v-if="showMain"
         :id="panelId"
         ref="main"
-        class="sm-main"
+        class="sm-main @container/settings"
         :class="{ 'sm-page-in': narrow }"
         role="tabpanel"
       >
@@ -460,14 +535,17 @@ defineExpose({ close, focusScopeTab });
           </button>
         </header>
         <!-- why the page is busy, and its live regions: outside the busy, inert content, so its actions stay usable -->
-        <slot name="away" />
+        <slot
+          name="away"
+          :section="shownSection"
+        />
         <!-- the dim sits on a wrapper, so a new page's cross-fade ends at it rather than snapping to it -->
         <div
           ref="content"
           class="d-dim-transition flex min-h-0 flex-1 flex-col"
-          :class="busy && 'opacity-(--d-opacity-disabled)'"
-          :inert="busy || undefined"
-          :aria-busy="busy || undefined"
+          :class="contentBusy && 'opacity-(--d-opacity-disabled)'"
+          :inert="contentBusy || undefined"
+          :aria-busy="contentBusy || undefined"
           data-testid="settings-content"
         >
           <div
@@ -475,40 +553,49 @@ defineExpose({ close, focusScopeTab });
             class="sm-content"
             :class="$slots.scope && 'sm-content-swap'"
           >
-            <slot
-              name="scopeBanner"
-              :section="query ? undefined : activeMeta.id"
-            />
-            <div
-              v-if="banner"
-              class="sm-banner"
-              role="status"
-              :data-testid="banner.testId"
-            >
-              <span class="sm-banner-text">{{ banner.text }}</span>
-              <SettingButton
-                v-for="action in banner.actions"
-                :key="action.label"
-                :variant="action.primary ? 'primary' : 'default'"
-                @click="action.run"
+            <div class="sm-content-body">
+              <slot
+                name="scopeBanner"
+                :section="query ? undefined : activeMeta.id"
+              />
+              <div
+                v-if="banner"
+                class="sm-banner"
+                role="status"
+                :data-testid="banner.testId"
               >
-                {{ action.label }}
-              </SettingButton>
+                <span class="sm-banner-text">{{ banner.text }}</span>
+                <SettingButton
+                  v-for="action in banner.actions"
+                  :key="action.label"
+                  :variant="action.primary ? 'primary' : 'default'"
+                  @click="action.run"
+                >
+                  {{ action.label }}
+                </SettingButton>
+              </div>
+              <SettingsPage
+                :sections="pageSections"
+                :query="query"
+                :typed="typed"
+                :host="host"
+                :rows="rows"
+                :scope-view="scopeView"
+                :sub-page="shownSubPage"
+                @matches="(count) => (matches = count)"
+                @sub-page="openSubPage"
+              />
             </div>
-            <SettingsPage
-              :sections="pageSections"
-              :query="query"
-              :typed="typed"
-              :host="host"
-              :rows="rows"
-              :scope-view="scopeView"
-              :sub-page="shownSubPage"
-              @matches="(count) => (matches = count)"
-              @sub-page="openSubPage"
-            />
           </div>
         </div>
       </section>
     </div>
+    <SettingsLeaveDialog
+      :guard="asked"
+      :saving="leaveSaving"
+      @save="saveAndLeave"
+      @discard="discardAndLeave"
+      @keep="answerAsked(false)"
+    />
   </div>
 </template>

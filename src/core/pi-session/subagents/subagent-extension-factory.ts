@@ -32,6 +32,7 @@ import { dispatchToolCall, dispatchObserveOnly } from '../hooks/dispatch';
 import { buildAgentEndPayload } from '../hooks/payload';
 import { registerTurnEndImagePruning, registerAgentStartImageReconcile } from '../context-image-pruning';
 import { registerAbortSettledCallRecord, registerStoppedToolResultMarker, registerWindDownErrorRecord } from '../stopped-tool-result';
+import { registerControlFileBlockDetails } from '../control-file-blocks';
 import { registerKnownSecretMasking } from '../known-secret-masking';
 import { createToolSearchTool, mcpGroupsOf, type McpToolMenuEntry, type ToolActivationPort } from '../tools/tool-search-tool';
 import type { ToolExclusion, ToolGroupInertReason } from '../tools/inert-reason';
@@ -222,6 +223,7 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
     registerStoppedToolResultMarker(pi);
     registerAbortSettledCallRecord(pi);
     registerWindDownErrorRecord(pi);
+    registerControlFileBlockDetails(pi);
 
     if (ctx.deferrableToolNames.length > 0) {
       try {
@@ -239,7 +241,7 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
           ? buildSubagentPreToolUseGate(ctx.hooks, hookCtx, preToolUseContextStash)
           : undefined;
       try {
-        return await runPermissionGate(event, ctx, hookCtx.signal, ctx.parentToolUseId, preToolUse, hookCtx.sessionManager.getSessionId());
+        return await runPermissionGate(event, ctx, hookCtx.signal, ctx.parentToolUseId, preToolUse, { id: hookCtx.sessionManager.getSessionId(), recordsTerminated: true });
       } catch (err) {
         log('[SubagentExtension] permission gate threw for %s: %O', event.toolName, err);
         return gateErrorFallback();

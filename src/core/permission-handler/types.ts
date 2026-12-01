@@ -1,6 +1,6 @@
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { PermissionMode } from '../../shared/types/settings';
-import type { PermissionDetail, PermissionUpdate, QuestionAnnotations } from '../../shared/types/permissions';
+import type { ControlFilePrompt, PermissionDetail, PermissionUpdate, QuestionAnnotations } from '../../shared/types/permissions';
 import type { FormValues } from '../../shared/types/forms';
 import type { ElicitationResult } from '../../shared/types/elicitation';
 import type { DesignVersionChoice, PlanApprovalDesignLink } from '../../shared/types/design';
@@ -74,6 +74,10 @@ interface CanUseToolContextBase {
    * a call no gate decided has none and stays open.
    */
   runsUnasked?: () => boolean;
+  /** A write to an authority file (control-files.ts): its prompt offers only Yes and No and records no rule or mode. */
+  controlFile?: ControlFilePrompt;
+  /** Why the gate, deciding this call under the current permission state, would block it; a mode change settles its open prompt as that block. */
+  blockedNow?: () => string | undefined;
 }
 
 export interface ApprovalResult {
@@ -99,12 +103,18 @@ export interface PendingApproval {
   workspacePath: string | null;
   /** @see CanUseToolContext.runsUnasked */
   runsUnasked?: () => boolean;
+  /** @see CanUseToolContext.blockedNow */
+  blockedNow?: () => string | undefined;
+  /** A control-file prompt, whose answer may carry no rule and no mode. */
+  controlFile?: true;
   parentToolUseId?: string | null;
 }
 
 /** An approval the user's answer settled, as opposed to a stale id that matched nothing pending. */
 export interface SettledApproval {
   workspacePath: string | null;
+  /** The answer's rules may be saved; false for a control-file prompt, whose answer carrying any was applied as a no. */
+  savesRules: boolean;
 }
 
 export interface QuestionResult {

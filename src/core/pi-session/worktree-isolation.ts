@@ -2,12 +2,12 @@
 // project folder or another worktree of the project, and git commands aimed there. It reads paths and command text, so it is
 // a guard against wrong-copy mistakes, not a sandbox (docs/worktree-isolation.md).
 import * as path from 'node:path';
-import { canonicalPath, MAX_LINK_HOPS, rememberedPathQueries, spelledPath, type PathQueries } from '../canonical-path';
-import { leavesLocalDrives, networkPathHost } from '../network-fs';
-import { mappedDrivePath } from '../mapped-drives';
+import { canonicalPath, MAX_LINK_HOPS, openedForms, spelledPath, type PathQueries } from '../canonical-path';
+import { dosDeviceTargetPath, leavesLocalDrives, networkPathHost } from '../network-fs';
+import { driveDeviceName, placedReads } from '../mapped-drives';
 import { TOOL_BASH, TOOL_POWERSHELL, WRITE_TOOLS } from '../../shared/tool-names';
 import { folderContains } from '../worktrees/records';
-import { COMPUTED_TEXT, DECLARATION_BUILTINS, MAX_COMMAND_LENGTH, parseShellStructure, type ShellLoop, type ShellPart, type ShellSegment, type ShellStructure } from './readonly-shell';
+import { COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, MAX_COMMAND_LENGTH, parseShellStructure, replaceString, wrapperAdjustment, wrapperValueOperand, WRAPPERS, type ShellLoop, type ShellPart, type ShellSegment, type ShellStructure, type WrapperOption } from './readonly-shell';
 import { resolveToCwd } from './tools/search-tools';
 import { pathCombine, posixBasename, posixDirname, psJoinPath, psSplitPath } from './path-functions';
 import { CMD_DELIMITER, CMD_SPACE, cmdCommands, cmdSegments, cmdSwitches, cmdTokens, parseCmdLine, type CmdBlocked, type CmdCommand, type CmdLine, type CmdSegment, type CmdStart, type CmdVariable } from './cmd-structure';
@@ -166,10 +166,10 @@ function envName(name: string, platform: NodeJS.Platform = process.platform): st
 }
 
 // Variables bash sets itself, some from text the command chose (`read` sets REPLY, `cd` PWD).
-const SHELL_SET_VARIABLE = /^(_|REPLY|MAPFILE|OPTARG|OPTIND|PWD|OLDPWD|DIRSTACK|COPROC|FUNCNAME|HISTCMD|BASH\w*|COMP\w*|READLINE\w*)$/;
+export const SHELL_SET_VARIABLE: RegExp = /^(_|REPLY|MAPFILE|OPTARG|OPTIND|PWD|OLDPWD|DIRSTACK|COPROC|FUNCNAME|HISTCMD|BASH\w*|COMP\w*|READLINE\w*)$/;
 
 // Variables bash sets or reads in its own way, which never read as a defined value; HOME and PWD read from the shell's state.
-const BASH_UNREAD = /^(UID|EUID|PPID|SHELLOPTS|BASHOPTS|GROUPS|RANDOM|SRANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|HISTCMD|IFS|HOME|PWD)$/;
+export const BASH_UNREAD: RegExp = /^(UID|EUID|PPID|SHELLOPTS|BASHOPTS|GROUPS|RANDOM|SRANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|HISTCMD|IFS|HOME|PWD)$/;
 const IFS_KEY = 'ifs';
 // Marks a read of HOME's possible values, so a later poison invalidates the pass; no variable's site key is `~`.
 const HOME_READ = '~';
@@ -255,123 +255,6 @@ function outsideValueText(raw: string, reference: (name: string) => string | und
   return quoted ? undefined : text;
 }
 
-type OptionArgument = 'none' | 'required' | 'optional';
-
-interface WrapperOption {
-  readonly short?: string;
-  readonly long?: string;
-  readonly argument: OptionArgument;
-  /** What the option does, when it matters to the check. */
-  readonly role?: 'chdir' | 'split' | 'replace' | 'chroot' | 'login' | 'noCommand' | 'script' | 'exec';
-}
-
-const option = (short: string | undefined, long?: string, argument: OptionArgument = 'none', role?: WrapperOption['role']): WrapperOption => ({
-  ...(short !== undefined ? { short } : {}),
-  ...(long !== undefined ? { long } : {}),
-  argument,
-  ...(role !== undefined ? { role } : {}),
-});
-const HELP = [option(undefined, 'help'), option(undefined, 'version')];
-
-/** The replace string the last replace option given sets, `{}` for one that takes none; undefined without one. */
-function replaceString(given: ReadonlyArray<{ readonly option: WrapperOption; readonly value: string | undefined }>): string | undefined {
-  const replacing = given.filter((g) => g.option.role === 'replace').at(-1);
-  return replacing === undefined ? undefined : replacing.value ?? '{}';
-}
-// util-linux su; runuser adds -u. `-` alone is -l.
-const SU_OPTIONS = [
-  option('m', 'preserve-environment'), option('p'), option('w', 'whitelist-environment', 'required'), option('g', 'group', 'required'),
-  option('G', 'supp-group', 'required'), option('l', 'login', 'none', 'login'), option('c', 'command', 'required', 'script'),
-  option(undefined, 'session-command', 'required', 'script'), option('f', 'fast'), option('s', 'shell', 'required'), option('P', 'pty'),
-  option('h', 'help'), option('V', 'version'),
-];
-
-// Every option each wrapper accepts (GNU coreutils and findutils, sudo 1.9, bash builtins); any other option blocks.
-const WRAPPERS: ReadonlyMap<string, readonly WrapperOption[]> = new Map([
-  ['env', [
-    option('i', 'ignore-environment'), option('0', 'null'), option('u', 'unset', 'required'), option('C', 'chdir', 'required', 'chdir'),
-    option('S', 'split-string', 'required', 'split'), option('a', 'argv0', 'required'), option('v', 'debug'),
-    option(undefined, 'block-signal', 'optional'), option(undefined, 'default-signal', 'optional'), option(undefined, 'ignore-signal', 'optional'),
-    option(undefined, 'list-signal-handling'), ...HELP,
-  ]],
-  ['command', [option('p'), option('v'), option('V')]],
-  ['builtin', []],
-  ['exec', [option('a', undefined, 'required'), option('c'), option('l')]],
-  ['nohup', HELP],
-  ['nice', [option('n', 'adjustment', 'required'), ...HELP]],
-  ['time', [option('f', 'format', 'required'), option('o', 'output', 'required'), option('a', 'append'), option('p', 'portability'), option('v', 'verbose'), option('q', 'quiet'), option('V', 'version'), option(undefined, 'help')]],
-  ['timeout', [option('s', 'signal', 'required'), option('k', 'kill-after', 'required'), option('v', 'verbose'), option(undefined, 'preserve-status'), option(undefined, 'foreground'), ...HELP]],
-  ['sudo', [
-    option('A', 'askpass'), option('b', 'background'), option('B', 'bell'), option('C', 'close-from', 'required'), option('D', 'chdir', 'required', 'chdir'),
-    option('E'), option(undefined, 'preserve-env', 'optional'), option('e', 'edit', 'none', 'noCommand'), option('g', 'group', 'required'), option('H', 'set-home'),
-    option('h', undefined, 'optional'), option(undefined, 'host', 'required'), option(undefined, 'help'), option('i', 'login', 'none', 'login'),
-    option('K', 'remove-timestamp'), option('k', 'reset-timestamp'), option('l', 'list'), option('N', 'no-update'), option('n', 'non-interactive'),
-    option('P', 'preserve-groups'), option('p', 'prompt', 'required'), option('R', 'chroot', 'required', 'chroot'), option('r', 'role', 'required'),
-    option('S', 'stdin'), option('s', 'shell'), option('T', 'command-timeout', 'required'), option('t', 'type', 'required'),
-    option('U', 'other-user', 'required'), option('u', 'user', 'required'), option('V', 'version'), option('v', 'validate'),
-  ]],
-  ['stdbuf', [option('i', 'input', 'required'), option('o', 'output', 'required'), option('e', 'error', 'required'), ...HELP]],
-  ['xargs', [
-    option('0', 'null'), option('a', 'arg-file', 'required'), option('d', 'delimiter', 'required'), option('E', undefined, 'required'),
-    option('e', 'eof', 'optional'), option('I', undefined, 'required', 'replace'), option('i', 'replace', 'optional', 'replace'),
-    option('L', undefined, 'required'), option('l', 'max-lines', 'optional'), option('n', 'max-args', 'required'), option('o', 'open-tty'),
-    option('P', 'max-procs', 'required'), option('p', 'interactive'), option('r', 'no-run-if-empty'), option('s', 'max-chars', 'required'),
-    option('t', 'verbose'), option('x', 'exit'), option(undefined, 'process-slot-var', 'required'), option(undefined, 'show-limits'), ...HELP,
-  ]],
-  ['setsid', [option('c', 'ctty'), option('f', 'fork'), option('w', 'wait'), option('h', 'help'), option('V', 'version')]],
-  ['doas', [option('C', undefined, 'required', 'noCommand'), option('L'), option('n'), option('s'), option('u', undefined, 'required')]],
-  ['flock', [
-    option('s', 'shared'), option('x', 'exclusive'), option('e'), option('u', 'unlock'), option('n', 'nonblock'), option(undefined, 'nb'),
-    option('w', 'timeout', 'required'), option(undefined, 'wait', 'required'), option('E', 'conflict-exit-code', 'required'), option('o', 'close'),
-    option('F', 'no-fork'), option('c', 'command', 'required', 'script'), option(undefined, 'verbose'), option('h', 'help'), option('V', 'version'),
-  ]],
-  ['watch', [
-    option('n', 'interval', 'required'), option('d', 'differences', 'optional'), option('e', 'errexit'), option('g', 'chgexit'), option('q', 'equexit', 'required'),
-    option('c', 'color'), option('C', 'no-color'), option('t', 'no-title'), option('b', 'beep'), option('p', 'precise'), option('x', 'exec', 'none', 'exec'),
-    option('w', 'no-wrap'), option('r', 'no-rerun'), option('h', 'help'), option('v', 'version'),
-  ]],
-  // GNU parallel's common options; the rest of its table (remote logins among it) blocks.
-  ['parallel', [
-    option('j', 'jobs', 'required'), option('k', 'keep-order'), option('n', 'max-args', 'required'), option('N', undefined, 'required'), option('X'), option('m'),
-    option('q', 'quote'), option('0', 'null'), option('a', 'arg-file', 'required'), option('d', 'delimiter', 'required'), option('I', undefined, 'required', 'replace'),
-    option('i', 'replace', 'optional', 'replace'), option('r', 'no-run-if-empty'), option('t', 'verbose'), option('v'), option('u', 'ungroup'), option('g', 'group'),
-    option(undefined, 'line-buffer'), option(undefined, 'tag'), option(undefined, 'dry-run'), option(undefined, 'bar'), option(undefined, 'progress'), option(undefined, 'eta'),
-    option(undefined, 'halt', 'required'), option(undefined, 'joblog', 'required'), option(undefined, 'results', 'required'), option(undefined, 'timeout', 'required'),
-    option(undefined, 'retries', 'required'), option(undefined, 'colsep', 'required'), option(undefined, 'header', 'required'), option(undefined, 'workdir', 'required', 'chdir'),
-    option(undefined, 'wd', 'required', 'chdir'), option(undefined, 'will-cite'), ...HELP,
-  ]],
-  // util-linux 2.39.
-  ['ionice', [
-    option('c', 'class', 'required'), option('n', 'classdata', 'required'), option('p', 'pid', 'required', 'noCommand'), option('P', 'pgid', 'required', 'noCommand'),
-    option('u', 'uid', 'required', 'noCommand'), option('t', 'ignore'), option('h', 'help'), option('V', 'version'),
-  ]],
-  ['taskset', [option('a', 'all-tasks'), option('p', 'pid', 'none', 'noCommand'), option('c', 'cpu-list'), option('h', 'help'), option('V', 'version')]],
-  ['chrt', [
-    option('b', 'batch'), option('d', 'deadline'), option('f', 'fifo'), option('i', 'idle'), option('o', 'other'), option('r', 'rr'), option('R', 'reset-on-fork'),
-    option('T', 'sched-runtime', 'required'), option('P', 'sched-period', 'required'), option('D', 'sched-deadline', 'required'), option('a', 'all-tasks'),
-    option('m', 'max', 'none', 'noCommand'), option('p', 'pid', 'none', 'noCommand'), option('v', 'verbose'), option('h', 'help'), option('V', 'version'),
-  ]],
-  // BSD script's -t takes a value where util-linux's takes an attached file, so neither form is read.
-  ['script', [
-    option('I', 'log-in', 'required'), option('O', 'log-out', 'required'), option('B', 'log-io', 'required'), option('T', 'log-timing', 'required'),
-    option('m', 'logging-format', 'required'), option('a', 'append'), option('c', 'command', 'required', 'script'), option('e', 'return'), option('f', 'flush'),
-    option(undefined, 'force'), option('E', 'echo', 'required'), option('o', 'output-limit', 'required'), option('q', 'quiet'), option('h', 'help'), option('V', 'version'),
-  ]],
-  ['su', SU_OPTIONS],
-  ['runuser', [option('u', 'user', 'required'), ...SU_OPTIONS]],
-  ['winpty', [option('h', 'help'), option(undefined, 'mouse'), option(undefined, 'showkey'), option(undefined, 'version')]],
-  ['cross-env', []],
-  ['cross-env-shell', []],
-  // npm 7+ exec; npm configuration given as an option blocks.
-  ['npx', [
-    option('p', 'package', 'required'), option('c', 'call', 'required', 'script'), option('y', 'yes'), option(undefined, 'no'), option(undefined, 'no-install'),
-    option(undefined, 'ignore-existing'), option('q', 'quiet'), option(undefined, 'silent'), option('w', 'workspace', 'required'), option(undefined, 'workspaces'),
-    option(undefined, 'include-workspace-root'), option(undefined, 'prefer-offline'), option(undefined, 'prefer-online'), option(undefined, 'offline'),
-    option(undefined, 'loglevel', 'required'), ...HELP,
-  ]],
-]);
-// These take `NAME=value` operands before the command.
-const ENV_SETTERS: ReadonlySet<string> = new Set(['env', 'sudo', 'cross-env', 'cross-env-shell']);
 const ENV_RESETTERS: ReadonlySet<string> = new Set(['sudo', 'su', 'runuser', 'doas']);
 // These take options after operands too (GNU getopt's permutation).
 const PERMUTING: ReadonlySet<string> = new Set(['script', 'su', 'runuser']);
@@ -1020,47 +903,82 @@ function byNesting<L extends LoopRange>(ranges: L[]): L[] {
 // A drive's root, in its own spelling or its `\\?\` and `\\.\` device forms; the group is the drive (`C:`).
 const DRIVE_ROOT = /^(?:[\\/]{2}[?.][\\/])?([a-z]:)[\\/]?$/i;
 
+/** The DOS device names `onChatHosts` asks Windows to place before it reads a path below one of `folders` (`PathQueries.dosDevice`). */
+export function drivesOf(folders: readonly string[]): string[] {
+  if (process.platform !== 'win32') return [];
+  const drives = folders.map((folder) => DRIVE_ROOT.exec(path.parse(path.resolve(folder)).root)?.[1]);
+  return [...new Set(drives.filter((drive) => drive !== undefined).map(driveDeviceName))];
+}
+
 /**
  * `queries` with no answer for a path that leaves this computer's drives for a host none of `folders` is on, by its spelling,
  * through a drive Windows maps to a share or a subst target (QueryDosDeviceW, asked before the drive is read; a failed call
  * throws), or through a link on its walk, which no protected area holds: reading it would send the user's Windows credentials
  * there before any prompt. The walk reads links with lstat and readlink alone; a link it cannot read counts as leaving. A local
- * drive's device path (`\\?\C:\`) is still read, since it may name a protected area.
+ * drive's device path (`\\?\C:\`) is still read, since it may name a protected area. `queries` must answer each path once
+ * (`rememberedReads`), since the walk keeps each folder's first link.
  */
-function onChatHosts(queries: PathQueries, folders: readonly string[]): PathQueries {
+export function onChatHosts(queries: PathQueries, folders: readonly string[]): PathQueries {
   const hosts = new Set(folders.map(networkPathHost).filter((host): host is string => host !== undefined && host !== ''));
   const offDrives = (p: string): boolean => leavesLocalDrives(p, hosts) && !/^[\\/]{2}[?.][\\/][a-z]:/i.test(p);
+  // each folder's first link on the walk down from its root, kept since a canonical-path walk asks for every ancestor of a path in turn
+  const firstLinks = new Map<string, string | null>();
+  const firstLink = (folder: string, root: string): string | null => {
+    const unread: string[] = [];
+    let above = folder;
+    for (; above.length > root.length && !firstLinks.has(above); above = path.dirname(above)) unread.push(above);
+    let found = firstLinks.get(above) ?? null;
+    for (const next of unread.reverse()) {
+      found ??= queries.lstat(next)?.isSymbolicLink() === true ? next : null;
+      firstLinks.set(next, found);
+    }
+    return found;
+  };
   // whether following p's links, its last segment's too when `last`, meets a path off the drives
   const leadsOff = (p: string, last: boolean): boolean => {
     let current = path.resolve(p);
     for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
       if (offDrives(current)) return true;
       const { root } = path.parse(current);
-      const segments = current.slice(root.length).split(path.sep).filter(Boolean);
       // a drive Windows maps elsewhere leads there before any of its paths is read, as a link at its root would
       const drive = process.platform === 'win32' ? DRIVE_ROOT.exec(root)?.[1] : undefined;
-      const mapped = drive === undefined ? null : mappedDrivePath(drive);
+      const device = drive === undefined ? null : queries.dosDevice(driveDeviceName(drive));
+      const mapped = device === null ? null : dosDeviceTargetPath(device);
       if (mapped !== null) {
-        current = path.join(mapped, ...segments);
+        current = path.join(mapped, ...current.slice(root.length).split(path.sep).filter(Boolean));
         continue;
       }
-      let prefix = root;
-      let next: string | undefined;
-      for (let index = 0; index < segments.length - (last ? 0 : 1); index++) {
-        prefix = path.join(prefix, segments[index]!);
-        if (queries.lstat(prefix)?.isSymbolicLink() !== true) continue;
-        const target = queries.readlink(prefix);
-        if (target === null) return true;
-        next = path.resolve(path.dirname(prefix), target, ...segments.slice(index + 1));
-        break;
-      }
-      if (next === undefined) return false;
-      current = next;
+      const link = firstLink(last ? current : path.dirname(current), root);
+      if (link === null) return false;
+      const target = queries.readlink(link);
+      if (target === null) return true;
+      current = path.resolve(path.dirname(link), target, ...current.slice(link.length).split(path.sep).filter(Boolean));
     }
     return true;
   };
-  const local = <T>(read: (p: string) => T | null, last: boolean) => (p: string): T | null => (leadsOff(p, last) ? null : read(p));
-  return { realpath: local(queries.realpath, true), lstat: local(queries.lstat, false), readlink: local(queries.readlink, false) };
+  // each path's walk is the same for every read of it, as `queries` answers each path once
+  const walks = { last: new Map<string, boolean>(), parent: new Map<string, boolean>() };
+  const leadsOffOnce = (p: string, last: boolean): boolean => {
+    const known = last ? walks.last : walks.parent;
+    let off = known.get(p);
+    if (off === undefined) {
+      off = leadsOff(p, last);
+      known.set(p, off);
+    }
+    return off;
+  };
+  const local = <T>(read: (p: string) => T | null, last: boolean) => (p: string): T | null => (leadsOffOnce(p, last) ? null : read(p));
+  return {
+    realpath: local(queries.realpath, true),
+    lstat: local(queries.lstat, false),
+    lstatBigint: local(queries.lstatBigint, false),
+    readlink: local(queries.readlink, false),
+    readText: local(queries.readText, true),
+    exists: (p) => !leadsOffOnce(p, true) && queries.exists(p),
+    // Windows answers these from this computer's tables, reading no path
+    dosDevice: queries.dosDevice,
+    shareFolder: queries.shareFolder,
+  };
 }
 
 class IsolationRun {
@@ -1106,7 +1024,7 @@ class IsolationRun {
   constructor(iso: WorktreeIsolation, written = '') {
     this.iso = iso;
     this.written = written.toLowerCase();
-    const queries = rememberedPathQueries();
+    const queries = placedReads().queries;
     for (const folder of [iso.workingFolder, iso.projectPath, iso.repositoryRoot]) {
       if (!this.canonical.has(folder)) this.canonical.set(folder, canonicalPath(folder, queries));
     }
@@ -1428,11 +1346,14 @@ class IsolationRun {
     return this.lands(target, areas.edits, areas.working);
   }
 
-  /** The area a shell target lies in, also as Win32 opens it for a native program. */
+  /** The area a shell target lies in, also as Win32 opens it for a native program (`openedForms`). */
   private landsGit(target: string): string | undefined {
     const areas = this.protectedAreas();
-    const opened = process.platform === 'win32' ? win32Trimmed(target) : target;
-    return this.lands(target, areas.git, areas.working) ?? (opened === target ? undefined : this.lands(opened, areas.git, areas.working));
+    for (const form of openedForms(target)) {
+      const area = this.lands(form, areas.git, areas.working);
+      if (area) return area;
+    }
+    return undefined;
   }
 
   /**
@@ -2436,7 +2357,7 @@ class IsolationRun {
         i++;
         break;
       }
-      if (name === 'nice' && /^-\d+$/.test(word)) continue;
+      if (wrapperAdjustment(name, word)) continue;
       if (word.startsWith('--')) {
         const eq = word.indexOf('=');
         const spelled = word.slice(2, eq < 0 ? undefined : eq);
@@ -2502,8 +2423,7 @@ class IsolationRun {
     // A shell parses the words joined, so a computed one may hold any syntax.
     if (name === 'cross-env-shell') return words.slice(i).includes(undefined) ? this.computedShellText(name) : this.shellText(name, words.slice(i).join(' '), env, run);
     if (name === 'parallel') return this.parallel(words.slice(i), given, env, run);
-    // The first operand of timeout is the duration, of taskset the CPU mask, of chrt the priority when given.
-    if (name === 'timeout' || name === 'taskset' || (name === 'chrt' && /^\d+$/.test(words[i] ?? ''))) i++;
+    if (wrapperValueOperand(name, words[i])) i++;
     if (name === 'flock') {
       // flock's first operand is the lock file; a -c after it takes a shell script.
       i++;
@@ -3777,17 +3697,6 @@ function psFileSystemPath(text: string): string {
   return process.platform === 'win32' ? literal : literal.replaceAll('\\', '/');
 }
 
-/**
- * An absolute Windows path as Win32 opens it (`GetFullPathName`): the last segment without its trailing dots and spaces,
- * and an earlier segment that ends in one `.` without it.
- */
-function win32Trimmed(p: string): string {
-  const { root } = path.win32.parse(p);
-  const segments = p.slice(root.length).split(/[\\/]/);
-  const last = segments.length - 1;
-  return root + segments.map((segment, k) => (k === last ? segment.replace(/[. ]+$/, '') : segment.replace(/(?<=[^.])\.$/, ''))).join('\\');
-}
-
 /** A Windows command line split as the C runtime splits it: on whitespace outside double quotes, `\"` a literal quote. */
 function windowsArguments(line: string): string[] {
   const words: string[] = [];
@@ -3820,7 +3729,7 @@ function windowsArguments(line: string): string[] {
  * The argument lists a program's runtime may split `line` into, a word undefined where computed text decides it: the C
  * runtime's split, and for git and the shells, which Git for Windows builds on MSYS2, also MSYS2's.
  */
-function nativeArgumentReadings(line: string, name: string): Array<Array<string | undefined>> {
+export function nativeArgumentReadings(line: string, name: string): Array<Array<string | undefined>> {
   const windows = windowsArguments(line).map((word) => (word.includes(COMPUTED_TEXT) ? undefined : word));
   return name === 'git' || SHELLS.has(name) ? [windows, msysArguments(line)] : [windows];
 }
@@ -3874,7 +3783,7 @@ type CommandLine = (args: ReadonlyArray<string | undefined>, name: string) => re
  * Git Bash's command line (MSYS2 `linebuf::fromargv`): an argument with whitespace or `"`, or an empty one, is quoted, its
  * `"` escaped and the backslashes before a `"` or its end doubled; a leading `//` with no later `/` loses one slash.
  */
-const msysCommandLine: CommandLine = (args) => {
+export const msysCommandLine: CommandLine = (args) => {
   if (!allRead(args)) return undefined;
   const quote = (arg: string): string => {
     const word = /^\/\/[^/]*$/.test(arg) ? arg.slice(1) : arg;

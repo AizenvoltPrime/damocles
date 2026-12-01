@@ -59,4 +59,24 @@ describe('Search notices', () => {
     await flushPromises();
     expect(wrapper.get('[data-testid="search-links-not-searched"]').text()).toBe('Update the Damocles server on box to search through links.');
   });
+
+  it('says files were left out whose names Windows programs open as other files, in English and Greek', async () => {
+    const api = fakeShellApi([]);
+    const wrapper = mount(SearchSection, {
+      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts, saved: DEFAULT_SEARCH_VIEW },
+      global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api) } },
+      attachTo: document.body,
+    });
+    mounted.push(wrapper);
+    await flushPromises();
+    await wrapper.find('[data-testid="search-query"]').setValue('invoice');
+    await flushPromises();
+    const searchId = vi.mocked(api.startSearch).mock.calls.at(-1)?.[0]?.searchId as number;
+    api.searchDone({ searchId, resultCount: 0, fileCount: 0, limitHit: false, openedElsewhere: true });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="search-opened-elsewhere"]').text()).toBe('Some files were not searched, since Windows programs open their names as other files: a name ending in a dot or a space, or a device name such as NUL.');
+    shellI18n.global.locale.value = 'el';
+    await flushPromises();
+    expect(wrapper.get('[data-testid="search-opened-elsewhere"]').text()).toContain('Ορισμένα αρχεία δεν αναζητήθηκαν');
+  });
 });

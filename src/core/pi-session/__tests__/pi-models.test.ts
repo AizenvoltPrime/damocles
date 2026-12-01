@@ -15,15 +15,21 @@ import {
   modelValueOfPiModel,
   recordedReasoning,
   recordedModelValue,
+  withRecordedModelNames,
   modelInPlan,
   markNotInPlan,
+  markRouteRefusals,
+  markHostCredentialModels,
   effortBadgeApplies,
   withoutServerSideFallback,
   stripServerSideFallbacks,
   type ModelLookup,
 } from '../pi-models';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { AUTOMATIC_BACKGROUND_MODELS, resolveAutomaticModel } from '../subcall-model';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MODELS, MODEL_SUBSTITUTES } from '../../../shared/types/constants';
+import type { ModelInfo } from '../../../shared/types/settings';
+import { l } from '../../l10n';
 
 /** A shipped catalog file keyed by api, then by model id, with only its chat models: pi keys each entry `<type>:<id>`. */
 function readChatCatalog<T>(file: string): Record<string, Record<string, T>> {
@@ -670,6 +676,47 @@ describe('recordedModelValue', () => {
     expect(recordedModelValue('github-copilot', 'gpt-5.5')).toBeUndefined();
     expect(recordedModelValue('github-copilot', 'gpt-5-mini')).toBeUndefined();
   });
+
+  it('continues a retired id the user defined as an extra model on that extra, and on the successor once it is removed', () => {
+    expect(recordedModelValue('anthropic', 'claude-sonnet-5', new Set(), new Set(['anthropic/claude-sonnet-5']))).toBe('anthropic/claude-sonnet-5');
+    expect(recordedModelValue('anthropic', 'claude-sonnet-5', new Set(), new Set())).toBe('claude-sonnet-5-5');
+    // an extra under another provider leaves the recorded provider's retirement mapping as it is
+    expect(recordedModelValue('anthropic', 'claude-sonnet-5', new Set(), new Set(['openrouter/claude-sonnet-5']))).toBe('claude-sonnet-5-5');
+  });
+});
+
+describe('withRecordedModelNames', () => {
+  const opus = DEFAULT_MODELS.find((info) => info.value === 'claude-opus-5-5')!;
+  const userInfos: ModelInfo[] = [
+    { value: 'anthropic/claude-sonnet-5', displayName: 'Sonnet 5', description: '' },
+    { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } },
+    { value: 'home/gemma-4', displayName: 'Gemma 4 (router)', description: '', origin: { kind: 'user', provider: 'home', providerName: 'Home' } },
+    { value: 'groq/llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B', description: '', origin: { kind: 'piProvider', provider: 'groq', providerName: 'Groq' } },
+  ];
+  const catalog = DEFAULT_MODELS.map((info) => (info.value === opus.value ? { ...info, displayName: 'My Opus' } : info));
+  const lists = {
+    userProviderIds: () => new Set(['lmstudio', 'home']),
+    userModelInfos: () => userInfos,
+    modelInfoFor: (value: string) => userInfos.find((info) => info.value === value) ?? catalog.find((info) => info.value === value),
+  };
+  const row = (provider: string, id: string) => ({ id: 's', timestamp: 0, preview: '', messageCount: 1, model: { provider, id } });
+
+  it('names a recorded model as the model lists name the model its chat continues on', () => {
+    const named = withRecordedModelNames([
+      row('anthropic', 'claude-sonnet-5'),
+      row('lmstudio', 'qwen3-32b'),
+      row('home', 'gemma-4'),
+      row('groq', 'llama-3.3-70b-versatile'),
+      row('anthropic', 'claude-opus-5-5'),
+    ], lists);
+    expect(named.map((r) => r.model?.name)).toEqual(['Sonnet 5', 'Qwen3 32B', 'Gemma 4 (router)', 'Llama 3.3 70B', 'My Opus']);
+  });
+
+  it('leaves a row unnamed when no list holds its model, or with no model runtime', () => {
+    const unknown = row('my-gateway', 'claude-opus-5-5');
+    expect(withRecordedModelNames([unknown], lists)).toEqual([unknown]);
+    expect(withRecordedModelNames([row('anthropic', 'claude-sonnet-5')], null)).toEqual([row('anthropic', 'claude-sonnet-5')]);
+  });
 });
 
 describe('plan gating', () => {
@@ -703,6 +750,47 @@ describe('plan gating', () => {
     expect(marked.filter((m) => m.unavailable).map((m) => m.value)).toEqual(COPILOT.filter((m) => m.piModelId !== 'gpt-6-luna').map((m) => m.value));
     expect(marked.find((m) => m.value === 'github-copilot/gpt-6.1-sol')?.unavailable).toEqual({ reason: 'not-in-plan', provider: 'github-copilot' });
     expect(markNotInPlan(DEFAULT_MODELS, copilotRegistry(undefined)).some((m) => m.unavailable)).toBe(false);
+  });
+});
+
+describe('markRouteRefusals', () => {
+  it('marks a catalog model its device\'s gateway route keeps from the host with the route\'s reason, where a send would refuse it', () => {
+    const lookup: ModelLookup = { ...registry([['deepseek', 'deepseek-v4-pro', 'google-generative-ai' as Api], ['deepseek', 'deepseek-flash', 'openai-completions']]), routeRefusal: (provider) => (provider === 'deepseek' ? 'uncovered' : undefined) };
+    const refused = { unavailable: { reason: 'route-unsupported-api' as const }, unavailableDetail: { api: 'Google Generative AI' } };
+    const pro = DEFAULT_MODELS.find((m) => m.value === 'deepseek-v4-pro')!;
+    const flash = DEFAULT_MODELS.find((m) => m.value === 'deepseek-flash')!;
+    const planned = { ...flash, value: 'planned', unavailable: { reason: 'not-in-plan' as const, provider: 'github-copilot' as const } };
+    expect(resolvePiModel(pro.value, lookup, NONE)).toEqual({});
+    const marked = markRouteRefusals([pro, flash, planned], lookup, NONE, false, (model) => (model.api === 'google-generative-ai' ? refused : undefined));
+    expect(marked).toEqual([{ ...pro, ...refused }, flash, planned]);
+  });
+});
+
+describe('markHostCredentialModels', () => {
+  const hostOnly = (provider: string) => l('{0} comes from a pi package installed on this host, so it runs only on a credential set up on this host itself, such as the provider\'s environment variable there.', provider);
+
+  it('marks a model of a provider a host pi package sends that the host has no credential of its own for, and leaves the rest', () => {
+    const lookup: ModelLookup = {
+      ...registry([['pkg', 'm1', 'openai-completions'], ['signed', 'm1', 'openai-completions'], ['lab', 'm1', 'openai-completions'], ['openai', 'gpt-6-astra'], ['anthropic', 'claude-opus-5-5', 'anthropic-messages']]),
+      routeRefusal: () => undefined,
+    };
+    const info = (provider: string, kind: 'extension' | 'user'): ModelInfo =>
+      ({ value: `${provider}/m1`, displayName: 'M1', description: '', origin: { kind, provider, providerName: `${provider} name` } });
+    const [pkg, signed, lab] = [info('pkg', 'extension'), info('signed', 'extension'), info('lab', 'user')];
+    const planned = { ...info('pkg', 'extension'), unavailable: { reason: 'not-in-plan' as const, provider: 'github-copilot' as const } };
+    const gpt = DEFAULT_MODELS.find((m) => m.value === 'gpt-6-astra')!;
+    const opus = DEFAULT_MODELS.find((m) => m.value === 'claude-opus-5-5')!;
+    // a package re-registers openai: the device's own key, which reads as authed, does not serve it
+    const sends = (provider: string) => ['pkg', 'signed', 'openai'].includes(provider);
+    const hostHas = (provider: string) => provider === 'signed';
+    expect(markHostCredentialModels([pkg, signed, lab, planned, gpt, opus], lookup, { ...NONE, apiKey: true }, true, sends, hostHas)).toEqual([
+      { ...pkg, unavailable: { reason: 'host-credential', text: hostOnly('pkg name') } },
+      signed,
+      lab,
+      planned,
+      { ...gpt, unavailable: { reason: 'host-credential', text: hostOnly('OpenAI') } },
+      opus,
+    ]);
   });
 });
 
@@ -796,5 +884,72 @@ describe('providerDisplayName and billing for GitHub Copilot', () => {
     const opus = COPILOT.find((m) => m.piModelId === 'claude-opus-5.5');
     expect(providerDisplayName(opus)).toBe('GitHub Copilot');
     expect(isDollarBilled(opus, 'github-copilot')).toBe(false);
+  });
+});
+
+describe('a user model value, <provider>/<model id>', () => {
+  const lookup = (pairs: Array<[string, string]>, over: Partial<ModelLookup> = {}): ModelLookup => ({ ...registry(pairs.map(([p, id]) => [p, id, 'openai-completions'])), routeRefusal: () => undefined, ...over });
+  const routed = (reg: ModelLookup): ModelLookup => ({ ...reg, routeRefusal: () => undefined });
+
+  // A lookup that cannot say whether the overlay covers a model must not let it run without its secret headers.
+  it('fails closed on a lookup that cannot answer a route refusal', () => {
+    const { routeRefusal: _unanswered, ...reg } = lookup([['lmstudio', 'qwen3-32b']]);
+    expect(resolvePiModel('lmstudio/qwen3-32b', reg, NONE)).toEqual({});
+  });
+
+  it('resolves to the provider before the first "/" and the model id after it', () => {
+    const reg = lookup([['lmstudio', 'qwen3-32b'], ['openrouter', 'meta/llama-4']]);
+    expect(resolvePiModel('lmstudio/qwen3-32b', reg, NONE)).toEqual({ model: expect.objectContaining({ provider: 'lmstudio', id: 'qwen3-32b' }), authed: true });
+    expect(resolvePiModel('openrouter/meta/llama-4', reg, NONE).model).toMatchObject({ provider: 'openrouter', id: 'meta/llama-4' });
+  });
+
+  it('resolves to nothing, never the Anthropic fallback, when the provider has no such model', () => {
+    const reg = lookup([['anthropic', 'lmstudio/gone']]);
+    expect(resolvePiModel('lmstudio/gone', reg, NONE).model).toBeUndefined();
+  });
+
+  it('reports a provider without auth as not signed in', () => {
+    const reg = lookup([['lmstudio', 'qwen3-32b']], { hasConfiguredAuth: () => false });
+    expect(resolvePiModel('lmstudio/qwen3-32b', reg, NONE)).toMatchObject({ model: { provider: 'lmstudio' }, authed: false });
+  });
+
+  it('takes the plan gate of a provider whose sign-in lists the plan\'s models', () => {
+    expect(resolvePiModel('github-copilot/gpt-5-mini', routed(copilotRegistry(['gpt-6-luna'])), NONE)).toEqual({ model: expect.objectContaining({ id: 'gpt-5-mini' }), authed: false, notInPlan: true });
+    expect(resolvePiModel('github-copilot/gpt-5-mini', routed(copilotRegistry(undefined)), NONE)).toMatchObject({ authed: true });
+  });
+
+  // A model the provider's overlay does not cover would go out without its secret headers.
+  it('fails closed on a route refusal', () => {
+    const reg = lookup([['gateway', 'qwen3-32b']], { routeRefusal: (provider) => (provider === 'gateway' ? 'uncovered' : undefined) });
+    expect(resolvePiModel('gateway/qwen3-32b', reg, NONE)).toEqual({});
+  });
+
+  it('resolves an exact catalog value through the catalog, and refuses it only where its own provider\'s route is refused', () => {
+    const copilot = COPILOT[0]!;
+    const reg: ModelLookup = { ...copilotRegistry(undefined), routeRefusal: (provider) => (provider === 'lmstudio' ? 'uncovered' : undefined) };
+    expect(resolvePiModel(copilot.value, reg, NONE)).toEqual({ model: expect.objectContaining({ provider: 'github-copilot', id: copilot.piModelId }), authed: true });
+    // a remote engine: the run's device routes this provider through a gateway this host cannot serve
+    expect(resolvePiModel(copilot.value, { ...reg, routeRefusal: (provider) => (provider === 'github-copilot' ? 'uncovered' : undefined) }, NONE)).toEqual({});
+  });
+
+  it('names a recorded model of a user provider by provider/id, and leaves the catalog\'s own values as they are', () => {
+    const users = new Set(['lmstudio', 'openrouter']);
+    expect(modelValueOfPiModel('lmstudio', 'qwen3-32b', users)).toBe('lmstudio/qwen3-32b');
+    expect(modelValueOfPiModel('openrouter', 'meta/llama-4', users)).toBe('openrouter/meta/llama-4');
+    expect(modelValueOfPiModel('lmstudio', 'qwen3-32b')).toBeUndefined();
+    expect(modelValueOfPiModel('anthropic', 'claude-sonnet-5-5', users)).toBe('claude-sonnet-5-5');
+    expect(modelValueOfPiModel('github-copilot', 'gpt-6-luna', users)).toBe('github-copilot/gpt-6-luna');
+    expect(recordedModelValue('lmstudio', 'qwen3-32b', users)).toBe('lmstudio/qwen3-32b');
+  });
+
+  it('round-trips a user value through resolvePiModel and modelValueOfPiModel', () => {
+    const resolved = resolvePiModel('lmstudio/qwen3-32b', lookup([['lmstudio', 'qwen3-32b']]), NONE).model!;
+    expect(modelValueOfPiModel(resolved.provider, resolved.id, new Set(['lmstudio']))).toBe('lmstudio/qwen3-32b');
+  });
+
+  it('keeps Automatic\'s background models to the catalog, so a signed-in user model is never picked', () => {
+    for (const value of AUTOMATIC_BACKGROUND_MODELS) expect(DEFAULT_MODELS.map((m) => m.value)).toContain(value);
+    const onlyUser = lookup([['lmstudio', 'qwen3-32b']]);
+    expect(resolveAutomaticModel(onlyUser, NONE, false)).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ import { portMapping, portRow } from './support/ports-ui';
 import { exited, requestQuit, closeRemoteDialog } from './support/remote-runs';
 import { expect, hostLogs, lastConnectStep, openRemoteFolder, remoteHosts, remoteProjectKey, setInstallFolder, test } from './support/remote';
 import { newRemoteChat } from './support/target-agent';
-import { ALPINE, apkAdd, clampDistroNode, distroHome, distroState, endCaseDaemon, endDistroDaemon, inDistro, missingDistro, serverProcesses, prepareDistroModel, replaceDistroFile, shutdownDistroDaemon, startDistroModelStub, terminateDistro, UBUNTU, WSL1, WSL_TAG, type DistroModelStub } from './support/wsl';
+import { ALPINE, apkAdd, clampDistroNode, distroHome, distroState, endCaseDaemon, endDistroDaemon, inDistro, missingDistro, serverProcesses, prepareDistroModel, replaceDistroFile, shutdownDistroDaemon, startDistroModelStub, terminateDistro, UBUNTU, WSL1, WSL_TAG, type DistroModel, type DistroModelStub } from './support/wsl';
 
 // The env a WSL launch needs: the e2e hooks; the server packages come from the dev build's cache.
 const WSL_ENV = { DAMOCLES_E2E_HOOKS: '1' };
@@ -195,12 +195,12 @@ test.describe('WSL', () => {
     const windowsFolder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-wsl-mnt-')));
     fs.writeFileSync(path.join(windowsFolder, 'seen.txt'), 'x');
     const mnt = (await inDistro(UBUNTU, `wslpath -u ${quote(windowsFolder)}`)).trim();
-    let model: { readonly port: number; readonly restore: () => Promise<void> } | undefined;
+    let model: DistroModel | undefined;
     let stub: DistroModelStub | undefined;
     let hostId: string | undefined;
     let launched: ElectronApplication | undefined;
     try {
-      model = await prepareDistroModel(UBUNTU, home);
+      model = await prepareDistroModel(UBUNTU, home, 'computer');
       const { app } = await launch({ env: WSL_ENV });
       launched = app;
       hostId = await addDistro(app, UBUNTU);
@@ -212,7 +212,7 @@ test.describe('WSL', () => {
       await untilDistroWatchLive(shell, UBUNTU, native);
       // an agent turn on the distro, its model stub run by the installed package's own Node
       const node = (await inDistro(UBUNTU, `ls -d ${quote(`${run}/install`)}/*/*-linux-x64/node/node`)).trim();
-      stub = await startDistroModelStub(UBUNTU, model.port, `${run}/stub`, [{ chunks: ['Hello from Ubuntu.'] }], node);
+      stub = await startDistroModelStub(UBUNTU, model, `${run}/stub`, [{ chunks: ['Hello from Ubuntu.'] }], node);
       const tab = await newRemoteChat(app, key);
       await sendPrompt(tab, 'hello');
       await expect(tab.getByText('Hello from Ubuntu.', { exact: false })).toBeVisible({ timeout: 60_000 });
@@ -481,9 +481,10 @@ test.describe('WSL', () => {
     let appProcess: ChildProcess | undefined;
     let hostId: string | undefined;
     try {
-      const model = await prepareDistroModel(ALPINE, home);
+      // the second request goes after this computer quit, so the distro's engine reaches the stub without it
+      const model = await prepareDistroModel(ALPINE, home, 'distro');
       restores.push(model.restore);
-      const started = await startDistroModelStub(ALPINE, model.port, `${folder}-stub`, [
+      const started = await startDistroModelStub(ALPINE, model, `${folder}-stub`, [
         { chunks: ['Working.'], toolCalls: [{ name: 'bash', arguments: { command: WORK } }] },
         { chunks: ['All done.'] },
       ]);

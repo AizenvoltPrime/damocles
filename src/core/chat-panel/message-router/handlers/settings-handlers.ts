@@ -273,14 +273,15 @@ export function createSettingsHandlers(deps: HandlerDependencies): Partial<Handl
       deps.postForgeState?.(ctx.reply);
       postMessage(ctx.reply, await openaiAuthStatusMessage(platform));
       // Read together, each bounded, so one secret store read cannot hold the rest of the reply; posted in order, the judge last.
-      const [keyStatuses, judgeStatus] = await Promise.all([
-        Promise.all(ACCOUNT_PROVIDER_IDS.map((provider) => providerAuthStatus(platform, provider))),
-        memoryJudgeStatus(platform).catch((err: unknown) => {
-          log("[SettingsHandlers] reading the memory judge status failed: %s", err instanceof Error ? err.message : String(err));
-          return undefined;
-        }),
-      ]);
+      const judgeRead = memoryJudgeStatus(platform).catch((err: unknown) => {
+        log("[SettingsHandlers] reading the memory judge status failed: %s", err instanceof Error ? err.message : String(err));
+        return undefined;
+      });
+      const keyStatuses = await Promise.all(ACCOUNT_PROVIDER_IDS.map((provider) => providerAuthStatus(platform, provider)));
       for (const status of keyStatuses) if (status) postMessage(ctx.reply, status);
+      // After every account status: the provider list decides its empty state from them.
+      deps.postUserModelsState?.(ctx.reply, ctx.view);
+      const judgeStatus = await judgeRead;
       if (judgeStatus) postMessage(ctx.reply, judgeStatus);
       postMessage(ctx.reply, { type: "toolStatus", data: ctx.session.getToolStatus() });
       settingsManager.sendImageGenerationSettings(ctx.reply);

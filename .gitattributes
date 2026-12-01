@@ -37,3 +37,5 @@ patches/*.patch text eol=lf
 resources/themes/** -text
 # generate-theme-schema.ts writes LF, and its --check and test compare the committed file with that output byte for byte.
 schemas/theme.schema.json text eol=lf
+# generate-voice-locks.ts writes LF; a checkout keeps the locks' bytes the same on every platform.
+python/damocles_voice_sidecar/locks/*.txt text eol=lf

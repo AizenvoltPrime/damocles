@@ -2,7 +2,7 @@
 
 This page covers the models Damocles offers, how a panel picks one, the reasoning effort levels each model supports, and how effort is shown.
 
-Sign-in for each provider is described in [Authentication](authentication.md).
+Sign-in for each provider is described in [Authentication](authentication.md). Models you add yourself (endpoints, llama.cpp routers, pi's other providers and models from pi packages) are covered in [Your own models](custom-models.md).
 
 ## Model selection
 

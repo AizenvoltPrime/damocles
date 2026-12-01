@@ -1,9 +1,10 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { delimiter, dirname, join, win32 } from 'node:path';
+import { delimiter, dirname, win32 } from 'node:path';
 import type { PowerShellOperations, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { AnyToolDefinition } from './any-tool-definition';
 import type { PiCodingAgentModule } from '../pi-loader';
+import { piBinDir } from '../pi-bin-dir';
 import { TOOL_POWERSHELL } from '../../../shared/tool-names';
 import { resolveTimeoutMs, SHELL_EXIT_OUTPUT_GRACE_MS, shellExitClock, shellExitCode, waitForShellExit, withCommandDescription, withShellExitReport, type ShellExit } from './bash-tool';
 import { withUrlWatch } from './shell-url-watch';
@@ -44,7 +45,7 @@ async function powerShellExecutables(env: NodeJS.ProcessEnv): Promise<string[]> 
 export function shellToolEnv(pi: Pick<PiCodingAgentModule, 'getAgentDir'>, extraEnv: Readonly<Record<string, string | undefined>> | undefined): NodeJS.ProcessEnv {
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   const current = process.env[pathKey] ?? '';
-  const binDir = join(pi.getAgentDir(), 'bin');
+  const binDir = piBinDir(pi);
   const piPath = current.split(delimiter).filter(Boolean).includes(binDir) ? current : [binDir, current].filter(Boolean).join(delimiter);
   return withEnvOverrides<string | undefined>({ ...process.env, [pathKey]: piPath }, extraEnv ?? {}, process.platform);
 }

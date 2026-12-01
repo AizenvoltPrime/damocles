@@ -2,10 +2,13 @@ import type { Model, Api } from '@earendil-works/pi-ai';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ModelInfo, EffortLevel } from '../../shared/types/settings';
+import type { StoredSession } from '../../shared/types/session';
 import { DEFAULT_MODELS, DEFAULT_CONTEXT_WINDOW, migrateLegacyModelValue, thinkingDisableApplies } from '../../shared/types/constants';
 import { TOOL_ENTER_PLAN_MODE } from '../../shared/tool-names';
 import { ACCOUNT_PROVIDER_NAMES } from '../../shared/settings-sections';
 import { catalogEntryOfPiModel, modelLabel, MODEL_VENDOR_NAMES, type ModelVendor } from '../../shared/model-vendor';
+import { isLoopbackEndpoint } from '../../shared/user-models';
+import { l } from '../l10n';
 import { providerLimitsModelsByPlan } from './provider-defs';
 import { TEAM_MAIN_PI_TOOL_NAMES } from './tools/team-tools';
 import { OPENAI_API_PROVIDER, OPENAI_CODEX_PROVIDER, type OpenAIAuthStatus } from './openai-auth';
@@ -46,8 +49,11 @@ export function effortToPiThinking(effort: EffortLevel): ThinkingLevel {
  * What a resumed conversation's recorded pi thinking `level` sets for `model`: thinking off or on where the model offers
  * the switch, and the first effort the model lists that maps to the level. Anything it leaves out keeps the panel's value.
  */
-export function recordedReasoning(model: string, level: string): { thinkingDisabled?: boolean; effort?: EffortLevel } {
-  const info = DEFAULT_MODELS.find((m) => m.value === model);
+export function recordedReasoning(
+  model: string,
+  level: string,
+  info: ModelInfo | undefined = DEFAULT_MODELS.find((m) => m.value === model),
+): { thinkingDisabled?: boolean; effort?: EffortLevel } {
   const effort = info?.supportedEffortLevels?.find((candidate) => EFFORT_TO_PI_THINKING[candidate] === level);
   return { ...(thinkingDisableApplies(info) ? { thinkingDisabled: level === 'off' } : {}), ...(effort ? { effort } : {}) };
 }
@@ -130,6 +136,12 @@ export interface ModelLookup {
   hasConfiguredAuth(providerId: string): boolean;
   /** The pi model ids the provider's stored sign-in lists for the user's plan; undefined when it lists none. */
   planModelIds(provider: string): ReadonlySet<string> | undefined;
+  /**
+   * Why a model must not run as pi would send it: its provider needs an overlay that does not cover it, or on a remote engine
+   * the run's device routes it through a gateway the host cannot serve. A lookup without it refuses every model outside the
+   * catalog (`resolvePiModel`).
+   */
+  routeRefusal?(provider: string, modelId: string): 'uncovered' | undefined;
 }
 
 function isOpenAIProvider(provider: string): boolean {
@@ -179,9 +191,17 @@ export function sdkAnthropicModels(): ModelInfo[] {
  * the SDK path showed. We deliberately do NOT surface pi's raw `getAvailable()` — that leaks every
  * gateway/reseller provider's duplicate of each model (and even unauthed ones, since pi's auth check
  * is loose), producing a junk dropdown. Resolution maps each curated value to its canonical provider.
+ * The user's own models (`PiRuntime.userModelInfos`) follow the catalog.
  */
-export function piSupportedModels(): ModelInfo[] {
-  return DEFAULT_MODELS;
+export function piSupportedModels(userModels: readonly ModelInfo[] = [], catalog: readonly ModelInfo[] = DEFAULT_MODELS): ModelInfo[] {
+  return userModels.length === 0 && catalog === DEFAULT_MODELS ? DEFAULT_MODELS : [...catalog, ...userModels];
+}
+
+/** A model value outside the catalog split at its first `/` into pi's provider and model id; undefined without one. */
+export function splitUserModelValue(value: string): { provider: string; modelId: string } | undefined {
+  const slash = value.indexOf('/');
+  if (slash <= 0 || slash === value.length - 1) return undefined;
+  return { provider: value.slice(0, slash), modelId: value.slice(slash + 1) };
 }
 
 export interface ModelResolution {
@@ -219,6 +239,14 @@ export function resolvePiModel(
   openai: OpenAIAuthStatus,
   preferApiKey = false,
 ): ModelResolution {
+  const resolution = resolveUnrouted(value, registry, openai, preferApiKey);
+  // a catalog model of a provider the run's device routes through a gateway this host cannot serve never runs
+  const model = resolution.model;
+  if (model && registry.routeRefusal?.(model.provider, model.id) !== undefined) return {};
+  return resolution;
+}
+
+function resolveUnrouted(value: string, registry: ModelLookup, openai: OpenAIAuthStatus, preferApiKey: boolean): ModelResolution {
   const info = DEFAULT_MODELS.find((m) => m.value === value);
 
   if (info?.backend === 'openai') {
@@ -239,26 +267,22 @@ export function resolvePiModel(
     return { model, authed: registry.hasConfiguredAuth(model.provider) }; // DeepSeek pre-key: authed=false
   }
 
+  const split = info ? undefined : splitUserModelValue(value);
+  if (split) {
+    const model = registry.getModel(split.provider, split.modelId);
+    // a lookup that cannot answer for the overlay refuses, so a missing check never sends a request without its headers
+    const refusal = registry.routeRefusal ? registry.routeRefusal(split.provider, split.modelId) : 'uncovered';
+    if (!model || refusal !== undefined) return {};
+    if (!modelInPlan(model.provider, model.id, registry)) return { model, authed: false, notInPlan: true };
+    return { model, authed: registry.hasConfiguredAuth(model.provider) };
+  }
+
   const model = registry.getModel(ANTHROPIC_PROVIDER, value);
   if (!model) return {};
   return { model, authed: registry.hasConfiguredAuth(model.provider) };
 }
 
-/**
- * Whether an endpoint URL names the machine it is reached from: localhost (a trailing dot included), 127.0.0.0/8, ::1, its
- * IPv4-mapped form, or the unspecified 0.0.0.0 and ::, which a connect treats as this machine. The URL parser already wrote
- * IPv4 in dotted decimal and IPv6 in its shortest form.
- */
-export function isLoopbackEndpoint(url: string): boolean {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
-  } catch {
-    return false;
-  }
-  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '[::]' || host === '0.0.0.0'
-    || /^127(?:\.\d{1,3}){3}$/.test(host) || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host);
-}
+export { isLoopbackEndpoint };
 
 /**
  * A remote chat's model list: a model whose provider's endpoint is a loopback address the client configured is marked
@@ -275,6 +299,8 @@ export function markLoopbackEndpoints(
 ): ModelInfo[] {
   if (sharedLoopback) return [...models];
   return models.map((info) => {
+    // a model outside the catalog carries its location's reason instead
+    if (info.origin !== undefined) return info;
     const endpoint = resolvePiModel(info.value, registry, openai, preferApiKey).model?.baseUrl;
     return endpoint !== undefined && clientEndpoints.has(endpoint) && isLoopbackEndpoint(endpoint)
       ? { ...info, unavailable: { reason: 'loopback-endpoint', endpoint } }
@@ -302,6 +328,48 @@ export function markCredentialSources(
 }
 
 /**
+ * A remote chat's model list: a model whose provider a host pi package sends (`packageSends`, the credential gate's own
+ * predicate) runs only on the host's own credential, whatever the device holds (docs/custom-models.md "Models from installed
+ * pi packages"), so without one it says where that credential is set up.
+ */
+export function markHostCredentialModels(
+  models: readonly ModelInfo[],
+  registry: ModelLookup,
+  openai: OpenAIAuthStatus,
+  preferApiKey: boolean,
+  packageSends: (providerId: string) => boolean,
+  hostHasOwnCredential: (providerId: string) => boolean,
+): ModelInfo[] {
+  return models.map((info) => {
+    if (info.unavailable !== undefined) return info;
+    const provider = resolvePiModel(info.value, registry, openai, preferApiKey).model?.provider;
+    if (provider === undefined || !packageSends(provider) || hostHasOwnCredential(provider)) return info;
+    const text = l('{0} comes from a pi package installed on this host, so it runs only on a credential set up on this host itself, such as the provider\'s environment variable there.', providerDisplayName(info));
+    return { ...info, unavailable: { reason: 'host-credential', text } };
+  });
+}
+
+/**
+ * A remote chat's model list: each model pi would send whose provider the run's device routes in a way this host cannot follow
+ * for the model's API is marked with `refusal`'s reason, so the picker says why where a send would refuse it.
+ */
+export function markRouteRefusals(
+  models: readonly ModelInfo[],
+  registry: ModelLookup,
+  openai: OpenAIAuthStatus,
+  preferApiKey: boolean,
+  refusal: (model: Model<Api>) => Pick<ModelInfo, 'unavailable' | 'unavailableDetail'> | undefined,
+): ModelInfo[] {
+  const unrouted: ModelLookup = { ...registry, routeRefusal: () => undefined };
+  return models.map((info) => {
+    if (info.unavailable !== undefined) return info;
+    const model = resolveUnrouted(info.value, unrouted, openai, preferApiKey).model;
+    const refused = model === undefined ? undefined : refusal(model);
+    return refused === undefined ? info : { ...info, ...refused };
+  });
+}
+
+/**
  * Marks each catalog model whose provider's sign-in lists the user's plan without it. Shown, never hidden, so the
  * picker can say why it cannot be picked.
  */
@@ -313,26 +381,65 @@ export function markNotInPlan(models: readonly ModelInfo[], registry: ModelLooku
   });
 }
 
-/** The catalog value a pi model recorded in a session file names, the inverse of resolvePiModel; undefined outside the catalog. */
-export function modelValueOfPiModel(provider: string, modelId: string): string | undefined {
-  return catalogEntryOfPiModel(provider, modelId)?.value;
+/**
+ * The model value a pi model recorded in a session file names, the inverse of resolvePiModel: its catalog value, else
+ * `provider/id` for a provider in `userProviders`; undefined otherwise.
+ */
+export function modelValueOfPiModel(provider: string, modelId: string, userProviders: ReadonlySet<string> = new Set()): string | undefined {
+  const catalog = catalogEntryOfPiModel(provider, modelId)?.value;
+  if (catalog !== undefined) return catalog;
+  return userProviders.has(provider) ? `${provider}/${modelId}` : undefined;
 }
 
 /**
- * The catalog value a model recorded in a session file continues on: its own catalog value, else the successor of a
- * retired value, only when the recorded provider serves that successor. `LEGACY_MODEL_MAP` is keyed by catalog value,
- * so a pi id another provider shares never migrates through it.
+ * The model value a model recorded in a session file continues on: its own catalog value, else the `provider/id` a user
+ * model list in `userValues` holds (a built-in provider's extra model), else the successor of a retired value, only when
+ * the recorded provider serves that successor, else a user provider's `provider/id`.
+ * `LEGACY_MODEL_MAP` is keyed by catalog value, so a pi id another provider shares never migrates through it.
  */
-export function recordedModelValue(provider: string, modelId: string): string | undefined {
+export function recordedModelValue(
+  provider: string,
+  modelId: string,
+  userProviders: ReadonlySet<string> = new Set(),
+  userValues: ReadonlySet<string> = new Set(),
+): string | undefined {
   const own = modelValueOfPiModel(provider, modelId);
   if (own !== undefined) return own;
+  // a model the user defined under a retired id is theirs, not the retirement's successor
+  const defined = `${provider}/${modelId}`;
+  if (userValues.has(defined)) return defined;
   const successor = DEFAULT_MODELS.find((info) => info.value === migrateLegacyModelValue(modelId));
-  if (!successor) return undefined;
-  return modelValueOfPiModel(provider, successor.openaiModelId ?? successor.piModelId ?? successor.value) === successor.value ? successor.value : undefined;
+  if (successor && modelValueOfPiModel(provider, successor.openaiModelId ?? successor.piModelId ?? successor.value) === successor.value) return successor.value;
+  return modelValueOfPiModel(provider, modelId, userProviders);
+}
+
+/** The model lists `withRecordedModelNames` reads, as `PiRuntime` holds them. */
+export interface RecordedModelLists {
+  userProviderIds(): ReadonlySet<string>;
+  userModelInfos(): readonly ModelInfo[];
+  modelInfoFor(value: string): ModelInfo | undefined;
+}
+
+/**
+ * Each listed session's recorded model with the label the model lists give the model its chat continues on
+ * (`recordedModelValue`): a user model's name, a renamed catalog model's included. A row no list names, or every row
+ * with no lists, keeps none.
+ */
+export function withRecordedModelNames(rows: readonly StoredSession[], lists: RecordedModelLists | null): StoredSession[] {
+  if (!lists) return [...rows];
+  const providers = lists.userProviderIds();
+  const values = new Set(lists.userModelInfos().map((info) => info.value));
+  return rows.map((row) => {
+    if (!row.model) return row;
+    const value = recordedModelValue(row.model.provider, row.model.id, providers, values);
+    const info = value === undefined ? undefined : lists.modelInfoFor(value);
+    return info ? { ...row, model: { ...row.model, name: modelLabel(info) } } : row;
+  });
 }
 
 /** The human-readable provider name for an unauthed sign-in toast. */
 export function providerDisplayName(info?: ModelInfo): string {
+  if (info?.origin) return info.origin.providerName;
   if (info?.piProvider) return ACCOUNT_PROVIDER_NAMES[info.piProvider];
   return info?.backend === 'openai' ? 'OpenAI' : 'Anthropic';
 }
@@ -391,11 +498,13 @@ export function notInPlanClause(model: Model<Api>): string {
  * Whether the active model's credential is dollar-metered (so `maxBudgetUsd` enforcement applies), as
  * opposed to a flat subscription with no per-call dollar cost. piProvider models (StepFun, DeepSeek,
  * MiniMax, xAI, Kimi Code, Meta, GitHub Copilot) report their provider id as `apiKeySource`, not a first-party label, so they're
- * classified from the catalog: metered unless `flatFee` (StepFun, Kimi Code, GitHub Copilot). The applied key's kind comes first and is not read
- * here: `account-billing.ts` `dollarBilled` answers false for a provider in `flatFeeKeyProviders` (a MiniMax
- * Token Plan key). First-party models fall back to the credential label.
+ * classified from the catalog: metered unless `flatFee` (StepFun, Kimi Code, GitHub Copilot). The provider comes first and is not read
+ * here: `account-billing.ts` `dollarBilled` answers false for a provider that bills flat with every credential, whose
+ * extra models carry no `flatFee`, and for one in `flatFeeKeyProviders` (a MiniMax Token Plan key). First-party models
+ * fall back to the credential label.
  */
 export function isDollarBilled(info: ModelInfo | undefined, apiKeySource: string): boolean {
+  if (info?.origin) return info.pricing === 'priced';
   if (info?.piProvider) return !info.flatFee;
   return apiKeySource === 'apikey' || apiKeySource === 'extra' || apiKeySource === 'openai-api-key';
 }

@@ -10,6 +10,7 @@ import { parseServerManifest } from '../src/desktop/main/remote/server-manifest-
 import { SERVER_REQUIREMENT } from '../src/desktop/main/remote/server-requirement.ts';
 import { asarFiles, readAsarBytes, readAsarFile, readAsarHeader, type AsarFileEntry } from './asar-archive.ts';
 import { THEME_LINK_SCHEME } from '../src/shared/themes/theme-links.ts';
+import { buildLockName, packagesLockName, VOICE_LOCK_DIR, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../src/core/voice/runtime/runtime-locks.ts';
 import { serverManifest, type ManifestPackage, type ServerManifest } from './build-server.ts';
 import { isEntryPoint } from './entry-point.ts';
 import { desktopArtifacts } from './release-targets.ts';
@@ -745,6 +746,15 @@ export function checkShellIntegrationScripts(read: ReadFile): CheckResult[] {
   ];
 }
 
+/** The hash-pinned locks the voice installer hands pip by path, one pair per Python version and torch channel of the platform. */
+function checkVoiceLocks(platform: PackagePlatform, arch: PackageArch, unpacked: string): CheckResult {
+  const triple = VOICE_RUNTIME_PLATFORMS.find((entry) => entry.platform === platform && entry.arch === arch)?.pbsTriple;
+  if (triple === undefined) return pass('voice install locks', `no voice runtime on ${platform}-${arch}`);
+  const names = voiceLockVariants().filter((variant) => variant.pbsTriple === triple).flatMap((variant) => [buildLockName(variant), packagesLockName(variant)]);
+  const missing = names.filter((name) => !existsSync(join(unpacked, VOICE_LOCK_DIR, name)));
+  return missing.length === 0 ? pass('voice install locks', `${names.length} files`) : fail('voice install locks', `missing ${missing.join(', ')}`);
+}
+
 function watcherPackage(platform: PackagePlatform, arch: PackageArch): string {
   return `@parcel/watcher-${platform}-${arch}${platform === 'linux' ? '-glibc' : ''}`;
 }
@@ -867,6 +877,7 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
   results.push(checkFile('python sidecar entry', join(sidecar, '__main__.py')));
   results.push(checkFile('python model manifest', join(sidecar, 'models', 'MODEL_MANIFEST.json')));
   results.push(checkWakeModel(join(repoRoot, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'MODEL_MANIFEST.json'), join(sidecar, 'models', 'wake')));
+  results.push(checkVoiceLocks(platform, arch, unpacked));
   const pythonJunk = listFiles(join(unpacked, 'python')).filter((file) => PYTHON_JUNK.test(file));
   results.push(pythonJunk.length === 0 ? pass('python package clean', 'no venvs, caches or tests') : fail('python package clean', pythonJunk.slice(0, 10).join(', ')));
 

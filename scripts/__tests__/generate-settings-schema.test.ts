@@ -63,6 +63,20 @@ describe('settings schema', () => {
     expect(validate({ permissions: { defaultMode: 'plan' } })).toBe(false);
   });
 
+  it('accepts a catalog model or a model added in Damocles in each model setting, and flags any other value', () => {
+    const validate = validator(schemas.user);
+    const keys = ['damocles.explore.model', 'damocles.background.model', 'damocles.memory.judge', 'damocles.team.leadModel', 'damocles.team.implementorModel', 'damocles.team.reviewerModel'];
+    for (const key of keys) {
+      for (const value of ['', 'claude-opus-5-5', 'gpt-6.1-sol', 'groq/llama-3.3-70b-versatile', 'MyGW/model']) expect(validate({ [key]: value }), `${key}=${value}`).toBe(true);
+      for (const value of ['gpt-601-sol', 'x/', '/x']) expect(validate({ [key]: value }), `${key}=${value}`).toBe(false);
+    }
+  });
+
+  // VS Code's settings editor runs a command link; the desktop JSON editor cannot, so it shows the plain description.
+  it('keeps no VS Code command link in a description', () => {
+    expect(readFileSync(OUTPUT, 'utf8')).not.toContain('command:');
+  });
+
   it('flags a user-only key in a project file but not in the user file', () => {
     expect(validator(schemas.project)({ 'damocles.permissionMode': 'plan' })).toBe(false);
     expect(validator(schemas.user)({ 'damocles.permissionMode': 'plan' })).toBe(true);

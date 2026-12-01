@@ -41,6 +41,8 @@ export interface DialogService {
   pickFolder(opts: PickFolderOptions): Promise<string | undefined>;
   // Resolves the absolute path of one picked file, or undefined when cancelled.
   pickFile(opts: PickFileOptions): Promise<string | undefined>;
+  // Resolves the absolute path the user chose to save to, or undefined when cancelled.
+  pickSaveFile(opts: PickFileOptions): Promise<string | undefined>;
   // Aborting the signal dismisses the box, which then resolves undefined.
   inputBox(opts: InputBoxOptions, signal?: AbortSignal): Promise<string | undefined>;
   // Resolves the picked item's id, or undefined when dismissed; aborting the signal dismisses the list.

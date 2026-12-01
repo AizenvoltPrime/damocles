@@ -29,6 +29,7 @@ import { createDesktopSecretsStore } from './secrets-store';
 import { DesktopSettingsStore, type ChatFolders } from '../../local-services/settings-store';
 import { createDesktopWalkSettings } from '../../local-services/walk-settings';
 import { createDesktopShellService, type DesktopShellService } from './shell-service';
+import { UNWATCHED_TREES } from '../../../platform/tree-watcher';
 import { createDesktopTrustService } from './trust-service';
 import { createWorkerTreeHost } from '../../local-services/watch-worker-host';
 import { createDesktopWindowService } from './window-service';
@@ -117,6 +118,8 @@ export function createDesktopPlatform(deps: DesktopPlatformDeps): DesktopPlatfor
     trust,
     workspaceFolders,
     fileWatchers,
+    // the link index runs in core, which watches with its own platform
+    treeWatchers: UNWATCHED_TREES,
     confinement: createDesktopFileConfinement(),
     notifications,
     paths,

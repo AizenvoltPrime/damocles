@@ -151,6 +151,7 @@ describe('subscription usage on a daemon\'s core', () => {
 
 describe('this computer\'s clientAuth snapshot', () => {
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await PiRuntime.disposeInstance();
   });
 
@@ -197,6 +198,58 @@ describe('this computer\'s clientAuth snapshot', () => {
     const snapshot = await runtime.clientAuthSnapshot();
     expect([snapshot.providers['xai']?.preferApiKey, snapshot.providers['openai']?.preferApiKey]).toEqual([true, true]);
     expect(snapshot.providers['deepseek']).not.toHaveProperty('preferApiKey');
+  }, 60_000);
+
+  it('lists each relayed user provider with hasKey and answers the broker its key and header values as DAMOCLES_H_<n>, resolved here', async () => {
+    vi.stubEnv('LAB_KEY', 'env-key');
+    const secretKey = 'damocles.userModels.lab/header/X-Secret';
+    installPlatform(createFakePlatform({ secrets: { [secretKey]: 's3cret' } }));
+    const model = [{ id: 'm1' }];
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: {
+      lab: { baseUrl: 'https://lab.example.com/v1', api: 'openai-completions', apiKey: '$LAB_KEY', headers: { 'X-Team': 'blue' }, models: model },
+      local: { baseUrl: 'http://127.0.0.1:1234/v1', api: 'openai-completions', models: model },
+      nokey: { baseUrl: 'https://nokey.example.com/v1', api: 'openai-completions', models: model },
+      // never offered to hosts (a query in its address), so its key never crosses either
+      staying: { baseUrl: 'https://staying.example.com/v1?tenant=a', api: 'openai-completions', apiKey: 'stay-key', models: model },
+    } }));
+    const entry = (baseUrlAtWrite: string, secretHeaderNames: string[], keyless: boolean) => ({ location: { kind: 'direct' }, baseUrlAtWrite, preset: 'other', secretHeaderNames, keyless, toolCalling: {} });
+    fs.writeFileSync(path.join(agentDir, 'models.damocles.json'), JSON.stringify({ providers: {
+      lab: entry('https://lab.example.com/v1', ['X-Secret'], false),
+      local: entry('http://127.0.0.1:1234/v1', [], true),
+    }, shown: {}, routes: {} }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    // bound to the version whose header names the indexes read
+    const digestOf = async (id: string): Promise<string> => (await runtime.clientModelsSource()).definitions.find((definition) => definition.id === id)!.digest;
+    expect(await runtime.resolveCredentialForBroker('lab')).toEqual({ type: 'api_key', key: 'env-key', env: { DAMOCLES_H_0: 'blue', DAMOCLES_H_1: 's3cret' }, forDigest: await digestOf('lab') });
+    expect(await runtime.resolveCredentialForBroker('local')).toEqual({ type: 'api_key', key: 'damocles-keyless', forDigest: await digestOf('local') });
+    expect(await runtime.resolveCredentialForBroker('nokey')).toEqual({ type: 'none' });
+    const snapshot = await runtime.clientAuthSnapshot();
+    expect(snapshot.providers['lab']).toEqual({ type: 'api_key', hasKey: true, flatFee: false });
+    expect(snapshot.providers['local']).toEqual({ type: 'api_key', hasKey: true, flatFee: false });
+    expect(snapshot.providers['nokey']).toEqual({ type: 'none', hasKey: false, flatFee: false });
+    expect(snapshot.providers).not.toHaveProperty('staying');
+    expect(await runtime.resolveCredentialForBroker('staying')).toEqual({ type: 'none' });
+    const source = await runtime.clientModelsSource();
+    expect(source.definitions.find((definition) => definition.id === 'lab')).toMatchObject({ headerNames: ['X-Team', 'X-Secret'], location: { kind: 'direct' }, loopback: false });
+    expect(JSON.stringify(source)).not.toMatch(/env-key|blue|s3cret|LAB_KEY/);
+  }, 60_000);
+
+  // A hand-edited address reads the provider as Direct, so a host would send the value from another machine than it was saved for.
+  it('answers no stored secret header value for a provider saved on this computer whose address a hand edit changed', async () => {
+    vi.stubEnv('LAB_KEY', 'env-key');
+    installPlatform(createFakePlatform({ secrets: { 'damocles.userModels.lab/header/X-Secret': 's3cret' } }));
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: {
+      lab: { baseUrl: 'https://lab.example.com/api/v1', api: 'openai-completions', apiKey: '$LAB_KEY', models: [{ id: 'm1' }] },
+    } }));
+    fs.writeFileSync(path.join(agentDir, 'models.damocles.json'), JSON.stringify({ providers: {
+      lab: { location: { kind: 'thisComputer' }, baseUrlAtWrite: 'https://lab.example.com/v1', preset: 'other', secretHeaderNames: ['X-Secret'], keyless: false, toolCalling: {} },
+    }, shown: {}, routes: {} }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    const answer = await runtime.resolveCredentialForBroker('lab');
+    expect(answer).toMatchObject({ type: 'api_key', key: 'env-key' });
+    expect(JSON.stringify(answer)).not.toContain('s3cret');
   }, 60_000);
 
   it('marks a Claude sign-in that bills the allowance, so a daemon can bill its requests the same way', async () => {

@@ -125,6 +125,11 @@ describe('chat list helpers', () => {
     expect(modelLabel({ provider: 'anthropic', id: 'claude-opus-5-5' })).toBe('Opus 5.5');
     expect(modelLabel({ provider: 'my-gateway', id: 'claude-opus-5-5' })).toBe('claude-opus-5-5');
   });
+
+  it("names a recorded model by the name core listed it with, a user model's and a renamed one's included", () => {
+    expect(modelLabel({ provider: 'anthropic', id: 'claude-sonnet-5', name: 'Sonnet 5' })).toBe('Sonnet 5');
+    expect(modelLabel({ provider: 'anthropic', id: 'claude-opus-5-5', name: 'My Opus' })).toBe('My Opus');
+  });
 });
 
 describe('content bounds', () => {

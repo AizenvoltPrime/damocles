@@ -19,7 +19,7 @@ import {
 import { mapPiToolName } from '../tool-normalization';
 import { createEditTool } from './edit-tool';
 import { createBashTool, type ShellOptions } from './bash-tool';
-import { createFindTool, createGrepTool } from './search-tools';
+import { createFindTool, createGrepTool, type ReadRuleCover } from './search-tools';
 import { createWriteTool } from './write-tool';
 import { diffService } from '../../diff';
 import { createLsTool } from './ls-tool';
@@ -232,7 +232,7 @@ export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   // Bound here because this is the only place that knows which agent the tools being built run in.
   const cancelRegistry = shellCancel.forContext(deliverUserNote);
   const rgPath = (): Promise<string> => resolveRgPath(platform().paths);
-  const readRuleFilter = (): Promise<(filePath: string) => boolean> => permissionHandler.readRuleFilter();
+  const readRuleFilter = (): Promise<ReadRuleCover> => permissionHandler.readRuleFilter();
   const [enterPlan, exitPlan] = createPlanModeTools(pi, permissionHandler, getPlanFilePath, isTeamEnabled);
   // The gate admits a cancel entry for exactly the `LIVE_OUTPUT_TOOLS`, so the wrap follows the same set.
   const cancellable = (tool: ToolDefinition): ToolDefinition =>

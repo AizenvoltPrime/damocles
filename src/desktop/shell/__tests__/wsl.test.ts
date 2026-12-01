@@ -21,7 +21,11 @@ import { createScmStore, SCM_STORE } from '../scm/scm-store';
 import { shellI18n } from '../i18n';
 import en from '../locales/en.json' with { type: 'json' };
 import el from '../locales/el.json' with { type: 'json' };
+import { addSettingsMessages } from '../overlay/settings/settings-messages';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, contentName, fakeOverlayApi, fakePortsApi, fakeShellApi, opened, type FakeOverlayApi, type FakeShellApi } from './fakes';
+
+// the overlay's catalogs, connectFailure among them, as its page merges them at start
+addSettingsMessages();
 
 const mounted: VueWrapper[] = [];
 const track = <T extends VueWrapper>(wrapper: T): T => {

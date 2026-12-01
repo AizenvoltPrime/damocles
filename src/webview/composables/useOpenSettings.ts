@@ -1,4 +1,5 @@
 import type { SettingsSectionId, SettingsTarget } from '@shared/settings-sections';
+import { formatAccountsSubPage, type AccountsSubPage } from '@shared/user-models';
 import type { WebviewToExtensionMessage } from '@shared/types/messages';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -15,8 +16,11 @@ export function openSettings(
   else postMessage({ type: 'openAppSettings', ...target });
 }
 
-export function useOpenSettings(): (section?: SettingsSectionId) => void {
+/** Opens a section, or a sub-page of Models & accounts. */
+export function useOpenSettings(): (target?: SettingsSectionId | AccountsSubPage) => void {
   const stores = { settingsStore: useSettingsStore(), uiStore: useUIStore() };
   const { postMessage } = usePlatformBridge();
-  return (section) => openSettings(stores, postMessage, section === undefined ? {} : { section });
+  return (target) => openSettings(stores, postMessage, target === undefined ? {} : typeof target === 'string'
+    ? { section: target }
+    : { section: 'accounts', subPage: formatAccountsSubPage(target) });
 }

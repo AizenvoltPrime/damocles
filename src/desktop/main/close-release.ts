@@ -6,14 +6,17 @@ export interface CloseReleaseDeps {
   readonly remote: ((unattended: boolean) => Promise<RemoteRelease | undefined>) | undefined;
   // running terminals; false when the user cancelled
   readonly terminals: () => Promise<boolean>;
+  // the Settings page's unsaved models.json or form edits; false when the user keeps editing
+  readonly settings: () => Promise<boolean>;
   // unsaved editors; false when the user cancelled
   readonly editors: () => Promise<boolean>;
 }
 
 /**
- * Remote agents first, then running terminals, then unsaved editors; the remote answer acts only once every question passed,
- * so a later Cancel leaves the agents as they were. The answers hold until a cancel or a new window, so the window's own close
- * event does not ask twice.
+ * Remote agents first, then running terminals, the Settings page's unsaved edits and unsaved editors, one question at a time;
+ * the remote answer acts only once every question passed, so a later Cancel leaves the agents as they were. The answers hold
+ * until a cancel or a new window, so the window's own close event does not ask twice; the editors' holds through a cancel too,
+ * so no question may follow it.
  */
 export class CloseRelease {
   private readonly deps: CloseReleaseDeps;
@@ -62,7 +65,7 @@ export class CloseRelease {
       if (!remote) return false;
     }
     if (!this.terminalsReleased) this.terminalsReleased = await this.deps.terminals();
-    if (!this.terminalsReleased || !(await this.deps.editors())) return false;
+    if (!this.terminalsReleased || !(await this.deps.settings()) || !(await this.deps.editors())) return false;
     if (remote) {
       await remote();
       this.remoteReleased = true;

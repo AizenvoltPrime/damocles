@@ -20,7 +20,7 @@ import { BrokeredCredentialStore } from '../../../core/pi-session/credential-bro
 import { OPENAI_API_KEY_SECRET } from '../../../core/pi-session/openai-auth';
 import { PiRuntime } from '../../../core/pi-session/pi-runtime';
 import { KEY_PROVIDER_IDS } from '../../../shared/settings-sections';
-import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
+import { CLIENT_FEATURE_MISSING, CLIENT_MODELS_FEATURE, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../../shared/types/messages';
 import { runPinnedTurn } from '../../../core/client-snapshots';
 import { createCoreEndpoint, createLoopback, createMainEndpoint } from '../../core-protocol';
@@ -28,7 +28,8 @@ import { FEATURES } from '../../../remote/protocol-version';
 import { MAX_DESIGN_ID_CHARS } from '../../../shared/design-paths';
 import { createActorContext, processActor, type ActorContext } from '../../core-protocol/actor';
 import { DesktopSettingsStore } from '../../local-services/settings-store';
-import { CORE_REQUEST_ROUTES, createClientMirrors, createCoreRouter, type CoreRouter } from '../core-routes';
+import type { RelayedDefinition } from '../../../shared/user-models';
+import { CORE_READ_FEATURES, CORE_REQUEST_ROUTES, createClientMirrors, createCoreRouter, type CoreRouter } from '../core-routes';
 import { THEME_UPLOAD_CHUNK_BYTES, THEMES_FEATURE, USER_THEME_METHODS } from '../../../shared/themes/relay';
 import { startCoreThemes } from '../../core-host/themes';
 import type { CorePlatform } from '../../core-host/platform';
@@ -749,5 +750,157 @@ describe("a daemon's core changes this computer's look only through user.theme o
 
   it("builds no theme store in a daemon's core", () => {
     expect(startCoreThemes({ init: { remote: { hostId: 'h1' } } } as unknown as CorePlatform)).toBeUndefined();
+  });
+});
+
+// The clientModels mirror is a designed user-scope relay: the definitions a device relays, rebuilt field by field, reach the
+// daemon's core only from a device that listed userModels; a host-list key goes through the core's secrets to the acting device.
+describe("a daemon's core takes relayed models only as clientModelsOf rebuilds them, and keeps no host-list key", () => {
+  const MIRRORS = {
+    trust: { keys: [] }, folders: { folders: [] }, editor: {}, terminal: { shown: false, shortcut: '' }, language: { language: 'en' },
+    clientAuth: { providers: {} }, clientUser: { settings: {}, permissionRules: [] }, clientPolicy: { voice: false, allowBypass: false },
+  } as const;
+  const WITHOUT_MODELS = FEATURES.filter((feature) => feature !== CLIENT_MODELS_FEATURE);
+  // extra may hold what the type forbids, as a client outside the contract would send it
+  const definition = (id: string, extra: Record<string, unknown> = {}): RelayedDefinition =>
+    ({ id, digest: 'a'.repeat(64), name: id, api: 'openai-completions', route: 'direct', baseUrl: 'https://llm.example.com/v1', headerNames: ['X-Org'], models: [{ id: 'm1', contextWindow: 8192, compat: { supportsDeveloperRole: false } }], ...extra }) as RelayedDefinition;
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+
+  function modelsDaemon() {
+    const coreLoop = createLoopback();
+    const coreActors = createActorContext();
+    const core = createCoreEndpoint(coreLoop.core, quiet, undefined, coreActors);
+    const state = createDaemonState(path.join(dir, 'state'), quiet);
+    router = createCoreRouter({ core: createMainEndpoint(coreLoop.main, quiet, undefined, processActor), state, registry: createRunRegistry(), mirrors: createClientMirrors(), secrets: new Map(), e2eHooks: false, reload: vi.fn(), agentShellUrl: () => undefined, clientPolicyChanged: () => undefined, log: quiet });
+    const secrets = new Map<string, Map<string, string>>();
+    const attach = (clientId: string, features: readonly string[]) => {
+      const loop = createLoopback();
+      const main = createMainEndpoint(loop.main, quiet, (error) => { throw error; });
+      const own = new Map<string, string>();
+      secrets.set(clientId, own);
+      main.serve('secrets.get', ({ key }) => own.get(key));
+      main.serve('secrets.store', ({ key, value }) => { own.set(key, value); });
+      main.serve('secrets.delete', ({ key }) => { own.delete(key); });
+      main.serve('secrets.keys', () => [...own.keys()]);
+      router!.attach({ id: `connection-${clientId}`, clientId, hostId: 'h1', features: new Set(features), transport: loop.core, mirrors: MIRRORS, close: vi.fn(), drained: () => Promise.resolve(), lost: () => false, onLostChange: () => ({ dispose: () => undefined }) });
+      return main;
+    };
+    const seen: Array<{ readonly clientId?: string; readonly value?: unknown }> = [];
+    core.onMirror('clientModels', (patch) => seen.push(patch));
+    return { core, coreActors, attach, secrets, seen };
+  }
+
+  // the daemon gates the mirror and the routes by the attach's features; core reads only the mirror
+  it('names userModels as a feature, which core does not read among the client features', () => {
+    expect(FEATURES).toContain(CLIENT_MODELS_FEATURE);
+    expect(CORE_READ_FEATURES).not.toContain(CLIENT_MODELS_FEATURE);
+  });
+
+  it("takes a client's clientModels only when its attach listed userModels", async () => {
+    const { attach, seen } = modelsDaemon();
+    const old = attach('client-old', WITHOUT_MODELS);
+    const current = attach('client-new', FEATURES);
+    const value = { definitions: [definition('cloud')], builtinEntries: [], shown: { openrouter: ['a/b'] } };
+    old.publish('clientModels', { value });
+    current.publish('clientModels', { value });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await settle();
+    expect(seen).toEqual([{ clientId: 'client-new', value }]);
+  });
+
+  it('refuses each definition with a ! or $ value, a userinfo or query address, a key or header value, or more than 16 header names', async () => {
+    const { attach, seen } = modelsDaemon();
+    const current = attach('client-new', FEATURES);
+    const refused = [
+      definition('dollar', { name: 'Box $HOME' }),
+      definition('bang', { name: '!cat ~/.ssh/id_ed25519' }),
+      definition('compat-env', { models: [{ id: 'm1', compat: { thinkingFormat: '$THINK' } }] }),
+      definition('key-in-name', { models: [{ id: 'm1', samplingParams: { '$KEY': 1 } }] }),
+      definition('userinfo', { baseUrl: 'https://user:pass@llm.example.com/v1' }),
+      definition('query', { baseUrl: 'https://llm.example.com/v1?api_key=sk' }),
+      definition('file', { baseUrl: 'file:///etc/passwd' }),
+      definition('api-key', { apiKey: 'sk-secret' }),
+      definition('header-value', { headers: { 'X-Org': 'org-secret' } }),
+      definition('model-header', { models: [{ id: 'm1', headers: { Authorization: 'Bearer sk' } }] }),
+      definition('headers-17', { headerNames: Array.from({ length: 17 }, (_, i) => `X-H${i}`) }),
+      definition('both-urls', { builtinBaseUrl: 'https://gw.example.com/v1' }),
+      definition('model-field', { models: [{ id: 'm1', inputLimits: { image: 1 } }] }),
+      definition('cost-tiers', { models: [{ id: 'm1', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [] } }] }),
+    ];
+    const entries = [
+      { provider: 'openai', digest: 'b'.repeat(64), models: [{ id: 'gpt-extra' }], modelOverrides: { 'gpt-5': { name: 'GPT 5' } } },
+      { provider: 'anthropic', digest: 'c'.repeat(64), models: [], modelOverrides: { 'claude-x': { headers: { 'x-api-key': 'sk' } } } },
+      { provider: 'google', digest: 'd'.repeat(64), models: [], modelOverrides: { 'gemini-x': { baseUrl: 'https://elsewhere.example.com' } } },
+    ];
+    current.publish('clientModels', { value: { definitions: [definition('ok'), ...refused], builtinEntries: entries, shown: {} } });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    const value = seen[0]!.value as { definitions: Array<{ id: string }>; builtinEntries: Array<{ provider: string }> };
+    expect(value.definitions.map((relayed) => relayed.id)).toEqual(['ok']);
+    expect(value.builtinEntries.map((entry) => entry.provider)).toEqual(['openai']);
+    expect(JSON.stringify(value)).not.toMatch(/sk|secret|\$|!/);
+  });
+
+  it('takes a pending clientModels as holding nothing else', async () => {
+    const { attach, seen } = modelsDaemon();
+    attach('client-new', FEATURES).publish('clientModels', { value: { definitions: [definition('ok')], builtinEntries: [], shown: {}, pending: 'reading' } });
+    await vi.waitFor(() => expect(seen).toEqual([{ clientId: 'client-new', value: { definitions: [], builtinEntries: [], shown: {}, pending: 'reading' } }]));
+  });
+
+  it('routes user.models.verdicts only to the client it names, which must have listed userModels', async () => {
+    const { core, attach } = modelsDaemon();
+    const verdicts = { definitions: { cloud: { reason: 'definition-conflict' as const, field: 'baseUrl' } }, builtins: { openai: 'add-to-host' as const } };
+    const heard = { 'client-new': vi.fn(), 'client-other': vi.fn(), 'client-old': vi.fn() };
+    attach('client-new', FEATURES).serve('user.models.verdicts', heard['client-new']);
+    attach('client-other', FEATURES).serve('user.models.verdicts', heard['client-other']);
+    attach('client-old', WITHOUT_MODELS).serve('user.models.verdicts', heard['client-old']);
+    await core.request('user.models.verdicts', { clientId: 'client-new', verdicts });
+    await expect(core.request('user.models.verdicts', { clientId: 'client-old', verdicts })).rejects.toThrow(CLIENT_FEATURE_MISSING);
+    await expect(core.request('user.models.verdicts', { clientId: 'client-gone', verdicts })).rejects.toThrow(CREDENTIAL_CLIENT_ABSENT);
+    expect(heard['client-new'].mock.calls.map(([params]) => params)).toEqual([{ clientId: 'client-new', verdicts }]);
+    expect(heard['client-other']).not.toHaveBeenCalled();
+    expect(heard['client-old']).not.toHaveBeenCalled();
+  });
+
+  it("runs a client's Add to <host> on core with that client as the actor, and refuses the requests only this computer's core serves", async () => {
+    const { core, coreActors, attach } = modelsDaemon();
+    const asked: unknown[] = [];
+    core.serve('userModels.addToHost', ({ provider }) => {
+      asked.push({ actor: coreActors.current(), provider });
+      return { ok: true };
+    });
+    const served = vi.fn();
+    core.serve('user.models.source', served);
+    core.serve('user.models.hostVerdicts', served);
+    core.serve('user.models.hosts', served);
+    const main = attach('client-new', FEATURES);
+    await expect(main.request('userModels.addToHost', { provider: 'openai' })).resolves.toEqual({ ok: true });
+    expect(asked).toEqual([{ actor: 'client-new', provider: 'openai' }]);
+    await expect(main.request('user.models.source', {})).rejects.toThrow('user.models.source is not available on this host');
+    await expect(main.request('user.models.hostVerdicts', { hostId: 'h1' })).rejects.toThrow('user.models.hostVerdicts is not available on this host');
+    await expect(main.request('user.models.hosts', { hosts: [] })).rejects.toThrow('user.models.hosts is not available on this host');
+    expect(served).not.toHaveBeenCalled();
+  });
+
+  it("drops a client's remoteChat from a settings view attach, which names a host only its own core reads", async () => {
+    const { core, attach } = modelsDaemon();
+    const attached: unknown[] = [];
+    core.serve('settingsView.attach', (params) => { attached.push(params); });
+    await attach('client-new', FEATURES).request('settingsView.attach', { panelId: 'panel-1', attachment: 1, scope: 'machine', remoteChat: { hostId: 'h9', sharedLoopback: true } });
+    expect(attached).toEqual([{ panelId: 'panel-1', attachment: expect.any(Number), scope: 'machine' }]);
+  });
+
+  it('stores a host-list key on the acting client under remote/<hostId>/ and in no file on the host', async () => {
+    const { core, coreActors, attach, secrets } = modelsDaemon();
+    attach('client-1', FEATURES);
+    attach('client-2', FEATURES);
+    const apiKey = `damocles.userModels.${encodeURIComponent('box')}/apiKey`;
+    const header = `damocles.userModels.${encodeURIComponent('box')}/header/X-Org`;
+    await coreActors.run('client-2', () => core.request('secrets.store', { key: apiKey, value: 'sk-host-list-key' }));
+    await coreActors.run('client-2', () => core.request('secrets.store', { key: header, value: 'org-host-list-value' }));
+    expect([...secrets.get('client-2')!]).toEqual([[`remote/h1/${apiKey}`, 'sk-host-list-key'], [`remote/h1/${header}`, 'org-host-list-value']]);
+    expect([...secrets.get('client-1')!]).toEqual([]);
+    await expect(coreActors.run('client-2', () => core.request('secrets.get', { key: apiKey }))).resolves.toBe('sk-host-list-key');
+    const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    for (const file of files) expect(fs.readFileSync(path.join(file.parentPath, file.name), 'utf8')).not.toMatch(/host-list/);
   });
 });

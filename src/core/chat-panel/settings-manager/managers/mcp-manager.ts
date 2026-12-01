@@ -33,6 +33,7 @@ import {
   sourceBatch,
   localMcpConfigPath,
   piProjectMcpConfigPath,
+  workspaceMcpConfigPath,
   CODEX_CONFIG_PATH,
   DAMOCLES_MCP_CONFIG_PATH,
   PI_MCP_CONFIG_PATH,
@@ -962,7 +963,7 @@ export class McpManager {
     if (trust.local) await migrateOwnedFile(localFile);
     // each with its scope root: the folder, or for the local file the folder it is read from
     const files: readonly (readonly [McpServerSource, string, string])[] = [
-      ["workspace", path.join(target.fsPath, ".mcp.json"), target.fsPath],
+      ["workspace", workspaceMcpConfigPath(target.fsPath), target.fsPath],
       ...(trust.project ? [["pi-project", piProjectMcpConfigPath(target.fsPath), target.fsPath] as const] : []),
       ["damocles-local", localFile, personalConfigRoot(target.fsPath)],
     ];

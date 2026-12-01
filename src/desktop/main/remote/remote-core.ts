@@ -12,6 +12,11 @@ import { FEATURES } from '../../../remote/protocol-version';
 import type { RemoteConnection } from './connection';
 import { authorityProjectKeys } from './remote-project-keys';
 import type { UserRelays } from './user-relays';
+import { LOOPBACK_ASKER_HOST_ID, type EndpointRelay } from './endpoint-relay';
+import { CLIENT_MODELS_FEATURE } from '../../../shared/remote-user';
+import type { EndpointAsker } from '../../../shared/endpoint-relay';
+import type { HostReconnect } from '../../../shared/host-connection';
+import { randomBytes } from 'node:crypto';
 
 /** One attach generation of an authority's core; it ends when the connection closes, the epoch changes or main disposes it. */
 export interface RemoteHostedCore extends HostedCore {
@@ -32,9 +37,13 @@ export interface RemoteCoreDeps {
   // this client's id for the host: its secrets namespace is remote/<hostId>/
   readonly hostId: string;
   readonly connection: () => RemoteConnection | undefined;
+  // the reconnect loop's phase for the authority while it is away
+  readonly reconnect: () => HostReconnect | undefined;
   // the host services for this authority: its platform with main's refusals, trust from the host store, its views; built per
-  // attach with the features of the connection serving that core
-  readonly services: (features: readonly string[]) => Omit<HostServicesDeps, 'endpoint'>;
+  // attach with the features of the connection serving that core, and who that attach is to this computer's core
+  readonly services: (features: readonly string[], asker: EndpointAsker) => Omit<HostServicesDeps, 'endpoint'>;
+  // the routed-endpoint calls both ways through each attach (endpoint-relay.ts)
+  readonly endpoints: EndpointRelay;
   // the epoch the authority's chats were last open under (remote-state.json)
   readonly lastEpoch: string | null;
   // reopens the authority's chats into core: rejoin when the epoch is the one they were open under, else restore them
@@ -268,7 +277,9 @@ export class RemoteCore {
       endpoint.close(why);
     };
     const transport: AttachedTransport = attachedTransport(connection.coreChannel, generation, (reason) => connection.close(reason));
-    const serviceDeps = this.deps.services(connection.features);
+    // a new attach is a new asker, so the tokens and requests of the one before it end with it
+    const asker: EndpointAsker = { hostId: this.deps.authority === 'loopback' ? LOOPBACK_ASKER_HOST_ID : this.deps.hostId, attachId: randomBytes(16).toString('hex') };
+    const serviceDeps = this.deps.services(connection.features, asker);
     const endpoint = createMainEndpoint(transport, log, (error) => {
       log(`[remote] the core on ${authority} broke the protocol (${error.message}); closing the connection`);
       connection.close(error.message);
@@ -277,8 +288,17 @@ export class RemoteCore {
     const client = new CoreClient(endpoint, (view, attach) => services.adopt(view, attach), authorityProjectKeys(authority, (error) => connection.close(error.message)), connection.features.includes(RELOCATE_FEATURE), connection.features.includes(RELOCATION_ABANDON_FEATURE), connection.features.includes(DESIGN_INFO_MISSING_FEATURE));
     const closed = connection.onClose((reason) => end(`the connection closed: ${reason}`));
     // a delta published before the attach opens waits in the transport, after the values the attach names
-    const relayed = this.deps.relays.attach((topic, value) => endpoint.publish(topic, { value } as MirrorTopics[typeof topic]), this.deps.authority, this.deps.sharedLoopback, connection.features);
-    subscriptions = [relayed.subscription, ...this.deps.subscribe(client)];
+    const relayed = this.deps.relays.attach((topic, value) => endpoint.publish(topic, { value } as MirrorTopics[typeof topic]), this.deps.authority, this.deps.sharedLoopback, connection.features, asker);
+    const endpoints = this.deps.endpoints.attached({
+      asker,
+      executes: connection.features.includes(CLIENT_MODELS_FEATURE),
+      ready: () => isReady && !ended,
+      // Authorities.connection hides a suspect or lost connection, whose requests would wait for its resume
+      usable: () => isReady && !ended && this.deps.connection() === connection,
+      reconnect: () => this.deps.reconnect(),
+      execute: client.endpointExecute(),
+    });
+    subscriptions = [relayed.subscription, endpoints, ...this.deps.subscribe(client)];
     const ready = (async () => {
       const published = new Promise<void>((resolve) => {
         const subscription = client.onFoldersChanged(() => {
@@ -311,6 +331,8 @@ export class RemoteCore {
       await Promise.race([published, endedEarly]);
       isReady = true;
       servedChats = true;
+      // the host's endpoints are reachable from now on
+      this.deps.changed();
       log(`[remote] attached to the core on ${authority} (attach ${generation}, epoch ${epoch ?? 'none'}, pid ${state.pid ?? 'none'})`);
     })();
     ready.catch(() => undefined);

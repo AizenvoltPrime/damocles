@@ -141,9 +141,19 @@ const addServerFormId = useId();
 const addServerButton = ref<InstanceType<typeof SettingButton> | null>(null);
 const formOutcome = ref<ServerFormOutcome | null>(null);
 
+const addServerForm = ref<InstanceType<typeof ForgeServerForm> | null>(null);
+
 function toggleAddServer(): void {
-  addingServer.value = !addingServer.value;
-  if (addingServer.value) formOutcome.value = null;
+  if (addingServer.value) {
+    const close = (): void => {
+      addingServer.value = false;
+    };
+    if (addServerForm.value) addServerForm.value.leaveThen(close);
+    else close();
+    return;
+  }
+  addingServer.value = true;
+  formOutcome.value = null;
 }
 
 async function closeAddServer(outcome?: ServerFormOutcome): Promise<void> {
@@ -372,6 +382,7 @@ const outcomeText = computed(() => {
             class="sm-expand"
           >
             <ForgeServerForm
+              ref="addServerForm"
               :redirect-uris="state.redirectUris"
               :account-count="0"
               @close="closeAddServer"

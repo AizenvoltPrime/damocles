@@ -3,6 +3,7 @@ import { isKeyProviderId, type AccountProviderId, type KeyProviderId } from "../
 import type { ExtensionToWebviewMessage } from "../../../../shared/types/messages";
 import { providerKeyStored } from "../../../pi-session/custom-providers";
 import { customProviderDef } from "../../../pi-session/provider-defs";
+import { piProviderSecretKey } from "../../../pi-session/user-models";
 import { PiRuntime } from "../../../pi-session/pi-runtime";
 import { log } from "../../../logger";
 import { clientKeySaved, clientPrefersApiKey } from "../../../client-snapshots";
@@ -23,6 +24,17 @@ export async function storeProviderKey(platform: Platform, provider: KeyProvider
 
 export async function deleteProviderKey(platform: Platform, provider: KeyProviderId): Promise<void> {
   await platform.secrets.delete(customProviderDef(provider).key.secretKey);
+  log("[ProviderKeys] deleted the %s key", provider);
+}
+
+/** The key of one of pi's other providers; the secret's change event makes the runtime apply it (`syncPiProviderKeys`). */
+export async function storePiProviderKey(platform: Platform, provider: string, key: string): Promise<void> {
+  await platform.secrets.store(piProviderSecretKey(provider), key.trim());
+  log("[ProviderKeys] stored the %s key", provider);
+}
+
+export async function deletePiProviderKey(platform: Platform, provider: string): Promise<void> {
+  await platform.secrets.delete(piProviderSecretKey(provider));
   log("[ProviderKeys] deleted the %s key", provider);
 }
 

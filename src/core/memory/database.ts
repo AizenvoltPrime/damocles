@@ -393,13 +393,22 @@ function createWrapper(db: NodeDatabaseSync, onPersistFailure?: (n: number) => v
 // whole from memory, so two builds sharing one file corrupt it (WAL frames against replaced pages).
 // v2 is imported once at v3 creation and left untouched for older builds.
 export async function memoryDatabasePath(): Promise<string> {
-  const dir = path.join(os.homedir(), '.damocles');
-  await fs.promises.mkdir(dir, { recursive: true });
-  return path.join(dir, 'memory.v3.db');
+  const file = currentMemoryDatabaseFile();
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  return file;
+}
+
+function currentMemoryDatabaseFile(): string {
+  return path.join(os.homedir(), '.damocles', 'memory.v3.db');
 }
 
 function getLegacyV2Path(): string {
   return path.join(os.homedir(), '.damocles', 'memory.v2.db');
+}
+
+/** The memory store's database files, the current one and the v2 one it imports from; SQLite keeps `-wal`, `-shm` and `-journal` beside each. */
+export function memoryDatabaseFiles(): string[] {
+  return [currentMemoryDatabaseFile(), getLegacyV2Path()];
 }
 
 function applyPragmas(raw: NodeDatabaseSync, dbPath: string): void {

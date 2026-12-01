@@ -5,7 +5,7 @@ import { activeChat, expect, panelIdOf, test } from './support/fixtures';
 import { writeUserSettings } from './support/hermetic';
 import { openSettingsModal } from './support/settings';
 import { NOTIFIER_URL, onMainWindow, OVERLAY_URL, overlayPage, popupPage, SHELL_URL, shellPage, shellState, THEME_RENDER_URL } from './support/shell';
-import { auroraPng, openThemeEditor, storeBlob, writeTheme } from './support/themes';
+import { auroraPng, openThemeEditor, storeBlob, THEME_EDITOR_URL, writeTheme } from './support/themes';
 import { THEME_RENDER_PARTITION } from '../../src/desktop/preload/page-paths';
 import { png, webpLossy } from '../../src/shared/themes/testing/image-fixtures';
 import { chatInput, postFromWebview } from './support/ui';
@@ -74,10 +74,13 @@ test.describe('renderer security at runtime', () => {
     // The renderer has no Node and only the bridge crosses the isolation boundary.
     expect(await tab.evaluate(() => [typeof (window as unknown as { require?: unknown }).require, typeof (window as unknown as { process?: unknown }).process])).toEqual(['undefined', 'undefined']);
     // calls into main are postMessage, setState, the init read, and hostAction and queueAction, which main takes only from a
-    // remote chat, allowYolo, which main takes only from a remote chat page on a user gesture, and setModalOpen, a boolean main
-    // takes only from a chat page's own frame (views.ts); the getters and on* listeners only read what main's init and pushes name
+    // remote chat, allowYolo, which main takes only from a remote chat page on a user gesture, connectHost, which main takes
+    // only from a chat page on a user gesture and for a host one of this computer's models is located on, and answers with how
+    // the attempt ended, and setModalOpen, a boolean main takes only from a chat page's own frame (views.ts); the getters and
+    // on* listeners only read what main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
+      'connectHost',
       'getConnection',
       'getHost',
       'getHostNames',
@@ -346,7 +349,14 @@ test.describe('renderer security at runtime', () => {
     expect(await overlay.evaluate(() => ({ shell: typeof window.damoclesShell, panel: typeof window.damoclesBridge, overlay: typeof window.damoclesOverlay }))).toEqual({ shell: 'undefined', panel: 'undefined', overlay: 'object' });
     expect(await chat.evaluate(() => typeof (window as { damoclesOverlay?: unknown }).damoclesOverlay)).toBe('undefined');
     const csp = await overlay.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
-    expect(csp).toMatch(/^default-src 'none'; style-src app:\/\/damocles 'unsafe-inline'; script-src 'nonce-[^']+'; font-src app:\/\/damocles; img-src app:\/\/damocles data:; base-uri 'none'; form-action 'none';$/);
+    // only the overlay page runs Monaco's workers; the notifier and the theme editor dock load the same bundle without them
+    expect(csp).toMatch(/^default-src 'none'; style-src app:\/\/damocles 'unsafe-inline'; script-src 'nonce-[^']+'; worker-src app:\/\/damocles\/desktop-shell\/assets\/; font-src app:\/\/damocles; img-src app:\/\/damocles data:; base-uri 'none'; form-action 'none';$/);
+    const served = await app.evaluate(async ({ session }, urls) => {
+      const out: string[] = [];
+      for (const url of urls) out.push(/http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(await (await session.defaultSession.fetch(url)).text())?.[1] ?? '');
+      return out;
+    }, [NOTIFIER_URL, THEME_EDITOR_URL]);
+    for (const policy of served) expect(policy).toMatch(/^default-src 'none'; style-src app:\/\/damocles 'unsafe-inline'; script-src 'nonce-[^']+'; font-src app:\/\/damocles; img-src app:\/\/damocles data:; base-uri 'none'; form-action 'none';$/);
 
     const delivered = await app.evaluate(({ webContents }, { overlayUrl, fromId }) => {
       const all = webContents.getAllWebContents();

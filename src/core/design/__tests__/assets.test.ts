@@ -207,7 +207,7 @@ describe('ImportAsset from a file outside the project (D101)', () => {
     expect((await importAssetFile(path.join(photos, 'scan'), photos, folder)).asset).toBe('assets/scan.jpg');
     // Read maps a no-break space to a plain one, takes file:// URLs and resolves a relative name against the chat's folder.
     for (const spelled of [path.join(photos, 'Wall\u00a0paper.avif'), pathToFileURL(wallpaper).href, 'Wall paper.avif']) {
-      expect(resolveReadPath(resolveToCwd(spelled, photos)), spelled).toBe(wallpaper);
+      expect(resolveReadPath(resolveToCwd(spelled, photos), fs.existsSync), spelled).toBe(wallpaper);
       expect((await importAssetFile(spelled, photos, folder)).asset, spelled).toBe('assets/Wall-paper.avif');
     }
   });
@@ -218,7 +218,7 @@ describe('ImportAsset from a file outside the project (D101)', () => {
     const wallpaper = path.join(photos, 'wallpaper.avif');
     fs.writeFileSync(wallpaper, AVIF);
     const msys = `/${wallpaper[0]!.toLowerCase()}${wallpaper.slice(2).split(path.sep).join('/')}`;
-    expect(resolveReadPath(resolveToCwd(msys, photos))).toBe(wallpaper);
+    expect(resolveReadPath(resolveToCwd(msys, photos), fs.existsSync)).toBe(wallpaper);
     expect((await importAssetFile(msys, photos, folder)).asset).toBe('assets/wallpaper.avif');
   });
 

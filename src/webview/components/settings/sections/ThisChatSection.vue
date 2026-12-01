@@ -91,7 +91,7 @@ function setPermissionMode(mode: PermissionMode): void {
   <SettingsRow id="model">
     <SettingSelect
       :model-value="chatModel"
-      :options="modelOptions(pickerModels, unavailableHint)"
+      :options="modelOptions(pickerModels, t, unavailableHint)"
       :label="t('settingsModal.rows.model.label')"
       reselectable
       @update:model-value="setModel"

@@ -20,7 +20,7 @@ installPlatformBridge(settingsBridge);
 addSettingsMessages();
 
 const HOST = 'A very long host name that goes on well past the width of a tab';
-const scopes = (active: OverlaySettingsScope): OverlaySettingsScopes => ({ host: { name: HOST }, projectFile: '/srv/app/.damocles/settings.json', active });
+const scopes = (active: OverlaySettingsScope): OverlaySettingsScopes => ({ host: { name: HOST, connected: true }, projectFile: '/srv/app/.damocles/settings.json', active });
 const mounted: VueWrapper[] = [];
 let pinia: Pinia;
 
@@ -394,7 +394,7 @@ describe('settings scope tabs', () => {
     await update(['damocles.model']);
     api.settingsAway('reconnecting');
     await flushPromises();
-    api.settingsAttached(2, { ...scopes('project'), host: { name: 'renamed' } });
+    api.settingsAttached(2, { ...scopes('project'), host: { name: 'renamed', connected: true } });
     await flushPromises();
     expect(q('[data-testid="settings-scope-away"]')!.dataset.state).toBe('reconnecting');
     expect(q('[data-testid="settings-content"]')!.hasAttribute('inert')).toBe(true);
@@ -615,7 +615,8 @@ describe('settings scope tabs', () => {
   });
 
   describe("the host tab's Allow YOLO", () => {
-    const refusedHost = (canAllowYolo: boolean): OverlaySettingsScopes['host'] => ({ name: HOST, ...(canAllowYolo ? { canAllowYolo: true } : {}) });
+    // a host with a saved record is one main may ask about
+    const refusedHost = (saved: boolean): OverlaySettingsScopes['host'] => ({ name: HOST, connected: true, ...(saved ? { hostId: 'h-1' } : {}) });
 
     // core's state for a tab whose host refuses YOLO, with the default on
     async function refusedState(): Promise<void> {

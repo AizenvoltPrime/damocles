@@ -11,6 +11,7 @@ const H = vi.hoisted(() => ({
   },
   handlers: new Map<string, (event: unknown, payload: unknown) => void>(),
   initAnswers: [] as unknown[],
+  invokeAnswers: new Map<string, unknown>(),
   sent: [] as Array<[string, unknown]>,
 }));
 
@@ -19,6 +20,10 @@ vi.mock('electron', () => ({
   ipcRenderer: {
     sendSync: () => H.initAnswers.shift(),
     send: (channel: string, payload: unknown) => H.sent.push([channel, payload]),
+    invoke: (channel: string, payload: unknown) => {
+      H.sent.push([channel, payload]);
+      return Promise.resolve(H.invokeAnswers.get(channel));
+    },
     on: (channel: string, handler: (event: unknown, payload: unknown) => void) => {
       H.handlers.set(channel, handler);
     },
@@ -116,6 +121,18 @@ describe('panel preload', () => {
     bridge.hostAction('reconnect');
     bridge.hostAction('signIn');
     expect(H.sent).toEqual([[PANEL_CHANNELS.hostAction, 'reconnect'], [PANEL_CHANNELS.hostAction, 'signIn']]);
+  });
+
+  it("asks main to connect a host by id on its own channel, the id as a string, and hands the page the attempt's outcome", async () => {
+    vi.resetModules();
+    await import('../panel');
+    const outcome = { ok: false, failure: { code: 'refused', params: {} } };
+    H.invokeAnswers.set(PANEL_CHANNELS.connectHost, outcome);
+    const bridge = H.exposed! as NonNullable<typeof H.exposed> & { connectHost(hostId: unknown): Promise<unknown> };
+    await expect(bridge.connectHost('h1')).resolves.toEqual(outcome);
+    await bridge.connectHost({ toString: () => 'h2' });
+    H.invokeAnswers.clear();
+    expect(H.sent).toEqual([[PANEL_CHANNELS.connectHost, { hostId: 'h1' }], [PANEL_CHANNELS.connectHost, { hostId: 'h2' }]]);
   });
 
   it('hands the page each host message, drops text that is not JSON and says so in the page console', async () => {

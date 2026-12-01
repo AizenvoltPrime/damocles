@@ -7,6 +7,7 @@ import { installPlatform } from "../core/platform-host";
 import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from "../core/process-launcher";
 import { createWalkHost, installWalkHost, startWalkChild, type WalkHost } from "../core/search-walk";
 import { createThreadDiffService, installDiffService } from "../core/diff";
+import { disposeLinkIndex } from "../core/link-index";
 import { createVsCodePlatform } from "./platform";
 import { wrapBrowserPanel, wrapChatPanel } from "./panels/webview-hosts";
 import { CompassViews } from "./compass/compass-views";
@@ -25,6 +26,7 @@ import { isUuid } from "../shared/uuid";
 import { isFileUrl } from "../shared/served-file-url";
 import { connectGuardedFetchThroughHost } from "../core/pi-session/web-access/safe-fetch";
 import { registerRelocationOffer } from "./relocation-offer";
+import { registerOpenSettingsCommand } from "./open-settings-command";
 
 let chatPanelProvider: ChatPanelProvider | undefined;
 // the extension host's walk processes, which deactivate kills
@@ -64,6 +66,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   markActivationStart();
   const platform = createVsCodePlatform(context);
   installPlatform(platform);
+  context.subscriptions.push({ dispose: () => disposeLinkIndex(platform) });
   context.subscriptions.push({ dispose: lockThreadSpawns() });
   // read at each call: VS Code patches globalThis.fetch with its proxy resolution
   context.subscriptions.push({ dispose: connectGuardedFetchThroughHost((url, init) => globalThis.fetch(url, init)) });
@@ -148,6 +151,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.commands.registerCommand("damocles.newSession", () => chatPanelProvider?.newSession())
+  );
+
+  context.subscriptions.push(
+    registerOpenSettingsCommand((section) => chatPanelProvider?.openSettings(section) ?? Promise.resolve())
   );
 
   context.subscriptions.push(

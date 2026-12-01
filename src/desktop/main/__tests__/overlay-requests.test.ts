@@ -545,7 +545,7 @@ describe('the Connect dialog request', () => {
       removed: { by: 'Laptop B' },
       update: {
         source: 'otherProtocol', phase: 'appOutdated', outdated: 'runs', serverVersion: '3.9.0', targetVersion: '3.7.0', runningAgents: 0, runningTerminals: 1,
-        cliWaits: 2, terminalsSurvive: false, otherDevices: 1, drainEndsAt: 9, waitingSince: 3, required: { deadline: 10, countdown: false },
+        cliWaits: 2, modelRequests: 3, terminalsSurvive: false, otherDevices: 1, drainEndsAt: 9, waitingSince: 3, required: { deadline: 10, countdown: false },
       },
       canCheckForUpdates: true,
     };
@@ -564,6 +564,7 @@ describe('the Connect dialog request', () => {
       { canCheckForUpdates: false }, { update: { source: 'compatible', phase: 'waiting', serverVersion: '3.6.9', targetVersion: '3.7.0', runningAgents: -1, runningTerminals: 0, terminalsSurvive: false, waitingSince: 1 } },
       { update: { source: 'compatible', phase: 'pending', serverVersion: '3.6.9', targetVersion: '3.7.0', runningAgents: 0, runningTerminals: 0, terminalsSurvive: false, waitingSince: 1 } },
       { update: { source: 'compatible', phase: 'waiting', serverVersion: '3.6.9', targetVersion: '3.7.0', runningAgents: 0, runningTerminals: 0, cliWaits: 0.5, terminalsSurvive: true, waitingSince: 1 } },
+      { update: { source: 'compatible', phase: 'waiting', serverVersion: '3.6.9', targetVersion: '3.7.0', runningAgents: 0, runningTerminals: 0, modelRequests: -1, terminalsSurvive: true, waitingSince: 1 } },
       // outdated says why this app is too old, so it comes with appOutdated and only with it
       { update: { source: 'otherProtocol', phase: 'appOutdated', serverVersion: '3.9.0', targetVersion: '3.7.0', runningAgents: 0, runningTerminals: 0, terminalsSurvive: true, waitingSince: 1 } },
       { update: { source: 'otherProtocol', phase: 'offer', outdated: 'runs', serverVersion: '3.6.9', targetVersion: '3.7.0', runningAgents: 1, runningTerminals: 0, terminalsSurvive: true, waitingSince: 1 } },

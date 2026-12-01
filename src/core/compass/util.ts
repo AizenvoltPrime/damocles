@@ -5,7 +5,12 @@ import * as path from 'path';
 /** Hashes the raw folder path, so each folder has its own index and existing index paths stay valid. */
 export function compassIndexPath(workspacePath: string): string {
 	const hash = crypto.createHash('sha256').update(workspacePath).digest('hex').slice(0, 12);
-	return path.join(os.homedir(), '.damocles', 'compass', hash, 'graph.db');
+	return path.join(compassIndexRoot(), hash, 'graph.db');
+}
+
+/** The folder holding every folder's Compass index. */
+export function compassIndexRoot(): string {
+	return path.join(os.homedir(), '.damocles', 'compass');
 }
 
 export function normalizePath(p: string): string {

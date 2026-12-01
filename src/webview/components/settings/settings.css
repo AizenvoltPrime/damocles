@@ -251,6 +251,7 @@
 .sm-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -314,15 +315,19 @@
   transform: scale(0.97);
 }
 
+/* Unpadded: Chromium insets a sticky box's constraint rectangle by its scroll container's padding, so rows would show past a stuck bar. */
 .sm-content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+.sm-content-body {
   padding: 0.875rem 1.75rem 2rem;
 }
 
-.sm-narrow .sm-content {
+.sm-narrow .sm-content-body {
   padding: 0.5rem 1rem 1.5rem;
 }
 
@@ -384,6 +389,15 @@
   border-bottom: 1px solid var(--d-border);
   animation: d-up 0.3s var(--ease-out) both;
   animation-delay: var(--sm-row-delay, 0s);
+}
+
+/* A row a save just added slides in at its slot instead of rising, then its ground flashes once the slide has ended. */
+.sm-row.d-row-arrive {
+  animation: d-slide 0.22s var(--ease-out) calc(var(--sm-row-delay, 0s) + 0.06s) both;
+}
+
+.sm-row.d-row-arrive::after {
+  animation-delay: calc(var(--sm-row-delay, 0s) + 0.28s);
 }
 
 .sm-row-text {
@@ -595,7 +609,7 @@ mark.sm-mark {
 }
 
 /* Only the label and the check dim: the hint says why the option is unavailable and keeps its token's AA contrast. */
-.sm-option:is([data-disabled], [data-unavailable]) :is(.sm-option-text > :not(.sm-option-hint), .sm-option-check) {
+.sm-option:is([data-disabled], [data-unavailable]) :is(.sm-option-logo, .sm-option-text > :not(.sm-option-hint), .sm-option-check) {
   opacity: 0.5;
 }
 
@@ -608,6 +622,11 @@ mark.sm-mark {
   display: block;
   font-size: 0.6875rem;
   color: var(--d-muted);
+}
+
+.sm-option-note {
+  color: var(--d-warning-text);
+  text-wrap: pretty;
 }
 
 .sm-option-check {
@@ -684,6 +703,12 @@ mark.sm-mark {
 .sm-input-wide {
   width: 17.5rem;
   max-width: 100%;
+}
+
+/* A form field that takes its column's width (the endpoint form). */
+.sm-input-fill {
+  width: 100%;
+  min-width: 0;
 }
 
 .sm-input:focus-within {

@@ -1,5 +1,6 @@
 import { readonly, shallowRef, type Ref } from 'vue';
 import type { BridgeHost, DamoclesBridge } from '@shared/damocles-bridge';
+import type { HostActionResult } from '@shared/connect-failure';
 import { isHostColor, type HostColor } from '@shared/host-colors';
 
 export interface ChatHost {
@@ -54,6 +55,16 @@ export function useChatHost(): Readonly<Ref<ChatHost | undefined>> {
  */
 export function chatOffline(): { readonly hostId: string; readonly hostName: string } | undefined {
   return typeof window === 'undefined' ? undefined : window.damoclesBridge?.getOffline();
+}
+
+/**
+ * main's connect flow for a saved host by its id, resolved with how its attempt ended (connected, handed to the Connect dialog,
+ * or failed with a ConnectFailure or main's text) and rejected when main refused it (no click or key in the shown chat, or no
+ * model of this computer's located there); undefined without the desktop bridge (VS Code).
+ */
+export function hostConnector(): ((hostId: string) => Promise<HostActionResult>) | undefined {
+  const bridge = typeof window === 'undefined' ? undefined : window.damoclesBridge;
+  return bridge ? (hostId) => bridge.connectHost(hostId) : undefined;
 }
 
 /**

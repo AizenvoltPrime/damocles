@@ -29,8 +29,8 @@ export { mcpSourceOrder };
  * `projects[<workspaceRoot>].mcpServers`) and `~/.claude/claude_desktop_config.json`.
  * Relative rank against the Damocles-owned files is declared once, in `mcpSourceOrder`.
  */
-const CLAUDE_GLOBAL_CONFIG_PATH = join(homedir(), ".claude.json");
-const CLAUDE_DESKTOP_CONFIG_PATH = join(homedir(), ".claude", "claude_desktop_config.json");
+export const CLAUDE_GLOBAL_CONFIG_PATH: string = join(homedir(), ".claude.json");
+export const CLAUDE_DESKTOP_CONFIG_PATH: string = join(homedir(), ".claude", "claude_desktop_config.json");
 
 /** The user-global Damocles MCP file — same `{ "mcpServers": { ... } }` shape as a workspace `.mcp.json`. */
 export const DAMOCLES_MCP_CONFIG_PATH: string = join(homedir(), ".damocles", "mcp.json");
@@ -40,6 +40,11 @@ export const CODEX_CONFIG_PATH: string = join(homedir(), ".codex", "config.toml"
 
 /** The pi CLI's user MCP file, read-only. */
 export const PI_MCP_CONFIG_PATH: string = join(homedir(), ".pi", "agent", "mcp.json");
+
+/** A folder's shared MCP file, the one Claude Code reads too. */
+export function workspaceMcpConfigPath(workspaceRoot: string): string {
+  return join(workspaceRoot, ".mcp.json");
+}
 
 /** The pi CLI's project MCP file, read-only and only in a trusted folder. */
 export function piProjectMcpConfigPath(workspaceRoot: string): string {

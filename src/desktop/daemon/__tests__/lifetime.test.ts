@@ -6,7 +6,7 @@ import type { ConnectionPresence } from '../connections';
 const connected = (id: string): ConnectionPresence => ({ id, state: 'connected' });
 const inGrace = (id: string): ConnectionPresence => ({ id, state: 'inGrace' });
 const SWITCHED = 'shutdownWhenIdle, and no run, terminal or other client is left';
-const HANDED_OVER = 'handOver, and no agent run, damocles --wait or other client is left';
+const HANDED_OVER = 'handOver, and no agent run, damocles --wait, model request or other client is left';
 const quiet = (): void => undefined;
 
 beforeEach(() => {
@@ -142,9 +142,9 @@ describe('daemon lifetime', () => {
     registry.removeTerminal('term-1');
     lifetime.connectionsChanged([connected('connection-2')]);
     expect(lines).toEqual([
-      '[lifetime] connection-2 asks to switch once idle; it waits for 1 agent runs, 1 terminals, connected clients that did not ask: connection-1',
-      '[lifetime] the switch now waits for 1 agent runs, 0 terminals, connected clients that did not ask: connection-1',
-      '[lifetime] the switch now waits for 1 agent runs, 0 terminals, connected clients that did not ask: none',
+      '[lifetime] connection-2 asks to switch once idle; it waits for 1 agent runs, 1 terminals, 0 model requests, connected clients that did not ask: connection-1',
+      '[lifetime] the switch now waits for 1 agent runs, 0 terminals, 0 model requests, connected clients that did not ask: connection-1',
+      '[lifetime] the switch now waits for 1 agent runs, 0 terminals, 0 model requests, connected clients that did not ask: none',
     ]);
   });
 
@@ -266,9 +266,47 @@ describe('daemon lifetime', () => {
     expect(lifetime.handOverIfIdle('connection-1', answered)).toBe('idle');
     expect(exits).toEqual([]);
     expect(answered).not.toHaveBeenCalled();
-    expect(lines).toEqual(['[lifetime] connection-1 asks to switch once idle; it waits for 0 agent runs, 1 damocles --wait requests, connected clients that did not ask: none']);
+    expect(lines).toEqual(['[lifetime] connection-1 asks to switch once idle; it waits for 0 agent runs, 1 damocles --wait requests, 0 model requests, connected clients that did not ask: none']);
     wait.dispose();
     expect(exits).toEqual([HANDED_OVER]);
+  });
+
+  // another device's chat streams from a model on this host; its turn would fail with the host offline
+  it('answers handOverIfIdle idle while a routed model request is open, whoever is connected, and hands over once it ends', () => {
+    const registry = createRunRegistry();
+    const exits: string[] = [];
+    const lines: string[] = [];
+    const lifetime = createLifetime(registry, (reason) => exits.push(reason), (line) => lines.push(line));
+    lifetime.connectionsChanged([connected('connection-1')]);
+    registry.addTerminal({ id: 'term-1', projectKey: '', title: 'sh' });
+    const request = registry.modelRequest();
+    const answered = vi.fn(() => Promise.resolve());
+    expect(lifetime.handOverIfIdle('connection-1', answered)).toBe('idle');
+    expect(answered).not.toHaveBeenCalled();
+    expect(lines).toEqual(['[lifetime] connection-1 asks to switch once idle; it waits for 0 agent runs, 0 damocles --wait requests, 1 model requests, connected clients that did not ask: none']);
+    request.dispose();
+    expect(exits).toEqual([HANDED_OVER]);
+  });
+
+  it('waits on handOver idle and shutdownWhenIdle for an open routed model request, and exits at once on handOver now', () => {
+    const exitsOf = (act: (lifetime: ReturnType<typeof createLifetime>) => void): { readonly exits: string[]; readonly end: () => void } => {
+      const registry = createRunRegistry();
+      const exits: string[] = [];
+      const lifetime = createLifetime(registry, (reason) => exits.push(reason), quiet);
+      lifetime.connectionsChanged([connected('a')]);
+      const request = registry.modelRequest();
+      act(lifetime);
+      return { exits, end: () => request.dispose() };
+    };
+    const idle = exitsOf((lifetime) => lifetime.handOver('a', 'idle'));
+    expect(idle.exits).toEqual([]);
+    idle.end();
+    expect(idle.exits).toEqual([HANDED_OVER]);
+    const legacy = exitsOf((lifetime) => lifetime.shutdownWhenIdle('a'));
+    expect(legacy.exits).toEqual([]);
+    legacy.end();
+    expect(legacy.exits).toEqual([SWITCHED]);
+    expect(exitsOf((lifetime) => lifetime.handOver('a', 'now')).exits).toEqual(['handOver now']);
   });
 
   it('answers handOverIfIdle idle for a chat run, and hands over once it ends', () => {
@@ -299,8 +337,8 @@ describe('daemon lifetime', () => {
     expect(exits).toEqual([]);
     sent();
     await vi.advanceTimersByTimeAsync(0);
-    expect(exits).toEqual([['handOver now, and no agent run or damocles --wait was pending', true]]);
-    expect(lines).toEqual(['[lifetime] connection-2 asks to switch now if idle; no agent run or damocles --wait is pending']);
+    expect(exits).toEqual([['handOver now, and no agent run, damocles --wait or model request was pending', true]]);
+    expect(lines).toEqual(['[lifetime] connection-2 asks to switch now if idle; no agent run, damocles --wait or model request is pending']);
   });
 
   it('does not exit for a handOverIfIdle decided before it was disposed', async () => {
@@ -375,9 +413,9 @@ describe('daemon lifetime', () => {
     registry.panelActivity(PANEL, IDLE, 'client-1');
     wait.dispose();
     expect(lines).toEqual([
-      '[lifetime] connection-2 asks to switch once idle; it waits for 1 agent runs, 1 damocles --wait requests, connected clients that did not ask: connection-1',
-      '[lifetime] the switch now waits for 1 agent runs, 1 damocles --wait requests, connected clients that did not ask: none',
-      '[lifetime] the switch now waits for 0 agent runs, 1 damocles --wait requests, connected clients that did not ask: none',
+      '[lifetime] connection-2 asks to switch once idle; it waits for 1 agent runs, 1 damocles --wait requests, 0 model requests, connected clients that did not ask: connection-1',
+      '[lifetime] the switch now waits for 1 agent runs, 1 damocles --wait requests, 0 model requests, connected clients that did not ask: none',
+      '[lifetime] the switch now waits for 0 agent runs, 1 damocles --wait requests, 0 model requests, connected clients that did not ask: none',
     ]);
   });
 

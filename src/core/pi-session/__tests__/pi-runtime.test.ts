@@ -457,6 +457,9 @@ describe('subscription plugin migration', () => {
         calls.push(`unregister:${name}`);
         h.providers.delete(name);
       },
+      unregisterVirtualModel: (provider: string, id: string) => {
+        calls.push(`unregisterVirtual:${provider}/${id}`);
+      },
       getRegisteredProviderConfig: (name: string) => h.providers.get(name),
       hasConfiguredAuth: () => false,
       refresh: async (options: unknown) => {
@@ -486,7 +489,7 @@ describe('subscription plugin migration', () => {
     }
 
     function attachLoader(folder: FolderRuntime, label: string): void {
-      const runtimeState = { pendingProviderRegistrations: [] as Pending[] };
+      const runtimeState = { pendingProviderRegistrations: [] as Pending[], pendingNativeProviderRegistrations: [], pendingVirtualModelRegistrations: [] };
       let reloadErrors: { path: string; error: string }[] | null = null;
       (folder as unknown as { _services: unknown })._services = {
         settingsManager: { isProjectTrusted: () => true },
@@ -735,6 +738,19 @@ describe('subscription plugin migration', () => {
     for (const folder of h.folders) {
       expect(folder.services.resourceLoader.getExtensions().runtime.pendingProviderRegistrations).toEqual([]);
     }
+  });
+
+  it('(a3) takes back the providers and virtual models of a package the reload no longer loads', async () => {
+    const h = setup({ packages: [], clones: [] });
+    const [folder] = h.folders;
+    // what pi's loader queued at the folder's previous load, as extensionsOverride records it
+    (folder as unknown as { _extensionRegistrations: unknown })._extensionRegistrations = { providers: ['gone-pkg'], virtualModels: [{ provider: 'gone-pkg', id: 'auto' }] };
+    h.providers.set('gone-pkg', { tag: 'gone' });
+
+    await (h.runtime as unknown as { _hotReloadExtensions(folders: readonly FolderRuntime[]): Promise<unknown> })._hotReloadExtensions([folder!]);
+
+    expect(h.calls).toEqual(expect.arrayContaining(['unregister:gone-pkg', 'unregisterVirtual:gone-pkg/auto']));
+    expect(h.providers.has('gone-pkg')).toBe(false);
   });
 
   it('(b) leaves the working legacy plugin alone when the install fails', async () => {
@@ -1175,6 +1191,30 @@ describe('subscription plugin migration', () => {
       expect(h.calls.filter((c) => /^(install|remove|addSettings|removeSettings):/.test(c) || c === 'setPackages' || c === 'flush')).toEqual([]);
       expect(diskSources(h)).toEqual([PREVIOUS, LEGACY]);
       expect(fs.existsSync(h.cloneDir(LEGACY))).toBe(true);
+    });
+
+    // getModelInfo runs on every publishModel and context-window read, so a lookup reads only the asked value's provider
+    it('looks a relayed value up in its own provider\'s models alone, and a catalog value in none', () => {
+      const remote = createFakeRemoteHost();
+      installPlatform({ ...createFakePlatform(), remote: remote.remote });
+      remote.setActing('client-a');
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-relayed-info-'));
+      tmpRoots.push(root);
+      const runtime = PiRuntime.get(root);
+      const model = (provider: string, id: string) => ({ id, name: id, provider, api: 'openai-completions', baseUrl: 'https://api.example.com/v1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 });
+      const providers = [{ id: 'groq', name: 'Groq', auth: {} }, { id: 'mistral', name: 'Mistral', auth: {} }];
+      const getModel = vi.fn((provider: string, id: string) => model(provider, id));
+      const internals = runtime as unknown as Record<string, unknown>;
+      internals['_modelRuntime'] = { getProviders: () => providers, getModel, settleCredentialWrites: async () => undefined };
+      internals['_builtinProviderIds'] = new Set(['groq', 'mistral']);
+      const valueOf = vi.fn(() => ({ definitions: [], builtinEntries: [], shown: { groq: ['llama'], mistral: ['large'] } }));
+      internals['_relay'] = { valueOf, verdictsOf: () => undefined, serves: () => false, dispose: () => undefined };
+
+      expect(runtime.modelInfoFor('groq/llama')?.value).toBe('groq/llama');
+      expect(getModel.mock.calls.map(([provider]) => provider)).not.toContain('mistral');
+      valueOf.mockClear();
+      expect(runtime.userModelRefusal(DEFAULT_MODELS[0]!.value)).toBeUndefined();
+      expect(valueOf).not.toHaveBeenCalled();
     });
 
     // pi's availability snapshot holds no client's sign-ins, so the runtime tells ChatPanelProvider at once, which republishes every panel (onActingClientChanged)
@@ -1832,7 +1872,7 @@ describe('PiRuntime.syncCustomProviders', () => {
     const stop = PiRuntime.onAuthFileChange(heard);
     try {
       await fake.settings.update('damocles.xai.preferApiKey', true, 'user');
-      expect(heard).toHaveBeenCalledExactlyOnceWith(false);
+      expect(heard).toHaveBeenCalledExactlyOnceWith(false, undefined);
       expect(sync).not.toHaveBeenCalled();
     } finally {
       stop();

@@ -241,6 +241,36 @@ describe('runWalkedRg', () => {
     }
   });
 
+  it('shows none of the events of a file admit refuses, the others whole, and fails the search when admit rejects', async () => {
+    const root = tree({ 'a.txt': 'needle 1\nneedle 2\n', 'b.txt': 'needle 3\n', 'c.txt': 'plain\nneedle 4\n' });
+    const asked: string[] = [];
+    const search = (admit: (file: string) => Promise<boolean>, events: RgLineEvent[]): Promise<void> => runWalkedRg({
+      rgPath,
+      cwd: root,
+      flags: ['--json'],
+      pattern: 'needle',
+      batches: listOf([['a.txt', 'b.txt', 'c.txt']]),
+      signal: undefined,
+      mustRelease: never,
+      admit,
+      onEvent: (event) => events.push(event),
+      done: () => false,
+      runEnded: () => undefined,
+    });
+    const events: RgLineEvent[] = [];
+    await search(async (file) => {
+      asked.push(file);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return file !== 'b.txt';
+    }, events);
+    const byFile = (file: string): Array<string | undefined> => events.filter((event) => event.data?.path?.text === file).map((event) => event.type);
+    expect(asked.sort()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    expect(byFile('a.txt')).toEqual(['match', 'match', 'end']);
+    expect(byFile('b.txt')).toEqual([]);
+    expect(byFile('c.txt')).toEqual(['match', 'end']);
+    await expect(search(() => Promise.reject(new Error('identity unreadable')), [])).rejects.toThrow('identity unreadable');
+  });
+
   it('names every listed file after its own --, so a file named like a flag is searched as a file', async () => {
     const root = tree({ '--pre=x': 'needle\n', 'a.txt': 'needle\n' });
     const events: RgLineEvent[] = [];

@@ -24,7 +24,7 @@ import { useThemePromptStore } from "./stores/useThemePromptStore";
 import { provideSendPrompt } from "./composables/useSendPrompt";
 import { useConnectionStore } from "./stores/useConnectionStore";
 import { chatOffline, useChatHost } from "./composables/useChatHost";
-import { renderText } from "./composables/useLocalizedText";
+import { useLocalizedText } from "./composables/useLocalizedText";
 import { useMcpPanelWrites } from "./composables/useMcpPanelWrites";
 import { CloudOff, LoaderCircle, Users } from "lucide-vue-next";
 import { branchLeaf } from "@/utils/branch-leaf";
@@ -159,6 +159,7 @@ import { isMcpToolName } from "@shared/tool-names";
 
 const { postMessage, getState, setState } = usePlatformBridge();
 const { t } = useI18n();
+const { vt } = useLocalizedText();
 
 initLocaleMessaging(postMessage);
 
@@ -798,7 +799,6 @@ function handlePermissionApproval(
     ? (JSON.parse(JSON.stringify(options.updatedPermissions)) as PermissionUpdate[])
     : undefined;
 
-  const allowedOnce = approved && !updatedPermissions ? permissionStore.pendingPermissions[toolUseId]?.approvedStatus : undefined;
   postMessage({
     type: "approveEdit",
     toolUseId,
@@ -806,8 +806,7 @@ function handlePermissionApproval(
     ...(options?.customMessage !== undefined && { customMessage: options.customMessage }),
     ...(updatedPermissions ? { updatedPermissions } : {}),
   });
-  permissionStore.removePermission(toolUseId);
-  if (allowedOnce) permissionStore.showApprovedStatus(allowedOnce);
+  permissionStore.settleAnswer(toolUseId, approved, updatedPermissions !== undefined);
 }
 
 function handleQuestionSubmit(answers: Record<string, string>, annotations?: import("@shared/types/permissions").QuestionAnnotations) {
@@ -1197,6 +1196,7 @@ provideSendPrompt(handleSuggestion);
               :facts="currentPermission.facts"
               :content="currentPermission.content"
               :always-allow-label="currentPermission.alwaysAllowLabel"
+              :control-file="currentPermission.controlFile"
               :queue-position="1"
               :queue-total="pendingPermissionCount"
               @approve="(approved, options) => currentPermission && handlePermissionApproval(currentPermission.toolUseId, approved, options)"
@@ -1206,10 +1206,10 @@ provideSendPrompt(handleSuggestion);
           <p
             v-if="approvedStatus && !currentPermission"
             role="status"
-            class="rounded-10 border border-(--d-border) bg-(--d-card) px-3 py-2 text-xs text-(--d-muted)"
+            class="d-swap-in rounded-10 border border-(--d-border) bg-(--d-card) px-3 py-2 text-xs text-(--d-muted)"
             data-testid="permission-approved-status"
           >
-            {{ renderText(approvedStatus) }}
+            {{ vt(approvedStatus) }}
           </p>
 
           <!-- Question Prompt for AskUserQuestion tool -->

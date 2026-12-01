@@ -64,8 +64,8 @@ describe('motion source', () => {
 
   // d-draw moves a sparkline's stroke-dashoffset, the one way an SVG line draws itself (the mockup's keyframe); a trusted strip
   // under the title bar opens and closes by its height, since a fade or a scale would hold its visibility check and the rows
-  // under it would jump
-  it('animates only opacity and transform, except the reference shimmer, the sparkline draw and the trusted strip', () => {
+  // under it would jump, and a settings panel the user toggles reuses those keyframes
+  it('animates only opacity and transform, except the reference shimmer, the sparkline draw and the strip height', () => {
     const motion = read('src/webview/styles/motion.css');
     const offenders = [...motion.matchAll(/@keyframes ([\w-]+)\{(.*)\}\s*$/gm)]
       .filter(([, name]) => !['d-shimmer', 'd-draw', 'd-strip-open', 'd-strip-close'].includes(name!))

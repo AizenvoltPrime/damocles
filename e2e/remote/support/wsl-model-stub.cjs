@@ -1,12 +1,12 @@
-// An OpenAI chat-completions stub that runs inside a WSL distro, where the distro's agent reaches it on its own loopback:
-// a WSL 2 distro in NAT mode cannot reach a server on this computer. Usage: node wsl-model-stub.cjs <port> <replies.json> <log>
+// An OpenAI chat-completions stub that runs inside a WSL distro, since a WSL 2 distro in NAT mode cannot reach a server on this
+// computer. Usage: node wsl-model-stub.cjs <listen address> <port> <replies.json> <log>
 // Each streamed request takes the next reply ({ chunks, toolCalls? }); with none left it echoes. Each request appends a line
 // to <log>, so the spec counts them from the distro.
 'use strict';
 const fs = require('node:fs');
 const http = require('node:http');
 
-const [port, repliesFile, logFile] = process.argv.slice(2);
+const [host, port, repliesFile, logFile] = process.argv.slice(2);
 const replies = JSON.parse(fs.readFileSync(repliesFile, 'utf8'));
 let calls = 0;
 
@@ -38,4 +38,4 @@ http.createServer((req, res) => {
     res.write(chunk(id, {}, toolCalls.length > 0 ? 'tool_calls' : 'stop'));
     res.end('data: [DONE]\n\n');
   });
-}).listen(Number(port), '127.0.0.1');
+}).listen(Number(port), host);

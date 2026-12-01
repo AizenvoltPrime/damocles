@@ -1,8 +1,8 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
 import * as path from 'node:path';
 import { createDamoclesExtensionFactory, type CheckpointRegistryReader, type PanelRegistryReader } from '../damocles-extension';
 import { FolderRuntime } from '../folder-runtime';
-import type { PiCodingAgentModule } from '../pi-loader';
+import { initPiLoader, type PiCodingAgentModule } from '../pi-loader';
 import { McpClientManager } from '../mcp/mcp-client-manager';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { CheckpointService, type CheckpointProducer, type CheckpointTreeReader } from '../checkpoint-service';
@@ -10,6 +10,12 @@ import type { PanelGateContext } from '../permission-gate';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import * as piMcp from '@earendil-works/pi-mcp';
+import { clearControlFileBlocks, controlFileBlockOf, recordControlFileBlock } from '../control-file-blocks';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 /** Trust and watchers for the folder runtimes built here; trusted by default, as the host is. */
 const testPlatform = createFakePlatform();
@@ -837,6 +843,20 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
       createDamoclesExtensionFactory(readerOf(panelWith(['BrowserOpen'])), noCheckpoints())(pi as never);
 
       await expect(emit('session_shutdown', { type: 'session_shutdown', reason: 'quit' })).resolves.toBeUndefined();
+    });
+
+    it("drops the ending session's control-file block records, and keeps them over a reload and for other sessions", async () => {
+      const block = { kind: 'credential' as const, reason: { message: 'r' } };
+      recordControlFileBlock('S', 'call_0', block);
+      recordControlFileBlock('T', 'call_0', block);
+      const { emit } = build(republisherSeam());
+
+      await emit('session_shutdown', { type: 'session_shutdown', reason: 'reload' }, ctxFor('S'));
+      expect(controlFileBlockOf('S', 'call_0')).toEqual(block);
+      await emit('session_shutdown', { type: 'session_shutdown', reason: 'new' }, ctxFor('S'));
+      expect(controlFileBlockOf('S', 'call_0')).toBeUndefined();
+      expect(controlFileBlockOf('T', 'call_0')).toEqual(block);
+      clearControlFileBlocks('T');
     });
 
     it('registers exactly ONE session_shutdown handler when no hooks are wired', () => {

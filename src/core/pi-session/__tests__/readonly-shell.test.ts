@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { classifyReadOnlyShellCommand, parseShellStructure, stripNoOpRedirections, tokenize } from '../readonly-shell';
+import { argumentRoles, classifyReadOnlyShellCommand, implicitRoot, innerCommands, optionPosition, parseShellStructure, stripNoOpRedirections, tokenize, wrapping } from '../readonly-shell';
 
 const CONTEXT = { allowedNetworkHosts: new Set<string>() };
 
@@ -648,6 +648,8 @@ describe('classifyReadOnlyShellCommand — wildcards, network paths, environment
     ['powershell', String.raw`Get-Item Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\Environment`, 'saved environment secrets'],
     ['powershell', String.raw`Get-Item Registry::HKCU\Environment`, 'saved environment secrets'],
     ['powershell', String.raw`Get-Item HKCU:\Env*`, 'saved environment secrets'],
+    // a range takes a letter in either case: `E` lies between `!` and `a`
+    ['powershell', String.raw`Get-Item HKCU:\[!-a]nvironment`, 'saved environment secrets'],
     ['powershell', String.raw`Get-Item Registry::HKEY_C*\Environment`, 'saved environment secrets'],
     ['powershell', String.raw`Get-Item Registry::HKEY_USERS\S-1-5-21-1-2-3-1001\Environment`, 'saved environment secrets'],
     ['powershell', String.raw`Get-Item Registry::HKEY_USERS\*\Environment`, 'saved environment secrets'],
@@ -856,7 +858,7 @@ describe('parseShellStructure — loops, and the commands that run once where th
     ]);
   });
 
-  it.each([['*.ts'], ['{a,b}'], ["$'a'"], ['${x:-y}'], ['$1'], ['"$@"'], ['~user'], ['`pwd`'], ['$((1))'], ['<(pwd)']])('gives a for loop no items when one is %s', (item) => {
+  it.each([['*.ts'], ['{a,b}'], ["$'\\u00e1'"], ['${x:-y}'], ['$1'], ['"$@"'], ['~user'], ['`pwd`'], ['$((1))'], ['<(pwd)']])('gives a for loop no items when one is %s', (item) => {
     const parsed = parseShellStructure(`for f in a ${item}; do :; done`);
     expect(parsed.loops).toHaveLength(1);
     expect(parsed.loops[0]).toMatchObject({ variable: 'f' });
@@ -963,6 +965,122 @@ describe('parseShellStructure — loops, and the commands that run once where th
   });
 });
 
+describe('parseShellStructure — ANSI-C quotes, patterns and redirections', () => {
+  const first = (command: string) => parseShellStructure(command).segments[0]!;
+
+  // Each as GNU bash 5.3 decodes it.
+  it.each([
+    ['\\a', '\x07'], ['\\b', '\b'], ['\\e', '\x1b'], ['\\E', '\x1b'], ['\\f', '\f'], ['\\n', '\n'], ['\\r', '\r'], ['\\t', '\t'], ['\\v', '\v'],
+    ['\\\\', '\\'], ["\\'", "'"], ['\\"', '"'], ['\\?', '?'], ['\\q', '\\q'],
+    ['\\056', '.'], ['\\56', '.'], ['\\0567', '.7'], ['\\1011', 'A1'],
+    ['\\x2E', '.'], ['\\x2e2', '.2'], ['\\x', '\\x'], ['\\xg', '\\xg'],
+    ['\\u2e', '.'], ['\\u002e', '.'], ['\\U0000002e', '.'], ['\\u', '\\u'],
+    ['\\cA', '\x01'], ['\\ca', '\x01'], ['\\c?', '\x7f'], ['\\c[', '\x1b'], ['\\c1', '\x11'], ['\\c', '\\c'],
+    ['a.b', 'a.b'],
+  ])('reads $\'%s\' as bash decodes it', (escape, decoded) => {
+    expect(first(`echo $'${escape}'`).words[1]).toBe(decoded);
+  });
+
+  it('reads a word holding a $\'...\' quote as its decoded text', () => {
+    expect(first("cat ~/.damocles/pi/agent/$'\\x61'uth.json").templates[1]).toEqual([{ tilde: true }, '/.damocles/pi/agent/auth.json']);
+    expect(first("echo x > ../o/$'\\x2e'mcp.json").redirects).toEqual([{ kind: 'file', operator: '>', word: '../o/.mcp.json', raw: "../o/$'\\x2e'mcp.json", offset: 9, template: undefined, pattern: undefined }]);
+    expect(parseShellStructure("for f in $'a' b; do :; done").loops[0]!.items).toEqual([['a'], ['b']]);
+    // inside double quotes `$'` is text
+    expect(first('echo "$\'x\'"').words[1]).toBe("$'x'");
+  });
+
+  it.each([['\\u00e1'], ['\\xe1'], ['\\777'], ['\\0'], ['\\x00'], ['\\c@'], ['\\c\\\\']])(
+    'leaves a word computed where bash decodes $\'%s\' by locale, as a byte that is no character, or ends the string at a NUL',
+    (escape) => {
+      const segment = first(`cat ~/.damocles/pi/agent/$'${escape}'uth.json`);
+      expect(segment.words[1]).toBeUndefined();
+      expect(segment.templates[1]).toBeUndefined();
+      expect(segment.patterns[1]).toBe('~/.damocles/pi/agent/$()uth.json');
+    },
+  );
+
+  it('gives each word the text does not give its pattern: quoted and escaped characters escaped, a variable and a substitution marked', () => {
+    const segment = first(`cp x ../o/{.mcp,a}.json '{a,b}'* "*"\\*.json ~/.d* $HOME/.{a,b} "$(x)"/{a,b} $'\\x2a'*`);
+    expect(segment.words.slice(2)).toEqual([undefined, undefined, '**.json', undefined, undefined, undefined, undefined]);
+    expect(segment.patterns).toEqual([undefined, undefined, '../o/{.mcp,a}.json', '\\{a\\,b\\}*', undefined, '~/.d*', '${HOME}/.{a,b}', '$()/{a,b}', '\\**']);
+    expect(first('cp "*"\\*.json[a]').patterns[1]).toBe('\\*\\*.json[a]');
+    expect(first('cat a "b c"').patterns).toEqual([undefined, undefined, undefined]);
+    expect(first("cat ${x:-y}/'a b'*").patterns).toEqual([undefined, '$()/a\\ b*']);
+  });
+
+  it('records each redirection\'s target as a file, and a here-string\'s word as data', () => {
+    expect(first('wc -c <<< ~ > out 2>>"$HOME/log" < {a,b}').redirects).toEqual([
+      { kind: 'string', operator: '<<<', word: undefined, raw: '~', offset: 10, template: [{ tilde: true }], pattern: undefined },
+      { kind: 'file', operator: '>', word: 'out', raw: 'out', offset: 14, template: undefined, pattern: undefined },
+      { kind: 'file', operator: '2>>', word: undefined, raw: '"$HOME/log"', offset: 21, template: [{ variable: 'HOME', quoted: true }, '/log'], pattern: undefined },
+      { kind: 'file', operator: '<', word: undefined, raw: '{a,b}', offset: 35, template: undefined, pattern: '{a,b}' },
+    ]);
+    expect(first('a &> x >&2 1>|y').redirects.map((r) => r.operator)).toEqual(['&>', '>&', '1>|']);
+  });
+
+  it('gives a dirstack tilde as the shell folder it names, and a name braces may complete unbraced', () => {
+    expect(first('cat ~+/a ~-/b ~1/c ~+2 ~-0/d').patterns).toEqual([undefined, '${PWD}/a', '${OLDPWD}/b', '${DIRSTACK}/c', '${DIRSTACK}', '${DIRSTACK}/d']);
+    expect(first('cat ~+/a').templates[1]).toBeUndefined();
+    expect(first('cat $HO{ME,X}/a $H{O,X}ME {$,x}HOME "$HO"{ME,X} ${HO}{ME,X} \\$HO{ME,}').patterns).toEqual([
+      undefined, '$HO{ME,X}/a', '$H{O,X}ME', '{$,x}HOME', '${HO}{ME,X}', '${HO}{ME,X}', '\\$HO{ME,}',
+    ]);
+    // a quoted name character after a name braces may complete ends the name
+    expect(first('cat $HO{ME,X}"x"').patterns[1]).toBe('$HO{ME,X}\\x');
+    expect(first('cat $HO{ME}').templates[1]).toEqual([{ variable: 'HO', quoted: false }, '{ME}']);
+  });
+
+  it('gives each command the heredocs it reads, and whether a pipe takes its output', () => {
+    const parsed = parseShellStructure("cat <<'EOF' | bash\ncat x\nEOF\n{ echo a; echo b; } | sh; echo c");
+    expect(parsed.segments.map((s) => [s.words, s.pipesOut])).toEqual([[['cat'], true], [['bash'], false], [['echo', 'a'], true], [['echo', 'b'], true], [['sh'], false], [['echo', 'c'], false]]);
+    expect(parsed.segments[0]!.heredocs).toEqual([{ body: 'cat x\n', offset: 19, quoted: true, operator: '<<' }]);
+    expect(parsed.segments[1]!.heredocs).toEqual([]);
+    expect(parseShellStructure('cat 3<<-EOF\n\tx\n\tEOF').segments[0]!.heredocs.map((doc) => doc.operator)).toEqual(['3<<-']);
+  });
+
+  it('says which command a pipe feeds: only a simple command right after `|` or `|&` at its own level', () => {
+    const fed = (command: string) => parseShellStructure(command).segments.map((s) => [s.words[0], s.pipesIn]);
+    expect(fed('git log | rg foo | head')).toEqual([['git', false], ['rg', true], ['head', true]]);
+    expect(fed('a |& rg x')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('a |\nrg x')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('a | # note\n\n  rg x')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('a | ! rg x')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('a | x=1 rg x')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('a && rg x; b || rg y; c & rg z; d; rg w')).toEqual([['a', false], ['rg', false], ['b', false], ['rg', false], ['c', false], ['rg', false], ['d', false], ['rg', false]]);
+    // a compound command a pipe feeds may give its input to any command inside it, or none
+    expect(fed('a | { rg x; }')).toEqual([['a', false], ['rg', false]]);
+    expect(fed('a | (rg x)')).toEqual([['a', false], ['rg', false]]);
+    expect(fed('a | while read l; do rg x; done')).toEqual([['a', false], ['read', false], ['rg', false]]);
+    expect(fed('if a; then rg x; fi | cat')).toEqual([['a', false], ['rg', false], ['cat', true]]);
+    expect(fed('{ a | rg x; }')).toEqual([['a', false], ['rg', true]]);
+    expect(fed('echo $(a | rg x)')).toEqual([['echo', false]]);
+    expect(parseShellStructure('echo $(a | rg x)').segments[0]!.substitutions[0]!.segments.map((s) => s.pipesIn)).toEqual([false, true]);
+    expect(fed('cat <<EOF | rg x\nbody\nEOF\nrg y')).toEqual([['cat', false], ['rg', true], ['rg', false]]);
+  });
+
+  it('adds no segment for a command of only redirections or a compound command\'s redirection, which the structure holds', () => {
+    const words = (command: string) => parseShellStructure(command).segments.map((s) => s.words);
+    expect(words('{ ls ~; } > out.txt')).toEqual([['ls', undefined]]);
+    expect(words('( ls ~ ) 2>/dev/null')).toEqual([['ls', undefined]]);
+    expect(words('> f')).toEqual([]);
+    expect(words('while read l; do echo "$l"; done < f')).toEqual([['read', 'l'], ['echo', undefined]]);
+    expect(words('cd a && > f && git commit')).toEqual([['cd', 'a'], ['git', 'commit']]);
+    expect(parseShellStructure('cd a && > f && git commit').segments.map((s) => s.guard)).toEqual([undefined, undefined]);
+    expect(parseShellStructure('while read l; do echo "$l"; done < f').loops).toEqual([{ start: 0, end: 2 }]);
+    const targets = (command: string) => parseShellStructure(command).redirects.map((r) => r.word);
+    expect(targets('{ ls ~; } > out.txt')).toEqual(['out.txt']);
+    expect(targets('( ls ~ ) 2>/dev/null')).toEqual(['/dev/null']);
+    expect(targets('> f; while read l; do :; done < g')).toEqual(['f', 'g']);
+    expect(targets('echo x > f')).toEqual([]);
+  });
+
+  it('proves no command holding a quote whose text the classifier cannot read literally', () => {
+    expect(classifyReadOnlyShellCommand('bash', "cat ~/.damocles/pi/agent/$'\\x61'uth.json", CONTEXT).readOnly).toBe(false);
+    expect(classifyReadOnlyShellCommand('bash', "cat $'a'", CONTEXT).readOnly).toBe(false);
+    expect(classifyReadOnlyShellCommand('powershell', 'Get-Content "~\\.damocles\\pi\\agent\\`u{61}uth.json"', CONTEXT).readOnly).toBe(false);
+    expect(classifyReadOnlyShellCommand('powershell', 'Get-Content "a`x2eb"', CONTEXT).readOnly).toBe(false);
+  });
+});
+
 /**
  * The pre-pass is a FOURTH quote/backslash walk in this file, and two scanners that disagree is the
  * classic parser-differential bug. This is the guard: on any command with no unquoted `>`, stripping
@@ -1036,3 +1154,329 @@ function hasUnquotedGt(command: string): boolean {
   }
   return false;
 }
+
+describe('argumentRoles — what a command does with each word', () => {
+  const roles = (command: string, dialect: 'bash' | 'powershell' = 'bash') => argumentRoles(parseShellStructure(command).segments[0]!.words, dialect)?.roles;
+
+  it.each([
+    ['echo ~ $HOME -n', ['path', 'data', 'data', 'data']],
+    ['printf -- %s ~', ['path', 'data', 'data', 'data']],
+    ['git commit -m x -F f a', ['path', 'path', 'data', 'data', 'data', 'path', 'path']],
+    ['git commit -am x', ['path', 'path', 'data', 'data']],
+    ['git commit --message=x --file=f', ['path', 'path', 'data', 'path']],
+    ['git -C d commit -mx', ['path', 'data', 'path', 'path', 'data']],
+    ['gh issue create -t t -b b -F f', ['path', 'path', 'path', 'data', 'data', 'data', 'data', 'data', 'path']],
+    ['grep -r x f', ['path', 'data', 'data', 'path']],
+    ['grep -e x f', ['path', 'data', 'data', 'path']],
+    ['grep -iex f', ['path', 'data', 'path']],
+    ['grep -- -e f', ['path', 'data', 'data', 'path']],
+    // with POSIXLY_CORRECT an option after an operand is a file
+    ['grep f -e x', ['path', 'path', 'path', 'path']],
+    ['rg -f p x', ['path', 'data', 'path', 'path']],
+    ['rg --files d', ['path', 'data', 'path']],
+    ['bash -o pipefail -ec x a b', ['path', 'data', 'data', 'data', 'shell', 'path', 'path']],
+    ['bash s.sh -c x', ['path', 'path', 'path', 'path']],
+    ['python3 -c x -m y', ['path', 'data', 'code', 'path', 'path']],
+    ['node -pe x', ['path', 'data', 'code']],
+    ['eval a b', ['path', 'shell', 'shell']],
+    ['bash +x -c x', ['path', 'data', 'data', 'shell']],
+    ['sh +o posix -c x', ['path', 'data', 'data', 'data', 'shell']],
+    ['grep --color=auto x f', ['path', 'data', 'data', 'path']],
+    ['git add -A .', ['path', 'path', 'data', 'path']],
+  ])('reads %s', (command, expected) => {
+    expect(roles(command)).toEqual(expected);
+  });
+
+  it('reads PowerShell parameters without case, and only PowerShell runs Write-Host', () => {
+    expect(argumentRoles(['pwsh', '-NoProfile', '-Command', 'gc', 'x'], 'bash')?.roles).toEqual(['path', 'data', 'data', 'code', 'code']);
+    expect(argumentRoles(['Write-Host', 'x'], 'powershell')?.roles).toEqual(['path', 'data']);
+    expect(argumentRoles(['write-host', 'x'], 'bash')).toBeUndefined();
+  });
+
+  it('reads Write-Output\'s aliases as the cmdlet', () => {
+    expect(argumentRoles(['echo', 'x'], 'powershell')).toEqual({ roles: ['path', 'data'], values: new Map(), stdin: undefined, cmdlet: true, shallow: false, history: false, workTree: false });
+    expect(argumentRoles(['git', 'commit', '-m', 'x'], 'powershell')?.cmdlet).toBe(false);
+  });
+
+  it('reads git log\'s operands as history it reads, and its -C folder as the one it runs in', () => {
+    expect(argumentRoles(['git', '-C', 'd', 'log', '-p', 'agent'], 'bash')).toMatchObject({ roles: ['path', 'data', 'folder', 'path', 'data', 'data'], history: true });
+    expect(argumentRoles(['git', '-C', 'd', 'add', 'agent'], 'bash')).toMatchObject({ roles: ['path', 'data', 'path', 'path', 'path'], history: false });
+  });
+
+  it('reads a git command that copies its work tree unless a literal pathspec bounds it, and its -C folder as the one it runs in', () => {
+    const workTree = (...words: string[]): boolean | undefined => argumentRoles(['git', ...words], 'bash')?.workTree;
+    for (const words of [
+      ['add', '-A'], ['add', '--all'], ['add', '-u'], ['add', '-p'], ['add', '-A', '*.json'], ['add', ':/'], ['add', '--', ':!x'],
+      ['commit', '-am', 'x'], ['commit', '-a', '-m', 'x'], ['commit', '--all'], ['commit', '-m', 'x', '*.ts'],
+      ['stash'], ['stash', '-u'], ['stash', '--include-untracked'], ['stash', '-a'], ['stash', 'push', '-a'], ['stash', 'push', '-m', 'x'],
+      ['stash', 'save', 'wip'], ['stash', 'create'], ['stash', '-p'],
+    ]) expect({ words, workTree: workTree(...words) }).toEqual({ words, workTree: true });
+    for (const words of [
+      ['add'], ['add', 'a.ts'], ['add', '-A', 'src'], ['add', '.'], ['add', '-n', '-A'], ['add', '-u', '--dry-run'],
+      ['commit', '-m', 'x'], ['commit', '-m', 'x', 'a.ts'], ['commit', '-a', '--dry-run'], ['commit', '--short', '-a'],
+      ['stash', 'list'], ['stash', 'pop'], ['stash', 'show', '-p'], ['stash', '--staged'], ['stash', 'push', '--', 'a.ts'],
+      ['status'], ['log', '-p'],
+    ]) expect({ words, workTree: workTree(...words) }).toEqual({ words, workTree: false });
+    expect(argumentRoles(['git', '-C', 'd', 'add', '-A'], 'bash')).toMatchObject({ roles: ['path', 'data', 'folder', 'path', 'data'], workTree: true });
+    expect(argumentRoles(['env', 'git', 'stash', '-u'], 'bash')?.workTree).toBe(true);
+  });
+
+  it('reads a reader of files as reading nothing below a folder, and grep so unless it recurses', () => {
+    expect(argumentRoles(['cat', 'a'], 'bash')?.shallow).toBe(true);
+    expect(argumentRoles(['grep', 'x', 'd'], 'bash')?.shallow).toBe(true);
+    for (const words of [['grep', '-rn', 'x', 'd'], ['grep', '-d', 'recurse', 'x', 'd'], ['grep', '--directories=recurse', 'x', 'd'], ['cp', 'a', 'b']]) expect(argumentRoles(words, 'bash')?.shallow).toBe(false);
+    expect(argumentRoles(['Get-Content', 'agent', '-Tail', '3'], 'powershell')).toMatchObject({ roles: ['path', 'path', 'data', 'data'], shallow: true, cmdlet: true });
+  });
+
+  it.each([['rg --some-new-flag x f'], ['git checkout -m f'], ['git log --frobnicate x'], ['printf -v p x'], ['gh api x -F a=@f'], ['cat2 x'], ['grep "$o" f'], ['pwsh -EncodedCommand x'], ['bash +q -c x'], ['grep --count=3 x f'], ['git commit --pathspec-from-file=l']])(
+    'knows no roles for %s, any of whose words may be a path',
+    (command) => {
+      expect(roles(command)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['env rg token', ['path', 'path', 'data']],
+    ['env -u X -i - FOO=1 rg -e t src', ['path', 'data', 'data', 'data', 'data', 'path', 'path', 'data', 'data', 'path']],
+    ['env -C d echo x', ['path', 'data', 'folder', 'path', 'data']],
+    ['env --chdir=d echo x', ['path', 'folder', 'path', 'data']],
+    ['env -S "rg x" y', ['path', 'data', 'shell', 'shell']],
+    ['nice -n 10 rg t', ['path', 'data', 'data', 'path', 'data']],
+    ['nice -5 echo x', ['path', 'data', 'path', 'data']],
+    ['nice timeout -s KILL 5 rg t', ['path', 'path', 'data', 'data', 'data', 'path', 'data']],
+    ['timeout 5 echo x', ['path', 'data', 'path', 'data']],
+    ['stdbuf -o0 echo x', ['path', 'data', 'path', 'data']],
+    ['sudo -u bob -D d git commit -m x', ['path', 'data', 'data', 'data', 'folder', 'path', 'path', 'data', 'data']],
+    ['ionice -c3 echo x', ['path', 'data', 'path', 'data']],
+    ['taskset -c 0 echo x', ['path', 'data', 'data', 'path', 'data']],
+    ['chrt -b 0 echo x', ['path', 'data', 'data', 'path', 'data']],
+    ['command time -o out echo x', ['path', 'path', 'data', 'path', 'path', 'data']],
+    ['command nohup setsid doas exec echo x', ['path', 'path', 'path', 'path', 'path', 'path', 'data']],
+    ['env', ['path']],
+    ['flock f rg x', ['path', 'path', 'path', 'data']],
+    ['flock -w 5 f -c x', ['path', 'data', 'data', 'path', 'data', 'shell']],
+    ['su -c x u', ['path', 'data', 'shell', 'data']],
+    ['su - u -c x', ['path', 'data', 'data', 'data', 'shell']],
+    ['runuser -u u -- rg x', ['path', 'data', 'data', 'data', 'path', 'data']],
+    ['watch -n 5 rg x', ['path', 'data', 'data', 'shell', 'shell']],
+    ['watch -x rg x', ['path', 'data', 'path', 'data']],
+    ['script -q -c x out', ['path', 'data', 'data', 'shell', 'path']],
+  ])('reads the command a wrapper runs as if written alone: %s', (command, expected) => {
+    expect(roles(command)).toEqual(expected);
+  });
+
+  it('gives an attached value and a variable a wrapper sets apart from their option or name', () => {
+    expect(argumentRoles(['env', '--chdir=d', 'FOO=~/x', 'grep', '-fpats', 'x'], 'bash')?.values).toEqual(new Map([[1, 'd'], [2, '~/x'], [4, 'pats']]));
+  });
+
+  it.each([['xargs rg token'], ['nice --bogus rg token'], ['sudo -e f'], ['sudo -R / rg x'], ['env -S "$x"'], ['flock --bogus f rg x'], ['su u x'], ['nice "$n" rg x'], ['env npm test']])(
+    'knows no roles for %s, whose wrapped words it cannot follow',
+    (command) => {
+      expect(roles(command)).toBeUndefined();
+    },
+  );
+
+  it('runs bash\'s own wrappers under bash only', () => {
+    expect(argumentRoles(['command', 'echo', 'x'], 'powershell')).toBeUndefined();
+    expect(argumentRoles(['Env', 'echo', 'x'], 'powershell')?.roles).toEqual(['path', 'path', 'data']);
+  });
+});
+
+describe('wrapping — the command a wrapper runs, and where', () => {
+  it('names each command of a chain, the folders it runs in, and a login\'s home', () => {
+    const plain = { user: undefined, userAt: 0, logins: [], writes: [] };
+    expect(wrapping(['nice', 'timeout', '5', 'rg', 'x'], 'bash')).toEqual({ names: [0, 1, 3], folders: [], ...plain });
+    const root = { name: 'root', home: 'either', login: false, expands: false };
+    expect(wrapping(['env', '-C', '/d', 'sudo', '--chdir=e', 'rg'], 'bash')).toEqual({ names: [0, 3, 5], folders: ['/d', 'e'], ...plain, user: root, userAt: 5 });
+    expect(wrapping(['env', '-C', undefined, 'rg'], 'bash')).toEqual({ names: [0, 3], folders: [undefined], ...plain });
+    const login = { name: 'bob', home: 'target', login: true, expands: true };
+    expect(wrapping(['sudo', '-i', '-u', 'bob', 'rg', 'x'], 'bash')).toEqual({ names: [0, 4], folders: [], user: login, userAt: 4, logins: [login], writes: [] });
+    expect(wrapping(['sudo', '-H', '-u', 'bob', 'rg'], 'bash').user).toEqual({ name: 'bob', home: 'target', login: false, expands: false });
+    expect(wrapping(['su', '-m', 'bob', '-c', 'x'], 'bash').user).toEqual({ name: 'bob', home: 'own', login: false, expands: false });
+    expect(wrapping(['script', '-c', 'x'], 'bash').writes).toEqual(['typescript']);
+    expect(wrapping(['xargs', '-I{}', 'rg', '{}'], 'bash')).toEqual({ names: [0, 2], folders: [], ...plain });
+    expect(wrapping(['rg', 'x'], 'bash')).toEqual({ names: [0], folders: [], ...plain });
+    expect(wrapping(['nice', '--bogus', 'rg'], 'bash')).toEqual({ names: [0], folders: [], ...plain });
+  });
+});
+
+describe('innerCommands — the shell text a command runs, through its wrappers', () => {
+  const inner = (command: string) => {
+    const words = parseShellStructure(command).segments[0]!.words;
+    return innerCommands(words, words);
+  };
+  const bob = { name: 'bob', home: 'target', login: false, expands: false };
+
+  it.each([
+    ['su -c \'a b\' bob', [{ text: 'a b', user: bob, unknownFolder: false }]],
+    ['su bob -- -c \'a b\' x', [{ text: 'a b', user: bob, unknownFolder: false }]],
+    ['runuser -u bob -- sh -c \'a b\'', [{ text: 'a b', user: bob, unknownFolder: false, positional: [], shellName: 'sh' }]],
+    ['watch -n 1 a \\; b', [{ text: 'a ; b', user: undefined, unknownFolder: false }]],
+    ['flock f -c \'a b\'', [{ text: 'a b', user: undefined, unknownFolder: false }]],
+    ['script -q -c \'a b\' /dev/null', [{ text: 'a b', user: undefined, unknownFolder: false }]],
+    // xargs appends its input's words after the text's own, as its positional parameters
+    ['xargs sh -c \'a b\'', [{ text: 'a b', user: undefined, unknownFolder: false, positional: [], shellName: 'sh', appended: { fromFile: false } }]],
+    ['sh -c \'a b\' x y', [{ text: 'a b', user: undefined, unknownFolder: false, positional: ['x', 'y'], shellName: 'sh' }]],
+    ['nohup bash -ec \'a b\'', [{ text: 'a b', user: undefined, unknownFolder: false, positional: [], shellName: 'bash' }]],
+    ['env -S \'a b\' c', [{ text: 'a b c', user: undefined, unknownFolder: false }]],
+    ['eval a b', [{ text: 'a b', user: undefined, unknownFolder: false }]],
+    ['find d -execdir sh -c t \\;', [{ text: 't', user: undefined, unknownFolder: true, positional: [], shellName: 'sh' }]],
+    // sudo escapes each word before its shell reads them, so no word is shell text
+    ['sudo -s \'a b\'', []],
+    ['watch -x sh x', []],
+    ['ssh host \'a b\'', []],
+  ])('reads %s', (command, texts) => {
+    expect(inner(command).texts).toEqual(texts);
+  });
+
+  it.each([
+    ['powershell -NoProfile -Command Get-Content x', [{ text: 'Get-Content x', dialect: 'powershell' }]],
+    // a parameter binds by any prefix as long as its shortest
+    ['pwsh -NoP -NonI -Comm gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ['powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ['/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -c gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ['pwsh -File s.ps1 x', [{ text: 's.ps1 x', dialect: 'powershell' }]],
+    ['pwsh -wd d -enc QQA= -NoExit', [{ text: 'QQA=', dialect: 'powershell', encoded: true, folders: ['d'] }]],
+    // `-in` binds -InputFormat or -Interactive: all words run, and each later -Command, -File and -EncodedCommand is read too
+    ['pwsh -in x gc y', [{ text: '-in x gc y', dialect: 'powershell' }]],
+    ['pwsh -in x -c gc y -enc QQA=', [{ text: '-in x -c gc y -enc QQA=', dialect: 'powershell' }, { text: 'gc y -enc QQA=', dialect: 'powershell' }, { text: 'QQA=', dialect: 'powershell', encoded: true }]],
+    // 5.1's -Version takes a value; pwsh 7's prints the version and runs nothing
+    ['powershell -Version 5 -c gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ['powershell -Version 5.1 -enc QQA=', [{ text: 'QQA=', dialect: 'powershell', encoded: true }]],
+    ['pwsh -cwa gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ["pwsh -sshs -nop '-?' -c gc x", [{ text: 'gc x', dialect: 'powershell' }]],
+    ['env powershell -c gc x', [{ text: 'gc x', dialect: 'powershell' }]],
+    ['cmd //d //c powershell -c x', [{ text: 'powershell -c x', dialect: 'cmd', args: ['//d', '//c', 'powershell', '-c', 'x'] }]],
+    ['cmd /cpowershell -c x', [{ text: 'powershell -c x', dialect: 'cmd', args: ['/cpowershell', '-c', 'x'] }]],
+    ['cmd /q x', []],
+  ])('reads the text %s gives PowerShell or cmd', (command, texts) => {
+    expect(inner(command).texts).toEqual(texts.map((text) => ({ user: undefined, unknownFolder: false, ...text })));
+  });
+
+  it('reads PowerShell\'s text from PowerShell, its call operator and bash\'s text, with program names in any case', () => {
+    const ps = (words: string[]) => innerCommands(words, words, 'powershell');
+    expect(ps(['&', 'PowerShell.EXE', '-c', 'gc x']).texts).toEqual([{ text: 'gc x', user: undefined, unknownFolder: false, dialect: 'powershell' }]);
+    expect(ps(['BASH.exe', '-c', 'cat x']).texts).toEqual([{ text: 'cat x', user: undefined, unknownFolder: false, positional: [], shellName: 'BASH.exe' }]);
+    // a shell is known by its file name; on Windows also in any case and with `.exe`, as Git Bash finds `BASH`
+    const bashText = (command: string) => [{ text: 'x', user: undefined, unknownFolder: false, positional: [], shellName: command.split(' ')[0] }];
+    for (const command of ['/usr/bin/bash -c x', '/bin/sh -c x', 'zsh -c x']) expect(inner(command).texts, command).toEqual(bashText(command));
+    for (const command of ['BASH -c x', 'bash.exe -c x', '/usr/bin/bash.exe -c x', 'Dash.EXE -c x']) {
+      expect(inner(command).texts, command).toEqual(process.platform === 'win32' ? bashText(command) : []);
+    }
+    expect(ps(['bash.exe']).stdin).toBe('bash');
+    expect(inner('cat x').stdin).toBeUndefined();
+  });
+
+  it('runs a shell\'s standard input only where it reads its commands from there', () => {
+    for (const command of ['bash', 'bash -s a', 'bash -xs', 'bash -', 'sh -i', 'bash -c bash', 'bash -c "echo a; sh"', 'bash -c "eval \\"$(cat)\\""', 'bash --bogus -c x']) {
+      expect(inner(command).stdin, command).toBe('bash');
+    }
+    for (const command of ['bash -c x', 'bash -c cat', 'bash -s -c x', 'bash -c x -s', 'bash ./s.sh', 'bash -e s.sh a']) expect(inner(command).stdin, command).toBeUndefined();
+    for (const command of ['powershell', 'pwsh -NoProfile', 'pwsh -Command -', 'pwsh -c -', 'powershell -File -', 'pwsh -NoExit -c gc x', 'pwsh -c "$input | iex"', 'pwsh -c bash']) {
+      expect(inner(command).stdin, command).toBe('powershell');
+    }
+    for (const command of ['powershell -c gc x', 'pwsh -File s.ps1', 'pwsh s.ps1', 'pwsh -enc QQA=']) expect(inner(command).stdin, command).toBeUndefined();
+  });
+
+  it('marks a PowerShell host\'s computed word before its text undecided', () => {
+    expect(innerCommands(['pwsh', undefined, 'x'], ['pwsh', '$(a)', 'x']).texts).toEqual([{ text: '$(a) x', user: undefined, unknownFolder: false, dialect: 'powershell', undecided: true }]);
+  });
+
+  it('reads cmd\'s standard input as its commands only where no /c or /r runs a text', () => {
+    expect(inner('cmd').stdin).toBe('cmd');
+    expect(inner('cmd /d /q').stdin).toBe('cmd');
+    expect(inner('cmd //k echo x').stdin).toBe('cmd');
+    expect(inner('cmd //c echo x').stdin).toBeUndefined();
+    expect(inner('cmd /R echo x').stdin).toBeUndefined();
+  });
+
+  it('gives the commands find -exec runs, in each match\'s folder for -execdir', () => {
+    expect(inner('find d -exec rg x {} + -execdir cat {} \\;').commands).toEqual([{ words: ['rg', 'x', '{}'], unknownFolder: false }, { words: ['cat', '{}'], unknownFolder: true }]);
+  });
+
+  it('gives each word of the command xargs runs that holds its replace string and is no code', () => {
+    expect(inner('xargs -I{} cp a/{} x/{}').replaced).toEqual([{ k: 3, replace: '{}', fromFile: false }, { k: 4, replace: '{}', fromFile: false }]);
+    expect(inner('xargs -0 -i sh -c "wc {}" _ {}').replaced).toEqual([{ k: 7, replace: '{}', fromFile: false, delimiter: '\\0' }]);
+    expect(inner('xargs cat {}').replaced).toBeUndefined();
+  });
+});
+
+describe('optionPosition — where a computed word that splits may be an option or a command', () => {
+  const at = (words: Array<string | undefined>, k: number): boolean => optionPosition(words, k);
+
+  it('reads every word of find, and a bash host\'s words before `--`', () => {
+    expect(at(['find', '.', undefined], 2)).toBe(true);
+    expect(at(['find', '.', '-exec', undefined, ';'], 3)).toBe(true);
+    expect(at(['bash', undefined], 1)).toBe(true);
+    expect(at(['bash', '--', undefined], 2)).toBe(false);
+    expect(at(['cat', undefined], 1)).toBe(false);
+  });
+});
+
+describe('parseShellStructure — a special parameter in double quotes', () => {
+  it('reads `"$1"` and `"$@"` as one computed part, leaving no character of the parameter as text', () => {
+    const [segment] = parseShellStructure('cat "$1/x" "y$@"').segments;
+    expect(segment!.patterns).toEqual([undefined, '$()/x', 'y$()']);
+  });
+});
+
+describe('implicitRoot — the folder a walker reads when no word names one', () => {
+  const root = (command: string, stdin = false) => implicitRoot(parseShellStructure(command).segments[0]!.words, 'bash', { stdin });
+
+  it.each([
+    'rg token', 'rg -uu -e token', 'rg --files', 'rg -f pats', 'rg --new-flag token src', 'grep -r token', 'grep -R token', 'grep -rn --include=*.json token',
+    'grep -r -e token', 'grep -r "$x"', 'find', 'find -name x -exec cat {} +', 'find -L -name x', 'fd', 'fd json', 'fd -e json -x cat src', 'ls', 'ls -R',
+    'ls -I src', 'du -a', 'du -d 1', 'tree -L 3', 'tree -aL 3',
+  ])('gives %s the folder it runs in', (command) => {
+    expect(root(command)).toBe('.');
+  });
+
+  it.each([
+    'rg token src', 'rg token -', 'rg -e token src', 'grep token', 'grep -r token src', 'grep -r -e token src', 'find src -name x', 'find -L src', 'fd json src',
+    'fd --search-path src', 'ls src', 'ls -R -- -x', 'du -sh src', 'tree -L 3 src', 'cat x', 'tar czf x.tgz', 'git status', 'npm test',
+  ])('gives %s none', (command) => {
+    expect(root(command)).toBeUndefined();
+  });
+
+  it('reads Get-ChildItem\'s parameters under PowerShell only', () => {
+    const ps = (words: string[], dialect: 'bash' | 'powershell' = 'powershell') => implicitRoot(words, dialect, { stdin: false });
+    expect(ps(['Get-ChildItem', '-Recurse'])).toBe('.');
+    expect(ps(['gci', '-r', '-Filter', '*.json'])).toBe('.');
+    expect(ps(['dir'])).toBe('.');
+    expect(ps(['Get-ChildItem', '-Recurse', '-Path', 'src'])).toBeUndefined();
+    expect(ps(['gci', '-LiteralPath:src', '-r'])).toBeUndefined();
+    expect(ps(['gci', 'src', '-r'])).toBeUndefined();
+    expect(ps(['Get-ChildItem', '-Recurse'], 'bash')).toBeUndefined();
+  });
+
+  it('gives rg none where it searches a readable standard input, but grep -r its folder whatever its input', () => {
+    expect(root('rg token', true)).toBeUndefined();
+    expect(root('rg -i -e token', true)).toBeUndefined();
+    expect(root('grep -r token', true)).toBe('.');
+    // listing files, and patterns read from standard input, leave rg the folder it runs in
+    for (const command of ['rg --files', 'rg -f -', 'rg -if-', 'rg --file=-', 'rg --file -', 'rg --new-flag token']) expect(root(command, true)).toBe('.');
+  });
+
+  it.each([
+    'env rg token', 'nice rg token', 'timeout 5 rg token', 'nohup rg token', 'stdbuf -o0 rg token', 'command rg token', 'exec rg token', 'command time -p rg token',
+    'ionice -c3 rg token', 'setsid rg token', 'taskset -c 0 rg token', 'chrt -b 0 rg token', 'sudo rg token', 'doas rg token', 'builtin rg token', 'xargs rg token',
+    'nice timeout 5 rg token', 'env -C d rg token', 'sudo -i rg token', 'xargs -I{} rg token {}', 'nice --bogus rg token', 'flock f grep -r token', 'env FOO=1 find',
+  ])('reads the walker %s runs as if written alone', (command) => {
+    expect(root(command)).toBe('.');
+  });
+
+  it('gives a wrapped rg the standard input its wrapper hands it, and none under xargs, which gives it another', () => {
+    expect(root('env rg token', true)).toBeUndefined();
+    expect(root('nice timeout 5 rg token', true)).toBeUndefined();
+    expect(root('xargs rg token', true)).toBe('.');
+    expect(root('winpty rg token', true)).toBe('.');
+    expect(root('nice --bogus rg token', true)).toBe('.');
+  });
+
+  it.each(['env rg token src', 'xargs rg token src', 'timeout 5 npm test', 'nice -n 10 make', 'env FOO=1 npm test', 'xargs echo', 'env', 'env -S "rg token"'])(
+    'gives %s none',
+    (command) => {
+      expect(root(command)).toBeUndefined();
+    },
+  );
+});

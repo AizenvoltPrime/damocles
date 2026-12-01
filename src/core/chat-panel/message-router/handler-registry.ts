@@ -25,6 +25,7 @@ import { createSettingsFileHandlers } from "./handlers/settings-file-handlers";
 import { createRemoteChatSettingHandlers } from "./handlers/remote-chat-setting-handlers";
 import { createUserMemoryViewHandlers } from "./handlers/user-memory-view-handlers";
 import { createDesignHandlers } from "./handlers/design-handlers";
+import { createUserModelHandlers } from "./handlers/user-model-handlers";
 import { log } from "../../logger";
 
 /**
@@ -41,11 +42,13 @@ export function createHandlerRegistry(deps: HandlerDependencies): { readonly han
   const providerAccounts = createProviderAccountHandlers(deps);
   const forgeAccounts = createForgeAccountHandlers(deps);
   const usage = createUsageHandlers(deps);
+  const userModels = createUserModelHandlers(deps);
   const settingsDeps: HandlerDependencies = {
     ...deps,
     postSettingsFileAvailability: settingsFiles.postAvailability,
     postClaudeAuthState: claudeAuth.postState,
     postProviderSignInState: providerAccounts.postState,
+    postUserModelsState: userModels.postState,
     postForgeState: forgeAccounts.postState,
   };
   const handlers: HandlerRegistry = {
@@ -79,6 +82,7 @@ export function createHandlerRegistry(deps: HandlerDependencies): { readonly han
     ...createWorkspaceFolderHandlers(deps),
     ...settingsFiles.handlers,
     ...createDesignHandlers(deps),
+    ...userModels.handlers,
   };
   return { handlers, foreignHandlers: { ...voice.viewHandlers, ...voiceStream.viewHandlers, ...createRemoteChatSettingHandlers(deps), ...usage.viewHandlers, ...createUserMemoryViewHandlers(deps), ...createForgeRefusedViewHandlers(deps) } };
 }

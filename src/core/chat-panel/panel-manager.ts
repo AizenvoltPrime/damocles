@@ -1352,6 +1352,8 @@ export class PanelManager {
     for (const view of this.viewsOfHost(host)) {
       // a post to one device's views is that device's own (its account state, a reply to it)
       if (view.clientId !== undefined && host.panelHost !== undefined && host.clientId !== view.clientId) continue;
+      // a remote chat's User tab gets its own model list, which says how that chat's host reaches each model
+      if (view.remoteChat !== undefined && message.type === "userModelsState") continue;
       // a scope tab lists only the keys its scope writes
       if (view.scope !== undefined && message.type === "settingsUpdate") view.post({ ...message, writableKeys: writableKeysOf(view.scope, readContributedConfiguration(this.resourceRoot)) });
       else view.post(message);
@@ -1451,6 +1453,11 @@ export class PanelManager {
       this.notifyAttachmentChanged(panelId);
     }
     return { dispose: (): void => this.detachView(panelId, view) };
+  }
+
+  /** Every settings view attached to any panel. */
+  allAttachedViews(): AttachedView[] {
+    return [...this.attachments.values()].flatMap((views) => [...views.values()]);
   }
 
   /** The settings view a device attached to the panel; `clientId` undefined on a core with no clients. */

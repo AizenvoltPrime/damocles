@@ -65,6 +65,26 @@ describe('run registry, panels', () => {
     expect(changes).toHaveBeenCalledTimes(4);
   });
 
+  // another device's chat streaming from a model on this host
+  it('counts an open routed model request until it ends, apart from the frozen listRuns, and is not empty meanwhile', () => {
+    const registry = createRunRegistry();
+    const changes = vi.fn();
+    registry.onChange(changes);
+    const request = registry.modelRequest();
+    const other = registry.modelRequest();
+    expect(registry.modelRequests()).toBe(2);
+    expect(registry.runs()).toEqual([]);
+    expect(registry.hasChatRun()).toBe(false);
+    expect(registry.isEmpty()).toBe(false);
+    request.dispose();
+    request.dispose();
+    expect(registry.modelRequests()).toBe(1);
+    other.dispose();
+    expect(registry.modelRequests()).toBe(0);
+    expect(registry.isEmpty()).toBe(true);
+    expect(changes).toHaveBeenCalledTimes(4);
+  });
+
   it('holds a panel with a running turn, a pending prompt or background agents, and lists it for listRuns', () => {
     const registry = createRunRegistry();
     const changes = vi.fn();

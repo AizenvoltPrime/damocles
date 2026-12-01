@@ -2,7 +2,7 @@
 import { computed, ref, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ToolCall } from "@shared/types/session";
-import { TOOL_STRUCTURED_OUTPUT, TOOL_GENERATE_IMAGE, LIVE_OUTPUT_TOOLS, isMcpToolName } from "@shared/tool-names";
+import { TOOL_STRUCTURED_OUTPUT, TOOL_GENERATE_IMAGE, LIVE_OUTPUT_TOOLS, isMcpToolName, isShellTool } from "@shared/tool-names";
 import { TEAM_TOOL_PRESENTATION } from "@shared/team-tool-labels";
 import { useDiffStore } from "@/stores/useDiffStore";
 import { useUIStore, type ExpandedToolSource } from "@/stores/useUIStore";
@@ -19,6 +19,8 @@ import {
 import ToolCardFrame from "./ToolCardFrame.vue";
 import ToolErrorStrip from "./ToolErrorStrip.vue";
 import ToolBlockedReason from "./ToolBlockedReason.vue";
+import ControlFileBlockedReason from "./ControlFileBlockedReason.vue";
+import { controlFileBlockOf } from "@/utils/control-file-block";
 import LiveOutputPane from "./LiveOutputPane.vue";
 import ToolCancelControl from "./ToolCancelControl.vue";
 import DiffView from "./DiffView.vue";
@@ -148,6 +150,17 @@ const diffSource = computed(() =>
 const fileDiff = computed(() => (diffSource.value ? buildFileDiff(diffSource.value) : null));
 
 const isBlocked = computed(() => props.toolCall.status === "blocked");
+const controlFileBlock = computed(() => (isBlocked.value ? controlFileBlockOf(props.toolCall.metadata) : undefined));
+
+// The answer to this call's control-file prompt, once the call has ended that way.
+const controlFileOutcome = computed(() => {
+  const answer = permissionStore.controlFileAnswers[props.toolCall.id];
+  if (answer === "allowed" && props.toolCall.status === "completed") {
+    return { allowed: true, label: t(isShellTool(props.toolCall.name) ? "toolCall.ran" : "toolCall.edited") };
+  }
+  if (answer === "rejected" && props.toolCall.status === "denied") return { allowed: false, label: t("toolCall.rejected") };
+  return null;
+});
 
 /** The change size beside an Edit or Write, as the reference's "+7 −0" chip; a blocked change never landed, so it has none. */
 const changeMeta = computed(() => {
@@ -357,9 +370,26 @@ const hasPeek = computed(() => !isFileOperation.value && !isStructuredOutput.val
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :data-tool-call-id="toolCall.id"
     data-testid="tool-card"
     @expand="uiStore.expandTool(toolCall.id, source)"
   >
+    <template
+      v-if="controlFileOutcome"
+      #status
+    >
+      <span
+        class="d-swap-in flex h-4.5 flex-none items-center gap-1 rounded-full px-1.5 text-10.5 font-medium"
+        :class="controlFileOutcome.allowed ? 'bg-[color-mix(in_srgb,var(--d-success-fill)_14%,transparent)] text-(--d-success-text)' : 'bg-(--d-hover) text-(--d-faint-text)'"
+        data-testid="tool-card-control-file-outcome"
+      >
+        <component
+          :is="controlFileOutcome.allowed ? Check : X"
+          class="size-2.75"
+          aria-hidden="true"
+        />{{ controlFileOutcome.label }}
+      </span>
+    </template>
     <template
       v-if="isFileOperation && filePath"
       #arg
@@ -506,8 +536,12 @@ const hasPeek = computed(() => !isFileOperation.value && !isStructuredOutput.val
     />
 
     <Transition name="t-tuck">
+      <ControlFileBlockedReason
+        v-if="controlFileBlock"
+        :block="controlFileBlock"
+      />
       <ToolBlockedReason
-        v-if="toolCall.status === 'blocked' && toolCall.feedback"
+        v-else-if="toolCall.status === 'blocked' && toolCall.feedback"
         :reason="toolCall.feedback"
         data-testid="tool-card-blocked-reason"
       />

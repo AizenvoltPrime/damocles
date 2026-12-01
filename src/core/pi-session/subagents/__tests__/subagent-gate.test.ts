@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import * as path from 'path';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import { runPermissionGate, buildCanUseToolContext, type GatePermissionContext } from '../../permission-gate';
@@ -9,6 +9,12 @@ import { isPlanFilePath } from '../../../paths';
 import { ShellCancelStore } from '../../tools/shell-cancel-registry';
 import { takeTerminatedCalls } from '../../terminated-calls';
 import type { PreToolUseHookGate } from '../../permission-gate';
+import { initPiLoader } from '../../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 function ev(toolName: string, toolCallId: string, input: Record<string, unknown> = {}): ToolCallEvent {
   return { type: 'tool_call', toolName, toolCallId, input } as unknown as ToolCallEvent;
@@ -110,15 +116,16 @@ describe('nested shell cancel entries', () => {
 
 describe('terminating blocks recorded for the nested run', () => {
   const edit = ev('Edit', 'e1', { file_path: '/a', old_string: 'a', new_string: 'b' });
+  const NESTED = { id: 'nested', recordsTerminated: true } as const;
 
   it('records a rejection the user left without a note, under the nested session, and not one with a note', async () => {
     const { ctx, canUseTool } = makeGate(false);
     canUseTool.mockResolvedValueOnce({ behavior: 'deny', message: 'User denied', interrupt: true });
-    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', undefined, 'nested')).toMatchObject({ block: true, terminate: true });
+    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', undefined, NESTED)).toMatchObject({ block: true, terminate: true });
     expect(takeTerminatedCalls('nested')).toEqual([{ toolCallId: 'e1', toolName: 'Edit', cause: 'user' }]);
 
     canUseTool.mockResolvedValueOnce({ behavior: 'deny', message: 'use the other file' });
-    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', undefined, 'nested')).not.toHaveProperty('terminate');
+    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', undefined, NESTED)).not.toHaveProperty('terminate');
     expect(takeTerminatedCalls('nested')).toEqual([]);
   });
 
@@ -130,7 +137,7 @@ describe('terminating blocks recorded for the nested run', () => {
       notify: () => {},
       stashContext: () => {},
     };
-    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', preToolUse, 'nested')).toMatchObject({ block: true, terminate: true });
+    expect(await runPermissionGate(edit, ctx, undefined, 'agent-parent-1', preToolUse, NESTED)).toMatchObject({ block: true, terminate: true });
     expect(takeTerminatedCalls('nested')).toEqual([{ toolCallId: 'e1', toolName: 'Edit', cause: 'hook' }]);
   });
 });

@@ -12,7 +12,9 @@ import type { ScmLetter } from './scm-channels';
 import type { HostLatency, HostReconnect, HostRemoved } from '../../shared/host-connection';
 import type { LinkRefusal } from '../../platform/file-confinement';
 import type { HostColor } from '../../shared/host-colors';
-import type { HostUpdate } from '../../shared/host-update';
+import type { AppOutdated, HostUpdate } from '../../shared/host-update';
+import type { LocalizedText } from '../../shared/localized-text';
+import { SSH_FAILURE_CODES, type ConnectFailure, type ConnectFailureCode, type HostActionResult, type SshFailureCode } from '../../shared/connect-failure';
 import type { PermissionMode } from '../../shared/types/settings';
 import type { TerminalColor, TerminalGlyph, TerminalPickShells, TerminalProfileReport, TerminalProjectOption } from './terminal-channels';
 import { INPUT_VALIDATIONS, MAX_INPUT_VALUE_LENGTH, inputProblem, type InputPlatform, type InputValidation } from '../../shared/input-validation';
@@ -63,6 +65,21 @@ export const OVERLAY_CHANNELS = {
   // renderer → main, invoke {}: the Sign in of a tab whose host waits for one; main ends the modal and opens the Connect
   // dialog on that host's prompt; answers closed unless the settings modal is open
   settingsSignIn: 'damocles:overlay:settings:sign-in',
+  // renderer → main, invoke {}: the scope host's Connect; answers OverlayHostActionResult, ok once it is connected and its
+  // engine ready, else main's failure text; closed unless the settings modal is open
+  settingsConnectHost: 'damocles:overlay:settings:connect-host',
+  // renderer → main, invoke {}: the scope host's Update; main asks to switch its daemon to this build now, and answers
+  // OverlayUpdateHostResult; closed unless the settings modal is open
+  settingsUpdateHost: 'damocles:overlay:settings:update-host',
+  // renderer → main, invoke { provider }: Add to <host> of this computer's built-in entry for provider, on the scope host's
+  // engine; answers that engine's result, or main's own failure when the host is away or needs an update
+  settingsAddToHost: 'damocles:overlay:settings:add-to-host',
+  // renderer → main, send { dirty }: the settings page holds unsaved edits, which main asks about before it ends or re-attaches the modal
+  settingsDirty: 'damocles:overlay:settings:dirty',
+  // renderer → main, send { askId, leave }: the answer to settingsLeaveAsked; leave once the page saved or discarded its edits
+  settingsLeaveAnswer: 'damocles:overlay:settings:leave-answer',
+  // renderer → main, send { askId }: the page took settingsLeaveAsked and asks the user, so a close waits for its answer unbounded
+  settingsLeaveTaken: 'damocles:overlay:settings:leave-taken',
   // (id, png: Uint8Array | null): the answer to a rasterize request; main validates the PNG before using it
   rasterized: 'damocles:overlay:rasterized',
   // renderer → main, invoke
@@ -240,10 +257,14 @@ export const OVERLAY_CHANNELS = {
   settingsMessage: 'damocles:overlay:settings:message',
   // main → renderer, OverlaySettingsAttached: the modal is attached to another panel now, which may show the same page
   settingsAttached: 'damocles:overlay:settings:attached',
-  // main -> renderer, OverlaySettingsScopes['host']: the attached remote chat's host was renamed or recolored while the modal shows
+  // main -> renderer, OverlaySettingsHost: a field of the attached remote chat's host changed while the modal shows
   settingsScopeHost: 'damocles:overlay:settings:scope-host',
   // main -> renderer, OverlaySettingsAwayState | null: the host or Project tab shown waits for its host's core; null once it attached
   settingsAway: 'damocles:overlay:settings:away',
+  // main → renderer, { askId }: main would end or re-attach the modal while it reports unsaved edits; the page asks the user
+  settingsLeaveAsked: 'damocles:overlay:settings:leave-asked',
+  // main → renderer, OverlaySettingsHostNames: this computer's saved hosts, once the modal shows and after each change
+  settingsHostNames: 'damocles:overlay:settings:host-names',
   // main → renderer, SettingsTarget: settings were asked for again while the modal shows
   settingsTarget: 'damocles:overlay:settings:target',
   // main → renderer, OverlayPrefs after a damocles.desktop.* setting changed while the modal shows
@@ -312,6 +333,9 @@ export const OVERLAY_REQUEST_PUSHES: ReadonlyMap<string, OverlayRequestPush> = n
   [OVERLAY_CHANNELS.settingsAttached, { kinds: ['settings'], latest: false }],
   [OVERLAY_CHANNELS.settingsScopeHost, { kinds: ['settings'], latest: true }],
   [OVERLAY_CHANNELS.settingsAway, { kinds: ['settings'], latest: true }],
+  // each ask waits for its own answer
+  [OVERLAY_CHANNELS.settingsLeaveAsked, { kinds: ['settings'], latest: false }],
+  [OVERLAY_CHANNELS.settingsHostNames, { kinds: ['settings'], latest: true }],
   [OVERLAY_CHANNELS.settingsTarget, { kinds: ['settings'], latest: true }],
   [OVERLAY_CHANNELS.prefsChanged, { kinds: ['settings'], latest: true }],
   [OVERLAY_CHANNELS.terminalProfilesChanged, { kinds: ['settings'], latest: true }],
@@ -344,34 +368,7 @@ export const OVERLAY_REQUEST_PUSHES: ReadonlyMap<string, OverlayRequestPush> = n
 export const CONNECT_STEPS = ['building', 'connecting', 'authenticating', 'checking', 'installing', 'starting'] as const;
 export type ConnectStep = (typeof CONNECT_STEPS)[number];
 
-// Why an attempt failed; the overlay localizes remote.failure.<code> with its params.
-export const SSH_FAILURE_CODES = [
-  'hostKeyChanged', 'hostKeyRefused', 'permissionDenied', 'unresolved', 'refused', 'timedOut', 'unreachable', 'cancelled',
-  'unsupportedOs', 'glibcTooOld', 'glibcxxMissing', 'kernelTooOld', 'macosTooOld', 'windowsBuildTooOld', 'nixLdMissing',
-  'noexec', 'lowSpace', 'installFolderInvalid', 'installFolderUnsafe', 'hashMismatch', 'downloadAndUploadFailed', 'selfTestFailed', 'bridgeFailed',
-  // no server runs on the host and its security floor {floor} is above this app, so the bridge started none
-  'belowFloor',
-  // the host's security floor or the server's version could not be read ({reason}: an errno code or `unreadable`), so the
-  // bridge could not tell whether it may start a server and started none
-  'floorUnreadable',
-  // an automatic connect found that Remove Damocles server ran on the host and the version it needs is not installed, so it
-  // installed nothing; a connect the user starts installs again
-  'serverRemoved',
-  // the host's saved address holds something the parser's rules now refuse (params.setting); ssh did not start
-  'destinationRefused', 'unknown',
-  // a container attempt: folderUntrusted and configRefused ran nothing; composeUnsupported: a dockerComposeFile configuration,
-  // whose Compose files the confirmation cannot show; devcontainerFailed {message}: the CLI's own text; containerNeedsBuild: the
-  // devcontainer is stopped or gone and nobody watched the attempt, which only a watched one builds; containerPaused {container,
-  // engine}: the engine's name of the paused container and the engine that unpauses it
-  'folderUntrusted', 'configRefused', 'composeUnsupported', 'noDevcontainerConfig', 'containerEngineMissing', 'devcontainerFailed',
-  'containerNotRunning', 'viaNotConnected', 'containerFeatureMissing', 'containerNeedsBuild', 'containerPaused',
-  // a WSL attempt: wsl.exe no longer lists the record's distro {distro}
-  'distroNotListed',
-] as const;
-export type SshFailureCode = (typeof SSH_FAILURE_CODES)[number];
-// handshakeFailed: the bridge ran but hello, welcome or attach did not complete (params.reason); containerFolderFailed, only as
-// a ConnectStepEvent's folderFailure: a devcontainer connected but its workspace folder did not open as a project (no params)
-export type ConnectFailureCode = SshFailureCode | 'handshakeFailed' | 'containerFolderFailed';
+export { SSH_FAILURE_CODES, type ConnectFailure, type ConnectFailureCode, type SshFailureCode };
 
 // Text produced on a target or by main for one: a code plus parameters the overlay localizes (remote.notice.<code>).
 export interface HostNotice {
@@ -385,11 +382,6 @@ export const SHARED_HOME_SEPARATOR = '\n';
 // The host card's Update section: Switch when they finish, Switch now, and the app's own Check for updates.
 export const HOST_UPDATE_ACTIONS = ['switchWhenIdle', 'switchNow', 'checkForUpdates'] as const;
 export type HostUpdateAction = (typeof HOST_UPDATE_ACTIONS)[number];
-
-export interface ConnectFailure {
-  readonly code: ConnectFailureCode;
-  readonly params: Readonly<Record<string, string | number>>;
-}
 
 // What ssh asks during an attempt: a host key to accept (answered 'connect' or 'cancel') or a secret (answered with its text).
 export type SshPrompt =
@@ -1183,6 +1175,8 @@ export type OverlayRequest =
       readonly forgeSignIn?: boolean;
       // an account on forgeServer, whose Manage opens
       readonly forgeAccount?: string;
+      // a Models & accounts sub-page in formatAccountsSubPage form, which main checked
+      readonly subPage?: string;
       readonly generation: number;
       readonly page: OverlaySettingsPage;
       // present while the selected chat is remote: its User, host and Project tabs
@@ -1908,12 +1902,51 @@ export type OverlaySettingsScope = 'user' | 'machine' | 'project';
 
 // A remote chat's settings tabs: User, its host (as this computer names it) and Project, with the tab shown.
 export interface OverlaySettingsScopes {
-  // canAllowYolo: the host has a saved record, so main may ask to allow YOLO on it
-  readonly host: { readonly name: string; readonly color?: HostColor; readonly canAllowYolo?: true };
+  readonly host: OverlaySettingsHost;
   // the Project tab's settings file, its path native to the host
   readonly projectFile?: string;
   readonly active: OverlaySettingsScope;
 }
+
+// A remote chat's host as its tabs show it, its connection as the shell's ShellHost reads for the same authority (the
+// renderer applies the grace through useHostConnection). connected false with no reconnect and no attention: an attempt the
+// reconnect loop does not run is under way.
+export interface OverlaySettingsHost {
+  readonly name: string;
+  readonly color?: HostColor;
+  // the host-store id, present exactly when the host has a saved record: main may allow YOLO on it and Connect it
+  readonly hostId?: string;
+  readonly connected: boolean;
+  // the reconnect loop's phase while the host is away, raw, with its since
+  readonly reconnect?: HostReconnect;
+  // no loop runs for it: offline, or an attempt waiting for the user to sign in
+  readonly attention?: 'offline' | 'signIn';
+  // connected to a daemon whose welcome lacks userModels
+  readonly needsUpdate?: true;
+  // not connected: Remove Damocles server ran on the host, so only the user's Connect installs it again
+  readonly removed?: HostRemoved;
+  // not connected: this app is too old for the host, so Connect cannot help and Check for updates can
+  readonly appOutdated?: AppOutdated;
+  // with appOutdated: the app's updater runs; absent in the unpackaged app
+  readonly canCheckForUpdates?: true;
+}
+
+// This computer's saved hosts by host-store id, as chat pages get them (PanelHostNames): the name the page gives each, and why
+// a Connect would not bring one back while it is away.
+export type OverlaySettingsHostNames = Readonly<Record<string, {
+  readonly name: string;
+  readonly color?: HostColor;
+  readonly removed?: HostRemoved;
+  readonly appOutdated?: AppOutdated;
+  readonly canCheckForUpdates?: true;
+}>>;
+
+// The scope host's Connect or Add to <host>; a failure the page words as the Connect dialog does (failureText)
+export type OverlayHostActionResult = HostActionResult;
+
+// The scope host's Update. started: the old daemon stopped and this build's connect started; current: the host already runs
+// userModels; kept: the user kept the old daemon.
+export type OverlayUpdateHostResult = { readonly outcome: 'started' | 'current' | 'kept' } | { readonly outcome: 'failed'; readonly error: LocalizedText };
 
 // Why the tab shown has no core: its host reconnects, waits for the user to sign in, failed for good, is offline with
 // nothing reconnecting it (disconnected, removed), or runs a daemon of another version whose update banner waits for the
@@ -2226,10 +2259,19 @@ export interface DamoclesOverlayApi {
   settingsSend(generation: number, message: WebviewToExtensionMessage): void;
   onSettingsMessage(listener: (message: ExtensionToWebviewMessage) => void): () => void;
   onSettingsAttached(listener: (attached: OverlaySettingsAttached) => void): () => void;
-  // the host tab's name and color after a rename or recolor; returns the unsubscribe
-  onSettingsScopeHost(listener: (host: OverlaySettingsScopes['host']) => void): () => void;
+  // the host tab's host after any of its fields changed; returns the unsubscribe
+  onSettingsScopeHost(listener: (host: OverlaySettingsHost) => void): () => void;
   // the tab shown waits for its host's core, or (null) attached again; returns the unsubscribe
   onSettingsAway(listener: (away: OverlaySettingsAwayState | null) => void): () => void;
+  // the settings page holds unsaved edits (OVERLAY_CHANNELS.settingsDirty), or no longer does
+  setSettingsDirty(dirty: boolean): void;
+  // main would end or re-attach the modal while it holds unsaved edits; the page asks the user and answers through answerSettingsLeave
+  onSettingsLeaveAsked(listener: (askId: number) => void): () => void;
+  // the page took the question main asked; sent before the user answers
+  takeSettingsLeave(askId: number): void;
+  answerSettingsLeave(askId: number, leave: boolean): void;
+  // this computer's saved hosts, which name the hosts a model row's reason is about; returns the unsubscribe
+  onSettingsHostNames(listener: (names: OverlaySettingsHostNames) => void): () => void;
   // a remote chat's settings tab; main re-attaches the modal and answers the tab attached, or rejects when it could not
   setSettingsScope(scope: OverlaySettingsScope): Promise<PopupAnswer<OverlaySettingsScope>>;
   // the host or Project tab's Allow YOLO: main asks, hung from anchor, and answers whether the attached tab's host now allows
@@ -2237,6 +2279,10 @@ export interface DamoclesOverlayApi {
   allowHostYolo(anchor: OverlayRect): Promise<PopupAnswer<boolean>>;
   // the waiting tab's Sign in: main ends the modal and opens the Connect dialog on its host's prompt
   signInScopeHost(): Promise<PopupAnswer<void>>;
+  // the scope host's Connect, Update and Add to <host> (OVERLAY_CHANNELS.settingsConnectHost, settingsUpdateHost, settingsAddToHost)
+  connectScopeHost(): Promise<PopupAnswer<OverlayHostActionResult>>;
+  updateScopeHost(): Promise<PopupAnswer<OverlayUpdateHostResult>>;
+  addToScopeHost(provider: string): Promise<PopupAnswer<OverlayHostActionResult>>;
   onSettingsTarget(listener: (target: SettingsTarget) => void): () => void;
   getPrefs(): Promise<OverlayPrefs>;
   onPrefsChanged(listener: (prefs: OverlayPrefs) => void): () => void;

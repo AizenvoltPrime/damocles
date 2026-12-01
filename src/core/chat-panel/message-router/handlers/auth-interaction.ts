@@ -26,17 +26,19 @@ export interface AuthInteractionOptions {
   progress?: (event: Extract<AuthEvent, { type: "progress" }>) => void;
 }
 
-// pi-ai's Anthropic login method ids (`ANTHROPIC_BROWSER_LOGIN_METHOD`, `ANTHROPIC_COPY_CODE_LOGIN_METHOD`), not exported.
-const ANTHROPIC_LOGIN_METHODS: ReadonlySet<string> = new Set(["browser", "copy_code"]);
+// pi-ai's login method ids, not exported: Anthropic's (`ANTHROPIC_BROWSER_LOGIN_METHOD`, `ANTHROPIC_COPY_CODE_LOGIN_METHOD`)
+// and Radius's (`LOGIN_METHOD_BROWSER`, `LOGIN_METHOD_DEVICE_CODE` in auth/oauth/radius.js).
+const BROWSER_LOGIN_CHOICES: readonly ReadonlySet<string>[] = [new Set(["browser", "copy_code"]), new Set(["browser", "device-code"])];
 
 /**
- * Answers only the select prompts this host knows. pi's Anthropic login asks browser or copy code, and its browser
- * method still accepts a pasted redirect URL, so that choice never reaches the user; any other select would need the
- * user, and picking for them could sign in to the wrong account.
+ * Answers only the select prompts this host knows. pi's Anthropic login asks browser or copy code, and Radius's browser or
+ * device code; the browser method is the one for this computer, and Anthropic's still accepts a pasted redirect URL, so
+ * that choice never reaches the user. Any other select would need the user, and picking for them could sign in to the
+ * wrong account.
  */
 function answerSelect(p: Extract<AuthPrompt, { type: "select" }>): string {
   const ids = new Set(p.options.map((option) => option.id));
-  if (ids.size === p.options.length && ids.size === ANTHROPIC_LOGIN_METHODS.size && [...ids].every((id) => ANTHROPIC_LOGIN_METHODS.has(id))) {
+  if (ids.size === p.options.length && BROWSER_LOGIN_CHOICES.some((choice) => ids.size === choice.size && [...ids].every((id) => choice.has(id)))) {
     return "browser";
   }
   throw new Error(`Sign-in asked a question Damocles cannot answer: ${JSON.stringify(p.message)}`);

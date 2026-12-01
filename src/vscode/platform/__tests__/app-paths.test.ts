@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type * as vscode from 'vscode';
+import { ExtensionMode } from 'vscode';
 import { EXTENSION_BUNDLES } from '../../../../esbuild.config.ts';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { createVsCodeAppPaths } from '../app-paths';
@@ -64,6 +65,7 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
   it('createVsCodePlatform roots AppPaths at context.extensionUri.fsPath', () => {
     const context = {
       extensionUri: { fsPath: EXT },
+      globalStorageUri: { fsPath: path.join(REPO_ROOT, 'fixture-user-data', 'User', 'globalStorage', 'damocles.damocles') },
       subscriptions: [],
       secrets: {},
       globalState: {},
@@ -73,11 +75,87 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
     expect(createVsCodePlatform(context).paths.workerEntry('compass')).toBe(paths.workerEntry('compass'));
   });
 
+  it('names the extension folder as a program folder only when installed, since a development host runs from a project', () => {
+    expect(createVsCodeAppPaths(EXT, undefined, true).programFolders).toEqual([EXT]);
+    expect(paths.programFolders).toBeUndefined();
+  });
+
+  it('createVsCodePlatform names the extension folder as a program folder in Production mode alone', () => {
+    const contextIn = (extensionMode: number): vscode.ExtensionContext => ({
+      extensionUri: { fsPath: EXT },
+      globalStorageUri: { fsPath: path.join(REPO_ROOT, 'fixture-user-data', 'User', 'globalStorage', 'damocles.damocles') },
+      extensionMode,
+      subscriptions: [],
+      secrets: {},
+      globalState: {},
+      workspaceState: {},
+      extension: { packageJSON: { version: '9.9.9' } },
+    }) as unknown as vscode.ExtensionContext;
+    expect(createVsCodePlatform(contextIn(ExtensionMode.Production)).paths.programFolders).toEqual([EXT]);
+    expect(createVsCodePlatform(contextIn(ExtensionMode.Development)).paths.programFolders).toBeUndefined();
+    expect(createVsCodePlatform(contextIn(ExtensionMode.Test)).paths.programFolders).toBeUndefined();
+  });
+
   it('the fake platform resolves the same layout for the same root', () => {
     const fake = createFakePlatform({ appRoot: EXT }).paths;
     for (const name of ['compass', 'usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const) {
       expect(fake.workerEntry(name)).toBe(paths.workerEntry(name));
     }
     expect([fake.resourceRoot, fake.unpackedRoot]).toEqual([paths.resourceRoot, paths.unpackedRoot]);
+  });
+});
+
+describe('VS Code names the settings files that can hold damocles.permissionMode and damocles.dangerouslySkipPermissions', () => {
+  const data = path.join(REPO_ROOT, 'fixture-user-data');
+  const folder = path.join(REPO_ROOT, 'fixture-folder');
+  const files = (globalStorage: string, workspaceFile?: string) =>
+    createVsCodeAppPaths(EXT, { globalStorage, workspaceFile: () => workspaceFile }).hostPermissionSettings!(folder);
+
+  it('the user, profile and machine settings, the untitled workspaces and the folder settings of the default profile', () => {
+    expect(files(path.join(data, 'User', 'globalStorage', 'damocles.damocles'))).toEqual([
+      path.join(data, 'User', 'settings.json'),
+      path.join(data, 'User', 'profiles'),
+      path.join(data, 'Machine', 'settings.json'),
+      path.join(data, 'Workspaces'),
+      path.join(folder, '.vscode', 'settings.json'),
+    ]);
+  });
+
+  it('the same files for a profile, whose global storage lies under User/profiles/<id>, and the open workspace file', () => {
+    const workspace = path.join(REPO_ROOT, 'fixture.code-workspace');
+    expect(files(path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'damocles.damocles'), workspace)).toEqual([
+      path.join(data, 'User', 'settings.json'),
+      path.join(data, 'User', 'profiles'),
+      path.join(data, 'Machine', 'settings.json'),
+      path.join(data, 'Workspaces'),
+      path.join(folder, '.vscode', 'settings.json'),
+      workspace,
+    ]);
+  });
+});
+
+describe('VS Code names the stores its SecretStorage and extension state live in', () => {
+  const data = path.join(REPO_ROOT, 'fixture-user-data');
+  const stores = (globalStorage: string) => createVsCodeAppPaths(EXT, { globalStorage, workspaceFile: () => undefined }).credentialStores;
+
+  it('the global state database, every folder\'s state and the key that decrypts the secrets', () => {
+    expect(stores(path.join(data, 'User', 'globalStorage', 'damocles.damocles'))).toEqual([
+      path.join(data, 'User', 'globalStorage', 'state.vscdb'),
+      path.join(data, 'User', 'workspaceStorage'),
+      path.join(data, 'Local State'),
+    ]);
+  });
+
+  it('the profile\'s own global state database too', () => {
+    expect(stores(path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'damocles.damocles'))).toEqual([
+      path.join(data, 'User', 'globalStorage', 'state.vscdb'),
+      path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'state.vscdb'),
+      path.join(data, 'User', 'workspaceStorage'),
+      path.join(data, 'Local State'),
+    ]);
+  });
+
+  it('none without the settings locations', () => {
+    expect(createVsCodeAppPaths(EXT).credentialStores).toBeUndefined();
   });
 });

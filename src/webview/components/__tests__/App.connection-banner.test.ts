@@ -68,6 +68,7 @@ beforeEach(() => {
     onHostNames: () => () => undefined,
     getOffline: () => undefined,
     hostAction: (action) => void actions.push(action),
+    connectHost: async () => ({ ok: true }),
     getConnection: () => connection,
     onConnection: (listener) => {
       connectionListener = listener;

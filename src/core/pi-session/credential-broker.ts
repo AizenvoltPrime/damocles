@@ -1,11 +1,12 @@
 // The token broker: sign-ins are the client's, so a daemon's core gives pi this CredentialStore, which asks the turn's
 // pinned client for a credential and keeps it in memory only. A refresh token never reaches it.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import type { Disposable } from '../../platform/disposable';
 import type { RemoteHost } from '../../platform/remote-host';
 import { brokerEnvOf, CREDENTIAL_CLIENT_ABSENT, MAX_BROKER_EXPIRES_IN_MS, planModelIdsOf, type BrokerAnswer, type ClientPending, type HeldAuth, type HeldAuthEntry } from '../../shared/remote-user';
-import { clientCredentialProviders, clientPending, credentialOwner, onPinReleased, pinnedClients, repin, runInTurnPin, runPin, settlePinnedUser, type ClientPin, type SignInPrompts } from '../client-snapshots';
+import { clientCredentialProviders, clientEntryServes, clientPending, credentialOwner, onPinReleased, pinnedClients, repin, runInTurnPin, runPin, settlePinnedUser, type ClientPin, type SignInPrompts } from '../client-snapshots';
 import { DAMOCLES_CREDENTIAL_SOURCE_ENTRY } from './session-store/constants';
 import { l } from '../l10n';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
@@ -21,22 +22,57 @@ interface Cached {
   readonly credential: Credential | undefined;
 }
 
+const deviceAnswers = new AsyncLocalStorage<{ device: boolean }>();
+
+/** Runs `resolve` and tells whether a broker read or refresh inside it was answered with a device's credential. */
+export async function resolvedWithDeviceCredential<T>(resolve: () => Promise<T>): Promise<{ value: T; device: boolean }> {
+  const record = { device: false };
+  const value = await deviceAnswers.run(record, resolve);
+  return { value, device: record.device };
+}
+
+function answered(credential: Credential | undefined): Credential | undefined {
+  const record = deviceAnswers.getStore();
+  if (record !== undefined && credential !== undefined) record.device = true;
+  return credential;
+}
+
 export interface BrokerDeps {
   readonly remote: RemoteHost;
-  // a client's clientAuth changed a provider's entry, called after the broker dropped what it cached for that provider
-  readonly credentialsChanged: () => void;
+  // clientId's clientAuth changed a provider's entry, called after the broker dropped what it cached for that provider
+  readonly credentialsChanged: (clientId: string) => void;
+  /**
+   * The digest of the definition a client relays for a `direct` registration of the id it holds, whose header values an
+   * answer carries by index; undefined for any other id.
+   */
+  readonly relayedDigest?: (clientId: string, providerId: string) => string | undefined;
   readonly now?: () => number;
 }
+
+/** The env name prefix of a relayed definition's header value in a broker answer (`DAMOCLES_H_<n>`), which a relayed stream never passes on. */
+export const RELAYED_HEADER_ENV_PREFIX = 'DAMOCLES_H_';
+/** The env variable of a credential that names the definition version its header values were resolved for (`forDigest`). */
+export const RELAYED_DIGEST_ENV: string = `${RELAYED_HEADER_ENV_PREFIX}DIGEST`;
 
 const cacheKey = (clientId: string, provider: string): string => `${clientId}\n${provider}`;
 
 const brokerStopped = (provider: string): LocalizedError =>
   new LocalizedError(l('Damocles stopped on this host, so it has no sign-in for {0}.', provider), { cause: 'credential' });
 
+/** The refusal of a request whose relayed definition's header values were resolved for another version of it than this host's. */
+export function relayedVersionChanged(providerId: string): LocalizedError {
+  return new LocalizedError(l('{0} changed on the computer that started this chat, and this host does not have that change yet, so the request was not sent. Try again in a moment.', providerId), { cause: 'credential' });
+}
+
 /** An answer as the credential pi reads; expires is set after the extras, on this host's clock. */
 export function credentialOf(answer: BrokerAnswer, now: number): Credential | undefined {
   if (answer.type === 'none') return undefined;
-  if (answer.type === 'api_key') return { type: 'api_key', key: answer.key, ...(answer.env ? { env: { ...answer.env } } : {}) };
+  if (answer.type === 'api_key') {
+    // only forDigest names the version, never a variable of the answer's own env
+    const { [RELAYED_DIGEST_ENV]: _named, ...env }: Record<string, string> = { ...answer.env };
+    if (answer.forDigest !== undefined) env[RELAYED_DIGEST_ENV] = answer.forDigest;
+    return { type: 'api_key', key: answer.key, ...(Object.keys(env).length > 0 ? { env } : {}) };
+  }
   const { type: _type, expiresIn, ...extras } = answer;
   return { ...extras, type: 'oauth', refresh: '', access: answer.access, expires: now + expiresIn };
 }
@@ -214,7 +250,7 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
         if (after !== undefined) this.lastAuth.set(clientId, after);
         for (const provider of providers) this.forget(cacheKey(clientId, provider));
         // sign-ins that turn known (or pending) change every account read, also when they name no provider
-        if (providers.length > 0 || before?.pending !== after?.pending) deps.credentialsChanged();
+        if (providers.length > 0 || before?.pending !== after?.pending) deps.credentialsChanged(clientId);
         // the device a waiting turn is pinned to is back
         for (const wait of this.waits) if (wait.pin.clientId === clientId) this.askAgain(wait);
       }),
@@ -225,7 +261,7 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
   }
 
   async read(providerId: string, options?: { readonly signal?: AbortSignal }): Promise<Credential | undefined> {
-    return (await this.serve(providerId, false, options?.signal)).credential;
+    return answered((await this.serve(providerId, false, options?.signal)).credential);
   }
 
   // outside a run it lists no device's, as a status read answers
@@ -233,14 +269,14 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
     const clientId = runPin()?.clientId;
     const auth = clientId === undefined ? undefined : this.deps.remote.clients.auth(clientId);
     return Object.entries(auth?.providers ?? {}).flatMap(([providerId, entry]) => {
-      const credential = statusCredentialOf(entry);
+      const credential = clientId !== undefined && clientEntryServes(clientId, providerId) ? statusCredentialOf(entry) : undefined;
       return credential ? [{ providerId, type: credential.type }] : [];
     });
   }
 
   // pi's refresh path: fn would refresh with the empty refresh token, so the broker asks the client instead and never calls it
   async modify(providerId: string, _fn: (current: Credential | undefined) => Promise<Credential | undefined>, options?: { readonly signal?: AbortSignal }): Promise<Credential | undefined> {
-    return (await this.serve(providerId, true, options?.signal)).credential;
+    return answered((await this.serve(providerId, true, options?.signal)).credential);
   }
 
   delete(providerId: string): Promise<void> {
@@ -258,6 +294,11 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
     for (const wait of this.waits) if (wait.pin.clientId === clientId && wait.provider === providerId) this.askAgain(wait);
     // a detached device's token stays only while a turn is pinned to it
     this.evictUnpinned(clientId);
+  }
+
+  /** Every client's cached credential for the provider goes, and an answer in flight is not kept: its definition changed. */
+  forgetProvider(providerId: string): void {
+    for (const key of new Set([...this.cache.keys(), ...this.asking.keys()])) if (key.slice(key.indexOf('\n') + 1) === providerId) this.forget(key);
   }
 
   dispose(): void {
@@ -292,8 +333,10 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
       if (pin.kind !== 'turn' || pin.signIn === undefined) throw this.pending(providerId, owner.reason);
       return this.waitForSignIn(pin, pin.signIn, providerId, signal);
     }
+    // a relayed id the client holds no registration of here (the host's own, another device's): its credential never goes there
+    if (!clientEntryServes(owner.clientId, providerId)) return { credential: undefined };
     try {
-      return await this.fetch(owner.clientId, providerId, refresh);
+      return await this.fetchBound(owner.clientId, providerId, refresh);
     } catch (err) {
       if (!(err instanceof ClientAbsent)) throw err;
       // the device's last clientAuth holds nothing for the provider, so pi uses the target's own, as it would with the device attached
@@ -301,6 +344,31 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
       if (pin.kind !== 'turn' || pin.signIn === undefined) throw this.absent(providerId, pin.kind);
       return this.waitForSignIn(pin, pin.signIn, providerId, signal);
     }
+  }
+
+  /**
+   * `fetch`, bound to the version of a relayed definition the client's registration holds now: an answer resolved for another
+   * version is dropped and asked once more, and a second one of another version fails the read, so no header value is read
+   * by an index of another version.
+   */
+  private async fetchBound(clientId: string, providerId: string, refresh: boolean): Promise<Cached> {
+    const first = await this.fetch(clientId, providerId, refresh);
+    if (this.boundToCurrent(clientId, providerId, first)) return first;
+    const key = cacheKey(clientId, providerId);
+    // a read that already replaced it is joined, never asked twice
+    if (this.cache.get(key) === first) this.forget(key);
+    const fresh = await this.fetch(clientId, providerId, false);
+    if (this.boundToCurrent(clientId, providerId, fresh)) return fresh;
+    if (this.cache.get(key) === fresh) this.forget(key);
+    log('[credential-broker] %s: %s answered for another version of the definition than this host holds', providerId, clientId);
+    throw relayedVersionChanged(providerId);
+  }
+
+  // an answer without forDigest never serves a relayed definition
+  private boundToCurrent(clientId: string, providerId: string, cached: Cached): boolean {
+    const expected = this.deps.relayedDigest?.(clientId, providerId);
+    if (expected === undefined || cached.credential === undefined) return true;
+    return cached.credential.type === 'api_key' && cached.credential.env?.[RELAYED_DIGEST_ENV] === expected;
   }
 
   // the cached credential while valid, else the one answer in flight for this client and provider, else a new ask
@@ -396,11 +464,15 @@ export class BrokeredCredentialStore implements CredentialStore, Disposable {
       }
       return;
     }
+    if (!clientEntryServes(clientId, wait.provider)) {
+      this.settle(wait, (waiter) => waiter.resolve({ credential: undefined }));
+      return;
+    }
     const saidPending = wait.reason !== undefined;
     wait.reason = undefined;
     wait.asking = true;
     wait.again = false;
-    this.fetch(clientId, wait.provider, false).then(
+    this.fetchBound(clientId, wait.provider, false).then(
       (cached) => this.settle(wait, (waiter) => waiter.resolve(cached)),
       (err: unknown) => {
         wait.asking = false;

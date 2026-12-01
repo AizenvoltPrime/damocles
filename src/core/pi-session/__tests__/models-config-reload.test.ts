@@ -73,4 +73,35 @@ describe("a chat's start and pi's models.json", () => {
     expect(modelOf(second)).toMatchObject({ provider: 'openai', id: 'gpt-6-luna', baseUrl: ENDPOINT, api: 'openai-completions', reasoning: false });
     expect(PiRuntime.get().folders()).toHaveLength(1);
   }, 60_000);
+
+  // pi loads an empty config when models.json fails to parse, which would drop every provider mid-edit.
+  it('keeps the providers of the last valid models.json when an edit breaks its syntax', async () => {
+    const platform = installFakePlatform();
+    const workspace = tempDir('damocles-models-ws-');
+    const agentDir = tempDir('damocles-models-agent-');
+    const withLocal = {
+      providers: {
+        ...MODELS.providers,
+        lmstudio: {
+          baseUrl: 'http://127.0.0.1:9/v1',
+          api: 'openai-completions',
+          apiKey: 'lm-studio',
+          models: [{ id: 'qwen3-32b', name: 'Qwen3 32B', reasoning: false, input: ['text'], contextWindow: 32768, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        },
+      },
+    };
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify(withLocal, null, 2));
+    PiRuntime.get(agentDir);
+
+    const first = chat(platform, workspace);
+    await first.initializeEarly();
+    expect(modelOf(first)).toMatchObject({ provider: 'openai', id: 'gpt-6-luna', baseUrl: ENDPOINT });
+    expect(PiRuntime.get().modelRuntime?.getModel('lmstudio', 'qwen3-32b')).toMatchObject({ name: 'Qwen3 32B' });
+
+    fs.writeFileSync(path.join(agentDir, 'models.json'), '{\n  "providers": {\n    "lmstudio": {\n      "baseUrl": "http://127.0.0.1:9/v1",\n');
+    const second = chat(platform, workspace);
+    await second.initializeEarly();
+    expect(modelOf(second)).toMatchObject({ provider: 'openai', id: 'gpt-6-luna', baseUrl: ENDPOINT });
+    expect(PiRuntime.get().modelRuntime?.getModel('lmstudio', 'qwen3-32b')).toMatchObject({ name: 'Qwen3 32B', baseUrl: 'http://127.0.0.1:9/v1' });
+  }, 60_000);
 });

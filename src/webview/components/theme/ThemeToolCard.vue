@@ -11,8 +11,10 @@ import { IsolatedText } from '../isolated-text';
 import ToolCardFrame from '../ToolCardFrame.vue';
 import ToolErrorStrip from '../ToolErrorStrip.vue';
 import ToolBlockedReason from '../ToolBlockedReason.vue';
+import ControlFileBlockedReason from '../ControlFileBlockedReason.vue';
 import ToolResultImages from '../ToolResultImages.vue';
 import ThemeMiniature from './ThemeMiniature.vue';
+import { controlFileBlockOf } from '@/utils/control-file-block';
 import { historyChangeText, looksText, themeNameText } from './theme-words';
 import { useThemePromptStore } from '@/stores/useThemePromptStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -33,6 +35,7 @@ const SESSION_OWNER = { kind: 'session' } as const;
 
 // Details are persisted with the result and cross the wire for a remote chat, so the card reads only what parses.
 const details = computed(() => parseThemeToolDetails(props.toolCall.metadata));
+const controlFileBlock = computed(() => (props.toolCall.status === 'blocked' ? controlFileBlockOf(props.toolCall.metadata) : undefined));
 const outcome = computed(() => details.value?.outcome);
 const droppedCount = computed(() => (details.value?.droppedCss?.length ?? 0) + (details.value?.droppedCssMore ?? 0));
 // The miniature loads the app's own URLs, which only the desktop app serves.
@@ -270,6 +273,10 @@ const errorText = computed(() => (props.toolCall.status === 'failed' && !lines.v
     <ToolErrorStrip
       v-if="errorText"
       :message="errorText"
+    />
+    <ControlFileBlockedReason
+      v-else-if="controlFileBlock"
+      :block="controlFileBlock"
     />
     <ToolBlockedReason
       v-else-if="toolCall.status === 'blocked' && toolCall.feedback"

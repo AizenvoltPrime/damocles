@@ -1,6 +1,7 @@
-// The daemon's runs: the terminals of its terminal hosts, the core panels with a run and the pending CLI waits. Lifetime,
-// control.listRuns and the panel rule read only this registry; a panel's part comes only from core's chat.activity and
-// chat.turnSettled, which core derives from the session's RunLifecycle.
+// The daemon's runs: the terminals of its terminal hosts, the core panels with a run, the pending CLI waits and the routed
+// model requests its core serves for clients (model-requests.ts). Lifetime, control.listRuns and the panel rule read only this
+// registry; a panel's part comes only from core's chat.activity and chat.turnSettled, which core derives from the session's
+// RunLifecycle.
 import type { ChatActivity } from '../../core/pi-session/session-state';
 import type { Disposable } from '../../platform/disposable';
 import { MAX_RUN_TITLE_CHARS, type OwnRun, type Run } from './control-messages';
@@ -45,6 +46,10 @@ export interface RunRegistry {
   cliWait(title: string): Disposable;
   // the pending CLI waits' titles, oldest first
   cliWaits(): readonly string[];
+  // an endpoint.execute request a client holds open on this core, until the disposable; never one of runs(), which listRuns
+  // freezes
+  modelRequest(): Disposable;
+  modelRequests(): number;
   // the chat runs the client started, so its close stops or keeps only its own
   ownRuns(clientId: string): readonly OwnRun[];
   isEmpty(): boolean;
@@ -66,6 +71,7 @@ export function createRunRegistry(): RunRegistry {
   const providers = new Map<string, readonly string[]>();
   const configured = new Map<string, readonly string[]>();
   const waits = new Set<{ readonly title: string }>();
+  const requests = new Set<object>();
   const changed = new Set<() => void>();
 
   const fire = (): void => {
@@ -136,6 +142,17 @@ export function createRunRegistry(): RunRegistry {
       };
     },
     cliWaits: () => [...waits].map((wait) => wait.title),
+    modelRequest: () => {
+      const request = {};
+      requests.add(request);
+      fire();
+      return {
+        dispose: () => {
+          if (requests.delete(request)) fire();
+        },
+      };
+    },
+    modelRequests: () => requests.size,
     runs: () => [
       ...[...panels.values()].map(panelRun),
       ...[...terminals.values()].map((run): Run => ({ kind: 'terminal', id: run.id, projectKey: run.projectKey, title: title(run.title), state: 'running', providers: [] })),
@@ -144,7 +161,7 @@ export function createRunRegistry(): RunRegistry {
       const named = configured.get(entry.run.panelId);
       return named === undefined ? panelRun(entry) : { ...panelRun(entry), configuredProviders: named };
     }),
-    isEmpty: () => terminals.size === 0 && panels.size === 0,
+    isEmpty: () => terminals.size === 0 && panels.size === 0 && requests.size === 0,
     onChange: (listener) => {
       changed.add(listener);
       return { dispose: () => { changed.delete(listener); } };

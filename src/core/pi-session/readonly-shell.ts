@@ -19,6 +19,7 @@
  */
 
 import { leavesLocalDrives } from '../network-fs';
+import { psPathSegment } from './ps-wildcard';
 
 export type ShellKind = 'bash' | 'powershell';
 
@@ -218,6 +219,1879 @@ const BASH_RULES: ReadonlyMap<string, CommandRule> = new Map<string, CommandRule
   // git — routed to the dedicated subcommand walker (read-only subcommands only).
   ['git', { kind: 'git' }],
 ]);
+
+/**
+ * What a command does with each word it is given (docs/permissions.md "Control files"). `path`: a file it may open. `data`:
+ * text it never opens. `code`: a program it runs. `shell`: bash code it runs. `folder`: the folder a wrapper runs its
+ * command in (`env -C`), which `wrapping` gives.
+ */
+export type ArgumentRole = 'path' | 'data' | 'code' | 'shell' | 'folder';
+
+interface OptionRole {
+  /** The option takes a value, attached or as the next word, with this role. */
+  readonly value?: ArgumentRole;
+  /** The option takes no value but may have a data value attached after `=` (`--color=auto`). */
+  readonly attached?: true;
+  /** The first operand's role once the option is given (`grep -e` makes it a file, `bash -c` code). */
+  readonly first?: ArgumentRole;
+  /** The role of every operand once the option is given (`pwsh -Command`). */
+  readonly rest?: ArgumentRole;
+  /** Every later word is an operand (`python -c`). */
+  readonly ends?: true;
+  /** The command reads below a folder it is given once this option is given (`grep -r`), or once its value is this (`grep -d recurse`). */
+  readonly deep?: true | string;
+  /** Its value is the folder the command runs in (`git -C`), which a subcommand that reads only history (`CommandRoles.history`) never walks. */
+  readonly chdir?: true;
+  /** Given, a git subcommand reads its work tree's files (`git add -A`), or none at all (`git add -n`) (`CommandRoles.workTree`). */
+  readonly workTree?: boolean;
+}
+
+interface CommandRoles {
+  readonly operands: ArgumentRole;
+  /** The first operand's role while no option's `first` changes it. */
+  readonly firstOperand?: ArgumentRole;
+  /** Every option it takes; absent when it reads every word as an operand. An option not listed makes its words unknown. */
+  readonly options?: Readonly<Record<string, OptionRole>>;
+  /** Its options end at its first operand, as a shell's and an interpreter's do; otherwise they may follow operands. */
+  readonly optionsEndAtOperand?: true;
+  /** Its subcommands, named by its first operand; any other first operand makes its words unknown. */
+  readonly subcommands?: Readonly<Record<string, CommandRoles>>;
+  /** What it does with its standard input; unknown when absent. */
+  readonly stdin?: ArgumentRole;
+  /** Only this shell runs a command of this name. */
+  readonly dialect?: ShellKind;
+  /** Its options are PowerShell parameters: one dash, any case, a value attached after `:`. */
+  readonly parameters?: true;
+  /** A word starting with `+` is an option too, its letters read as the `-` option's (`bash +x`, `+o posix`). */
+  readonly plusOptions?: true;
+  /** A PowerShell cmdlet, which gets its arguments as PowerShell parsed them, never as a command line. */
+  readonly cmdlet?: true;
+  /** It opens each path as one file and reads nothing below a folder it names, which it refuses ("Is a directory"), unless an option is `deep`. */
+  readonly shallow?: true;
+  /** It reads the history of the repository its folder lies in, never a work tree file: its operands are revisions and pathspecs. */
+  readonly history?: true;
+  /**
+   * A git subcommand that copies files of its work tree into the repository, which no word names: `always`, or only once an
+   * option's `workTree` is given. A `path` operand bounds it to that pathspec, unless the pathspec is a pattern or carries magic
+   * (`'*.json'`, `:/`), which git matches below every folder of the work tree.
+   */
+  readonly workTree?: 'always' | 'forced';
+}
+
+const FLAG: OptionRole = {};
+const DATA_VALUE: OptionRole = { value: 'data' };
+const PATH_VALUE: OptionRole = { value: 'path' };
+
+function optionTable(...groups: ReadonlyArray<readonly [OptionRole, string]>): Readonly<Record<string, OptionRole>> {
+  return Object.fromEntries(groups.flatMap(([role, names]) => names.split(' ').map((name) => [name, role])));
+}
+
+const DATA_ONLY: CommandRoles = { operands: 'data' };
+const PATHS_ONLY: CommandRoles = { operands: 'path' };
+const PATHS_FROM_STDIN: CommandRoles = { operands: 'path', stdin: 'data' };
+
+const SHELL_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  plusOptions: true,
+  stdin: 'shell',
+  options: optionTable(
+    [{ first: 'shell' }, '-c'],
+    [DATA_VALUE, '-o -O'],
+    [PATH_VALUE, '--rcfile --init-file'],
+    [FLAG, '-e -x -u -v -n -i -l -s -a -b -f -h -k -m -p -t -B -C -E -H -P -T -r --norc --noprofile --posix --login --noediting --restricted --verbose'],
+  ),
+};
+
+// The shells whose `-c` text and options read as bash's, csh and tcsh included, whose text the check reads as bash text.
+const POSIX_SHELLS = ['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'lksh', 'oksh', 'pdksh', 'ksh93', 'yash', 'posh', 'rbash', 'csh', 'tcsh'];
+
+// fish 3: `-c` and `-C` each take the text they run as their value, and may be given more than once.
+const FISH_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  stdin: 'shell',
+  options: optionTable(
+    [{ value: 'shell' }, '-c --command -C --init-command'],
+    [PATH_VALUE, '-o --debug-output -p --profile --profile-startup'],
+    [DATA_VALUE, '-d --debug -f --features'],
+    [FLAG, '-i --interactive -l --login -n --no-execute -N --no-config -P --private -v --version -h --help --print-rusage-self --print-debug-categories'],
+  ),
+};
+
+const PYTHON_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  stdin: 'code',
+  options: optionTable(
+    [{ value: 'code', ends: true }, '-c'],
+    [{ value: 'data', ends: true }, '-m'],
+    [DATA_VALUE, '-W -X'],
+    [FLAG, '-B -b -d -E -h -i -I -O -q -s -S -u -v -V -x -P --version --help'],
+  ),
+};
+
+const PERL_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  stdin: 'code',
+  options: optionTable([{ value: 'code' }, '-e -E'], [PATH_VALUE, '-I'], [DATA_VALUE, '-M -m -r'], [FLAG, '-n -p -l -a -w -s -c -v']),
+};
+
+const PWSH_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  stdin: 'code',
+  parameters: true,
+  options: optionTable(
+    [{ rest: 'code', ends: true }, '-command -c'],
+    [{ value: 'path', ends: true }, '-file -f'],
+    [PATH_VALUE, '-workingdirectory -wd'],
+    [DATA_VALUE, '-executionpolicy -ep -outputformat -of -inputformat -if -windowstyle -configurationname'],
+    [FLAG, '-noprofile -nop -noninteractive -nologo -noexit -mta -sta'],
+  ),
+};
+
+const GREP_ROLES: CommandRoles = {
+  operands: 'path',
+  firstOperand: 'data',
+  stdin: 'data',
+  shallow: true,
+  options: optionTable(
+    [{ value: 'data', first: 'path' }, '-e --regexp'],
+    [{ value: 'path', first: 'path' }, '-f --file'],
+    [PATH_VALUE, '--exclude-from'],
+    [DATA_VALUE, '-m --max-count -A -B -C --after-context --before-context --context -D --devices --include --exclude --exclude-dir --label --binary-files'],
+    [{ value: 'data', deep: 'recurse' }, '-d --directories'],
+    [{ deep: true }, '-r -R --recursive --dereference-recursive'],
+    [FLAG, '-E -F -G -P -i -y -w -x -z -s -v -V -b -H -h -n -T -u -Z -o -q -L -l -c -a -I -U -0 -1 -2 -3 -4 -5 -6 -7 -8 -9'],
+    [FLAG, '--extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --no-ignore-case --word-regexp --line-regexp --null-data --no-messages --invert-match --version --help --byte-offset --line-number --with-filename --no-filename --initial-tab --null --only-matching --quiet --silent --files-with-matches --files-without-match --count --text --line-buffered'],
+    [{ attached: true }, '--color --colour'],
+  ),
+};
+
+const RG_ROLES: CommandRoles = {
+  operands: 'path',
+  firstOperand: 'data',
+  stdin: 'data',
+  options: optionTable(
+    [{ value: 'data', first: 'path' }, '-e --regexp'],
+    [{ value: 'path', first: 'path' }, '-f --file'],
+    [{ first: 'path' }, '--files'],
+    [PATH_VALUE, '-g --glob --iglob --ignore-file'],
+    [DATA_VALUE, '-t --type -T --type-not --type-add --type-clear -E --encoding -m --max-count -A -B -C --after-context --before-context --context -j --threads -M --max-columns -r --replace -d --max-depth --maxdepth --max-filesize --sort --sortr --colors --color --context-separator --path-separator --engine --dfa-size-limit --regex-size-limit --field-match-separator --field-context-separator --hyperlink-format'],
+    [FLAG, '-i -s -S -w -x -v -c -l -n -N -H -I -u -U -F -o -q -a -0 -p -L -P -z'],
+    [FLAG, '--hidden --no-ignore --no-ignore-vcs --no-ignore-parent --no-ignore-dot --no-ignore-global --no-ignore-exclude --no-ignore-files --json --vimgrep --count --count-matches --stats --trim --no-heading --heading --line-number --no-line-number --column --no-column --follow --multiline --multiline-dotall --pcre2 --smart-case --ignore-case --case-sensitive --fixed-strings --word-regexp --line-regexp --invert-match --files-with-matches --files-without-match --only-matching --passthru --passthrough --no-messages --no-config --null --null-data --binary --text --byte-offset --crlf --pretty --quiet --unrestricted --no-filename --with-filename --one-file-system --version --help --sort-files --no-require-git --glob-case-insensitive --line-buffered --block-buffered --include-zero --no-unicode --search-zip'],
+  ),
+};
+
+// A message that names a file is data; the file a message is read from is a path.
+const GIT_MESSAGE: Readonly<Record<string, OptionRole>> = optionTable([DATA_VALUE, '-m --message'], [PATH_VALUE, '-F --file']);
+
+const STASH_OPTIONS: Readonly<Record<string, OptionRole>> = optionTable(
+  [DATA_VALUE, '-m --message'],
+  // stashes the index alone, whose files the repository already holds
+  [{ workTree: false }, '-S --staged'],
+  [FLAG, '-p --patch -k --keep-index --no-keep-index -u --include-untracked -a --all -q --quiet --index'],
+);
+
+// `git stash` alone is `git stash push`; `save` and `create` take a message, never a pathspec.
+const STASH_ROLES: CommandRoles = {
+  operands: 'path',
+  workTree: 'always',
+  options: STASH_OPTIONS,
+  subcommands: {
+    push: { operands: 'path', workTree: 'always', options: STASH_OPTIONS },
+    save: { operands: 'data', workTree: 'always', options: STASH_OPTIONS },
+    create: { operands: 'data', workTree: 'always' },
+    ...Object.fromEntries(['list', 'show', 'pop', 'apply', 'drop', 'clear', 'branch', 'store'].map((name): [string, CommandRoles] => [name, { operands: 'path', options: STASH_OPTIONS }])),
+  },
+};
+
+const GIT_ROLES: CommandRoles = {
+  operands: 'path',
+  optionsEndAtOperand: true,
+  options: optionTable(
+    [{ value: 'path', chdir: true }, '-C'],
+    [PATH_VALUE, '--git-dir --work-tree --exec-path'],
+    [{ value: 'code' }, '-c'],
+    [DATA_VALUE, '--namespace --config-env'],
+    [FLAG, '--no-pager -P -p --paginate --bare --no-replace-objects --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --no-optional-locks'],
+  ),
+  subcommands: {
+    log: {
+      operands: 'data',
+      history: true,
+      options: optionTable(
+        [DATA_VALUE, '-n --max-count --skip --since --after --until --before --author --committer --grep --encoding -S -G -L --diff-filter --min-parents --max-parents --decorate-refs --decorate-refs-exclude'],
+        [FLAG, '-p --patch -u -s --no-patch --shortstat --numstat --name-only --name-status --oneline --graph --all --branches --tags --remotes --reverse --follow --no-merges --merges --first-parent --no-decorate --abbrev-commit --no-abbrev-commit -i --regexp-ignore-case -E --extended-regexp -F --fixed-strings --all-match --invert-grep --full-diff --raw --cc -m -c --summary --source -g --walk-reflogs --date-order --topo-order --author-date-order --left-right --cherry-pick --boundary --no-walk --pickaxe-all --pickaxe-regex -w -b --ignore-all-space --ignore-space-change --no-color --log-size --show-signature --mailmap --no-mailmap --full-history --simplify-merges --ancestry-path --parents --children --no-renames --compact-summary -0 -1 -2 -3 -4 -5 -6 -7 -8 -9'],
+        [{ attached: true }, '--color --decorate --date --format --pretty --abbrev --word-diff --stat --dirstat --relative --notes --find-renames --find-copies -M -C'],
+      ),
+    },
+    commit: {
+      operands: 'path',
+      stdin: 'data',
+      workTree: 'forced',
+      options: {
+        ...GIT_MESSAGE,
+        ...optionTable(
+          [PATH_VALUE, '-t --template'],
+          [DATA_VALUE, '-C -c --reuse-message --reedit-message --author --date --fixup --squash --cleanup --trailer'],
+          [{ workTree: true }, '-a --all -p --patch --interactive'],
+          // each of these only prints what a commit would hold (`--short` and the rest imply `--dry-run`)
+          [{ workTree: false }, '--dry-run --short --porcelain --long'],
+          [FLAG, '-q --quiet -v --verbose -s --signoff --no-signoff -n --no-verify --verify --amend -e --edit --no-edit --allow-empty --allow-empty-message -i --include -o --only -z --null --branch --status --no-status --reset-author --no-gpg-sign -S -u --no-post-rewrite'],
+          [{ attached: true }, '--gpg-sign --untracked-files'],
+        ),
+      },
+    },
+    add: {
+      operands: 'path',
+      workTree: 'forced',
+      options: optionTable(
+        [{ workTree: true }, '-A --all -u --update --no-ignore-removal -p --patch -i --interactive -e --edit --renormalize'],
+        [{ workTree: false }, '-n --dry-run'],
+        [FLAG, '-f --force -v --verbose -N --intent-to-add --ignore-errors --ignore-missing --no-all --ignore-removal --refresh --sparse'],
+      ),
+    },
+    status: {
+      operands: 'path',
+      options: optionTable(
+        [FLAG, '-s --short -b --branch --show-stash --porcelain --long -v --verbose -u --ignored --no-renames --renames -z --no-ahead-behind --ahead-behind'],
+        [{ attached: true }, '--untracked-files --ignore-submodules --column --no-column --find-renames'],
+      ),
+    },
+    tag: {
+      operands: 'path',
+      stdin: 'data',
+      options: {
+        ...GIT_MESSAGE,
+        ...optionTable(
+          [DATA_VALUE, '-u --local-user --cleanup --sort --format --points-at --contains --no-contains --merged --no-merged'],
+          [FLAG, '-a --annotate -s --sign --no-sign -f --force -d --delete -l --list -v --verify -e --edit -i --ignore-case --create-reflog --no-column -n'],
+          [{ attached: true }, '--column'],
+        ),
+      },
+    },
+    merge: {
+      operands: 'path',
+      stdin: 'data',
+      options: {
+        ...GIT_MESSAGE,
+        ...optionTable(
+          [DATA_VALUE, '-s --strategy -X --strategy-option --cleanup --into-name'],
+          [FLAG, '--commit --no-commit -e --edit --no-edit --ff --no-ff --ff-only --no-log --stat -n --no-stat --squash --no-squash --verify --no-verify -q --quiet -v --verbose --progress --no-progress --autostash --no-autostash --allow-unrelated-histories --rerere-autoupdate --no-rerere-autoupdate --abort --quit --continue --signoff --no-signoff -S --no-gpg-sign --overwrite-ignore --no-overwrite-ignore'],
+          [{ attached: true }, '--gpg-sign --log'],
+        ),
+      },
+    },
+    stash: STASH_ROLES,
+  },
+};
+
+const GH_BODY = optionTable([DATA_VALUE, '-b --body -R --repo'], [PATH_VALUE, '-F --body-file']);
+const GH_CREATE = optionTable(
+  [DATA_VALUE, '-t --title -a --assignee -l --label -m --milestone -p --project -T --template'],
+  [PATH_VALUE, '--recover'],
+  [FLAG, '-w --web -e --editor'],
+);
+const GH_EDIT = optionTable(
+  [DATA_VALUE, '-t --title -m --milestone --add-label --remove-label --add-assignee --remove-assignee --add-project --remove-project'],
+  [FLAG, '--remove-milestone'],
+);
+const GH_COMMENT = optionTable([FLAG, '-e --editor -w --web --edit-last --create-if-none --delete-last --yes']);
+const ghRoles = (options: Readonly<Record<string, OptionRole>>): CommandRoles => ({ operands: 'path', stdin: 'data', options: { ...GH_BODY, ...options } });
+
+const GH_ROLES: CommandRoles = {
+  operands: 'path',
+  options: {},
+  subcommands: {
+    issue: { operands: 'path', options: {}, subcommands: { create: ghRoles(GH_CREATE), comment: ghRoles(GH_COMMENT), edit: ghRoles(GH_EDIT) } },
+    pr: {
+      operands: 'path',
+      options: {},
+      subcommands: {
+        create: ghRoles({ ...GH_CREATE, ...optionTable([DATA_VALUE, '-B --base -H --head -r --reviewer'], [FLAG, '-d --draft -f --fill --fill-first --fill-verbose --no-maintainer-edit --dry-run']) }),
+        comment: ghRoles(GH_COMMENT),
+        edit: ghRoles({ ...GH_EDIT, ...optionTable([DATA_VALUE, '-B --base --add-reviewer --remove-reviewer']) }),
+        review: ghRoles(optionTable([FLAG, '-a --approve -c --comment -r --request-changes'])),
+      },
+    },
+  },
+};
+
+const GLAB_NOTE: CommandRoles = { operands: 'path', options: optionTable([DATA_VALUE, '-m --message -R --repo'], [FLAG, '--unique']) };
+
+const GLAB_ROLES: CommandRoles = {
+  operands: 'path',
+  options: {},
+  subcommands: {
+    mr: {
+      operands: 'path',
+      options: {},
+      subcommands: {
+        create: {
+          operands: 'path',
+          options: optionTable(
+            [DATA_VALUE, '-t --title -d --description -s --source-branch -b --target-branch -a --assignee -l --label -m --milestone -R --repo --reviewer --related-issue --target-project'],
+            [FLAG, '--draft --wip -f --fill --fill-commit-body -y --yes -w --web --remove-source-branch --squash-before-merge --allow-collaboration --create-source-branch --push --no-editor --copy-issue-labels --signoff'],
+          ),
+        },
+        note: GLAB_NOTE,
+      },
+    },
+    issue: {
+      operands: 'path',
+      options: {},
+      subcommands: {
+        create: {
+          operands: 'path',
+          options: optionTable(
+            [DATA_VALUE, '-t --title -d --description -a --assignee -l --label -m --milestone -R --repo --weight --due-date --epic --linked-mr'],
+            [FLAG, '-c --confidential -y --yes -w --web --no-editor'],
+          ),
+        },
+        note: GLAB_NOTE,
+      },
+    },
+  },
+};
+
+/**
+ * The one table of argument roles the control-file scan reads (`control-file-gate.ts`). A command absent here, or given an
+ * option its entry does not list, may open any of its words. Commands that open nothing hold only data.
+ */
+const ARGUMENT_ROLES: ReadonlyMap<string, CommandRoles> = new Map<string, CommandRoles>([
+  ...['echo', 'printf', 'expr', 'test', '[', '[[', 'basename', 'dirname', 'true', 'false'].map((name): [string, CommandRoles] => [name, name === 'printf' ? { operands: 'data', options: {}, optionsEndAtOperand: true } : DATA_ONLY]),
+  ...['write-host', 'write-output'].map((name): [string, CommandRoles] => [name, { operands: 'data', dialect: 'powershell', cmdlet: true }]),
+  ['tr', { operands: 'data', stdin: 'data' }],
+  // bash's `type` names what a command name runs and opens nothing
+  ['type', { operands: 'data', dialect: 'bash' }],
+  ['tee', PATHS_FROM_STDIN],
+  ...['cat', 'head', 'tail', 'wc', 'nl', 'tac'].map((name): [string, CommandRoles] => [name, { ...PATHS_FROM_STDIN, shallow: true }]),
+  ...['ls', 'dir', 'vdir', 'stat', 'file', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'ln', 'diff', 'cmp', 'du', 'tree', 'readlink', 'realpath'].map((name): [string, CommandRoles] => [name, PATHS_ONLY]),
+  ...POSIX_SHELLS.map((name): [string, CommandRoles] => [name, SHELL_ROLES]),
+  ['fish', FISH_ROLES],
+  ['eval', { operands: 'shell', dialect: 'bash' }],
+  ['node', {
+    operands: 'path',
+    optionsEndAtOperand: true,
+    stdin: 'code',
+    options: optionTable(
+      [{ value: 'code' }, '-e --eval -p --print -pe'],
+      [PATH_VALUE, '-r --require --import --loader --experimental-loader --env-file'],
+      [DATA_VALUE, '-C --conditions --input-type'],
+      [FLAG, '-c --check -i --interactive --no-warnings --enable-source-maps --trace-warnings --test --watch --experimental-strip-types --no-experimental-strip-types -v --version -h --help'],
+    ),
+  }],
+  ...['python', 'python3'].map((name): [string, CommandRoles] => [name, PYTHON_ROLES]),
+  ['perl', PERL_ROLES],
+  ['ruby', { ...PERL_ROLES, options: optionTable([{ value: 'code' }, '-e'], [PATH_VALUE, '-I'], [DATA_VALUE, '-r'], [FLAG, '-n -p -l -a -w -c -v']) }],
+  ['php', {
+    operands: 'path',
+    optionsEndAtOperand: true,
+    stdin: 'code',
+    options: optionTable([{ value: 'code', ends: true }, '-r'], [{ value: 'code' }, '-B -R -E'], [{ value: 'path', ends: true }, '-f'], [PATH_VALUE, '-c'], [DATA_VALUE, '-d'], [FLAG, '-n -q -l -s -v -i -m -h -H -e -w']),
+  }],
+  ['get-content', {
+    operands: 'path',
+    dialect: 'powershell',
+    cmdlet: true,
+    parameters: true,
+    shallow: true,
+    options: optionTable(
+      [PATH_VALUE, '-path -literalpath -lp -pspath'],
+      [DATA_VALUE, '-readcount -totalcount -first -head -tail -last -delimiter -encoding -stream -include -exclude -filter -erroraction -ea -errorvariable -ev -outvariable -ov -outbuffer -ob -pipelinevariable -pv -warningaction -wa -warningvariable -wv -informationaction -infa -informationvariable -iv -progressaction -proga'],
+      [FLAG, '-raw -wait -force -asbytestream -verbose -vb -debug -db'],
+    ),
+  }],
+  ...['pwsh', 'powershell'].map((name): [string, CommandRoles] => [name, PWSH_ROLES]),
+  ['grep', GREP_ROLES],
+  ['rg', RG_ROLES],
+  ['git', GIT_ROLES],
+  ['gh', GH_ROLES],
+  ['glab', GLAB_ROLES],
+]);
+
+// PowerShell's aliases of the cmdlets above, which PowerShell runs before any program of that name.
+const PS_ROLE_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['echo', 'write-output'], ['write', 'write-output'], ['gc', 'get-content'], ['type', 'get-content'],
+  // pwsh on Linux and macOS runs the system's `cat` instead
+  ...(process.platform === 'win32' ? [['cat', 'get-content'] as const] : []),
+]);
+
+// How deep the parser follows nested shell text, and the role table a wrapper's wrapped command.
+const MAX_SHELL_DEPTH = 8;
+
+type OptionArgument = 'none' | 'required' | 'optional';
+
+export interface WrapperOption {
+  readonly short?: string;
+  readonly long?: string;
+  readonly argument: OptionArgument;
+  /** What the option does, when it matters to a check; `file`: its value is a file the wrapper opens. */
+  readonly role?: 'chdir' | 'split' | 'replace' | 'chroot' | 'login' | 'noCommand' | 'script' | 'exec' | 'file';
+}
+
+const option = (short: string | undefined, long?: string, argument: OptionArgument = 'none', role?: WrapperOption['role']): WrapperOption => ({
+  ...(short !== undefined ? { short } : {}),
+  ...(long !== undefined ? { long } : {}),
+  argument,
+  ...(role !== undefined ? { role } : {}),
+});
+const HELP = [option(undefined, 'help'), option(undefined, 'version')];
+
+/** The replace string the last replace option given sets, `{}` for one that takes none; undefined without one. */
+export function replaceString(given: ReadonlyArray<{ readonly option: WrapperOption; readonly value: string | undefined }>): string | undefined {
+  const replacing = given.filter((g) => g.option.role === 'replace').at(-1);
+  return replacing === undefined ? undefined : replacing.value ?? '{}';
+}
+
+/** The input delimiter the last `-d` or `-0` given sets, `-0`'s as `\0`; null for a computed one, undefined for neither. */
+function inputDelimiter(given: ReadonlyArray<{ readonly option: WrapperOption; readonly value: string | undefined }>): string | null | undefined {
+  const last = given.filter((g) => g.option.short === 'd' || g.option.short === '0').at(-1);
+  if (last === undefined) return undefined;
+  return last.option.short === '0' ? '\\0' : last.value ?? null;
+}
+// util-linux su; runuser adds -u. `-` alone is -l.
+const SU_OPTIONS = [
+  option('m', 'preserve-environment'), option('p'), option('w', 'whitelist-environment', 'required'), option('g', 'group', 'required'),
+  option('G', 'supp-group', 'required'), option('l', 'login', 'none', 'login'), option('c', 'command', 'required', 'script'),
+  option(undefined, 'session-command', 'required', 'script'), option('f', 'fast'), option('s', 'shell', 'required', 'file'), option('P', 'pty'),
+  option('h', 'help'), option('V', 'version'),
+];
+
+/**
+ * The wrappers, beside `ARGUMENT_ROLES`: every option each accepts (GNU coreutils and findutils, sudo 1.9, bash builtins), which
+ * both the role table (`unwrap`) and worktree isolation read; any other option makes the wrapper's words unknown to both.
+ */
+export const WRAPPERS: ReadonlyMap<string, readonly WrapperOption[]> = new Map([
+  ['env', [
+    option('i', 'ignore-environment'), option('0', 'null'), option('u', 'unset', 'required'), option('C', 'chdir', 'required', 'chdir'),
+    option('S', 'split-string', 'required', 'split'), option('a', 'argv0', 'required'), option('v', 'debug'),
+    option(undefined, 'block-signal', 'optional'), option(undefined, 'default-signal', 'optional'), option(undefined, 'ignore-signal', 'optional'),
+    option(undefined, 'list-signal-handling'), ...HELP,
+  ]],
+  ['command', [option('p'), option('v'), option('V')]],
+  ['builtin', []],
+  ['exec', [option('a', undefined, 'required'), option('c'), option('l')]],
+  ['nohup', HELP],
+  ['nice', [option('n', 'adjustment', 'required'), ...HELP]],
+  ['time', [option('f', 'format', 'required'), option('o', 'output', 'required', 'file'), option('a', 'append'), option('p', 'portability'), option('v', 'verbose'), option('q', 'quiet'), option('V', 'version'), option(undefined, 'help')]],
+  ['timeout', [option('s', 'signal', 'required'), option('k', 'kill-after', 'required'), option('v', 'verbose'), option(undefined, 'preserve-status'), option(undefined, 'foreground'), ...HELP]],
+  ['sudo', [
+    option('A', 'askpass'), option('b', 'background'), option('B', 'bell'), option('C', 'close-from', 'required'), option('D', 'chdir', 'required', 'chdir'),
+    option('E'), option(undefined, 'preserve-env', 'optional'), option('e', 'edit', 'none', 'noCommand'), option('g', 'group', 'required'), option('H', 'set-home'),
+    option('h', undefined, 'optional'), option(undefined, 'host', 'required'), option(undefined, 'help'), option('i', 'login', 'none', 'login'),
+    option('K', 'remove-timestamp'), option('k', 'reset-timestamp'), option('l', 'list'), option('N', 'no-update'), option('n', 'non-interactive'),
+    option('P', 'preserve-groups'), option('p', 'prompt', 'required'), option('R', 'chroot', 'required', 'chroot'), option('r', 'role', 'required'),
+    option('S', 'stdin'), option('s', 'shell'), option('T', 'command-timeout', 'required'), option('t', 'type', 'required'),
+    option('U', 'other-user', 'required'), option('u', 'user', 'required'), option('V', 'version'), option('v', 'validate'),
+  ]],
+  ['stdbuf', [option('i', 'input', 'required'), option('o', 'output', 'required'), option('e', 'error', 'required'), ...HELP]],
+  ['xargs', [
+    option('0', 'null'), option('a', 'arg-file', 'required', 'file'), option('d', 'delimiter', 'required'), option('E', undefined, 'required'),
+    option('e', 'eof', 'optional'), option('I', undefined, 'required', 'replace'), option('i', 'replace', 'optional', 'replace'),
+    option('L', undefined, 'required'), option('l', 'max-lines', 'optional'), option('n', 'max-args', 'required'), option('o', 'open-tty'),
+    option('P', 'max-procs', 'required'), option('p', 'interactive'), option('r', 'no-run-if-empty'), option('s', 'max-chars', 'required'),
+    option('t', 'verbose'), option('x', 'exit'), option(undefined, 'process-slot-var', 'required'), option(undefined, 'show-limits'), ...HELP,
+  ]],
+  ['setsid', [option('c', 'ctty'), option('f', 'fork'), option('w', 'wait'), option('h', 'help'), option('V', 'version')]],
+  ['doas', [option('C', undefined, 'required', 'noCommand'), option('L'), option('n'), option('s'), option('u', undefined, 'required')]],
+  ['flock', [
+    option('s', 'shared'), option('x', 'exclusive'), option('e'), option('u', 'unlock'), option('n', 'nonblock'), option(undefined, 'nb'),
+    option('w', 'timeout', 'required'), option(undefined, 'wait', 'required'), option('E', 'conflict-exit-code', 'required'), option('o', 'close'),
+    option('F', 'no-fork'), option('c', 'command', 'required', 'script'), option(undefined, 'verbose'), option('h', 'help'), option('V', 'version'),
+  ]],
+  ['watch', [
+    option('n', 'interval', 'required'), option('d', 'differences', 'optional'), option('e', 'errexit'), option('g', 'chgexit'), option('q', 'equexit', 'required'),
+    option('c', 'color'), option('C', 'no-color'), option('t', 'no-title'), option('b', 'beep'), option('p', 'precise'), option('x', 'exec', 'none', 'exec'),
+    option('w', 'no-wrap'), option('r', 'no-rerun'), option('h', 'help'), option('v', 'version'),
+  ]],
+  // GNU parallel's common options; the rest of its table (remote logins among it) blocks.
+  ['parallel', [
+    option('j', 'jobs', 'required'), option('k', 'keep-order'), option('n', 'max-args', 'required'), option('N', undefined, 'required'), option('X'), option('m'),
+    option('q', 'quote'), option('0', 'null'), option('a', 'arg-file', 'required', 'file'), option('d', 'delimiter', 'required'), option('I', undefined, 'required', 'replace'),
+    option('i', 'replace', 'optional', 'replace'), option('r', 'no-run-if-empty'), option('t', 'verbose'), option('v'), option('u', 'ungroup'), option('g', 'group'),
+    option(undefined, 'line-buffer'), option(undefined, 'tag'), option(undefined, 'dry-run'), option(undefined, 'bar'), option(undefined, 'progress'), option(undefined, 'eta'),
+    option(undefined, 'halt', 'required'), option(undefined, 'joblog', 'required', 'file'), option(undefined, 'results', 'required', 'file'), option(undefined, 'timeout', 'required'),
+    option(undefined, 'retries', 'required'), option(undefined, 'colsep', 'required'), option(undefined, 'header', 'required'), option(undefined, 'workdir', 'required', 'chdir'),
+    option(undefined, 'wd', 'required', 'chdir'), option(undefined, 'will-cite'), ...HELP,
+  ]],
+  // util-linux 2.39.
+  ['ionice', [
+    option('c', 'class', 'required'), option('n', 'classdata', 'required'), option('p', 'pid', 'required', 'noCommand'), option('P', 'pgid', 'required', 'noCommand'),
+    option('u', 'uid', 'required', 'noCommand'), option('t', 'ignore'), option('h', 'help'), option('V', 'version'),
+  ]],
+  ['taskset', [option('a', 'all-tasks'), option('p', 'pid', 'none', 'noCommand'), option('c', 'cpu-list'), option('h', 'help'), option('V', 'version')]],
+  ['chrt', [
+    option('b', 'batch'), option('d', 'deadline'), option('f', 'fifo'), option('i', 'idle'), option('o', 'other'), option('r', 'rr'), option('R', 'reset-on-fork'),
+    option('T', 'sched-runtime', 'required'), option('P', 'sched-period', 'required'), option('D', 'sched-deadline', 'required'), option('a', 'all-tasks'),
+    option('m', 'max', 'none', 'noCommand'), option('p', 'pid', 'none', 'noCommand'), option('v', 'verbose'), option('h', 'help'), option('V', 'version'),
+  ]],
+  // BSD script's -t takes a value where util-linux's takes an attached file, so neither form is read.
+  ['script', [
+    option('I', 'log-in', 'required', 'file'), option('O', 'log-out', 'required', 'file'), option('B', 'log-io', 'required', 'file'), option('T', 'log-timing', 'required', 'file'),
+    option('m', 'logging-format', 'required'), option('a', 'append'), option('c', 'command', 'required', 'script'), option('e', 'return'), option('f', 'flush'),
+    option(undefined, 'force'), option('E', 'echo', 'required'), option('o', 'output-limit', 'required'), option('q', 'quiet'), option('h', 'help'), option('V', 'version'),
+  ]],
+  ['su', SU_OPTIONS],
+  ['runuser', [option('u', 'user', 'required'), ...SU_OPTIONS]],
+  ['winpty', [option('h', 'help'), option(undefined, 'mouse'), option(undefined, 'showkey'), option(undefined, 'version')]],
+  ['cross-env', []],
+  ['cross-env-shell', []],
+  // npm 7+ exec; npm configuration given as an option blocks.
+  ['npx', [
+    option('p', 'package', 'required'), option('c', 'call', 'required', 'script'), option('y', 'yes'), option(undefined, 'no'), option(undefined, 'no-install'),
+    option(undefined, 'ignore-existing'), option('q', 'quiet'), option(undefined, 'silent'), option('w', 'workspace', 'required'), option(undefined, 'workspaces'),
+    option(undefined, 'include-workspace-root'), option(undefined, 'prefer-offline'), option(undefined, 'prefer-online'), option(undefined, 'offline'),
+    option(undefined, 'loglevel', 'required'), ...HELP,
+  ]],
+]);
+// These take `NAME=value` operands before the command.
+export const ENV_SETTERS: ReadonlySet<string> = new Set(['env', 'sudo', 'cross-env', 'cross-env-shell']);
+
+/** Whether a wrapper's first operand is a value of its own before the command: timeout's duration, taskset's CPU mask, chrt's priority when given. */
+export function wrapperValueOperand(name: string, word: string | undefined): boolean {
+  return name === 'timeout' || name === 'taskset' || (name === 'chrt' && /^\d+$/.test(word ?? ''));
+}
+
+/** Whether `word`, where a wrapper's option may stand, is nice's `-N` adjustment, which its option table does not spell. */
+export function wrapperAdjustment(name: string, word: string): boolean {
+  return name === 'nice' && /^-\d+$/.test(word);
+}
+
+// The wrappers whose words after their own are a command the role table reads as if written alone; the last three are bash's own.
+const RUNS_COMMAND: ReadonlySet<string> = new Set(['env', 'nice', 'nohup', 'timeout', 'stdbuf', 'time', 'sudo', 'doas', 'setsid', 'ionice', 'taskset', 'chrt', 'xargs', 'winpty', 'cross-env', 'command', 'builtin', 'exec']);
+const BASH_WRAPPERS: ReadonlySet<string> = new Set(['command', 'builtin', 'exec']);
+
+/** A wrapper's own words, read by `WRAPPERS`. */
+interface Unwrapped {
+  /** The index of the command it runs; the words' length when it runs none of them. */
+  readonly at: number;
+  /** The roles of the words before `at`, and the values attached to its option words (`ArgumentRoles.values`). */
+  readonly roles: readonly ArgumentRole[];
+  readonly values: ReadonlyMap<number, string>;
+  /** The folders it runs the command in (`env -C`), each undefined where computed. */
+  readonly folders: ReadonlyArray<string | undefined>;
+  /** The user it runs the command as (`sudo -u`, `su`), and the home that command sees. */
+  readonly user?: UserSwitch;
+  /** It gives the command words the text does not show (`xargs`). */
+  readonly appends: boolean;
+  /** It gives the command a standard input other than its own: xargs' /dev/null or a terminal, winpty's console. */
+  readonly ownStdin: boolean;
+  /** xargs' replace string: a word holding it is one the text does not show. */
+  readonly replace: string | undefined;
+  /** xargs reads its input from a file (`-a`), never its standard input. */
+  readonly argFile?: boolean;
+  /** xargs' input delimiter as written (`-d`, `-0` as `\0`); null where computed. */
+  readonly delimiter?: string | null;
+  /** The shell text it runs (`ShellText`), joined with spaces: each part a word's index, or the text an option word holds attached. */
+  readonly text?: ReadonlyArray<number | string>;
+  /** The files it writes in the folder it runs in that no word names (`script`'s `typescript`). */
+  readonly writes?: readonly string[];
+  /** Its text is env -S's, which splits words itself, `\_` among its separators, and runs them with no shell; a shell's reading of it reads every word env runs. */
+  readonly splits?: boolean;
+}
+
+/**
+ * The user a wrapper runs its command as (docs/permissions.md "Control files"); `name` undefined where computed. `home` 'either':
+ * sudo's policy decides HOME. `expands`: sudo -s or -i hands the words to a shell, which expands only their `$NAME`.
+ */
+export interface UserSwitch {
+  readonly name: string | undefined;
+  readonly home: 'target' | 'own' | 'either';
+  readonly login: boolean;
+  readonly expands: boolean;
+}
+
+/** One option a wrapper was given (`getopt`): its value, undefined where computed or absent, and the word that holds it. */
+interface GivenOption {
+  readonly option: WrapperOption;
+  readonly value: string | undefined;
+  readonly at: number;
+  readonly attached: boolean;
+}
+
+/** GNU getopt_long over a wrapper's words, permuting unless `stop` ends the options at the first operand (`end`); 'unknown' for an option it does not list or a computed word. */
+function getopt(words: ReadonlyArray<string | undefined>, options: readonly WrapperOption[], stop: boolean): { given: GivenOption[]; operands: number[]; end: number } | 'unknown' {
+  const given: GivenOption[] = [];
+  const operands: number[] = [];
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k];
+    if (word === undefined) return 'unknown';
+    if (word === '--' || (stop && (!word.startsWith('-') || word === '-'))) {
+      const from = word === '--' ? k + 1 : k;
+      for (let j = from; j < words.length; j++) operands.push(j);
+      return { given, operands, end: from };
+    }
+    if (!word.startsWith('-') || word === '-') {
+      operands.push(k);
+      continue;
+    }
+    if (word.startsWith('--')) {
+      const eq = word.indexOf('=');
+      const spelled = word.slice(2, eq < 0 ? undefined : eq);
+      const exact = options.find((o) => o.long === spelled);
+      const matches = exact ? [exact] : options.filter((o) => o.long?.startsWith(spelled));
+      const long = matches.length === 1 ? matches[0]! : undefined;
+      if (long === undefined || (eq >= 0 && long.argument === 'none')) return 'unknown';
+      if (eq < 0 && long.argument === 'required') {
+        if (k + 1 >= words.length) return 'unknown';
+        given.push({ option: long, value: words[k + 1], at: ++k, attached: false });
+      } else {
+        given.push({ option: long, value: eq < 0 ? undefined : word.slice(eq + 1), at: k, attached: true });
+      }
+      continue;
+    }
+    for (let at = 1; at < word.length; at++) {
+      const short = options.find((o) => o.short === word[at]);
+      if (short === undefined) return 'unknown';
+      if (short.argument === 'none') {
+        given.push({ option: short, value: undefined, at: k, attached: true });
+        continue;
+      }
+      const attached = word.slice(at + 1);
+      if (attached !== '' || short.argument === 'optional') {
+        given.push({ option: short, value: attached === '' ? undefined : attached, at: k, attached: true });
+      } else {
+        if (k + 1 >= words.length) return 'unknown';
+        given.push({ option: short, value: words[k + 1], at: ++k, attached: false });
+      }
+      break;
+    }
+  }
+  return { given, operands, end: words.length };
+}
+
+/** The role of the value of a wrapper's option: shell text, a file it opens, the folder it runs in, or data. */
+function valueRole(option: WrapperOption): ArgumentRole {
+  return option.role === 'script' ? 'shell' : option.role === 'file' ? 'path' : option.role === 'chdir' ? 'folder' : 'data';
+}
+
+/** The roles and attached values of the option words `getopt` read, every other word before `end` data. */
+function optionRoles(given: readonly GivenOption[], end: number): { roles: ArgumentRole[]; values: Map<number, string> } {
+  const roles: ArgumentRole[] = ['path'];
+  for (let k = 1; k < end; k++) roles[k] = 'data';
+  const values = new Map<number, string>();
+  for (const { option, value, at, attached } of given) {
+    if (option.argument === 'none' || value === undefined && attached) continue;
+    roles[at] = valueRole(option);
+    if (attached && value !== undefined) values.set(at, value);
+  }
+  return { roles, values };
+}
+
+/** The shell text option among `given` (`su -c`, `script -c`), as `Unwrapped.text`; 'unknown' where computed. */
+function scriptText(given: readonly GivenOption[]): Array<number | string> | 'unknown' | undefined {
+  const script = given.filter((g) => g.option.role === 'script').at(-1);
+  if (script === undefined) return undefined;
+  if (script.value === undefined) return 'unknown';
+  return [script.attached ? script.value : script.at];
+}
+
+// The wrappers whose words do not simply end at the command they run, which `unwrapOwn` reads.
+const OWN_SYNTAX: ReadonlySet<string> = new Set(['su', 'runuser', 'flock', 'script', 'watch']);
+
+/** su, runuser, flock, script and watch, whose words do not end at a command; what each runs: docs/permissions.md "Control files". */
+function unwrapOwn(key: string, words: ReadonlyArray<string | undefined>, options: readonly WrapperOption[]): Unwrapped | 'unknown' {
+  const plain = { folders: [], appends: false, ownStdin: false, replace: undefined };
+  if (key === 'watch' || key === 'flock' || key === 'runuser') {
+    const head = getopt(words, options, true);
+    if (head === 'unknown') return 'unknown';
+    const { roles, values } = optionRoles(head.given, head.end);
+    const { end } = head;
+    if (key === 'watch') {
+      if (head.given.some((g) => g.option.role === 'exec') || end >= words.length) return { ...plain, at: end, roles, values };
+      for (let k = end; k < words.length; k++) roles[k] = 'shell';
+      return { ...plain, at: words.length, roles, values, text: words.slice(end).map((_, k) => end + k) };
+    }
+    if (key === 'flock') {
+      const text = scriptText(head.given);
+      if (text === 'unknown' || end >= words.length) return 'unknown';
+      // the lock file, which flock creates where it is missing, or a descriptor's number
+      roles[end] = /^\d+$/.test(words[end]!) ? 'data' : 'path';
+      const flag = words[end + 1];
+      if (text !== undefined) return { ...plain, at: words.length, roles, values, text };
+      if (flag === '-c' || flag === '--command') {
+        if (end + 2 >= words.length || words[end + 2] === undefined) return 'unknown';
+        roles[end + 1] = 'data';
+        roles[end + 2] = 'shell';
+        for (let k = end + 3; k < words.length; k++) roles[k] = 'data';
+        return { ...plain, at: words.length, roles, values, text: [end + 2] };
+      }
+      return { ...plain, at: end + 1, roles, values };
+    }
+    const direct = head.given.filter((g) => g.option.short === 'u').at(-1);
+    if (direct !== undefined) return { ...plain, at: end, roles, values, user: { name: direct.value, home: 'target', login: false, expands: false } };
+  }
+  const parsed = getopt(words, options, false);
+  if (parsed === 'unknown') return 'unknown';
+  const { roles, values } = optionRoles(parsed.given, words.length);
+  let text = scriptText(parsed.given);
+  if (text === 'unknown') return 'unknown';
+  if (key === 'script') {
+    if (parsed.operands.length > 1) return 'unknown';
+    for (const k of parsed.operands) roles[k] = 'path';
+    const logged = parsed.operands.length > 0 || parsed.given.some((g) => g.option.short === 'O' || g.option.short === 'B');
+    return { ...plain, at: words.length, roles, values, ...(text === undefined ? {} : { text }), writes: logged ? [] : ['typescript'] };
+  }
+  let operands = parsed.operands;
+  const dash = operands[0] !== undefined && words[operands[0]] === '-';
+  if (dash) operands = operands.slice(1);
+  const [userAt, ...shellArgs] = operands;
+  // the words after the user go to the user's shell: with `-c TEXT` among them it runs TEXT, the rest being its `$0`...
+  if (text === undefined && shellArgs.length > 0) {
+    if (words[shellArgs[0]!] !== '-c' || shellArgs.length < 2) return 'unknown';
+    text = [shellArgs[1]!];
+    roles[shellArgs[1]!] = 'shell';
+  }
+  const login = dash || parsed.given.some((g) => g.option.role === 'login');
+  const preserves = parsed.given.some((g) => g.option.short === 'm' || g.option.short === 'p');
+  const user: UserSwitch = { name: userAt === undefined ? 'root' : words[userAt], home: login || !preserves ? 'target' : 'own', login, expands: false };
+  return { ...plain, at: words.length, roles, values, user, ...(text === undefined ? {} : { text }) };
+}
+
+/** A wrapper's words (`WRAPPERS`); undefined for no wrapper, 'unknown' for a wrapper, option or word the role table cannot follow. */
+function unwrap(words: ReadonlyArray<string | undefined>, dialect: ShellKind): Unwrapped | 'unknown' | undefined {
+  const name = words[0];
+  if (name === undefined) return undefined;
+  const key = dialect === 'powershell' ? name.toLowerCase() : name;
+  const options = WRAPPERS.get(key);
+  if (options === undefined) return undefined;
+  if (dialect === 'bash' && OWN_SYNTAX.has(key)) return unwrapOwn(key, words, options);
+  if (!RUNS_COMMAND.has(key) || (dialect === 'powershell' && BASH_WRAPPERS.has(key))) return 'unknown';
+  const roles: ArgumentRole[] = ['path'];
+  const values = new Map<number, string>();
+  const folders: Array<string | undefined> = [];
+  const given: Array<{ readonly option: WrapperOption; readonly value: string | undefined }> = [];
+  let home = false;
+  let split: number | string | undefined;
+  /** Records `option` given at word `k` with `value`, attached to that word or the word itself; false where the table cannot follow it. */
+  const take = (option: WrapperOption, value: string | undefined, k: number, attached: boolean): boolean => {
+    const { role } = option;
+    if (role === 'chroot' || role === 'noCommand' || role === 'script' || role === 'exec') return false;
+    // a computed split text or replace string may stand for any command
+    if (!attached && value === undefined && (role === 'split' || role === 'replace')) return false;
+    given.push({ option, value });
+    if (role === 'login') home = true;
+    if (role === 'chdir') folders.push(value);
+    if (role === 'split') split = attached ? value : k;
+    if (option.argument === 'none' || (attached && value === undefined)) return true;
+    roles[k] = role === 'chdir' ? 'folder' : role === 'split' ? 'shell' : role === 'file' ? 'path' : 'data';
+    if (attached && value !== undefined) values.set(k, value);
+    return true;
+  };
+  let assigned = false;
+  let k = 1;
+  for (; k < words.length; k++) {
+    const word = words[k];
+    if (word === undefined) return 'unknown';
+    const assignment = ENV_SETTERS.has(key) ? /^[A-Za-z_][A-Za-z0-9_]*=/.exec(word) : null;
+    if (assignment !== null) {
+      roles[k] = 'path';
+      values.set(k, word.slice(assignment[0].length));
+      assigned = true;
+      continue;
+    }
+    // options end at the first operand, and for env and sudo at the first assignment; env's `-` is its -i
+    if (assigned || !word.startsWith('-') || word === '-') {
+      if (key !== 'env' || word !== '-' || assigned) break;
+      roles[k] = 'data';
+      continue;
+    }
+    roles[k] = 'data';
+    if (word === '--') {
+      k++;
+      break;
+    }
+    if (wrapperAdjustment(key, word)) continue;
+    if (word.startsWith('--')) {
+      const eq = word.indexOf('=');
+      const spelled = word.slice(2, eq < 0 ? undefined : eq);
+      // getopt_long takes any unambiguous prefix of a long option
+      const exact = options.find((o) => o.long === spelled);
+      const matches = exact ? [exact] : options.filter((o) => o.long?.startsWith(spelled));
+      const long = matches.length === 1 ? matches[0]! : undefined;
+      if (long === undefined || (eq >= 0 && long.argument === 'none')) return 'unknown';
+      if (eq < 0 && long.argument === 'required') {
+        if (k + 1 >= words.length || !take(long, words[k + 1], k + 1, false)) return 'unknown';
+        k++;
+      } else if (!take(long, eq < 0 ? undefined : word.slice(eq + 1), k, true)) {
+        return 'unknown';
+      }
+      continue;
+    }
+    // a cluster of letters; the first that takes a value takes the rest of the word, or the next word
+    for (let at = 1; at < word.length; at++) {
+      const short = options.find((o) => o.short === word[at]);
+      if (short === undefined) return 'unknown';
+      if (short.argument === 'none') {
+        if (!take(short, undefined, k, true)) return 'unknown';
+        continue;
+      }
+      const attached = word.slice(at + 1);
+      if (attached !== '' || short.argument === 'optional') {
+        if (!take(short, attached === '' ? undefined : attached, k, true)) return 'unknown';
+      } else {
+        if (k + 1 >= words.length || !take(short, words[k + 1], k + 1, false)) return 'unknown';
+        k++;
+      }
+      break;
+    }
+  }
+  if (split !== undefined) {
+    // env -S splits its text into the command, and hands it each later word whole
+    const text = [split, ...words.slice(k).map((_, n) => k + n)];
+    for (; k < words.length; k++) roles[k] = 'shell';
+    return { at: words.length, roles, values, folders, appends: false, ownStdin: false, replace: undefined, text, splits: true };
+  }
+  if (k < words.length && wrapperValueOperand(key, words[k])) roles[k++] = 'data';
+  const xargs = key === 'xargs';
+  const argFile = xargs && given.some((g) => g.option.role === 'file');
+  const delimiter = xargs ? inputDelimiter(given) : undefined;
+  const unwrapped = { at: k, roles, values, folders, appends: xargs, ownStdin: xargs || key === 'winpty', replace: xargs ? replaceString(given) : undefined, ...(argFile ? { argFile } : {}), ...(delimiter === undefined ? {} : { delimiter }) };
+  if (key !== 'sudo' && key !== 'doas') return unwrapped;
+  const target = given.filter((g) => g.option.short === 'u').at(-1);
+  const named = target === undefined ? 'root' : target.value;
+  // sudo -H and -i set HOME to the user's; otherwise the policy decides; sudo -s and -i hand the words to a shell
+  const setsHome = home || given.some((g) => g.option.short === 'H');
+  const shell = home || given.some((g) => g.option.short === 's');
+  return { ...unwrapped, user: { name: named, home: setsHome ? 'target' : 'either', login: home, expands: key === 'sudo' && shell } };
+}
+
+/** What the wrappers around a command give it (`wrapping`). */
+export interface Wrapping {
+  /** The index of each command name in the words. */
+  readonly names: readonly number[];
+  /** The folders the command runs in (`env -C`, `sudo -D`), each undefined where computed. */
+  readonly folders: ReadonlyArray<string | undefined>;
+  /** The innermost user switch, which the words from `userAt` on run under, and each one that logs in (`sudo -i`, `su -`). */
+  readonly user: UserSwitch | undefined;
+  readonly userAt: number;
+  readonly logins: readonly UserSwitch[];
+  /** The files the wrappers write in the folder they run in (`Unwrapped.writes`). */
+  readonly writes: readonly string[];
+}
+
+/** The command a wrapper runs, and what the wrappers around it give it (`WRAPPERS`). */
+export function wrapping(words: ReadonlyArray<string | undefined>, dialect: ShellKind): Wrapping {
+  const names = [0];
+  const folders: Array<string | undefined> = [];
+  const logins: UserSwitch[] = [];
+  const writes: string[] = [];
+  let user: UserSwitch | undefined;
+  let userAt = 0;
+  for (let at = 0, depth = 0; depth <= MAX_SHELL_DEPTH; depth++) {
+    const wrapped = unwrap(words.slice(at), dialect);
+    if (wrapped === undefined || wrapped === 'unknown') break;
+    folders.push(...wrapped.folders);
+    writes.push(...(wrapped.writes ?? []));
+    if (wrapped.user !== undefined) {
+      user = wrapped.user;
+      userAt = at + wrapped.at;
+      if (wrapped.user.login) logins.push(wrapped.user);
+    }
+    if (at + wrapped.at >= words.length) break;
+    at += wrapped.at;
+    names.push(at);
+  }
+  return { names, folders, user, userAt, logins, writes };
+}
+
+/**
+ * Shell text a command runs, and the user whose shell runs it; `unknownFolder`: it runs in a folder no word names (`find -execdir`).
+ * `dialect`: PowerShell's or cmd's text, bash's when absent; `encoded`: the text is an `-EncodedCommand` value; `folders`: the
+ * folders the host starts the text in (`-WorkingDirectory`, git-bash's `--cd`, mintty's `--dir`); `args`: cmd's words after its
+ * name, from which the caller's shell builds the command line cmd reads; `undecided`: a computed word or an option the check
+ * does not know may change what the host runs.
+ */
+export interface ShellText extends PositionalWords {
+  readonly text: string;
+  readonly user: UserSwitch | undefined;
+  readonly unknownFolder: boolean;
+  readonly dialect?: 'powershell' | 'cmd';
+  readonly encoded?: true;
+  readonly folders?: ReadonlyArray<string | undefined>;
+  readonly args?: ReadonlyArray<string | undefined>;
+  readonly undecided?: true;
+  /** Bash text csh or tcsh (`csh`) or fish runs, whose own assignments and variable forms bash does not read. */
+  readonly flavor?: ShellFlavor;
+}
+
+/** The positional parameters a POSIX shell gives the text it runs (`-c`, or its input with `-s`). */
+export interface PositionalWords {
+  /** Its `$0`, `$1`, ...: the words after a `-c` text; with `appended`, xargs adds its input's words after them. */
+  readonly positional?: ReadonlyArray<string | undefined>;
+  readonly appended?: XargsInput;
+  /** A word among `positional` holding this replace string gets each item xargs or find puts in it. */
+  readonly replacing?: ReplaceInput;
+  /** The shell's name as written, its `$0` where no word follows the text; absent where computed. */
+  readonly shellName?: string;
+}
+
+export type ShellFlavor = 'csh' | 'fish';
+
+/** Where xargs reads the items it puts in its command: a file (`-a`), else its standard input, split at `delimiter` (`Unwrapped.delimiter`). */
+export interface XargsInput {
+  readonly fromFile: boolean;
+  readonly delimiter?: string | null;
+}
+
+/** A replace string and the input whose items it stands for; find's `{}` is one whose items are unknown (`fromFile`). */
+export interface ReplaceInput extends XargsInput {
+  readonly replace: string;
+}
+
+/** A word of the command xargs or find runs that holds its replace string but is no code (`cat ~/x/{}`): each input item put in it. */
+export interface ReplacedWord extends ReplaceInput {
+  /** The word's index in the words `innerCommands` was given. */
+  readonly k: number;
+}
+
+// GNU find puts each path it reaches for `{}` anywhere in an `-exec` word.
+const FIND_REPLACE: ReplaceInput = { replace: '{}', fromFile: true };
+
+/**
+ * Code xargs makes of its input: the whole input where it stands where the command takes code (`xargs sh -c`, `sh -c '$1'`),
+ * or each input line put for `replace` in `template`, a code word holding it (`xargs -I{} sh -c {}`). Shell text of `dialect`
+ * as `ShellText`'s, or with `code` an interpreter's (`python -c`); `fromFile`: xargs reads a file (`-a`), never its standard input.
+ * `delimiter`: `Unwrapped.delimiter`. `parallel`: GNU parallel's job, whose items `parallelCommands` puts in.
+ */
+export interface InputCode extends CodeKind {
+  readonly template?: string;
+  readonly replace?: string;
+  readonly fromFile: boolean;
+  readonly user: UserSwitch | undefined;
+  readonly unknownFolder: boolean;
+  readonly delimiter?: string | null;
+  readonly parallel?: ParallelJob;
+}
+
+/**
+ * The bash text GNU parallel runs for each job: `template`, its command's words joined (each quoted with `-q`), each
+ * replacement string as a PARALLEL_SLOT mark, undefined where each input item is itself the command line; `multiple`: a job
+ * may take several items (`-n`, `-N`, `-X`, `-m`, `-L`).
+ */
+export interface ParallelJob {
+  readonly template: string | undefined;
+  readonly multiple: boolean;
+}
+
+/** A command another runs directly, with words the text shows: one `find -exec` runs, in each matched file's folder for `-execdir`. */
+export interface InnerCommand {
+  readonly words: ReadonlyArray<string | undefined>;
+  readonly unknownFolder: boolean;
+}
+
+const SHELLS: ReadonlySet<string> = new Set([...POSIX_SHELLS, 'fish']);
+const FIND_EXEC = /^-(?:exec|execdir|ok|okdir)$/;
+
+// cmd's switch that runs the rest of its command line (`/c`, `/k`, `/r`, glued text included); Git Bash passes `//c` as `/c`.
+const CMD_RUNS = /^\/{1,2}[ckr]([\s\S]*)$/i;
+
+/** A command's file name as `shellHost` matches it: on Windows and under PowerShell without case or `.exe`. */
+function programName(name: string, dialect: ShellKind): string {
+  const file = name.split(dialect === 'bash' && process.platform !== 'win32' ? '/' : /[\\/]/).at(-1)!;
+  return process.platform === 'win32' || dialect === 'powershell' ? file.toLowerCase().replace(/\.exe$/, '') : file;
+}
+
+/** The shell a command name starts, by its file name; on Windows, under PowerShell and for pwsh and cmd, without case or `.exe`. */
+function shellHost(name: string, dialect: ShellKind): { readonly dialect: ShellKind | 'cmd'; readonly name: string } | undefined {
+  const base = name.split(dialect === 'bash' && process.platform !== 'win32' ? '/' : /[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/, '');
+  if (base === 'pwsh' || base === 'powershell') return { dialect: 'powershell', name: base };
+  if (base === 'cmd') return { dialect: 'cmd', name: base };
+  const shell = programName(name, dialect);
+  return SHELLS.has(shell) ? { dialect: 'bash', name: shell } : undefined;
+}
+
+// Git for Windows' git-bash.exe runs `bash --login -i` with the words after its own options; `--command` replaces what it runs.
+const GIT_BASH_OPTION = /^--(?:cd=[\s\S]*|cd-to-home|no-cd|hide|no-hide|needs-console|no-needs-console|minimal-search-path)$/;
+
+type HostParameter = 'command' | 'encoded' | 'file' | 'folder' | 'value' | 'switch' | 'noexit';
+
+// pwsh 7's and Windows PowerShell 5.1's command-line parameters (about_Pwsh, about_PowerShell_exe): each name, the shortest
+// prefix of it they bind, and what it takes. 5.1's -Version takes a value; pwsh 7's prints the version and runs nothing.
+const PS_HOST_PARAMETERS: ReadonlyArray<readonly [string, string, HostParameter]> = [
+  ['command', 'c', 'command'], ['commandwithargs', 'commandw', 'command'], ['cwa', 'cwa', 'command'], ['file', 'f', 'file'],
+  ['encodedcommand', 'e', 'encoded'], ['ec', 'ec', 'encoded'], ['workingdirectory', 'wo', 'folder'], ['wd', 'wd', 'folder'],
+  ['executionpolicy', 'ex', 'value'], ['ep', 'ep', 'value'], ['inputformat', 'in', 'value'], ['if', 'if', 'value'],
+  ['outputformat', 'o', 'value'], ['of', 'of', 'value'], ['windowstyle', 'w', 'value'], ['configurationname', 'config', 'value'],
+  ['configurationfile', 'configurationf', 'value'], ['custompipename', 'cus', 'value'], ['encodedarguments', 'encodeda', 'value'],
+  ['ea', 'ea', 'value'], ['settingsfile', 'settings', 'value'], ['psconsolefile', 'psc', 'value'], ['version', 'v', 'value'],
+  ['noprofile', 'nop', 'switch'], ['nologo', 'nol', 'switch'], ['noninteractive', 'noni', 'switch'], ['noexit', 'noe', 'noexit'],
+  ['noprofileloadtime', 'noprofilel', 'switch'], ['sta', 'sta', 'switch'], ['mta', 'mta', 'switch'], ['interactive', 'i', 'switch'],
+  ['login', 'l', 'switch'], ['sshservermode', 'sshs', 'switch'], ['help', 'h', 'switch'], ['?', '?', 'switch'],
+];
+
+/** What a PowerShell host's parameter takes; undefined for a name no entry or several kinds of entry bind. */
+function hostParameter(name: string): HostParameter | undefined {
+  const kinds = new Set(PS_HOST_PARAMETERS.filter(([full, shortest]) => full.startsWith(name) && name.length >= shortest.length).map(([, , kind]) => kind));
+  return kinds.size === 1 ? [...kinds][0] : undefined;
+}
+
+/** What a PowerShell host's command line runs (`hostTexts`). */
+interface HostTexts {
+  /** The index each run of words joined to the end starts at. */
+  readonly runs: readonly number[];
+  /** Of `runs`, each `-File` script's, whose later words are the script's arguments, never code. */
+  readonly files: readonly number[];
+  /** Each `-EncodedCommand` value's index. */
+  readonly encoded: readonly number[];
+  /** Each `-WorkingDirectory` value's index. */
+  readonly folders: readonly number[];
+  /** It may read its commands from its standard input. */
+  readonly stdin: boolean;
+  /** A computed word stands where a parameter may, so what it runs is unknown. */
+  readonly undecided: boolean;
+}
+
+/** The text a `pwsh` or `powershell` command line runs (`words[0]` the host); docs/permissions.md "Control files". */
+function hostTexts(words: ReadonlyArray<string | undefined>): HostTexts {
+  const runs: number[] = [];
+  const files: number[] = [];
+  const encoded: number[] = [];
+  const folders: number[] = [];
+  // after a parameter neither PowerShell binds, any word may be its value, so each later parameter is read as one too
+  let lost = false;
+  let stdin = true;
+  let noExit = false;
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k]?.trim();
+    if (word === '') continue;
+    if (word === undefined) return { runs: [1], files: [], encoded, folders, stdin: true, undecided: true };
+    const parameter = /^[-\u2013\u2014\u2015/][-\u2013\u2014\u2015]?([^:]*)$/.exec(word);
+    if (parameter === null && !/^[-\u2013\u2014\u2015/]/.test(word)) {
+      if (lost) continue;
+      runs.push(k);
+      stdin = false;
+      break;
+    }
+    const kind = parameter === null ? undefined : hostParameter(parameter[1]!.toLowerCase());
+    if (kind === undefined) {
+      if (!lost) runs.push(1);
+      lost = true;
+      continue;
+    }
+    if (kind === 'command' || kind === 'file') {
+      if (k + 1 < words.length) runs.push(k + 1);
+      if (k + 1 < words.length && kind === 'file' && !lost) files.push(k + 1);
+      // `-Command -` and `-File -` read the commands from the input
+      if (words[k + 1] !== undefined && words[k + 1] !== '-') stdin = false;
+      if (lost) continue;
+      break;
+    }
+    if (kind === 'noexit') noExit = true;
+    if (kind === 'switch' || kind === 'noexit' || k + 1 >= words.length) continue;
+    if (kind === 'encoded') {
+      encoded.push(k + 1);
+      stdin = false;
+    }
+    if (kind === 'folder') folders.push(k + 1);
+    if (!lost) k++;
+  }
+  // -NoExit reads commands from its input after it runs its text
+  return { runs, files, encoded, folders, stdin: stdin || noExit || lost, undecided: false };
+}
+
+// PowerShell text that may run its standard input: `$input`, the console's input, or code or a shell it starts.
+const PS_INPUT_RUNNERS = /\$input\b|\[(?:system\.)?console\]|\bread-host\b|\b(?:iex|invoke-expression|pwsh|powershell|bash|sh|zsh|dash|ksh|ash|mksh|lksh|oksh|pdksh|ksh93|yash|posh|rbash|csh|tcsh|fish|busybox|cmd|xargs|python[\d.]*|py|node|perl|ruby|php)(?:\.exe)?\b/i;
+// bash's commands that run text they read, which may be the input: `eval "$(cat)"`, `source /dev/stdin`.
+const BASH_INPUT_RUNNERS: ReadonlySet<string> = new Set(['eval', 'source', '.', 'exec']);
+
+/** The shell that runs bash text's standard input as code, or that bash text may, or undefined where none does. */
+function bashTextRunsInput(text: string, depth: number): ShellKind | 'cmd' | undefined {
+  if (depth > MAX_SHELL_DEPTH) return 'bash';
+  const structure = parseShellStructure(text);
+  if (structure.unparsable) return 'bash';
+  const segments: ShellSegment[] = [];
+  const collect = (parsed: ShellStructure): void => {
+    for (const segment of parsed.segments) {
+      segments.push(segment);
+      segment.substitutions.forEach(collect);
+    }
+  };
+  collect(structure);
+  for (const { words } of segments) {
+    if (words.length === 0) continue;
+    if (words[0] === undefined || BASH_INPUT_RUNNERS.has(words[0])) return 'bash';
+    const reader = innerCommands(words, words, 'bash', depth + 1).stdin;
+    if (reader !== undefined) return reader;
+    const stdin = argumentRoles(words, 'bash')?.stdin;
+    if (stdin === 'code' || stdin === 'shell') return 'bash';
+  }
+  return undefined;
+}
+
+/**
+ * The shell text a command runs through its wrappers, xargs and `find -exec` included, and the commands find runs; texts are
+ * taken from `written`. `stdin`: the shell that runs its standard input as code, a host reading its commands from there (bash
+ * with neither `-c` nor a script or with `-s`, PowerShell with no text, `-Command -`, `-File -` or `-NoExit`, cmd without `/c`
+ * or `/r`) or a text that may run it (`bash -c bash`); `host`: a shell host is among the commands, so `stdin` alone says
+ * whether its input runs; `stdinWords`: the positional parameters bash gives that input; `input`: the code xargs makes of its
+ * input; `replaced`: the other words holding xargs' or find's replace string.
+ * A text in a word the check cannot read, or after a word that may be an option no table reads, is undecided
+ * (`ShellText.undecided`). Under PowerShell and cmd a program's name is matched without case.
+ */
+export function innerCommands(
+  words: ReadonlyArray<string | undefined>,
+  written: ReadonlyArray<string | undefined>,
+  dialect: ShellKind | 'cmd' = 'bash',
+  depth = 0,
+): { readonly texts: readonly ShellText[]; readonly commands: readonly InnerCommand[]; readonly stdin?: ShellKind | 'cmd'; readonly stdinFlavor?: ShellFlavor; readonly stdinWords?: PositionalWords; readonly host?: true; readonly input?: readonly InputCode[]; readonly replaced?: readonly ReplacedWord[] } {
+  const texts: ShellText[] = [];
+  const commands: InnerCommand[] = [];
+  const input: InputCode[] = [];
+  const replaced: ReplacedWord[] = [];
+  const names: ShellKind = dialect === 'bash' ? 'bash' : 'powershell';
+  let stdin: ShellKind | 'cmd' | undefined;
+  let stdinFlavor: ShellFlavor | undefined;
+  let stdinWords: PositionalWords | undefined;
+  let hosted = false;
+  /** The code xargs makes of its input for the command its words from `from` run (`InputCode`). */
+  const xargsInput = (from: number, end: number, xargs: Unwrapped, user: UserSwitch | undefined, unknownFolder: boolean, depth: number): InputCode[] => {
+    const program = from + wrapping(words.slice(from, end), names).names.at(-1)!;
+    const command = words.slice(program, end);
+    const text = written.slice(program, end);
+    const base = { fromFile: xargs.argFile === true, user, unknownFolder, ...(xargs.delimiter === undefined ? {} : { delimiter: xargs.delimiter }) };
+    const replace = xargs.replace;
+    if (replace !== undefined) {
+      const code = codeWords(command, text, names);
+      text.forEach((word, k) => {
+        if (word?.includes(replace) === true && !code.some((c) => c.k === k)) replaced.push({ k: program + k, replace, fromFile: base.fromFile, ...(xargs.delimiter === undefined ? {} : { delimiter: xargs.delimiter }) });
+      });
+      return code.flatMap(({ k, kind }) => (text[k]?.includes(replace) === true ? [{ ...base, ...kind, template: text[k]!, replace }] : []));
+    }
+    // xargs appends its input's words, so the input is code where one more word would be, or where a shell's text runs its arguments
+    const appended = codeWords([...command, APPENDED_INPUT], [...text, APPENDED_INPUT], names).find(({ k }) => k === command.length);
+    if (appended !== undefined) return [{ ...base, ...appended.kind }];
+    const scripts = codeWords(command, text, names).filter(({ k, kind }) => kind.code !== true && kind.dialect === undefined && text[k] !== undefined);
+    return scripts.some(({ k }) => runsArguments(text[k]!, depth + 1)) ? [base] : [];
+  };
+  // `appended`: xargs adds its input's words to the words from `start`; `replacing`: xargs or find puts its items for this string
+  const walk = (start: number, end: number, user: UserSwitch | undefined, unknownFolder: boolean, depth: number, appended?: XargsInput, replacing?: ReplaceInput): void => {
+    if (depth > MAX_SHELL_DEPTH) return;
+    const slice = words.slice(start, end);
+    const textOf = (parts: ReadonlyArray<number | string>): string | undefined => {
+      const pieces = parts.map((part) => (typeof part === 'string' ? part : written[start + part]));
+      return pieces.every((piece) => piece !== undefined) ? pieces.join(' ') : undefined;
+    };
+    const push = (parts: ReadonlyArray<number | string>, by: UserSwitch | undefined, splits = false, extra: Partial<ShellText> = {}): void => {
+      const found = textOf(parts);
+      // items from a file or find's paths are unknown; xargs' known input in a code word is `InputCode`'s
+      const text = found !== undefined && replacing?.fromFile === true ? found.replaceAll(replacing.replace, extra.dialect === 'cmd' ? COMPUTED_TEXT : '$()') : found;
+      if (text !== undefined) texts.push({ text: splits ? text.replace(/\\_/g, ' ') : text, user: by, unknownFolder, ...extra });
+      else texts.push({ text: '', user: by, unknownFolder, ...extra, undecided: true });
+    };
+    const name = slice[0];
+    // PowerShell's call and dot-source operators run the command named after them
+    if (dialect === 'powershell' && (name === '&' || name === '.')) {
+      walk(start + 1, end, user, unknownFolder, depth + 1, appended, replacing);
+      return;
+    }
+    if (name !== undefined && programName(name, names) === 'parallel') {
+      parallelJobs(slice, (k) => written[start + k], (parts, extra) => push(parts, user, false, extra), (code) => input.push({ ...code, user, unknownFolder: unknownFolder || code.unknownFolder }));
+      return;
+    }
+    const wrapped = unwrap(slice, names);
+    if (wrapped === 'unknown') return;
+    if (wrapped !== undefined) {
+      const by = wrapped.user ?? user;
+      if (wrapped.text !== undefined) push(wrapped.text, by, wrapped.splits === true);
+      if (wrapped.appends && wrapped.at < slice.length) input.push(...xargsInput(start + wrapped.at, end, wrapped, by, unknownFolder, depth));
+      // with a replace string xargs puts its input only where the string stands
+      const items: XargsInput = { fromFile: wrapped.argFile === true, ...(wrapped.delimiter === undefined ? {} : { delimiter: wrapped.delimiter }) };
+      const adds = !wrapped.appends ? appended : wrapped.replace === undefined ? items : undefined;
+      if (wrapped.at < slice.length) walk(start + wrapped.at, end, by, unknownFolder, depth + 1, adds, wrapped.replace === undefined ? replacing : { ...items, replace: wrapped.replace });
+      return;
+    }
+    // a POSIX shell's positional parameters; `name`: the shell's name as written, undefined where computed
+    const given = (positional: ReadonlyArray<string | undefined>, name: string | undefined): PositionalWords => ({
+      positional,
+      ...(name === undefined ? {} : { shellName: name }),
+      ...(replacing !== undefined && positional.some((word) => word?.includes(replacing.replace) === true) ? { replacing } : {}),
+    });
+    // the shell texts of a bash host's words (`at(j)` the index in `slice` of its word j), and for fish each also with its escapes read
+    const bashHost = (shellWords: ReadonlyArray<string | undefined>, at: (j: number) => number, name: string | undefined): ReturnType<typeof parsedRoles> => {
+      const from = texts.length;
+      const parsed = parsedRoles(shellWords, 'bash', 0);
+      const flavor = shellFlavor(shellWords[0]);
+      const extra = flavor === undefined ? {} : { flavor };
+      // a POSIX shell's `-c` text gets the words after it as its positional parameters, and those xargs appends unless it runs them as code, which `InputCode` reads
+      const positional = (j: number): Partial<ShellText> => {
+        if (flavor === 'fish' || parsed === undefined || !parsed.operands.includes(j)) return {};
+        const text = written[start + at(j)];
+        const adds = appended !== undefined && text !== undefined && !runsArguments(text, depth + 1);
+        // where the text runs the items xargs appends, `InputCode` reads them, so no word stands for its name
+        return { ...given(parsed.operands.filter((k) => k > j).map((k) => written[start + at(k)]), appended !== undefined && !adds ? '' : name), ...(adds ? { appended } : {}) };
+      };
+      if (parsed !== undefined) parsed.roles.forEach((role, j) => role === 'shell' && push(parsed.values.has(j) ? [parsed.values.get(j)!] : [at(j)], user, false, { ...extra, ...positional(j) }));
+      else for (const j of unknownHostTexts(shellWords)) push([at(j)], user, false, extra);
+      if (shellWords[0] === 'fish') {
+        for (const text of texts.slice(from)) {
+          // fish reads `\Xhh` as `\xhh`
+          const decoded = text.undecided ? text.text : ansiCText(text.text.replace(/\\([\\X])/g, (whole, c: string) => (c === 'X' ? '\\x' : whole)));
+          if (decoded === undefined) texts.push({ ...text, undecided: true });
+          else if (decoded !== text.text) texts.push({ ...text, text: decoded });
+        }
+      }
+      return parsed;
+    };
+    const program = name === undefined ? undefined : programName(name, names);
+    // busybox runs the applet its first word names
+    if (program === 'busybox') {
+      walk(start + 1, end, user, unknownFolder, depth + 1, appended, replacing);
+      return;
+    }
+    // mintty and git-bash run their command in a terminal of their own, whose input is no pipe's
+    if (program === 'mintty' || program === 'git-bash') {
+      const kept = stdin;
+      const from = texts.length;
+      const terminal = program === 'mintty' ? minttyWords(slice) : gitBashWords(slice);
+      if (terminal.unknown) push([], user, false, { undecided: true });
+      for (const k of terminal.starts) {
+        if (program === 'mintty') {
+          walk(start + k, end, user, unknownFolder, depth + 1);
+        } else {
+          hosted = true;
+          bashHost(['bash', ...slice.slice(k)], (j) => (j === 0 ? 0 : k - 1 + j), undefined);
+        }
+      }
+      stdin = kept;
+      for (let n = from; n < texts.length; n++) texts[n] = { ...texts[n]!, folders: [...(texts[n]!.folders ?? []), ...terminal.folders] };
+      return;
+    }
+    const host = name === undefined ? undefined : shellHost(name, names);
+    if (dialect === 'bash' && name === 'eval') push(slice.slice(1).map((_, k) => k + 1), user);
+    else if (host?.dialect === 'bash') {
+      hosted = true;
+      const parsed = bashHost([host.name, ...slice.slice(1)], (j) => j, written[start]);
+      if (stdin === undefined) {
+        stdin = bashHostInput(slice, parsed, (k) => written[start + k], depth);
+        if (stdin === 'bash') stdinFlavor = shellFlavor(host.name);
+        // with `-s`, or with no script, its input gets its name and the words after its options; a script `/dev/stdin` is its own `$0`
+        if (stdin === 'bash' && stdinFlavor !== 'fish' && parsed !== undefined && !parsed.roles.includes('shell')) {
+          const operands = parsed.operands.filter((k, n) => !(n === 0 && slice[k] === '-'));
+          const named = operands.length === 0 || slice.slice(1, parsed.operands[0]).some((word) => /^-[^-]*s/.test(word ?? ''));
+          stdinWords = { ...given([...(named ? [written[start]] : []), ...operands.map((k) => written[start + k])], written[start]), ...(appended === undefined ? {} : { appended }) };
+        }
+      }
+    } else if (host?.dialect === 'powershell') {
+      hosted = true;
+      const { runs, files, encoded, folders, stdin: reads, undecided } = hostTexts(slice);
+      const extra = { dialect: 'powershell' as const, ...(folders.length > 0 ? { folders: folders.map((k) => written[start + k]) } : {}) };
+      if (undecided) texts.push({ text: slice.slice(1).map((_, k) => written[start + 1 + k] ?? '$()').join(' '), user, unknownFolder, ...extra, undecided: true });
+      // a `-File` script's arguments are words it is given, which PowerShell reads as a computed argument where the check cannot
+      const runWords = (from: number): Array<number | string> => slice.slice(from).map((_, k) => (files.includes(from) && k > 0 && !readable(written[start + from + k]) ? '$()' : from + k));
+      for (const from of undecided ? [] : runs) push(runWords(from), user, false, extra);
+      for (const k of encoded) push([k], user, false, { ...extra, encoded: true });
+      const ran = runs.map((from) => textOf(runWords(from)));
+      if (reads || ran.some((text) => text === undefined || PS_INPUT_RUNNERS.test(text))) stdin ??= 'powershell';
+    } else if (host?.dialect === 'cmd') {
+      hosted = true;
+      // cmd's switches come before the one that runs the rest of its command line
+      const at = slice.findIndex((word, k) => k > 0 && (word === undefined || !word.startsWith('/') || CMD_RUNS.test(word)));
+      const runs = at < 0 ? undefined : CMD_RUNS.exec(slice[at] ?? '');
+      const switchLetter = runs?.[0].replace(/^\/+/, '')[0]?.toLowerCase();
+      if (switchLetter !== 'c' && switchLetter !== 'r') stdin ??= 'cmd';
+      const args = { dialect: 'cmd' as const, args: slice.slice(1).map((_, k) => written[start + 1 + k]) };
+      // a computed word among the switches may be the one that runs the rest
+      if (at >= 0 && slice[at] === undefined) push([at], user, false, { ...args, undecided: true });
+      else if (runs) push([...(runs[1] === '' ? [] : [runs[1]!]), ...slice.slice(at + 1).map((_, k) => at + 1 + k)], user, false, args);
+    } else if (dialect === 'bash' && name === 'find') {
+      for (let k = 1; k < slice.length; k++) {
+        if (!FIND_EXEC.test(slice[k] ?? '')) continue;
+        let stop = k + 1;
+        while (stop < slice.length && slice[stop] !== ';' && !(slice[stop] === '+' && slice[stop - 1] === '{}')) stop++;
+        const elsewhere = unknownFolder || slice[k]!.endsWith('dir');
+        commands.push({ words: slice.slice(k + 1, stop), unknownFolder: elsewhere });
+        for (let j = k + 1; j < stop; j++) if (slice[j] !== '{}' && written[start + j]?.includes('{}') === true) replaced.push({ k: start + j, ...FIND_REPLACE });
+        // with `{} +` find puts as many paths as fit for `{}`, so the words after it are unknown
+        walk(start + k + 1, start + stop, user, elsewhere, depth + 1, slice[stop] === '+' ? { fromFile: true } : undefined, FIND_REPLACE);
+        k = stop;
+      }
+    }
+  };
+  walk(0, words.length, undefined, false, depth);
+  return { texts, commands, ...(stdin === undefined ? {} : { stdin }), ...(stdinFlavor === undefined ? {} : { stdinFlavor }), ...(stdinWords === undefined ? {} : { stdinWords }), ...(hosted ? { host: true as const } : {}), ...(input.length > 0 ? { input } : {}), ...(replaced.length > 0 ? { replaced } : {}) };
+}
+
+/** What runs a code word: shell text of `dialect` (bash's when absent, `encoded` as `ShellText`'s), or an interpreter's code. */
+export interface CodeKind {
+  readonly code?: true;
+  readonly dialect?: 'powershell' | 'cmd';
+  readonly encoded?: true;
+}
+
+// A word standing for the input xargs appends to a command's words.
+const APPENDED_INPUT = '\u0006';
+// What `TextScan` writes for a value no text gives; a word holding it is one the check cannot read.
+export const UNREAD_TEXT = '\u0004';
+
+/** Whether a word's text is known. */
+function readable(word: string | undefined): boolean {
+  return word !== undefined && !word.includes(UNREAD_TEXT);
+}
+
+/** The words of a command that are code, each with what runs it (`CodeKind`); every word after a computed name may be. */
+function codeWords(command: ReadonlyArray<string | undefined>, text: ReadonlyArray<string | undefined>, dialect: ShellKind): Array<{ readonly k: number; readonly kind: CodeKind }> {
+  const each = (from: number, kind: CodeKind = {}): Array<{ k: number; kind: CodeKind }> => command.slice(from).map((_, n) => ({ k: from + n, kind }));
+  const name = command[0];
+  if (name === undefined || (dialect === 'bash' && name === 'eval')) return each(1);
+  const host = shellHost(name, dialect);
+  if (host?.dialect === 'bash') {
+    const shellWords = [host.name, ...command.slice(1)];
+    const parsed = parsedRoles(shellWords, 'bash', 0);
+    return (parsed === undefined ? unknownHostTexts(shellWords) : parsed.roles.flatMap((role, k) => (role === 'shell' ? [k] : []))).map((k) => ({ k, kind: {} }));
+  }
+  if (host?.dialect === 'powershell') {
+    const { runs, files, encoded, undecided } = hostTexts(command);
+    const kind = { dialect: 'powershell' as const };
+    if (undecided) return each(1, kind);
+    return [...runs.flatMap((from) => (files.includes(from) ? [] : each(from, kind))), ...encoded.map((k) => ({ k, kind: { ...kind, encoded: true as const } }))];
+  }
+  if (host?.dialect === 'cmd') {
+    const at = command.findIndex((word, k) => k > 0 && (word === undefined || !word.startsWith('/') || CMD_RUNS.test(word)));
+    return at < 0 ? [] : each(at, { dialect: 'cmd' });
+  }
+  const parsed = parsedRoles(command, dialect, 0);
+  return (parsed?.roles ?? []).flatMap((role, k) => (k === 0 || text[k] === undefined ? [] : role === 'code' ? [{ k, kind: { code: true as const } }] : role === 'shell' ? [{ k, kind: {} }] : []));
+}
+
+/**
+ * The words of a shell host the role table cannot read that may be its text: after a computed word or an option no table
+ * reads, which may be `-c` or take the next word, each later word, and after `-c` the computed word itself.
+ */
+function unknownHostTexts(words: ReadonlyArray<string | undefined>): number[] {
+  let at = 1;
+  while (at < words.length - 1 && parsedRoles(words.slice(0, at + 1), 'bash', 0) !== undefined) at++;
+  const afterC = words.slice(1, at).some((word) => /^-[^-]*c/.test(word ?? ''));
+  return [...(afterC && words[at] === undefined ? [at] : []), ...words.slice(at + 1).map((_, n) => at + 1 + n)];
+}
+
+/**
+ * Whether word `k` of a bash command stands where the command's name, a wrapper's option or command, a bash host's option, or
+ * any of find's words may: a computed word that splits there may be `-c` and the text it runs, or find's `-exec` and a command.
+ */
+export function optionPosition(words: ReadonlyArray<string | undefined>, k: number): boolean {
+  const before = words.slice(0, k);
+  if (k === 0 || before.includes(undefined)) return true;
+  const at = wrapping(before, 'bash').names.at(-1)!;
+  const name = before[at]!;
+  if (name === 'parallel') {
+    const head = getopt(before.slice(at), WRAPPERS.get('parallel')!, true);
+    return head === 'unknown' || head.operands.length === 0;
+  }
+  if (WRAPPERS.has(name) || name === 'find') return true;
+  const host = shellHost(name, 'bash');
+  if (host?.dialect !== 'bash') return false;
+  const options = before.slice(at + 1);
+  // after `--` the words are a script and its arguments
+  if (options.includes('--')) return false;
+  const parsed = parsedRoles([host.name, ...options], 'bash', 0);
+  return parsed === undefined || parsed.operands.length === 0;
+}
+
+/** The shell whose text a bash host by this name runs that bash's reading misses (`ShellText.flavor`). */
+function shellFlavor(name: string | undefined): ShellFlavor | undefined {
+  return name === 'csh' || name === 'tcsh' ? 'csh' : name === 'fish' ? 'fish' : undefined;
+}
+
+// GNU parallel's input sources: words (`:::`, `:::+`) or the lines of files (`::::`, `::::+`).
+const PARALLEL_SOURCES = /^::::?\+?$/;
+/** The mark around the kind of a replacement string in `ParallelJob.template` (`{.}` as `.`, `{= =}` as `=`). */
+export const PARALLEL_SLOT = '\u0007';
+const PARALLEL_SLOTS = new RegExp(`${PARALLEL_SLOT}([^${PARALLEL_SLOT}]*)${PARALLEL_SLOT}`, 'g');
+// GNU parallel's replacement strings, each also after a source's number (`{1/}`), and its `{= perl =}`.
+const PARALLEL_REPLACEMENTS = /\{\d*(\/\/|\/\.|[./#%])?\}|\{=[\s\S]*?=\}/g;
+const MAX_PARALLEL_TEXTS = 256;
+
+/**
+ * What GNU parallel runs through its shell (docs/permissions.md "Control files"): items of `:::` words as texts (`push`),
+ * items of its input or a file as `InputCode` (`read`), and an option no table reads, a computed command word or past
+ * MAX_PARALLEL_TEXTS as undecided.
+ */
+function parallelJobs(
+  words: ReadonlyArray<string | undefined>,
+  written: (k: number) => string | undefined,
+  push: (parts: ReadonlyArray<number | string>, extra: Partial<ShellText>) => void,
+  read: (code: Omit<InputCode, 'user'>) => void,
+): void {
+  const head = getopt(words, WRAPPERS.get('parallel')!, true);
+  if (head === 'unknown') {
+    push([], { undecided: true });
+    return;
+  }
+  const operands = words.slice(head.end).map((_, n) => head.end + n);
+  const sourceAt = operands.findIndex((k) => PARALLEL_SOURCES.test(words[k] ?? ''));
+  const command = (sourceAt < 0 ? operands : operands.slice(0, sourceAt)).map(written);
+  if (!command.every(readable)) {
+    push([], { undecided: true });
+    return;
+  }
+  const replace = replaceString(head.given);
+  const marked = (text: string): string => (replace === undefined ? text : text.replaceAll(replace, `${PARALLEL_SLOT}${PARALLEL_SLOT}`))
+    .replace(PARALLEL_REPLACEMENTS, (whole, kind?: string) => `${PARALLEL_SLOT}${whole.startsWith('{=') ? '=' : kind ?? ''}${PARALLEL_SLOT}`);
+  const quote = head.given.some((g) => g.option.short === 'q');
+  const job: ParallelJob = {
+    template: command.length === 0 ? undefined : marked(command.map((word) => (quote ? shellQuoted(word!) : word!)).join(' ')),
+    multiple: head.given.some((g) => g.option.short !== undefined && 'nNXm'.includes(g.option.short)),
+  };
+  const folders = head.given.filter((g) => g.option.role === 'chdir').map((g) => g.value);
+  const argFile = head.given.some((g) => g.option.long === 'arg-file');
+  if (sourceAt < 0) {
+    read({ fromFile: argFile, unknownFolder: folders.length > 0, delimiter: inputDelimiter(head.given) ?? '\\n', parallel: job });
+    return;
+  }
+  // each job takes one item of each source, every combination of them
+  let files = argFile;
+  const sources: Array<Array<string | undefined>> = [];
+  for (const k of operands.slice(sourceAt)) {
+    const word = words[k];
+    if (word !== undefined && PARALLEL_SOURCES.test(word)) {
+      files ||= word.startsWith('::::');
+      sources.push([]);
+    } else {
+      sources.at(-1)!.push(readable(written(k)) ? written(k) : undefined);
+    }
+  }
+  let combinations: string[][] | undefined = files || sources.some((source) => source.includes(undefined)) ? undefined : [[]];
+  for (const source of sources) {
+    combinations = combinations?.flatMap((before) => source.map((item) => [...before, item!]));
+    if (combinations !== undefined && combinations.length > MAX_PARALLEL_TEXTS) return push([], { undecided: true });
+  }
+  const texts = parallelCommands(job, combinations?.map((items) => items.join(' ')));
+  const extra: Partial<ShellText> = folders.length > 0 ? { folders } : {};
+  if (texts === undefined) push([], { ...extra, undecided: true });
+  else for (const text of texts) push([text], extra);
+}
+
+/**
+ * The bash texts GNU parallel's job runs for `items`, each slot given each item, or each run of items for a job that takes
+ * several, quoted as parallel quotes it and as written; an unknown item (`items` undefined) as a computed part. Undefined
+ * where an unknown item is the whole command line, or past MAX_PARALLEL_TEXTS.
+ */
+export function parallelCommands(job: ParallelJob, items: readonly string[] | undefined): string[] | undefined {
+  const { template } = job;
+  if (items === undefined) {
+    if (template === undefined || template.replace(PARALLEL_SLOTS, '').trim() === '') return undefined;
+    return [template.includes(PARALLEL_SLOT) ? template.replace(PARALLEL_SLOTS, '$()') : `${template} $()`];
+  }
+  const groups = job.multiple ? items.flatMap((_, i) => items.slice(i).map((__, n) => items.slice(i, i + n + 1))) : items.map((item) => [item]);
+  if (groups.length > MAX_PARALLEL_TEXTS) return undefined;
+  const texts = new Set<string>();
+  for (const group of groups) {
+    if (template === undefined) {
+      texts.add(group.join(' '));
+      continue;
+    }
+    for (const quote of [shellQuoted, (text: string): string => text]) {
+      const put = (kind: string): string => group.map((item) => quote(parallelPart(item, kind))).join(' ');
+      texts.add(template.includes(PARALLEL_SLOT) ? template.replace(PARALLEL_SLOTS, (_, kind: string) => (kind === '=' ? '$()' : put(kind))) : `${template} ${put('')}`);
+    }
+  }
+  return texts.size > MAX_PARALLEL_TEXTS ? undefined : [...texts];
+}
+
+/**
+ * GNU parallel's words where its items are words of its own (`:::`): its options as `WRAPPERS` reads them, its command's
+ * words shell text, the separators data and the items or the files holding them paths; undefined where it reads its input.
+ */
+function parallelRoles(words: ReadonlyArray<string | undefined>): (ArgumentRoles & { readonly operands: readonly number[] }) | undefined {
+  const head = getopt(words, WRAPPERS.get('parallel')!, true);
+  if (head === 'unknown' || !words.slice(head.end).some((word) => PARALLEL_SOURCES.test(word ?? ''))) return undefined;
+  const { roles, values } = optionRoles(head.given, head.end);
+  let items = false;
+  for (let k = head.end; k < words.length; k++) {
+    const separator = PARALLEL_SOURCES.test(words[k] ?? '');
+    items ||= separator;
+    roles[k] = separator ? 'data' : items ? 'path' : 'shell';
+  }
+  return { roles, values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, operands: words.slice(head.end).map((_, n) => head.end + n) };
+}
+
+/** What a GNU parallel replacement string of `kind` makes of an item: itself, without its extension, its base name, its folder, the job's number. */
+function parallelPart(item: string, kind: string): string {
+  const base = item.replace(/^.*\//, '');
+  if (kind === '.') return item.replace(/\.[^./]*$/, '');
+  if (kind === '/') return base;
+  if (kind === '//') return item.includes('/') ? item.replace(/\/[^/]*$/, '') : '.';
+  if (kind === '/.') return base.replace(/\.[^.]*$/, '');
+  if (kind === '#' || kind === '%') return '1';
+  return item;
+}
+
+/** `text` as one bash word. */
+function shellQuoted(text: string): string {
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/** What mintty runs: each word after it that is no option may be the program it starts, in each `--dir` folder; `unknown` for a computed word. */
+function minttyWords(words: ReadonlyArray<string | undefined>): { readonly starts: number[]; readonly folders: Array<string | undefined>; readonly unknown: boolean } {
+  const starts: number[] = [];
+  const folders: Array<string | undefined> = [];
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k];
+    if (word === undefined) return { starts, folders, unknown: true };
+    if (word === '--dir') folders.push(words[k + 1]);
+    else if (word.startsWith('--dir=')) folders.push(word.slice('--dir='.length));
+    else if (!word.startsWith('-')) starts.push(k);
+  }
+  return { starts, folders, unknown: false };
+}
+
+/** The word bash's own words start at after git-bash's options, and the folders it starts in; `unknown` where a word may change what it runs. */
+function gitBashWords(words: ReadonlyArray<string | undefined>): { readonly starts: number[]; readonly folders: string[]; readonly unknown: boolean } {
+  const folders: string[] = [];
+  let k = 1;
+  for (; k < words.length && words[k] !== undefined && GIT_BASH_OPTION.test(words[k]!); k++) {
+    if (words[k]!.startsWith('--cd=')) folders.push(words[k]!.slice('--cd='.length));
+    else if (words[k] === '--cd-to-home') folders.push('~');
+  }
+  return { starts: [k], folders, unknown: k < words.length && (words[k] === undefined || words[k]!.startsWith('--command')) };
+}
+
+// A positional parameter a shell's text expands: `$1`, `${2}`, `$@`, `$*`, `$0` (the first word after `sh -c TEXT`), fish's and csh's `$argv`.
+const POSITIONAL = /\$(?:[@*0-9]|\{[@*0-9]|argv\b)/;
+
+/** Whether shell text runs its positional parameters as code: as a command's name, `eval`'s words, a code word, or a nested shell's text. */
+function runsArguments(text: string, depth: number): boolean {
+  if (!POSITIONAL.test(text)) return false;
+  if (depth > MAX_SHELL_DEPTH) return true;
+  const structure = parseShellStructure(text);
+  if (structure.unparsable) return true;
+  const segments: ShellSegment[] = [];
+  const collect = (parsed: ShellStructure): void => {
+    for (const segment of parsed.segments) {
+      segments.push(segment);
+      segment.substitutions.forEach(collect);
+    }
+  };
+  collect(structure);
+  return segments.some((segment) => {
+    const positional = segment.rawWords.map((raw, k) => segment.words[k] === undefined && POSITIONAL.test(raw));
+    if (positional[0] === true || (segment.words[0] === 'eval' && positional.includes(true))) return true;
+    const written = segment.words.map((word, k) => word ?? segment.rawWords[k]);
+    if (codeWords(segment.words, written, 'bash').some(({ k }) => positional[k] === true)) return true;
+    return innerCommands(segment.words, written, 'bash', depth + 1).texts.some((inner) => runsArguments(inner.text, depth + 1));
+  });
+}
+
+/**
+ * The shell that runs a bash host's input as code: bash itself with neither `-c` nor a script, or with `-s` (`-c` wins over
+ * it), else the shell its `-c` text may run the input with; any where its options are unknown.
+ */
+function bashHostInput(words: ReadonlyArray<string | undefined>, parsed: { readonly roles: readonly ArgumentRole[]; readonly operands: readonly number[] } | undefined, written: (k: number) => string | undefined, depth: number): ShellKind | 'cmd' | undefined {
+  if (parsed === undefined) return 'bash';
+  const at = parsed.roles.indexOf('shell');
+  if (at >= 0) {
+    const text = written(at);
+    return text === undefined ? 'bash' : bashTextRunsInput(text, depth + 1);
+  }
+  // a first operand `-` ends the options, as `--` does
+  const operands = parsed.operands.filter((k, n) => !(n === 0 && words[k] === '-'));
+  const options = words.slice(1, parsed.operands[0] ?? words.length);
+  // a script that is the standard input runs it (`sh /dev/stdin`)
+  const script = operands[0] === undefined ? undefined : words[operands[0]];
+  return operands.length === 0 || options.some((word) => /^-[^-]*s/.test(word ?? '')) || /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(script ?? '') ? 'bash' : undefined;
+}
+
+/** The option `name` of `spec`, never an inherited property of the table object. */
+function optionOf(options: Readonly<Record<string, OptionRole>>, name: string): OptionRole | undefined {
+  return Object.hasOwn(options, name) ? options[name] : undefined;
+}
+
+/** The role of a value attached to `given`: its value's, a data value an `attached` option allows, or undefined. */
+function attachedRole(given: OptionRole): ArgumentRole | undefined {
+  return given.value ?? (given.attached ? 'data' : undefined);
+}
+
+/**
+ * What an option word means: its own role, the role of the word after it, and the options it gives; `value`: the value
+ * attached to it, which `role` is the role of.
+ */
+function optionWord(spec: CommandRoles, word: string): { readonly role: ArgumentRole; readonly next?: ArgumentRole; readonly value?: string; readonly given: readonly OptionRole[] } | undefined {
+  const options = spec.options ?? {};
+  if (spec.parameters) {
+    const colon = word.indexOf(':');
+    const given = optionOf(options, (colon < 0 ? word : word.slice(0, colon)).toLowerCase());
+    if (given === undefined) return undefined;
+    if (colon < 0) return { role: 'data', ...(given.value ? { next: given.value } : {}), given: [given] };
+    const role = attachedRole(given);
+    return role === undefined ? undefined : { role, value: word.slice(colon + 1), given: [given] };
+  }
+  const whole = optionOf(options, word);
+  if (whole !== undefined) return { role: 'data', ...(whole.value ? { next: whole.value } : {}), given: [whole] };
+  if (word.startsWith('--')) {
+    const eq = word.indexOf('=');
+    const given = eq < 0 ? undefined : optionOf(options, word.slice(0, eq));
+    const role = given === undefined ? undefined : attachedRole(given);
+    return given === undefined || role === undefined ? undefined : { role, value: word.slice(eq + 1), given: [given] };
+  }
+  // a cluster of single letters; the first that takes a value takes the rest of the word, or the next word
+  const given: OptionRole[] = [];
+  for (let at = 1; at < word.length; at++) {
+    const letter = `-${word[at]}`;
+    const option = optionOf(options, letter);
+    if (option === undefined) return undefined;
+    given.push(option);
+    if (option.value !== undefined) return at + 1 < word.length ? { role: option.value, value: word.slice(at + 1), given } : { role: 'data', next: option.value, given };
+  }
+  return { role: 'data', given };
+}
+
+/** The roles `argumentRoles` gives; `values`: the value attached to an option word, which that word's role is the role of. */
+export interface ArgumentRoles {
+  readonly roles: readonly ArgumentRole[];
+  readonly values: ReadonlyMap<number, string>;
+  readonly stdin: ArgumentRole | undefined;
+  readonly cmdlet: boolean;
+  /** Its paths are opened as files, never read below (`CommandRoles.shallow`). */
+  readonly shallow: boolean;
+  /** It reads the history of the repository the folder it runs in lies in (`CommandRoles.history`). */
+  readonly history: boolean;
+  /** It copies files of the work tree of the repository the folder it runs in lies in, which no word names (`CommandRoles.workTree`). */
+  readonly workTree: boolean;
+}
+
+/**
+ * The role of each of a command's words (the command's own name, a wrapped command's and subcommands as `path`), what it does
+ * with its standard input and whether it is a PowerShell cmdlet, from `ARGUMENT_ROLES`, a wrapper's command read as if written
+ * alone (`WRAPPERS`); undefined for a command, subcommand or option the table does not know, a computed word where an option
+ * may stand, or a command given words the text does not show (`xargs`), any of whose words may be a path.
+ */
+export function argumentRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKind): ArgumentRoles | undefined {
+  const parsed = parsedRoles(words, dialect, 0);
+  return parsed && { roles: parsed.roles, values: parsed.values, stdin: parsed.stdin, cmdlet: parsed.cmdlet, shallow: parsed.shallow, history: parsed.history, workTree: parsed.workTree };
+}
+
+// A pathspec git matches below every folder: a wildcard, or magic (`:/`, `:(glob)`, `:!x`).
+const PATHSPEC_PATTERN = /^:|[*?[]/;
+
+/** `argumentRoles` with the indices of the words that are operands, no option nor an option's value. */
+function parsedRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKind, depth: number): (ArgumentRoles & { readonly operands: readonly number[] }) | undefined {
+  if (words[0] !== undefined && programName(words[0], dialect) === 'parallel') return parallelRoles(words);
+  const wrapped = depth > MAX_SHELL_DEPTH ? 'unknown' : unwrap(words, dialect);
+  if (wrapped === 'unknown' || wrapped?.appends === true) return undefined;
+  if (wrapped !== undefined) {
+    const { at } = wrapped;
+    if (at >= words.length) return { roles: wrapped.roles, values: wrapped.values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, operands: [] };
+    const inner = parsedRoles(words.slice(at), dialect, depth + 1);
+    return inner && {
+      roles: [...wrapped.roles, ...inner.roles],
+      values: new Map([...wrapped.values, ...[...inner.values].map(([k, value]): [number, string] => [k + at, value])]),
+      stdin: inner.stdin,
+      cmdlet: false,
+      shallow: inner.shallow,
+      history: inner.history,
+      workTree: inner.workTree,
+      operands: inner.operands.map((k) => k + at),
+    };
+  }
+  const name = words[0];
+  if (name === undefined) return undefined;
+  const lowered = name.toLowerCase();
+  const command = ARGUMENT_ROLES.get(dialect === 'powershell' ? PS_ROLE_ALIASES.get(lowered) ?? lowered : name);
+  if (command === undefined || (command.dialect !== undefined && command.dialect !== dialect)) return undefined;
+  let spec: CommandRoles = command;
+  const roles: ArgumentRole[] = ['path'];
+  const values = new Map<number, string>();
+  let operands: number[] = [];
+  let first = spec.firstOperand;
+  let rest = spec.operands;
+  let ended = false;
+  let deep = false;
+  // an option's `workTree`: false once any option keeps the subcommand from the work tree
+  let workTreeGiven: boolean | undefined;
+  const chdirs: number[] = [];
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k];
+    if (!ended && spec.options !== undefined) {
+      if (word === undefined) return undefined;
+      if (word === '--' && !spec.parameters) {
+        roles.push('data');
+        ended = true;
+        continue;
+      }
+      if (/^-./.test(word) || (spec.plusOptions && /^\+./.test(word))) {
+        const option = optionWord(spec, word.replace(/^\+/, '-'));
+        if (option === undefined) return undefined;
+        // with POSIXLY_CORRECT an option after an operand is itself an operand, so neither it nor its value is data; PowerShell binds a parameter anywhere
+        const after = operands.length > 0 && spec.parameters !== true;
+        roles.push(after ? 'path' : option.role);
+        if (option.value !== undefined) values.set(k, option.value);
+        const valueAt = option.value !== undefined ? k : option.next !== undefined && k + 1 < words.length ? k + 1 : undefined;
+        const value = option.value ?? (valueAt === undefined ? undefined : words[valueAt]);
+        if (option.next !== undefined && k + 1 < words.length) roles[++k] = after ? 'path' : option.next;
+        for (const given of option.given) {
+          if (given.first !== undefined) first = given.first;
+          if (given.rest !== undefined) rest = given.rest;
+          if (given.ends) ended = true;
+          if (given.deep === true || (given.deep !== undefined && (value === undefined || value === given.deep))) deep = true;
+          if (given.chdir && valueAt !== undefined && !after) chdirs.push(valueAt);
+          if (given.workTree !== undefined && workTreeGiven !== false) workTreeGiven = given.workTree;
+        }
+        continue;
+      }
+    }
+    if (spec.subcommands !== undefined && operands.length === 0) {
+      const sub: CommandRoles | undefined = word !== undefined && Object.hasOwn(spec.subcommands, word) ? spec.subcommands[word] : undefined;
+      if (sub === undefined) return undefined;
+      roles.push('path');
+      spec = sub;
+      first = sub.firstOperand;
+      rest = sub.operands;
+      ended = false;
+      operands = [];
+      continue;
+    }
+    operands.push(k);
+    roles.push(rest);
+    if (spec.optionsEndAtOperand) ended = true;
+  }
+  // most commands read an option after an operand too, so the operands' roles wait for every option
+  operands.forEach((k, n) => {
+    roles[k] = n === 0 && first !== undefined ? first : rest;
+  });
+  const pathspecs = operands.filter((k) => roles[k] === 'path');
+  const patterned = pathspecs.some((k) => words[k] === undefined || PATHSPEC_PATTERN.test(words[k]!));
+  const unbounded = spec.workTree === 'always' || workTreeGiven === true;
+  const workTree = spec.workTree !== undefined && workTreeGiven !== false && (patterned || (unbounded && pathspecs.length === 0));
+  // a subcommand that reads only its repository runs in the folder it is given, which the repository's check judges, and walks no other
+  if (spec.history || workTree) for (const k of chdirs) roles[k] = 'folder';
+  return { roles, values, stdin: spec.stdin, cmdlet: command.cmdlet === true, shallow: spec.shallow === true && !deep, history: spec.history === true, workTree, operands };
+}
+
+/** The words of a GNU-style command that are operands: no option nor an option's value, and every word after `--`. */
+function gnuOperands(args: readonly string[], shortValues: string, longValues: readonly string[]): string[] {
+  const found: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k]!;
+    if (arg === '--') return [...found, ...args.slice(k + 1)];
+    if (arg.startsWith('--')) {
+      // an abbreviation of a value option takes the next word, also where it may abbreviate a flag too
+      if (!arg.includes('=') && longValues.some((option) => option.startsWith(arg))) k++;
+      continue;
+    }
+    if (arg.length > 1 && arg.startsWith('-')) {
+      // the first letter that takes a value takes the rest of the word, or the next word when it ends the cluster
+      const at = [...arg.slice(1)].findIndex((letter) => shortValues.includes(letter));
+      if (at === arg.length - 2) k++;
+      continue;
+    }
+    found.push(arg);
+  }
+  return found;
+}
+
+/** Whether `find` names a starting point: its first word after `-H`, `-L`, `-P`, `-D` and `-O` that starts no expression. */
+function findNamesRoot(args: readonly string[]): boolean {
+  let k = 0;
+  while (k < args.length && /^-(?:[HLP]+|D|O\d*)$/.test(args[k]!)) k += args[k] === '-D' ? 2 : 1;
+  const first = args[k];
+  return first !== undefined && !/^[-(!),]/.test(first);
+}
+
+const FD_SHORT_VALUES = 'etEdSocjxX';
+const FD_LONG_VALUES = ['--extension', '--type', '--exclude', '--max-depth', '--min-depth', '--exact-depth', '--size', '--changed-within', '--changed-before', '--change-newer-than', '--change-older-than', '--newer', '--older', '--owner', '--ignore-file', '--color', '--threads', '--max-results', '--max-buffer-time', '--batch-size', '--path-separator', '--format', '--and', '--base-directory', '--search-path'];
+
+/** Whether `fd` names a folder: an operand after its pattern, or `--search-path`; `-x` and `-X` take every word up to `;`. */
+function fdNamesRoot(args: readonly string[]): boolean {
+  const kept: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k]!;
+    if (arg.startsWith('--search-path')) return true;
+    if (/^-(?:[^-]*[xX]|-exec|-exec-batch)$/.test(arg)) {
+      while (k + 1 < args.length && args[k + 1] !== ';') k++;
+      k++;
+      continue;
+    }
+    kept.push(arg);
+  }
+  return gnuOperands(kept, FD_SHORT_VALUES, FD_LONG_VALUES).length > 1;
+}
+
+const GCI_VALUES = ['path', 'literalpath', 'lp', 'pspath', 'filter', 'include', 'exclude', 'depth', 'attributes', 'erroraction', 'ea', 'errorvariable', 'ev', 'outvariable', 'ov', 'outbuffer', 'ob', 'pipelinevariable', 'pv', 'warningaction', 'wa', 'warningvariable', 'wv', 'informationaction', 'infa', 'informationvariable', 'iv', 'progressaction', 'proga'];
+const GCI_SWITCHES = ['recurse', 's', 'force', 'name', 'directory', 'ad', 'file', 'af', 'hidden', 'ah', 'h', 'readonly', 'ar', 'system', 'as', 'followsymlink', 'verbose', 'vb', 'debug', 'db'];
+
+/** Whether `Get-ChildItem` names a folder: `-Path`, `-LiteralPath`, or a positional argument, which binds to `-Path` first. */
+function gciNamesRoot(args: readonly string[]): boolean {
+  for (let k = 0; k < args.length; k++) {
+    const parameter = /^[-\u2013\u2014\u2015]([^:]+)(:?)/.exec(args[k]!);
+    if (parameter === null) return true;
+    const name = parameter[1]!.toLowerCase();
+    if (name === 'lp' || 'literalpath'.startsWith(name) || (name.length > 1 && ('path'.startsWith(name) || 'pspath'.startsWith(name)))) return true;
+    // a parameter that may be no switch takes the next word, so a word it may take is never read as a folder
+    const isSwitch = GCI_SWITCHES.some((option) => option.startsWith(name)) && !GCI_VALUES.some((option) => option.startsWith(name));
+    if (parameter[2] === '' && !isSwitch) k++;
+  }
+  return false;
+}
+
+/**
+ * The walkers, beside `ARGUMENT_ROLES`: each tells from its arguments whether it reads the folder it runs in because none of
+ * them names a folder (`implicitRoot`). A listing counts too, which the scan's names-only rule then judges.
+ */
+type WalksHere = (args: readonly string[], words: ReadonlyArray<string | undefined>, dialect: ShellKind, stdin: boolean) => boolean;
+
+// rg's options that read its patterns from standard input (`-f -`), which then is no input it searches.
+const RG_PATTERNS_FROM_STDIN = /^(?:--file=-|-[^-]*f-)$/;
+const RG_PATTERN_FILE = /^(?:--file|-[^-]*f)$/;
+
+/**
+ * rg, and grep recursing: no operand the roles table reads as a path; an option it does not know may hide one or none. rg
+ * given a readable standard input (`stdin`) searches that instead, except when it lists files or reads its patterns from it.
+ */
+const searchWalksHere = (name: string): WalksHere => (args, words, dialect, stdin) => {
+  if (!walksFolders(name, args)) return false;
+  const parsed = parsedRoles(words, dialect, 0);
+  if (parsed === undefined) return true;
+  if (parsed.operands.some((k) => parsed.roles[k] === 'path')) return false;
+  const consumed = args.some((arg, k) => arg === '--files' || RG_PATTERNS_FROM_STDIN.test(arg) || (RG_PATTERN_FILE.test(arg) && args[k + 1] === '-'));
+  return name !== 'rg' || !stdin || consumed;
+};
+const LS_LONG_VALUES = ['--ignore', '--width', '--tabsize', '--hide', '--format', '--sort', '--time-style', '--block-size', '--quoting-style', '--indicator-style'];
+// PowerShell runs `ls` and `dir` as Get-ChildItem on Windows; elsewhere its grammar still leaves no operand unread
+const listWalksHere: WalksHere = (args, _words, dialect) => (dialect === 'powershell' ? !gciNamesRoot(args) : gnuOperands(args, 'ITw', LS_LONG_VALUES).length === 0);
+
+const IMPLICIT_ROOTS: ReadonlyMap<string, WalksHere> = new Map<string, WalksHere>([
+  ['rg', searchWalksHere('rg')],
+  ['grep', searchWalksHere('grep')],
+  ['find', (args) => !findNamesRoot(args)],
+  ['fd', (args) => !fdNamesRoot(args)],
+  ['fdfind', (args) => !fdNamesRoot(args)],
+  ...['ls', 'dir', 'vdir'].map((name): [string, WalksHere] => [name, listWalksHere]),
+  ['du', (args) => gnuOperands(args, 'dBtX', ['--max-depth', '--block-size', '--threshold', '--exclude-from', '--exclude', '--files0-from', '--time-style']).length === 0],
+  ['tree', (args) => gnuOperands(args, 'LPIoHT', ['--charset', '--filelimit', '--timefmt', '--sort', '--gitfile', '--infile', '--hintro', '--houtro']).length === 0],
+  ...['get-childitem', 'gci'].map((name): [string, WalksHere] => [name, (args, _words, dialect) => dialect === 'powershell' && !gciNamesRoot(args)]),
+]);
+
+/**
+ * The folder a walker of `IMPLICIT_ROOTS` reads when no word names one, as if written: `.`, the folder it runs in. Undefined
+ * for any other command, and for a walker that names a folder or does not walk; a computed argument may name one or none.
+ * A wrapper's command is read as if written alone (`WRAPPERS`), and a wrapper the table cannot follow may run any walker
+ * among its words. `stdin`: a pipe, a file, a here-string or a heredoc feeds the command's standard input.
+ */
+export function implicitRoot(words: ReadonlyArray<string | undefined>, dialect: ShellKind, { stdin }: { readonly stdin: boolean }): '.' | undefined {
+  return rootOf(words, dialect, stdin, 0);
+}
+
+function rootOf(words: ReadonlyArray<string | undefined>, dialect: ShellKind, stdin: boolean, depth: number): '.' | undefined {
+  const walker = (word: string | undefined): WalksHere | undefined => (word === undefined ? undefined : IMPLICIT_ROOTS.get(dialect === 'powershell' ? word.toLowerCase() : word));
+  const wrapped = depth > MAX_SHELL_DEPTH ? 'unknown' : unwrap(words, dialect);
+  if (wrapped === 'unknown') return words.some((word, k) => k > 0 && walker(word) !== undefined && rootOf(words.slice(k), dialect, false, 0) !== undefined) ? '.' : undefined;
+  if (wrapped !== undefined) {
+    if (wrapped.at >= words.length) return undefined;
+    const { replace } = wrapped;
+    const command = words.slice(wrapped.at).map((word) => (replace !== undefined && word?.includes(replace) ? undefined : word));
+    return rootOf(command, dialect, stdin && !wrapped.ownStdin, depth + 1);
+  }
+  const walks = walker(words[0]);
+  if (walks === undefined) return undefined;
+  const args = words.slice(1);
+  if (args.some((arg) => arg === undefined)) return '.';
+  return walks(args as string[], words, dialect, stdin) ? '.' : undefined;
+}
 
 // ---------------------------------------------------------------------------
 // Stage 0 — no-op redirection pre-pass (bash only).
@@ -1099,41 +2973,9 @@ function segmentsOf(part: string): string[] {
   return part.split(/[\\/]/);
 }
 
-/** Whether a PowerShell wildcard pattern (`*`, `?`, `[az]`, `[a-z]`) matches name, ignoring case, as the providers match paths. */
-function psWildcardMatches(pattern: string, name: string): boolean {
-  const p = pattern.toLowerCase();
-  const n = name.toLowerCase();
-  // matched[j]: the pattern read so far matches the first j characters of name.
-  let matched = Array.from({ length: n.length + 1 }, (_, j) => j === 0);
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i]!;
-    const close = ch === '[' ? p.indexOf(']', i + 2) : -1;
-    const accepts = (c: string): boolean => {
-      if (ch === '?') return true;
-      if (close < 0) return c === ch;
-      const set = p.slice(i + 1, close);
-      for (let k = 0; k < set.length; k++) {
-        if (set[k + 1] === '-' && k + 2 < set.length) {
-          if (c >= set[k]! && c <= set[k + 2]!) return true;
-          k += 2;
-        } else if (c === set[k]) return true;
-      }
-      return false;
-    };
-    const next = matched.map(() => false);
-    for (let j = 0; j <= n.length; j++) {
-      if (ch === '*') next[j] = matched[j]! || (j > 0 && next[j - 1]!);
-      else next[j] = j > 0 && matched[j - 1]! && accepts(n[j - 1]!);
-    }
-    matched = next;
-    if (close > 0) i = close;
-  }
-  return matched[n.length]!;
-}
-
 /** Whether a path segment names `name` (ignoring case), or, as a PowerShell wildcard pattern, may match it. */
 function segmentNames(segment: string, name: string, wildcards: boolean): boolean {
-  return wildcards ? psWildcardMatches(segment, name) : segment.toLowerCase() === name;
+  return wildcards ? psPathSegment(segment)(name) : segment.toLowerCase() === name;
 }
 
 /**
@@ -2045,10 +3887,23 @@ export interface ShellSegment {
   readonly rawWords: readonly string[];
   /** Each computed word's parts, when only variables, `~` and `$(...)` make it computed; undefined for the other words. */
   readonly templates: ReadonlyArray<readonly ShellPart[] | undefined>;
+  /** Each word neither `words` nor `templates` gives, as a pattern (`ShellRedirect.pattern`); undefined for the other words. */
+  readonly patterns: ReadonlyArray<string | undefined>;
   /** Each word's offset in the parsed text. */
   readonly offsets: readonly number[];
   /** The parsed bodies of `$()`, backticks and process substitutions in this command; they run before it. */
   readonly substitutions: readonly ShellStructure[];
+  /** This command's redirections, in the order they are written. */
+  readonly redirects: readonly ShellRedirect[];
+  /** The heredocs this command reads, in the order they are written. */
+  readonly heredocs: readonly ShellHeredoc[];
+  /**
+   * Whether a pipe feeds this command's standard input: it directly follows `|` or `|&` at its own level. False for a command
+   * inside a compound command a pipe feeds (`a | { b; }`), which may read it or not.
+   */
+  readonly pipesIn: boolean;
+  /** Whether a pipe takes this command's output: it, or the compound command it is in, ends with `|` or `|&`. */
+  readonly pipesOut: boolean;
   /**
    * Whether the command runs exactly once where it stands: outside every compound command and `( )`, not after `&&`, `||`
    * or `|`, and neither piped nor put in the background.
@@ -2095,9 +3950,46 @@ export interface ShellLoop {
   readonly items?: ReadonlyArray<readonly ShellPart[]>;
 }
 
+export interface ShellHeredoc {
+  /** The body's lines as written, up to its delimiter line. */
+  readonly body: string;
+  /** The body's offset in the parsed text. */
+  readonly offset: number;
+  /** Whether the delimiter was quoted, so bash expands nothing in the body. */
+  readonly quoted: boolean;
+  /** The operator as written, its file descriptor number included (`<<`, `<<-`, `3<<`). */
+  readonly operator: string;
+}
+
+export interface ShellRedirect {
+  /** `file`: the word names a file the command opens. `string`: a here-string's word, which is data. */
+  readonly kind: 'file' | 'string';
+  /** The operator as written, its file descriptor number included (`>`, `2>>`, `&>`, `<`, `>&`, `<<<`). */
+  readonly operator: string;
+  /** The word's text, undefined when any part of it is computed, as `ShellSegment.words`. */
+  readonly word: string | undefined;
+  /** The word as written, quotes and expansions included. */
+  readonly raw: string;
+  /** The word's offset in the parsed text. */
+  readonly offset: number;
+  /** The word's parts, when only variables, `~` and `$(...)` make it computed, as `ShellSegment.templates`. */
+  readonly template: readonly ShellPart[] | undefined;
+  /**
+   * When neither `word` nor `template` gives it (a glob, a brace expansion, another computed part): the word as bash's
+   * pattern, its unquoted `*`, `?`, `[`, `{`, `,` and `}` live and every quoted or escaped special character after a
+   * backslash, a variable as `${NAME}`, `~` as itself and any other computed part as `$()`. An unquoted `$NAME` right before
+   * an unquoted `{`, and an unquoted `$` that starts no expansion, stay as written with the name characters quoted after them
+   * escaped, since bash expands braces before it reads a name. The tilde prefixes `~+`, `~-` and `~N` are `${PWD}`,
+   * `${OLDPWD}` and `${DIRSTACK}`.
+   */
+  readonly pattern: string | undefined;
+}
+
 export interface ShellStructure {
-  /** In the order they run; a compound command's redirections are a segment before its first one, run once. */
+  /** In the order they run; a compound command's redirections are a segment before its first one, run once, when they run a substitution. */
   readonly segments: readonly ShellSegment[];
+  /** The redirections no segment holds: a compound command's or a subshell's (`{ ...; } > log`), and a command's of nothing else (`> f`). */
+  readonly redirects: readonly ShellRedirect[];
   /** In the order they open, so an outer loop comes before the loops inside it. */
   readonly loops: readonly ShellLoop[];
   /** The `( )` subshells, in the order they open. */
@@ -2145,6 +4037,60 @@ function closingAnsiQuote(text: string, open: number): number {
   }
   return -1;
 }
+
+const ANSI_C_ESCAPES: Readonly<Record<string, string>> = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+
+/**
+ * The text bash makes of a `$'...'` quote's body (`ansicstr`); undefined for what it decodes by locale (a `\u` or `\U`
+ * past ASCII), a byte past 0x7f, which is no character alone, and a NUL, which ends bash's string.
+ */
+function ansiCText(body: string): string | undefined {
+  let text = '';
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== '\\' || i + 1 >= body.length) {
+      text += body[i];
+      continue;
+    }
+    const c = body[++i]!;
+    const named = ANSI_C_ESCAPES[c];
+    if (named !== undefined) {
+      text += named;
+      continue;
+    }
+    let code: number;
+    if (c >= '0' && c <= '7') {
+      code = Number(c);
+      for (let k = 0; k < 2 && /[0-7]/.test(body[i + 1] ?? ''); k++) code = code * 8 + Number(body[++i]);
+      code &= 0xff;
+    } else if (c === 'x' || c === 'u' || c === 'U') {
+      const most = c === 'x' ? 2 : c === 'u' ? 4 : 8;
+      let digits = '';
+      while (digits.length < most && /[0-9A-Fa-f]/.test(body[i + 1] ?? '')) digits += body[++i];
+      if (digits === '') {
+        text += `\\${c}`;
+        continue;
+      }
+      code = parseInt(digits, 16);
+    } else if (c === 'c' && i + 1 < body.length) {
+      // bash reads `\c\\` as one control character made of both backslashes
+      const target = body[++i]!;
+      if (target === '\\' || target.charCodeAt(0) > 0x7f) return undefined;
+      code = target === '?' ? 0x7f : target.toUpperCase().charCodeAt(0) & 0x1f;
+    } else {
+      text += `\\${c}`;
+      continue;
+    }
+    if (code === 0 || code > 0x7f) return undefined;
+    text += String.fromCharCode(code);
+  }
+  return text;
+}
+
+// The quoted characters a pattern word escapes (ShellRedirect.pattern): those bash would read as a pattern's, a brace's, a quote's or an expansion's.
+const PATTERN_SPECIAL = /[\\*?[\]{},$'"`()<>!\s]/g;
+const PATTERN_SPECIAL_OR_NAME = /[\\*?[\]{},$'"`()<>!\s\w]/g;
 
 /** End index of the `$()`, `${}` or backtick expansion starting at `at`, `at` itself when none starts there, -1 when unbalanced. */
 function expansionEnd(text: string, at: number): number {
@@ -2353,17 +4299,20 @@ function heredocDelimiter(text: string): { delimiter: string; quoted: boolean; l
 
 /** The bash structure of `command`, for checks that need the targets of particular commands; see ShellStructure. Bounded by MAX_COMMAND_LENGTH like the classifier. */
 export function parseShellStructure(command: string, depth = 0): ShellStructure {
-  if (command.length > MAX_COMMAND_LENGTH || depth > 8) return { segments: [], loops: [], subshells: [], branches: [], unparsable: true };
+  if (command.length > MAX_COMMAND_LENGTH || depth > MAX_SHELL_DEPTH) return { segments: [], redirects: [], loops: [], subshells: [], branches: [], unparsable: true };
   const segments: ShellSegment[] = [];
+  const structureRedirects: ShellRedirect[] = [];
   let unparsable = false;
   let assignments: ShellAssignment[] = [];
   let words: Array<string | undefined> = [];
   let rawWords: string[] = [];
   let templates: Array<readonly ShellPart[] | undefined> = [];
+  let patterns: Array<string | undefined> = [];
   let offsets: number[] = [];
   // Each word's literal text, computed parts left out.
   let literals: string[] = [];
   let substitutions: ShellStructure[] = [];
+  let redirects: ShellRedirect[] = [];
   // Whether `&&`, `||` or `|` runs the next command conditionally.
   let chained = false;
   // The operator the next command is guarded by (ShellSegment.guard), kept across blank lines and comments.
@@ -2372,6 +4321,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   let guardable = false;
   // A `!` before the current command, which inverts its exit status.
   let negated = false;
+  // A `|` or `|&` at this level feeds the next simple command (ShellSegment.pipesIn), kept across line breaks and comments.
+  let pipedIn = false;
   // The current word's parts; undefined once a part is neither literal nor a plain variable.
   let parts: ShellPart[] | undefined = [];
   let ignoredSegment = false;
@@ -2411,6 +4362,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   // ShellSegment.line of the command being read.
   let line = 0;
   let value = '';
+  // The current word as a pattern (ShellRedirect.pattern).
+  let patternText = '';
   let computed = false;
   let pattern = false;
   // How far the word has come toward a brace expansion, which bash makes only of an unquoted `{`, then an unquoted `,`
@@ -2421,8 +4374,13 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   // The index of the last character read as unquoted literal text.
   let plainAt = -1;
   let redirectTarget = false;
-  // `owner` is the substitutions of the command that read the heredoc, which its body's `$()` run with.
-  const heredocs: Array<{ delimiter: string; stripTabs: boolean; quoted: boolean; owner: ShellStructure[] }> = [];
+  let redirectKind: ShellRedirect['kind'] = 'file';
+  let redirectOperator = '';
+  // `owner` is the substitutions of the command that read the heredoc, which its body's `$()` run with, and `into` its heredocs.
+  const heredocs: Array<{ delimiter: string; stripTabs: boolean; quoted: boolean; operator: string; owner: ShellStructure[]; into: ShellHeredoc[] }> = [];
+  let heredocBodies: ShellHeredoc[] = [];
+  // The current word holds a name bash reads after brace expansion, which quoted name characters after it must not join.
+  let bareName = false;
 
   const sub = (body: string, into: ShellStructure[] = substitutions): ShellStructure => {
     const parsed = parseShellStructure(body, depth + 1);
@@ -2446,6 +4404,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     if (loop !== undefined) loops.push(loop);
     if (subshell !== undefined) subshells.push(subshell);
     guard = undefined;
+    pipedIn = false;
   };
   /** Ends the open branch of an `if`, and the body inside it. */
   const endBranch = (compound: Compound): void => {
@@ -2488,21 +4447,26 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   const fail = (): void => {
     unparsable = true;
   };
-  /** Literal text of the current word. */
-  const append = (text: string): void => {
+  /** Literal text of the current word; `live` for an unquoted character, which may be a pattern's. */
+  const append = (text: string, live = false): void => {
     value += text;
+    patternText += live ? text : text.replace(bareName ? PATTERN_SPECIAL_OR_NAME : PATTERN_SPECIAL, '\\$&');
     if (parts === undefined || text === '') return;
     const last = parts.at(-1);
     if (typeof last === 'string') parts[parts.length - 1] = last + text;
     else parts.push(text);
   };
-  const reference = (variable: string, quoted: boolean): void => {
+  /** A variable reference; `bare` keeps `$NAME` unbraced in the pattern, for bash to read after brace expansion. */
+  const reference = (variable: string, quoted: boolean, bare = false): void => {
     computed = true;
+    patternText += bare ? `$${variable}` : `\${${variable}}`;
+    if (bare) bareName = true;
     parts?.push({ variable, quoted });
   };
   /** A computed part that is not a plain variable. */
   const opaque = (): void => {
     computed = true;
+    patternText += '$()';
     parts = undefined;
   };
   /** The variable a `${...}` from `open` to `close` names, when it holds nothing else. */
@@ -2529,6 +4493,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       const body = command.slice(at + 2, end);
       const substitution = sub(body);
       computed = true;
+      patternText += '$()';
       parts?.push({ substitution, body, quoted });
     }
     return end;
@@ -2548,13 +4513,17 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     const literal = value;
     const word = computed || expands || literal.includes(COMPUTED_TEXT) ? undefined : literal;
     const template = computed && !expands && !literal.includes(COMPUTED_TEXT) ? parts : undefined;
+    const wordPattern = word === undefined && template === undefined ? patternText : undefined;
     value = '';
+    patternText = '';
     computed = false;
     pattern = false;
     brace = 'none';
+    bareName = false;
     parts = [];
     if (redirectTarget) {
       redirectTarget = false;
+      redirects.push({ kind: redirectKind, operator: redirectOperator, word, raw, offset: wordStart, template, pattern: wordPattern });
       return;
     }
     if (forHeader === 'variable') {
@@ -2656,11 +4625,12 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     words.push(word);
     rawWords.push(raw);
     templates.push(template);
+    patterns.push(wordPattern);
     offsets.push(wordStart);
     literals.push(literal);
   };
-  /** Ends the current command, `detached` when it is piped or put in the background. */
-  const endSegment = (end: number, detached = false): void => {
+  /** Ends the current command, `detached` when it is piped or put in the background, `piped` when a pipe takes its output. */
+  const endSegment = (end: number, detached = false, piped = false): void => {
     endWord(end);
     if (redirectTarget) unparsable = true;
     if (closed !== undefined && (words.length > 0 || assignments.length > 0)) unparsable = true;
@@ -2668,9 +4638,10 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     // still to come may add substitutions.
     const kept =
       (!ignoredSegment && words.length > 0) || assignments.length > 0 || substitutions.length > 0 || heredocs.some((doc) => !doc.quoted && doc.owner === substitutions);
+    if (!kept) structureRedirects.push(...redirects);
     // A piped or backgrounded compound command may run in a subshell, so none of its segments runs once in this shell.
     if (closed !== undefined && detached) {
-      for (let k = closed.at; k < segments.length; k++) segments[k] = { ...segments[k]!, sequential: false };
+      for (let k = closed.at; k < segments.length; k++) segments[k] = { ...segments[k]!, sequential: false, pipesOut: segments[k]!.pipesOut || piped };
     }
     // A blank line or a comment ends nothing, so an `&&` before it still guards the command after it.
     const ended = kept || closed !== undefined || redirected || ignoredSegment;
@@ -2682,8 +4653,13 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         words: ignored ? [] : words,
         rawWords: ignored ? [] : rawWords,
         templates: ignored ? [] : templates,
+        patterns: ignored ? [] : patterns,
         offsets: ignored ? [] : offsets,
         substitutions,
+        redirects,
+        heredocs: heredocBodies,
+        pipesIn: pipedIn && closed === undefined,
+        pipesOut: piped,
         unconditional: (closed === undefined ? compounds.length === 0 && !chained : closed.unconditional) && !detached,
         ...(guarded === undefined ? {} : { guard: guarded }),
         sequential: closed === undefined && sequentialHere() && !detached && (!chained || guarded !== undefined),
@@ -2697,6 +4673,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       guardable = kept && closed === undefined && !ignoredSegment && !negated;
       guard = undefined;
       negated = false;
+      pipedIn = false;
     }
     if (forHeader !== 'none') {
       const loop = headerLoop();
@@ -2709,9 +4686,12 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     words = [];
     rawWords = [];
     templates = [];
+    patterns = [];
     offsets = [];
     literals = [];
     substitutions = [];
+    redirects = [];
+    heredocBodies = [];
     ignoredSegment = false;
     forHeader = 'none';
     timed = false;
@@ -2730,12 +4710,15 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       // A heredoc body starts on the next line and ends at its delimiter line; it is data for the command that read it.
       for (const doc of heredocs.splice(0)) {
         let found = false;
+        const bodyStart = i + 1;
         while (i < command.length - 1) {
+          const lineStart = i + 1;
           const lineEnd = command.indexOf('\n', i + 1);
           const line = command.slice(i + 1, lineEnd < 0 ? command.length : lineEnd).replace(/\r$/, '');
           i = lineEnd < 0 ? command.length : lineEnd;
           if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) {
             found = true;
+            doc.into.push({ body: command.slice(bodyStart, lineStart), offset: bodyStart, quoted: doc.quoted, operator: doc.operator });
             break;
           }
           // An unquoted delimiter leaves `$()` and backticks in the body running.
@@ -2768,7 +4751,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     if (ch === "'") {
       startWord(i);
       const end = command.indexOf("'", i + 1);
-      if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
       append(command.slice(i + 1, end));
       i = end;
       continue;
@@ -2784,18 +4767,18 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
           j++;
         } else if (c === '`') {
           const end = closingBacktick(command, j);
-          if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+          if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
           sub(command.slice(j + 1, end).replace(/\\`/g, '`'));
           opaque();
           j = end;
         } else if (c === '$' && /[A-Za-z_{(0-9?@*#!$-]/.test(command[j + 1] ?? '')) {
           if (command[j + 1] === '(') {
             const end = dollarParen(j, true);
-            if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+            if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
             j = end;
           } else if (command[j + 1] === '{') {
             const end = dollarBrace(j);
-            if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+            if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
             const name = bracedName(j, end);
             if (name === undefined) opaque();
             else reference(name, true);
@@ -2804,7 +4787,9 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
             NAME_AT.lastIndex = j + 1;
             const name = NAME_AT.exec(command)?.[0];
             if (name === undefined) {
+              // a special or positional parameter is one character (`"$1"`, `"$@"`)
               opaque();
+              j++;
             } else {
               reference(name, true);
               j += name.length;
@@ -2814,14 +4799,14 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
           append(c);
         }
       }
-      if (j >= command.length) return { segments, loops, subshells, branches, unparsable: true };
+      if (j >= command.length) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
       i = j;
       continue;
     }
     if (ch === '`') {
       startWord(i);
       const end = closingBacktick(command, i);
-      if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
       sub(command.slice(i + 1, end).replace(/\\`/g, '`'));
       opaque();
       i = end;
@@ -2832,14 +4817,14 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (next === '(') {
         startWord(i);
         const end = dollarParen(i, false);
-        if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
         i = end;
         continue;
       }
       if (next === '{') {
         startWord(i);
         const end = dollarBrace(i);
-        if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
         const name = bracedName(i, end);
         if (name === undefined) opaque();
         else reference(name, false);
@@ -2849,8 +4834,10 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (next === "'") {
         startWord(i);
         const end = closingAnsiQuote(command, i + 1);
-        if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
-        opaque();
+        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        const decoded = ansiCText(command.slice(i + 2, end));
+        if (decoded === undefined) opaque();
+        else append(decoded);
         i = end;
         continue;
       }
@@ -2863,27 +4850,35 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         startWord(i);
         const start = ++i;
         while (/[A-Za-z_0-9]/.test(command[i + 1] ?? '') && /[A-Za-z_]/.test(next)) i++;
-        if (/[A-Za-z_]/.test(next)) reference(command.slice(start, i + 1), false);
-        else opaque();
+        const name = command.slice(start, i + 1);
+        if (!/[A-Za-z_]/.test(next)) opaque();
+        // a brace right after the name may give it more characters (`$HO{ME,X}`)
+        else reference(name, false, command[i + 1] === '{');
         continue;
       }
       startWord(i);
-      append(ch);
+      // brace expansion may put a name after it (`{$,x}HOME`)
+      append(ch, true);
+      bareName = true;
       continue;
     }
     if (ch === ';' || ch === '|' || ch === '&') {
       // `&>` and `&>>` redirect both streams; every other `&` ends a command.
       if (ch === '&' && command[i + 1] === '>') {
         endWord(i);
+        const start = i;
         i += command[i + 2] === '>' ? 2 : 1;
         redirectTarget = true;
+        redirectKind = 'file';
+        redirectOperator = command.slice(start, i + 1);
         redirected = true;
         continue;
       }
       const list = command[i + 1] === ch && ch !== ';';
       const pipe = ch === '|' && !list;
       // A piped or backgrounded command may run in a subshell, and the command after `&&`, `||` or `|` may not run.
-      endSegment(i, pipe || (ch === '&' && !list));
+      endSegment(i, pipe || (ch === '&' && !list), pipe);
+      if (pipe) pipedIn = true;
       if (pipe || list) chained = true;
       guard = list && guardable ? (ch === '&' ? '&&' : '||') : undefined;
       if (list || (ch === '|' && command[i + 1] === '&')) i++;
@@ -2892,7 +4887,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     if (ch === '(' && inWord && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(command.slice(wordStart, i))) {
       // An array assignment: its elements are data, but the substitutions among them run.
       const end = closingParen(command, i, true);
-      if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
       const elements = parseShellStructure(command.slice(i + 1, end), depth + 1);
       if (elements.unparsable) unparsable = true;
       for (const element of elements.segments) substitutions.push(...element.substitutions);
@@ -2915,7 +4910,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (command[i + 1] === '(') {
         endWord(i);
         const end = closingParen(command, i + 1, true);
-        if (end < 0) return { segments, loops, subshells, branches, unparsable: true };
+        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
         sub(command.slice(i + 2, end));
         if (redirectTarget) {
           redirectTarget = false;
@@ -2927,30 +4922,38 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         continue;
       }
       // A file descriptor number written right before the operator belongs to it, not to the words.
+      let descriptor = '';
       if (inWord && !computed && /^\d+$/.test(value) && command.slice(wordStart, i) === value) {
+        descriptor = value;
         inWord = false;
         value = '';
+        patternText = '';
         parts = [];
       } else {
         endWord(i);
       }
       redirected = true;
+      const start = i;
       if (ch === '<' && command[i + 1] === '<' && command[i + 2] === '<') {
         i += 2;
         redirectTarget = true;
+        redirectKind = 'string';
+        redirectOperator = `${descriptor}<<<`;
         continue;
       }
       if (ch === '<' && command[i + 1] === '<') {
         const stripTabs = command[i + 2] === '-';
         i += stripTabs ? 2 : 1;
         const word = heredocDelimiter(command.slice(i + 1));
-        if (!word) return { segments, loops, subshells, branches, unparsable: true };
-        heredocs.push({ delimiter: word.delimiter, stripTabs, quoted: word.quoted, owner: substitutions });
+        if (!word) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        heredocs.push({ delimiter: word.delimiter, stripTabs, quoted: word.quoted, operator: `${descriptor}<<${stripTabs ? '-' : ''}`, owner: substitutions, into: heredocBodies });
         i += word.length;
         continue;
       }
       while (command[i + 1] === '>' || command[i + 1] === '|' || command[i + 1] === '&' || command[i + 1] === '<') i++;
       redirectTarget = true;
+      redirectKind = 'file';
+      redirectOperator = `${descriptor}${command.slice(start, i + 1)}`;
       continue;
     }
     if (ch === '~') {
@@ -2961,9 +4964,18 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       const assigning = assigned !== undefined && (assigned === before || (command[i - 1] === ':' && plainAt === i - 1));
       if (!inWord || assigning) {
         startWord(i);
+        const dirstack = (assigning ? /^~([+-]?\d+|[+-])(?=[\s/:;&|()<>]|$)/ : /^~([+-]?\d+|[+-])(?=[\s/;&|()<>]|$)/).exec(command.slice(i, i + 24));
         if (/^(?:[\s/;&|()<>]|$)/.test(command[i + 1] ?? '') || (assigning && command[i + 1] === ':')) {
           computed = true;
+          patternText += '~';
           parts?.push({ tilde: true });
+        } else if (dirstack !== null) {
+          // the shell's folder, its previous one, or a directory stack entry
+          computed = true;
+          parts = undefined;
+          patternText += `\${${dirstack[1] === '+' ? 'PWD' : dirstack[1] === '-' ? 'OLDPWD' : 'DIRSTACK'}}`;
+          value += dirstack[0];
+          i += dirstack[0].length - 1;
         } else {
           opaque();
           append(ch);
@@ -2977,9 +4989,9 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     else if (brace === 'open' && (ch === ',' || (ch === '.' && plainAt === i - 1 && command[i - 1] === '.'))) brace = 'separated';
     else if (ch === '}' && brace === 'separated') pattern = true;
     plainAt = i;
-    append(ch);
+    append(ch, true);
   }
   endSegment(command.length);
   if (heredocs.length > 0 || compounds.length > 0) unparsable = true;
-  return { segments, loops, subshells, branches, unparsable };
+  return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable };
 }

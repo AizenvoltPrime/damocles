@@ -36,6 +36,7 @@ node_modules/**
 !node_modules/@earendil-works/pi-coding-agent/node_modules/**/LICENSE-MIT
 !node_modules/@earendil-works/pi-coding-agent/node_modules/**/LICENSE.md
 !node_modules/@earendil-works/pi-coding-agent/node_modules/**/license
+!node_modules/@earendil-works/pi-coding-agent/schemas/models.schema.json
 !node_modules/@earendil-works/pi-mcp/**/*.js
 !node_modules/@earendil-works/pi-mcp/**/*.json
 !node_modules/@earendil-works/pi-mcp/**/modelcontextprotocol-typescript-sdk.txt

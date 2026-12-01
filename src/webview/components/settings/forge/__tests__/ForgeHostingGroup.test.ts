@@ -661,6 +661,52 @@ describe('Git hosting group: server form', () => {
     expect(byTestId('forge-server-outcome')!.textContent?.trim()).toBe('Added gitlab.indigital.gr.');
   });
 
+  describe('unsaved edits', () => {
+    beforeEach(() => document.documentElement.setAttribute('data-reduced-motion', ''));
+    afterEach(() => document.documentElement.removeAttribute('data-reduced-motion'));
+    const question = (): HTMLElement | null => byTestId('settings-leave-question');
+
+    it('asks before Add server closes a form with typed fields, and Discard closes it unsent', async () => {
+      await open();
+      await receive({ type: 'forgeAccountsChanged', state: forgeState() });
+      const addServer = button('Add server', byTestId('settings-row-forge-add-server')!)!;
+      await click(addServer);
+      await fill(byLabel('Server URL'), 'https://gitlab.example.com');
+      await click(addServer);
+      expect(question()?.textContent).toContain('Save your changes to the new server?');
+      await click(byTestId('settings-leave-keep', question()!)!);
+      expect(byTestId('forge-server-form')).not.toBeNull();
+      await click(addServer);
+      await click(byTestId('settings-leave-discard', question()!)!);
+      expect(byTestId('forge-server-form')).toBeNull();
+      expect(sent('forgeAddServer')).toEqual([]);
+    });
+
+    it('closes an untouched form without asking', async () => {
+      await open();
+      await receive({ type: 'forgeAccountsChanged', state: forgeState() });
+      await click(button('Edit server: gitlab.indigital.gr'));
+      await click(button('Edit server: gitlab.indigital.gr'));
+      expect(question()).toBeNull();
+      expect(byTestId('forge-server-form')).toBeNull();
+    });
+
+    it('asks before Settings closes over an edited server, and Save submits it and closes once core saved it', async () => {
+      const wrapper = await open();
+      await receive({ type: 'forgeAccountsChanged', state: forgeState() });
+      await click(button('Edit server: gitlab.indigital.gr'));
+      await fill(byLabel('OAuth app client id (optional)'), 'indigital-app-2');
+      await click(button('Close (Esc)'));
+      expect(question()?.textContent).toContain('Save your changes to gitlab.indigital.gr?');
+      await click(byTestId('settings-leave-save', question()!)!);
+      const edit = sent('forgeEditServer')[0]!;
+      expect(edit).toMatchObject({ serverId: 'gitlab.indigital.gr', clientId: 'indigital-app-2' });
+      expect(wrapper.emitted('closed')).toBeUndefined();
+      await receive({ type: 'forgeServerFormResult', requestId: edit.requestId, ok: true, serverId: 'gitlab.indigital.gr' });
+      expect(wrapper.emitted('closed')).toHaveLength(1);
+    });
+  });
+
   it('leaves the web host of a path-prefixed server out of Other git hosts', async () => {
     await open();
     const prefixed: ForgeServerSummary = { ...INDIGITAL, id: 'example.com/gitlab', host: 'example.com/gitlab', baseUrl: 'https://example.com/gitlab', gitHosts: ['example.com', 'git.example.com'] };

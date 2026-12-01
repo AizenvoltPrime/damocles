@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import { rgPath } from '@vscode/ripgrep';
-import type { PiCodingAgentModule } from '../../pi-loader';
-import { createFindTool, createGrepTool } from '../search-tools';
+import { initPiLoader, type PiCodingAgentModule } from '../../pi-loader';
+import { createFindTool, createGrepTool, type ReadRuleFilter } from '../search-tools';
 import { processLauncher } from '../../../process-launcher';
 import { createWalkHost, installWalkHost, startWalkChild, type WalkHost } from '../../../search-walk';
 import { buildWalkChild } from '../../../../__mocks__/built-walk-child';
@@ -13,7 +13,7 @@ import { buildWalkChild } from '../../../../__mocks__/built-walk-child';
 // Grep and Glob list through the walk process: every walk of theirs starts or reuses the built dist/walk-child.js, none runs here.
 
 const pi = (await import('@earendil-works/pi-coding-agent')) as unknown as PiCodingAgentModule;
-const noReadRules = (): Promise<(filePath: string) => boolean> => Promise.resolve(() => false);
+const noReadRules: ReadRuleFilter = () => Promise.resolve(() => Promise.resolve(async () => false));
 const noHosts = (): Promise<ReadonlySet<string>> => Promise.resolve(new Set());
 
 let root: string;
@@ -35,6 +35,8 @@ function text(result: AgentToolResult<unknown>): string {
 }
 
 beforeAll(async () => {
+  // a search leaves out the credentials the control files name, whose list reads pi's bin folder from pi
+  await initPiLoader();
   root = mkdtempSync(join(tmpdir(), 'damocles-search-process-'));
   write('.gitignore', 'ignored.ts\n');
   write('src/app.ts', 'const a = "needle";\n');

@@ -28,6 +28,23 @@ describe('providerLogoSvg', () => {
     expect(hasProviderLogo('nobody')).toBe(false);
   });
 
+  it.each(['groq', 'amazon-bedrock', 'azure', 'google-vertex', 'mistral', 'together', 'vercel-ai-gateway', 'zai', 'moonshotai', 'xiaomi', 'qwen-token-plan'])(
+    'gives pi\'s provider %s its vendored logo, every gradient filled from its own definition',
+    (provider) => {
+      const svg = providerLogoSvg(provider)!;
+      expect(svg).toMatch(/^<svg aria-hidden="true" focusable="false" /);
+      expect(svg).not.toContain('<title>');
+      expect(new Set(references(svg))).toEqual(new Set(ids(svg)));
+    },
+  );
+
+  it('renumbers each of Azure\'s three gradients per rendered logo', () => {
+    const first = providerLogoSvg('azure')!;
+    const second = providerLogoSvg('azure')!;
+    expect(ids(first)).toHaveLength(3);
+    expect(ids(second).some((id) => ids(first).includes(id))).toBe(false);
+  });
+
   it.each(['kimi-coding', 'meta', 'github-copilot'])('gives %s a logo with no gradient ids', (provider) => {
     const svg = providerLogoSvg(provider)!;
     expect(svg).toMatch(/^<svg aria-hidden="true" focusable="false" /);

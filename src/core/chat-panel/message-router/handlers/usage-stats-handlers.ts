@@ -13,6 +13,7 @@ import { catalogEntryOfPiModel, modelLabel } from "../../../../shared/model-vend
 import { log } from "../../../logger";
 import { errorTextOf, l } from "../../../l10n";
 import type { LocalizedText } from "../../../../shared/localized-text";
+import type { ModelInfo } from "../../../../shared/types/settings";
 import type { UsageStatsModel } from "../../../usage-stats";
 
 type Parsed<T> = { value: T } | { error: string };
@@ -84,16 +85,20 @@ export function parseUsageStatsQuery(value: unknown): Parsed<UsageStatsQuery> {
 
 /**
  * Registry rates and labels keyed `provider/id`; pi's `model.cost.input` is USD per million tokens. A catalog model is
- * labelled as the settings lists label it, since pi names a model the same under every provider that serves it.
+ * labelled as the settings lists label it, since pi names a model the same under every provider that serves it, and a user
+ * model by the name its pickers show. A key no registry model has keeps its raw value.
  */
 async function registryModels(): Promise<UsageStatsModel[]> {
   const runtime = PiRuntime.get();
   await runtime.init();
   const modelRuntime = runtime.modelRuntime;
   if (!modelRuntime) throw new Error("pi model registry is unavailable");
+  const userModels = new Map<string, ModelInfo>();
+  for (const user of runtime.userModelInfos()) if (!userModels.has(user.value)) userModels.set(user.value, user);
   return modelRuntime.getModels().map((model) => {
-    const info = catalogEntryOfPiModel(model.provider, model.id);
-    return { key: `${model.provider}/${model.id}`, label: info ? modelLabel(info) : model.name, inputRatePerToken: model.cost.input / 1e6 };
+    const key = `${model.provider}/${model.id}`;
+    const info = catalogEntryOfPiModel(model.provider, model.id) ?? userModels.get(key);
+    return { key, label: info ? modelLabel(info) : model.name, inputRatePerToken: model.cost.input / 1e6 };
   });
 }
 

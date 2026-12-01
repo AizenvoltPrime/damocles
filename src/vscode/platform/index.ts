@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { Platform } from '../../platform/platform';
+import { nodeTreeWatchers } from '../../core/link-index/node-tree-watch';
 import { log } from '../../core/logger';
 import { LocalServedRoots } from '../../core/served-pages/local-served-roots';
 import { VSCODE_HOST_CAPABILITIES } from '../../shared/types/messages';
@@ -43,9 +44,14 @@ export function createVsCodePlatform(context: vscode.ExtensionContext): Platform
     trust,
     workspaceFolders: createVsCodeWorkspaceFolders(),
     fileWatchers: createVsCodeFileWatcherFactory(),
+    // VS Code's own watcher leaves out what files.watcherExclude names and reports no overflow
+    treeWatchers: nodeTreeWatchers((line) => log('%s', line)),
     confinement: createVsCodeFileConfinement(),
     notifications: createVsCodeNotificationService(),
-    paths: createVsCodeAppPaths(context.extensionUri.fsPath),
+    paths: createVsCodeAppPaths(context.extensionUri.fsPath, {
+      globalStorage: context.globalStorageUri.fsPath,
+      workspaceFile: () => (vscode.workspace.workspaceFile?.scheme === 'file' ? vscode.workspace.workspaceFile.fsPath : undefined),
+    }, context.extensionMode === vscode.ExtensionMode.Production),
     appInfo: createVsCodeAppInfo(context),
     localization: createVsCodeLocalizationService(),
     clipboard: createVsCodeClipboardService(),

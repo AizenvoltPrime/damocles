@@ -22,6 +22,11 @@ const H = vi.hoisted(() => {
     settleCredentialWrites: vi.fn(async (): Promise<void> => undefined),
     stream: vi.fn(),
     streamSimple: vi.fn(),
+    streamDeferred: vi.fn(),
+    fetchDeferred: vi.fn(),
+    cancelDeferred: vi.fn(),
+    generateImages: vi.fn(),
+    classify: vi.fn(),
   };
   const packageManagerOptions: unknown[] = [];
   const fakePi = {
@@ -566,6 +571,26 @@ describe('PiRuntime.init lifecycle', () => {
     expect([PiRuntime.observesSecrets, PiRuntime.observesOpenAIKey, fake.fileWatchers.watchers.filter((w) => !w.disposed).length]).toEqual([false, false, 0]);
   });
 
+  it('installs no models.json watcher when it is disposed while init applies the user models', async () => {
+    const applying = held();
+    const internals = PiRuntime.prototype as unknown as { _userModelsApplied(): Promise<void> };
+    const apply = internals._userModelsApplied;
+    const step = vi.spyOn(internals, '_userModelsApplied').mockImplementationOnce(async function (this: unknown) {
+      await applying.promise;
+      return apply.call(this);
+    });
+    const runtime = PiRuntime.get('/agent');
+    const init = runtime.init();
+    await vi.waitFor(() => expect(step).toHaveBeenCalled());
+
+    const disposed = runtime.dispose();
+    applying.release();
+
+    await expect(init).rejects.toThrow(/disposed/);
+    await disposed;
+    expect([PiRuntime.observesSecrets, fake.fileWatchers.watchers.filter((w) => !w.disposed).length]).toEqual([false, 0]);
+  });
+
   it('publishes nothing for the key sync at init that a dispose overtook, though its read found a key the record missed', async () => {
     fake = installFakePlatform({ secrets: { 'damocles.openai.apiKey': 'sk-saved' } });
     // the runtime's first read fails, so its record holds no key
@@ -739,6 +764,61 @@ describe('PiRuntime.init lifecycle', () => {
       expect([resets.mock.calls.length, published.count()]).toEqual([0, 0]);
       expect(lines.filter((line) => line.includes('[PiRuntime]'))).toEqual([]);
     } finally {
+      published.stop();
+    }
+  });
+
+  // main sends each new core its saved hosts at once, and reads the models source again at each notice
+  it('tells the user models listeners of a saved-host list only when it changed, so a core\'s first empty list tells none', () => {
+    const runtime = PiRuntime.get('/agent');
+    const heard = vi.fn();
+    const stop = PiRuntime.onUserModelsChange(heard);
+    try {
+      runtime.setModelHosts([]);
+      expect(heard).not.toHaveBeenCalled();
+      runtime.setModelHosts([{ id: 'h1', name: 'Box', connected: true }]);
+      runtime.setModelHosts([{ id: 'h1', name: 'Box', connected: true }]);
+      expect(heard).toHaveBeenCalledTimes(1);
+      runtime.setModelHosts([{ id: 'h1', name: 'Box', connected: false }]);
+      expect(heard).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    ['while init runs', true],
+    ['after init', false],
+  ] as const)('publishes no user models change once its dispose started %s', async (_when, initRunning) => {
+    const create = held();
+    if (initRunning) {
+      H.fakePi.ModelRuntime.create.mockClear();
+      H.fakePi.ModelRuntime.create.mockImplementationOnce(async () => {
+        await create.promise;
+        return H.modelRuntime;
+      });
+    }
+    const runtime = PiRuntime.get('/agent');
+    const init = runtime.init();
+    if (initRunning) await vi.waitFor(() => expect(H.fakePi.ModelRuntime.create).toHaveBeenCalled());
+    else await init;
+    const heard = vi.fn();
+    const published = publications();
+    const stop = PiRuntime.onUserModelsChange(heard);
+    try {
+      const disposed = runtime.dispose();
+      runtime.setModelHosts([{ id: 'h1', name: 'Box', connected: true }]);
+      runtime.setHostModelVerdicts('h1', { definitions: {}, builtins: {} });
+      create.release();
+      if (initRunning) await expect(init).rejects.toThrow(/disposed/);
+      await disposed;
+      runtime.setModelHosts([]);
+      runtime.setHostModelVerdicts('h1', undefined);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect([heard.mock.calls.length, published.count()]).toEqual([0, 0]);
+    } finally {
+      stop();
       published.stop();
     }
   });
@@ -1309,7 +1389,7 @@ describe('PiRuntime.init lifecycle', () => {
     expect(watchers.filter((w) => w.base === null)).toEqual([]);
 
     // Hooks watch hooks.json in DAMOCLES_HOME_DIR on their own; this is about the asset and instructions watchers.
-    const userAnchored = watchers.filter((w) => !w.base!.startsWith(cwd) && w.glob !== 'hooks.json' && w.glob !== 'auth.json');
+    const userAnchored = watchers.filter((w) => !w.base!.startsWith(cwd) && w.glob !== 'hooks.json' && w.glob !== 'auth.json' && w.glob !== 'models.json' && w.glob !== 'models.damocles.json');
     expect(userAnchored.length).toBeGreaterThan(0);
     for (const w of userAnchored) {
       expect(w.base!.startsWith(H.home)).toBe(true);

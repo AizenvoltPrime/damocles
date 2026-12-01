@@ -24,6 +24,7 @@ beforeEach(() => {
     onHostNames: () => () => undefined,
     getOffline: () => undefined,
     hostAction: () => undefined,
+    connectHost: async () => ({ ok: true }),
     getConnection: () => current,
     onConnection: (next) => {
       listener = next;

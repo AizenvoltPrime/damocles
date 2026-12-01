@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
@@ -8,6 +7,8 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { FindOperations, FindToolDetails, GrepToolDetails, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { AnyToolDefinition } from './any-tool-definition';
 import type { PiCodingAgentModule } from '../pi-loader';
+import { credentialExclusions } from '../../control-files';
+import { opensElsewhere } from '../../canonical-path';
 import { ALL_IGNORE_FILES, batchLineBudget, decodeRgText, runRg, runWalkedRg, walkHost, type RgLineEvent, type RgRunEnd, type WalkStream } from '../../search-walk';
 
 /**
@@ -19,12 +20,19 @@ export type ResolveRgPath = () => Promise<string>;
 
 
 /**
- * Per call, whether a `Read` deny or ask rule covers a file (`PermissionHandler.readRuleFilter`). The gate
- * blocks or asks for a search rooted at a covered path; a search rooted above one leaves its files out.
+ * Per search root, whether a `Read` deny or ask rule covers a file the walk found below it, which lists no link
+ * (`EvaluatorManager.readRuleFilter`); no file system call runs on the calling thread.
  */
-export type ReadRuleFilter = () => Promise<(filePath: string) => boolean>;
+export type ReadRuleCover = (root: string) => Promise<(file: string) => Promise<boolean>>;
+
+/**
+ * Per call, the `Read` deny and ask rules' cover (`PermissionHandler.readRuleFilter`). The gate blocks or asks for a search
+ * rooted at a covered path; a search rooted above one leaves its files out.
+ */
+export type ReadRuleFilter = () => Promise<ReadRuleCover>;
 
 const LEFT_OUT_NOTICE = 'Some files were left out because a Read rule in the user\'s permission settings covers them';
+const OPENED_ELSEWHERE_NOTICE = 'Some files were left out because Windows programs open their names as other files or devices (a name ending in a dot or a space, or a device name such as NUL)';
 
 /** Every parameter `runGrep` handles; a pi schema with any other fails `search-tools.test.ts`. */
 export const GREP_PARAMETER_NAMES = ['pattern', 'path', 'glob', 'ignoreCase', 'literal', 'context', 'limit'] as const;
@@ -77,9 +85,9 @@ export function readPathCandidates(resolved: string): string[] {
   return [...new Set([resolved, resolved.replace(/ (AM|PM)\./gi, '\u202F$1.'), nfd, resolved.replace(/'/g, '\u2019'), nfd.replace(/'/g, '\u2019')])];
 }
 
-/** pi's `resolveReadPath`, for the evaluator's synchronous rule match; a tool resolves with `resolveReadPathAsync`. */
-export function resolveReadPath(resolved: string): string {
-  return readPathCandidates(resolved).find((candidate) => existsSync(candidate)) ?? resolved;
+/** pi's `resolveReadPath`, for the evaluator's synchronous rule match over `exists` (`PathQueries.exists`); a tool resolves with `resolveReadPathAsync`. */
+export function resolveReadPath(resolved: string, exists: (candidate: string) => boolean): string {
+  return readPathCandidates(resolved).find((candidate) => exists(candidate)) ?? resolved;
 }
 
 /** pi's `resolveReadPathAsync`: `resolveReadPath` off the host thread, since a candidate on a share can block until SMB times out. */
@@ -107,21 +115,11 @@ async function runGrep(
   cwd: string,
   params: GrepParams,
   signal: AbortSignal | undefined,
-  covered: (filePath: string) => boolean,
+  readRules: ReadRuleCover,
   allowedHosts: () => Promise<ReadonlySet<string>>,
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; details: GrepToolDetails | undefined }> {
   const { pattern, path: searchDir, glob, ignoreCase, literal, context, limit } = params;
   const searchPath = resolveToCwd(searchDir || '.', cwd);
-  const coveredFiles = new Map<string, boolean>();
-  let leftOut = false;
-  const isCovered = (filePath: string): boolean => {
-    let value = coveredFiles.get(filePath);
-    if (value === undefined) {
-      value = covered(path.resolve(searchPath, filePath));
-      coveredFiles.set(filePath, value);
-    }
-    return value;
-  };
   let isDirectory: boolean;
   try {
     isDirectory = (await stat(searchPath)).isDirectory();
@@ -129,6 +127,38 @@ async function runGrep(
     throw new Error(`Path not found: ${searchPath}`);
   }
   if (signal?.aborted) throw aborted();
+  // rg would read another file, or a folder's files from another folder, under the names Node gave
+  if (opensElsewhere(searchPath)) return { content: [{ type: 'text', text: `No matches found\n\n[${OPENED_ELSEWHERE_NOTICE}]` }], details: undefined };
+  const root = isDirectory ? searchPath : path.dirname(searchPath);
+  const credentials = await credentialExclusions(root, cwd);
+  if (signal?.aborted) throw aborted();
+  // A credential's matches (a hard link to one's included) are dropped with no notice, which would tell whether it matched.
+  if (!isDirectory && await credentials.hardLinked(searchPath)) return { content: [{ type: 'text', text: 'No matches found' }], details: undefined };
+  const readCovers = await readRules(searchPath);
+  if (signal?.aborted) throw aborted();
+  // each file's Read rules are settled before its events show (`admit`), so `isCovered` stays synchronous
+  const readCovered = new Map<string, boolean>();
+  const settleRead = async (filePath: string): Promise<void> => {
+    if (!readCovered.has(filePath)) readCovered.set(filePath, await readCovers(path.resolve(searchPath, filePath)));
+  };
+  const coveredFiles = new Map<string, boolean>();
+  let leftOut = false;
+  let openedElsewhere = false;
+  const credentialFiles = new Set<string>();
+  const isCovered = (filePath: string): boolean => {
+    let value = coveredFiles.get(filePath);
+    if (value === undefined) {
+      const absolute = path.resolve(searchPath, filePath);
+      const credential = credentials.covers(path.relative(root, absolute));
+      value = credential || (readCovered.get(filePath) ?? true);
+      coveredFiles.set(filePath, value);
+      if (credential) credentialFiles.add(filePath);
+    }
+    return value;
+  };
+  const noteLeftOut = (filePath: string): void => {
+    if (!credentialFiles.has(filePath)) leftOut = true;
+  };
   // Clamped as pi 1.5.2 does (`dist/core/tools/grep.js:77-78`), so String() never gives exponent notation, which rg rejects.
   const contextValue = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
   const effectiveLimit = Math.max(1, Math.floor(limit ?? GREP_DEFAULT_LIMIT));
@@ -179,7 +209,7 @@ async function runGrep(
     const lineNumber = event.data?.line_number;
     if (!filePath || typeof lineNumber !== 'number') return;
     if (isCovered(filePath)) {
-      if (!limitHit) leftOut = true;
+      if (!limitHit) noteLeftOut(filePath);
       return;
     }
     const lineText = decodeRgText(event.data?.lines);
@@ -202,24 +232,27 @@ async function runGrep(
   };
 
   // rg exits 2 after a search that could not read some files, naming each on stderr: Grep keeps the matches and names those files
-  const unreadable: string[] = [];
-  let unreadableMore = false;
+  const unreadableNames: string[] = [];
   const runEnded = ({ code, stderr, summary }: RgRunEnd): Error | undefined => {
     if (code === 0 || code === 1) return undefined;
     // no summary: rg searched nothing (a regex it refused), which fails Grep as it fails pi's grep
     if (code !== 2 || !summary) return new Error(stderr || `ripgrep exited with code ${code}`);
     for (const line of stderr.split(/\r?\n/)) {
       const name = UNREADABLE_LINE.exec(line)?.[1];
-      if (name === undefined) continue;
-      if (isCovered(name)) leftOut = true;
-      else if (unreadable.length < MAX_UNREADABLE_NAMED) unreadable.push(formatPath(name).slice(0, MAX_UNREADABLE_NAME_CHARS));
-      else unreadableMore = true;
+      if (name !== undefined) unreadableNames.push(name);
     }
     return undefined;
+  };
+  // a walked file is checked for a hard link to a credential before rg's events for it show
+  const admit = async (filePath: string): Promise<boolean> => {
+    await settleRead(filePath);
+    return !(await credentials.hardLinked(path.resolve(searchPath, filePath)));
   };
 
   const engine = { rgPath, signal, onEvent, done: () => done, runEnded };
   if (!isDirectory) {
+    // rg names the file as its command line does
+    await settleRead(searchPath);
     // --no-config, as in pi's grep: a RIPGREP_CONFIG_PATH file must not change what the tool's options mean; a file named on
     // rg's command line is searched whatever --glob says
     await runRg({ ...engine, args: ['--no-config', ...flags, ...(globLine ? ['--glob', globLine] : []), '--', pattern, searchPath] });
@@ -231,18 +264,33 @@ async function runGrep(
       flags,
       pattern,
       batches: async function* (listing) {
-        walk = walkHost().walk({ root: searchPath, requireGit: true, ignore: ALL_IGNORE_FILES, gitFolders: 'skip', overrides: globLine ? [globLine] : [], allowedHosts: await walkHosts(allowedHosts), lineBudget: Math.max(1, batchLineBudget(rgPath, flags, pattern)) }, listing);
-        yield* walk;
+        walk = walkHost().walk({ root: searchPath, requireGit: true, ignore: ALL_IGNORE_FILES, gitFolders: 'skip', overrides: [...(globLine ? [globLine] : []), ...credentials.overrides], allowedHosts: await walkHosts(allowedHosts), lineBudget: Math.max(1, batchLineBudget(rgPath, flags, pattern)) }, listing);
+        for await (const batch of walk) {
+          const opened = batch.filter((file) => !opensElsewhere(file));
+          if (opened.length < batch.length) openedElsewhere = true;
+          // rg given no file searches its working folder
+          if (opened.length > 0) yield opened;
+        }
       },
       // once the hold would end the search or outgrow the output cap
       mustRelease: (held) => matchCount + held.matches > effectiveLimit || held.bytes > pi.DEFAULT_MAX_BYTES,
+      admit,
     });
     if (!done && walk !== undefined && walk.errors.length > 0) throw new Error(walk.errors.join('\n'));
+  }
+  const unreadable: string[] = [];
+  let unreadableMore = false;
+  for (const name of unreadableNames) {
+    await settleRead(name);
+    if (isCovered(name)) noteLeftOut(name);
+    else if (unreadableMore || !(await admit(name))) continue;
+    else if (unreadable.length < MAX_UNREADABLE_NAMED) unreadable.push(formatPath(name).slice(0, MAX_UNREADABLE_NAME_CHARS));
+    else unreadableMore = true;
   }
   const unreadableNotice = unreadable.length === 0 ? undefined : `ripgrep could not read ${unreadable.join(', ')}${unreadableMore ? ' and other files' : ''}`;
 
   if (matchCount === 0) {
-    const notices = [...(unreadableNotice ? [unreadableNotice] : []), ...(leftOut ? [LEFT_OUT_NOTICE] : [])];
+    const notices = [...(unreadableNotice ? [unreadableNotice] : []), ...(leftOut ? [LEFT_OUT_NOTICE] : []), ...(openedElsewhere ? [OPENED_ELSEWHERE_NOTICE] : [])];
     return { content: [{ type: 'text', text: notices.length > 0 ? `No matches found\n\n[${notices.join('. ')}]` : 'No matches found' }], details: undefined };
   }
 
@@ -262,6 +310,7 @@ async function runGrep(
   }
   if (unreadableNotice) notices.push(unreadableNotice);
   if (leftOut) notices.push(LEFT_OUT_NOTICE);
+  if (openedElsewhere) notices.push(OPENED_ELSEWHERE_NOTICE);
   if (linesTruncated) {
     notices.push(`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`);
     details.linesTruncated = true;
@@ -345,16 +394,25 @@ async function listMatchingPaths(
   searchPath: string,
   options: { ignore: string[]; limit: number },
   signal: AbortSignal | undefined,
-  covered: (filePath: string) => boolean,
-  onLeftOut: () => void,
+  readRules: ReadRuleCover,
+  onLeftOut: (notice: string) => void,
   allowedHosts: () => Promise<ReadonlySet<string>>,
+  cwd: string,
 ): Promise<string[]> {
   if (!(await stat(searchPath)).isDirectory()) throw new Error(`Search path is not a directory: ${searchPath}`);
   if (options.limit <= 0) return [];
   if (signal?.aborted) throw aborted();
+  // a name another program opens as another file is never handed on
+  if (opensElsewhere(searchPath)) {
+    onLeftOut(OPENED_ELSEWHERE_NOTICE);
+    return [];
+  }
   // fd applies .gitignore outside a repository only with --no-require-git, and pi passes it there ('insideRepo'). pi's
   // node_modules and .git excludes match the path below the search root, so a root inside either still lists.
-  const walk = walkHost().walk({ root: searchPath, requireGit: 'insideRepo', ignore: ALL_IGNORE_FILES, gitFolders: 'skip', overrides: options.ignore.map((glob) => `!${glob}`), allowedHosts: await walkHosts(allowedHosts) }, signal);
+  // a credential below the root is never listed
+  const [credentials, covered] = await Promise.all([credentialExclusions(searchPath, cwd), readRules(searchPath)]);
+  if (signal?.aborted) throw aborted();
+  const walk = walkHost().walk({ root: searchPath, requireGit: 'insideRepo', ignore: ALL_IGNORE_FILES, gitFolders: 'skip', overrides: [...options.ignore.map((glob) => `!${glob}`), ...credentials.overrides], allowedHosts: await walkHosts(allowedHosts) }, signal);
   const matches = fdGlobMatcher(pattern);
   const seenDirectories = new Set<string>();
   const results: string[] = [];
@@ -366,6 +424,11 @@ async function listMatchingPaths(
     listedAny = true;
     for (const listed of batch) {
       const entry = path.sep === '/' ? listed : listed.replaceAll('/', path.sep);
+      if (credentials.covers(entry)) continue;
+      if (opensElsewhere(entry)) {
+        onLeftOut(OPENED_ELSEWHERE_NOTICE);
+        continue;
+      }
       const file = path.join(searchPath, entry);
       const relative = path.dirname(entry);
       if (relative !== '.') {
@@ -378,7 +441,7 @@ async function listMatchingPaths(
         }
       }
       if (matches(file)) {
-        if (covered(file)) onLeftOut();
+        if (await covered(file)) onLeftOut(LEFT_OUT_NOTICE);
         else add(file);
       }
       if (results.length >= options.limit) break listing;
@@ -391,13 +454,14 @@ async function listMatchingPaths(
 
 function walkFindOperations(
   signal: AbortSignal | undefined,
-  covered: (filePath: string) => boolean,
-  onLeftOut: () => void,
+  readRules: ReadRuleCover,
+  onLeftOut: (notice: string) => void,
   allowedHosts: () => Promise<ReadonlySet<string>>,
+  cwd: string,
 ): FindOperations {
   return {
     exists,
-    glob: (pattern, searchPath, options) => listMatchingPaths(pattern, searchPath, options, signal, covered, onLeftOut, allowedHosts),
+    glob: (pattern, searchPath, options) => listMatchingPaths(pattern, searchPath, options, signal, readRules, onLeftOut, allowedHosts, cwd),
   };
 }
 
@@ -419,12 +483,13 @@ export function createFindTool(pi: PiCodingAgentModule, cwd: string, readRuleFil
   return {
     ...metadata,
     execute: async (toolCallId, params, signal, onUpdate, ctx) => {
-      let leftOut = false;
-      const operations = walkFindOperations(signal, await readRuleFilter(), () => { leftOut = true; }, allowedNetworkHosts);
+      const leftOut = new Set<string>();
+      const operations = walkFindOperations(signal, await readRuleFilter(), (notice) => { leftOut.add(notice); }, allowedNetworkHosts, ctx?.cwd || cwd);
       const find: AnyToolDefinition = pi.createFindToolDefinition(cwd, { operations });
       const result = withLimitHint(await find.execute(toolCallId, params, signal, onUpdate, ctx));
-      if (!leftOut) return result;
-      return { ...result, content: [...result.content, { type: 'text', text: `\n\n[${LEFT_OUT_NOTICE}]` }] };
+      if (leftOut.size === 0) return result;
+      const notices = [LEFT_OUT_NOTICE, OPENED_ELSEWHERE_NOTICE].filter((notice) => leftOut.has(notice));
+      return { ...result, content: [...result.content, { type: 'text', text: `\n\n[${notices.join('. ')}]` }] };
     },
   };
 }

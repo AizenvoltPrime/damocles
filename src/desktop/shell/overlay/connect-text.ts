@@ -18,20 +18,7 @@ export function distroDetail(name: string, wsl: { readonly distro: string; reado
   return [...(name === wsl.distro ? [] : [wsl.distro]), wslVersionName(wsl.version)].join(' · ');
 }
 
-/** A failure main reported as a code, in the user's language; name is this computer's name for the host. */
-export function failureText(failure: ConnectFailure, name: string, t: Translate): string {
-  return t(`remote.failure.${failureKey(failure)}`, { ...failure.params, name });
-}
-
-// A code whose reason changes what the user should do has its own text.
-function failureKey(failure: ConnectFailure): string {
-  const reason = failure.params.reason;
-  if (failure.code === 'noexec' && reason === 'notWritable') return 'noexecNotWritable';
-  if (failure.code === 'downloadAndUploadFailed' && reason === 'unpublished') return 'downloadAndUploadFailed_unpublished';
-  if (failure.code === 'unknown' && (reason === 'sshMissing' || reason === 'noPackage' || reason === 'wslExited')) return `unknown_${reason}`;
-  if (failure.code === 'permissionDenied' && typeof failure.params.hop === 'string') return 'permissionDenied_hop';
-  return failure.code;
-}
+export { failureMessage, failureText } from '../../../shared/connect-failure';
 
 /** The text of a "+ New host" entry main refused, by its reason; a destination's failed part (host, user, port) has its own. */
 export function refusalText(refusal: { readonly refused: string; readonly reason: HostParseRefusal }, t: Translate): string {

@@ -7,6 +7,7 @@ import { usePlatformBridge } from "@/composables/usePlatformBridge";
 import { useLocalizedText } from "@/composables/useLocalizedText";
 import { LogOut } from "lucide-vue-next";
 import SettingButton from "@/components/settings/controls/SettingButton.vue";
+import { useSettingsLeaveGuard } from "@/components/settings/leave-guard";
 
 type Mode = "none" | "apikey" | "allowance" | "extra";
 
@@ -26,7 +27,7 @@ const pasteField = ref<HTMLInputElement | null>(null);
 watch(
   claudeAuthMode,
   (mode) => {
-    if (mode !== "none") selected.value = mode;
+    if (mode !== null && mode !== "none") selected.value = mode;
   },
   { immediate: true },
 );
@@ -76,6 +77,20 @@ function saveApiKey() {
   postMessage({ type: "claudeSetApiKey", key });
   apiKeyInput.value = "";
 }
+
+// claudeSetApiKey has no acknowledgement: a refused key shows through claudeAuthError
+useSettingsLeaveGuard({
+  get name() {
+    return t("settingsModal.leave.names.apiKey", { provider: t("settingsModal.rows.anthropic.label") });
+  },
+  dirty: () => apiKeyInput.value.trim() !== "",
+  canSave: () => !busy.value,
+  async save() {
+    saveApiKey();
+    return apiKeyInput.value.trim() === "";
+  },
+  discard: () => (apiKeyInput.value = ""),
+});
 
 function signOut() {
   if (busy.value) return;
@@ -225,7 +240,7 @@ function signOut() {
       class="sm-field-row mt-1"
     >
       <SettingButton
-        v-if="claudeAuthMode !== 'none'"
+        v-if="claudeAuthMode !== null && claudeAuthMode !== 'none'"
         variant="danger"
         :disabled="busy"
         @click="signOut"

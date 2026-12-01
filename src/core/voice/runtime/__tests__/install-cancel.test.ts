@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakePlatform } from "../../../../__mocks__/fake-platform";
+import { REPO_ROOT } from "../../../../__mocks__/source-tree";
+import { VOICE_LOCK_DIR } from "../runtime-locks";
 
 const calls = vi.hoisted(() => ({
   smoke: vi.fn(),
@@ -37,10 +39,10 @@ describe("cancelling a repair of the installed runtime", () => {
   beforeEach(async () => {
     installFakePlatform();
     tmp = await mkdtemp(join(tmpdir(), "damocles-install-cancel-"));
-    await writeFile(join(tmp, "requirements.txt"), "");
     runtimeFile = join(tmp, "voice", "runtime", "venv", "marker");
     await mkdir(join(tmp, "voice", "runtime", "venv"), { recursive: true });
     await writeFile(runtimeFile, "installed");
+    await writeFile(join(tmp, "voice", "runtime", "venv", "pyvenv.cfg"), "version = 3.11.10\n");
   });
 
   afterEach(async () => {
@@ -50,7 +52,7 @@ describe("cancelling a repair of the installed runtime", () => {
 
   function install(signal: AbortSignal) {
     return new VoiceRuntimeInstaller(getDefaultRuntimePaths(join(tmp, "voice")), noExtractWorker, noModelsMissing).installAll({
-      requirementsFile: join(tmp, "requirements.txt"),
+      lockDir: join(REPO_ROOT, VOICE_LOCK_DIR),
       allowInstall: true,
       signal,
     });

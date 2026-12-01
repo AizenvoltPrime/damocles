@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { activeChat, nextChat } from '../../desktop/support/fixtures';
 import { seedStubModel, type HermeticHome } from '../../desktop/support/hermetic';
@@ -8,13 +10,23 @@ import { expect } from './remote';
 import { containerReachableAddress, HOST_FROM_CONTAINER, TARGET_USER, type SshdFixture } from './sshd';
 
 /**
- * The model stub as pi's `openai` provider: the target account's agent dir lists the provider with no key, and unless
- * `clientCredential` is false this computer holds its key, which the token broker supplies, and selects its model. It listens
- * where the container reaches it.
+ * This computer's route of `providers` to the stub, with no credential: a host sends this computer's credential only to its
+ * own route, never to the host's models.json address, which serves only the host's own credential.
  */
-export async function startTargetStub(home: HermeticHome, fixture: Pick<SshdFixture, 'sh'>, user: 'dev' | 'deploy' = TARGET_USER, clientCredential = true): Promise<OpenAIStub> {
+export function routeToStub(home: HermeticHome, stub: Pick<OpenAIStub, 'baseUrl'>, providers: readonly string[] = ['openai']): void {
+  const models = { providers: Object.fromEntries(providers.map((provider) => [provider, { baseUrl: stub.baseUrl }])) };
+  fs.writeFileSync(path.join(home.agentDir, 'models.json'), JSON.stringify(models, null, 2));
+}
+
+/**
+ * The model stub as pi's `openai` provider: the target account's agent dir lists the provider with no key, serving the host's
+ * own credential. This computer, by `client`: holds its key, routes to it and selects its model (`credential`), routes to it with
+ * no credential (`route`), or has neither (`none`). It listens where the container reaches it.
+ */
+export async function startTargetStub(home: HermeticHome, fixture: Pick<SshdFixture, 'sh'>, user: 'dev' | 'deploy' = TARGET_USER, client: 'credential' | 'route' | 'none' = 'credential'): Promise<OpenAIStub> {
   const stub = await startOpenAIStub({ listenAddress: await containerReachableAddress(), hostName: HOST_FROM_CONTAINER });
-  if (clientCredential) seedStubModel(home, stub.baseUrl);
+  if (client === 'credential') seedStubModel(home, stub.baseUrl);
+  if (client === 'route') routeToStub(home, stub);
   const models = {
     providers: {
       openai: {

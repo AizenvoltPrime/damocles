@@ -11,7 +11,7 @@ const chat = (id: string, title: string): Run => ({ kind: 'chat', id, projectKey
 const terminal = (id: string, title: string): Run => ({ kind: 'terminal', id, projectKey: '', title, state: 'running', providers: [] });
 
 // others: 'unknown' for a daemon that has not listed this device
-function compatible(serverVersion: string, runs: readonly Run[], others: number | 'unknown' = 0, waitsForOtherClients = true, handsOver = false, cliWaits: readonly string[] = []) {
+function compatible(serverVersion: string, runs: readonly Run[], others: number | 'unknown' = 0, waitsForOtherClients = true, handsOver = false, cliWaits: readonly string[] = [], modelRequests = 0) {
   const calls: string[] = [];
   const daemon: CompatibleDaemon = {
     serverVersion,
@@ -22,6 +22,7 @@ function compatible(serverVersion: string, runs: readonly Run[], others: number 
     },
     listRuns: async () => runs,
     cliWaits: () => cliWaits,
+    modelRequests: () => modelRequests,
     otherDevices: () => (others === 'unknown' ? undefined : others),
     shutdownWhenIdle: async () => {
       calls.push('shutdownWhenIdle');
@@ -147,7 +148,7 @@ describe('a compatible daemon of another build', () => {
 });
 
 describe('a compatible daemon of another build that hands its terminals over', () => {
-  const handingOver = (serverVersion: string, runs: readonly Run[], others: number | 'unknown' = 0, waitsForOtherClients = true, cliWaits: readonly string[] = []) => compatible(serverVersion, runs, others, waitsForOtherClients, true, cliWaits);
+  const handingOver = (serverVersion: string, runs: readonly Run[], others: number | 'unknown' = 0, waitsForOtherClients = true, cliWaits: readonly string[] = [], modelRequests = 0) => compatible(serverVersion, runs, others, waitsForOtherClients, true, cliWaits, modelRequests);
 
   it('is replaced now through handOver while only terminals run and no other computer is connected', async () => {
     const lines: string[] = [];
@@ -162,7 +163,16 @@ describe('a compatible daemon of another build that hands its terminals over', (
     const { daemon, calls } = handingOver('3.6.9', [chat('host-1', 'Fix the parser'), terminal('term-1', 'bash')]);
     expect((await adoptCompatibleDaemon(manifest, daemon, (line) => lines.push(line))).outcome).toBe('switchWhenIdle');
     expect(calls).toEqual(['handOver idle']);
-    expect(lines).toEqual(['[update] the daemon of 3.6.9 has 1 agent runs, 0 damocles --wait requests and 0 other devices; it exits once idle, then this build of 3.7.0 starts']);
+    expect(lines).toEqual(['[update] the daemon of 3.6.9 has 1 agent runs, 0 damocles --wait requests, 0 model requests and 0 other devices; it exits once idle, then this build of 3.7.0 starts']);
+  });
+
+  // another device's chat streams from a model on this host
+  it('with only an open model request, is asked through handOver to exit once idle, never handed over now', async () => {
+    const lines: string[] = [];
+    const { daemon, calls } = handingOver('3.6.9', [terminal('term-1', 'bash')], 0, true, [], 1);
+    expect((await adoptCompatibleDaemon(manifest, daemon, (line) => lines.push(line))).outcome).toBe('switchWhenIdle');
+    expect(calls).toEqual(['handOver idle']);
+    expect(lines).toEqual(['[update] the daemon of 3.6.9 has 0 agent runs, 0 damocles --wait requests, 1 model requests and 0 other devices; it exits once idle, then this build of 3.7.0 starts']);
   });
 
   // a git commit whose message tab is open would abort
@@ -171,7 +181,7 @@ describe('a compatible daemon of another build that hands its terminals over', (
     const { daemon, calls } = handingOver('3.6.9', [terminal('term-1', 'bash')], 0, true, ['COMMIT_EDITMSG']);
     expect((await adoptCompatibleDaemon(manifest, daemon, (line) => lines.push(line))).outcome).toBe('switchWhenIdle');
     expect(calls).toEqual(['handOver idle']);
-    expect(lines).toEqual(['[update] the daemon of 3.6.9 has 0 agent runs, 1 damocles --wait requests and 0 other devices; it exits once idle, then this build of 3.7.0 starts']);
+    expect(lines).toEqual(['[update] the daemon of 3.6.9 has 0 agent runs, 1 damocles --wait requests, 0 model requests and 0 other devices; it exits once idle, then this build of 3.7.0 starts']);
     const required = handingOver('3.6.9', [], 1, true, ['COMMIT_EDITMSG']);
     expect((await adoptCompatibleDaemon({ ...manifest, requirement: { minimumServerVersion: '3.7.0', graceHours: 24 } }, required.daemon, quiet)).outcome).toBe('switchWhenIdle');
     expect(required.calls).toEqual(['handOver idle']);
@@ -191,7 +201,7 @@ describe('a compatible daemon of another build that hands its terminals over', (
       expect(calls).toEqual(['handOverIfIdle']);
       expect(lines).toEqual([
         '[update] the daemon of 3.6.9 is idle with no other device; stopping it for this build of 3.7.0 if it is still idle',
-        ...(answer === 'idle' ? ['[update] the daemon of 3.6.9 has an agent run or a damocles --wait after all; it exits once idle, then this build of 3.7.0 starts'] : []),
+        ...(answer === 'idle' ? ['[update] the daemon of 3.6.9 has an agent run, a damocles --wait or a model request after all; it exits once idle, then this build of 3.7.0 starts'] : []),
       ]);
     }
     const required = handingOver('3.6.9', [], 1);
@@ -202,7 +212,7 @@ describe('a compatible daemon of another build that hands its terminals over', (
     } };
     expect((await adoptCompatibleDaemon({ ...manifest, requirement: { minimumServerVersion: '3.7.0', graceHours: 24 } }, deciding, (line) => lines.push(line))).outcome).toBe('switchWhenIdle');
     expect(required.calls).toEqual(['handOverIfIdle']);
-    expect(lines[1]).toBe('[update] the daemon of 3.6.9 has an agent run or a damocles --wait after all; it exits once idle, or at its deadline');
+    expect(lines[1]).toBe('[update] the daemon of 3.6.9 has an agent run, a damocles --wait or a model request after all; it exits once idle, or at its deadline');
   });
 
   it('serving another computer, is asked through handOver to exit once idle, though only terminals run', async () => {
@@ -381,7 +391,7 @@ describe('a busy daemon of another protocol', () => {
     expect(host.update()?.phase).toBe('offer');
     accept = true;
     expect(await host.switchNow()).toBe(true);
-    const listing = { agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], otherDevices: 0, terminalsSurvive: false };
+    const listing = { agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], modelRequests: 0, otherDevices: 0, terminalsSurvive: false };
     expect(confirmed).toEqual([listing, listing]);
     expect(old.requests.filter((method) => method === 'shutdownNow')).toHaveLength(1);
     expect(host.update()?.phase).toBe('switching');
@@ -413,7 +423,7 @@ describe('a busy daemon of another protocol', () => {
       await host.switchWhenIdle();
       expect(host.update()?.phase).toBe('waiting');
       expect(await host.switchNow()).toBe(true);
-      expect(confirmed).toEqual([{ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], otherDevices: 0, terminalsSurvive: true }]);
+      expect(confirmed).toEqual([{ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], modelRequests: 0, otherDevices: 0, terminalsSurvive: true }]);
       expect(old.requests.filter((method) => method !== 'listRuns')).toEqual(['handOver idle', 'handOver now']);
       host.dispose();
     });
@@ -445,9 +455,10 @@ describe('a busy daemon of another protocol', () => {
 });
 
 // A compatible daemon's connection whose runs, devices and connection the test drives.
-function compatibleConnection(features: readonly string[], initial: readonly Run[], initialWaits: readonly string[] = []) {
+function compatibleConnection(features: readonly string[], initial: readonly Run[], initialWaits: readonly string[] = [], initialRequests = 0) {
   let runs = initial;
   let cliWaits = initialWaits;
+  let modelRequests = initialRequests;
   let devices: readonly AttachedClient[] = [{ deviceName: 'laptop', self: true }];
   let lost = false;
   // what the daemon's own registry decides for handOverIfIdle
@@ -476,6 +487,7 @@ function compatibleConnection(features: readonly string[], initial: readonly Run
       return { dispose: () => { listeners.runs.delete(listener); } };
     },
     cliWaits: () => cliWaits,
+    modelRequests: () => modelRequests,
     onLost: add(listeners.lost),
     onClose: add(listeners.close),
     lost: () => lost,
@@ -484,10 +496,12 @@ function compatibleConnection(features: readonly string[], initial: readonly Run
     connection: connection as unknown as CompatibleSwitchDeps['connection'],
     requests,
     listeners,
-    // a daemon that pushes runs tells every watcher, with its pending CLI waits; one that does not answers the next listRuns
-    setRuns: (next: readonly Run[], nextWaits: readonly string[] = cliWaits) => {
+    // a daemon that pushes runs tells every watcher, with its pending CLI waits and open model requests; one that does not
+    // answers the next listRuns
+    setRuns: (next: readonly Run[], nextWaits: readonly string[] = cliWaits, nextRequests = modelRequests) => {
       runs = next;
       cliWaits = nextWaits;
+      modelRequests = nextRequests;
       if (features.includes('control.runs')) for (const listener of [...listeners.runs]) listener(next);
     },
     setDevices: (next: readonly AttachedClient[]) => {
@@ -598,7 +612,7 @@ describe('a compatible daemon asked to switch once idle', () => {
     expect(host.update()?.phase).toBe('switching');
     old.lose();
     expect(await switching).toBe(true);
-    const listing = { agents: [''], terminals: ['bash'], cliWaits: [], otherDevices: 1, terminalsSurvive: false };
+    const listing = { agents: [''], terminals: ['bash'], cliWaits: [], modelRequests: 0, otherDevices: 1, terminalsSurvive: false };
     expect(confirmed).toEqual([listing, listing]);
     expect(old.requests.filter((method) => method === 'shutdownNow')).toHaveLength(1);
   });
@@ -613,7 +627,7 @@ describe('a compatible daemon asked to switch once idle', () => {
     expect(host.update()?.phase).toBe('switching');
     old.lose();
     expect(await switching).toBe(true);
-    expect(confirmed).toEqual([{ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], otherDevices: 0, terminalsSurvive: true }]);
+    expect(confirmed).toEqual([{ agents: ['Fix the parser'], terminals: ['bash'], cliWaits: [], modelRequests: 0, otherDevices: 0, terminalsSurvive: true }]);
     expect(old.requests.filter((method) => method !== 'listRuns')).toEqual(['handOver idle', 'handOver now']);
   });
 
@@ -628,9 +642,27 @@ describe('a compatible daemon asked to switch once idle', () => {
     await vi.waitFor(() => expect(old.requests).toContain('handOver now'));
     old.lose();
     await switching;
-    expect(confirm).toHaveBeenCalledWith({ agents: [], terminals: ['bash'], cliWaits: ['COMMIT_EDITMSG', 'old.txt, new.txt'], otherDevices: 0, terminalsSurvive: true });
+    expect(confirm).toHaveBeenCalledWith({ agents: [], terminals: ['bash'], cliWaits: ['COMMIT_EDITMSG', 'old.txt, new.txt'], modelRequests: 0, otherDevices: 0, terminalsSurvive: true });
     expect(switched).toEqual([{ agentsStopped: 0, terminalsClosed: 0, cliWaitsEnded: 2, chosen: true }]);
-    expect(lines).toContain('[update] switching from the daemon of 3.6.9+fedcba987654 now: 0 runs and 2 damocles --wait requests stop');
+    expect(lines).toContain('[update] switching from the daemon of 3.6.9+fedcba987654 now: 0 runs, 2 damocles --wait requests and 0 model requests stop');
+    host.dispose();
+  });
+
+  // another device's chats stream from models on this host
+  it('counts the open model requests, which Switch now lists and its result names', async () => {
+    const old = compatibleConnection(['control.runs', 'clients', 'control.handOver', 'runs.cliWaits', 'runs.modelRequests'], [terminal('term-1', 'bash')], [], 1);
+    const { host, switched, confirm, lines } = followed(old);
+    expect(host.update()).toEqual({ ...OLD_UPDATE, source: 'compatible', phase: 'waiting', runningAgents: 0, runningTerminals: 1, modelRequests: 1, otherDevices: 0, terminalsSurvive: true });
+    old.setRuns([terminal('term-1', 'bash')], [], 0);
+    expect(host.update()).not.toHaveProperty('modelRequests');
+    old.setRuns([terminal('term-1', 'bash')], [], 2);
+    const switching = host.switchNow();
+    await vi.waitFor(() => expect(old.requests).toContain('handOver now'));
+    old.lose();
+    await switching;
+    expect(confirm).toHaveBeenCalledWith({ agents: [], terminals: ['bash'], cliWaits: [], modelRequests: 2, otherDevices: 0, terminalsSurvive: true });
+    expect(switched).toEqual([{ agentsStopped: 0, terminalsClosed: 0, modelRequestsEnded: 2, chosen: true }]);
+    expect(lines).toContain('[update] switching from the daemon of 3.6.9+fedcba987654 now: 0 runs, 0 damocles --wait requests and 2 model requests stop');
     host.dispose();
   });
 
@@ -671,7 +703,7 @@ describe('an unasked switch of a daemon that decides the hand-over on its own ru
     expect(switches()).toEqual(['handOverIfIdle']);
     expect(host.update()?.phase).toBe('waiting');
     expect(switched).toEqual([]);
-    expect(lines).toContain('[update] not switching the daemon of 3.6.9+fedcba987654: it has an agent run or a damocles --wait after all');
+    expect(lines).toContain('[update] not switching the daemon of 3.6.9+fedcba987654: it has an agent run, a damocles --wait or a model request after all');
     old.answerIfIdle('now');
     old.setRuns([terminal('term-1', 'bash')], []);
     await vi.advanceTimersByTimeAsync(0);
@@ -788,8 +820,45 @@ describe('the bounded drain of a daemon that hands over', () => {
     await vi.advanceTimersByTimeAsync(15 * MINUTE);
     expect(old.requests).toEqual(['listRuns']);
     expect(switched).toEqual([]);
-    expect(lines).toContain('[update] not switching the daemon of 3.6.9+fedcba987654: it lists a run or a damocles --wait again');
+    expect(lines).toContain('[update] not switching the daemon of 3.6.9+fedcba987654: it lists a run, a damocles --wait or a model request again');
     expect(host.update()).toMatchObject({ phase: 'waiting', cliWaits: 1 });
+    host.dispose();
+  });
+
+  // another device's chat streaming from a model on this host would fail with the host offline
+  it('never starts while a model request is open, and starts once it closed', async () => {
+    const old = compatibleConnection(['control.runs', 'clients', 'control.handOver', 'runs.cliWaits', 'runs.modelRequests'], [terminal('term-1', 'bash')], [], 1);
+    old.setDevices(OTHER_COMPUTER);
+    const { host } = followed(old);
+    expect(host.update()).toMatchObject({ phase: 'waiting', modelRequests: 1 });
+    expect(host.update()).not.toHaveProperty('drainEndsAt');
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    expect(old.requests).toEqual([]);
+    old.setRuns([terminal('term-1', 'bash')], [], 0);
+    expect(host.update()?.drainEndsAt).toBe(45 * MINUTE);
+    old.setRuns([terminal('term-1', 'bash')], [], 1);
+    expect(host.update()).not.toHaveProperty('drainEndsAt');
+    old.setRuns([terminal('term-1', 'bash')], [], 0);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    expect(old.requests).toEqual(['listRuns', 'handOver now']);
+    host.dispose();
+  });
+
+  it('does not hand over at its end when a model request opened while the daemon listed its runs', async () => {
+    const old = compatibleConnection(['control.runs', 'clients', 'control.handOver', 'runs.cliWaits', 'runs.modelRequests'], [terminal('term-1', 'bash')]);
+    old.setDevices(OTHER_COMPUTER);
+    const request = old.connection.control.request as unknown as ReturnType<typeof vi.fn>;
+    const answer = request.getMockImplementation() as (method: string, params: object) => Promise<unknown>;
+    request.mockImplementationOnce(async (method: string, params: object) => {
+      old.setRuns([terminal('term-1', 'bash')], [], 1);
+      return answer(method, params);
+    });
+    const { host, switched, lines } = followed(old);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    expect(old.requests).toEqual(['listRuns']);
+    expect(switched).toEqual([]);
+    expect(lines).toContain('[update] not switching the daemon of 3.6.9+fedcba987654: it lists a run, a damocles --wait or a model request again');
+    expect(host.update()).toMatchObject({ phase: 'waiting', modelRequests: 1 });
     host.dispose();
   });
 
@@ -950,7 +1019,7 @@ describe('a compatible daemon that must switch', () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(host.update()?.phase).toBe('switching');
     expect(switched).toEqual([{ agentsStopped: 1, terminalsClosed: 0, forcedAt: 2 * HOUR }]);
-    expect(lines).toContain('[update] switching from the daemon of 3.6.9+fedcba987654 at its deadline: 1 runs and 0 damocles --wait requests stop');
+    expect(lines).toContain('[update] switching from the daemon of 3.6.9+fedcba987654 at its deadline: 1 runs, 0 damocles --wait requests and 0 model requests stop');
     host.dispose();
   });
 
@@ -964,6 +1033,25 @@ describe('a compatible daemon that must switch', () => {
     expect(old.requests).toEqual(['listRuns', 'handOver now']);
     expect(switched).toEqual([{ agentsStopped: 0, terminalsClosed: 0, cliWaitsEnded: 1, forcedAt: 2 * HOUR }]);
     host.dispose();
+  });
+
+  it('waits for an open model request as for an agent, is switched the moment it closes, and its deadline ends the wait', async () => {
+    const FEATURES = ['control.runs', 'clients', 'control.handOver', 'runs.cliWaits', 'runs.modelRequests'];
+    const old = compatibleConnection(FEATURES, [], [], 1);
+    const { host, switched } = followed(old, { required: { deadline: 24 * HOUR } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(old.requests).toEqual([]);
+    old.setRuns([], [], 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(old.requests).toEqual(['listRuns', 'handOver now']);
+    expect(switched).toEqual([{ agentsStopped: 0, terminalsClosed: 0 }]);
+    host.dispose();
+    const late = compatibleConnection(FEATURES, [], [], 1);
+    const { host: other, switched: forced } = followed(late, { required: { deadline: 2 * HOUR } });
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(late.requests).toEqual(['listRuns', 'handOver now']);
+    expect(forced).toEqual([{ agentsStopped: 0, terminalsClosed: 0, modelRequestsEnded: 1, forcedAt: 2 * HOUR }]);
+    other.dispose();
   });
 
   it('is switched the moment its last damocles --wait ends', async () => {

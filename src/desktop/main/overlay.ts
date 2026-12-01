@@ -703,14 +703,14 @@ const isCount = (raw: unknown): raw is number => Number.isSafeInteger(raw) && (r
 function parseHostUpdate(raw: unknown): HostUpdate | undefined {
   if (!isRecord(raw)) return undefined;
   const [source, phase, outdated, serverVersion, targetVersion] = ['source', 'phase', 'outdated', 'serverVersion', 'targetVersion'].map((key) => field(raw, key));
-  const [runningAgents, runningTerminals, cliWaits, otherDevices, drainEndsAt, waitingSince] = ['runningAgents', 'runningTerminals', 'cliWaits', 'otherDevices', 'drainEndsAt', 'waitingSince'].map((key) => field(raw, key));
+  const [runningAgents, runningTerminals, cliWaits, modelRequests, otherDevices, drainEndsAt, waitingSince] = ['runningAgents', 'runningTerminals', 'cliWaits', 'modelRequests', 'otherDevices', 'drainEndsAt', 'waitingSince'].map((key) => field(raw, key));
   const terminalsSurvive = field(raw, 'terminalsSurvive');
   const required = field(raw, 'required');
   if (!UPDATE_SOURCES.has(source) || !UPDATE_PHASES.has(phase)) return undefined;
   if (phase === 'appOutdated' ? outdated !== 'runs' && outdated !== 'floor' : outdated !== undefined) return undefined;
   if (!isNonEmptyText(serverVersion, MAX_OVERLAY_LABEL_LENGTH) || !isNonEmptyText(targetVersion, MAX_OVERLAY_LABEL_LENGTH)) return undefined;
   if (!isCount(runningAgents) || !isCount(runningTerminals) || typeof terminalsSurvive !== 'boolean' || !isTime(waitingSince)) return undefined;
-  if ((cliWaits !== undefined && !isCount(cliWaits)) || (otherDevices !== undefined && !isCount(otherDevices)) || (drainEndsAt !== undefined && !isTime(drainEndsAt))) return undefined;
+  if ((cliWaits !== undefined && !isCount(cliWaits)) || (modelRequests !== undefined && !isCount(modelRequests)) || (otherDevices !== undefined && !isCount(otherDevices)) || (drainEndsAt !== undefined && !isTime(drainEndsAt))) return undefined;
   if (required !== undefined && (!isRecord(required) || !isTime(field(required, 'deadline')) || typeof field(required, 'countdown') !== 'boolean')) return undefined;
   return {
     source: source as HostUpdate['source'],
@@ -720,6 +720,7 @@ function parseHostUpdate(raw: unknown): HostUpdate | undefined {
     runningAgents,
     runningTerminals,
     ...(cliWaits !== undefined ? { cliWaits } : {}),
+    ...(modelRequests !== undefined ? { modelRequests } : {}),
     terminalsSurvive,
     ...(otherDevices !== undefined ? { otherDevices } : {}),
     ...(drainEndsAt !== undefined ? { drainEndsAt } : {}),
@@ -1670,16 +1671,20 @@ async function askQuickPick(deps: QuickPickAskerDeps, placeholder: string, items
   }
 }
 
-/** The overlay page main serves at OVERLAY_PAGE_URL: the built overlay app under a fresh script nonce, the current theme and the UI language. */
-export function overlayHtml(theme: PanelTheme, lang: ShellLocale): string {
+// The pages the overlay bundle runs as: the overlay at OVERLAY_PAGE_URL, the notifier and the theme editor dock.
+export type OverlayBundlePage = 'overlay' | 'notifier' | 'themeEditor';
+
+/** A page of the overlay bundle under a fresh script nonce; only the overlay page, whose settings modal runs Monaco, allows workers. */
+export function overlayHtml(theme: PanelTheme, lang: ShellLocale, page: OverlayBundlePage): string {
   const nonce = randomBytes(16).toString('base64');
   const assets = `${APP_ORIGIN}/desktop-shell/assets`;
+  const workers = page === 'overlay' ? ` worker-src ${assets}/;` : '';
   return `<!DOCTYPE html>
 <html lang="${lang}"${theme.reducedMotion ? ' data-reduced-motion' : ''} data-file-icon-theme="${theme.fileIconTheme}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${APP_ORIGIN} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${APP_ORIGIN}; img-src ${APP_ORIGIN} data:; base-uri 'none'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${APP_ORIGIN} 'unsafe-inline'; script-src 'nonce-${nonce}';${workers} font-src ${APP_ORIGIN}; img-src ${APP_ORIGIN} data:; base-uri 'none'; form-action 'none';">
   <link href="${assets}/overlay.css" rel="stylesheet">
   <style id="${HOST_THEME_STYLE_ID}">${theme.css}</style>
   <style id="${HOST_TRUSTED_STYLE_ID}">${theme.trustedCss}</style>
@@ -1746,6 +1751,8 @@ export class OverlayHost {
   private readonly answering = new Set<Promise<unknown>>();
   // in the order they opened
   private open: OpenRequest[] = [];
+  // what a popup asks an open request of the kind before it dismisses it (guardLeave)
+  private readonly leaveGuards = new Map<OverlayRequest['kind'], () => Promise<boolean>>();
   // main's questions made while the page loads or navigates, in the order they were made
   private held: PendingRequest[] = [];
   // The newest request that is not a question and not open: the page loads or navigates, or a question's scrim would cover it.
@@ -2008,8 +2015,31 @@ export class OverlayHost {
         },
       };
       signal?.addEventListener('abort', withdraw, { once: true });
-      this.place(pending);
+      const guard = stacks(request) ? undefined : this.openGuard();
+      if (!guard) {
+        this.place(pending);
+        return;
+      }
+      // the open popup's page answers whether it may go; one that stays drops this request instead
+      void guard().catch(() => true).then((leave) => {
+        if (signal?.aborted || !leave) pending.resolve({ kind: 'dismissed' });
+        else if (this.disposed || this.page === 'none' || this.view.webContents.isDestroyed()) pending.reject(new Error('The overlay is not available'));
+        else this.place(pending);
+      });
     });
+  }
+
+  /**
+   * While a request of `kind` is open, a popup that would dismiss it first awaits `ask`: false keeps it open and settles the
+   * new popup dismissed. Main's questions stack over it and never ask.
+   */
+  guardLeave(kind: OverlayRequest['kind'], ask: () => Promise<boolean>): void {
+    this.leaveGuards.set(kind, ask);
+  }
+
+  private openGuard(): (() => Promise<boolean>) | undefined {
+    const guarded = this.open.find((entry) => this.leaveGuards.has(entry.request.kind));
+    return guarded && this.leaveGuards.get(guarded.request.kind);
   }
 
   /** Every open, held or waiting request of `kind` settles as dismissed, an open one closing in the page: its window closes, or its asker withdrew it. */

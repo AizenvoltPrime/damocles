@@ -1,3 +1,4 @@
+import { nodeTreeWatchers } from '../../../core/link-index/node-tree-watch';
 import { log } from '../../../core/logger';
 import type { PlatformWithWorktrees, WorktreeHostServices } from '../../../core/worktrees/host';
 import type { AppPaths } from '../../../platform/app-paths';
@@ -102,6 +103,7 @@ export function createCorePlatform(
     trust,
     workspaceFolders,
     fileWatchers: local.fileWatchers,
+    treeWatchers: nodeTreeWatchers((line) => log(line)),
     confinement: local.confinement,
     notifications,
     paths: local.paths,
@@ -134,6 +136,13 @@ export function createCorePlatform(
           if (viewId === undefined) return Promise.reject(new Error('The chat has no view'));
           return endpoint.request('browser.servedFileUrl', { viewId, ...file });
         },
+      },
+      endpointViaHost: {
+        open: (params, signal) => endpoint.request('endpoint.viaHost.open', params, signal),
+        write: (params, signal) => endpoint.request('endpoint.viaHost.write', params, signal),
+        head: (params, signal) => endpoint.request('endpoint.viaHost.head', params, signal),
+        read: (params, signal) => endpoint.request('endpoint.viaHost.read', params, signal),
+        close: (params) => endpoint.request('endpoint.viaHost.close', params),
       },
     }),
     logSinks: local.logSinks,

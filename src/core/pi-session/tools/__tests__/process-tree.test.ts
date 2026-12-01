@@ -464,6 +464,7 @@ describe('a process that leaves before it joins its job (fake kernel32)', () => 
   const fakeKoffi = {
     load: () => ({ func: (_convention: string, name: string) => fakeKernel32[name] }),
     out: (type: unknown) => type,
+    inout: (type: unknown) => type,
     pointer: (type: unknown) => type,
   };
 

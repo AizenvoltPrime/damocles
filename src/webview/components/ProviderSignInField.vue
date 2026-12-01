@@ -3,9 +3,9 @@ import { computed, nextTick, ref, useId, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { LogOut } from 'lucide-vue-next';
-import type { SignInProviderId } from '@shared/settings-sections';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '@shared/types/messages';
 import type { ProviderSignInState } from '@shared/types/settings';
+import type { PiProviderView } from '@shared/user-models';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useLocalizedText } from '@/composables/useLocalizedText';
@@ -13,8 +13,9 @@ import SettingButton from '@/components/settings/controls/SettingButton.vue';
 import SettingInput, { type InputParse } from '@/components/settings/controls/SettingInput.vue';
 import SignInPhases from '@/components/SignInPhases.vue';
 
-// Strings specific to a provider live under `<provider>.signIn`; the flow's own strings under `providerSignIn`.
-const props = defineProps<{ provider: SignInProviderId }>();
+// Strings specific to an account provider live under `<provider>.signIn`, one of pi's other providers' (`piProvider` set)
+// under `piProviderAuth.signIn`; the flow's own strings under `providerSignIn`.
+const props = defineProps<{ provider: string; piProvider?: PiProviderView | undefined }>();
 
 const { t } = useI18n();
 const { rt } = useLocalizedText();
@@ -22,10 +23,14 @@ const settingsStore = useSettingsStore();
 const { providerSignInState, keyProviderStatus } = storeToRefs(settingsStore);
 const { postMessage } = usePlatformBridge();
 
-const state = computed<ProviderSignInState>(() => providerSignInState.value[props.provider]);
+const state = computed<ProviderSignInState>(() => providerSignInState.value[props.provider] ?? { phase: 'idle' });
 const status = computed(() => keyProviderStatus.value[props.provider]);
-const signedIn = computed(() => status.value.signedIn);
-const tk = (key: string): string => t(`${props.provider}.signIn.${key}`);
+const signedIn = computed(() => status.value?.signedIn ?? false);
+const tk = (key: string): string => {
+  const pi = props.piProvider;
+  if (!pi) return t(`${props.provider}.signIn.${key}`);
+  return t(`piProviderAuth.signIn.${key}`, { name: pi.name, account: pi.auth.oauth?.name ?? pi.name });
+};
 
 const root = ref<HTMLElement | null>(null);
 const signInButton = ref<InstanceType<typeof SettingButton> | null>(null);

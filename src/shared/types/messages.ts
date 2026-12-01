@@ -12,7 +12,7 @@ import type {
   McpWriteErrorInfo,
 } from './mcp';
 import type { SlashCommandInfo, SlashCommandItem, CustomAgentInfo, WithheldRootInfo, WorkspaceFileInfo } from './commands';
-import type { Question, PermissionUpdate, QuestionAnnotations, PromptOwner, PendingPromptOwner, PromptApprover, PermissionDetail } from './permissions';
+import type { Question, PermissionUpdate, QuestionAnnotations, PromptOwner, PendingPromptOwner, PromptApprover, PermissionDetail, ControlFilePrompt } from './permissions';
 import type { FormSchema, FormValues } from './forms';
 import type { PermissionMode, ExtensionSettings, ModelInfo, AccountInfo, ContextWarningLevel, AutoCompactConfig, AssetSourcePrecedence, CacheWarmingMode, EffortLevel, PanelThinkingState, TeamRole, MemoryJudge, ClassifierProvider, ClassifierCredential, ImageGenerationSettings, ProviderSignInState } from './settings';
 import type {
@@ -39,7 +39,7 @@ import type { UsageStatsQuery, UsageStatsReport } from './usage-stats';
 import type { SteerTargetInfo } from './subagents';
 import type { AgentUsageTotals } from '../usage-accounting';
 import type { MemoryTier, MemoryEntry, SearchQuery, SearchResult, UserProfile, ObservationCursor } from './memory';
-import { ACCOUNT_PROVIDER_NAMES, type AccountProviderId, type ExternalKeySource, type KeyProviderId, type ProviderCredentialActive, type SignInProviderId } from '../settings-sections';
+import { ACCOUNT_PROVIDER_NAMES, type AccountProviderId, type ExternalKeySource, type KeyProviderId, type PiProviderId, type ProviderCredentialActive, type SignInProviderId } from '../settings-sections';
 import type { ModelVendor } from '../model-vendor';
 import type { PendingConsolidationCandidate, ConsolidationResult, ConsolidationPhaseEvent } from './consolidation';
 import type { MemoryInjectionDisplay } from './context-injection';
@@ -58,6 +58,22 @@ import type { ToolsSnapshot, ToolGroup } from './tools';
 import type { WorkspaceFolderInfo } from './workspace-folders';
 import type { SettingsAccountId, SettingsSectionId } from '../settings-sections';
 import type { LocalizedText } from '../localized-text';
+import type {
+  BuiltinModelsChange,
+  LlamaRouterAction,
+  LlamaRouterState,
+  ProviderCatalogFilter,
+  ProviderCatalogResult,
+  UserModelFieldError,
+  UserModelsExportOutcome,
+  UserModelsImportPreviewOutcome,
+  UserModelsTextProblem,
+  UserModelProbeAction,
+  UserModelProbeResult,
+  UserModelProbeTarget,
+  UserModelProviderDraft,
+  UserModelsState,
+} from '../user-models';
 import type { DesignApprovalChoice, DesignApprovalScreen, DesignBriefView, DesignChange, DesignChatStateView, DesignCheckIssue, DesignFileInfo, DesignLinkStateView, DesignPreviewImage, DesignReferenceNote, DesignResultDecision, DesignResultView, DesignVersionChoice, PlanApprovalDesignLink, UncheckedDecisionGroup } from './design';
 import type { DesignMarkupNote } from '../design-markup';
 import type { ThemeChangeAction, ThemeChangeChoice, ThemeChangeItem, ThemeChangeState, ThemeContrastIssue, ThemeScreenshotChoice, ThemeShowNote } from '../themes/agent';
@@ -160,7 +176,7 @@ export type WebviewToExtensionMessage =
    * Opens the host's settings modal outside the chat page (desktop overlay); the section must be a SETTINGS_SECTION_IDS entry.
    * scope "machine": a remote chat's settings open on its host's tab, whichever tab an open modal shows.
    */
-  | { type: "openAppSettings"; section?: SettingsSectionId; account?: SettingsAccountId; scope?: "machine" }
+  | { type: "openAppSettings"; section?: SettingsSectionId; account?: SettingsAccountId; scope?: "machine"; subPage?: string }
   /** The chat header's Terminal toggle, posted only when `HostCapabilities.windowLayout`; the host runs its Toggle Terminal command. */
   | { type: "toggleTerminal" }
   /** The header counter's click, posted only when `HostCapabilities.chatReview`: the host opens the chat's review tab (D60). */
@@ -412,17 +428,53 @@ export type WebviewToExtensionMessage =
   | { type: "getOpenAIAuthStatus" }
   | { type: "setOpenAIPreferApiKey"; preferApiKey: boolean; requestId: string }
   | { type: "setProviderPreferApiKey"; provider: KeyProviderId; preferApiKey: boolean; requestId: string }
-  | { type: "setProviderApiKey"; provider: KeyProviderId; key: string; requestId: string }
-  | { type: "clearProviderApiKey"; provider: KeyProviderId; requestId: string }
-  | { type: "providerSignIn"; provider: SignInProviderId }
+  /** `provider`: a key provider, or one of pi's other providers whose auth takes a key. */
+  | { type: "setProviderApiKey"; provider: KeyProviderId | PiProviderId; key: string; requestId: string }
+  | { type: "clearProviderApiKey"; provider: KeyProviderId | PiProviderId; requestId: string }
+  /** `provider`: a sign-in provider, or one of pi's other providers whose auth offers a sign-in. */
+  | { type: "providerSignIn"; provider: SignInProviderId | PiProviderId }
   /** Carries what the user typed for a sign-in prompt (a code or a domain); never log it. Core drops input over 8 KB. */
-  | { type: "providerSignInAnswer"; provider: SignInProviderId; input: string }
+  | { type: "providerSignInAnswer"; provider: SignInProviderId | PiProviderId; input: string }
   /** Core opens the https URI it holds for the provider's flow; the webview never opens a URL. */
-  | { type: "providerSignInOpenPage"; provider: SignInProviderId }
+  | { type: "providerSignInOpenPage"; provider: SignInProviderId | PiProviderId }
   /** Core copies the code of the provider's device-code flow to the clipboard; the code never goes through the webview's clipboard. */
-  | { type: "providerSignInCopyCode"; provider: SignInProviderId }
-  | { type: "providerSignInCancel"; provider: SignInProviderId }
-  | { type: "providerSignOut"; provider: SignInProviderId }
+  | { type: "providerSignInCopyCode"; provider: SignInProviderId | PiProviderId }
+  | { type: "providerSignInCancel"; provider: SignInProviderId | PiProviderId }
+  | { type: "providerSignOut"; provider: SignInProviderId | PiProviderId }
+  /** The settings view's request for the user's model providers, answered by `userModelsState`. */
+  | { type: "requestUserModels" }
+  | { type: "saveUserModelProvider"; requestId: string; draft: UserModelProviderDraft }
+  | { type: "deleteUserModelProvider"; requestId: string; providerId: string }
+  /** Replaces models.json with `text` once it validates, only while the file is still the text whose `digest` `baseDigest` names. */
+  | { type: "saveUserModelsText"; requestId: string; text: string; baseDigest: string }
+  /** Test connection or Fetch models; the only way a probe starts. A secret the target leaves undefined comes from the store. */
+  | { type: "probeUserModelEndpoint"; requestId: string; action: UserModelProbeAction; target: UserModelProbeTarget }
+  /** Opens models.json in the host's editor. */
+  | { type: "openUserModelsFile" }
+  /** Core copies the current models.json error; the text never goes through the webview's clipboard. */
+  | { type: "copyUserModelsFileError"; requestId: string }
+  /** The raw editor's text of models.json, answered by `userModelsText`. */
+  | { type: "requestUserModelsText"; requestId: string }
+  /** Validates the raw editor's text as a save would, answered by `userModelsTextCheck`. */
+  | { type: "checkUserModelsText"; requestId: string; text: string }
+  /** Core asks where to save, then writes a secret-free models file. */
+  | { type: "exportUserModels"; requestId: string }
+  /** Core asks for a file and answers with its preview; nothing is written. */
+  | { type: "importUserModelsPreview"; requestId: string }
+  /** Applies the chosen providers of the file the preview's token names. */
+  | { type: "importUserModels"; requestId: string; token: string; providerIds: string[] }
+  | { type: "changeBuiltinModels"; requestId: string; account: SettingsAccountId; change: BuiltinModelsChange }
+  /** One page of a provider's models, filtered and paged in core; `refresh` re-fetches that provider over the network. `selected` is the page's unsaved ticks, read by filter "selected". */
+  | { type: "requestProviderCatalog"; requestId: string; provider: string; query: string; filter: ProviderCatalogFilter; offset: number; limit: number; selected?: string[]; refresh?: boolean }
+  /** Replaces the provider's shown selection in the sidecar's `shown`. */
+  | { type: "setShownProviderModels"; requestId: string; provider: string; modelIds: string[] }
+  /**
+   * A llama.cpp router action, answered by `llamaRouterState`; with `userModelsState`'s open, the only way a router call starts.
+   * Where the settings live outside the chat (desktop), the chat panel may send only `{ kind: 'load', modelId }`.
+   */
+  | { type: "llamaRouterRequest"; providerId: string; action: LlamaRouterAction }
+  /** A remote engine writes the requesting device's extra models of a built-in provider into its host's list; answered by `addUserModelToHostResult`. */
+  | { type: "addUserModelToHost"; provider: string }
   /** `token` only for route "token"; never log it. `reauthAccountId` is "Sign in again". */
   | { type: "forgeSignIn"; serverId: string; route: ForgeSignInRoute; token?: string; agentShells: boolean; reauthAccountId?: string }
   | { type: "forgeSignInCancel"; serverId: string }
@@ -578,6 +630,9 @@ export type WorktreeFinishAction = "apply" | "merge" | "update" | "delete";
  * the turn down, or because no agent session holds the chat.
  */
 export type PromptReturnReason = "heldPromptWaiting" | "worktreeFinishing" | "heldPromptKept" | "mcpResourceUnavailable" | "conversationChanged" | "modelSignInRequired" | "modelUnavailable" | "promptRejected" | "sendInProgress" | "queueRunEnded" | "queueBudgetStopped" | "queueNoRuntime";
+
+/** A provider with no Accounts row whose credential would let a model run: its name in Models & accounts, and what it takes. */
+export interface ProviderCredentialNeeded { providerName: string; needs: "apiKey" | "signIn" }
 
 /** Why a provider call failed on its account's credential (`authFailure`, `errorReplay`, `btwError`). */
 export type AuthFailureReason = "rejected" | "noApiAccess" | "missing";
@@ -814,9 +869,11 @@ export type ExtensionToWebviewMessage =
   /** A prompt core did not send goes back into the composer, text and images; `reason` says why. */
   // detail: localized text the reason alone cannot carry; account: the Accounts row settings open at, whose sign-in lets the
   // chat's model run (modelSignInRequired, modelUnavailable) or whose credential failed (promptRejected, the `authFailure`
-  // card's account); correlationId: the transcript's echo of the prompt, which the transcript drops; parts: the queued
-  // messages a send of several combined, whose text `content` joins, each for the view that queued it.
-  | { type: "promptReturned"; content: UserContentBlock[]; reason: PromptReturnReason; detail?: LocalizedText; account?: SettingsAccountId; correlationId?: string; parts?: QueuedPart[] }
+  // card's account); credential: instead of an account, the provider whose Models & accounts page settings open at, by its
+  // name there, and whether its key or its sign-in lets the chat's model run; correlationId: the transcript's echo of the
+  // prompt, which the transcript drops; parts: the queued messages a send of several combined, whose text `content` joins,
+  // each for the view that queued it.
+  | { type: "promptReturned"; content: UserContentBlock[]; reason: PromptReturnReason; detail?: LocalizedText; account?: SettingsAccountId; credential?: ProviderCredentialNeeded; correlationId?: string; parts?: QueuedPart[] }
   | { type: "userReplay"; content: string; contentBlocks?: ContentBlock[]; terminalAttachments?: ChatAttachmentInfo[]; designMarkup?: DesignMarkupNote; designReferences?: DesignReferenceNote[]; isSynthetic?: boolean; sdkMessageId?: string; isInjected?: boolean; isMidStream?: boolean; steerTarget?: { agentId: string; agentType?: string; description?: string }; promptIndex?: number; timestamp?: number }
   | { type: "assistantReplay"; content: string; thinking?: string; tools?: HistoryToolCall[]; contentBlocks?: ContentBlock[]; effort?: import('../effort-badge').EffortBadgeLevel }
   /** `authFailure`: the call failed on that account's credential, refused or missing, which the live view showed as its card. */
@@ -849,6 +906,8 @@ export type ExtensionToWebviewMessage =
       parentToolUseId?: string | null;
       editLineNumber?: number;
       suggestions?: PermissionUpdate[];
+      /** Set for a write to an authority file; the request then carries no `suggestions` and no `alwaysAllowLabel`. */
+      controlFile?: ControlFilePrompt;
     } & PermissionDetail
   /**
    * The prompt closed without the user's answer: an abort ended it, or `approvedBy`, the permission state
@@ -1212,10 +1271,33 @@ export type ExtensionToWebviewMessage =
   | { type: "clearOpenAIApiKeyAck"; requestId: string; ok: boolean; error?: LocalizedText }
   | { type: "setOpenAIPreferApiKeyAck"; requestId: string; ok: boolean; error?: LocalizedText }
   | { type: "setProviderPreferApiKeyAck"; provider: KeyProviderId; requestId: string; ok: boolean; error?: LocalizedText }
-  | { type: "setProviderApiKeyAck"; provider: KeyProviderId; requestId: string; ok: boolean; error?: LocalizedText }
-  | { type: "clearProviderApiKeyAck"; provider: KeyProviderId; requestId: string; ok: boolean; error?: LocalizedText }
-  | { type: "providerSignInState"; provider: SignInProviderId; state: ProviderSignInState }
-  | { type: "providerSignInCopyCodeAck"; provider: SignInProviderId; ok: boolean }
+  | { type: "setProviderApiKeyAck"; provider: KeyProviderId | PiProviderId; requestId: string; ok: boolean; error?: LocalizedText }
+  | { type: "clearProviderApiKeyAck"; provider: KeyProviderId | PiProviderId; requestId: string; ok: boolean; error?: LocalizedText }
+  | { type: "providerSignInState"; provider: SignInProviderId | PiProviderId; state: ProviderSignInState }
+  | { type: "providerSignInCopyCodeAck"; provider: SignInProviderId | PiProviderId; ok: boolean }
+  /** `publishUserModels` is the only producer. */
+  | { type: "userModelsState"; state: UserModelsState }
+  /** `saved`: how many models the picker now holds. */
+  | { type: "saveUserModelProviderAck"; requestId: string; ok: boolean; errors: UserModelFieldError[]; saved?: LocalizedText }
+  | { type: "deleteUserModelProviderAck"; requestId: string; ok: boolean; errors: UserModelFieldError[] }
+  /** `digest`: the saved text's, the base of the next save. */
+  | { type: "saveUserModelsTextAck"; requestId: string; ok: boolean; errors: UserModelFieldError[]; saved?: LocalizedText; digest?: string }
+  /** `error` when Damocles could not read models.json; `text` is then empty. `digest` names `text` as a save's base. */
+  | { type: "userModelsText"; requestId: string; text: string; digest?: string; error?: LocalizedText }
+  | { type: "userModelsTextCheck"; requestId: string; problems: UserModelsTextProblem[]; modelCount: number }
+  | { type: "exportUserModelsResult"; requestId: string; outcome: UserModelsExportOutcome }
+  | { type: "importUserModelsPreviewResult"; requestId: string; outcome: UserModelsImportPreviewOutcome }
+  | { type: "importUserModelsAck"; requestId: string; ok: boolean; errors: UserModelFieldError[]; count?: number }
+  | { type: "changeBuiltinModelsAck"; requestId: string; ok: boolean; errors: UserModelFieldError[]; saved?: LocalizedText }
+  | { type: "providerCatalog"; requestId: string; provider: string; result: ProviderCatalogResult }
+  /** `saved`: "Saved. <n> models are in the picker." */
+  | { type: "setShownProviderModelsAck"; requestId: string; ok: boolean; error?: LocalizedText; saved?: LocalizedText }
+  | { type: "userModelProbeResult"; requestId: string; result: UserModelProbeResult }
+  /** One router's state; `LlamaRouters._publish` is the only producer. */
+  | { type: "llamaRouterState"; state: LlamaRouterState }
+  | { type: "copyUserModelsFileErrorAck"; requestId: string; ok: boolean }
+  /** Ends an `addUserModelToHost`; the host's `userModelsState` and model list follow from their own publishers. */
+  | { type: "addUserModelToHostResult"; provider: string; ok: boolean; error?: LocalizedText }
   /** ForgeService.publish() is the only producer. */
   | { type: "forgeAccountsChanged"; state: ForgeAccountsState }
   | { type: "forgeSignInState"; serverId: string; state: ForgeSignInState }
@@ -1238,8 +1320,12 @@ export type ExtensionToWebviewMessage =
   /** The refusal's toast asked for its menu: the notice opens it. */
   | { type: "forgeRefusedOpenMenu"; toolCallId: string }
   | { type: "setModelPickerProviderAck"; provider: ModelVendor; requestId: string; ok: boolean }
-  /** `configured`: a key is in the host secret store. `external`: where pi's credential comes from when Damocles did not apply it. `signedIn`: `auth.json` holds an oauth credential. `active` is absent when a daemon's core reports it. */
-  | { type: "providerAuthStatusChanged"; provider: AccountProviderId; configured: boolean; external: ExternalKeySource | null; signedIn: boolean; signedInExpiresAt?: number; preferApiKey: boolean; active?: ProviderCredentialActive }
+  /**
+   * `configured`: a key is in the host secret store. `external`: where pi's credential comes from when Damocles did not apply it;
+   * `externalText`, set with it for one of pi's other providers, is the read-only line naming that credential. `signedIn`:
+   * `auth.json` holds an oauth credential. `active` is absent when a daemon's core reports it.
+   */
+  | { type: "providerAuthStatusChanged"; provider: AccountProviderId | PiProviderId; configured: boolean; external: ExternalKeySource | null; externalText?: LocalizedText; signedIn: boolean; signedInExpiresAt?: number; preferApiKey: boolean; active?: ProviderCredentialActive }
   /** `classifierCredentials`: whether each classifier provider's credential can serve a Memory judge choice. */
   | { type: "memoryJudgeStatus"; memoryJudge: MemoryJudge; classifierCredentials: Record<ClassifierProvider, ClassifierCredential> }
   | { type: "openaiChatGPTAuthStarted" }
@@ -1252,7 +1338,8 @@ export type ExtensionToWebviewMessage =
   | { type: "claudeAuthError"; error: LocalizedText }
   /** True while a sign-in waits for the browser to return and accepts a pasted redirect URL instead. */
   | { type: "claudeSignInWaiting"; waiting: boolean }
-  | { type: "openSettingsPanel"; section?: SettingsSectionId; account?: SettingsAccountId }
+  /** `subPage`: a Models & accounts sub-page in `formatAccountsSubPage` form. */
+  | { type: "openSettingsPanel"; section?: SettingsSectionId; account?: SettingsAccountId; subPage?: string }
   | { type: "openOpenAIAuthPanel" }
   | {
       type: "extensionUiRequest";

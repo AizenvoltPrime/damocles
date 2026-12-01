@@ -45,10 +45,19 @@ function retiredModel(model: string): (typeof RETIRED_MODELS)[number] | undefine
   return RETIRED_MODELS.find((row) => row.id.test(model));
 }
 
-/** The catalog entry a model value names. pi's `[1m]` context suffix, which Damocles never constructs, is ignored. */
-function modelCatalogEntry(model: string): ModelInfo | undefined {
+/**
+ * The catalog entry a model value names, else the user model's. pi's `[1m]` context suffix, which Damocles never constructs,
+ * is ignored for catalog values only.
+ */
+function modelCatalogEntry(model: string, userModels: readonly ModelInfo[]): ModelInfo | undefined {
   const value = model.replace(/\[1m\]$/i, "");
-  return DEFAULT_MODELS.find((m) => m.value === value);
+  return DEFAULT_MODELS.find((m) => m.value === value) ?? userModels.find((m) => m.value === model);
+}
+
+/** The id pi sends for a model entry: every value outside the catalog, a built-in extra's included, is `<provider>/<pi model id>`. */
+function piIdOf(entry: ModelInfo): string {
+  if (DEFAULT_MODELS.includes(entry)) return entry.piModelId ?? entry.value;
+  return entry.value.slice(entry.value.indexOf("/") + 1);
 }
 
 const IDENTITY_SECTION = `You are an AI coding agent for software engineering tasks. Use the tools available to assist the user.
@@ -232,33 +241,36 @@ export const PI_CWD_SECTION = 'cwd';
 export const MODEL_SWITCH_NOTE = "The user can switch this chat's model at any time, so earlier replies in this conversation may have come from another model.";
 
 /** How the prompt names any model, the current one and earlier ones alike. Without a catalog entry, only a retired id gets a name. */
-function modelIdentity(model: string): { name: string | null; id: string } {
-  const entry = modelCatalogEntry(model);
+function modelIdentity(model: string, userModels: readonly ModelInfo[]): { name: string | null; id: string } {
+  const entry = modelCatalogEntry(model, userModels);
   return {
     name: entry ? entry.displayName : (retiredModel(model)?.name ?? null),
-    id: entry ? (entry.piModelId ?? entry.value) : model,
+    id: entry ? piIdOf(entry) : model,
   };
 }
 
 /** The note naming the models that wrote the replies before the latest switch (`earlierModelRuns`), or `MODEL_SWITCH_NOTE` when none did. */
-function earlierRepliesNote(earlierModels: readonly string[]): string {
+function earlierRepliesNote(earlierModels: readonly string[], userModels: readonly ModelInfo[]): string {
   if (earlierModels.length === 0) return MODEL_SWITCH_NOTE;
   const named = earlierModels.map((model) => {
-    const { name, id } = modelIdentity(model);
+    const { name, id } = modelIdentity(model, userModels);
     return name ? `${name} (${id})` : id;
   });
   return `The user can switch this chat's model at any time. Before the latest switch, replies in this conversation came from ${named.join(', then ')}; replies since then are yours.`;
 }
 
-/** Without a catalog entry for `model`, only a retired id gets a name and cutoff. `earlierModels` must change only at a switch, as `earlierModelRuns` gives it. */
-export function buildModelSection(model: string, earlierModels: readonly string[]): string {
-  const entry = modelCatalogEntry(model);
-  const { name, id } = modelIdentity(model);
+/**
+ * Without a catalog or user model entry for `model`, only a retired id gets a name and cutoff. `earlierModels` must change only at a
+ * switch, as `earlierModelRuns` gives it.
+ */
+export function buildModelSection(model: string, earlierModels: readonly string[], userModels: readonly ModelInfo[] = []): string {
+  const entry = modelCatalogEntry(model, userModels);
+  const { name, id } = modelIdentity(model, userModels);
   const modelLine = name
     ? `You are powered by the model named ${name}. The exact model ID is ${id}.`
     : `You are powered by the model ${id}.`;
   const cutoff = entry ? entry.knowledgeCutoff : (retiredModel(model)?.cutoff ?? null);
-  return [modelLine, ...(cutoff ? [`Assistant knowledge cutoff is ${cutoff}.`] : []), earlierRepliesNote(earlierModels)].join('\n');
+  return [modelLine, ...(cutoff ? [`Assistant knowledge cutoff is ${cutoff}.`] : []), earlierRepliesNote(earlierModels, userModels)].join('\n');
 }
 
 /**

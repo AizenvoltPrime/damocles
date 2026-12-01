@@ -19,6 +19,7 @@ import type { DaemonState } from './daemon-state';
 import type { ForkedChild } from './process-starts';
 import type { RunRegistry } from './run-registry';
 import type { RunPaths } from './token';
+import { SERVER_PACKAGE } from './server-package';
 
 // main's CLOSE_TIMEOUT_MS: how long core.shutdown may take before core is killed
 const CLOSE_TIMEOUT_MS = 3_000;
@@ -196,6 +197,8 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
         unpackedRoot: deps.root,
         workers: Object.fromEntries(Object.entries(WORKER_BUNDLES).map(([name, file]) => [name, dist(file)])) as Record<WorkerName, string>,
         watchWorker: dist('watch-worker.js'),
+        // a server package lies in <install>/<version>-<target>; a checkout's daemon runs from a project
+        ...(SERVER_PACKAGE ? { programFolders: [path.dirname(deps.root)] } : {}),
         askpass: {
           askpass: dist('askpass', 'askpass.sh'),
           sshAskpass: dist('askpass', 'ssh-askpass.sh'),
@@ -227,6 +230,7 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
         clientLanguage: Object.fromEntries(mirrors.clientLanguage),
         clientMcp: Object.fromEntries(mirrors.clientMcp),
         clientForges: Object.fromEntries(mirrors.clientForges),
+        clientModels: Object.fromEntries(mirrors.clientModels),
         clientFeatures: Object.fromEntries(mirrors.clientFeatures),
       },
     };
@@ -410,6 +414,7 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
           mirrors.clientLanguage.delete(clientId);
           mirrors.clientMcp.delete(clientId);
           mirrors.clientForges.delete(clientId);
+          mirrors.clientModels.delete(clientId);
           if (mirrors.actingClient.clientId === clientId) mirrors.actingClient = {};
         },
       };

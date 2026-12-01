@@ -10,6 +10,7 @@ import {
 } from "../utils";
 import { effortByModelEntry } from "../../../../shared/types/constants";
 import { recordedReasoning } from "../../../pi-session/pi-models";
+import { PiRuntime } from "../../../pi-session/pi-runtime";
 
 /**
  * ThinkingManager owns per-panel reasoning controls (disabled toggle, effort
@@ -113,7 +114,7 @@ export class ThinkingManager {
    * `model`: the first effort the model lists that maps to it, and thinking off or on where the model offers the switch.
    */
   restoreRecordedLevel(panelId: string, model: string, level: string): void {
-    const { thinkingDisabled, effort } = recordedReasoning(model, level);
+    const { thinkingDisabled, effort } = recordedReasoning(model, level, PiRuntime.modelInfo(model));
     if (thinkingDisabled !== undefined) this.perPanelDisabled.set(panelId, thinkingDisabled);
     if (effort) this.setPanelEffort(panelId, model, effort);
   }

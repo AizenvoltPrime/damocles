@@ -1,6 +1,6 @@
 import type { ElectronApplication } from '@playwright/test';
 import { activeChat } from '../desktop/support/fixtures';
-import { writeUserSettings } from '../desktop/support/hermetic';
+import { writeUserSettings, type HermeticHome } from '../desktop/support/hermetic';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { STUB_MODEL_ID, type OpenAIStub } from '../desktop/support/openai-stub';
 import { hostMessages, recordHostMessages } from '../desktop/support/ui';
@@ -10,7 +10,7 @@ import { shutdownHostDaemon } from './support/daemon-teardown';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { closeRemoteDialog, exited, requestQuit, stubOAuth, targetCoreLog, targetSessions } from './support/remote-runs';
 import { TARGET_USER, type SshdFixture } from './support/sshd';
-import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { newRemoteChat, routeToStub, startTargetStub } from './support/target-agent';
 
 // Keep running pushes the OAuth access tokens of the providers a run's configuration names, not only the ones it used; an
 // API key still crosses only when a run asks, so the dialog names the configured key providers that wait for this computer.
@@ -29,8 +29,9 @@ async function connect(app: ElectronApplication): Promise<{ hostId: string; key:
   return { hostId, key };
 }
 
-/** The target's pi lists the stub as both `openai` and `deepseek`, with no key of its own for either. */
-async function stubBothProviders(fixture: Pick<SshdFixture, 'sh'>, stub: OpenAIStub): Promise<void> {
+/** The target's pi lists the stub as both `openai` and `deepseek`, with no key of its own for either, and this computer routes both to it. */
+async function stubBothProviders(home: HermeticHome, fixture: Pick<SshdFixture, 'sh'>, stub: OpenAIStub): Promise<void> {
+  routeToStub(home, stub, ['openai', 'deepseek']);
   const models = {
     providers: {
       openai: {
@@ -72,9 +73,9 @@ const answered = (log: string, provider: string, type: string): boolean => new R
 test('Keep running pushes the OAuth token of the Explore model\'s provider before the chat has run on it, and never the chat\'s API key', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, TARGET_USER, false);
+  const stub = await startTargetStub(home, fixture, TARGET_USER, 'none');
   try {
-    await stubBothProviders(fixture, stub);
+    await stubBothProviders(home, fixture, stub);
     // the chat runs on this computer's DeepSeek key; its Explore profile names the stub ChatGPT sign-in, which no turn has used
     writeUserSettings(home, { 'damocles.model': DEEPSEEK_MODEL, [EXPLORE_MODEL_SETTING]: STUB_MODEL_ID });
     const env = { env: remoteEnv(ssh, mirror) };
@@ -114,9 +115,9 @@ test('Keep running pushes the OAuth token of the Explore model\'s provider befor
 test('an Explore model on an API-key provider is named on the Keep running row, and Keep running pushes no key for it', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
-  const stub = await startTargetStub(home, fixture, TARGET_USER, false);
+  const stub = await startTargetStub(home, fixture, TARGET_USER, 'none');
   try {
-    await stubBothProviders(fixture, stub);
+    await stubBothProviders(home, fixture, stub);
     // the chat runs on the stub ChatGPT sign-in; its Explore profile names DeepSeek, whose key only this computer holds
     writeUserSettings(home, { 'damocles.model': STUB_MODEL_ID, [EXPLORE_MODEL_SETTING]: DEEPSEEK_MODEL });
     const env = { env: remoteEnv(ssh, mirror) };

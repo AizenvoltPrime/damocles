@@ -79,6 +79,16 @@ describe('the host card\'s Update section', () => {
     expect(section(mountCard({ update: { ...waiting, cliWaits: 2 } })).findAll('li').map((row) => row.text())).toEqual(['Τρέχει 1 agent', '2 τερματικά περιμένουν αρχεία', 'Τα τερματικά συνεχίζουν να τρέχουν']);
   });
 
+  it('lists the model requests other chats have open on the host, and that they stop in the countdown', () => {
+    const waiting: HostUpdate = { ...UPDATE, phase: 'waiting', runningAgents: 0, modelRequests: 1, terminalsSurvive: true, otherDevices: 0 };
+    expect(section(mountCard({ update: waiting })).findAll('li').map((row) => [row.attributes('data-blocker'), row.text()])).toEqual([['modelRequests', '1 model request open'], ['survive', 'Terminals keep running']]);
+    const countdown = mountCard({ update: { ...waiting, modelRequests: 2, required: { deadline: Date.now() + 60_000, countdown: true } } });
+    expect(section(countdown).findAll('li').map((row) => row.text())).toEqual(['2 model requests will stop', 'Terminals keep running']);
+    shellI18n.global.setLocaleMessage('el', el);
+    shellI18n.global.locale.value = 'el';
+    expect(section(mountCard({ update: { ...waiting, modelRequests: 2 } })).findAll('li').map((row) => row.text())).toEqual(['2 ανοιχτά αιτήματα μοντέλου', 'Τα τερματικά συνεχίζουν να τρέχουν']);
+  });
+
   it('hands focus to the card\'s heading when switching takes the action row away, and when the switch ends', async () => {
     const wrapper = mountCard({ update: { ...UPDATE, phase: 'waiting' } });
     const heading = wrapper.get('h2');

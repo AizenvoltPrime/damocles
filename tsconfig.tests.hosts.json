@@ -1,0 +1,19 @@
+// The node-environment tests of the desktop app and the VS Code extension, split from tsconfig.tests.json so each
+// program fits tsc's default heap. Same options; see that file.
+{
+  "extends": "./tsconfig.tests.json",
+  // The `.d.ts` glob and the mocks are root files here too: ambient `declare module` files only take effect as roots.
+  "include": ["src/desktop/**/*", "src/vscode/**/*", "src/__mocks__/**/*", "src/**/*.d.ts"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/webview",
+    // Renderer code with the DOM lib, checked by tsconfig.desktop-preload.json.
+    "src/desktop/preload",
+    // The Vue shell app and its tests, checked by vue-tsc through tsconfig.webview.json.
+    "src/desktop/shell",
+    // DOM-lib suites, checked by tsconfig.tests.dom.json.
+    "src/vscode/panels/__tests__/browser-page-strings.test.ts",
+    "src/desktop/core-host/__tests__/panel-views.test.ts"
+  ]
+}

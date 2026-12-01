@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { Model, Api } from '@earendil-works/pi-ai';
-import { resolveCheapModelFor } from '../subagents/cheap-model';
+import { readExploreSetting, resolveCheapModelFor } from '../subagents/cheap-model';
+import { EXPLORE_EFFORT_SETTING, EXPLORE_MODEL_SETTING } from '../../../shared/explore-settings';
 import { cheapModelValueForProvider } from '../custom-providers';
 import { PI_SMALL_FAST_ANTHROPIC, PI_SMALL_FAST_OPENAI, type ModelLookup } from '../pi-models';
+import type { ModelInfo } from '../../../shared/types/settings';
 
 const ANTHROPIC_OK = { codex: false, chatgpt: false, apiKey: false } as const;
 const OPENAI_OK = { codex: true, chatgpt: false, apiKey: false } as const;
@@ -77,5 +79,29 @@ describe('cheapModelValueForProvider', () => {
     };
     expect(cheapModelValueForProvider(cheap, reg)).toBe(cheap);
     expect(resolveCheapModelFor(cheap, reg, ANTHROPIC_OK, false)).toMatchObject({ value: cheap, model: { provider, id: cheap } });
+  });
+
+  // A user model's provider has no cheap model, so Explore's default falls back as for a first-party main.
+  it('returns undefined for a user model main, whatever pi holds under its id', () => {
+    const user: ModelInfo = { value: 'lmstudio/deepseek-flash', displayName: 'DeepSeek Flash', description: '', origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } };
+    const reg: ModelLookup = {
+      getModel: (p, id) => ({ provider: p, id, name: id, contextWindow: 500_000 } as unknown as Model<Api>),
+      hasConfiguredAuth: () => true,
+      planModelIds: () => undefined,
+    };
+    expect(cheapModelValueForProvider(user.value, reg, [user])).toBeUndefined();
+    expect(resolveCheapModelFor(user.value, reg, ANTHROPIC_OK, false, [user])).toMatchObject({ value: PI_SMALL_FAST_ANTHROPIC });
+  });
+});
+
+describe('readExploreSetting', () => {
+  const settings = (values: Record<string, string>) => ({ get: <T>(key: string, fallback: T): T => (values[key] as T | undefined) ?? fallback });
+
+  // The caller's lookup knows the user's models, so a picked one keeps an effort it supports.
+  it("keeps a user model's supported effort from the lookup the caller passes", () => {
+    const user: ModelInfo = { value: 'lmstudio/qwen3-32b', displayName: 'Qwen3 32B', description: '', supportsEffort: true, supportedEffortLevels: ['low', 'high'], origin: { kind: 'user', provider: 'lmstudio', providerName: 'LM Studio' } };
+    const lookup = (value: string) => (value === user.value ? user : undefined);
+    expect(readExploreSetting(settings({ [EXPLORE_MODEL_SETTING]: user.value, [EXPLORE_EFFORT_SETTING]: 'high' }), lookup)).toEqual({ model: user.value, effort: 'high' });
+    expect(readExploreSetting(settings({ [EXPLORE_MODEL_SETTING]: user.value, [EXPLORE_EFFORT_SETTING]: 'max' }), lookup)).toEqual({ model: user.value, effort: null });
   });
 });

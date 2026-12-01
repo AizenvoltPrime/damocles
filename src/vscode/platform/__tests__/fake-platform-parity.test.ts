@@ -150,6 +150,7 @@ describe('host capabilities parity', () => {
   describe('global memory is the server\'s only where the extension itself runs there', () => {
     const contextOfKind = (extensionKind: vscode.ExtensionKind) => ({
       extensionUri: { fsPath: REPO_ROOT },
+      globalStorageUri: { fsPath: path.join(REPO_ROOT, 'fixture-user-data', 'User', 'globalStorage', 'damocles.damocles') },
       subscriptions: [],
       secrets: {},
       globalState: {},

@@ -180,7 +180,7 @@ describe('providerAuthStatusChanged reaching the settings store', () => {
 
     dispatch({ type: 'providerAuthStatusChanged', provider: 'xai', configured: true, external: null, signedIn: true, signedInExpiresAt: 1_700_000_000_000, preferApiKey: true, active: 'apiKey' }, ctx, registry);
     expect(ctx.stores.settingsStore.keyProviderStatus.xai).toEqual({ configured: true, external: null, signedIn: true, signedInExpiresAt: 1_700_000_000_000, preferApiKey: true, active: 'apiKey' });
-    expect(ctx.stores.settingsStore.keyProviderStatus.deepseek).toEqual({ configured: false, external: null, signedIn: false, preferApiKey: false });
+    expect(ctx.stores.settingsStore.keyProviderStatus.deepseek).toBeUndefined();
 
     dispatch({ type: 'providerAuthStatusChanged', provider: 'xai', configured: false, external: 'environment', signedIn: false, preferApiKey: false }, ctx, registry);
     expect(ctx.stores.settingsStore.keyProviderStatus.xai).toStrictEqual({ configured: false, external: 'environment', signedIn: false, preferApiKey: false });

@@ -209,6 +209,7 @@ export function remoteServices(deps: RemoteServicesDeps): Omit<HostServicesDeps,
         ...(defaultPath !== undefined ? { defaultPath } : {}),
         ...(filters !== undefined ? { extensions: Object.values(filters).flat() } : {}),
       }),
+      pickSaveFile: () => refused('A save dialog'),
     },
     editor,
   };

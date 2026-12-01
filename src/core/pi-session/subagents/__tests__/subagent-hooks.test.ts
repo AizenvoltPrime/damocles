@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -8,6 +8,12 @@ import type { DispatchDeps } from '../../hooks';
 import type { HookEntry } from '../../hooks/types';
 import type { HooksConfigService } from '../../hooks/config';
 import { ShellCancelStore } from '../../tools/shell-cancel-registry';
+import { initPiLoader } from '../../pi-loader';
+
+// the gate's control-file check reads pi's bin folder from pi
+beforeAll(async () => {
+  await initPiLoader();
+});
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
@@ -65,6 +71,7 @@ function makeCtx(plan: boolean, entriesByKey: Record<string, HookEntry[]>): Suba
       canUseTool: vi.fn(async () => ({ behavior: 'allow', updatedInput: {} })),
       matchRule: vi.fn(async () => null),
       decide: vi.fn(() => 'allow' as const),
+      sessionCwd: () => process.cwd(),
     } as unknown as GatePermissionContext['permissionHandler'],
     isPlanMode: () => plan,
     shellCancel: new ShellCancelStore().forContext(() => undefined),

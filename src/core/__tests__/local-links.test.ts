@@ -20,13 +20,21 @@ const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 // The QueryDosDeviceW answer for a drive a test maps, by name (`Q:`); a thrown Error for a failing call; any other asks Windows.
 const dosDevices = vi.hoisted(() => new Map<string, string | Error>());
+// each name QueryDosDeviceW is asked on the calling thread
+const blockingDeviceQueries = vi.hoisted((): string[] => []);
 vi.mock('../dos-devices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../dos-devices')>();
   return {
     queryDosDevice: (name: string): string | undefined => {
+      blockingDeviceQueries.push(name);
       const answer = dosDevices.get(name);
       if (answer instanceof Error) throw answer;
       return answer ?? actual.queryDosDevice(name);
+    },
+    queryDosDeviceLater: async (name: string): Promise<string | undefined> => {
+      const answer = dosDevices.get(name);
+      if (answer instanceof Error) throw answer;
+      return answer ?? actual.queryDosDeviceLater(name);
     },
   };
 });
@@ -589,7 +597,8 @@ describe.runIf(process.platform === 'win32')('shares and drives (win32)', () => 
   const driveReads = (letter: string): string[] =>
     [...vi.mocked(fs.promises.lstat).mock.calls, ...vi.mocked(fs.promises.realpath).mock.calls].map(([file]) => String(file)).filter((file) => file.toUpperCase().startsWith(`${letter}:`));
 
-  it('places a mapped network drive where Windows maps it, before touching any path on it', async () => {
+  it('places a mapped network drive where Windows maps it, before touching any path on it, asking Windows off the calling thread', async () => {
+    blockingDeviceQueries.length = 0;
     dosDevices.set('Q:', String.raw`\Device\LanmanRedirector\;Q:000000000004111a\Evil\data\sub`);
     expect(await networkReach('Q:\\x\\a.ts', new Set(['nas']))).toEqual({ hosts: ['evil'], unplaced: false });
     expect(await networkReach('q:\\a.ts', new Set())).toEqual({ hosts: ['evil'], unplaced: false });
@@ -600,6 +609,7 @@ describe.runIf(process.platform === 'win32')('shares and drives (win32)', () => 
     dosDevices.set('Q:', String.raw`\Device\Mup\evil\s`);
     expect(await networkReach('Q:\\a.ts', new Set())).toEqual({ hosts: ['evil'], unplaced: false });
     expect(driveReads('Q')).toEqual([]);
+    expect(blockingDeviceQueries).toEqual([]);
   });
 
   it('walks a mapped drive on an allowed host, or on WSL, as any local path, and a local volume as before', async () => {

@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_MODELS, ROLE_EFFORT_LEVELS } from '../../../shared/types/constants';
-import { modelLabel } from '../../../shared/model-vendor';
 import { readContributedConfiguration } from '../../config/read-contributed-configuration';
+import { expectModelSetting } from './model-setting-contributions';
 
-/** Static-JSON drift guard: the `damocles.explore.*` enums must track `DEFAULT_MODELS` and the effort levels. */
+/** Static-JSON drift guard: the `damocles.explore.*` contributions must track `DEFAULT_MODELS` and the effort levels. */
 const packageJsonUrl = new URL('../../../../package.json', import.meta.url);
 const pkg = JSON.parse(readFileSync(fileURLToPath(packageJsonUrl), 'utf8')) as {
   contributes: {
@@ -15,11 +15,9 @@ const pkg = JSON.parse(readFileSync(fileURLToPath(packageJsonUrl), 'utf8')) as {
 };
 const properties = pkg.contributes.configuration.properties;
 
-describe('explore settings contributions: enum sync guard', () => {
-  it('damocles.explore.model enum and labels equal Default plus every DEFAULT_MODELS entry', () => {
-    expect(properties['damocles.explore.model']!.enum).toEqual(['', ...DEFAULT_MODELS.map((m) => m.value)]);
-    expect(properties['damocles.explore.model']!.enumItemLabels).toEqual(['%configuration.explore.modelDefault%', ...DEFAULT_MODELS.map(modelLabel)]);
-    expect(properties['damocles.explore.model']!.default).toBe('');
+describe('explore settings contributions: sync guard', () => {
+  it('damocles.explore.model accepts Default, every DEFAULT_MODELS entry and a model added in Damocles, and links to Models & accounts', () => {
+    expectModelSetting('damocles.explore.model', DEFAULT_MODELS.map((m) => m.value), 'accounts');
   });
 
   it("damocles.explore.effort enum equals ['', ...ROLE_EFFORT_LEVELS], one label per value", () => {

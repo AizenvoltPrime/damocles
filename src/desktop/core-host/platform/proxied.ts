@@ -60,6 +60,7 @@ export function createDialogsProxy(endpoint: CoreEndpoint, prompts: () => ChatPr
   return {
     pickFolder: (opts) => endpoint.request('dialogs.pickFolder', opts),
     pickFile: (opts) => endpoint.request('dialogs.pickFile', opts),
+    pickSaveFile: (opts) => endpoint.request('dialogs.pickSaveFile', opts),
     inputBox: async (opts, signal) => requirePrompts().inputBox(opts, signal),
     quickPick: async (items, options, signal) => requirePrompts().quickPick(items, options, signal),
   };

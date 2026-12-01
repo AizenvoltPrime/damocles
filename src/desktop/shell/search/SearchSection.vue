@@ -993,6 +993,16 @@ const inserted = (row: ResultRow): string | undefined => {
         />{{ done.linksNotSearched }}
       </p>
       <p
+        v-if="done?.openedElsewhere"
+        data-testid="search-opened-elsewhere"
+        class="flex items-start gap-1.25 text-(--d-warning-text)"
+      >
+        <TriangleAlert
+          aria-hidden="true"
+          class="mt-0.5 size-3 shrink-0"
+        />{{ t('search.openedElsewhere') }}
+      </p>
+      <p
         v-for="skip in notices"
         :key="skip"
         role="status"

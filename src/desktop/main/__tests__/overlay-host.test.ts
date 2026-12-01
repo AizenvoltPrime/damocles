@@ -122,18 +122,28 @@ afterEach(() => {
 });
 
 describe('overlay page', () => {
-  it('is served in memory at its exact URL under a nonce CSP with no worker or remote source', () => {
+  it('is served in memory at its exact URL under a nonce CSP with workers only from the shell assets and no remote source', () => {
     expect(OVERLAY_PAGE_URL).toBe('app://damocles/overlay/index.html');
     expect(resolveAppRequest(OVERLAY_PAGE_URL, process.cwd())).toEqual({ kind: 'overlay' });
     expect(resolveAppRequest('app://damocles/overlay/other.html', process.cwd())).toBeUndefined();
-    const html = overlayHtml({ kind: 'dark', css: ':root{}', trustedCss: ':root{}', reducedMotion: false, fileIconTheme: 'material' }, 'el');
+    const html = overlayHtml({ kind: 'dark', css: ':root{}', trustedCss: ':root{}', reducedMotion: false, fileIconTheme: 'material' }, 'el', 'overlay');
     const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? '';
     const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
-    expect(csp).toBe(`default-src 'none'; style-src app://damocles 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src app://damocles; img-src app://damocles data:; base-uri 'none'; form-action 'none';`);
+    expect(csp).toBe(`default-src 'none'; style-src app://damocles 'unsafe-inline'; script-src 'nonce-${nonce}'; worker-src app://damocles/desktop-shell/assets/; font-src app://damocles; img-src app://damocles data:; base-uri 'none'; form-action 'none';`);
     expect(html).toContain(`<script nonce="${nonce}" type="module" src="app://damocles/desktop-shell/assets/overlay.js"></script>`);
     expect(html).toContain('<link href="app://damocles/desktop-shell/assets/overlay.css" rel="stylesheet">');
     // The page's first script reads the language from here, so a Greek overlay's first dialog is never English.
     expect(html).toContain('<html lang="el" data-file-icon-theme="material">');
+  });
+
+  it('serves the notifier and theme editor pages of the same bundle with no worker-src', () => {
+    for (const page of ['notifier', 'themeEditor'] as const) {
+      const html = overlayHtml({ kind: 'dark', css: ':root{}', trustedCss: ':root{}', reducedMotion: false, fileIconTheme: 'material' }, 'en', page);
+      const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? '';
+      const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+      expect(csp).toBe(`default-src 'none'; style-src app://damocles 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src app://damocles; img-src app://damocles data:; base-uri 'none'; form-action 'none';`);
+      expect(html).toContain(`<script nonce="${nonce}" type="module" src="app://damocles/desktop-shell/assets/overlay.js"></script>`);
+    }
   });
 
   it('runs sandboxed and isolated and never takes focus by loading', () => {
@@ -272,6 +282,44 @@ describe('overlay requests', () => {
     emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'confirm', confirmed: true });
     await expect(second).resolves.toEqual({ kind: 'confirm', confirmed: true });
     expect(returnFocus.focus).toHaveBeenCalledTimes(1);
+  });
+
+  // a popup main opens would otherwise end the settings modal and its unsaved edits unasked
+  it('asks the guard of the open settings before another popup dismisses it, and drops the popup when the page stays', async () => {
+    loaded();
+    const settings = outcome(host.request({ kind: 'settings', generation: 1, page: { authority: 'local', chat: 'new:p1' } }, returnFocus as never));
+    onScreen();
+    const answers: Array<(leave: boolean) => void> = [];
+    host.guardLeave('settings', () => new Promise((resolve) => answers.push(resolve)));
+    const kept = outcome(host.request(MENU, undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers).toHaveLength(1);
+    expect(sentKinds()).toEqual(['settings']);
+    answers[0]!(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(kept.value).toEqual({ kind: 'dismissed' });
+    expect(settings.value).toBeUndefined();
+    expect(host.isOpen('settings')).toBe(true);
+
+    const left = outcome(host.request(MENU, undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    answers[1]!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settings.value).toEqual({ kind: 'dismissed' });
+    expect(sentKinds()).toEqual(['settings', 'menu']);
+    void left;
+  });
+
+  it("asks no guard for main's questions, which stack over the settings", async () => {
+    loaded();
+    void host.request({ kind: 'settings', generation: 1, page: { authority: 'local', chat: 'new:p1' } }, returnFocus as never);
+    onScreen();
+    const guard = vi.fn(async () => false);
+    host.guardLeave('settings', guard);
+    void host.request({ kind: 'message', severity: 'warning', message: 'Quit?', actions: ['Quit'], cancelLabel: 'Cancel' }, undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(guard).not.toHaveBeenCalled();
+    expect(sentKinds()).toEqual(['settings', 'message']);
   });
 
   it('dismisses the open request of a kind as its window closes, closing it in the page and leaving a message dialog open', async () => {

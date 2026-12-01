@@ -167,7 +167,7 @@ test('after an update the app attaches to the busy older daemon of its protocol 
     await expect(strip).toHaveText(`prod-1 switches to Damocles ${APP_VERSION} when 1 agent finishes.`, { timeout: 60_000 });
     // with the chat shown, the shell continues the page's strip across the gutter in the strip's tone
     await expect((await shellPage(app)).locator('[data-testid="connection-banner-edge"][data-state="update"]')).toHaveCount(1);
-    await expect.poll(() => targetDaemonLog(fixture), { timeout: 30_000 }).toMatch(/\[lifetime\] connection-\d+ asks to switch once idle; it waits for 1 agent runs, 0 damocles --wait requests, connected clients that did not ask: none/);
+    await expect.poll(() => targetDaemonLog(fixture), { timeout: 30_000 }).toMatch(/\[lifetime\] connection-\d+ asks to switch once idle; it waits for 1 agent runs, 0 damocles --wait requests, 0 model requests, connected clients that did not ask: none/);
     const attaches = coreAttaches(home, hostId);
 
     // the chat's end is the switch: the shell, still running, holds nothing back
@@ -599,7 +599,7 @@ test('a required update switches the busy older daemon at its deadline; the stri
     await expect.poll(() => daemonVersions(fixture), { timeout: 120_000 }).toEqual([serverVersionOf(LINUX_TARGET)]);
     expect(Date.now()).toBeGreaterThanOrEqual(deadline);
     expect(await sleeping(fixture)).toBe(false);
-    expect(mainLog(home)).toContain(`[update] switching from the daemon of ${OLD} at its deadline: 1 runs and 0 damocles --wait requests stop`);
+    expect(mainLog(home)).toContain(`[update] switching from the daemon of ${OLD} at its deadline: 1 runs, 0 damocles --wait requests and 0 model requests stop`);
     expect(mainLog(home)).not.toContain('[update] Switch now on ');
     await expect.poll(() => coreAttaches(home, hostId), { timeout: 120_000 }).toBeGreaterThan(attaches);
     await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);

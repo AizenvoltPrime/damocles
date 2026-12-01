@@ -43,7 +43,7 @@ export function createPermissionHandlers(deps: HandlerDependencies): Partial<Han
         ...(msg.customMessage !== undefined ? { customMessage: msg.customMessage } : {}),
         ...(msg.updatedPermissions?.length ? { updatedPermissions: msg.updatedPermissions } : {}),
       });
-      if (settled && msg.updatedPermissions?.length) {
+      if (settled?.savesRules && msg.updatedPermissions?.length) {
         const saving = syncPermissionRulesToSettings(msg.updatedPermissions, settled.workspacePath);
         // before this handler yields: the approved call already runs, and its turn's next call must see the rule
         ctx.permissionHandler.savingPermissionRules(saving);

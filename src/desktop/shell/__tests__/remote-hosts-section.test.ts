@@ -100,16 +100,16 @@ describe('Settings, Remote hosts', () => {
   it('renames and recolors the host scope tab at once', async () => {
     mounted.push(mount(OverlayApp, { props: { api, settingsBridge }, global: { plugins: [shellI18n, pinia], stubs: { transition: false, 'transition-group': false } }, attachTo: document.body }));
     await flushPromises();
-    api.request('s1', { kind: 'settings', generation: 1, scopes: { host: { name: 'prod-1' }, active: 'user' } });
+    api.request('s1', { kind: 'settings', generation: 1, scopes: { host: { name: 'prod-1', connected: true }, active: 'user' } });
     await flushPromises();
     const tab = (): HTMLElement => $('[data-testid="settings-scope-host"]')!;
     expect(tab().textContent).toContain('prod-1');
     expect(tab().querySelector('.d-tone-muted')).not.toBeNull();
-    api.settingsScopeHost({ name: 'prod-eu', color: 'danger' });
+    api.settingsScopeHost({ name: 'prod-eu', color: 'danger', connected: true });
     await flushPromises();
     expect(tab().textContent).toContain('prod-eu');
     expect(tab().querySelector('.d-tone-danger')).not.toBeNull();
-    api.settingsScopeHost({ name: 'prod-eu', color: canonicalHostColor('#00809a99')! });
+    api.settingsScopeHost({ name: 'prod-eu', color: canonicalHostColor('#00809a99')!, connected: true });
     await flushPromises();
     const dot = tab().querySelector<HTMLElement>('.d-tone-custom')!;
     expect(dot.style.getPropertyValue('--host-rgb')).toBe('0 128 154');

@@ -1,14 +1,16 @@
 # Source-built packages knowingly accepted into the install.
 #
-# `--prefer-binary` in python-installer.ts chooses wheels when available
-# but falls back to source builds when a package has no wheel for the
-# host platform/Python version. Pip's PEP 517 build isolation handles
-# build-time deps automatically (it reads each package's pyproject.toml
-# [build-system].requires).
+# The locks in locks/ pin each of these by its sdist's hash, and pip builds
+# it with --no-build-isolation from the venv's hash-pinned build tools
+# (requirements-build.txt), since an isolated build would fetch its build
+# dependencies without hashes. Every entry is a legacy setup.py build that
+# needs only setuptools, except texterrors, which also imports pybind11.
+# A new source-only dependency with other build requirements needs them
+# added to requirements-build.txt.
 #
 # Entries below are transitive deps of nemo-toolkit[asr] that ship
-# source-only and have been observed building cleanly on Windows, and on
-# Linux/macOS provided a C++ toolchain is present. The Damocles installer
+# source-only on every supported platform for Python 3.11. texterrors
+# compiles C++: on Linux/macOS it needs a C++ toolchain. The Damocles installer
 # pre-flights this with `ensureCxxToolchain()` (compiler-check.ts) before
 # the pip step — on Linux/WSL it tests g++ first (build-essential) then
 # clang++; on macOS it tests Xcode CLT's clang++; if none compile a
@@ -18,5 +20,10 @@
 #
 # Format: <package>  # reason
 
-texterrors    # nemo asr requirement; pybind11 source build, gated by compiler-check.ts
-wget          # nemo core requirement; legacy 2015 sdist, builds with default toolchain
+texterrors              # nemo asr requirement; pybind11 source build, gated by compiler-check.ts
+wget                    # nemo core requirement; legacy 2015 sdist, pure Python
+antlr4-python3-runtime  # via omegaconf/hydra-core; pure Python sdist
+distance                # via g2p-en; pure Python sdist
+docopt                  # via num2words; pure Python sdist
+kaldi-python-io         # nemo asr requirement; pure Python sdist
+sox                     # nemo asr requirement; pure Python sdist

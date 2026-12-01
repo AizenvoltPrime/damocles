@@ -402,6 +402,53 @@ export function psUnescape(spelled: string): string {
   return spelled.replace(/`(.)/gs, '$1');
 }
 
+/**
+ * A token as written, each escape outside single quotes read as pwsh 7 reads it and as Windows PowerShell 5.1 does, its
+ * quotes removed: `` `u{2e} `` and `` `e `` are escapes in pwsh 7 only. The rest stays as written, a variable included.
+ */
+export function psEscapeForms(raw: string): string[] {
+  const read = (pwsh7: boolean): string => {
+    let text = '';
+    // the backtick at `j`, read; returns the index of the last character it takes
+    const escape = (j: number): number => {
+      const next = raw[++j]!;
+      const unicode = next === 'u' ? /^\{([0-9A-Fa-f]{1,6})\}/.exec(raw.slice(j + 1)) : null;
+      const code = unicode === null ? undefined : parseInt(unicode[1]!, 16);
+      if (pwsh7 && code !== undefined && code <= 0x10ffff) {
+        text += String.fromCodePoint(code);
+        return j + unicode![0].length;
+      }
+      text += pwsh7 && next === 'e' ? '\x1b' : PS_ESCAPES[next] ?? next;
+      return j;
+    };
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i]!;
+      const single = isSingleQuote(ch);
+      if (!single && !isDoubleQuote(ch)) {
+        if (ch === '`' && i + 1 < raw.length) i = escape(i);
+        else text += ch;
+        continue;
+      }
+      const closes = single ? isSingleQuote : isDoubleQuote;
+      let j = i + 1;
+      for (; j < raw.length; j++) {
+        const c = raw[j]!;
+        if (closes(c)) {
+          if (!closes(raw[j + 1])) break;
+          text += raw[++j];
+        } else if (single || c !== '`' || j + 1 >= raw.length) {
+          text += c;
+        } else {
+          j = escape(j);
+        }
+      }
+      i = j;
+    }
+    return text;
+  };
+  return [...new Set([read(true), read(false)])];
+}
+
 /** A statement's tokens without its redirections and a trailing background `&`: `words` as read, `written` as scanned. */
 export function psCommandTokens(segment: PsSegment, resolved: ReadonlyArray<string | undefined>): {
   words: Array<string | undefined>;

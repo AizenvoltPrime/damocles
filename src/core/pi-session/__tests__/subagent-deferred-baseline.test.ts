@@ -102,7 +102,7 @@ const H = vi.hoisted(() => {
     }),
     SessionManager: { create: vi.fn(() => ({ kind: 'persistent' })), inMemory: vi.fn(() => ({ kind: 'memory' })) },
     SettingsManager: { inMemory: vi.fn(() => ({ kind: 'settings' })), create: vi.fn(() => ({ kind: 'settings', drainErrors: () => [] })) },
-    ModelRuntime: { create: vi.fn(async () => ({ getAvailableSnapshot: () => [], stream: vi.fn(), streamSimple: vi.fn(), settleCredentialWrites: async () => undefined })) },
+    ModelRuntime: { create: vi.fn(async () => ({ getAvailableSnapshot: () => [], stream: vi.fn(), streamSimple: vi.fn(), streamDeferred: vi.fn(), fetchDeferred: vi.fn(), cancelDeferred: vi.fn(), generateImages: vi.fn(), classify: vi.fn(), settleCredentialWrites: async () => undefined })) },
     DefaultPackageManager: class { getInstalledPath(): string | undefined { return undefined; } },
   };
   return { created, sessions, fakePi, restored };

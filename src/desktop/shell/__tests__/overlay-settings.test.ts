@@ -116,12 +116,12 @@ describe('overlay settings', () => {
     expect(checked.textContent).not.toContain('Plan mode');
   });
 
-  it('goes to the section and account row main forwards while it shows', async () => {
+  it('goes to the section and the account sub-page main forwards while it shows', async () => {
     await openSettings(1, 'application');
     api.settingsTarget({ section: 'accounts', account: 'openai' });
     await flushPromises();
     expect(document.querySelector('[data-testid="settings-nav-accounts"]')!.getAttribute('aria-selected')).toBe('true');
-    expect(document.querySelector('[data-testid="settings-row-account-openai"] button[aria-expanded]')!.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('[data-testid="builtin-auth-openai"] [data-testid="builtin-auth-toggle"]')!.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('shows the xAI sign-in in its account row with its strings in English and Greek, and follows the state the chat sends', async () => {
@@ -175,9 +175,9 @@ describe('overlay settings', () => {
       api.settingsMessage({ type: 'providerAuthStatusChanged', provider: account, configured: true, external: null, signedIn: false, preferApiKey: false, active: 'apiKey' });
       api.settingsTarget({ section: 'accounts', account });
       await flushPromises();
-      const row = document.querySelector(`[data-testid="settings-row-account-${account}"]`)!;
-      expect(row.querySelector('input')!.getAttribute('placeholder')).toBe(placeholder);
-      expect(row.querySelector('[data-testid="credential-active"]')!.textContent!.trim()).toBe('Active credential: API key');
+      const panel = document.querySelector(`[data-testid="builtin-auth-${account}"]`)!;
+      expect(panel.querySelector('input')!.getAttribute('placeholder')).toBe(placeholder);
+      expect(panel.querySelector('[data-testid="credential-active"]')!.textContent!.trim()).toBe('Active credential: API key');
     }
   });
 
@@ -249,7 +249,7 @@ describe('overlay settings', () => {
     await openSettings(1, 'accounts', CHAT_A);
     api.settingsTarget({ section: 'accounts', account: 'kimi-coding' });
     await flushPromises();
-    const key = (): HTMLInputElement => document.querySelector<HTMLInputElement>('[data-testid="settings-row-account-kimi-coding"] input')!;
+    const key = (): HTMLInputElement => document.querySelector<HTMLInputElement>('[data-testid="builtin-auth-kimi-coding"] input')!;
     key().value = 'sk-half-typed';
     key().dispatchEvent(new Event('input'));
     const typed = key();

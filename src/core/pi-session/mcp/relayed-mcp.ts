@@ -9,6 +9,10 @@ import { currentPin } from '../../client-snapshots';
 import { relayedMcpClosedReason, relayedMcpElsewhereReason } from '../../user-scope';
 import { resolveResourceExposure, resolveToolExposure, type ToolExposureLayer } from './exposure';
 import type { McpClientManager } from './mcp-client-manager';
+import { parseControlFileBlock } from '../../../shared/control-file-block';
+import type { McpResourceToolName } from '../../../shared/tool-names';
+import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
+import { relayedControlRefusal, type RelayedRefusal } from '../relayed-control-check';
 
 // The scheme of a relayed server's placeholder url; no transport ever opens it (McpServerManager uses the relay instead).
 const RELAYED_URL_SCHEME = 'relayed:';
@@ -72,7 +76,8 @@ export type RelayedMcpRequest =
  * This computer's core runs a remote host's request on a personal server only when the server is one it relays now (marked,
  * relayable, enabled) and, for a call, the tool is one that server lists, or for a resource request, the server lists its
  * resources; `relayed` comes from relayedServerDescriptors with the same `exposure`, so a tool or resources turned Off is
- * refused before it reaches a server. `signal` is the remote caller's: its Stop or timeout ends the request here.
+ * refused before it reaches a server. Its inputs are then checked for this computer's control files as the gate reads an MCP
+ * call's (`relayedControlRefusal`). `signal` is the remote caller's: its Stop or timeout ends the request here.
  */
 export async function runRelayedMcpRequest(
   userMcp: McpClientManager,
@@ -89,20 +94,74 @@ export async function runRelayedMcpRequest(
       if (!server.tools.some((tool) => tool.name === request.tool)) throw new Error(`MCP server "${request.server}" has no tool "${request.tool}"`);
       const descriptor = userMcp.getAllToolDescriptors().find((candidate) => candidate.serverName === server.name && candidate.rawToolName === request.tool);
       if (!descriptor) throw new Error(`MCP server "${request.server}" has no tool "${request.tool}"`);
+      const refusal = await relayedControlRefusal(descriptor.piName, { ...request.args }, descriptor.readOnly);
+      if (refusal) return { content: [{ type: 'text', text: refusal.text }], isError: true, _meta: refusalMeta(refusal) };
       return userMcp.callTool(descriptor.piName, { ...request.args }, opts);
     }
     case 'resources':
     case 'templates': {
       if (!server.resources) throw new Error(`MCP server "${request.server}" offers no resources`);
+      // a list's answer keeps no _meta on the remote side, so its refusal crosses as the error's text
+      const listTool: McpResourceToolName = request.kind === 'resources' ? 'list_mcp_resources' : 'list_mcp_resource_templates';
+      const refusal = await relayedControlRefusal(listTool, { server: server.name, ...(request.cursor !== undefined ? { cursor: request.cursor } : {}) }, false);
+      if (refusal) throw new Error(refusal.text);
       const access = relayedResourceExposure(userMcp, server.name, exposure);
       return request.kind === 'resources'
         ? userMcp.listResourcesPage(server.name, request.cursor, opts, access)
         : userMcp.listResourceTemplatesPage(server.name, request.cursor, opts, access);
     }
-    case 'read':
+    case 'read': {
       if (!server.resources) throw new Error(`MCP server "${request.server}" offers no resources`);
-      return userMcp.readResource(server.name, request.uri, opts, relayedResourceExposure(userMcp, server.name, exposure));
+      const readTool: McpResourceToolName = 'read_mcp_resource';
+      const refusal = await relayedControlRefusal(readTool, { server: server.name, uri: request.uri }, false);
+      if (refusal) return { contents: [], _meta: refusalMeta(refusal) };
+      return withoutRefusalMark(await userMcp.readResource(server.name, request.uri, opts, relayedResourceExposure(userMcp, server.name, exposure)));
+    }
   }
+}
+
+// The `_meta` key of a relayed answer that carries this computer's control-file refusal; the remote side reads it only from a
+// relayed server, and this computer strips it from a server's own answer.
+export const RELAYED_REFUSAL_META = 'damocles/controlFileRefusal';
+const MAX_REFUSAL_CHARS = 4096;
+
+function refusalMeta(refusal: RelayedRefusal): Record<string, unknown> {
+  return { [RELAYED_REFUSAL_META]: { text: refusal.text, ...(refusal.block ? { block: refusal.block } : {}) } };
+}
+
+function withoutRefusalMark<T extends { _meta?: Record<string, unknown> }>(answer: T): T {
+  if (answer._meta === undefined || !Object.hasOwn(answer._meta, RELAYED_REFUSAL_META)) return answer;
+  const { [RELAYED_REFUSAL_META]: _mark, ...meta } = answer._meta;
+  return { ...answer, _meta: meta };
+}
+
+/** The refusal a relayed server's answer carries; undefined for any other answer. */
+export function relayedRefusalOf(answer: unknown): RelayedRefusal | undefined {
+  const meta = (answer as { _meta?: unknown } | null | undefined)?._meta;
+  const mark = typeof meta === 'object' && meta !== null ? (meta as Record<string, unknown>)[RELAYED_REFUSAL_META] : undefined;
+  if (typeof mark !== 'object' || mark === null) return undefined;
+  const { text, block } = mark as Record<string, unknown>;
+  if (typeof text !== 'string') return undefined;
+  const parsed = block === undefined ? undefined : parseControlFileBlock(block);
+  if (block !== undefined && parsed === undefined) return undefined;
+  return { text: text.slice(0, MAX_REFUSAL_CHARS), ...(parsed ? { block: parsed } : {}) };
+}
+
+/** A relayed request its client refused on its own control-file check. */
+export class RelayedRefusalError extends Error {
+  readonly refusal: RelayedRefusal;
+
+  constructor(refusal: RelayedRefusal) {
+    super(refusal.text);
+    this.name = 'RelayedRefusalError';
+    this.refusal = refusal;
+  }
+}
+
+/** A refused relayed request as its tool's result: a policy block whose details carry the card's line. */
+export function relayedRefusalResult<D extends object>(err: RelayedRefusalError, details: D): { content: Array<{ type: 'text'; text: string }>; details: D; isError: true } {
+  const block = err.refusal.block;
+  return { content: [{ type: 'text', text: err.refusal.text }], details: { ...details, ...(block ? { [CONTROL_FILE_BLOCK_DETAIL_KEY]: block } : {}) }, isError: true };
 }
 
 /** The placeholder config of a relayed server's entry: it names the server, its client's timeout and tool exposures, and opens nothing. */
