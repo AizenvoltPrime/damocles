@@ -34,6 +34,15 @@ export function disposeLinkIndex(host: Platform): void {
 /** Places paths as the decision's own reads do: each one's canonical path where it is a folder of this computer, else undefined. */
 export type PlaceFolders = (paths: readonly string[]) => Promise<ReadonlyArray<string | undefined>>;
 
+/** A folder a run asked for the links below, and which of them it follows (`LinkReads.linksBelow`). */
+interface AskedFolder {
+  readonly folder: string;
+  readonly shallow: boolean;
+  readonly follows: Array<(link: IndexedLink) => boolean>;
+}
+
+const FOLLOWS_EVERY = (): boolean => true;
+
 /** One decision's answers of `LinkIndex.links`, read between the check's runs (docs/link-index.md "The check"). */
 export class LinkReads {
   private readonly index: LinkIndex;
@@ -42,12 +51,14 @@ export class LinkReads {
   private readonly answers = new Map<string, readonly IndexedLink[] | null>();
   /** The folders a run took every link below from memory, by the key `answers` uses. */
   private readonly remembered = new Set<string>();
-  private readonly lacking = new Map<string, { readonly folder: string; readonly shallow: boolean }>();
+  private readonly lacking = new Map<string, AskedFolder>();
   private readonly budget = { left: MAX_WALKED_ENTRIES };
   private readonly rereads: LinkRereads = new Map();
   /** Where links retarget in place, each link as read in this decision, by path; null for one gone since. */
   private readonly current = new Map<string, IndexedLink | null>();
   private readonly lackingLinks = new Map<string, IndexedLink>();
+  /** The paths of the lacking links whose targets a run follows. */
+  private readonly followedLinks = new Set<string>();
   private read = 0;
 
   /**
@@ -64,13 +75,15 @@ export class LinkReads {
   beginRun(): void {
     this.lacking.clear();
     this.lackingLinks.clear();
+    this.followedLinks.clear();
   }
 
   /**
    * The links strictly below `folder` (absolute, resolved), `shallow` only those directly in it; undefined until fetched, null
-   * where they cannot all be read. What each names is as `now` reads it.
+   * where they cannot all be read. What each names is as `now` reads it. `follows`: the links found whose targets the run reads
+   * the links below, which a fetch reads ahead.
    */
-  linksBelow(folder: string, shallow = false): readonly IndexedLink[] | null | undefined {
+  linksBelow(folder: string, shallow = false, follows: (link: IndexedLink) => boolean = FOLLOWS_EVERY): readonly IndexedLink[] | null | undefined {
     const key = `${shallow ? '1' : '*'}${linkKey(folder)}`;
     const answer = this.answers.get(key);
     if (answer !== undefined) return answer;
@@ -79,19 +92,23 @@ export class LinkReads {
       if (!shallow) this.remembered.add(key);
       return now;
     }
-    this.lacking.set(key, { folder, shallow });
+    const asked = this.lacking.get(key);
+    if (asked === undefined) this.lacking.set(key, { folder, shallow, follows: [follows] });
+    else asked.follows.push(follows);
     return undefined;
   }
 
   /**
    * `link`, from `linksBelow`, as it reads in this decision: on Windows an index's link is read again here, once a decision and
    * only for the links a run asks this for (docs/link-index.md "What is indexed"); undefined until fetched, null where it is gone.
+   * `follows`: the run reads the links below its target, which a fetch reads ahead.
    */
-  now(link: IndexedLink): IndexedLink | null | undefined {
+  now(link: IndexedLink, follows = true): IndexedLink | null | undefined {
     if (!RETARGETS_IN_PLACE) return link;
     const read = this.current.get(link.path);
     if (read !== undefined) return read;
     this.lackingLinks.set(link.path, link);
+    if (follows) this.followedLinks.add(link.path);
     return undefined;
   }
 
@@ -115,17 +132,19 @@ export class LinkReads {
   }
 
   /**
-   * Reads every folder and link the last run lacked and, given `place`, the folders the links found lead to, in turn, so a run
-   * meets a chain of links already read; past MAX_FOLDERS in one decision, each answers that its links cannot be read.
+   * Reads every folder and link the last run lacked and, given `place`, the folders the links a run follows lead to, in turn,
+   * so a run meets a chain of links already read; past MAX_FOLDERS in one decision, each answers that its links cannot be read.
    */
   async fetch(place?: PlaceFolders): Promise<void> {
     let asked = [...this.lacking];
     this.lacking.clear();
-    let relinked = this.lackingLinks.size === 0 ? undefined : this.readAgain([...this.lackingLinks.values()]);
+    const followed = new Set(this.followedLinks);
+    let relinked: Promise<readonly IndexedLink[]> | undefined = this.lackingLinks.size === 0 ? undefined : this.readAgain([...this.lackingLinks.values()]).then((links) => links.filter((link) => followed.has(link.path)));
     this.lackingLinks.clear();
+    this.followedLinks.clear();
     const expanded = new Set<string>();
     while (asked.length > 0 || relinked !== undefined) {
-      const found = await Promise.all(asked.map(async ([key, { folder, shallow }]): Promise<readonly IndexedLink[]> => {
+      const found = await Promise.all(asked.map(async ([key, { folder, shallow, follows }]): Promise<readonly IndexedLink[]> => {
         // counted before any read starts, as every read of one round starts at once
         if (this.read++ >= MAX_FOLDERS) {
           this.answers.set(key, null);
@@ -139,13 +158,13 @@ export class LinkReads {
         // read at this call, as `links` reads each
         if (RETARGETS_IN_PLACE) for (const link of answer ?? []) this.current.set(link.path, link);
         // a run follows no link below a folder it reads only directly
-        return shallow ? [] : answer ?? [];
+        return shallow ? [] : (answer ?? []).filter((link) => follows.some((follow) => follow(link)));
       }));
       // a link whose text stays below a folder read already leads where a run reads with that folder, as a run judges it
       const links = [...found.flat(), ...await relinked ?? []].filter((link) => link.target !== undefined && (link.climbs || !this.answered(link.target)));
       relinked = undefined;
       if (place === undefined || links.length === 0) return;
-      const next = new Map<string, { readonly folder: string; readonly shallow: boolean }>();
+      const next = new Map<string, AskedFolder>();
       const held: IndexedLink[] = [];
       for (const folder of await place(links.map((link) => link.path))) {
         if (folder === undefined) continue;
@@ -153,7 +172,7 @@ export class LinkReads {
         if (next.has(key) || expanded.has(key) || this.answered(folder)) continue;
         const memory = this.fromMemory(folder, false);
         if (memory === undefined) {
-          next.set(key, { folder, shallow: false });
+          next.set(key, { folder, shallow: false, follows: [FOLLOWS_EVERY] });
           continue;
         }
         // an index's folder a link leads into: where its links are read again, they are read here, so a chain of links takes one fetch

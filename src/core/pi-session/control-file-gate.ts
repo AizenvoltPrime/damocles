@@ -13,7 +13,7 @@ import { pathOpenerOf, type PathOpener, type PathQueries } from '../canonical-pa
 import { placedReads } from '../mapped-drives';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
 import { DESIGN_PI_TOOL_NAMES } from '../design/rule-set';
-import { argumentRoles, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, implicitRoot, innerCommands, optionPosition, parallelCommands, parseShellStructure, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
+import { argumentRoles, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, implicitRoot, innerCommands, optionPosition, parallelCommands, parseShellStructure, PROCESS_ID, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
 import { userDatabase, userIn } from './user-homes';
 import { braceCover, braceExpansion } from './bash-braces';
 import { bashGlob, type BashGlobOptions } from './bash-glob';
@@ -26,7 +26,7 @@ import { toolCategory } from './tool-normalization';
 import { BASH_UNREAD, drivesOf, msysCommandLine, nativeArgumentReadings, onChatHosts, SHELL_SET_VARIABLE } from './worktree-isolation';
 import { destinationOf, followsLinks, listsBelow, type Destination } from './link-following';
 import { personalConfigRoot } from '../worktrees/personal-config';
-import { linkIndexFor, LinkReads, type PlaceFolders } from '../link-index';
+import { linkIndexFor, LinkReads, type IndexedLink, type PlaceFolders } from '../link-index';
 import { platform } from '../platform-host';
 
 /** A block (card data absent only when the check could not decide) with the agent's English reason, or a Yes/No ask. */
@@ -1048,6 +1048,8 @@ function renamedParameters(text: string, prefix: string, moved = text.length): s
 
 // fish's `{$X}` is `$X`.
 const FISH_BRACED = /\{\$([A-Za-z_]\w*)\}/g;
+// fish's `$$X` is the variable X names, where bash reads the process ID and the text `X`.
+const FISH_INDIRECT = /\$\$+[A-Za-z_]\w*/g;
 // What bash reads as text: fish's and csh's `$X[1]`, and csh's `$?X`, `$#X` and `$%X`.
 const INDEXED_VARIABLE = /\$\{?[A-Za-z_]\w*\}?\[[^\]]*\]|\$[?#%][A-Za-z_]\w*/g;
 // A csh variable with modifiers that keep or drop parts of its value, after its name or inside its braces (`$X:h`, `${X:t:r}`), which bash reads as text.
@@ -1065,7 +1067,7 @@ function flavoredText(text: string, flavor: ShellFlavor | undefined, scan: TextS
   for (const [, name] of text.matchAll(/\$\{?([A-Za-z_]\w*)/g)) {
     if (new RegExp(`(?<![$\\w{])${name}(?!\\w)`).test(text)) scan.computes(name!);
   }
-  let read = (flavor === 'fish' ? fishSubstitutions(text).replace(FISH_BRACED, '$${$1}') : text).replace(INDEXED_VARIABLE, '$(:)');
+  let read = (flavor === 'fish' ? fishSubstitutions(text).replace(FISH_INDIRECT, '$(:)').replace(FISH_BRACED, '$${$1}') : text).replace(INDEXED_VARIABLE, '$(:)');
   if (flavor === 'csh') {
     if (CSH_SUBSTITUTED.test(read)) scan.cannotTell();
     read = read.replace(CSH_MODIFIED, '$(:)');
@@ -2344,6 +2346,17 @@ function globText(pattern: string): string {
   });
 }
 
+/**
+ * A pattern word with each `$$` (`PROCESS_ID`) a live `[0-9]*`, since the shell's process ID is digits within one name; with
+ * `written`, every other live `*`, `?` and `[` escaped, as bash hands the word over where its own pattern matches nothing.
+ */
+function processIdPattern(pattern: string, written: boolean): string {
+  return pattern.replace(PATTERN_PIECE, (whole, _escaped?: string, plain?: string) => {
+    if (whole === PROCESS_ID) return '[0-9]*';
+    return written && plain !== undefined && '*?['.includes(plain) ? `\\${plain}` : whole;
+  });
+}
+
 /** `globText`'s text as written, its ESCAPED marks dropped. */
 function unmarked(text: string): string {
   return text.replaceAll(ESCAPED, '');
@@ -3156,9 +3169,13 @@ class TextScan {
       if (expanded === '') continue;
       const word = namedVariables(expanded);
       const live = liveAt(word, '*?[') < word.length;
-      if (live) this.word(globText(word), { ...options, glob: true, shown: patternLiteral(word) });
+      const numbered = processIdPattern(word, false);
+      const shown = patternLiteral(word);
+      if (live) this.word(globText(numbered), { ...options, glob: true, shown });
+      if (live && options.cd) continue;
       // a pattern that matches nothing reaches the program as written, where Win32 or the program may collapse its `..`
-      if (!live || !options.cd) this.word(patternLiteral(word), options);
+      if (numbered === word) this.word(shown, options);
+      else this.word(globText(processIdPattern(word, true)), { ...options, glob: true, shown });
     }
   }
 
@@ -3280,7 +3297,7 @@ class TextScan {
           return false;
         }
         for (const found of links) {
-          const link = reads.now(found);
+          const link = reads.now(found, next.reach !== ENTRIES);
           if (link === undefined || link === null) continue;
           if (link.target === undefined) {
             this.cannotTell(unreadLinks(next.folder));
@@ -3752,7 +3769,17 @@ class TextScan {
       const target = shellTarget(folder, base);
       if (!this.index.isFolder(target)) continue;
       const real = this.index.canonical(target);
-      const links = this.links.linksBelow(real);
+      // how many of a link's names lie past the word's last name (-1 for a computed part), undefined where the word cannot reach it
+      const past = (found: IndexedLink): number | undefined => {
+        if (matchers === undefined) return -1;
+        const segments = path.relative(real, found.path).split(path.sep);
+        // a link before the word's last name is on its path, so what lies below where it leads may be named
+        const beyond = segments.length - matchers.length;
+        if (!matchers.every((match, k) => k >= segments.length || match(segments[k]!))) return undefined;
+        if (beyond > 0 && (reach === undefined || (reach === ENTRIES && beyond > 1))) return undefined;
+        return beyond;
+      };
+      const links = this.links.linksBelow(real, false, (found) => reach !== undefined && past(found) !== undefined);
       if (links === undefined) continue;
       if (links === null) {
         this.cannotTell(unreadLinks(real));
@@ -3761,16 +3788,10 @@ class TextScan {
       // exact, as a folder differing only in case may be another one
       const realKey = exactKey(real);
       for (const found of links) {
-        let beyond = -1;
-        if (matchers !== undefined) {
-          const segments = path.relative(real, found.path).split(path.sep);
-          // a link before the word's last name is on its path, so what lies below where it leads may be named
-          beyond = segments.length - matchers.length;
-          if (!matchers.every((match, k) => k >= segments.length || match(segments[k]!))) continue;
-          if (beyond > 0 && (reach === undefined || (reach === ENTRIES && beyond > 1))) continue;
-        }
+        const beyond = past(found);
+        if (beyond === undefined) continue;
         // only a link the word may reach is read again
-        const link = this.links.now(found);
+        const link = this.links.now(found, reach !== undefined);
         if (link === undefined || link === null) continue;
         if (link.target === undefined) {
           this.cannotTell(unreadLinks(real));

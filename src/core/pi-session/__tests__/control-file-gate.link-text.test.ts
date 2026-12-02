@@ -13,12 +13,12 @@ const reported = vi.hoisted(() => new Map<string, { readonly target: string; rea
 vi.mock('../../link-index', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../link-index')>();
   class ReportedReads extends actual.LinkReads {
-    override linksBelow(folder: string, shallow?: boolean): ReturnType<typeof actual.LinkReads.prototype.linksBelow> {
-      return super.linksBelow(folder, shallow)?.map((link) => ({ ...link, ...reported.get(link.path) }));
+    override linksBelow(...args: Parameters<typeof actual.LinkReads.prototype.linksBelow>): ReturnType<typeof actual.LinkReads.prototype.linksBelow> {
+      return super.linksBelow(...args)?.map((link) => ({ ...link, ...reported.get(link.path) }));
     }
 
-    override now(link: Parameters<typeof actual.LinkReads.prototype.now>[0]): ReturnType<typeof actual.LinkReads.prototype.now> {
-      const read = super.now(link);
+    override now(...args: Parameters<typeof actual.LinkReads.prototype.now>): ReturnType<typeof actual.LinkReads.prototype.now> {
+      const read = super.now(...args);
       return read && { ...read, ...reported.get(read.path) };
     }
   }

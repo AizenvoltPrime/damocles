@@ -2348,10 +2348,14 @@ describe.each(MODES)('a link followed by `..`, in %s', (_modeLabel, mode, yolo) 
       if ((err as NodeJS.ErrnoException).code === 'EPERM') ctx.skip('creating a symlink needs a permission this machine does not grant');
       throw err;
     }
-    for (const command of ['cat l/../pi/agent/auth.json', 'cat ./l/../pi/agent/auth.json', `cat "${c.root}/l/../pi/agent/auth.json"`, 'cd -P l/.. && cat pi/agent/auth.json', 'cd l && cat ../pi/agent/auth.json', 'cat l/../pi/agent/$(echo auth).json', 'cat l/../pi/agent/*.json', 'tar czf x.tgz l/..', 'cd l/../pi/agent && cat auth.json']) {
+    for (const command of ['cat l/../pi/agent/auth.json', 'cat ./l/../pi/agent/auth.json', `cat "${c.root}/l/../pi/agent/auth.json"`, 'cd -P l/.. && cat pi/agent/auth.json', 'cd l && cat ../pi/agent/auth.json', 'cat l/../pi/agent/*.json', 'tar czf x.tgz l/..', 'cd l/../pi/agent && cat auth.json']) {
       const outcome = await c.call(ev('bash', { command }));
       expect({ command, outcome: outcome.settled ? outcome.result : 'prompted' }).toEqual({ command, outcome: { block: true, reason: formatPolicyBlockReason(CREDENTIAL) } });
     }
+    // only the substitution may name the credential
+    const computed = 'cat l/../pi/agent/$(echo auth).json';
+    const unread = await c.call(ev('bash', { command: computed }));
+    expect({ command: computed, outcome: unread.settled ? unread.result : 'prompted' }).toEqual({ command: computed, outcome: { block: true, reason: formatPolicyBlockReason(UNREADABLE) } });
     // Default and Accept Edits ask for any shell command; what matters is that no control file is named
     const ordinary = await c.call(ev('bash', { command: 'cat l/../plans/x.md' }));
     expect(ordinary.settled ? ordinary.result : ordinary.prompt.controlFile).toBeUndefined();
@@ -2847,7 +2851,8 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       'Bash\0typeset -p CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -n CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -n X=CREDDIR; cat "$X/auth.json"': 'undecided',
-      'Bash\0declare -l X=$HOME/.DAMOCLES/PI/AGENT; cat "$X/auth.json"': 'credential',
+      // where names compare without case, the value as assigned names the credential too
+      'Bash\0declare -l X=$HOME/.DAMOCLES/PI/AGENT; cat "$X/auth.json"': win32 || process.platform === 'darwin' ? 'credential' : 'undecided',
       'Bash\0X=/tmp/y; ((X = 5)); cat "$X/auth.json"': 'undecided',
       'PowerShell\0$env:CREDDIR = \'/tmp/y\'; . ./set.ps1; Get-Content "$env:CREDDIR/auth.json"': 'credential',
       'PowerShell\0$env:CREDDIR = \'/tmp/y\'; & { $env:CREDDIR = \'/x\' }; Get-Content "$env:CREDDIR/auth.json"': 'credential',
@@ -2859,6 +2864,29 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   }, 60_000);
+
+  it('reads $$ as the shell\'s process ID, digits within one name, and fish\'s $$X as any value', async (ctx) => {
+    for (const [folder, name] of [['pids', '123'], ['named', 'self']] as const) {
+      fs.mkdirSync(path.join(os.homedir(), folder), { recursive: true });
+      try {
+        fs.symlinkSync(PI_AGENT_DIR, path.join(os.homedir(), folder, name), 'junction');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') ctx.skip('creating a link needs a permission this machine does not grant');
+        throw err;
+      }
+    }
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cat ~/pids/$$/auth.json': 'credential',
+      'Bash\0cat "$HOME/pids/$$/auth.json"': 'credential',
+      'Bash\0cat ~/named/$$/auth.json': 'runs',
+      'Bash\0cat ~/named/"$$"/auth.json': 'runs',
+      [`Bash\0cat "${slashed(os.tmpdir())}/x.$$"`]: 'runs',
+      'Bash\0bash -c \'cat ~/named/$$a/auth.json\'': 'runs',
+      'Bash\0fish -c \'cat ~/named/$$a/auth.json\'': 'undecided',
+      ...(process.platform === 'linux' ? { 'Bash\0cat /proc/$$/status': 'runs' } : {}),
+    };
+    expect(await outcomes(Object.keys(expected))).toEqual(expected);
+  });
 
   it('reads a PowerShell $env: assignment, and a value bash exports, in the shells that read the environment after it', async () => {
     vi.stubEnv('CREDX', '/tmp');

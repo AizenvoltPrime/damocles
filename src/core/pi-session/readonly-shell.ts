@@ -3909,6 +3909,9 @@ export function classifyReadOnlyShellCommand(shell: ShellKind, command: string, 
 /** A character standing for computed text: a word holding it is computed. */
 export const COMPUTED_TEXT = '\u0000';
 
+/** `$$` in a pattern word (`ShellRedirect.pattern`), bash's own spelling of it, which every other reader takes as a computed part. */
+export const PROCESS_ID = '${$}';
+
 /** The builtins whose `NAME=value` operands are assignments. */
 export const DECLARATION_BUILTINS: ReadonlySet<string> = new Set(['export', 'declare', 'local', 'readonly', 'typeset']);
 
@@ -4038,7 +4041,7 @@ export interface ShellRedirect {
   /**
    * When neither `word` nor `template` gives it (a glob, a brace expansion, another computed part): the word as bash's
    * pattern, its unquoted `*`, `?`, `[`, `{`, `,` and `}` live and every quoted or escaped special character after a
-   * backslash, a variable as `${NAME}`, `~` as itself and any other computed part as `$()`. An unquoted `$NAME` right before
+   * backslash, a variable as `${NAME}`, `$$` as `${$}` (`PROCESS_ID`), `~` as itself and any other computed part as `$()`. An unquoted `$NAME` right before
    * an unquoted `{`, and an unquoted `$` that starts no expansion, stay as written with the name characters quoted after them
    * escaped, since bash expands braces before it reads a name. The tilde prefixes `~+`, `~-` and `~N` are `${PWD}`,
    * `${OLDPWD}` and `${DIRSTACK}`.
@@ -4666,6 +4669,12 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     patternText += '$()';
     parts = undefined;
   };
+  /** `$$`, the shell's process ID, a computed part the pattern keeps apart (`PROCESS_ID`). */
+  const processId = (): void => {
+    computed = true;
+    patternText += PROCESS_ID;
+    parts = undefined;
+  };
   /** The variable a `${...}` from `open` to `close` names, when it holds nothing else. */
   const bracedName = (open: number, close: number): string | undefined => {
     const name = command.slice(open + 2, close);
@@ -5039,7 +5048,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
             const name = NAME_AT.exec(command)?.[0];
             if (name === undefined) {
               // a special or positional parameter is one character (`"$1"`, `"$@"`)
-              opaque();
+              if (command[j + 1] === '$') processId();
+              else opaque();
               j++;
             } else {
               reference(name, true);
@@ -5110,7 +5120,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         const start = ++i;
         while (/[A-Za-z_0-9]/.test(command[i + 1] ?? '') && /[A-Za-z_]/.test(next)) i++;
         const name = command.slice(start, i + 1);
-        if (!/[A-Za-z_]/.test(next)) opaque();
+        if (next === '$') processId();
+        else if (!/[A-Za-z_]/.test(next)) opaque();
         // a brace right after the name may give it more characters (`$HO{ME,X}`)
         else reference(name, false, command[i + 1] === '{');
         continue;

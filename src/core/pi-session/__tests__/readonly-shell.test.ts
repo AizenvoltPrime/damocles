@@ -1008,6 +1008,7 @@ describe('parseShellStructure — ANSI-C quotes, patterns and redirections', () 
     expect(first('cp "*"\\*.json[a]').patterns[1]).toBe('\\*\\*.json[a]');
     expect(first('cat a "b c"').patterns).toEqual([undefined, undefined, undefined]);
     expect(first("cat ${x:-y}/'a b'*").patterns).toEqual([undefined, '$()/a\\ b*']);
+    expect(first('cat /proc/$$/fd/1 "/proc/$$/x" $$$ $?').patterns).toEqual([undefined, '/proc/${$}/fd/1', '/proc/${$}/x', '${$}$', '$()']);
   });
 
   it('records each redirection\'s target as a file, and a here-string\'s word as data', () => {

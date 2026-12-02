@@ -725,4 +725,23 @@ describe('LinkIndex', () => {
     expect(asked).toBe(4096);
     expect(reads.linksBelow(folders.at(-1)!)).toBeNull();
   });
+
+  it('reads ahead behind only the links a run follows', async () => {
+    const [root, near, far] = ['/root', '/near', '/far'].map((p) => path.resolve(p)) as [string, string, string];
+    const found: IndexedLink[] = [{ path: path.join(root, 'n'), target: near, climbs: false }, { path: path.join(root, 'f'), target: far, climbs: false }];
+    const read: string[] = [];
+    const answering = { linksNow: () => undefined, links: async (folder: string) => { read.push(folder); return folder === root ? found : []; } } as unknown as LinkIndex;
+    const place = async (paths: readonly string[]): Promise<Array<string | undefined>> => paths.map((p) => found.find((each) => each.path === p)?.target);
+    const fetched = async (...askers: Array<((link: IndexedLink) => boolean) | undefined>): Promise<string[]> => {
+      read.length = 0;
+      const reads = new LinkReads(answering);
+      for (const follows of askers) reads.linksBelow(root, false, follows);
+      await reads.fetch(place);
+      return read;
+    };
+    expect(await fetched(() => false)).toEqual([root]);
+    expect(await fetched((link) => link.target === near)).toEqual([root, near]);
+    expect(await fetched(() => false, (link) => link.target === far)).toEqual([root, far]);
+    expect(await fetched(undefined)).toEqual([root, near, far]);
+  });
 });
