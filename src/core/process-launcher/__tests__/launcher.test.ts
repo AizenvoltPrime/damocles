@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { build, type BuildOptions, type Plugin } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { alive } from '../../../__mocks__/process-alive';
+import { alive, signalIfRunning } from '../../../__mocks__/process-alive';
 import { SPAWN_TEST_TIMEOUT_MS } from '../../../__mocks__/spawn-budget';
 import { createLauncherPool, LauncherWorkerDiedError, type LaunchedProcess, type Launcher } from '../index';
 import { MAX_UNACKED_BYTES, type LauncherEvent } from '../protocol';
@@ -151,7 +151,7 @@ describe('the process launcher pool', { timeout: SPAWN_TEST_TIMEOUT_MS * 2 }, ()
       process.kill(held.grandchild, 'SIGKILL');
       await held.child.closed;
     } finally {
-      for (const pid of [held.grandchild, graced.grandchild]) if (alive(pid)) process.kill(pid, 'SIGKILL');
+      for (const pid of [held.grandchild, graced.grandchild]) signalIfRunning(pid, 'SIGKILL');
     }
   });
 

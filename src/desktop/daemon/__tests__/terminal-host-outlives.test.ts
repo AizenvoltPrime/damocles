@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SERVER_BUNDLES } from '../../../../esbuild.config';
+import { signalIfRunning } from '../../../__mocks__/process-alive';
 import type { HostMessage } from '../../pty-host/protocol';
 import { terminalHostArgs } from '../../terminal-host/records';
 import { createTerminalHosts, type HostLink } from '../terminal-hosts';
@@ -72,8 +73,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   // whatever a failed test left: the host ends on its stop signal, and its shell with it
-  for (const entry of await readHostRecords(paths)) if (alive(entry.pid)) process.kill(entry.pid);
-  if (started && alive(started.shellPid)) process.kill(started.shellPid);
+  for (const entry of await readHostRecords(paths)) signalIfRunning(entry.pid);
+  if (started) signalIfRunning(started.shellPid);
   await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
