@@ -69,14 +69,15 @@ export function streamClaims(mux: Pick<Mux, 'onStream'>, close: (reason: string)
   };
 }
 
-/** A TCP tunnel's pipe (pipeStream), whose peer a reset reaches as an RST. */
+/** A TCP tunnel's pipe (pipeStream), whose peer a reset reaches as an RST, or as a close once this side's end is under way. */
 export function pipeTunnel(socket: Socket, stream: StreamChannel, onClosed: () => void): TunnelPipe {
-  return pipeStream(socket, stream, onClosed, (tcp) => tcp.resetAndDestroy());
+  // libuv refuses an RST while the socket's shutdown is in flight, and Node then never closes the handle, so the process never exits
+  return pipeStream(socket, stream, onClosed, (tcp) => (tcp.writableEnded && !tcp.writableFinished ? tcp.destroy() : tcp.resetAndDestroy()));
 }
 
 /**
  * Pipes socket and stream until both directions ended; onClosed runs once, when the socket closed. reset ends the socket at
- * once: resetAndDestroy for TCP, destroy for a named pipe or Unix socket, which have no RST and on which resetAndDestroy throws.
+ * once: pipeTunnel's for TCP, destroy for a named pipe or Unix socket, which have no RST and on which resetAndDestroy throws.
  */
 export function pipeStream<S extends Duplex>(socket: S, stream: StreamChannel, onClosed: () => void, reset: (socket: S) => void): TunnelPipe {
   let streamEnded = false;

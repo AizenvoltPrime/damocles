@@ -1,6 +1,8 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { SHELL_CHANNELS } from '../../src/desktop/preload/shell-channels';
 import { expect, test } from './support/fixtures';
 import { hostMessage, openProjectChat } from './support/screenshots';
+import { shellPage } from './support/shell';
 import { promptReady } from './support/ui';
 
 // When a trusted card of the chat page takes an answer (docs/invariants.md "Theme CSS and trusted regions"): shown for its
@@ -54,6 +56,53 @@ async function recordReady(tab: Page): Promise<() => Promise<Array<{ readonly ca
   return () => tab.evaluate(() => [...((window as { __e2eReady?: Array<{ card: string; ready: string; at: number }> }).__e2eReady ?? [])]);
 }
 
+/** Keeps, in main, the chat slot rectangle the shell last reported; the shell reports only a change. */
+async function recordSlotReports(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ ipcMain }, channel) => {
+    ipcMain.on(channel, (_event, bounds: unknown) => {
+      (globalThis as { __e2eSlot?: unknown }).__e2eSlot = bounds;
+    });
+  }, SHELL_CHANNELS.contentBounds);
+}
+
+/**
+ * Zooms the chat page and waits until it lays out at `zoom` for good. Chromium zooms every page of the origin, the shell too,
+ * whose grid tracks then glide and resize the chat view frame by frame, changing the dock's height and the page's scroll range.
+ */
+async function zoomTo(app: ElectronApplication, tab: Page, zoom: number): Promise<void> {
+  const shell = await shellPage(app);
+  await app.evaluate(({ webContents }, [url, factor]) => {
+    webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.setZoomFactor(factor as number);
+  }, [tab.url(), zoom] as const);
+  await expect.poll(async () => {
+    const grid = await shell.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('[data-testid="layout-grid"]')!;
+      // a style read starts the track transition a zoom that just arrived causes
+      void getComputedStyle(root).gridTemplateColumns;
+      const slot = document.querySelector('[data-testid="chat-slot"]')!.getBoundingClientRect();
+      const [x, y] = [Math.round(slot.left), Math.round(slot.top)];
+      return { ratio: devicePixelRatio, gliding: root.getAnimations().length > 0, slot: { x, y, width: Math.round(slot.right) - x, height: Math.round(slot.bottom) - y } };
+    });
+    const main = await app.evaluate(({ BaseWindow, screen }, url) => {
+      for (const window of BaseWindow.getAllWindows()) {
+        const view = (window.contentView.children as Electron.WebContentsView[]).find((child) => child.webContents?.getURL() === url);
+        if (view) return { view: view.getBounds(), scale: screen.getDisplayMatching(window.getBounds()).scaleFactor, reported: (globalThis as { __e2eSlot?: unknown }).__e2eSlot };
+      }
+      throw new Error(`no view for ${url}`);
+    }, tab.url());
+    const page = await tab.evaluate(() => ({ ratio: devicePixelRatio, width: visualViewport!.width, height: visualViewport!.height }));
+    const at = (ratio: number): boolean => Math.abs(ratio / main.scale - zoom) < 0.001;
+    const reported = main.reported as Partial<typeof grid.slot> | undefined;
+    return {
+      zoomed: at(grid.ratio) && at(page.ratio),
+      glided: !grid.gliding,
+      // main places the chat view on the shell's last report
+      reported: (['x', 'y', 'width', 'height'] as const).every((key) => reported?.[key] === grid.slot[key]),
+      filled: Math.abs(page.width * page.ratio - main.view.width * main.scale) < 1 && Math.abs(page.height * page.ratio - main.view.height * main.scale) < 1,
+    };
+  }, { message: `zoom ${zoom} settles` }).toEqual({ zoomed: true, glided: true, reported: true, filled: true });
+}
+
 test('a request just shown is held for half a second, and so is the request that replaces an answered one', async ({ home, launch }) => {
   test.setTimeout(120_000);
   const { app } = await launch();
@@ -95,6 +144,8 @@ test('a dock card answers only while the whole of it is in view, at every zoom, 
   test.setTimeout(180_000);
   const { app } = await launch();
   const tab = await openProjectChat(app, home.project);
+  // before the window shrinks, so the slot report its resize causes is kept
+  await recordSlotReports(app);
   await app.evaluate(({ BrowserWindow }, size) => {
     const window = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed() && candidate.isVisible())!;
     if (window.isMaximized()) window.unmaximize();
@@ -120,9 +171,7 @@ test('a dock card answers only while the whole of it is in view, at every zoom, 
   const decline = tall.getByRole('button', { name: 'Decline', exact: true });
 
   for (const zoom of [1, 0.9, 1.1]) {
-    await app.evaluate(({ webContents }, [url, factor]) => {
-      webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.setZoomFactor(factor as number);
-    }, [tab.url(), zoom] as const);
+    await zoomTo(app, tab, zoom);
     // one bounded card: 70% of the page however long its text is, on a page that scrolls
     await expect.poll(async () => {
       const measured = await geometry();
@@ -137,21 +186,21 @@ test('a dock card answers only while the whole of it is in view, at every zoom, 
     await promptReady(tall);
     await expect(decline).not.toHaveAttribute('aria-disabled', 'true');
 
-    // with its upper half scrolled out of the page, it is held, and says so on its controls
-    await tall.evaluate((card) => {
+    // scrolled toward its middle, as far as the page scrolls, with its top cut off, it is held, and says so on its controls
+    const cutOff = await tall.evaluate((card) => {
       const scroller = document.querySelector('[data-testid="chat-dock"]')!.parentElement!;
       const rect = card.getBoundingClientRect();
       scroller.scrollTop += rect.top + rect.height / 2;
+      return card.getBoundingClientRect().top < scroller.getBoundingClientRect().top;
     });
+    expect(cutOff, `zoom ${zoom}`).toBe(true);
     await expect(tall, `zoom ${zoom}`).toHaveAttribute(READY, 'false');
     await expect(decline).toHaveAttribute('aria-disabled', 'true');
     await decline.dispatchEvent('click');
     expect(await answered(posts, 'e2e-tall'), `zoom ${zoom}`).toBe(false);
   }
 
-  await app.evaluate(({ webContents }, url) => {
-    webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.setZoomFactor(1);
-  }, tab.url());
+  await zoomTo(app, tab, 1);
   await page.evaluate((scroller) => {
     scroller.scrollTop = 0;
   });

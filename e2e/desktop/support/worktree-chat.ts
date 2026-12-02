@@ -12,8 +12,8 @@ import { registryRecords, type RegistryRecord } from './worktree-repo';
 // What the worktree chat specs (slice 12a) share: the New menu, the opt-in, the stub model, the registry's live records.
 
 // Waits for a `release` file in the project folder, then records the worktree's index: setup that holds the first prompt
-// until the test lets it finish (D32). It exits once its shell is gone or after 5 minutes, so a kill that never reaches it
-// leaves no process holding a folder in the hermetic root. Quoted to run the same in PowerShell and in a POSIX shell.
+// until the test lets it finish (D32). It exits once its shell is gone or after 5 minutes, but a shell no kill reached waits
+// on it, and both keep their conhost, whose cwd is the hermetic root, until then. Quoted to run the same in PowerShell and in a POSIX shell.
 export const HELD_SETUP = `node -e "const fs=require('fs');const p=require('path');const s=Date.now();const t=setInterval(()=>{if(fs.existsSync(p.join(process.env.DAMOCLES_PROJECT_FOLDER,'release'))){clearInterval(t);fs.writeFileSync('setup-ran.txt',String(process.env.DAMOCLES_WORKTREE_INDEX))}else if(Date.now()-s>300000){process.exit(1)}else{try{process.kill(process.ppid,0)}catch{process.exit(1)}}},100)"`;
 export const QUICK_SETUP = `node -e "require('fs').writeFileSync('setup-ran.txt',String(process.env.DAMOCLES_WORKTREE_INDEX))"`;
 

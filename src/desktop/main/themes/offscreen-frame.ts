@@ -1,5 +1,6 @@
 // Frames of an offscreen page, read through its 'paint' event (Electron's offscreen rendering), which presents them in the
-// order the page rendered them.
+// order the page rendered them. A frame is the window's composite and may still show the page from before its latest
+// drawing; the page's own pixels come from presentedFrame (window-capture.ts).
 
 export interface FrameImage {
   getSize(): { readonly width: number; readonly height: number };

@@ -280,6 +280,25 @@ describe('a socket piped over a stream', () => {
     await closed;
     await vi.waitFor(() => expect(pipeClosed).toBe(true));
   });
+
+  // libuv refuses the reset of a socket whose shutdown is in flight, and Node then never closes it: the process cannot exit
+  it('closes a socket whose end is still being sent when the pipe closes', async () => {
+    const { client, daemon } = pair();
+    const { near, far } = await tcpPair();
+    far.resume();
+    const farEnded = new Promise<void>((resolve) => far.once('end', () => resolve()));
+    daemon.onStream((stream) => stream.end());
+    let pipeClosed = false;
+    const pipe = pipeTunnel(near, client.openStream(), () => { pipeClosed = true; });
+    // the peer's end makes the pipe end the socket; the close lands right after that shutdown is dispatched
+    const final = near._final.bind(near);
+    near._final = (callback) => {
+      final(callback);
+      pipe.close();
+    };
+    await vi.waitFor(() => expect(pipeClosed).toBe(true));
+    await farEnded;
+  });
 });
 
 describe('a stream as a Duplex', () => {

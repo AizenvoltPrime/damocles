@@ -7,10 +7,23 @@ interface FakeWindow {
   destroyed: boolean;
   closedBeforeItsPage: boolean;
 }
-const fake = vi.hoisted(() => ({ session: undefined as unknown, partitions: [] as string[], windows: [] as FakeWindow[], loadFails: false, holdClose: false, frame: undefined as unknown }));
+const fake = vi.hoisted(() => ({ session: undefined as unknown, partitions: [] as string[], windows: [] as FakeWindow[], loadFails: false, holdClose: false, steps: [] as string[], presented: new Uint8Array(), decoded: undefined as unknown }));
 
-// the frame a capture takes; offscreen-frame.test.ts covers how it is waited for
-vi.mock('../offscreen-frame', () => ({ freshFrames: () => ({ resize: () => undefined, fresh: async () => fake.frame }) }));
+// offscreen-frame.test.ts covers how the window's size is waited for, window-capture.test.ts how the page's frame is taken
+vi.mock('../offscreen-frame', () => ({
+  freshFrames: () => ({
+    resize: () => undefined,
+    fresh: async (width: number, height: number) => {
+      fake.steps.push(`sized ${width}x${height}`);
+    },
+  }),
+}));
+vi.mock('../window-capture', () => ({
+  presentedFrame: async () => {
+    fake.steps.push('presented');
+    return fake.presented;
+  },
+}));
 
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
@@ -59,6 +72,7 @@ vi.mock('electron', async () => {
       },
     },
     protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
+    nativeImage: { createFromBuffer: vi.fn(() => fake.decoded) },
   };
 });
 
@@ -92,6 +106,7 @@ beforeEach(() => {
   fake.windows.length = 0;
   fake.loadFails = false;
   fake.holdClose = false;
+  fake.steps.length = 0;
 });
 
 describe("the theme renderer's session", () => {
@@ -197,14 +212,22 @@ describe("the theme renderer's window", () => {
     expect(/script-src 'nonce-([^']+)'/.exec(themeRenderHtml())?.[1]).not.toBe(nonce);
   });
 
-  it("captures a crop of the frame, at the frame's own pixels", async () => {
+  // a 'paint' frame at the job's size can still show the page from before its drawing under software compositing
+  it("captures the page's own presented frame, taken only once the window is at the job's size", async () => {
+    const page = await openThemeRenderPage(THEME_RENDER_PAGE_URL, () => undefined);
+    fake.presented = new Uint8Array([7, 8]);
+    expect(await page.capture(1280, 820)).toBe(fake.presented);
+    expect(fake.steps).toEqual(['sized 1280x820', 'presented']);
+  });
+
+  it("captures a crop of the page's frame, at the frame's own pixels", async () => {
     const page = await openThemeRenderPage(THEME_RENDER_PAGE_URL, () => undefined);
     const region = { x: 0, y: 40, width: 280, height: 760 };
     const png = new Uint8Array([1]);
-    const frame = { crop: vi.fn(() => ({ toPNG: () => png })), toPNG: vi.fn() };
-    fake.frame = frame;
+    const decoded = { crop: vi.fn(() => ({ toPNG: () => png })) };
+    fake.decoded = decoded;
     expect(await page.capture(1280, 800, region)).toEqual(png);
-    expect(frame.crop).toHaveBeenCalledWith(region);
-    expect(frame.toPNG).not.toHaveBeenCalled();
+    expect(decoded.crop).toHaveBeenCalledWith(region);
+    expect(fake.steps).toEqual(['sized 1280x800', 'presented']);
   });
 });

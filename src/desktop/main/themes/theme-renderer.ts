@@ -129,7 +129,7 @@ export interface RenderPage {
   // window.damoclesRender(json)'s answer
   render(json: string): Promise<unknown>;
   resize(width: number, height: number): Promise<void>;
-  // a PNG of the page at width x height, from a frame rendered after the call; with `crop`, only that rectangle of the frame
+  // a PNG of the page at width x height, from a frame it presented after the call; with `crop`, only that rectangle of the frame
   capture(width: number, height: number, crop?: RenderRegion): Promise<Uint8Array>;
   // window.damoclesFeed(chunk): one piece of a moving image's bytes, as base64, ahead of its analysis
   feed?(chunk: string): Promise<void>;

@@ -13,6 +13,8 @@ export const CONPTY_THROTTLE_MS = 250;
 export const CONPTY_SPACING_MS = 50;
 // The foreground process name is read this long after output, at most once per interval (VS Code polls at the same 200 ms).
 export const PROCESS_NAME_THROTTLE_MS = 200;
+// node-pty reports a Windows shell's pid only through pty.pid, set once its connect created the shell; shutdown polls it.
+const SHELL_PID_POLL_MS = 10;
 
 // The part of node-pty's IPty the host uses.
 export interface Pty {
@@ -48,6 +50,8 @@ export interface PtySessionsDeps {
   readonly screen: (options: PtyScreenOptions) => PtyScreen;
   // output is acknowledged once the screen parsed it, and the parent's acks are ignored, until setSelfAcknowledge says otherwise
   readonly selfAcknowledge?: boolean;
+  // ends a shell by pid at shutdown, for a Windows pty node-pty cannot kill before its first output
+  readonly killShell?: (pid: number) => void;
   readonly log: (line: string) => void;
 }
 
@@ -69,6 +73,15 @@ interface Session {
   // the pending foreground process read, and the last name posted
   processTimer: NodeJS.Timeout | undefined;
   processName: string | undefined;
+}
+
+/** PtySessionsDeps.killShell: TerminateProcess on Windows; a shell that already ended needs nothing. */
+export function terminateShell(pid: number): void {
+  try {
+    process.kill(pid);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
+  }
 }
 
 function errorText(err: unknown): string {
@@ -95,8 +108,16 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
   let pacing = 0;
   let lastKillOrStart = 0;
   // Windows ptys with no output and no exit yet. node-pty runs their kill only on the first output, in the same data event
-  // after the host's listener, so shutdown waits for these; a host that exits sooner leaves their shells running.
+  // after the host's listener. A shell that attaches to its console after the host ended never gets CTRL_CLOSE_EVENT and
+  // keeps running with its conhost, so shutdown ends each of these shells by pid instead.
   const connecting = new Map<Pty, Promise<void>>();
+
+  const endShell = async (pty: Pty, settled: Promise<void>, killShell: (pid: number) => void): Promise<void> => {
+    let done = false;
+    void settled.then(() => (done = true));
+    while (!done && pty.pid === 0) await new Promise((resolve) => setTimeout(resolve, SHELL_PID_POLL_MS));
+    if (!done) killShell(pty.pid);
+  };
 
   const throttle = async (): Promise<void> => {
     if (!deps.throttleConpty) return;
@@ -341,11 +362,13 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
           epoch++;
           killAll();
           return;
-        case 'shutdown':
+        case 'shutdown': {
           epoch++;
           killAll();
-          await Promise.all(connecting.values());
+          const { killShell } = deps;
+          await Promise.all([...connecting].map(([pty, settled]) => (killShell ? endShell(pty, settled, killShell) : settled)));
           return;
+        }
         // only a daemon's hub keeps views
         case 'detach':
           return;

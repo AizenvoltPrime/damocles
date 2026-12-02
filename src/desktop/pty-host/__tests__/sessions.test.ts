@@ -5,7 +5,7 @@ import { createPtyScreen } from '../screen';
 import { createPtySessions, type Pty, type PtySessions } from '../sessions';
 
 class FakePty implements Pty {
-  readonly pid = 42;
+  pid = 42;
   readonly process = 'sh';
   paused = false;
   killed = false;
@@ -160,5 +160,39 @@ describe('the pty sessions', () => {
     pty.print('x'.repeat(TERMINAL_HIGH_WATERMARK_CHARS + 1));
     await parsed(sessions);
     expect(pty.paused).toBe(true);
+  });
+
+  // A conpty whose host ends before its shell attached to the console leaves that shell running with its conhost.
+  it('shutdown ends by pid the shells of ptys that showed no output yet, once each has a pid, and leaves the others to their kill', async () => {
+    const ptys: FakePty[] = [];
+    const killedShells: number[] = [];
+    const sessions = createPtySessions({
+      spawn: () => {
+        const pty = new FakePty();
+        pty.pid = 0;
+        ptys.push(pty);
+        return pty;
+      },
+      post: () => undefined,
+      throttleConpty: false,
+      readProcessName: false,
+      screen: createPtyScreen,
+      killShell: (pid) => killedShells.push(pid),
+      log: () => undefined,
+    });
+    await sessions.handle(SPAWN);
+    await sessions.handle({ ...SPAWN, id: 'term-2' });
+    await sessions.handle({ ...SPAWN, id: 'term-3' });
+    const [silent, connectingLate, talking] = ptys;
+    silent!.pid = 101;
+    talking!.pid = 103;
+    talking!.print('PS> ');
+    const shutdown = sessions.handle({ type: 'shutdown' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(killedShells).toEqual([101]);
+    connectingLate!.pid = 102;
+    await shutdown;
+    expect(killedShells).toEqual([101, 102]);
+    expect(ptys.map((pty) => pty.killed)).toEqual([true, true, true]);
   });
 });

@@ -2,12 +2,13 @@
 // job's appearance into its style elements, in a hidden offscreen sandboxed window with no preload and no bridge, in a session
 // of its own.
 import { randomBytes } from 'node:crypto';
-import { BrowserWindow, session as electronSession, type NativeImage, type Session } from 'electron';
+import { BrowserWindow, nativeImage, session as electronSession, type NativeImage, type Session } from 'electron';
 import { THEME_RENDER_SIZE } from '../../../shared/themes/agent';
 import { HOST_THEME_STYLE_ID, HOST_THEME_USER_STYLE_ID, HOST_TRUSTED_STYLE_ID } from '../../../shared/host-theme';
 import { APP_ORIGIN, handleThemeRenderProtocol, type ThemeRenderPages } from '../protocol';
 import { loadAppPage, restrictPermissions } from '../security';
 import { freshFrames } from './offscreen-frame';
+import { presentedFrame } from './window-capture';
 import { THEME_RENDER_PARTITION } from '../../preload/page-paths';
 import type { RenderPage } from './theme-renderer';
 
@@ -119,10 +120,11 @@ export async function openThemeRenderPage(url: string, gone: (reason: string) =>
     resize: async (width, height) => {
       frames.resize(width, height);
     },
-    // a frame from 'paint', Electron's documented offscreen output: capturePage here rejects with UnknownVizError under software compositing
+    // the fence only sizes the window: a 'paint' frame, like capturePage, can hold the page from before its drawing (window-capture.ts)
     capture: async (width, height, crop) => {
-      const frame = await frames.fresh(width, height);
-      return new Uint8Array((crop ? frame.crop(crop) : frame).toPNG());
+      await frames.fresh(width, height);
+      const png = await presentedFrame(contents);
+      return crop ? new Uint8Array(nativeImage.createFromBuffer(Buffer.from(png)).crop(crop).toPNG()) : png;
     },
     // settles on the page's destroyed event: until then it shares the session with whatever job runs next
     close: () => new Promise<void>((resolve) => {

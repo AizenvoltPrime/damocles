@@ -1,5 +1,6 @@
-// A capture of an on-screen page for ThemeRead's screenshot. webContents.capturePage copies the frame the compositor holds
-// when the copy runs, which under software compositing is often the one before a change the page has already acknowledged.
+// A capture of a page's own frame: the window's pages for ThemeRead's screenshot, and the theme renderer's offscreen page.
+// webContents.capturePage and an offscreen 'paint' frame copy what the compositor holds then, which under software
+// compositing is often from before a change the page has already drawn.
 
 /** The part of a WebContents a capture uses. */
 export interface CaptureContents {

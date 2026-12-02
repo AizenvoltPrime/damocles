@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import { parentChannel } from '../local-services/parent-channel';
 import { NODE_PTY_ARG_PREFIX, parseHostRequest } from './protocol';
 import { createPtyScreen } from './screen';
-import { createPtySessions } from './sessions';
+import { createPtySessions, terminateShell } from './sessions';
 
 const nodePtyPath = process.argv.find((arg) => arg.startsWith(NODE_PTY_ARG_PREFIX))?.slice(NODE_PTY_ARG_PREFIX.length);
 if (!nodePtyPath) throw new Error(`the pty host was started without ${NODE_PTY_ARG_PREFIX}`);
@@ -13,18 +13,20 @@ if (!nodePtyPath) throw new Error(`the pty host was started without ${NODE_PTY_A
 const nodePty = require(nodePtyPath) as typeof import('node-pty');
 const channel = parentChannel();
 if (!channel) throw new Error('the pty host runs only as a child process');
-// A parent that went away can no longer kill the ptys; ending the host ends them.
-channel.onDisconnect(() => process.exit(0));
 
 const sessions = createPtySessions({
   spawn: (file, args, options) => nodePty.spawn(file, [...args], { ...options, env: { ...options.env } }),
   post: (message) => channel.postMessage(message),
   throttleConpty: process.platform === 'win32',
   readProcessName: process.platform !== 'win32',
+  killShell: terminateShell,
   log: (line) => process.stderr.write(`${line}\n`),
   // the shell's xterm sets the same windowsPty from main's os.release()
   screen: (options) => createPtyScreen(process.platform === 'win32' ? { ...options, windowsPty: { backend: 'conpty', buildNumber: Number(/^\d+\.\d+\.(\d+)/.exec(os.release())?.[1] ?? 0) } } : options),
 });
+
+// A parent that went away can no longer kill the ptys, and a Windows shell that attaches after the host ended outlives it.
+channel.onDisconnect(() => void sessions.handle({ type: 'shutdown' }).finally(() => process.exit(0)));
 
 channel.on('message', (event) => {
   const request = parseHostRequest(event.data);
