@@ -8,7 +8,7 @@ import { connectToDaemon } from '../attach';
 import { openEndpoint, type ListeningEndpoint } from '../endpoint-server';
 import { startIdentity } from '../process-identity';
 import { buildDaemon, type Daemon } from '../serve';
-import { createSocketFolder, goneFromThisHost, localRunPaths, makeRunDir, readHostRecords, runPaths, socketFoldersFile, removeRecordedSocketFolders, writePidFile, writeSocketFolders, type RunPaths } from '../token';
+import { createSocketFolder, localRunPaths, makeRunDir, readHostRecords, runPaths, socketFoldersFile, removeRecordedSocketFolders, writePidFile, writeSocketFolders, type RunPaths } from '../token';
 import { REPO_ROOT, startInProcessDaemon, startTestHost, TEST_FACTS } from './in-process-daemon';
 import { connectClient, type TestClient } from './test-client';
 
@@ -123,14 +123,13 @@ describe('a removal\'s connection', { timeout: 120_000 }, () => {
 });
 
 describe('a removal\'s end of the terminal hosts', { timeout: 120_000 }, () => {
-  const alive = (pid: number): boolean => !goneFromThisHost(os.hostname(), pid);
-
   it('ends a terminal host of this machine the daemon could not reach once its start identity is proved, which shutdownNow leaves running', async () => {
     // a real process stands in for the hung host's, so the identity read and the kill are the OS's
     const stand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
     const standExit = new Promise((resolve) => stand.once('exit', resolve));
     await new Promise((resolve, reject) => stand.once('spawn', resolve).once('error', reject));
     const pid = stand.pid!;
+    const start = await startIdentity(pid);
     const hostPaths = await localRunPaths();
     await makeRunDir(hostPaths);
     const host = await startTestHost(hostPaths, { pid, identity: startIdentity });
@@ -139,13 +138,14 @@ describe('a removal\'s end of the terminal hosts', { timeout: 120_000 }, () => {
       const first = await startInProcessDaemon({ starters: NO_HOSTS, startIdentity });
       await (await connectClient(await first.connect())).control.request('shutdownNow', {});
       expect(await first.exitCode).toBe(0);
-      expect(alive(pid)).toBe(true);
+      expect(await startIdentity(pid)).toBe(start);
       expect((await readHostRecords(hostPaths)).map((entry) => entry.pid)).toEqual([pid]);
 
       const second = await startInProcessDaemon({ starters: NO_HOSTS, startIdentity });
       expect(await (await connectClient(await second.connect())).control.request('shutdownForRemoval', {})).toMatchObject({ runKey: expect.stringMatching(/^[0-9a-f]{16}$/) });
       expect(await second.exitCode).toBe(0);
-      expect(alive(pid)).toBe(false);
+      // its Linux zombie has ended (process-identity.ts), which signal 0 still finds until this process, its parent, reaps it
+      expect(await startIdentity(pid)).not.toBe(start);
       expect(await readHostRecords(hostPaths)).toEqual([]);
     } finally {
       stand.kill();
