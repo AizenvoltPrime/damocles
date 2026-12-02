@@ -2189,7 +2189,10 @@ describe('what the real program reads, judged exactly both ways, under YOLO', ()
     const rootHome = path.join(homes, 'root');
     fs.mkdirSync(other);
     fs.mkdirSync(rootHome);
-    users.database = write(path.join(homes, 'passwd'), `root:x:0:0:root:${rootHome}:/bin/bash\nother:x:1001:1001::${other}:/bin/bash\n${os.userInfo().username}:x:1000:1000::${os.homedir()}:/bin/bash\n`);
+    // uids follow the real uid: loginHome reads a user with the caller's uid as the caller.
+    const ownUid = process.getuid?.() ?? 1000;
+    const otherUid = ownUid + 1;
+    users.database = write(path.join(homes, 'passwd'), `root:x:0:0:root:${rootHome}:/bin/bash\nother:x:${otherUid}:${otherUid}::${other}:/bin/bash\n${os.userInfo().username}:x:${ownUid}:${ownUid}::${os.homedir()}:/bin/bash\n`);
     const c = chat({ yolo: true });
     await expectEach(c, [
       'sudo -u other rg token ~',
@@ -2205,7 +2208,7 @@ describe('what the real program reads, judged exactly both ways, under YOLO', ()
       'sudo -i -u other rg token',
       'sudo -iu other rg token',
       'sudo -u other -H sh -c \'rg token ~\'',
-      'sudo -u \'#1001\' -H sh -c \'rg token "$HOME"\'',
+      `sudo -u '#${otherUid}' -H sh -c 'rg token "$HOME"'`,
       'su - other -c \'rg token\'',
       'su other -c \'rg token ~\'',
       'runuser -u other -- sh -c \'rg token ~\'',
