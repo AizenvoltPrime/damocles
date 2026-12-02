@@ -235,24 +235,25 @@ describe('a walker that follows links below the folder it walks', () => {
     // GNU cp in WSL wrote the file a link `dst/sub/a.json` names
     link(PI_AGENT_DIR, path.join(root, 'dst', 'sub', 'a.json'));
     const windows = process.platform === 'win32';
-    const blocked: Array<readonly [string, string]> = [
+    // a destination only a part the check cannot read spells blocks with no card
+    const blocked: Array<readonly [string, string, string?]> = [
       ['cp a.json dst/sub', TOOL_BASH],
       ['N=sub; cp a.json "dst/$N"', TOOL_BASH],
       ['N=dst/sub; cp a.json "$N"', TOOL_BASH],
       ['cp a.json dst/s*', TOOL_BASH],
-      ['cp a.json "dst/$(printf sub)"', TOOL_BASH],
-      ['cp -t "dst/$(printf sub)" a.json', TOOL_BASH],
-      ['cp -r src "dst/$(printf sub)"', TOOL_BASH],
+      ['cp a.json "dst/$(printf sub)"', TOOL_BASH, 'undecided'],
+      ['cp -t "dst/$(printf sub)" a.json', TOOL_BASH, 'undecided'],
+      ['cp -r src "dst/$(printf sub)"', TOOL_BASH, 'undecided'],
       ['cp -r src dst/s*', TOOL_BASH],
-      ['robocopy src "dst/$(printf sub)" /E', TOOL_BASH],
-      ['xcopy src "dst/$(printf sub)" /E /Y', TOOL_BASH],
-      ['$n = "sub"; Copy-Item a.json "dst\\$n"', TOOL_POWERSHELL],
-      ['Copy-Item a.json -Destination "dst\\$(\'sub\')"', TOOL_POWERSHELL],
+      ['robocopy src "dst/$(printf sub)" /E', TOOL_BASH, 'undecided'],
+      ['xcopy src "dst/$(printf sub)" /E /Y', TOOL_BASH, 'undecided'],
+      ['$n = "sub"; Copy-Item a.json "dst\\$n"', TOOL_POWERSHELL, 'undecided'],
+      ['Copy-Item a.json -Destination "dst\\$(\'sub\')"', TOOL_POWERSHELL, 'undecided'],
       ['Copy-Item a.json -Destination dst\\s*', TOOL_POWERSHELL],
-      ...(windows ? [['cmd //c "set D=sub&& call copy a.json dst\\\\%D%"', TOOL_BASH], ['cmd //c "set D=sub&& call robocopy src dst\\\\%D% /E"', TOOL_BASH]] as const : []),
+      ...(windows ? [['cmd //c "set D=sub&& call copy a.json dst\\\\%D%"', TOOL_BASH, 'undecided'], ['cmd //c "set D=sub&& call robocopy src dst\\\\%D% /E"', TOOL_BASH]] as const : []),
     ];
-    for (const [command, tool] of blocked) {
-      expect({ command, kind: blockKind(await shell(command, root, tool)) }).toEqual({ command, kind: 'credential' });
+    for (const [command, tool, kind = 'credential'] of blocked) {
+      expect({ command, kind: blockKind(await shell(command, root, tool)) }).toEqual({ command, kind });
     }
     for (const [command, tool] of [['N=other; cp a.json "dst/$N"', TOOL_BASH], ['N=sub; cp a.json "out/$N"', TOOL_BASH], ['cp a.json out/k*', TOOL_BASH], ['cp -r src "out/$(printf x)"', TOOL_BASH], ['Copy-Item a.json -Destination "out\\$(\'x\')"', TOOL_POWERSHELL]] as const) {
       expect({ command, verdict: await shell(command, root, tool) }).toEqual({ command, verdict: undefined });
@@ -265,15 +266,21 @@ describe('a walker that follows links below the folder it walks', () => {
     write(path.join(root, 'out', 'b.txt'), 'plain\n');
     link(PI_AGENT_DIR, path.join(root, 'lnk'));
     link(PI_AGENT_DIR, path.join(root, 'dst', 'sub'));
+    // a link only a computed part names, leading to a folder whose own link leads to the credential
+    const between = tmp('dam-cfl-between-');
+    link(PI_AGENT_DIR, path.join(between, 'inner'));
+    link(between, path.join(root, 'chain', 'sub'));
     const expected: Record<string, string | undefined> = {
+      'grep -R oauth "chain/$X"': 'undecided',
+      'grep -R oauth chain/sub': 'credential',
       'grep -R oauth l*': 'credential',
       'grep -R oauth d*': 'credential',
-      'grep -R oauth "dst/$X"': 'credential',
-      'X=$(cat f); grep -R oauth "dst/$X"': 'credential',
-      'rg -L oauth "dst/$(cat f)"': 'credential',
+      'grep -R oauth "dst/$X"': 'undecided',
+      'X=$(cat f); grep -R oauth "dst/$X"': 'undecided',
+      'rg -L oauth "dst/$(cat f)"': 'undecided',
       'grep -r oauth l*': 'credential',
       'cat l*/auth.json': 'credential',
-      'X=$(cat f); cat "dst/$X"': 'credential',
+      'X=$(cat f); cat "dst/$X"': 'undecided',
       'grep -R oauth "out/$(cat f)"': undefined,
       'cat s*/a.txt': undefined,
       'X=$(cat f); grep -r oauth "out/$X"': undefined,

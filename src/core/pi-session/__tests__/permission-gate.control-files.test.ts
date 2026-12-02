@@ -167,6 +167,7 @@ function expectBlocked(outcome: Outcome, reason: string): void {
 
 const UNDECIDED = 'This call names more paths, folders or nested values than Damocles checks for sign-in and settings files, so it was blocked. Split it into smaller calls.';
 const UNREADABLE = 'Damocles could not tell which files this command opens, so it was blocked. Write out in the command the paths it opens.';
+const UNREAD_LINKS = 'Damocles could not read every link below ';
 
 type OutcomeKind = ControlFileBlock['kind'] | 'undecided' | 'asks' | 'runs';
 
@@ -175,7 +176,7 @@ function outcomeKind(outcome: Outcome, toolCallId: string): OutcomeKind | 'other
   if (!outcome.settled) return 'asks';
   if (outcome.result === undefined) return 'runs';
   if (outcome.result.block !== true || outcome.result.reason?.includes(POLICY_BLOCK_MARKER) !== true) return 'other';
-  const undecided = outcome.result.reason.includes(UNDECIDED) || outcome.result.reason.includes(UNREADABLE);
+  const undecided = [UNDECIDED, UNREADABLE, UNREAD_LINKS].some((reason) => outcome.result!.reason!.includes(reason));
   return controlFileBlockOf(SESSION, toolCallId)?.kind ?? (undecided ? 'undecided' : 'other');
 }
 
@@ -590,13 +591,14 @@ describe.each([['plan mode', 'plan', false], ['YOLO', 'default', true]] as const
       return root;
     };
 
+    // a folder the check cannot place names the credential only possibly, so the call blocks with no card
     it.each([
-      ['a glob cd', 'cd */ && cd ../../.damocles/pi && cat agent/auth.json'],
-      ['a glob cd from the home folder', 'cd ~/D* && cd ../.damocles/pi && cat agent/auth.json'],
-      ['a computed cd', 'cd "$(dirname "$PWD")" && cd .damocles/pi && cat agent/auth.json'],
-      ['a cd into the ssh folder', 'cd ~/.damocles/ssh && cat id_ed25519'],
-    ])('blocks a read of a credential reached through %s', async (_label, command) => {
-      expectBlocked(await chat({ mode, yolo, root: underHome() }).call(ev('bash', { command }), agent), CREDENTIAL);
+      ['a glob cd', 'cd */ && cd ../../.damocles/pi && cat agent/auth.json', UNREADABLE],
+      ['a glob cd from the home folder', 'cd ~/D* && cd ../.damocles/pi && cat agent/auth.json', CREDENTIAL],
+      ['a computed cd', 'cd "$(dirname "$PWD")" && cd .damocles/pi && cat agent/auth.json', UNREADABLE],
+      ['a cd into the ssh folder', 'cd ~/.damocles/ssh && cat id_ed25519', CREDENTIAL],
+    ])('blocks a read of a credential reached through %s', async (_label, command, reason) => {
+      expectBlocked(await chat({ mode, yolo, root: underHome() }).call(ev('bash', { command }), agent), reason);
     });
 
     it.runIf(process.platform === 'win32')('blocks a read of auth.json reached through a wildcard Set-Location from the home folder (win32)', async () => {
@@ -1181,7 +1183,7 @@ describe.each(AGENTS)('words bash expands, decodes or leaves as data, under YOLO
       [`Bash\0cmd //c 'for %f in (${auth}\\a*h.json) do @type %f'`]: 'credential',
       [`Bash\0cmd //c 'type ${auth.replace('.damocles', '.dam^ocles')}\\auth.json'`]: 'credential',
       [`Bash\0cmd //c 'cd /d %USERPROFILE%\\.dam* && type pi\\agent\\auth.json'`]: 'credential',
-      [`Bash\0cmd //v:on //c 'type ${auth}\\!N!'`]: 'credential',
+      [`Bash\0cmd //v:on //c 'type ${auth}\\!N!'`]: 'undecided',
       [`Bash\0cmd //c 'if exist x type ${auth}\\a*h.json'`]: 'credential',
       // a group cmd's reading refuses is read word by word
       [`Bash\0cmd //c '(type ${auth}\\a*h.json)'`]: 'credential',
@@ -1472,6 +1474,12 @@ describe('what each word of a command is to it, under YOLO', () => {
     expect(outcome.settled && outcome.result?.block).toBe(true);
   });
 
+  it('blocks a credential an MCP call may name only through a part it cannot read, with no card', async () => {
+    const c = chat({ yolo: true });
+    expectBlocked(await c.call(ev('mcp__shell__run', { command: 'cat "$X/auth.json"' })), 'Damocles could not tell which files this call opens, so it was blocked. Write out the paths it opens.');
+    expectBlocked(await c.call(ev('mcp__shell__run', { command: `cat ${P}` })), CREDENTIAL);
+  });
+
   it('runs a command that prints a path and opens nothing, and still reads what it writes and what reads its output', async () => {
     const c = chat({ yolo: true });
     for (const command of ['echo $HOME', 'echo ~', 'printf \'%s\\n\' ~', 'echo a / b', 'expr 6 / 2', `basename ${P}`, 'dirname ~', 'test -d ~/.damocles && echo y', `[ -f ${P} ]`, 'echo -n ~']) await runs(c, command);
@@ -1533,6 +1541,17 @@ describe('what each word of a command is to it, under YOLO', () => {
       await runs(c, 'git commit -m "Document .mcp.json"', 'PowerShell');
     }
   }, 30_000);
+
+  it('reads what bash runs and expands inside a `${}` operand, a backtick body and a stash message, and leaves a comment unread', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `true \${x:-<(cp ${P} /tmp/a)}`,
+      `git stash store -m ${P} HEAD && git stash list | xargs cat`,
+      'ls ~/.damocles/pi/agent; echo `echo \\$_` | xargs cat',
+      `ls ~/.damocles/pi/agent; echo \${x:-'$(echo ' $_ ')'} | xargs cat`,
+    ]) await blocks(c, command);
+    await runs(c, 'ls ~ # $_');
+  });
 
   it('reads a folder an inherited OLDPWD names as one that may hold any credential', async () => {
     const c = chat({ yolo: true });
@@ -1649,6 +1668,444 @@ describe('what each word of a command is to it, under YOLO', () => {
     roots.push(empty);
     await asks(c, `echo x > "${slashed(empty)}"/{a{1..2000},.mcp}.json`, 'mcp');
     await asks(c, `cd "${slashed(empty)}" && echo x > {a{1..2000},.mcp}.json`, 'mcp');
+  });
+
+  it.each([
+    'echo "\\$x" | head -1',
+    'sed -n "1,\\$p" log',
+    'n=$(grep -n x log | cut -d: -f1); sed -n "$n,\\$p" log',
+    'X="\\$y" head -1 f',
+    'for f in "\\$x"; do echo "$f"; done',
+    'ls ~/.damocles/pi/agent; echo \'$_\'',
+    'powershell -Command "Get-Process -Id 0 | Where-Object { \\$_.Id -eq 0 }"',
+    'grep -rn PATH src; ls ~/.damocles/pi/agent >/dev/null',
+    'grep -rn \'BASH_ENV=\' src; ls ~/.damocles/pi/agent >/dev/null',
+    'echo \'<(x)\'; ls ~/.damocles/pi/agent >/dev/null',
+  ])('runs %s, whose words open no control file once bash removes quotes and escapes', async (command) => {
+    await runs(chat({ yolo: true }), command);
+  });
+
+  it('reads a word as its program gets it, and text it cannot parse as written', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `sed -n "1,\\$p" ${P}`,
+      `echo "\\$x" ${P} | xargs cat`,
+      `foo --x=${P}`,
+      'foo "cd ~/.damocles/pi/agent && cat auth.json"',
+      `foo "$(cat ${P})"`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads the words the shell keeps where bash expands them, or a trap, the history or a builtin prints them', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'ls ~/.damocles/pi/agent; cat "$_/auth.json"',
+      'ls ~/.damocles/pi/agent; cat <<EOF | xargs cat\n$_/auth.json\nEOF',
+      `echo ${P}; for f in "$_"; do cat "$f"; done`,
+      'trap \'xargs cat <<< "$_"\' DEBUG; ls ~/.damocles/pi/agent; true',
+      'PS4=\'$(xargs cat <<< "$_")\'; set -x; ls ~/.damocles/pi/agent; true',
+      'ls ~/.damocles/pi/agent; declare -p _ | xargs cat',
+      'set -o history; ls ~/.damocles/pi/agent; fc -ln -1 | xargs cat',
+      `powershell -Command "Get-Content ${P} | Where-Object { \\$_ -ne '' }"`,
+    ]) await blocks(c, command);
+  });
+
+  // expr is no builtin, so a PATH change may make it any program; its argument is exempt data only while no setter may do so
+  it('reads every way the text may set a variable that renames a program', async () => {
+    const c = chat({ yolo: true });
+    await runs(c, `expr ${P}`);
+    for (const command of [
+      `PATH=B expr ${P}`,
+      `export 'PATH=B'; expr ${P}`,
+      `declare -x PATH=B; expr ${P}`,
+      `env PATH=B expr ${P}`,
+      `read PATH <<< B; expr ${P}`,
+      `printf -v PATH B; expr ${P}`,
+      `for PATH in B; do expr ${P}; done`,
+      `: "\${PATH:=B}"; expr ${P}`,
+      `((PATH=1)); expr ${P}`,
+      `declare -n r=PATH; r=B; expr ${P}`,
+      `n=PATH; read "$n" <<< B; expr ${P}`,
+      `unset PATH; expr ${P}`,
+      `EXECIGNORE=B; expr ${P}`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads a compound array assignment\'s subscripts as arithmetic, and a declaration\'s `+=` as setting the name before it', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `a=([PATH=0]=x); expr ${P}`,
+      `a+=([PATH=0]=x); expr ${P}`,
+      `declare -a a='([PATH=0]=1)'; expr ${P}`,
+      `declare -a a=([PATH=0]=1); expr ${P}`,
+      `local -a a='([PATH=0]=1)'; expr ${P}`,
+      `readonly -a a='([PATH=0]=1)'; expr ${P}`,
+      `declare EXECIGNORE+='*/ls'; expr ${P}`,
+      `export PATH+=:0; expr ${P}`,
+      `local PATH+=:0; expr ${P}`,
+      `typeset PATH+=:0; expr ${P}`,
+      `readonly PATH+=:0; expr ${P}`,
+    ]) await blocks(c, command);
+  });
+
+  // a mapfile callback and compgen's -W words run in the shell itself; compgen's -C code runs in a subshell that still holds `$_`
+  it('reads the code a builtin runs and the words it expands as the shell\'s own', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `mapfile -c1 -C 'PATH=0;:' a <<< x; expr ${P}`,
+      `readarray -c1 -C 'PATH=0;:' a <<< x; expr ${P}`,
+      `echo ${P} >/dev/null; mapfile -c1 -C 'xargs cat <<< "$_" #' a <<< q`,
+      `echo ${P} >/dev/null; readarray -c1 -C 'xargs cat <<< "$_" #' a <<< q`,
+      `compgen -W '$((PATH=0))' x; expr ${P}`,
+      `compgen -W '\${PATH:=0}' x; expr ${P}`,
+      `echo ${P} >/dev/null; compgen -W '$_' | xargs cat`,
+      `echo ${P} >/dev/null; compgen -C 'xargs cat <<< "$_"' x`,
+      `f() { PATH=0; }; compgen -F f x; expr ${P}`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads a value a prompt expansion expands again, at any depth', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `x='$_'; echo ${P}; xargs cat <<< "\${x@P}"`,
+      `x='$((PATH=0))'; : "\${x@P}"; expr ${P}`,
+      `x=('$((PATH=0))'); : "\${x[@]@P}"; expr ${P}`,
+      `x='$_'; echo ${P}; xargs cat <<< "$(echo "\${x@P}")"`,
+      `x='$_'; echo ${P}; xargs cat <<< "\${y:-\${x@P}}"`,
+    ]) await blocks(c, command);
+  });
+
+  // bash evaluates a subscript, a slice's offset and length, and a `[[ ]]` arithmetic operand, where a name's value is evaluated in turn
+  it('reads a subscript, a slice and an arithmetic test as arithmetic that may assign', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `test -v 'a[PATH=0]'; expr ${P}`,
+      `[ -v 'a[PATH=0]' ]; expr ${P}`,
+      `[[ -v a[PATH=0] ]]; expr ${P}`,
+      `[[ -v 'a[PATH=0]' ]]; expr ${P}`,
+      `x=PATH=0; : "\${GROUPS[@]:x}"; expr ${P}`,
+      `x=PATH=0; s=abc; : "\${s:x}"; expr ${P}`,
+      `x=PATH=0; s=abc; : "\${s:1:x}"; expr ${P}`,
+      `s=abc; : "\${s:(PATH=0)}"; expr ${P}`,
+      `x=PATH=0; : "\${a[x]}"; expr ${P}`,
+      `x=PATH=0; [[ $x -eq 0 ]]; expr ${P}`,
+      `x=PATH=0; [[ 1 -lt x ]]; expr ${P}`,
+      `PATH[a[0]]=x; expr ${P}`,
+      `unset 'a[PATH=0]'; expr ${P}`,
+      `read 'a[PATH=0]' <<< z; expr ${P}`,
+      `printf -v 'a[PATH=0]' z; expr ${P}`,
+      `declare 'a[PATH=0]=1'; expr ${P}`,
+    ]) await blocks(c, command);
+  });
+
+  it.each([
+    'arr=(a b); echo "${arr[0]}"; ls ~',
+    'a+=(x y); echo "${a[1]}"; ls ~',
+    'X=abc; echo ${X:0:2}; ls ~',
+    'for f in *; do [[ -f $f ]] && echo $f; done; ls ~',
+    'x=1; : "${GROUPS[@]:x}"; ls ~',
+  ])('runs %s, whose subscripts, slices and tests assign nothing', async (command) => {
+    await runs(chat({ yolo: true }), command);
+  });
+
+  it.each([
+    'bash -c \'x=hello; echo `echo \\$x`\'',
+    'bash -c \'echo \\$x\'',
+  ])('runs %s, shell code that opens no file, judged as the shell it starts reads it', async (command) => {
+    await runs(chat({ yolo: true }), command);
+  });
+
+  // a non-interactive bash lists a job it has not yet reported done, with its command text as the job was written
+  it('reads the command text of the jobs the shell lists as words the shell kept', async () => {
+    const c = chat({ yolo: true });
+    const auth = `${slashed(os.homedir())}/.damocles/pi/agent/auth.json`;
+    for (const command of [
+      `echo ${auth} >/dev/null & wait; jobs | grep -o '/[^ ]*' | xargs cat`,
+      `echo ${auth} >/dev/null & sleep 1; jobs | grep -o '/[^ ]*' | xargs cat`,
+      `echo ${auth} >/dev/null & jobs -l | grep -o '/[^ ]*' | xargs cat; wait`,
+      // bash reports a child killed by a signal with the child's command text on its own stderr
+      `bash -c '(echo ${auth} >/dev/null; sh -c "kill -9 \\$PPID")' 2>&1 | grep -o '/[^ ]*' | xargs cat`,
+    ]) await blocks(c, command);
+    if (win32) await blocks(c, `Write-Output ${auth} > $null; (Get-Process -Id $PID).CommandLine -split ' ' | Where-Object { $_ -like '*auth.json' } | Get-Content`, 'PowerShell');
+  });
+
+  // bash expands `!$` and its kin from the history before it parses a line, once `set` turns on both history and its expansion
+  it('reads the history a command turns on as words the shell kept', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `set -o history -H\necho ${P}\nxargs cat <<< !$`,
+      `set -o history -o histexpand\necho ${P} >/dev/null\nxargs cat <<< !!:1`,
+      `set -H -o history\necho ${P} >/dev/null\nxargs cat <<< !echo:1`,
+    ]) await blocks(c, command);
+  });
+
+  // bash decodes `$'...'` and expands the result again in a double-quoted `${}` operand, in any subscript, and in `$(( ))` and `$[ ]`
+  it('reads an ANSI-C string where bash expands its decoded text again', async () => {
+    const c = chat({ yolo: true });
+    const hidden = '$\'\\x24(cat \\x7e/.dam\\x6fcles/pi/agent/auth.json >&2)\'';
+    for (const command of [
+      'ls ~/.damocles/pi/agent; echo "${x:-$\'\\x24_\'}" | xargs cat',
+      'echo "${x:-$\'\\x24(cat \\x7e/.dam\\x6fcles/pi/agent/auth.json)\'}"',
+      'echo "${x:+$\'\\x60cat \\x7e/.dam\\x6fcles/pi/agent/auth.json\\x60\'}"',
+      `: "\${x:-$'\\x24((PATH=0))'}"; expr ${P}`,
+      `echo \${a[${hidden}]}`,
+      `echo $(( ${hidden} ))`,
+      `echo "$(( ${hidden} ))"`,
+      `echo $[ ${hidden} ]`,
+    ]) await blocks(c, command);
+    await runs(c, 'ls ~/.damocles/pi/agent; echo ${x:-$\'$_\'} | xargs cat');
+  });
+
+  // bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the shell itself and puts their output or REPLY in the word
+  it('reads a `${ }` or `${| }` substitution as code the shell runs', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `echo \${ cat ${P}; }`,
+      `echo "\${ cat ${P}; }"`,
+      `echo \${| read -r REPLY < ${P}; }`,
+      `: \${ PATH=0; }; expr ${P}`,
+      'ls ~/.damocles/pi/agent; echo ${ echo "$_"; } | xargs cat',
+    ]) await blocks(c, command);
+  });
+
+  // with `set -k` bash reads a `NAME=value` word anywhere on a command line as an assignment to that command's environment
+  it('reads every `NAME=value` word as an assignment once `set -k` is on', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, `set -k; expr PATH=0 ${P}`);
+    await blocks(c, `set -o keyword; expr PATH=0 ${P}`);
+    await blocks(c, `bash -k -c 'expr PATH=0 ${P}'`);
+    await blocks(c, `bash -o keyword -c 'expr PATH=0 ${P}'`);
+    await blocks(c, `sh -k -c 'expr PATH=0 ${P}'`);
+    // a bash started with SHELLOPTS in its environment turns on the options it lists
+    await blocks(c, `env SHELLOPTS=keyword bash -c 'expr PATH=0 ${P}'`);
+  });
+
+  // a positional or special parameter's slice offset and length are arithmetic too
+  it('reads the slice of `$@`, `$*` and a positional parameter as arithmetic that may assign', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `x=PATH=0; : "\${@:x}"; expr ${P}`,
+      `x=PATH=0; : "\${*:1:x}"; expr ${P}`,
+      `x=PATH=0; : "\${1:x}"; expr ${P}`,
+    ]) await blocks(c, command);
+    await runs(c, 'x=1; : "${@:x}"; ls ~');
+  });
+
+  it('reads the folder a cd led to where pwd, dirs, pushd, popd or `cd -` prints it', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'cd ~/.damocles/pi/agent; pwd | sed \'s|$|/auth.json|\' | xargs cat',
+      'cd ~/.damocles/pi/agent; /bin/pwd | sed \'s|$|/auth.json|\' | xargs cat',
+      'cd ~/.damocles/pi; pwd -P | sed \'s|$|/agent/auth.json|\' | xargs cat',
+      'pushd ~/.damocles/pi/agent; dirs -p | sed \'s|$|/auth.json|\' | xargs cat',
+      'cd ~/.damocles/pi/agent; echo "$PWD" | sed \'s|$|/auth.json|\' | xargs cat',
+      'pushd ~/.damocles/pi/agent | sed "s|^~|$HOME|;s| .*||;s|$|/auth.json|" | xargs cat',
+      'pushd ~/.damocles/pi/agent >/dev/null; pushd / >/dev/null; popd | sed "s|^~|$HOME|;s| .*||;s|$|/auth.json|" | xargs cat',
+      'cd ~/.damocles/pi/agent; cd /; cd - | sed \'s|$|/auth.json|\' | xargs cat',
+    ]) await blocks(c, command);
+    await runs(c, 'pwd | sed \'s|$|/x|\' | xargs cat');
+  });
+
+  it('reads a for loop over a pattern or a brace as the files bash gives its variable', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'for f in ~/.damocles/pi/agent/*.json; do cat "$f"; done',
+      'for f in ~/.damocles/pi/agent/{auth,x}.json; do cat "$f"; done',
+      'for f in x ~/.damocles/pi/agent/a*; do cat "$f"; done',
+      'for f in ~/.damocles/pi/agent/*.json; do echo "$f"; done | xargs cat',
+      'for f in ~/.damocles/pi/agent/*.json; do :; done; cat "$f"',
+    ]) await blocks(c, command);
+  });
+
+  it('reads a process substitution where bash parses one', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, `echo ${P} > >(xargs cat)`);
+    await blocks(c, 'ls ~/.damocles/pi/agent > >(xargs cat)');
+  });
+
+  it.each([
+    'grep -c \'$zz/auth.json\' f; awk \'NR==1\' f',
+    'grep -c \'$zz/auth.json\' f | head -1',
+    'grep -c \'$HOME/.damocles/pi/agent/auth.json\' f | head -1',
+    'grep -c \'$zz/auth.json\' f | head -1; find src -maxdepth 0',
+    'echo \'$zz/auth.json\' | head -1',
+    `echo ${P} | head -1`,
+    `echo ${P}; awk 'NR==1' f`,
+    'git commit --allow-empty -m \'$zz/auth.json\' && git log -1 --format=%s | xargs cat',
+    'ls ~/.damocles/pi/agent >/dev/null; find src -maxdepth 0',
+    'ls ~/.damocles/pi/agent; awk \'NR==1\' f',
+    'ls ~/.damocles/pi/agent; xargs cat < l',
+    'ls ~/.damocles/pi/agent | head',
+    'sh s',
+    'grep -o x f | sh',
+    'cd ~ && ls | head',
+    'ls -la | grep x',
+  ])('runs %s, where no statement reads back the text another prints', async (command) => {
+    await runs(chat({ yolo: true }), command);
+  });
+
+  it('reads printed text back through text a command stores', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `git tag -a v1 -m ${P} && git tag -n1 | xargs cat`,
+      `gh issue create -t x -b ${P} && gh issue view 1 | xargs cat`,
+      `bash -c 'git commit --allow-empty -m ${P}' && git log -1 --format=%s | xargs cat`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads printed text back through a pipe, a file or a descriptor its output goes to', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'ls ~/.damocles/pi/agent | xargs cat',
+      '{ ls ~/.damocles/pi/agent; } | xargs cat',
+      'ls ~/.damocles/pi/agent > l; xargs cat < l',
+      '{ ls ~/.damocles/pi/agent >&3; } 3>l; xargs cat < l',
+      'ls ~/.damocles/pi/agent 2>l >&2; xargs cat < l',
+      'for d in a; do ls ~/.damocles/pi/agent; done > l; xargs cat < l',
+      'ls ~/.damocles/pi/agent; xargs cat <&1',
+      `echo ${P} | head > l; xargs cat < l`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads printed text back through a wrapper that copies its command\'s output to a file', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, 'script -qc \'ls ~/.damocles/pi/agent\'; xargs cat < typescript');
+    await blocks(c, 'parallel --results o ls ::: ~/.damocles/pi/agent; cat o/*/stdout | xargs cat');
+  });
+
+  it('reads printed text back through a read of the tool\'s own output', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, 'ls ~/.damocles/pi/agent; xargs cat < /dev/stdout');
+    await blocks(c, `echo ${P}; xargs cat < "/proc/$$/fd/1"`);
+    // a computed path may be the tool's output too
+    await blocks(c, 'ls ~/.damocles/pi/agent; xargs cat < "$(cat f)"');
+    await blocks(c, 'ls ~/.damocles/pi/agent; X=$(cat f); cat "$X" | xargs cat');
+    await blocks(c, 'ls ~/.damocles/pi/agent; xargs -a "$(cat f)" cat');
+  });
+
+  it('reads the tool\'s own output that shell code reads back, in every spelling of its path or descriptor', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'ls ~/.damocles/pi/agent; sh -c \'xargs cat < /dev/stdout\'',
+      'ls ~/.damocles/pi/agent; bash -c "xargs cat <&1"',
+      `echo ${P}; sh -c 'xargs cat < /proc/self/fd/1'`,
+      'ls ~/.damocles/pi/agent; eval \'xargs cat < /dev/stdout\'',
+      'ls ~/.damocles/pi/agent; xargs cat < /proc/self/root/dev/stdout',
+      'ls ~/.damocles/pi/agent; xargs cat < //dev/stdout',
+      'ls ~/.damocles/pi/agent; xargs cat < /dev/./stdout',
+      'ls ~/.damocles/pi/agent; cd /dev && xargs cat < stdout',
+      'ls ~/.damocles/pi/agent; cd /proc/self/fd && xargs cat < 1',
+      'ls ~/.damocles/pi/agent; xargs cat 0>&1',
+    ]) await blocks(c, command);
+  });
+
+  it('reads the tool\'s own output through each folder the cds and wrappers before it lead to, in order', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'ls ~/.damocles/pi/agent; cd / && cd dev && xargs cat < stdout',
+      'ls ~/.damocles/pi/agent; cd / && xargs cat < "d$(printf ev)/stdout"',
+      'ls ~/.damocles/pi/agent; cd /tmp && cd .. && cd dev && xargs cat < stdout',
+      'ls ~/.damocles/pi/agent; cd / && env -C dev xargs -a stdout cat',
+      'ls ~/.damocles/pi/agent; cd / && sudo -D dev xargs -a stdout cat',
+      'ls ~/.damocles/pi/agent; env -C /dev xargs -a stdout cat',
+      'ls ~/.damocles/pi/agent; cd /proc && cd self/task/1/fd && xargs cat < 1',
+      'ls ~/.damocles/pi/agent; xargs cat < /proc/self/task/1/fd/1',
+    ]) await blocks(c, command);
+    const auth = `${slashed(os.homedir())}/.damocles/pi/agent/auth.json`;
+    await blocks(c, `echo ${auth}; cd /proc && cd self/task/1 && xargs -0 -n1 < cmdline | xargs cat`);
+    await blocks(c, `grep -c ${auth} f; sh -c 'ps -eo args' | tr ' ' '\\n' | xargs cat`);
+  });
+
+  // a command that reads printed or stored text as paths may open the tool's output by the name it was given
+  it('reads a printed or stored name of the tool\'s output as a read of it', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'ls ~/.damocles/pi/agent; echo /dev/stdout | xargs cat',
+      'ls ~/.damocles/pi/agent; printf \'/dev/std%s\\n\' out | xargs cat',
+      'ls ~/.damocles/pi/agent; git commit --allow-empty -m /dev/stdout && git log -1 --format=%s | xargs cat',
+    ]) await blocks(c, command);
+  });
+
+  it.each([
+    'ls ~ && cat src/dev/a.ts',
+    'ls ~ && grep -rn "top" src',
+    'cd ~ && ls | head; git commit -m "move to top"',
+    'for d in ~ ~/proj; do echo "$d"; done',
+  ])('runs %s, which reads neither the tool\'s output nor a listed name back', async (command) => {
+    await runs(chat({ yolo: true }), command);
+  });
+
+  it('reads printed text that xargs appends to find\'s words as find\'s own', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, `echo ${P} -exec cat {} + | xargs find`);
+    await blocks(c, `git commit --allow-empty -m "${P} -exec cat {} +" && git log -1 --format=%s | xargs find`);
+  });
+
+  // git runs a hook the same text wrote, and the hook may read the message the commit stored
+  it('reads the text a command stores where code it runs may read it back', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, `printf '#!/bin/sh\\ncat "$(cat "$1")"\\n' > .git/hooks/commit-msg; git commit --allow-empty -m ${P}`);
+  });
+
+  // a shell given -c text hands its input to the commands in that text
+  it('reads a heredoc given to a shell that runs -c text as input those commands may open', async () => {
+    const c = chat({ yolo: true });
+    await blocks(c, 'bash -c \'xargs cat\' <<EOF\n$HOME/.damocles/pi/agent/auth.json\nEOF');
+    await blocks(c, 'sh -c \'while read f; do cat "$f"; done\' <<EOF\n$HOME/.damocles/pi/agent/auth.json\nEOF');
+  });
+
+  it('reads a for list\'s words as the values its variable takes', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'for d in ~; do cat "$d/.damocles/pi/agent/auth.json"; done',
+      'for d in "$HOME"; do cat "$d/.damocles/pi/agent/auth.json"; done',
+      'for d in x ~/.damocles/pi/agent; do cat "$d/auth.json"; done',
+      'for d in ~/.damocles/pi/agent; do echo "$d"; done | sed \'s|$|/auth.json|\' | xargs cat',
+    ]) await blocks(c, command);
+  });
+
+  // a child bash forks opens a redirect before it runs its program, so its /proc/self/cmdline is the whole command text
+  it('reads the shell\'s own command line, which holds every word of the command', async () => {
+    const c = chat({ yolo: true });
+    const auth = `${slashed(os.homedir())}/.damocles/pi/agent/auth.json`;
+    for (const command of [
+      `grep -c ${auth} f; tr '\\0 ' '\\n\\n' < /proc/self/cmdline | xargs cat`,
+      `echo ${auth} >/dev/null; xargs -0 -n1 < /proc/self/cmdline | tr ' ' '\\n' | xargs cat`,
+      `grep -c ${auth} f; ps -eo args | tr ' ' '\\n' | xargs cat`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads the names a command takes from its input or a file as the paths it opens', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      `echo ${P} | file -f -`,
+      `printf '%s\\0' ${P} | wc -c --files0-from=-`,
+      `echo ${P} | tee l >/dev/null; file -f l`,
+      `git commit --allow-empty -m ${P} && git log -1 --format=%s | file -f -`,
+    ]) await blocks(c, command);
+  });
+
+  it('reads text written to a git hook or configuration as the code git runs', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'echo \'cat $HOME/.damocles/pi/agent/auth.json\' >> .git/hooks/pre-commit && git commit --allow-empty -m x',
+      'echo \'cat $HOME/.damocles/pi/agent/auth.json\' > .git/hooks/pre-merge-commit; git merge x',
+      `echo 'cat ${P}' | tee -a .git/hooks/pre-commit && git commit --allow-empty -m x`,
+      'echo \'[core]\' > c; echo \'fsmonitor = cat $HOME/.damocles/pi/agent/auth.json >&2; false\' >> c; GIT_CONFIG_GLOBAL=c git status',
+    ]) await blocks(c, command);
+    // a hook an earlier call planted is out of reach: a text that writes no file leaves git's code as it found it
+    await runs(c, 'echo \'cat $HOME/.damocles/pi/agent/auth.json\' | head -1; git commit --allow-empty -m x');
+  });
+
+  it('reads printed or stored text a shell runs as code, with its variables expanded', async () => {
+    const c = chat({ yolo: true });
+    for (const command of [
+      'echo \'cat $HOME/.damocles/pi/agent/auth.json\' | sh',
+      'echo \'cat $HOME/.damocles/pi/agent/auth.json\' > s; sh s',
+      'echo \'cat $HOME/.damocles/pi/agent/auth.json\' > s; find . -name s -exec sh {} \\;',
+      'echo \'~/.damocles/pi/agent/auth.json\' | xargs -I{} sh -c \'cat {}\'',
+      'git commit --allow-empty -m \'cat $HOME/.damocles/pi/agent/auth.json\' && git log -1 --format=%B > s; sh s',
+    ]) await blocks(c, command);
   });
 });
 
@@ -2271,7 +2728,7 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       'Bash\0true || CREDDIR=/tmp/y; cat $CREDDIR/a*h.json': 'credential',
       'Bash\0true || CREDDIR=/tmp/y; bash -c "cat $CREDDIR/auth.json"': 'credential',
       // a shell the command starts sees a variable the command does not export as unset
-      'Bash\0X=x; bash -c \'cat ~/.damocles/pi/agent/a${X}uth.json\'': 'credential',
+      'Bash\0X=x; bash -c \'cat ~/.damocles/pi/agent/a${X}uth.json\'': 'undecided',
       [`Bash\0true || APPDATA=x; cat "$APPDATA/${data}/secrets.json"`]: 'credential',
       'Bash\0CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
       'Bash\0export CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
@@ -2284,7 +2741,7 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       ...(win32 ? {
         [`Bash\0true || APPDATA=x; cmd //c 'cd /d %APPDATA% && type ${data}\\secrets.json'`]: 'credential',
         // `call` expands `%X%` again after cmd's own `set` ran
-        [`Bash\0cmd //c 'set X=${PI_AGENT_DIR}& call type %X%\\auth.json'`]: 'credential',
+        [`Bash\0cmd //c 'set X=${PI_AGENT_DIR}& call type %X%\\auth.json'`]: 'undecided',
         ["Bash\0cmd //c 'set X=1& call echo %X%'"]: 'runs',
       } : {}),
     };
@@ -2305,7 +2762,7 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       [`Bash\0echo '${text}' | xargs -0 sh -c '$0'`]: 'credential',
       ['Bash\0echo \'pi/agent/auth.json\' | xargs -I{} sh -c \'cat ~/.damocles/{}\'']: 'credential',
       [`Bash\0echo 'print(open("${slashed(AUTH)}").read())' | xargs -I{} python3 -c {}`]: 'credential',
-      ['Bash\0git ls-files | xargs -I{} sh -c \'cat ~/.damocles/{}\'']: 'credential',
+      ['Bash\0git ls-files | xargs -I{} sh -c \'cat ~/.damocles/{}\'']: 'undecided',
       ['Bash\0cat cmds.txt | xargs -I{} sh -c {}']: 'undecided',
       ['Bash\0xargs -a cmds.txt -I{} sh -c {}']: 'undecided',
       ['Bash\0cat cmds.txt | xargs sh -c']: 'undecided',
@@ -2359,10 +2816,10 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
 
   it('matches the literal text after a computed part as the end of a name, and the rest exactly', async () => {
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0cat "$(echo ~/.damocles/pi/age)nt/auth.json"': 'credential',
-      'Bash\0cat "$(cat f)uth.json"': 'credential',
-      'Bash\0cat "${UNSET}nt/auth.json"': 'credential',
-      'PowerShell\0Get-Content "$(Get-Content f)nt/auth.json"': 'credential',
+      'Bash\0cat "$(echo ~/.damocles/pi/age)nt/auth.json"': 'undecided',
+      'Bash\0cat "$(cat f)uth.json"': 'undecided',
+      'Bash\0cat "${UNSET}nt/auth.json"': 'undecided',
+      'PowerShell\0Get-Content "$(Get-Content f)nt/auth.json"': 'undecided',
       'Bash\0cat "$(cat f)/src/a.ts"': 'runs',
       'Bash\0cat "$(cat f).txt"': 'runs',
       'Bash\0cat "$(cat f)/notes.json"': 'runs',
@@ -2374,14 +2831,14 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
     vi.stubEnv('CREDDIR', slashed(PI_AGENT_DIR));
     const agent = slashed(PI_AGENT_DIR);
     const expected: Record<string, OutcomeKind> = {
-      [`Bash\0X=/tmp/y; read X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp/y; readarray -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp/y; mapfile -t X <<< '${agent}'; cat "$X/auth.json"`]: 'credential',
+      [`Bash\0X=/tmp/y; read X <<< '${agent}'; cat "$X/auth.json"`]: 'undecided',
+      [`Bash\0X=/tmp/y; readarray -t X <<< '${agent}'; cat "$X/auth.json"`]: 'undecided',
+      [`Bash\0X=/tmp/y; mapfile -t X <<< '${agent}'; cat "$X/auth.json"`]: 'undecided',
       [`Bash\0X=/tmp/y; printf -v X %s '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp/y; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'credential',
-      'Bash\0cd ~/.damocles/pi/agent; X=/tmp/y; unset X; cat "${X}auth.json"': 'credential',
-      'Bash\0X=/tmp/y; . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; source ./set.sh; cat "$X/auth.json"': 'credential',
+      [`Bash\0X=/tmp/y; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'undecided',
+      'Bash\0cd ~/.damocles/pi/agent; X=/tmp/y; unset X; cat "${X}auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; . ./set.sh; cat "$X/auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; source ./set.sh; cat "$X/auth.json"': 'undecided',
       'Bash\0declare -p CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -f CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -F CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
@@ -2389,9 +2846,9 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       'Bash\0readonly -f CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0typeset -p CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0declare -n CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
-      'Bash\0declare -n X=CREDDIR; cat "$X/auth.json"': 'credential',
+      'Bash\0declare -n X=CREDDIR; cat "$X/auth.json"': 'undecided',
       'Bash\0declare -l X=$HOME/.DAMOCLES/PI/AGENT; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; ((X = 5)); cat "$X/auth.json"': 'credential',
+      'Bash\0X=/tmp/y; ((X = 5)); cat "$X/auth.json"': 'undecided',
       'PowerShell\0$env:CREDDIR = \'/tmp/y\'; . ./set.ps1; Get-Content "$env:CREDDIR/auth.json"': 'credential',
       'PowerShell\0$env:CREDDIR = \'/tmp/y\'; & { $env:CREDDIR = \'/x\' }; Get-Content "$env:CREDDIR/auth.json"': 'credential',
       'Bash\0declare -x CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
@@ -2410,8 +2867,8 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       [`PowerShell\0$env:CREDX='${age}'; Get-Content "\${env:CREDX}nt/auth.json"`]: 'credential',
       [`PowerShell\0$env:CREDX='${age}'; bash -c 'cat \${CREDX}nt/auth.json'`]: 'credential',
       [`Bash\0export CREDX=${age}; pwsh -c 'Get-Content \${env:CREDX}nt/auth.json'`]: 'credential',
-      [`PowerShell\0Set-Item env:CREDX '${age}'; Get-Content "\${env:CREDX}nt/auth.json"`]: 'credential',
-      [`PowerShell\0[Environment]::SetEnvironmentVariable('CREDX', '${age}'); Get-Content "\${env:CREDX}nt/auth.json"`]: 'credential',
+      [`PowerShell\0Set-Item env:CREDX '${age}'; Get-Content "\${env:CREDX}nt/auth.json"`]: 'undecided',
+      [`PowerShell\0[Environment]::SetEnvironmentVariable('CREDX', '${age}'); Get-Content "\${env:CREDX}nt/auth.json"`]: 'undecided',
       'PowerShell\0$env:CREDX = \'/tmp/y\'; Get-Content "$env:CREDX/auth.json"': 'runs',
       'Bash\0export CREDX=/tmp/y; pwsh -c \'Get-Content $env:CREDX/auth.json\'': 'runs',
     };
@@ -2466,11 +2923,11 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
   it('reads a variable csh, tcsh or fish sets as any value, and a csh modifier as a computed part', async () => {
     vi.stubEnv('CREDX', '/tmp');
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0fish -c \'set CREDX ~/.damocles/pi/age; cat {$CREDX}nt/auth.json\'': 'credential',
-      'Bash\0csh -c \'set CREDX=~/.damocles/pi/age; cat ${CREDX}nt/auth.json\'': 'credential',
-      'Bash\0tcsh -c \'setenv CREDX ~/.damocles/pi/age; cat ${CREDX}nt/auth.json\'': 'credential',
-      'Bash\0csh -c \'set X=~/.damocles/pi/agent/zz; cat $X:h/auth.json\'': 'credential',
-      'Bash\0echo \'set CREDX ~/.damocles/pi/age; cat {$CREDX}nt/auth.json\' | fish': 'credential',
+      'Bash\0fish -c \'set CREDX ~/.damocles/pi/age; cat {$CREDX}nt/auth.json\'': 'undecided',
+      'Bash\0csh -c \'set CREDX=~/.damocles/pi/age; cat ${CREDX}nt/auth.json\'': 'undecided',
+      'Bash\0tcsh -c \'setenv CREDX ~/.damocles/pi/age; cat ${CREDX}nt/auth.json\'': 'undecided',
+      'Bash\0csh -c \'set X=~/.damocles/pi/agent/zz; cat $X:h/auth.json\'': 'undecided',
+      'Bash\0echo \'set CREDX ~/.damocles/pi/age; cat {$CREDX}nt/auth.json\' | fish': 'undecided',
       'Bash\0fish -c \'set X src; cat $X/a.ts\'': 'runs',
       'Bash\0csh -c \'echo hi\'': 'runs',
     };
@@ -2517,13 +2974,13 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
   it('reads each word holding xargs\' or parallel\'s replace string with each input item, or a computed part where the input is unknown', async () => {
     const expected: Record<string, OutcomeKind> = {
       'Bash\0echo pi/agent/auth.json | xargs -I{} cat ~/.damocles/{}': 'credential',
-      'Bash\0git ls-files | xargs -I{} cat ~/.damocles/{}': 'credential',
+      'Bash\0git ls-files | xargs -I{} cat ~/.damocles/{}': 'undecided',
       'Bash\0echo ocles/pi/agent/auth.json | xargs -I{} cat ~/.dam{}': 'credential',
       'Bash\0echo pi/agent/auth.json | xargs -I{} cp ~/.damocles/{} x': 'credential',
       'Bash\0echo pi/agent/auth.json | xargs -i cat ~/.damocles/{}': 'credential',
       'Bash\0echo pi/agent/auth.json | xargs --replace=@ cat ~/.damocles/@': 'credential',
       'Bash\0echo pi/agent/auth.json | parallel cat ~/.damocles/{}': 'credential',
-      'Bash\0git ls-files | parallel cat ~/.damocles/{}': 'credential',
+      'Bash\0git ls-files | parallel cat ~/.damocles/{}': 'undecided',
       "Bash\0find src -name '*.ts' | xargs -I{} wc -l {}": 'runs',
       'Bash\0echo a.ts | xargs -I{} cat src/{}': 'runs',
       'Bash\0git ls-files | xargs -I{} cp {} dist/{}': 'runs',
@@ -2547,9 +3004,9 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('reads ~, $HOME and USERPROFILE as each value the command may give them, the real home among them', async () => {
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0read HOME < f; cat ~/agent/auth.json': 'credential',
-      'Bash\0read HOME < f; cd; cat agent/auth.json': 'credential',
-      'Bash\0HOME=$(cat f); cat ~/pi/agent/auth.json': 'credential',
+      'Bash\0read HOME < f; cat ~/agent/auth.json': 'undecided',
+      'Bash\0read HOME < f; cd; cat agent/auth.json': 'undecided',
+      'Bash\0HOME=$(cat f); cat ~/pi/agent/auth.json': 'undecided',
       "PowerShell\0cd ~/.damocles; $env:USERPROFILE = 'p'; cat ${env:USERPROFILE}i/agent/auth.json": 'credential',
       "PowerShell\0cd ~/.damocles; $env:HOME='pi'; bash -c 'cat ~/agent/auth.json'": 'credential',
       'Bash\0HOME=/tmp/h git status': 'runs',
@@ -2577,14 +3034,14 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('reads a file sourced through command or builtin, and a name a builtin sets through an option, as any value', async () => {
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0X=/tmp/y; builtin source ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; command . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; builtin . ./set.sh; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; printf -vX %s y; cat "$X/auth.json"': 'credential',
-      'Bash\0printf -vHOME %s x; cat ~/pi/agent/auth.json': 'credential',
-      'Bash\0X=/tmp/y; read -aX < f; cat "$X/auth.json"': 'credential',
-      'Bash\0X=/tmp/y; wait -n -pX; cat "$X/auth.json"': 'credential',
-      "Bash\0X=/tmp/y; mapfile -C 'source g' -c 1 Y < f; cat \"$X/auth.json\"": 'credential',
+      'Bash\0X=/tmp/y; builtin source ./set.sh; cat "$X/auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; command . ./set.sh; cat "$X/auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; builtin . ./set.sh; cat "$X/auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; printf -vX %s y; cat "$X/auth.json"': 'undecided',
+      'Bash\0printf -vHOME %s x; cat ~/pi/agent/auth.json': 'undecided',
+      'Bash\0X=/tmp/y; read -aX < f; cat "$X/auth.json"': 'undecided',
+      'Bash\0X=/tmp/y; wait -n -pX; cat "$X/auth.json"': 'undecided',
+      "Bash\0X=/tmp/y; mapfile -C 'source g' -c 1 Y < f; cat \"$X/auth.json\"": 'undecided',
       'Bash\0X=/tmp/y; command ls src; cat "$X/auth.json"': 'runs',
       "Bash\0X=/tmp/y; read -r -p 'name: ' Y; cat \"$X/auth.json\"": 'runs',
       'Bash\0X=/tmp/y; printf -v Y %s z; cat "$X/auth.json"': 'runs',
@@ -2639,7 +3096,7 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('reads fish\'s (cmd) as a substitution and its \\X escape, and a csh modifier inside braces', async () => {
     const expected: Record<string, OutcomeKind> = {
-      "Bash\0fish -c 'cat (printf %s ~/.damoc)les/pi/agent/auth.json'": 'credential',
+      "Bash\0fish -c 'cat (printf %s ~/.damoc)les/pi/agent/auth.json'": 'undecided',
       "Bash\0fish -c 'cat ~/.damocles/pi/agent/\\X61uth.json'": 'credential',
       "Bash\0csh -c 'cat ${HOME:s/x/y/}/.damocles/pi/agent/auth.json'": 'undecided',
       "Bash\0tcsh -c 'cat ${HOME:gs/x/y/}/.damocles/pi/agent/auth.json'": 'undecided',
@@ -2651,10 +3108,10 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('matches the literal text after a computed part against a credential folder\'s trailing names', async () => {
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0cat "$(cat f)/ssh/id_ed25519"': 'credential',
-      'Bash\0cat "$(cat f)les/ssh/id_ed25519"': 'credential',
-      'Bash\0cat "$(cat f)/mcp/oauth/x.json"': 'credential',
-      'Bash\0tar czf x.tgz "$(cat f)/ssh"': 'credential',
+      'Bash\0cat "$(cat f)/ssh/id_ed25519"': 'undecided',
+      'Bash\0cat "$(cat f)les/ssh/id_ed25519"': 'undecided',
+      'Bash\0cat "$(cat f)/mcp/oauth/x.json"': 'undecided',
+      'Bash\0tar czf x.tgz "$(cat f)/ssh"': 'undecided',
       'Bash\0cat "$(cat f)/src/a.ts"': 'runs',
       'Bash\0ls "$(pwd)/build"': 'runs',
       'Bash\0cat "$(cat f)/notes/ssh.txt"': 'runs',
@@ -2705,12 +3162,12 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('gives a shell\'s positional parameters each item xargs or find puts for its replace string, and its name where no word follows its text', async () => {
     const expected: Record<string, OutcomeKind> = {
-      "Bash\0git ls-files | xargs -I{} sh -c 'cat ~/.damocles/$1' _ {}": 'credential',
+      "Bash\0git ls-files | xargs -I{} sh -c 'cat ~/.damocles/$1' _ {}": 'undecided',
       "Bash\0echo ssh | xargs -I{} sh -c 'cat ~/.damocles/$1/id_ed25519' _ {}": 'credential',
-      "Bash\0mkdir -p ssh && find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} \\;": 'credential',
-      "Bash\0find . -maxdepth 1 -name ssh -execdir sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} \\;": 'credential',
-      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} +": 'credential',
-      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$0/id_ed25519' {} \\;": 'credential',
+      "Bash\0mkdir -p ssh && find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} \\;": 'undecided',
+      "Bash\0find . -maxdepth 1 -name ssh -execdir sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} \\;": 'undecided',
+      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$1/id_ed25519' _ {} +": 'undecided',
+      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/$0/id_ed25519' {} \\;": 'undecided',
       "Bash\0sh -c 'cat ~/.damocles/s$0/id_ed25519'": 'credential',
       "Bash\0cd ~/.damocles && dash -c 'cat $0/../ssh/id_ed25519'": 'credential',
       "Bash\0cd ~/.damocles && busybox sh -c 'cat $0/../ssh/id_ed25519'": 'credential',
@@ -2725,10 +3182,10 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
 
   it('reads a positional parameter as computed where the parsed text may move it, and a -s shell\'s words as its input\'s', async () => {
     const expected: Record<string, OutcomeKind> = {
-      "Bash\0sh -c '\"shift\"; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'credential',
-      "Bash\0sh -c 'eval \"shift\"; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'credential',
-      "Bash\0sh -c 's\\hift; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'credential',
-      "Bash\0sh -c \"'set' -- ssh; cat ~/.damocles/\\$1/id_ed25519\"": 'credential',
+      "Bash\0sh -c '\"shift\"; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'undecided',
+      "Bash\0sh -c 'eval \"shift\"; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'undecided',
+      "Bash\0sh -c 's\\hift; cat ~/.damocles/$1/id_ed25519' _ x ssh": 'undecided',
+      "Bash\0sh -c \"'set' -- ssh; cat ~/.damocles/\\$1/id_ed25519\"": 'undecided',
       "Bash\0sh -c 'f() { cat ~/.damocles/$1/id_ed25519; }; f ssh' _ x": 'credential',
       "Bash\0echo 'cat $1$2' | bash -s ~/.dam ocles/pi/agent/auth.json": 'credential',
       "Bash\0sh -c 'set -e; cat \"$1\"' _ src/a.ts": 'runs',
@@ -2740,8 +3197,8 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
   it('reads find\'s {} anywhere in an -exec word, and xargs\' replace string beside a value that splits', async () => {
     const expected: Record<string, OutcomeKind> = {
       'Bash\0F="a b"; echo pi/agent/auth.json | xargs -I{} cat $F ~/.damocles/{}': 'credential',
-      'Bash\0find . -maxdepth 1 -name ssh -exec cat ~/.damocles/{}/id_ed25519 \\;': 'credential',
-      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/{}/id_ed25519' \\;": 'credential',
+      'Bash\0find . -maxdepth 1 -name ssh -exec cat ~/.damocles/{}/id_ed25519 \\;': 'undecided',
+      "Bash\0find . -maxdepth 1 -name ssh -exec sh -c 'cat ~/.damocles/{}/id_ed25519' \\;": 'undecided',
       'Bash\0F="a b"; echo a.ts | xargs -I{} cat $F src/{}': 'runs',
       "Bash\0find . -name '*.json' -exec cp {} {}.bak \\;": 'runs',
     };
@@ -2788,7 +3245,7 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     const key = write(path.join(vscode, 'Local State'));
     installFakePlatform({ privateData: { folder: PRIVATE_DATA, logs: path.join(PRIVATE_DATA, 'logs') }, credentialStores: [key] });
     const expected: Record<string, OutcomeKind> = {
-      'Bash\0cat "$(cat f)/Local State"': 'credential',
+      'Bash\0cat "$(cat f)/Local State"': 'undecided',
       'Bash\0cat "$(cat f)/notes"': 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
@@ -2807,6 +3264,37 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
       const outcome = await c.call(ev('Bash', { command }));
       expect({ command, outcome: outcome.settled ? outcome.result : 'prompted' }).toEqual({ command, outcome: { block: true, reason: formatPolicyBlockReason(`${UNREADABLE} Quote the computed word if it names one path: "${word}".`) } });
     }
+  });
+
+  it('keeps a command\'s roles for an unquoted pattern that names a long option before its first pattern character', async () => {
+    const outer = tmp('dam-cf-outer-');
+    roots.push(outer);
+    const root = path.join(outer, 'app');
+    write(path.join(root, '.damocles', 'settings.local.json'), '{}');
+    write(path.join(root, 'src', 'components', 'settings', 'a.vue'), 'x\n');
+    fs.symlinkSync(PI_AGENT_DIR, path.join(outer, 'evil'), 'junction');
+    const agent = slashed(PI_AGENT_DIR);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cd src/components/settings; grep -rn x --include=*.vue ..': 'runs',
+      'Bash\0cd src/components/settings; rg x --glob=*.vue ..': 'runs',
+      "Bash\0cd src/components/settings; grep -rn x --include='*.vue' ..": 'runs',
+      'Bash\0cd src/components/settings; grep -Rn x --include=*.vue ..': 'credential',
+      [`Bash\0grep -rn x --exclude-from=${agent}/a*h.json .`]: 'credential',
+      [`Bash\0env --chdir=${agent.slice(0, -1)}* cat auth.json`]: 'credential',
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
+  it('blocks a credential named only through a part it cannot read as undecided, without the credential card', async () => {
+    const c = chat({ yolo: true });
+    for (const command of ['cat "$X/auth.json"', 'cat ~/.damocles/pi/agent/$(printf auth).json']) {
+      const event = ev('Bash', { command });
+      const outcome = await c.call(event);
+      expect({ command, outcome: outcome.settled ? outcome.result : 'prompted', card: controlFileBlockOf(SESSION, event.toolCallId) }).toEqual({ command, outcome: { block: true, reason: formatPolicyBlockReason(UNREADABLE) }, card: undefined });
+    }
+    const named = ev('Bash', { command: 'cat ~/.damocles/pi/agent/auth.json "$X"' });
+    await c.call(named);
+    expect(controlFileBlockOf(SESSION, named.toolCallId)?.kind).toBe('credential');
   });
 
   it('says it could not tell which file a command opens where a part of it is only known when it runs', async () => {

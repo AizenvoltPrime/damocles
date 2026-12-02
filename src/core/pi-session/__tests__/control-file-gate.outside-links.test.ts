@@ -78,10 +78,12 @@ const blockKind = (verdict: ControlVerdict): string | undefined => (verdict !== 
 
 describe('a program that follows links in a project whose links lead into a large tree outside it', () => {
   it('keeps the outside tree indexed: later checks walk nothing, and the cap of a walk at check time does not apply', async () => {
-    const { store, project } = subpackage();
+    const { store, big, project } = subpackage();
     // where no watch can be opened, the tree is walked at the time of the check and passes the cap
     installFakePlatform();
-    expect(blockKind(await shell('npx tsc -p .', project))).toBe('undecided');
+    const walked = await shell('npx tsc -p .', project);
+    expect(blockKind(walked)).toBe('undecided');
+    expect(walked !== undefined && 'reason' in walked ? walked.reason : undefined).toContain(fs.realpathSync.native(big));
     installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
     const tracked = linkIndexFor(platform()).track(project);
     try {

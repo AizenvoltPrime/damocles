@@ -13,7 +13,7 @@ import { pathOpenerOf, type PathOpener, type PathQueries } from '../canonical-pa
 import { placedReads } from '../mapped-drives';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
 import { DESIGN_PI_TOOL_NAMES } from '../design/rule-set';
-import { argumentRoles, COMPUTED_TEXT, DECLARATION_BUILTINS, implicitRoot, innerCommands, optionPosition, parallelCommands, parseShellStructure, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
+import { argumentRoles, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, implicitRoot, innerCommands, optionPosition, parallelCommands, parseShellStructure, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
 import { userDatabase, userIn } from './user-homes';
 import { braceCover, braceExpansion } from './bash-braces';
 import { bashGlob, type BashGlobOptions } from './bash-glob';
@@ -56,6 +56,10 @@ const MAX_LINK_PASSES = 8;
 const UNDECIDED = englishText(l('This call names more paths, folders or nested values than Damocles checks for sign-in and settings files, so it was blocked. Split it into smaller calls.'));
 // A part of the command only known when it runs decides which files it opens (`TextScan.cannotTell`).
 const UNREADABLE_TEXT = l('Damocles could not tell which files this command opens, so it was blocked. Write out in the command the paths it opens.');
+// The same for a call that is no shell command, whose strings may name a file through a part the check cannot read.
+const UNREADABLE_CALL = l('Damocles could not tell which files this call opens, so it was blocked. Write out the paths it opens.');
+// A folder whose links could not all be read, a walk past its entry budget included; the decision's own bounds keep UNDECIDED.
+const unreadLinks = (folder: string): LocalizedText => l('Damocles could not read every link below {0} that this call may follow, so it was blocked. Name the files it opens, or point it at a smaller folder.', folder);
 
 /** Reads nothing off this computer's drives but the session folder's and home's hosts: a word may name any server (docs/permissions.md "Control files"). */
 export async function controlFileVerdict(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts): Promise<ControlVerdict> {
@@ -77,31 +81,37 @@ export async function controlFileVerdict(name: string, input: Record<string, unk
   };
   for (let pass = 0; ; pass++) {
     // each run reads through fresh wrappers, since a run in waves answers what it lacks with guesses
-    const [verdict] = await local.settleInWaves([(queries) => {
+    const [judged] = await local.settleInWaves([(queries) => {
       links.beginRun();
       return verdictOf(name, input, cwd, facts, loaded.reading(rememberedQueries(onChatHosts(queries, hosts))), links);
     }]);
     // the last run, which read answers alone, judged without the links it lacked
-    if (!links.lacks || (verdict !== undefined && 'reason' in verdict && verdict.block === undefined)) return verdict;
+    if (!links.lacks || judged!.settled) return judged!.verdict;
     if (pass >= MAX_LINK_PASSES) return { reason: UNDECIDED };
     await links.fetch(place);
   }
 }
 
-function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads): ControlVerdict {
+/** A call's verdict, and whether reading more links can change it: a scan left undecided blocks whatever they hold. */
+interface Judged {
+  readonly verdict: ControlVerdict;
+  readonly settled: boolean;
+}
+
+function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads): Judged {
   if (SHELL_TOOLS.has(name)) return shellVerdict(name, input, cwd, index, facts.shellVerdict?.readOnly === true, links);
   const named = namedPaths(name, input, cwd);
   if (named !== undefined) {
     let verdict: ControlVerdict;
     for (const { target, access, spelled } of named) verdict = stricterVerdict(verdict, pathVerdict(index, target, access, cwd, spelled === true, pathOpenerOf(name)));
-    return verdict;
+    return { verdict, settled: false };
   }
-  if (!name.startsWith('mcp__') && !isMcpResourceToolName(name) && !DESIGN_PI_TOOL_NAMES.has(name) && name !== TOOL_GENERATE_IMAGE) return undefined;
+  if (!name.startsWith('mcp__') && !isMcpResourceToolName(name) && !DESIGN_PI_TOOL_NAMES.has(name) && name !== TOOL_GENERATE_IMAGE) return { verdict: undefined, settled: false };
   // a tool that is no plain file tool: any string it is given may name a file it opens
   const reads = facts.mcpReadOnly || isMcpResourceToolName(name) || DESIGN_PI_TOOL_NAMES.has(name) || name === TOOL_GENERATE_IMAGE;
   const scan = new TextScan(index, cwd, 'bash', links);
   const strings = stringsOf(input);
-  if (strings === undefined) return { reason: UNDECIDED };
+  if (strings === undefined) return { verdict: { reason: UNDECIDED }, settled: true };
   for (const text of strings) {
     // a whole value written as a path of this computer is a path argument; a folder above a control file is refused, as the tool may walk it, following its links
     const walked = OS_PATH.test(text);
@@ -110,7 +120,17 @@ function verdictOf(name: string, input: Record<string, unknown>, cwd: string, fa
     scan.cds(text);
   }
   scan.finish();
-  return scan.undecided ? { reason: UNDECIDED } : matchVerdict(scan.match, reads ? 'read' : 'unknown', false);
+  return { verdict: unsureVerdict(scan, UNREADABLE_CALL) ?? matchVerdict(scan.match, reads ? 'read' : 'unknown', false), settled: scan.undecided };
+}
+
+/**
+ * A finished scan's block before its match is judged: an undecided one, or a credential only a part the check cannot read may
+ * name, which gets `possible` and no card, since the card would claim the call names it.
+ */
+function unsureVerdict(scan: TextScan, possible: LocalizedText): ControlVerdict {
+  if (scan.undecided) return { reason: scan.unreadable !== undefined ? englishText(scan.unreadable) : UNDECIDED };
+  if (scan.match?.class === 'credential' && scan.certain?.class !== 'credential') return { reason: englishText(possible) };
+  return undefined;
 }
 
 /** `queries` answering each path once, as `onChatHosts` walks a path's links again on every read. */
@@ -245,37 +265,140 @@ function stringsOf(value: unknown, depth = 0): string[] | undefined {
 const CD_COMMANDS: ReadonlySet<string> = new Set(['cd', 'pushd', 'chdir', 'sl', 'set-location', 'push-location']);
 
 /** A command proven read-only may read state and authority files, never a credential. */
-function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, readOnly: boolean, links: LinkReads): ControlVerdict {
+function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, readOnly: boolean, links: LinkReads): Judged {
   const command = typeof input['command'] === 'string' ? input['command'] : '';
   const dialect = name === TOOL_BASH ? 'bash' : 'powershell';
   const scan = new TextScan(index, cwd, dialect, links);
   if (dialect === 'bash') bashText(command, scan, true, true, 0);
   else powershellText(command, scan);
   scan.finish();
-  if (scan.undecided) return { reason: scan.unreadable !== undefined ? englishText(scan.unreadable) : UNDECIDED };
   // a state file a word the command writes names gets the write reason; any other, that the check could not prove a read
   const writes = scan.match?.class === 'state' && scan.written?.class === 'state';
-  return matchVerdict(scan.match, readOnly ? 'read' : writes ? 'write' : 'unknown', true);
+  return { verdict: unsureVerdict(scan, UNREADABLE_TEXT) ?? matchVerdict(scan.match, readOnly ? 'read' : writes ? 'write' : 'unknown', true), settled: scan.undecided };
 }
 
 // Commands that print names and sizes, never file contents; a listing whose output nothing reads back may name a folder above a credential.
 const LISTERS: ReadonlySet<string> = new Set(['ls', 'dir', 'vdir', 'tree', 'du', 'gci', 'get-childitem']);
+// The commands that print the folders a cd led to, as the variable that holds them.
+const FOLDER_PRINTERS: ReadonlyMap<string, string> = new Map([['pwd', '${PWD}'], ['dirs', '${DIRSTACK}'], ['pushd', '${DIRSTACK}'], ['popd', '${DIRSTACK}']]);
 
 // How deep shell code given to a shell (`bash -c`, `eval`, a heredoc) is parsed; past it the call is undecided.
 const MAX_NESTED_SHELLS = 8;
 // Command identity, beside the roles table (`argumentRoles`): the commands that change which program a later command name
-// runs or where output goes, and the variables that choose a program, written in any way.
-const RENAMING_COMMANDS: ReadonlySet<string> = new Set(['alias', 'unalias', 'enable', 'hash', 'shopt', 'exec', 'eval', 'source', '.']);
-const RENAMING_VARIABLE = /\b(?:PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS|BASH_LOADABLES_PATH)\b/;
+// runs or where output goes, or run code that reads the words the shell kept (a trap, the history), or print them (a job's text).
+const RENAMING_COMMANDS: ReadonlySet<string> = new Set(['alias', 'unalias', 'enable', 'hash', 'shopt', 'exec', 'eval', 'source', '.', 'trap', 'fc', 'history', 'jobs', 'fg', 'bg']);
+// The variables that choose a program, hold code bash runs later or turn on options a bash it starts reads its text with;
+// a new way bash has to set a variable joins `renamesCommands`.
+const RENAMING_VARIABLES: ReadonlySet<string> = new Set(['PATH', 'EXECIGNORE', 'BASH_ENV', 'ENV', 'BASH_ALIASES', 'BASH_CMDS', 'BASH_LOADABLES_PATH', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'PROMPT_COMMAND', 'SHELLOPTS', 'BASHOPTS']);
 // What bash keeps of words already run: `$_`, an indirect `${!name}` (which may name `_`), and `BASH_EXECUTION_STRING` and its kin.
 const KEPT_WORDS = /\$\{?!|\$\{?_(?![A-Za-z0-9])|\$\{?BASH/;
+// A word assigning an array element (`X[1]=v`, `X[a[0]]=v`), which the parse reads as a command word.
+const ELEMENT_ASSIGNMENT = /^[A-Za-z_]\w*\[[\s\S]*\]\+?=/;
+// A setter's word: its name, the subscript before its `=` (or ending the word), a `+` before the `=`, and its value.
+const SETTER_WORD = /^([^=[+]*)(?:\[([\s\S]*?)\](?=\+?=)|\[([\s\S]*)\]$)?(?:(\+?)=([\s\S]*))?/;
+// Each `[subscript]=` of a compound array value (`a=([1]=x)`).
+const COMPOUND_SUBSCRIPT = /\[([\s\S]*?)\]\+?=/g;
 
-/** Whether a bash text may change what a command name runs or where its output goes, or read a word back, so no word is data by its command's role. */
-function renamesCommands(text: string, segments: readonly ShellSegment[]): boolean {
-  if (/[<>]\(/.test(text) || RENAMING_VARIABLE.test(text) || KEPT_WORDS.test(text)) return true;
-  return segments.some((segment) =>
-    (segment.words.length > 0 && segment.words[0] === undefined)
-    || (segment.words[0] !== undefined && wrapping(segment.words, 'bash').names.some((k) => RENAMING_COMMANDS.has(segment.words[k] ?? ''))));
+/**
+ * Whether a bash text may change what a command name runs, or read a word the shell kept, so no word is data by its command's
+ * role; what it reads: docs/invariants.md "Permissions and plan mode" (`renamesCommands`).
+ */
+function renamesCommands(text: string, structure: ShellStructure): boolean {
+  const structures: ShellStructure[] = [];
+  const collect = (parsed: ShellStructure): void => {
+    structures.push(parsed);
+    for (const segment of parsed.segments) segment.substitutions.forEach(collect);
+  };
+  collect(structure);
+  if (structures.some((parsed) => parsed.processSubstitutions || parsed.promptExpansions)) return true;
+  const live = unread(text, structure.inert);
+  if (KEPT_WORDS.test(live)) return true;
+  // each variable the text sets, with the text of each value it gives, undefined where no text gives it whole
+  const sets = new Map<string, Array<string | undefined>>();
+  const set = (name: string, value: string | undefined): void => {
+    sets.set(name, [...(sets.get(name) ?? []), value]);
+  };
+  // the texts bash evaluates as arithmetic, judged once `sets` holds every variable the text sets
+  const evaluated = arithmeticTexts(live, text);
+  // a setter's word: a computed name, or one naming a renaming variable; its subscript and a compound value are arithmetic
+  const setsRenaming = (word: string): boolean => {
+    const [, name, element, unassigned, append, value] = SETTER_WORD.exec(word)!;
+    const subscript = element ?? unassigned;
+    set(name!, subscript === undefined && append === '' ? value : undefined);
+    if (subscript !== undefined) evaluated.push(subscript);
+    if (value?.startsWith('(') === true) evaluated.push(value);
+    return /[$`]/.test(name!) || RENAMING_VARIABLES.has(name!);
+  };
+  for (const parsed of structures) for (const loop of parsed.loops) if (loop.variable !== undefined) set(loop.variable, undefined);
+  for (const [, name] of live.matchAll(DEFAULT_ASSIGNMENT)) set(name!, undefined);
+  const segments = structures.flatMap((parsed) => parsed.segments);
+  for (const segment of segments) {
+    const { words } = segment;
+    for (const assignment of segment.assignments) {
+      const compound = assignment.raw?.startsWith('(') === true;
+      for (const [, subscript] of compound ? assignment.raw!.matchAll(COMPOUND_SUBSCRIPT) : []) evaluated.push(subscript!);
+      set(assignment.name, assignment.append || compound ? undefined : decodedText(assignment.value, assignment.template, undefined));
+    }
+    if (segment.assignments.some((assignment) => /[$`]/.test(assignment.name) || RENAMING_VARIABLES.has(assignment.name))) return true;
+    if (words.length === 0) continue;
+    if (words[0] === undefined) return true;
+    for (let k = 0; k < words.length && ELEMENT_ASSIGNMENT.test(decodedWord(segment, k)); k++) if (setsRenaming(decodedWord(segment, k))) return true;
+    const { names } = wrapping(words, 'bash');
+    if (names.some((k) => RENAMING_COMMANDS.has(words[k] ?? ''))) return true;
+    // a wrapper's `NAME=value` words, up to the command it runs, set that command's environment; a computed word may be one
+    for (const [n, wrapper] of names.entries()) {
+      if (!ENV_SETTERS.has(words[wrapper] ?? '')) continue;
+      for (let k = wrapper + 1; k < (names[n + 1] ?? words.length); k++) {
+        const word = decodedWord(segment, k);
+        if (word.includes('=') ? setsRenaming(word) : /[$`]/.test(word)) return true;
+      }
+    }
+    const at = names.at(-1)!;
+    const name = words[at];
+    const operands = Array.from({ length: words.length - at - 1 }, (_, n) => decodedWord(segment, at + 1 + n));
+    if (name === 'set' && (operands.length === 0 || setsShellOptions(operands))) return true;
+    // a shell started with such an option has it from its first line, which its text's own parse does not know
+    const inner = innerCommands(words, words);
+    if ((inner.texts.length > 0 || inner.stdin !== undefined) && setsShellOptions(operands)) return true;
+    // compgen expands `-W`'s words in the shell and runs `-C`'s command and `-F`'s function, which see `$_`
+    if (name === 'compgen' && words.slice(at + 1).some((word) => word === undefined || /^-[^-]*[WCF]/.test(word))) return true;
+    // `test -v` and `[ -v` evaluate the subscript of the name they test
+    if (name === 'test' || name === '[') operands.forEach((word, n) => word === '-v' && n + 1 < operands.length && evaluated.push(testedSubscript(operands[n + 1]!)));
+    if (name !== undefined && DECLARATION_BUILTINS.has(name)) {
+      const end = operands.findIndex((word) => word === '--' || !/^[-+]/.test(word));
+      const options = end < 0 ? operands : operands.slice(0, end);
+      const first = end < 0 ? operands.length : operands[end] === '--' ? end + 1 : end;
+      // `-p` or no name prints every variable, `_` among them; `-n` makes a name stand for another, `-i` makes assignments arithmetic
+      if (first >= operands.length || options.some((option) => /[$`pni]/.test(option.slice(1)))) return true;
+      // the parse gives an unquoted compound value (`a=(...)`) as a pattern, so its text is the word as written
+      if (operands.slice(first).some((word, n) => setsRenaming(/^[^=]*=\(/.test(segment.rawWords[at + 1 + first + n]!) ? segment.rawWords[at + 1 + first + n]! : word))) return true;
+    }
+    const builtin = builtinSets(words);
+    // a mapfile or readarray callback runs in the shell itself
+    if (builtin === 'runs' || (builtin !== undefined && builtin.code.length > 0)) return true;
+    if (builtin !== undefined && builtin.names.some(setsRenaming)) return true;
+  }
+  // a name arithmetic reads evaluates its value as arithmetic too, so a variable the text sets may hold an assignment
+  const arithmetic = (body: string, seen: ReadonlySet<string> = new Set()): boolean => /\$\(|`/.test(body) || [...body.matchAll(/[A-Za-z_]\w*/g)].some(([name]) => RENAMING_VARIABLES.has(name)
+    || (!seen.has(name) && (sets.get(name) ?? []).some((value) => value === undefined || arithmetic(value, new Set([...seen, name])))));
+  return evaluated.some((body) => arithmetic(body)) || [...live.matchAll(DEFAULT_ASSIGNMENT)].some(([, name]) => RENAMING_VARIABLES.has(name!));
+}
+
+/**
+ * Whether `set`'s words turn on an option that makes later words the shell's own: the history or its expansion (`-H`,
+ * `-o history`, `-o histexpand`), which reads earlier lines' words, or `-k` (`-o keyword`), which makes every `NAME=value`
+ * word an assignment; a computed option may.
+ */
+function setsShellOptions(operands: ReadonlyArray<string | undefined>): boolean {
+  for (let k = 0; k < operands.length; k++) {
+    const word = operands[k];
+    if (word === undefined || /^-[^-]*[Hk]/.test(word)) return true;
+    if (word === '--' || !/^[-+]/.test(word)) return false;
+    // `-o` and `+o`, and a shell's `-O` and `+O`, take the next word as the option's name
+    if (/^-[^-]*o/.test(word) && (k + 1 >= operands.length || operands[k + 1] === undefined || /^(?:history|histexpand|keyword)$/.test(operands[k + 1]!))) return true;
+    if (/^[-+][^-]*[oO]/.test(word)) k++;
+  }
+  return false;
 }
 
 /** Whether a command name runs cmd, by its file name without case or `.exe`. */
@@ -283,23 +406,190 @@ function cmdHost(name: string | undefined): boolean {
   return name !== undefined && name.split(/[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/, '') === 'cmd';
 }
 
-/** Whether a redirection writes standard output to a file. */
-function writesStdout(redirect: ShellRedirect): boolean {
-  if (!/^(?:1?>[>|]?|&>>?|1?>&)$/.test(redirect.operator)) return false;
-  // `>&2` and `>&-` move or close the stream; `/dev/null` keeps nothing
-  return !(redirect.operator.endsWith('&') && /^(?:\d+|-)$/.test(redirect.word ?? '')) && redirect.word !== '/dev/null';
+/**
+ * Whether a redirection sends standard output or error anywhere but the tool's output or `/dev/null`: a file, or a descriptor
+ * other than 1 and 2 (`>&3`), which a later command may read back.
+ */
+function divertsOutput(redirect: ShellRedirect): boolean {
+  const operator = /^(\d*)(>[>|]?|&>>?|>&|<>)$/.exec(redirect.operator);
+  if (operator === null) return false;
+  const descriptor = operator[1] !== '' ? operator[1] : operator[2] === '<>' ? '0' : '1';
+  if (!operator[2]!.startsWith('&') && descriptor !== '1' && descriptor !== '2') return false;
+  // `>&2` and `>&-` move or close the stream; a word that is no number names a file both streams go to
+  if (operator[2] === '>&' && /^(?:[12]|-)$/.test(redirect.word ?? '')) return false;
+  return redirect.word !== '/dev/null';
+}
+
+// What reads back the tool's output or the command's own text: the tool's descriptors, and the shell's or a thread's command line.
+const TOOL_OUTPUT = /^\/dev\/(?:stdout|stderr|tty|fd\/\d+)$|^\/proc\/[^/]+\/(?:task\/[^/]+\/)?(?:fd\/\d+|cmdline)$/;
+const TOOL_OUTPUT_HEADS = ['/dev/stdout', '/dev/stderr', '/dev/tty', '/dev/fd/', '/proc/'];
+// The same in text that may be code, read as text: a device or process path other than `/dev/null`, an input duplicated from
+// a descriptor other than 0, and the programs that print every process's command line.
+const TOOL_OUTPUT_TEXT = /\/dev\b(?!\/null\b)|\bdev\/(?!null\b)|\/proc\b|\bproc\/|<&\s*(?!-|0(?!\d))\S|(?<![\d&])0>&\s*(?!-|0(?!\d))\S|(?<![\w.-])(?:ps|pgrep|pstree|top|htop|btop|atop|procs|wmic|get-ciminstance|get-wmiobject|gcim|gwmi)(?![\w.-])/i;
+// The roles of the words `readsToolOutput` judges by the path they name, never as text that may be code.
+const NAMING_ROLES: ReadonlySet<string> = new Set(['data', 'path', 'folder']);
+
+/** An absolute path's spelling normalised as text: repeated `/`, `.` and `..` collapsed, `/proc/self/root` as `/`. */
+function resolvedSpelling(text: string): string {
+  const once = (spelled: string): string => path.posix.normalize(spelled.replace(/\/+/g, '/'));
+  return once(pathSpelling(once(text)));
+}
+
+/** A folder of this computer as Git Bash spells it on win32 (`C:\a` as `/c/a`), so `..` climbs it as bash does. */
+function bashFolder(folder: string): string {
+  return process.platform === 'win32' ? folder.replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`).replaceAll('\\', '/') : folder;
 }
 
 /**
- * Whether a command may read text another one printed or stored back as a path: a command the roles table does not know,
- * code or a shell, or a substitution, which makes words of a command's output.
+ * Whether a bash text reads the tool's output or its own command line back: docs/invariants.md "Permissions and plan mode"
+ * (`readsToolOutput`). `starts`: the folders the text may start in, undefined for one the check cannot name.
  */
-function rereads(segment: ShellSegment): boolean {
-  if (segment.substitutions.length > 0) return true;
+function readsToolOutput(command: string, structure: ShellStructure, scan: TextScan, starts: ReadonlyArray<string | undefined>, depth = 0): boolean {
+  const asText = (text: string): boolean => [text, text.replace(/["'`]/g, ''), text.replace(/\\([\s\S])/g, '$1')].some((each) => TOOL_OUTPUT_TEXT.test(each));
+  if (structure.unparsable || depth > MAX_NESTED_SHELLS) return asText(command);
+  const segments: ShellSegment[] = [];
+  const redirects: ShellRedirect[] = [...structure.redirects];
+  const collect = (parsed: ShellStructure): void => {
+    for (const segment of parsed.segments) {
+      segments.push(segment);
+      redirects.push(...segment.redirects);
+      segment.substitutions.forEach(collect);
+    }
+  };
+  collect(structure);
+  // a cd's words, and a known command's path and folder words, are judged by what they name, and so are its data words where
+  // no command of the text reads printed or stored text back; any other word may be code or a name read back
+  const readsPrinted = segments.some((segment) => rereads(segment) || runsCode(segment));
+  const named = (segment: ShellSegment): Set<number> => {
+    const words = roleWords(segment);
+    const { names } = wrapping(words, 'bash');
+    const roles = argumentRoles(words, 'bash');
+    const cd = CD_COMMANDS.has(segment.words[0]?.toLowerCase() ?? '');
+    const judged = (role: string | undefined): boolean => NAMING_ROLES.has(role ?? '') && !(readsPrinted && role === 'data');
+    return new Set(segment.words.flatMap((_, k) => (!names.includes(k) && (cd || judged(roles?.roles[k])) ? [k] : [])));
+  };
+  const spans = structure.segments.flatMap((segment) => [...named(segment)].map((k): readonly [number, number] => [segment.offsets[k]!, segment.offsets[k]! + segment.rawWords[k]!.length]));
+  const files = [...structure.redirects, ...structure.segments.flatMap((segment) => segment.redirects)].filter((target) => target.kind === 'file');
+  if (asText(unread(command, [...spans, ...files.map((target): readonly [number, number] => [target.offset, target.offset + target.raw.length])]))) return true;
+  if (segments.some((segment) => {
+    const judged = named(segment);
+    return writtenOf(segment).some((word, k) => word !== undefined && !judged.has(k) && asText(word));
+  })) return true;
+  const dup = (target: ShellRedirect): boolean => {
+    const operator = /^(\d*)([<>])&$/.exec(target.operator);
+    return operator !== null && (operator[2] === '<' || operator[1] === '0') && target.word !== '0' && target.word !== '-';
+  };
+  if (redirects.some(dup)) return true;
+  // each text a word may be, undefined where a part of it is computed, with its literal head
+  const texts = (word: string | undefined, template: readonly ShellPart[] | undefined, pattern: string | undefined): Array<{ readonly known?: string; readonly head: string }> => {
+    if (word !== undefined) return [{ known: word, head: word }];
+    // a pattern's text from its first live character on may be any text
+    const spelled = patternOf(pattern);
+    const live = template === undefined ? liveAt(spelled, '*?[{') : spelled.length;
+    const text = live < spelled.length ? `${patternLiteral(spelled.slice(0, live))}$()` : decodedText(word, template, pattern);
+    return (scan.readings(text, { text: false }) ?? ['$()']).map((reading) => {
+      const known = reading.includes(UNREAD_TEXT) ? undefined : scan.literal(reading);
+      const computed = reading.split('').findIndex((char) => char === '$' || char === '`' || char === UNREAD_TEXT);
+      return known !== undefined ? { known, head: known } : { head: computed < 0 ? reading : reading.slice(0, computed) };
+    });
+  };
+  const absolute = (text: string): boolean => /^(?:\/|[A-Za-z]:[\\/])/.test(text);
+  // the folders the shell may be in, each cd's target joined to every folder reached before it; a CDPATH, or more than
+  // MAX_BASES folders, makes a relative target one the check cannot name
+  const folders = new Set(starts);
+  const cdPath = scan.settingOf('CDPATH') !== undefined;
+  const reach = (targets: ReadonlyArray<{ readonly known?: string | undefined }>): void => {
+    const before = [...folders];
+    for (const { known } of targets) {
+      if (known !== undefined && absolute(known)) folders.add(resolvedSpelling(bashFolder(known)));
+      else for (const folder of before) folders.add(known === undefined || folder === undefined || cdPath || folders.size > MAX_BASES ? undefined : resolvedSpelling(`${folder}/${known}`));
+    }
+  };
+  for (const segment of segments) {
+    for (const folder of wrapping(roleWords(segment), 'bash').folders) reach(folder === undefined ? [{}] : texts(folder, undefined, undefined));
+    const first = segment.words[0]?.toLowerCase();
+    if (first === 'popd') reach([{}]);
+    if (first === undefined || !CD_COMMANDS.has(first)) continue;
+    // a cd's options come before its folder; `-` is the folder it left, and no folder the home
+    const at = segment.words.findIndex((word, k) => k > 0 && (word === undefined || word === '-' || !word.startsWith('-') || segment.words[k - 1] === '--'));
+    if (at < 0) reach([{ known: scan.literal('~') }]);
+    else reach(segment.words[at] === '-' ? [{}] : texts(segment.words[at], segment.templates[at], segment.patterns[at]));
+  }
+  // a computed head may be any absolute path, and a relative one is joined to each folder
+  const headNames = (head: string): boolean => TOOL_OUTPUT_HEADS.some((tool) => tool.startsWith(head) || resolvedSpelling(head).startsWith(tool));
+  const names = (word: string | undefined, template: readonly ShellPart[] | undefined, pattern: string | undefined): boolean => texts(word, template, pattern).some(({ known, head }) => {
+    if (known === undefined && (head === '' || absolute(head))) return headNames(head === '' ? head : resolvedSpelling(bashFolder(head)));
+    if (known !== undefined && absolute(known)) return TOOL_OUTPUT.test(resolvedSpelling(bashFolder(known)));
+    // a relative path after a cd into a folder the check cannot spell may be any path
+    return [...folders].some((folder) => folder === undefined || (known === undefined ? headNames(resolvedSpelling(`${folder}/${head}`)) : TOOL_OUTPUT.test(resolvedSpelling(`${folder}/${known}`))));
+  });
+  // shell text a command runs starts in each folder the shell may be in, or in the folders its host names
+  const nested = segments.some((segment) => innerCommands(roleWords(segment), writtenOf(segment)).texts.some((text) => {
+    if (text.undecided === true || text.dialect !== undefined || text.flavor !== undefined) return false;
+    const hosted = text.unknownFolder ? [undefined] : (text.folders ?? []).map((folder) => (folder === undefined ? undefined : texts(folder, undefined, undefined)[0]?.known));
+    const inner = hosted.length > 0 ? hosted.flatMap((folder) => (folder !== undefined && absolute(folder) ? [resolvedSpelling(bashFolder(folder))] : [...folders].map((each) => (folder === undefined || each === undefined ? undefined : resolvedSpelling(`${each}/${folder}`))))) : [...folders];
+    return readsToolOutput(text.text, parseShellStructure(text.text), scan, inner, depth + 1);
+  }));
+  return nested || redirects.some((target) => target.kind === 'file' && target.operator.includes('<') && names(target.word, target.template, target.pattern))
+    || segments.some((segment) => {
+      const roles = argumentRoles(roleWords(segment), 'bash');
+      return segment.words.some((word, k) => (roles === undefined || roles.roles[k] === 'path') && names(word, segment.templates[k], segment.patterns[k]));
+    });
+}
+
+/** A segment's words with each computed one as its parts' text, which `innerCommands` reads shell text from. */
+function writtenOf(segment: ShellSegment): Array<string | undefined> {
+  return segment.words.map((word, k) => word ?? (segment.templates[k] !== undefined ? templateText(segment.templates[k]!) : undefined));
+}
+
+// The commands that write the files their words name, which may be a hook or configuration git runs.
+const FILE_WRITERS: ReadonlySet<string> = new Set(['tee', 'cp', 'mv', 'ln', 'install', 'dd', 'rsync', 'sed', 'patch']);
+// The roles-table commands an option makes open each name a file or their input lists (`file -f -`, `wc --files0-from=-`), any abbreviation of a long one included.
+const NAMES_FROM: ReadonlyMap<string, { readonly short: RegExp; readonly long: readonly string[] }> = new Map([
+  ['file', { short: /^-[^-]*f/, long: ['files-from'] }],
+  ...['wc', 'du'].map((name): [string, { short: RegExp; long: string[] }] => [name, { short: /(?!)/, long: ['files0-from'] }]),
+]);
+
+/**
+ * Whether a command takes text another printed or stored: shell text, code xargs makes of its input, or a shell's standard
+ * input; for find through the words xargs adds to its own, which may be `-exec` and what it runs, else only through the
+ * commands its `-exec`, `-execdir`, `-ok` and `-okdir` run, and as paths its `-files0-from`; as paths a `NAMES_FROM` option;
+ * otherwise a command the roles table does not know, or one with a code or shell role or standard input.
+ * `asCode`: only where it runs that text, so a wrapper's command (`xargs cat`) is judged alone.
+ */
+function takesPrinted(words: ReadonlyArray<string | undefined>, written: ReadonlyArray<string | undefined>, asCode: boolean): boolean {
+  const inner = innerCommands(words, written);
+  if (inner.texts.length > 0 || (inner.input?.length ?? 0) > 0 || inner.stdin !== undefined) return true;
+  const { names } = wrapping(words, 'bash');
+  const program = names.at(-1)!;
+  const fileName = (k: number): string | undefined => words[k]?.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '');
+  const name = fileName(program);
+  if (name === 'find') {
+    if (names.slice(0, -1).some((k) => fileName(k) === 'xargs')) return true;
+    return inner.commands.some((command) => takesPrinted(command.words, command.words, asCode)) || (!asCode && words.some((word) => word === undefined || /^-files0-from(?:=|$)/.test(word)));
+  }
+  const listed = name === undefined ? undefined : NAMES_FROM.get(name);
+  if (!asCode && listed !== undefined && words.slice(program + 1).some((word) => word === undefined || listed.short.test(word) || listed.long.some((option) => option.startsWith(/^--([\w-]+)/.exec(word)?.[1] ?? '\0')))) return true;
+  const roles = argumentRoles(asCode ? words.slice(program) : words, 'bash');
+  return roles === undefined || roles.stdin === 'code' || roles.stdin === 'shell' || roles.roles.some((role) => role === 'code' || role === 'shell');
+}
+
+/** Whether a command is no cd and may take text another printed (`takesPrinted`), a substitution making words of it included. */
+function takesText(segment: ShellSegment, asCode: boolean): boolean {
+  if (!asCode && segment.substitutions.length > 0) return true;
   const first = segment.words[0];
   if (segment.words.length === 0 || (first !== undefined && CD_COMMANDS.has(first.toLowerCase()))) return false;
-  const roles = argumentRoles(roleWords(segment), 'bash');
-  return roles === undefined || roles.stdin === 'code' || roles.stdin === 'shell' || roles.roles.some((role) => role === 'code' || role === 'shell');
+  return takesPrinted(roleWords(segment), writtenOf(segment), asCode);
+}
+
+/** Whether a command may read text another printed or stored back as a path (`takesText`). */
+function rereads(segment: ShellSegment): boolean {
+  return takesText(segment, false);
+}
+
+/** Whether a command may run text another printed or stored as code (`takesText`). */
+function runsCode(segment: ShellSegment): boolean {
+  return takesText(segment, true);
 }
 
 /** Whether a command can neither make, move nor remove a file: a cd, or one whose every word is printed data. */
@@ -347,8 +637,10 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
   markInheritedUses(command, structure, scan);
   const segments: ShellSegment[] = [];
   const redirects: ShellRedirect[] = [];
+  const loops: ShellLoop[] = [];
   const collect = (parsed: ShellStructure): void => {
     redirects.push(...parsed.redirects);
+    loops.push(...parsed.loops);
     for (const segment of parsed.segments) {
       segments.push(segment);
       redirects.push(...segment.redirects);
@@ -357,14 +649,12 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
   };
   collect(structure);
   // only a parse of the whole text tells which program a command name runs, so a function, an alias or PATH may change it
-  const named = names && !structure.unparsable && !renamesCommands(command, segments);
+  const named = names && !structure.unparsable && !renamesCommands(command, structure);
+  const exempting = named && mayExempt;
   // only a top-level segment's offsets are the text's own
-  const owning = named && mayExempt;
-  const own = new Set(owning ? structure.segments : []);
-  const ownRedirects = new Set(owning ? [...structure.redirects, ...structure.segments.flatMap((segment) => segment.redirects)] : []);
-  const rereading = segments.some(rereads);
-  // printed text stays text only where no other command can read it back as a path, nor a compound command writes it to a file;
-  // a command's own substitutions run before it prints
+  const own = new Set(structure.unparsable ? [] : structure.segments);
+  const ownRedirects = new Set(structure.unparsable ? [] : [...structure.redirects, ...structure.segments.flatMap((segment) => segment.redirects)]);
+  // whether another command may read a statement's printed or stored text back as a path; its own substitutions run before it prints
   const readsBack = (segment: ShellSegment): boolean => {
     const before = new Set<ShellSegment>();
     const collectBefore = (parsed: ShellStructure): void => {
@@ -374,10 +664,10 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
       }
     };
     segment.substitutions.forEach(collectBefore);
-    return segments.some((other) => other !== segment && !before.has(other) && rereads(other));
+    return segments.some((other) => other !== segment && !before.has(other) && (rereading.has(other) || coding.has(other)));
   };
-  const quiet = owning && !structure.redirects.some(writesStdout)
-    && !segments.some((segment) => segment.words.length === 0 && segment.redirects.some(writesStdout));
+  // no compound command sends what its commands print to a file
+  const quiet = !structure.redirects.some(divertsOutput) && !segments.some((segment) => segment.words.length === 0 && segment.redirects.some(divertsOutput));
   const read: Array<readonly [number, number]> = [];
   // less runs a LESSOPEN or LESSCLOSE command with each file it opens, also with no terminal
   const preprocessors: string[] = [];
@@ -389,8 +679,23 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     scan.assignValue(name, append && given !== undefined ? { appended: given } : given);
     if (value !== undefined && /^LESS(?:OPEN|CLOSE)$/.test(name)) preprocessors.push(value.replace(/^[\s|-]+/, ''));
   };
+  // a `for` header whose list the parse itemised gives its variable each item in turn, which its own words open nothing of
+  const itemized = new Map<ShellSegment, ShellLoop>();
+  const itemize = (parsed: ShellStructure): void => {
+    for (const loop of parsed.loops) if (loop.header !== undefined && loop.items !== undefined) itemized.set(parsed.segments[loop.header]!, loop);
+    for (const segment of parsed.segments) segment.substitutions.forEach(itemize);
+  };
+  itemize(structure);
   for (const segment of segments) {
-    for (const assignment of segment.assignments) assigned(assignment.name, assignment.value, assignment.template, assignment.append);
+    for (const assignment of segment.assignments) {
+      const loop = itemized.get(segment);
+      if (loop === undefined || assignment.raw !== undefined || assignment.name !== loop.variable) {
+        assigned(assignment.name, assignment.value, assignment.template, assignment.append);
+        continue;
+      }
+      scan.set(assignment.name, undefined);
+      for (const item of loop.items!) scan.assignValue(assignment.name, item.length === 1 && typeof item[0] === 'string' ? { literal: item[0] } : { written: templateText(item) });
+    }
     // a wrapper's `NAME=value` words (`env LESSOPEN=x less f`) set the command's environment too
     const words = roleWords(segment);
     const command = wrapping(words, 'bash').names.at(-1)!;
@@ -409,6 +714,18 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     }
   }
   for (const text of preprocessors) bashText(text, scan, false, named, depth + 1, undefined);
+  // a statement's printed text reaches only the tool unless a channel the text spells out carries it back (docs/permissions.md "Control files")
+  const shellFolder = scan.shellFolder();
+  const flow = exempting && !readsToolOutput(command, structure, scan, [shellFolder === undefined ? undefined : resolvedSpelling(bashFolder(shellFolder))]);
+  const coding = new Set(segments.filter(runsCode));
+  const rereading = new Set(segments.filter(rereads));
+  // git runs hook and configuration code, which a text that writes a file may plant first
+  const programOf = (segment: ShellSegment): string | undefined => segment.words[wrapping(roleWords(segment), 'bash').names.at(-1)!]?.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '');
+  const plants = redirects.some((target) => target.kind === 'file' && writesFile(target) && target.word !== '/dev/null')
+    || segments.some((segment) => FILE_WRITERS.has(programOf(segment) ?? '') || (programOf(segment) === 'git' && segment.words.includes('config')));
+  if (plants) for (const segment of segments) if (programOf(segment) === 'git') coding.add(segment);
+  // with no command running code, every reader is a roles-table command or find, none of which expands `~` or `$NAME` in its own arguments
+  const literalData = depth === 0 && named && coding.size === 0;
   // `$(pwd)` is the folder the text starts in where nothing in it may move the shell
   const moves = segments.some((segment) => {
     const name = segment.words[wrapping(roleWords(segment), 'bash').names.at(-1)!];
@@ -419,7 +736,7 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const first = segment.words[0]?.toLowerCase();
     const cd = first !== undefined && CD_COMMANDS.has(first);
     const words = roleWords(segment);
-    const writtenWords = segment.words.map((word, k) => word ?? (segment.templates[k] !== undefined ? templateText(segment.templates[k]!) : undefined));
+    const writtenWords = writtenOf(segment);
     // a wrapper's command runs in the folders it names (`env -C`), resolved as a cd's, and in a home it logs in to
     const wrapped = wrapping(words, 'bash');
     for (const folder of wrapped.folders) scan.word(folder ?? '$()', { cd: true });
@@ -427,6 +744,8 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     for (const file of wrapped.writes) scan.word(file, {});
     const readings = commandReadings(segment, words, scan, startFolder);
     const inners = readings.map((reading) => innerCommands(reading.words, reading.written));
+    // `nestedText` parses and judges the shell words of a command that runs only plain bash text, so they are not read raw again
+    const parsesShell = inners.length > 0 && inners.every((inner) => inner.texts.length > 0 && inner.texts.every((text) => text.undecided !== true && text.dialect === undefined && text.flavor === undefined));
     // cmd walks nothing itself: `cmdText` judges each command of the line it runs as the walker it is
     const runsCmdLine = cmdHost(segment.words[wrapped.names.at(-1)!]) && inners.length > 0 && inners.every((inner) => inner.texts.some((text) => text.dialect === 'cmd' && text.undecided !== true));
     // the arguments rg's configuration file and grep's GREP_OPTIONS add before the command's own (`configuredWords`)
@@ -435,10 +754,15 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const roles = argumentRoles(configured.words, 'bash');
     const follows = !runsCmdLine && commandFollows(configured.words, 'bash', wrapped);
     const printsBack = segment.pipesOut || readsBack(segment);
-    // what this command prints or stores reaches the terminal or the repository, never a file or another command
-    const exempt = quiet && !printsBack && own.has(segment) && !segment.redirects.some(writesStdout);
-    // a listing whose names nothing in the text reads back lists a folder above a control file without reaching into it
-    const listing = owning && own.has(segment) && !rereading && segment.assignments.length === 0 && LISTERS.has(segment.words[0] ?? '');
+    // what this command prints or stores is text where its output reaches only the tool, or where a pipe or stored text meets no command that reads it back
+    const reaches = flow && own.has(segment) && !wrapped.captures;
+    const keeps = roles?.keeps === true || coding.has(segment);
+    const diverted = !quiet || segment.redirects.some(divertsOutput);
+    // a command that stores its text and runs code it may have been given (git's hooks) reads that text back itself
+    const rereadsOwn = roles?.keeps === true && coding.has(segment);
+    const exempt = reaches && !diverted && !rereadsOwn && (!(segment.pipesOut || keeps) || !readsBack(segment));
+    // a listing prints names, never contents, so a file it writes is text too while no command reads it back
+    const listing = reaches && (!(segment.pipesOut || keeps || diverted) || !readsBack(segment)) && segment.assignments.length === 0 && LISTERS.has(segment.words[0] ?? '');
     const flat = follows && (listing ? !commandListsBelow(configured.words, 'bash', wrapped) : roles?.shallow === true);
     const below: WordOptions = listing ? { shallow: true, lists: true, follows, flat } : roles?.shallow ? { shallow: true, follows, flat } : { follows };
     const destination = commandDestination(configured.words, 'bash', wrapped);
@@ -453,25 +777,31 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     // a word holding xargs' or find's replace string gets each input item, in every reading, a value split before it included
     const replaced = new Map(inners.flatMap((inner, n) => (inner.replaced ?? []).map((word): [number, ReplacedWord] => [readings[n]!.origin[word.k]!, word])));
     const fedInput = replaced.size > 0 || inners.some((inner) => inner.texts.length > 0 || inner.input !== undefined) ? segmentInput(segment, structure, input, scan) : undefined;
+    // the words no role reads, read as code together, so a `cd` and its target stay one text
+    const unroled: string[] = [];
     segment.words.forEach((word, k) => {
       const written = writtenWords[k];
       const role = roles?.roles[shift(k)] ?? 'path';
       const value = roles?.values.get(shift(k));
-      const span = [segment.offsets[k]!, segment.offsets[k]! + segment.rawWords[k]!.length] as const;
+      if (own.has(segment)) read.push([segment.offsets[k]!, segment.offsets[k]! + segment.rawWords[k]!.length]);
       if (role === 'folder') scan.word(value ?? written ?? '$()', { cd: true });
-      if (role === 'folder' || (role === 'data' && exempt)) {
-        if (own.has(segment)) read.push(span);
+      if (role === 'folder' || (role === 'data' && exempt)) return;
+      if ((role === 'code' || role === 'shell') && written !== undefined) {
+        if (role === 'code' || !parsesShell) {
+          scan.code(written);
+          if (value !== undefined) scan.code(value);
+        }
         return;
       }
-      if ((role === 'code' || role === 'shell') && written !== undefined) {
-        scan.code(written);
-        if (value !== undefined) scan.code(value);
-        if (own.has(segment)) read.push(span);
+      const options: WordOptions = cd && k > 0 ? { cd: true } : k === 0 ? { ancestors: true } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)) };
+      const login = switched !== undefined && k >= wrapped.userAt;
+      if (role === 'data' && literalData && word !== undefined && !login) {
+        scan.word(word, { ...options, literal: true });
+        scan.pieces(word, { literal: true });
         return;
       }
       const record = (): void => {
         const shown = word === undefined ? { shown: unquoted(segment.rawWords[k] ?? '') } : {};
-        const options: WordOptions = cd && k > 0 ? { cd: true } : k === 0 ? { ancestors: true } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)) };
         const template = segment.templates[k];
         if (written !== undefined && word === undefined && template !== undefined) scan.assignedWord(written, splitsValue(template), { ...options, bareIsName: wrapped.names.includes(k), ...shown });
         else if (written !== undefined) scan.word(written, { ...options, ...(cd && written.startsWith('-') ? { cd: false } : {}), bareIsName: wrapped.names.includes(k), ...shown });
@@ -479,21 +809,24 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
         const replacing = replaced.get(k);
         if (replacing !== undefined && written !== undefined) for (const text of replacedTexts(written, replacing, fedInput)) scan.word(text, options);
         // an option's attached file (`--file=x`, `-fx`) and a variable a wrapper sets (`env NAME=x`) are paths of their own
-        if (role === 'path' && value !== undefined) scan.word(value, { ancestors: below.shallow !== true, ...below });
+        const option = written === undefined ? patternOption(segment.patterns[k]) : undefined;
+        if (role === 'path' && option !== undefined) scan.patternWord(option.value, { ancestors: below.shallow !== true, ...below });
+        else if (role === 'path' && value !== undefined) scan.word(value, { ancestors: below.shallow !== true, ...below });
         if (expanding && role === 'path' && k > program && k !== searchString) {
           // bash passes on a pattern that matches nothing as written
           const handed = written !== undefined ? [written] : (braceExpansion(patternOf(segment.patterns[k]), MAX_BRACE_WORDS) ?? []).map(patternLiteral);
           for (const text of handed) if (WINDOWS_WILDCARD.test(scan.literal(text) ?? text)) scan.word(text, { ...options, glob: true, windows: true, ...shown });
         }
       };
-      if (switched !== undefined && k >= wrapped.userAt && word !== undefined) scan.withHomes(switched, record);
+      if (switched !== undefined && login && word !== undefined) scan.withHomes(switched, record);
       else record();
       // a known command's path is read as one, which its pieces join (`--file=x`); free text would read it from any folder
-      if (role === 'path' && roles !== undefined && own.has(segment)) {
-        read.push(span);
-        if (written !== undefined && k > 0) scan.pieces(written, destinationWord(destination, shift(k)));
-      }
+      if (role !== 'path' || roles === undefined) unroled.push(decodedWord(segment, k));
+      else if (written !== undefined && k > 0) scan.pieces(written, destinationWord(destination, shift(k)));
     });
+    const unroledText = unroled.join(' ');
+    scan.code(unroledText, false);
+    scan.cds(unroledText);
     // the words a configuration adds are no text of the command, so only their roles read them
     configured.added.forEach((added, n) => {
       const k = configured.at + 1 + n;
@@ -539,12 +872,11 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const reader = inners.find((inner) => inner.stdinFlavor !== undefined || inner.stdinWords !== undefined) ?? {};
     const runsStdin = (roles?.stdin === 'code' && !inners.some((inner) => inner.host)) || stdins.size > 0;
     for (const doc of segment.heredocs) {
-      const span = [doc.offset, doc.offset + doc.body.length] as const;
       const body = heredocText(doc);
       stdinText(body, stdins, scan, exempt, named, depth + 1, reader);
-      if (runsStdin) scan.code(body);
-      // a heredoc any other command reads stays free text, since it may print it to one that runs it
-      if (own.has(segment) && (roles?.stdin === 'shell' || roles?.stdin === 'code' || (roles?.stdin === 'data' && exempt))) read.push(span);
+      // only a heredoc its command reads as exempt data is no code; a shell given `-c` text hands its input to that text's commands
+      if (runsStdin || !(roles?.stdin === 'data' && exempt)) scan.code(body);
+      if (own.has(segment)) read.push([doc.offset, doc.offset + doc.body.length]);
     }
     // text echo or printf pipes to a shell or an interpreter is code, as a heredoc's is
     const fed = runsStdin ? pipedText(feederOf(structure, segment), scan) : undefined;
@@ -555,9 +887,14 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     }
     // what a printer outputs where anything may read it back is paths too, as it decodes it
     if (!exempt) {
+      // pwd, dirs, pushd, popd and `cd -` print the folders a cd led to, as `$PWD`, `$DIRSTACK` and `$OLDPWD` expand to them
+      const folders = FOLDER_PRINTERS.get(programOf(segment) ?? '') ?? (cd && segment.words.includes('-') ? '${OLDPWD}' : undefined);
+      if (folders !== undefined) scan.word(folders, { ancestors: true });
       const printed = printedPaths(segment, scan, printsBack);
       if (printed === UNKNOWN_PRINT) scan.cannotTell();
-      for (const text of printed === UNKNOWN_PRINT ? [] : printed ?? []) for (const item of xargsItems([text], undefined) ?? []) scan.word(item, { ancestors: below.shallow !== true, ...below });
+      // a printer whose every word is literal prints text its readers read as written, as its literal data words are
+      const literal = literalData && segment.words.every((word) => word !== undefined) && switched === undefined ? { literal: true } : {};
+      for (const text of printed === UNKNOWN_PRINT ? [] : printed ?? []) for (const item of xargsItems([text], undefined) ?? []) scan.word(item, { ancestors: below.shallow !== true, ...below, ...literal });
     }
     // a here-string given to a shell or an interpreter is code
     for (const target of segment.redirects) {
@@ -569,20 +906,33 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     for (const assignment of segment.assignments) {
       if (assignment.value !== undefined) scan.word(assignment.value, { ancestors: true });
       else if (assignment.template !== undefined) scan.word(templateText(assignment.template), { ancestors: true, shown: unquoted(assignment.raw ?? '') });
+      // a value the parse gives no text for (a pattern, arithmetic) stays free text
+      if (assignment.raw === undefined || (assignment.value === undefined && assignment.template === undefined)) continue;
+      scan.code(decodedText(assignment.value, assignment.template, undefined), false);
+      if (own.has(segment)) read.push([assignment.offset, assignment.offset + assignment.name.length + (assignment.append ? 2 : 1) + assignment.raw.length]);
     }
   }
-  // a here-string's word is data, which the free text reads
+  // a list the parse did not itemise (a glob, a brace) gives the `for` variable names on disk no value lists, so its patterns
+  // count as paths and stay free text too
+  for (const loop of loops) {
+    if (loop.items === undefined) for (const pattern of loop.patterns ?? []) scan.patternWord(pattern, { ancestors: true });
+    if (!structure.unparsable && loop.items !== undefined && loop.list !== undefined && structure.loops.includes(loop)) read.push(loop.list);
+  }
   for (const target of redirects) {
-    if (target.kind === 'string') continue;
     const written = target.word ?? (target.template !== undefined ? templateText(target.template) : undefined);
+    // a here-string's word is data, read as code is
+    if (target.kind === 'string') {
+      if (written === undefined) continue;
+      scan.code(decodedText(target.word, target.template, undefined), false);
+      if (ownRedirects.has(target)) read.push([target.offset, target.offset + target.raw.length]);
+      continue;
+    }
     const options: WordOptions = { ancestors: true, ...(writesFile(target) ? { writes: true } : {}) };
     if (target.word !== undefined) scan.word(target.word, options);
     else if (target.template !== undefined) scan.assignedWord(templateText(target.template), splitsValue(target.template), { ...options, shown: unquoted(target.raw) });
     else scan.patternWord(patternOf(target.pattern), options);
-    if (ownRedirects.has(target)) {
-      read.push([target.offset, target.offset + target.raw.length]);
-      if (written !== undefined) scan.pieces(written, {});
-    }
+    if (written !== undefined) scan.pieces(written, {});
+    if (ownRedirects.has(target)) read.push([target.offset, target.offset + target.raw.length]);
   }
   const free = unread(command, read);
   // free text may be code a command the scan does not parse runs, so it is read as code is (`sudo bash -c '...'`)
@@ -996,12 +1346,34 @@ function builtinSets(words: ReadonlyArray<string | undefined>, mayBeOption: (k: 
 }
 // A startup file a shell the text starts reads first.
 const STARTUP_FILE = /\b(?:BASH_ENV|ENV)\b/;
-// The text bash reads as arithmetic, where `X=1` and `X++` assign: `(( ))`, `$(( ))`, `$[ ]`, `[[ ]]`, `let`'s words, an index.
-const ARITHMETIC = /\(\(([\s\S]*?)\)\)|\$\[([\s\S]*?)\]|\[\[([\s\S]*?)\]\]|\blet\b([^;&|\n]*)|\$\{[A-Za-z_]\w*\[([^\]]*)\]/g;
+// Where bash evaluates arithmetic, in which `X=1` and `X++` assign, each group one: `(( ))` and `$(( ))`, `$[ ]`, a `[[ ]]`
+// (`arithmeticTexts` reads its tests), `let`'s words, an expansion's subscript, and the offset and length of a slice of a
+// variable or the positional parameters (`${X:1:2}`, `${@:1}`).
+const ARITHMETIC = /\(\(([\s\S]*?)\)\)|\$\[([\s\S]*?)\]|\[\[([\s\S]*?)\]\]|\blet\b([^;&|\n]*)|\$\{[#!]?(?:[A-Za-z_]\w*|\d+|[@*])(?:\[([^}]*)\])?(?::(?![-=+?])([^}]*))?/dg;
+// A `[[ ]]` operand: quoted strings, escapes and other text up to a blank.
+const TEST_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+`;
+// The operands a `[[ ]]` evaluates as arithmetic: both sides of `-eq` and its family, and the name `-v` tests.
+const TESTED = new RegExp(String.raw`(${TEST_WORD})\s+-(?:eq|ne|lt|le|gt|ge)\s+(${TEST_WORD})|(?<!\S)-v\s+(${TEST_WORD})`, 'g');
 // A name arithmetic may assign: one no `$` expands.
 const ARITHMETIC_NAME = /(?<![$\w{])[A-Za-z_]\w*/g;
-// `${X=...}` and `${X:=...}` assign X where it is unset (or empty).
-const DEFAULT_ASSIGNMENT = /\$\{([A-Za-z_]\w*):?=/g;
+// `${X=...}` and `${X:=...}`, an array element's included, assign X where it is unset (or empty).
+const DEFAULT_ASSIGNMENT = /\$\{([A-Za-z_]\w*)(?:\[[^}]*\])?:?=/g;
+
+/** The texts bash evaluates as arithmetic (`ARITHMETIC`), found in `located` and read from `read` at the same offsets. */
+function arithmeticTexts(located: string, read: string): string[] {
+  return [...located.matchAll(ARITHMETIC)].flatMap((match) => match.indices!.slice(1).flatMap((span, group): string[] => {
+    if (span === undefined) return [];
+    const text = read.slice(span[0], span[1]);
+    if (group !== 2) return [text];
+    const tested = [...text.matchAll(TESTED)].flatMap(([, left, right, name]) => (name !== undefined ? [testedSubscript(name)] : [left!, right!]));
+    return [...arithmeticTexts(located.slice(span[0], span[1]), text), ...tested];
+  }));
+}
+
+/** The arithmetic `-v` evaluates in the name it tests: its subscript, or the whole word where an expansion may give one. */
+function testedSubscript(word: string): string {
+  return /[$`]/.test(word) ? word : /\[([\s\S]*)\]/.exec(word)?.[1] ?? '';
+}
 // A bare word naming a variable a builtin sets: `X`, `X=value`, `X[1]`.
 const NAMED_WORD = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+?=|$)/;
 
@@ -1090,9 +1462,7 @@ function markInheritedUses(command: string, structure: ShellStructure, scan: Tex
       if (named !== null) computed.add(named[1]!);
     }
   }
-  for (const body of command.matchAll(ARITHMETIC)) {
-    for (const [name] of (body.slice(1).find((part) => part !== undefined) ?? '').matchAll(ARITHMETIC_NAME)) computed.add(name);
-  }
+  for (const body of arithmeticTexts(command, command)) for (const [name] of body.matchAll(ARITHMETIC_NAME)) computed.add(name);
   for (const [, name] of command.matchAll(DEFAULT_ASSIGNMENT)) computed.add(name!);
   // a word whose text may start with `-` may be an option that names any variable (`printf "$X"` with `X=-vY`)
   const mayLeadWithDash = (template: readonly ShellPart[] | undefined): boolean => {
@@ -1822,14 +2192,44 @@ function destinationWrites(scan: TextScan, destination: Destination | undefined,
   }
 }
 
+/** A word as its program gets it, a substitution in it as `$()`, whose own segments are judged where they run. */
+function decodedWord(segment: ShellSegment, k: number): string {
+  return decodedText(segment.words[k], segment.templates[k], segment.patterns[k]);
+}
+
+/** A parsed word's text (`decodedWord`): its literal value, else its parts, else its pattern's text. */
+function decodedText(word: string | undefined, template: readonly ShellPart[] | undefined, pattern: string | undefined): string {
+  if (word !== undefined) return word;
+  if (template !== undefined) return templateText(template.map((part) => (typeof part === 'object' && 'substitution' in part ? { ...part, body: '' } : part)));
+  return patternLiteral(patternOf(pattern));
+}
+
 /** A segment's words for `argumentRoles`: a computed word as its text where literal text or `~` starts it, so it is no option. */
 function roleWords(segment: ShellSegment): Array<string | undefined> {
   return segment.words.map((word, k) => {
     const template = segment.templates[k];
     const head = template?.[0];
-    if (word !== undefined || head === undefined) return word;
+    if (word !== undefined) return word;
+    if (head === undefined) return patternOption(segment.patterns[k])?.text;
     return (typeof head === 'string' ? !head.startsWith('-') : 'tilde' in head) ? templateText(template!) : undefined;
   });
+}
+
+/**
+ * A pattern word whose literal text spells `--option=` before any live character or computed part, which every word it
+ * expands to starts with: `text` as `argumentRoles` reads it, `value` the pattern after the `=`.
+ */
+function patternOption(pattern: string | undefined): { readonly text: string; readonly value: string } | undefined {
+  if (pattern === undefined) return undefined;
+  let literal = '';
+  for (const match of pattern.matchAll(PATTERN_PIECE)) {
+    const char = match[1] ?? match[2];
+    if (char === undefined || (match[2] !== undefined && '*?[{'.includes(char))) return undefined;
+    literal += char;
+    if (char !== '=') continue;
+    return /^--[A-Za-z0-9][\w-]*=$/.test(literal) ? { text: patternLiteral(pattern), value: pattern.slice(match.index + 1) } : undefined;
+  }
+  return undefined;
 }
 
 // rg's `-h` or `-V` in a cluster of short flags, before any letter that takes the rest of the word as its value (`RG_ROLES`).
@@ -1885,9 +2285,16 @@ function configuredWords(words: ReadonlyArray<string | undefined>, wrapped: Wrap
 
 /** `text` with each span replaced by a space, so no piece joins across one. */
 function unread(text: string, spans: ReadonlyArray<readonly [number, number]>): string {
-  let free = text;
-  for (const [start, end] of spans) free = `${free.slice(0, start)}${' '.repeat(end - start)}${free.slice(end)}`;
-  return free;
+  const parts: string[] = [];
+  let at = 0;
+  for (const [start, end] of [...spans].sort(([a], [b]) => a - b)) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    parts.push(text.slice(at, from), ' '.repeat(end - from));
+    at = end;
+  }
+  parts.push(text.slice(at));
+  return parts.join('');
 }
 
 /** A word the parser gives as a pattern; one it gave none for is wholly computed. */
@@ -2313,6 +2720,8 @@ interface WordOptions {
   readonly windows?: boolean;
   /** The command writes the file the word names (`> file`), so a state file's block says so. */
   readonly writes?: boolean;
+  /** Text a program reads back as written: no `~`, variable or substitution in it expands. */
+  readonly literal?: boolean;
 }
 
 // The most words one brace word may expand to before it counts as unbounded (`TextScan.patternWord`).
@@ -2331,6 +2740,10 @@ type Reach = typeof ENTRIES | typeof NAMES | typeof CONTENTS;
 /** The strictest control match of the paths a text names. */
 class TextScan {
   match: ControlMatch | undefined;
+  /** The strictest match without what a part the check cannot read may name (`unknownPart`). */
+  certain: ControlMatch | undefined;
+  /** While `unknownPart` adds what an unread part may name. */
+  private possible = false;
   /** The strictest match of the words the command writes (`WordOptions.writes`). */
   written: ControlMatch | undefined;
   undecided = false;
@@ -2372,6 +2785,8 @@ class TextScan {
   private readonly unlessFiles: { readonly written: string; readonly files: readonly string[]; readonly options: WordOptions; readonly dialect: ScanDialect }[] = [];
   /** The folders a walker that follows links reaches, each with how far it reads there (`WordOptions.follows`). */
   private readonly followed = new Map<string, Reach>();
+  /** The same for folders only a part the check cannot read may name (`possibly`), whose links are judged as possible. */
+  private readonly possiblyFollowed = new Map<string, Reach>();
   /** Of `followed`, the folders a copy writes into by names, or below by folders, it cannot spell out, whose links count with what lies below them. */
   private readonly writtenInto = new Set<string>();
   private readonly links: LinkReads | undefined;
@@ -2431,7 +2846,13 @@ class TextScan {
 
   /** The folder the shell starts in, where no cd moved it so far and splitting or globbing keeps it one word. */
   startFolder(): string | undefined {
-    return this.cdTargets.length === 0 && !/[\s*?[]/.test(this.cwd) ? this.cwd : undefined;
+    const folder = this.shellFolder();
+    return folder !== undefined && !/[\s*?[]/.test(folder) ? folder : undefined;
+  }
+
+  /** The folder the shell starts in, where no cd moved it so far. */
+  shellFolder(): string | undefined {
+    return this.cdTargets.length === 0 ? this.cwd : undefined;
   }
 
   /** `run`'s words read as `dialect` reads them: text one shell gives another (`pwsh -Command`, `bash -c`). */
@@ -2754,7 +3175,7 @@ class TextScan {
   }
 
   private record(written: string, options: WordOptions): void {
-    const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.cd ? 'c' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}`;
+    const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.cd ? 'c' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}${options.literal ? 'L' : ''}`;
     for (const home of this.homes) {
       const key = `${flags}:${home}\0${written}`;
       if (this.seen.has(key)) continue;
@@ -2819,7 +3240,8 @@ class TextScan {
 
   /** Judges where the links each folder a walker that follows links reaches lead, through any chain of links (docs/link-index.md "The check"). */
   private followLinks(): void {
-    if (this.links === undefined || this.undecided || this.followed.size === 0 || this.credentialFound()) return;
+    const reads = this.links;
+    if (reads === undefined || this.undecided || this.followed.size + this.possiblyFollowed.size === 0 || this.credentialFound()) return;
     // each covered folder by its exact canonical spelling, since one differing only in case may be another folder, and how far the walker reads there
     const covered = new Map<string, Reach>();
     const keyOf = (p: string): string => exactKey(p).replace(/\/$/, '');
@@ -2840,41 +3262,54 @@ class TextScan {
       queue.push({ folder: real, reach });
     };
     // a folder read furthest first, so one read less far inside it adds nothing
-    for (const [folder, reach] of [...this.followed].sort(([, a], [, b]) => b - a)) cover(folder, reach);
+    const seed = (followed: ReadonlyMap<string, Reach>): void => {
+      for (const [folder, reach] of [...followed].sort(([, a], [, b]) => b - a)) cover(folder, reach);
+    };
     const writtenInto = new Set([...this.writtenInto].filter((folder) => this.index.isFolder(folder)).map((folder) => keyOf(this.index.canonical(folder))));
     let resolved = 0;
-    for (let at = 0; at < queue.length; at++) {
-      const next = queue[at]!;
-      const walks = next.reach === CONTENTS || writtenInto.has(keyOf(next.folder));
-      const links = this.links.linksBelow(next.folder, next.reach === ENTRIES);
-      if (links === undefined) continue;
-      if (links === null) {
-        this.undecided = true;
-        return;
-      }
-      for (const found of links) {
-        const link = this.links.now(found);
-        if (link === undefined || link === null) continue;
-        if (link.target === undefined) {
-          this.undecided = true;
-          return;
+    let at = 0;
+    // walks the queue on; false where the check stops: it cannot tell, passes a bound, or `done` says nothing later is stricter
+    const drain = (done: () => boolean): boolean => {
+      for (; at < queue.length; at++) {
+        const next = queue[at]!;
+        const walks = next.reach === CONTENTS || writtenInto.has(keyOf(next.folder));
+        const links = reads.linksBelow(next.folder, next.reach === ENTRIES);
+        if (links === undefined) continue;
+        if (links === null) {
+          this.cannotTell(unreadLinks(next.folder));
+          return false;
         }
-        // each link on the way to a place below a folder the walker reads at every depth lies below that folder too, unless its text climbs from where a link leads
-        if (next.reach !== ENTRIES && !link.climbs && reachedBelow(link.target, next.reach)) continue;
-        if (++resolved > MAX_RESOLVED_LINKS) {
-          this.undecided = true;
-          return;
+        for (const found of links) {
+          const link = reads.now(found);
+          if (link === undefined || link === null) continue;
+          if (link.target === undefined) {
+            this.cannotTell(unreadLinks(next.folder));
+            return false;
+          }
+          // each link on the way to a place below a folder the walker reads at every depth lies below that folder too, unless its text climbs from where a link leads
+          if (next.reach !== ENTRIES && !link.climbs && reachedBelow(link.target, next.reach)) continue;
+          if (++resolved > MAX_RESOLVED_LINKS) {
+            // a credential an unread part may name blocks the call already, with its own reason
+            if (this.match?.class !== 'credential') this.undecided = true;
+            return false;
+          }
+          if (!this.resolveTarget(link.path, walks) || done()) return false;
+          // a walker that reads only what lies in the folder reads what its links name, never below it
+          if (next.reach !== ENTRIES) cover(link.path, next.reach);
         }
-        if (!this.resolveTarget(link.path, walks) || this.credentialFound()) return;
-        // a walker that reads only what lies in the folder reads what its links name, never below it
-        if (next.reach !== ENTRIES) cover(link.path, next.reach);
       }
-    }
+      return true;
+    };
+    // the folders a word names outright first, so a folder an unread part may also name is judged as certain
+    seed(this.followed);
+    if (!drain(() => this.credentialFound())) return;
+    seed(this.possiblyFollowed);
+    this.possibly(() => drain(() => this.match?.class === 'credential'));
   }
 
-  /** Whether the strictest match so far is a credential, which nothing found later makes stricter. */
+  /** Whether the strictest certain match so far is a credential, which nothing found later makes stricter. */
   private credentialFound(): boolean {
-    return this.match?.class === 'credential';
+    return this.certain?.class === 'credential';
   }
 
   /**
@@ -2884,7 +3319,9 @@ class TextScan {
    * read no wider than git reads one (`gitDirectory`), and the highest folder holding `.git` on the way is judged.
    */
   private repositoryOf(): boolean {
-    let anywhere = this.unknownRepository || this.unknownFolder || ['GIT_DIR', 'GIT_WORK_TREE'].some((name) => this.settingOf(name) !== undefined);
+    // a repository found from a folder the check cannot place may hold any credential, only possibly
+    const unplaced = this.unknownFolder;
+    let anywhere = this.unknownRepository || ['GIT_DIR', 'GIT_WORK_TREE'].some((name) => this.settingOf(name) !== undefined);
     // every climb's reads asked before any answer is used, so a run in waves climbs in one wave rather than one a folder
     let asked = this.checks;
     for (const base of this.bases) {
@@ -2914,7 +3351,11 @@ class TextScan {
         if (this.followsRepository) this.follow(workTree, CONTENTS);
       }
     }
-    if (anywhere) for (const entry of this.entries) if (entry.class === 'credential') this.add(matchOfEntry(entry));
+    const credentials = (): void => {
+      for (const entry of this.entries) if (entry.class === 'credential') this.add(matchOfEntry(entry));
+    };
+    if (anywhere) credentials();
+    else if (unplaced) this.possibly(credentials);
     return true;
   }
 
@@ -2954,11 +3395,12 @@ class TextScan {
 
   /** `folder` is reached by a walker that follows links, which reads as far as `reach` there (`followLinks`). */
   private follow(folder: string, reach: Reach): void {
-    if (!this.followed.has(folder) && this.followed.size >= MAX_PATH_CHECKS) {
+    const into = this.possible ? this.possiblyFollowed : this.followed;
+    if (!into.has(folder) && this.followed.size + this.possiblyFollowed.size >= MAX_PATH_CHECKS) {
       this.undecided = true;
       return;
     }
-    this.followed.set(folder, Math.max(reach, this.followed.get(folder) ?? ENTRIES) as Reach);
+    into.set(folder, Math.max(reach, into.get(folder) ?? ENTRIES) as Reach);
   }
 
   /** The folders a cd target may lead to from the folders known so far; none for a target the check cannot spell out. */
@@ -2991,8 +3433,8 @@ class TextScan {
   }
 
   private resolveWord(written: string, options: WordOptions, home: string): void {
-    const expansions = this.expansions(written, home);
-    const unresolved = options.glob === true || expansions.some((expanded) => this.unexpanded.test(expanded));
+    const expansions = options.literal === true ? [pathSpelling(written)] : this.expansions(written, home);
+    const unresolved = options.glob === true || (options.literal !== true && expansions.some((expanded) => this.unexpanded.test(expanded)));
     const text = unmarked(written);
     // a word not resolved names a project-level control file by its text, which its prompt then shows
     if (unresolved) this.add(this.index.nameInText(text, options.shown ?? text));
@@ -3008,7 +3450,7 @@ class TextScan {
 
   private resolveExpanded(expanded: string, options: WordOptions): void {
     const plain = unmarked(expanded);
-    const unexpanded = this.unexpanded.exec(plain);
+    const unexpanded = options.literal === true ? null : this.unexpanded.exec(plain);
     if (unexpanded !== null) {
       this.unknownPart(plain, unexpanded.index, options);
       return;
@@ -3026,7 +3468,9 @@ class TextScan {
     const absolute = isAbsoluteSpelling(expanded);
     const targets = absolute ? [shellTarget(expanded, this.cwd)] : this.basesFor(expanded).map((base) => shellTarget(expanded, base));
     if (!absolute && this.inheritedFolder && options.ancestors) {
-      for (const entry of this.entries) if (entry.class === 'credential') this.add(matchOfEntry(entry));
+      this.possibly(() => {
+        for (const entry of this.entries) if (entry.class === 'credential') this.add(matchOfEntry(entry));
+      });
     }
     const walks = options.ancestors === true && !this.gitBashRoot(expanded);
     const reach: Reach | undefined = options.follows !== true || this.gitBashRoot(expanded) ? undefined : walks ? CONTENTS : options.flat === true ? ENTRIES : NAMES;
@@ -3056,7 +3500,7 @@ class TextScan {
       }
       if (entryName) this.entryNames.add(expanded);
       // a bare name matched by suffix alone would be any command's word (`npm run server`)
-      if (this.unknownFolder && !bare) this.bySuffix(expanded);
+      if (this.unknownFolder && !bare) this.possibly(() => this.bySuffix(expanded));
     }
   }
 
@@ -3145,7 +3589,7 @@ class TextScan {
     if (this.dialect === 'cmd') return token;
     const homeSet = this.changes('HOME');
     const profileSet = this.changes('USERPROFILE');
-    let text = token.replace(PROVIDER_PREFIX, '').replace(PROC_ROOT, '/');
+    let text = pathSpelling(token);
     text = text.replace(/^~(?=$|[\\/])/, homeSet && this.dialect === 'bash' ? '${HOME}' : home);
     text = text.replace(homeSet ? /%HOME%/gi : /\$\{(?:env:)?HOME\}|\$(?:env:)?HOME(?!\w)|%HOME%/gi, home);
     text = text.replace(profileSet ? /%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi : /\$\{(?:env:)?USERPROFILE\}|\$(?:env:)?USERPROFILE(?!\w)|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi, profile);
@@ -3193,6 +3637,21 @@ class TextScan {
    * a walker that follows links, below each base where it has none) may be on its path (`linksNamed`).
    */
   private unknownPart(expanded: string, at: number, options: WordOptions = {}): void {
+    this.possibly(() => this.unknownReach(expanded, at, options));
+  }
+
+  /** Runs `add`s of what a folder or part the check cannot read may name, which leave `certain` alone. */
+  private possibly(run: () => void): void {
+    const saved = this.possible;
+    this.possible = true;
+    try {
+      run();
+    } finally {
+      this.possible = saved;
+    }
+  }
+
+  private unknownReach(expanded: string, at: number, options: WordOptions): void {
     const { unbounded = false, shown = expanded, ancestors = false } = options;
     const prefix = expanded.slice(0, at);
     const cut = Math.max(prefix.lastIndexOf('/'), prefix.lastIndexOf('\\'));
@@ -3296,7 +3755,7 @@ class TextScan {
       const links = this.links.linksBelow(real);
       if (links === undefined) continue;
       if (links === null) {
-        this.undecided = true;
+        this.cannotTell(unreadLinks(real));
         return;
       }
       // exact, as a folder differing only in case may be another one
@@ -3314,7 +3773,7 @@ class TextScan {
         const link = this.links.now(found);
         if (link === undefined || link === null) continue;
         if (link.target === undefined) {
-          this.undecided = true;
+          this.cannotTell(unreadLinks(real));
           return;
         }
         if (!link.climbs && atOrBelowKey(exactKey(link.target), realKey)) continue;
@@ -3455,8 +3914,14 @@ class TextScan {
 
   private add(match: ControlMatch | undefined): void {
     this.match = stricterMatch(this.match, match);
+    if (!this.possible) this.certain = stricterMatch(this.certain, match);
     if (this.writing) this.written = stricterMatch(this.written, match);
   }
+}
+
+/** A path as the file system reads it: PowerShell's provider prefix dropped, and `/proc/cygdrive` and `/proc/self/root` as the roots they lead to. */
+function pathSpelling(text: string): string {
+  return text.replace(PROVIDER_PREFIX, '').replace(PROC_ROOT, '/');
 }
 
 /** The value of an environment variable of this process, looked up as Windows does (any case) on win32. */

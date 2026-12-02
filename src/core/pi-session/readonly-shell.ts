@@ -276,6 +276,12 @@ interface CommandRoles {
    * (`'*.json'`, `:/`), which git matches below every folder of the work tree.
    */
   readonly workTree?: 'always' | 'forced';
+  /**
+   * It stores its data words where a later command can read them back: a commit, tag, merge or stash message, an issue's, pull
+   * request's or merge request's text, comment or review. Its modes that store nothing (`git tag -l`) are not told apart, which
+   * errs only toward blocking.
+   */
+  readonly keeps?: true;
 }
 
 const FLAG: OptionRole = {};
@@ -399,12 +405,15 @@ const STASH_OPTIONS: Readonly<Record<string, OptionRole>> = optionTable(
 const STASH_ROLES: CommandRoles = {
   operands: 'path',
   workTree: 'always',
+  keeps: true,
   options: STASH_OPTIONS,
   subcommands: {
-    push: { operands: 'path', workTree: 'always', options: STASH_OPTIONS },
-    save: { operands: 'data', workTree: 'always', options: STASH_OPTIONS },
-    create: { operands: 'data', workTree: 'always' },
-    ...Object.fromEntries(['list', 'show', 'pop', 'apply', 'drop', 'clear', 'branch', 'store'].map((name): [string, CommandRoles] => [name, { operands: 'path', options: STASH_OPTIONS }])),
+    push: { operands: 'path', workTree: 'always', keeps: true, options: STASH_OPTIONS },
+    save: { operands: 'data', workTree: 'always', keeps: true, options: STASH_OPTIONS },
+    create: { operands: 'data', workTree: 'always', keeps: true },
+    // its message goes into the stash reflog, which `git stash list` prints
+    store: { operands: 'path', keeps: true, options: STASH_OPTIONS },
+    ...Object.fromEntries(['list', 'show', 'pop', 'apply', 'drop', 'clear', 'branch'].map((name): [string, CommandRoles] => [name, { operands: 'path', options: STASH_OPTIONS }])),
   },
 };
 
@@ -432,6 +441,7 @@ const GIT_ROLES: CommandRoles = {
       operands: 'path',
       stdin: 'data',
       workTree: 'forced',
+      keeps: true,
       options: {
         ...GIT_MESSAGE,
         ...optionTable(
@@ -464,6 +474,7 @@ const GIT_ROLES: CommandRoles = {
     tag: {
       operands: 'path',
       stdin: 'data',
+      keeps: true,
       options: {
         ...GIT_MESSAGE,
         ...optionTable(
@@ -476,6 +487,7 @@ const GIT_ROLES: CommandRoles = {
     merge: {
       operands: 'path',
       stdin: 'data',
+      keeps: true,
       options: {
         ...GIT_MESSAGE,
         ...optionTable(
@@ -500,7 +512,7 @@ const GH_EDIT = optionTable(
   [FLAG, '--remove-milestone'],
 );
 const GH_COMMENT = optionTable([FLAG, '-e --editor -w --web --edit-last --create-if-none --delete-last --yes']);
-const ghRoles = (options: Readonly<Record<string, OptionRole>>): CommandRoles => ({ operands: 'path', stdin: 'data', options: { ...GH_BODY, ...options } });
+const ghRoles = (options: Readonly<Record<string, OptionRole>>): CommandRoles => ({ operands: 'path', stdin: 'data', keeps: true, options: { ...GH_BODY, ...options } });
 
 const GH_ROLES: CommandRoles = {
   operands: 'path',
@@ -520,7 +532,7 @@ const GH_ROLES: CommandRoles = {
   },
 };
 
-const GLAB_NOTE: CommandRoles = { operands: 'path', options: optionTable([DATA_VALUE, '-m --message -R --repo'], [FLAG, '--unique']) };
+const GLAB_NOTE: CommandRoles = { operands: 'path', keeps: true, options: optionTable([DATA_VALUE, '-m --message -R --repo'], [FLAG, '--unique']) };
 
 const GLAB_ROLES: CommandRoles = {
   operands: 'path',
@@ -532,6 +544,7 @@ const GLAB_ROLES: CommandRoles = {
       subcommands: {
         create: {
           operands: 'path',
+          keeps: true,
           options: optionTable(
             [DATA_VALUE, '-t --title -d --description -s --source-branch -b --target-branch -a --assignee -l --label -m --milestone -R --repo --reviewer --related-issue --target-project'],
             [FLAG, '--draft --wip -f --fill --fill-commit-body -y --yes -w --web --remove-source-branch --squash-before-merge --allow-collaboration --create-source-branch --push --no-editor --copy-issue-labels --signoff'],
@@ -546,6 +559,7 @@ const GLAB_ROLES: CommandRoles = {
       subcommands: {
         create: {
           operands: 'path',
+          keeps: true,
           options: optionTable(
             [DATA_VALUE, '-t --title -d --description -a --assignee -l --label -m --milestone -R --repo --weight --due-date --epic --linked-mr'],
             [FLAG, '-c --confidential -y --yes -w --web --no-editor'],
@@ -562,7 +576,7 @@ const GLAB_ROLES: CommandRoles = {
  * option its entry does not list, may open any of its words. Commands that open nothing hold only data.
  */
 const ARGUMENT_ROLES: ReadonlyMap<string, CommandRoles> = new Map<string, CommandRoles>([
-  ...['echo', 'printf', 'expr', 'test', '[', '[[', 'basename', 'dirname', 'true', 'false'].map((name): [string, CommandRoles] => [name, name === 'printf' ? { operands: 'data', options: {}, optionsEndAtOperand: true } : DATA_ONLY]),
+  ...['echo', 'printf', 'expr', 'test', '[', '[[', 'basename', 'dirname', 'true', 'false', ':'].map((name): [string, CommandRoles] => [name, name === 'printf' ? { operands: 'data', options: {}, optionsEndAtOperand: true } : DATA_ONLY]),
   ...['write-host', 'write-output'].map((name): [string, CommandRoles] => [name, { operands: 'data', dialect: 'powershell', cmdlet: true }]),
   ['tr', { operands: 'data', stdin: 'data' }],
   // bash's `type` names what a command name runs and opens nothing
@@ -1072,6 +1086,44 @@ export interface Wrapping {
   readonly logins: readonly UserSwitch[];
   /** The files the wrappers write in the folder they run in (`Unwrapped.writes`). */
   readonly writes: readonly string[];
+  /** A wrapper copies its command's output to a file (`copiesOutput`). */
+  readonly captures: boolean;
+}
+
+// GNU parallel's options that copy each job's output, or a log of it, to files.
+const PARALLEL_COPIES = ['results', 'files', 'output-as-files', 'joblog'];
+
+/**
+ * Whether a wrapper copies the output of the command it runs to a file: util-linux script's log, unless each log it is given
+ * is /dev/null, and GNU parallel's `--results`, `--files` and `--joblog` among its own options, any abbreviation or computed
+ * word of which may be one. nohup's `nohup.out` is none, since nohup writes it only where its output is a terminal and the
+ * Bash tool's output is a pipe.
+ */
+function copiesOutput(words: ReadonlyArray<string | undefined>, dialect: ShellKind): boolean {
+  const program = words[0];
+  if (program === undefined) return false;
+  const name = programName(program, dialect);
+  if (name === 'script') {
+    // a project's own `./script` is not util-linux script
+    if (/[\\/]/.test(program) && !/^(?:[\\/]|[A-Za-z]:[\\/])/.test(program)) return false;
+    const parsed = getopt(words, WRAPPERS.get('script')!, false);
+    if (parsed === 'unknown') return true;
+    const logs = [...parsed.operands.map((k) => words[k]), ...parsed.given.filter((g) => ['I', 'O', 'B'].includes(g.option.short ?? '')).map((g) => g.value)];
+    return logs.length === 0 || logs.some((log) => log !== '/dev/null');
+  }
+  if (name !== 'parallel') return false;
+  const options = WRAPPERS.get('parallel')!;
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k];
+    if (word === undefined) return true;
+    if (word === '--' || word === '-' || !word.startsWith('-')) return false;
+    const long = /^--([\w-]+)/.exec(word)?.[1];
+    if (long !== undefined && PARALLEL_COPIES.some((option) => option.startsWith(long))) return true;
+    // an option the table does not list leaves the next word read as an option too
+    const head = getopt([program, word, ''], options, true);
+    if (head !== 'unknown' && head.given.some((g) => !g.attached)) k++;
+  }
+  return false;
 }
 
 /** The command a wrapper runs, and what the wrappers around it give it (`WRAPPERS`). */
@@ -1082,7 +1134,9 @@ export function wrapping(words: ReadonlyArray<string | undefined>, dialect: Shel
   const writes: string[] = [];
   let user: UserSwitch | undefined;
   let userAt = 0;
+  let captures = false;
   for (let at = 0, depth = 0; depth <= MAX_SHELL_DEPTH; depth++) {
+    captures ||= copiesOutput(words.slice(at), dialect);
     const wrapped = unwrap(words.slice(at), dialect);
     if (wrapped === undefined || wrapped === 'unknown') break;
     folders.push(...wrapped.folders);
@@ -1096,7 +1150,7 @@ export function wrapping(words: ReadonlyArray<string | undefined>, dialect: Shel
     at += wrapped.at;
     names.push(at);
   }
-  return { names, folders, user, userAt, logins, writes };
+  return { names, folders, user, userAt, logins, writes, captures };
 }
 
 /**
@@ -1707,7 +1761,7 @@ function parallelRoles(words: ReadonlyArray<string | undefined>): (ArgumentRoles
     items ||= separator;
     roles[k] = separator ? 'data' : items ? 'path' : 'shell';
   }
-  return { roles, values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, operands: words.slice(head.end).map((_, n) => head.end + n) };
+  return { roles, values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, keeps: false, operands: words.slice(head.end).map((_, n) => head.end + n) };
 }
 
 /** What a GNU parallel replacement string of `kind` makes of an item: itself, without its extension, its base name, its folder, the job's number. */
@@ -1852,6 +1906,8 @@ export interface ArgumentRoles {
   readonly history: boolean;
   /** It copies files of the work tree of the repository the folder it runs in lies in, which no word names (`CommandRoles.workTree`). */
   readonly workTree: boolean;
+  /** It stores its data words where a later command can read them back (`CommandRoles.keeps`). */
+  readonly keeps: boolean;
 }
 
 /**
@@ -1862,7 +1918,7 @@ export interface ArgumentRoles {
  */
 export function argumentRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKind): ArgumentRoles | undefined {
   const parsed = parsedRoles(words, dialect, 0);
-  return parsed && { roles: parsed.roles, values: parsed.values, stdin: parsed.stdin, cmdlet: parsed.cmdlet, shallow: parsed.shallow, history: parsed.history, workTree: parsed.workTree };
+  return parsed && { roles: parsed.roles, values: parsed.values, stdin: parsed.stdin, cmdlet: parsed.cmdlet, shallow: parsed.shallow, history: parsed.history, workTree: parsed.workTree, keeps: parsed.keeps };
 }
 
 // A pathspec git matches below every folder: a wildcard, or magic (`:/`, `:(glob)`, `:!x`).
@@ -1875,7 +1931,7 @@ function parsedRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKin
   if (wrapped === 'unknown' || wrapped?.appends === true) return undefined;
   if (wrapped !== undefined) {
     const { at } = wrapped;
-    if (at >= words.length) return { roles: wrapped.roles, values: wrapped.values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, operands: [] };
+    if (at >= words.length) return { roles: wrapped.roles, values: wrapped.values, stdin: undefined, cmdlet: false, shallow: false, history: false, workTree: false, keeps: false, operands: [] };
     const inner = parsedRoles(words.slice(at), dialect, depth + 1);
     return inner && {
       roles: [...wrapped.roles, ...inner.roles],
@@ -1885,6 +1941,7 @@ function parsedRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKin
       shallow: inner.shallow,
       history: inner.history,
       workTree: inner.workTree,
+      keeps: inner.keeps,
       operands: inner.operands.map((k) => k + at),
     };
   }
@@ -1959,7 +2016,7 @@ function parsedRoles(words: ReadonlyArray<string | undefined>, dialect: ShellKin
   const workTree = spec.workTree !== undefined && workTreeGiven !== false && (patterned || (unbounded && pathspecs.length === 0));
   // a subcommand that reads only its repository runs in the folder it is given, which the repository's check judges, and walks no other
   if (spec.history || workTree) for (const k of chdirs) roles[k] = 'folder';
-  return { roles, values, stdin: spec.stdin, cmdlet: command.cmdlet === true, shallow: spec.shallow === true && !deep, history: spec.history === true, workTree, operands };
+  return { roles, values, stdin: spec.stdin, cmdlet: command.cmdlet === true, shallow: spec.shallow === true && !deep, history: spec.history === true, workTree, keeps: spec.keeps === true, operands };
 }
 
 /** The words of a GNU-style command that are operands: no option nor an option's value, and every word after `--`. */
@@ -3948,6 +4005,10 @@ export interface ShellLoop {
    * a glob or a brace expansion or has any part that is not literal text, a plain variable, `~` or `$(...)`.
    */
   readonly items?: ReadonlyArray<readonly ShellPart[]>;
+  /** The offsets in the parsed text of an `in` list's first word's start and its last word's end. */
+  readonly list?: readonly [number, number];
+  /** Each word of an `in` list as a pattern (`ShellRedirect.pattern`), whose expansions bash gives the variable. */
+  readonly patterns?: readonly string[];
 }
 
 export interface ShellHeredoc {
@@ -4000,6 +4061,21 @@ export interface ShellStructure {
    * inside it, since the condition may fail.
    */
   readonly branches: readonly ShellRange[];
+  /**
+   * The spans of the parsed text where a `$` is literal, substitution bodies bash parses as written included: single-quoted
+   * and `$'...'` strings, a backslash with the character after it except in single quotes or a double-quoted `${...}`, a
+   * comment, a quoted heredoc's body, and an unquoted one's escapes. A span missing here leaves text live. `${x@P}` expands
+   * the value's text again, so text inert where it was assigned may run (`promptExpansions`).
+   */
+  readonly inert: ReadonlyArray<readonly [number, number]>;
+  /** A `<(...)` or `>(...)` the parse read at this level, an unquoted `${...}`'s operand included, outside its substitutions. */
+  readonly processSubstitutions: boolean;
+  /**
+   * Text bash expands again, here or in any substitution: `@P}`, a value's prompt expansion, in a `${...}`, an arithmetic
+   * expansion or an unquoted heredoc line, and a `$'...'` bash decodes and expands again (`reexpandedTexts`), whose decoded
+   * text's substitutions are parsed too.
+   */
+  readonly promptExpansions: boolean;
   /**
    * Syntax the parse cannot follow: an unbalanced quote, substitution or compound command, a word after a compound
    * command's closing word, a heredoc without its end, a function or `case`.
@@ -4227,6 +4303,44 @@ function closingBrace(text: string, open: number): number {
   return -1;
 }
 
+/** The code bash 5.3 runs in the shell itself for a `${ cmd; }` or `${| cmd; }` whose text inside the braces is `body`, and its offset there. */
+function braceCode(body: string): { readonly code: string; readonly at: number } | undefined {
+  if (/^\s/.test(body)) return { code: body, at: 0 };
+  return body.startsWith('|') ? { code: body.slice(1), at: 1 } : undefined;
+}
+
+/**
+ * The texts bash decodes from the `$'...'` strings in `text` and expands again, where `again` holds: in an arithmetic
+ * expansion (`$(( ))`, `$[ ]`) and in a `${...}`'s operands in double quotes or its unquoted subscript (`reexpandsAnsi`).
+ * Undefined where one does not close or bash decodes it by locale.
+ */
+function reexpandedTexts(text: string, again: boolean): string[] | undefined {
+  const texts: string[] = [];
+  for (let k = again ? text.indexOf("$'") : -1; k >= 0; k = text.indexOf("$'", k + 2)) {
+    const close = closingAnsiQuote(text, k + 1);
+    const decoded = close < 0 ? undefined : ansiCText(text.slice(k + 2, close));
+    if (decoded === undefined) return undefined;
+    texts.push(decoded);
+  }
+  return texts;
+}
+
+/** Whether bash expands the `$'...'` strings inside a `${...}` again: in double quotes, and unquoted in a subscript. */
+function reexpandsAnsi(body: string, quoted: boolean): boolean {
+  return quoted || /^[#!]?[A-Za-z_]\w*\[/.test(body);
+}
+
+/** Index of the `]` closing the `$[` whose bracket is at `open`, nested brackets counted; -1 when unbalanced. */
+function closingBracket(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '[') depth++;
+    else if (text[i] === ']' && --depth === 0) return i;
+  }
+  return -1;
+}
+
 /** Index of the backtick closing the one at `open`; -1 when unbalanced. */
 function closingBacktick(text: string, open: number): number {
   for (let i = open + 1; i < text.length; i++) {
@@ -4241,23 +4355,90 @@ function isArithmetic(text: string, dollar: number, end: number): boolean {
   return text[dollar + 2] === '(' && closingParen(text, dollar + 2, false) === end - 1;
 }
 
-/** Calls `sub` with the body of each `$()` and backtick substitution in `text`, arithmetic bodies searched too; `fail` on an unbalanced one. */
-function substitutionsIn(text: string, sub: (body: string) => void, fail: () => void): void {
+/** A backtick body as bash parses it: without the backslash before `$`, a backtick or a backslash, and in double quotes before `"`. */
+function backtickBody(body: string, quoted: boolean): string {
+  return body.replace(quoted ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1');
+}
+
+/** How `substitutionsIn` reads its text. */
+interface SubstitutionScan {
+  /** The text is in double quotes, where a backtick body also loses the backslash before `"`. */
+  readonly quoted?: boolean;
+  /** Set for unquoted text, whose quotes quote: gets the body of each `<(` or `>(` and its offset. */
+  readonly process?: (body: string, at: number) => void;
+  /** Gets each span outside the substitutions where `$` is literal: an escape, and in unquoted text a `'...'` or `$'...'` string. */
+  readonly inert?: (start: number, end: number) => void;
+}
+
+/**
+ * Calls `sub` with the body of each `$()`, backtick and `${ cmd; }` substitution in `text`, arithmetic bodies and the decoded
+ * text bash expands again (`reexpandedTexts`) searched too, and the body's offset in `text`, undefined for a body bash decodes
+ * before it parses it (`backtickBody`); `fail` on an unbalanced one.
+ */
+function substitutionsIn(text: string, sub: (body: string, at: number | undefined) => void, fail: () => void, scan: SubstitutionScan = {}): void {
+  const ansi = text.includes("$'");
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\\') {
+    const ch = text[i];
+    if (ch === '\\') {
+      scan.inert?.(i, Math.min(i + 2, text.length));
       i++;
       continue;
     }
-    if (text[i] === '$' && text[i + 1] === '(') {
+    // the decoded text a `${...}` or `$[ ]` expands again is searched too; a `${ cmd; }` is code
+    const brace = ch === '$' && text[i + 1] === '{';
+    if (brace && /[\s|]/.test(text[i + 2] ?? '')) {
+      const end = closingBrace(text, i + 1);
+      if (end < 0) return fail();
+      const code = braceCode(text.slice(i + 2, end))!;
+      sub(code.code, i + 2 + code.at);
+      i = end;
+      continue;
+    }
+    // only text holding a `$'...'` is searched for the end of each expansion, which keeps a long run of them linear
+    if ((brace || (ch === '$' && text[i + 1] === '[')) && ansi) {
+      const end = brace ? closingBrace(text, i + 1) : closingBracket(text, i + 1);
+      const body = text.slice(i + 2, end < 0 ? undefined : end);
+      const again = reexpandedTexts(body, !brace || reexpandsAnsi(body, scan.process === undefined));
+      if (again === undefined) return fail();
+      for (const decoded of again) substitutionsIn(decoded, (inner) => sub(inner, undefined), fail, { quoted: true });
+    }
+    if (scan.process !== undefined && (ch === "'" || (ch === '$' && text[i + 1] === "'"))) {
+      const end = ch === "'" ? text.indexOf("'", i + 1) : closingAnsiQuote(text, i + 1);
+      if (end < 0) return fail();
+      scan.inert?.(i, end + 1);
+      i = end;
+    } else if (scan.process !== undefined && ch === '"') {
+      const end = closingDoubleQuote(text, i);
+      if (end < 0) return fail();
+      const inert = scan.inert;
+      substitutionsIn(text.slice(i + 1, end), (body, at) => sub(body, at === undefined ? undefined : i + 1 + at), fail, {
+        quoted: true,
+        ...(inert === undefined ? {} : { inert: (start: number, stop: number) => inert(i + 1 + start, i + 1 + stop) }),
+      });
+      i = end;
+    } else if (scan.process !== undefined && (ch === '<' || ch === '>') && text[i + 1] === '(') {
+      const end = closingParen(text, i + 1, true);
+      if (end < 0) return fail();
+      scan.process(text.slice(i + 2, end), i + 2);
+      i = end;
+    } else if (ch === '$' && text[i + 1] === '(') {
       const end = substitutionEnd(text, i);
       if (end < 0) return fail();
-      if (isArithmetic(text, i, end)) substitutionsIn(text.slice(i + 3, end - 1), sub, fail);
-      else sub(text.slice(i + 2, end));
+      if (isArithmetic(text, i, end)) {
+        const again = reexpandedTexts(text.slice(i + 3, end - 1), true);
+        if (again === undefined) return fail();
+        for (const decoded of again) substitutionsIn(decoded, (inner) => sub(inner, undefined), fail, { quoted: true });
+        substitutionsIn(text.slice(i + 3, end - 1), (body, at) => sub(body, at === undefined ? undefined : i + 3 + at), fail, { quoted: scan.quoted === true });
+      } else {
+        sub(text.slice(i + 2, end), i + 2);
+      }
       i = end;
-    } else if (text[i] === '`') {
+    } else if (ch === '`') {
       const end = closingBacktick(text, i);
       if (end < 0) return fail();
-      sub(text.slice(i + 1, end).replace(/\\`/g, '`'));
+      const body = text.slice(i + 1, end);
+      const decoded = backtickBody(body, scan.quoted === true);
+      sub(decoded, decoded === body ? i + 1 : undefined);
       i = end;
     }
   }
@@ -4299,9 +4480,14 @@ function heredocDelimiter(text: string): { delimiter: string; quoted: boolean; l
 
 /** The bash structure of `command`, for checks that need the targets of particular commands; see ShellStructure. Bounded by MAX_COMMAND_LENGTH like the classifier. */
 export function parseShellStructure(command: string, depth = 0): ShellStructure {
-  if (command.length > MAX_COMMAND_LENGTH || depth > MAX_SHELL_DEPTH) return { segments: [], redirects: [], loops: [], subshells: [], branches: [], unparsable: true };
+  if (command.length > MAX_COMMAND_LENGTH || depth > MAX_SHELL_DEPTH) {
+    return { segments: [], redirects: [], loops: [], subshells: [], branches: [], inert: [], processSubstitutions: false, promptExpansions: false, unparsable: true };
+  }
   const segments: ShellSegment[] = [];
   const structureRedirects: ShellRedirect[] = [];
+  const inert: Array<readonly [number, number]> = [];
+  let processSubstitutions = false;
+  let promptExpansions = false;
   let unparsable = false;
   let assignments: ShellAssignment[] = [];
   let words: Array<string | undefined> = [];
@@ -4329,7 +4515,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   // A `for` header assigns its variable each item of the list. Its first word is the variable, then `in` and the list up
   // to `;` or a newline, or `do`, which ends a header without a list.
   let forHeader: 'none' | 'variable' | 'afterVariable' | 'list' = 'none';
-  type OpenLoop = Mutable<ShellLoop> & { items?: Array<readonly ShellPart[]> };
+  type OpenLoop = Mutable<ShellLoop> & { items?: Array<readonly ShellPart[]>; patterns?: string[] };
   const loops: OpenLoop[] = [];
   const subshells: Array<Mutable<ShellRange>> = [];
   const branches: Array<Mutable<ShellRange>> = [];
@@ -4382,11 +4568,22 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   // The current word holds a name bash reads after brace expansion, which quoted name characters after it must not join.
   let bareName = false;
 
-  const sub = (body: string, into: ShellStructure[] = substitutions): ShellStructure => {
+  // `at`: the body's offset in this text, where the body is that text as written
+  const sub = (body: string, into: ShellStructure[] = substitutions, at?: number): ShellStructure => {
     const parsed = parseShellStructure(body, depth + 1);
     if (parsed.unparsable) unparsable = true;
+    if (parsed.promptExpansions) promptExpansions = true;
+    if (at !== undefined) inert.push(...parsed.inert.map(([start, end]) => [at + start, at + end] as const));
     into.push(parsed);
     return parsed;
+  };
+  const failed = (): ShellStructure => ({ segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable: true });
+  /**
+   * Notes text bash expands again (`ShellStructure.promptExpansions`) in `text`, which bash expands: a prompt expansion, or a
+   * `$'...'` (`reexpandedTexts`) where `again` holds, or `text` holds a double quote, a subscript or arithmetic.
+   */
+  const notePrompt = (text: string, again: boolean): void => {
+    if (text.includes('@P}') || (text.includes("$'") && (again || /["[]|\$\(\(/.test(text)))) promptExpansions = true;
   };
   const openCompound = (close: string, loop?: OpenLoop): void => {
     const subshell = close === ')' ? { start: segments.length, end: segments.length } : undefined;
@@ -4477,7 +4674,16 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   // Arithmetic runs the `$()` in an array subscript of text it evaluates: a variable's value, as `$((x))` evaluates it, or
   // an operand of `let` or of a `[[` comparison. An unbalanced one never runs.
   const runsInArithmetic = (text: string): void => {
-    if (/\$\(|`/.test(text)) substitutionsIn(text, sub, () => undefined);
+    if (/\$\(|`/.test(text)) substitutionsIn(text, (body) => sub(body), () => undefined);
+  };
+  /** Searches the text of an arithmetic expansion at `start` for substitutions, those of each `$'...'` it expands again included, and makes the word opaque. */
+  const arithmeticText = (start: number, text: string, quoted: boolean): void => {
+    notePrompt(text, true);
+    const again = reexpandedTexts(text, true);
+    if (again === undefined) fail();
+    for (const decoded of again ?? []) substitutionsIn(decoded, (body) => sub(body, substitutions), fail, { quoted: true });
+    substitutionsIn(text, (body, at) => sub(body, substitutions, at === undefined ? undefined : start + at), fail, { quoted });
+    opaque();
   };
   /**
    * Handles the `$(` at `at`: a command substitution is parsed and becomes a part of the word, an arithmetic one is
@@ -4487,21 +4693,48 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     const end = substitutionEnd(command, at);
     if (end < 0) return -1;
     if (isArithmetic(command, at, end)) {
-      substitutionsIn(command.slice(at + 3, end - 1), sub, fail);
-      opaque();
+      arithmeticText(at + 3, command.slice(at + 3, end - 1), quoted);
     } else {
       const body = command.slice(at + 2, end);
-      const substitution = sub(body);
+      const substitution = sub(body, substitutions, at + 2);
       computed = true;
       patternText += '$()';
       parts?.push({ substitution, body, quoted });
     }
     return end;
   };
-  /** Handles the `${` at `at`: its word may hold substitutions; the closing index, or -1. */
-  const dollarBrace = (at: number): number => {
+  /** Handles the `$[` at `at`, arithmetic as `$((` is; the closing index, or -1 for none, which leaves the `$` literal. */
+  const dollarBracket = (at: number, quoted: boolean): number => {
+    const end = closingBracket(command, at + 1);
+    if (end >= 0) arithmeticText(at + 2, command.slice(at + 2, end), quoted);
+    return end;
+  };
+  /**
+   * Handles the `${` at `at`: its word may hold substitutions, and unquoted its quotes quote and its process substitutions run,
+   * while in double quotes both are literal text; a `${ cmd; }` or `${| cmd; }` is code bash 5.3 runs in the shell itself.
+   * The closing index, or -1.
+   */
+  const dollarBrace = (at: number, quoted: boolean): number => {
     const end = closingBrace(command, at + 1);
-    if (end >= 0) substitutionsIn(command.slice(at + 2, end), sub, fail);
+    if (end < 0) return end;
+    const body = command.slice(at + 2, end);
+    const code = braceCode(body);
+    if (code !== undefined) {
+      sub(code.code, substitutions, at + 2 + code.at);
+      return end;
+    }
+    const again = reexpandedTexts(body, reexpandsAnsi(body, quoted));
+    if (again === undefined) fail();
+    for (const text of again ?? []) substitutionsIn(text, (inner) => sub(inner, substitutions), fail, { quoted: true });
+    notePrompt(command.slice(at, end + 1), quoted);
+    const unquoted: SubstitutionScan = {
+      inert: (start, stop) => inert.push([at + 2 + start, at + 2 + stop]),
+      process: (body, start) => {
+        processSubstitutions = true;
+        sub(body, substitutions, at + 2 + start);
+      },
+    };
+    substitutionsIn(command.slice(at + 2, end), (body, start) => sub(body, substitutions, start === undefined ? undefined : at + 2 + start), fail, quoted ? { quoted } : unquoted);
     return end;
   };
   const endWord = (end: number): void => {
@@ -4513,6 +4746,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     const literal = value;
     const word = computed || expands || literal.includes(COMPUTED_TEXT) ? undefined : literal;
     const template = computed && !expands && !literal.includes(COMPUTED_TEXT) ? parts : undefined;
+    const fullPattern = patternText;
     const wordPattern = word === undefined && template === undefined ? patternText : undefined;
     value = '';
     patternText = '';
@@ -4548,6 +4782,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     if (forHeader === 'list') {
       const loop = headerLoop();
       const item = word === undefined ? template : [word];
+      loop.list = [loop.list?.[0] ?? wordStart, end];
+      (loop.patterns ??= []).push(fullPattern);
       if (item === undefined) delete loop.items;
       else loop.items?.push(item);
       return;
@@ -4719,10 +4955,16 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
           if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) {
             found = true;
             doc.into.push({ body: command.slice(bodyStart, lineStart), offset: bodyStart, quoted: doc.quoted, operator: doc.operator });
+            if (doc.quoted) inert.push([bodyStart, lineStart]);
             break;
           }
           // An unquoted delimiter leaves `$()` and backticks in the body running.
-          if (!doc.quoted) substitutionsIn(line, (body) => sub(body, doc.owner), fail);
+          if (!doc.quoted) {
+            notePrompt(line, true);
+            substitutionsIn(line, (body, at) => sub(body, doc.owner, at === undefined ? undefined : lineStart + at), fail, {
+              inert: (start, end) => inert.push([lineStart + start, lineStart + end]),
+            });
+          }
         }
         if (!found) unparsable = true;
       }
@@ -4735,8 +4977,10 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       continue;
     }
     if (ch === '#' && !inWord) {
-      const end = command.indexOf('\n', i);
-      i = (end < 0 ? command.length : end) - 1;
+      const found = command.indexOf('\n', i);
+      const end = found < 0 ? command.length : found;
+      inert.push([i, end]);
+      i = end - 1;
       continue;
     }
     if (ch === '\\') {
@@ -4745,13 +4989,15 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         continue;
       }
       startWord(i);
+      inert.push([i, Math.min(i + 2, command.length)]);
       if (i + 1 < command.length) append(command[++i]!);
       continue;
     }
     if (ch === "'") {
       startWord(i);
       const end = command.indexOf("'", i + 1);
-      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+      if (end < 0) return failed();
+      inert.push([i, end + 1]);
       append(command.slice(i + 1, end));
       i = end;
       continue;
@@ -4763,22 +5009,27 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         const c = command[j]!;
         if (c === '\\' && j + 1 < command.length) {
           const next = command[j + 1]!;
+          inert.push([j, j + 2]);
           append('$`"\\\n'.includes(next) ? next : `\\${next}`);
           j++;
         } else if (c === '`') {
           const end = closingBacktick(command, j);
-          if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
-          sub(command.slice(j + 1, end).replace(/\\`/g, '`'));
+          if (end < 0) return failed();
+          const body = command.slice(j + 1, end);
+          const decoded = backtickBody(body, true);
+          sub(decoded, substitutions, decoded === body ? j + 1 : undefined);
           opaque();
           j = end;
+        } else if (c === '$' && command[j + 1] === '[' && closingBracket(command, j + 1) >= 0) {
+          j = dollarBracket(j, true);
         } else if (c === '$' && /[A-Za-z_{(0-9?@*#!$-]/.test(command[j + 1] ?? '')) {
           if (command[j + 1] === '(') {
             const end = dollarParen(j, true);
-            if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+            if (end < 0) return failed();
             j = end;
           } else if (command[j + 1] === '{') {
-            const end = dollarBrace(j);
-            if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+            const end = dollarBrace(j, true);
+            if (end < 0) return failed();
             const name = bracedName(j, end);
             if (name === undefined) opaque();
             else reference(name, true);
@@ -4799,15 +5050,17 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
           append(c);
         }
       }
-      if (j >= command.length) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+      if (j >= command.length) return failed();
       i = j;
       continue;
     }
     if (ch === '`') {
       startWord(i);
       const end = closingBacktick(command, i);
-      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
-      sub(command.slice(i + 1, end).replace(/\\`/g, '`'));
+      if (end < 0) return failed();
+      const body = command.slice(i + 1, end);
+      const decoded = backtickBody(body, false);
+      sub(decoded, substitutions, decoded === body ? i + 1 : undefined);
       opaque();
       i = end;
       continue;
@@ -4817,14 +5070,19 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (next === '(') {
         startWord(i);
         const end = dollarParen(i, false);
-        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        if (end < 0) return failed();
         i = end;
+        continue;
+      }
+      if (next === '[' && closingBracket(command, i + 1) >= 0) {
+        startWord(i);
+        i = dollarBracket(i, false);
         continue;
       }
       if (next === '{') {
         startWord(i);
-        const end = dollarBrace(i);
-        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        const end = dollarBrace(i, false);
+        if (end < 0) return failed();
         const name = bracedName(i, end);
         if (name === undefined) opaque();
         else reference(name, false);
@@ -4834,7 +5092,8 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (next === "'") {
         startWord(i);
         const end = closingAnsiQuote(command, i + 1);
-        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        if (end < 0) return failed();
+        inert.push([i, end + 1]);
         const decoded = ansiCText(command.slice(i + 2, end));
         if (decoded === undefined) opaque();
         else append(decoded);
@@ -4887,9 +5146,12 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
     if (ch === '(' && inWord && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(command.slice(wordStart, i))) {
       // An array assignment: its elements are data, but the substitutions among them run.
       const end = closingParen(command, i, true);
-      if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+      if (end < 0) return failed();
       const elements = parseShellStructure(command.slice(i + 1, end), depth + 1);
       if (elements.unparsable) unparsable = true;
+      if (elements.processSubstitutions) processSubstitutions = true;
+      if (elements.promptExpansions) promptExpansions = true;
+      inert.push(...elements.inert.map(([start, stop]) => [i + 1 + start, i + 1 + stop] as const));
       for (const element of elements.segments) substitutions.push(...element.substitutions);
       opaque();
       i = end;
@@ -4910,8 +5172,9 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       if (command[i + 1] === '(') {
         endWord(i);
         const end = closingParen(command, i + 1, true);
-        if (end < 0) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
-        sub(command.slice(i + 2, end));
+        if (end < 0) return failed();
+        processSubstitutions = true;
+        sub(command.slice(i + 2, end), substitutions, i + 2);
         if (redirectTarget) {
           redirectTarget = false;
         } else {
@@ -4945,7 +5208,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
         const stripTabs = command[i + 2] === '-';
         i += stripTabs ? 2 : 1;
         const word = heredocDelimiter(command.slice(i + 1));
-        if (!word) return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable: true };
+        if (!word) return failed();
         heredocs.push({ delimiter: word.delimiter, stripTabs, quoted: word.quoted, operator: `${descriptor}<<${stripTabs ? '-' : ''}`, owner: substitutions, into: heredocBodies });
         i += word.length;
         continue;
@@ -4993,5 +5256,5 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   }
   endSegment(command.length);
   if (heredocs.length > 0 || compounds.length > 0) unparsable = true;
-  return { segments, redirects: structureRedirects, loops, subshells, branches, unparsable };
+  return { segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable };
 }

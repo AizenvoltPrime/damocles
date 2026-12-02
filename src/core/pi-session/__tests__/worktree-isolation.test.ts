@@ -519,8 +519,10 @@ describe('worktree isolation (D62)', () => {
       // A declaration builtin evaluates the subscript of an operand whose name any expansion may give.
       ["n=a; declare $n'[$(git -C <FP> add .)]=1'", REACHES],
       ["declare $-'[$(git -C <FP> add .)]=1'", REACHES],
-      // bash leaves single quotes inside an unquoted ${} literal; the parse reads the text anyway and blocks.
-      ["echo ${x:-'$(git -C <FP> add .)'}"],
+      // Single quotes quote inside an unquoted ${}, and are literal text inside a double-quoted one.
+      ["echo ${x:-'$(git -C <FP> add .)'}", 'the quoted text never runs'],
+      ["echo \"${x:-'$(git -C <FP> add .)'}\""],
+      ['echo ${x:-<(git -C <QP> add .)}'],
       ['echo "$(git rev-parse --show-toplevel)" ${HOME:-/tmp} $((2*3))', 'git runs in the worktree'],
       ['files=($(git ls-files)); echo "${files[@]}"', 'git runs in the worktree'],
       [`export MSG='use $(git status) here'; git commit -m "$MSG"`, 'the git status the text holds runs in the worktree'],

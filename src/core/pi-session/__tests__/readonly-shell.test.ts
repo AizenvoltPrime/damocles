@@ -849,11 +849,13 @@ describe('parseShellStructure — loops, and the commands that run once where th
         header: 0,
         variable: 'f',
         items: [['a'], ['b c'], [{ tilde: true }], [{ variable: 'x', quoted: false }], [expect.objectContaining({ body: 'pwd', quoted: true })]],
+        list: [9, 30],
+        patterns: ['a', 'b\\ c', '~', '${x}', '$()'],
       },
     ]);
     expect(parseShellStructure('while read l; do cd ..; done').loops).toEqual([{ start: 0, end: 2 }]);
     expect(parseShellStructure('for a in x; do until false; do :; done; done').loops).toEqual([
-      { start: 1, end: 3, header: 0, variable: 'a', items: [['x']] },
+      { start: 1, end: 3, header: 0, variable: 'a', items: [['x']], list: [9, 10], patterns: ['x'] },
       { start: 1, end: 3 },
     ]);
   });
@@ -911,7 +913,7 @@ describe('parseShellStructure — loops, and the commands that run once where th
     const loop = parseShellStructure('for f in a b; do X=1 done; >/dev/null done; X=1 for y; X=1 while :; done; cd ..');
     expect(loop.unparsable).toBe(false);
     expect(loop.segments.map((s) => s.words)).toEqual([[], ['done'], ['done'], ['for', 'y'], ['while', ':'], ['cd', '..']]);
-    expect(loop.loops).toEqual([{ start: 1, end: 5, header: 0, variable: 'f', items: [['a'], ['b']] }]);
+    expect(loop.loops).toEqual([{ start: 1, end: 5, header: 0, variable: 'f', items: [['a'], ['b']], list: [9, 12], patterns: ['a', 'b'] }]);
     expect(unconditional('if a; then X=1 fi; cd x; fi; y')).toEqual([false, false, false, true]);
     expect(unconditional('{ X=1 }; cd x; }; y')).toEqual([false, false, true]);
     expect(words('X=1 if a; X=1 then b; >x fi; 2>&1 {')).toEqual([['if', 'a'], ['then', 'b'], ['fi'], ['{']]);
@@ -939,7 +941,7 @@ describe('parseShellStructure — loops, and the commands that run once where th
     const nested = parseShellStructure('for a in x; do while b; do c; done < <(d); done');
     expect(nested.segments.map((s) => s.words)).toEqual([[], [], ['b'], ['c']]);
     expect(nested.loops).toEqual([
-      { start: 1, end: 4, header: 0, variable: 'a', items: [['x']] },
+      { start: 1, end: 4, header: 0, variable: 'a', items: [['x']], list: [9, 10], patterns: ['x'] },
       { start: 2, end: 4 },
     ]);
   });
@@ -1194,7 +1196,7 @@ describe('argumentRoles — what a command does with each word', () => {
   });
 
   it('reads Write-Output\'s aliases as the cmdlet', () => {
-    expect(argumentRoles(['echo', 'x'], 'powershell')).toEqual({ roles: ['path', 'data'], values: new Map(), stdin: undefined, cmdlet: true, shallow: false, history: false, workTree: false });
+    expect(argumentRoles(['echo', 'x'], 'powershell')).toEqual({ roles: ['path', 'data'], values: new Map(), stdin: undefined, cmdlet: true, shallow: false, history: false, workTree: false, keeps: false });
     expect(argumentRoles(['git', 'commit', '-m', 'x'], 'powershell')?.cmdlet).toBe(false);
   });
 
@@ -1284,13 +1286,13 @@ describe('argumentRoles — what a command does with each word', () => {
 
 describe('wrapping — the command a wrapper runs, and where', () => {
   it('names each command of a chain, the folders it runs in, and a login\'s home', () => {
-    const plain = { user: undefined, userAt: 0, logins: [], writes: [] };
+    const plain = { user: undefined, userAt: 0, logins: [], writes: [], captures: false };
     expect(wrapping(['nice', 'timeout', '5', 'rg', 'x'], 'bash')).toEqual({ names: [0, 1, 3], folders: [], ...plain });
     const root = { name: 'root', home: 'either', login: false, expands: false };
     expect(wrapping(['env', '-C', '/d', 'sudo', '--chdir=e', 'rg'], 'bash')).toEqual({ names: [0, 3, 5], folders: ['/d', 'e'], ...plain, user: root, userAt: 5 });
     expect(wrapping(['env', '-C', undefined, 'rg'], 'bash')).toEqual({ names: [0, 3], folders: [undefined], ...plain });
     const login = { name: 'bob', home: 'target', login: true, expands: true };
-    expect(wrapping(['sudo', '-i', '-u', 'bob', 'rg', 'x'], 'bash')).toEqual({ names: [0, 4], folders: [], user: login, userAt: 4, logins: [login], writes: [] });
+    expect(wrapping(['sudo', '-i', '-u', 'bob', 'rg', 'x'], 'bash')).toEqual({ names: [0, 4], folders: [], user: login, userAt: 4, logins: [login], writes: [], captures: false });
     expect(wrapping(['sudo', '-H', '-u', 'bob', 'rg'], 'bash').user).toEqual({ name: 'bob', home: 'target', login: false, expands: false });
     expect(wrapping(['su', '-m', 'bob', '-c', 'x'], 'bash').user).toEqual({ name: 'bob', home: 'own', login: false, expands: false });
     expect(wrapping(['script', '-c', 'x'], 'bash').writes).toEqual(['typescript']);
@@ -1479,4 +1481,115 @@ describe('implicitRoot — the folder a walker reads when no word names one', ()
       expect(root(command)).toBeUndefined();
     },
   );
+});
+
+describe('parseShellStructure — the text bash expands, and what it runs', () => {
+  const inert = (command: string) => parseShellStructure(command).inert;
+  // the text with every inert span blanked, which is what bash may expand
+  const live = (command: string) => inert(command).reduce((text, [start, end]) => text.slice(0, start) + ' '.repeat(end - start) + text.slice(end), command);
+
+  it('marks quoted and escaped text, comments and a quoted heredoc\'s body inert', () => {
+    expect(inert("echo 'a$b'")).toEqual([[5, 10]]);
+    expect(inert("echo $'a\\'$b'")).toEqual([[5, 13]]);
+    expect(inert('echo \\$x')).toEqual([[5, 7]]);
+    expect(inert('echo "\\$x"')).toEqual([[6, 8]]);
+    expect(inert("cat <<'E'\n$x\nE")).toEqual([[10, 13]]);
+    expect(inert('ls ~ # $_')).toEqual([[5, 9]]);
+    expect(inert('cat <<E\n\\$x $y\nE')).toEqual([[8, 10]]);
+  });
+
+  it('leaves live what bash expands: an unquoted heredoc\'s body, a backtick body\'s `\\$`, and the unquoted text of a `${}` operand', () => {
+    expect(inert('cat <<E\n$x\nE')).toEqual([]);
+    expect(inert('echo `echo \\$_`')).toEqual([]);
+    // bash parses a backtick body without the backslash before `$`, and in double quotes before `"`
+    expect(parseShellStructure('echo `echo \\$x`').segments[0]!.substitutions[0]!.segments[0]!.templates[1]).toEqual([{ variable: 'x', quoted: false }]);
+    expect(parseShellStructure('echo "`echo \\"$y\\"`"').segments[0]!.substitutions[0]!.segments[0]!.templates[1]).toEqual([{ variable: 'y', quoted: true }]);
+    expect(inert("echo ${x:-'$(echo ' $y ')'}")).toEqual([[10, 19], [23, 26]]);
+    expect(live("echo ${x:-'$(echo ' $y ')'}")).toContain(' $y ');
+  });
+
+  it('ends no span past the text', () => {
+    for (const command of ['echo a\\', 'cat <<E\nx\\\nE']) expect(inert(command).every(([, end]) => end <= command.length)).toBe(true);
+  });
+
+  it.each(["echo $(echo 'a')", "echo $(( $(echo 'a') ))", "echo ${x:-$(echo 'a')}", "cat <<E\n$(echo 'a')\nE", "cat <(echo 'a')", "X=(b 'a')"])(
+    'maps a nested span of %j into the outer text',
+    (command) => {
+      const open = command.indexOf("'");
+      expect(inert(command)).toContainEqual([open, command.indexOf("'", open + 1) + 1]);
+    },
+  );
+
+  it('reads a process substitution where bash runs one, and only there', () => {
+    const runs = (command: string) => parseShellStructure(command).processSubstitutions;
+    for (const command of ['cat <(x)', 'echo >(x)', 'x=(<(y))', 'while read l; do :; done < <(x)', 'echo ${x:-<(cat f)}']) expect({ command, runs: runs(command) }).toEqual({ command, runs: true });
+    for (const command of ["echo '<(x)'", 'echo "<(x)"', 'echo "${x:-<(x)}"', 'echo $(cat <(x))']) expect({ command, runs: runs(command) }).toEqual({ command, runs: false });
+    expect(parseShellStructure('echo $(cat <(x))').segments[0]!.substitutions[0]!.processSubstitutions).toBe(true);
+    expect(parseShellStructure('echo ${x:-<(cat f)}').segments[0]!.substitutions.map((sub) => sub.segments[0]!.words)).toEqual([['cat', 'f']]);
+  });
+
+  it('reads a prompt expansion at any depth, and none in quoted text or another transformation', () => {
+    const expands = (command: string) => parseShellStructure(command).promptExpansions;
+    expect(expands(': "${x@P}"')).toBe(true);
+    expect(expands('echo $(echo ${x@P})')).toBe(true);
+    expect(expands("echo '${x@P}'")).toBe(false);
+    expect(expands('echo ${x@Q}')).toBe(false);
+  });
+
+  // in double quotes bash decodes a `${...}` operand's `$'...'` and expands the result again; unquoted it stays literal text
+  it('reads an ANSI-C string in a double-quoted `${...}` as text bash expands again, its substitutions parsed', () => {
+    const quoted = parseShellStructure('echo "${x:-$\'\\x24(cat f)\'}"');
+    expect({ again: quoted.promptExpansions, unparsable: quoted.unparsable, run: quoted.segments[0]!.substitutions.flatMap((s) => s.segments.map((g) => g.words)) }).toEqual({ again: true, unparsable: false, run: [['cat', 'f']] });
+    expect(parseShellStructure('cat <<E\n${x:-$\'\\x60cat f\\x60\'}\nE').promptExpansions).toBe(true);
+    const unquoted = parseShellStructure('echo ${x:-$\'\\x24_\'}');
+    expect({ again: unquoted.promptExpansions, substitutions: unquoted.segments[0]!.substitutions.length }).toEqual({ again: false, substitutions: 0 });
+  });
+
+  // bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the shell itself
+  it('reads a `${ }` or `${| }` substitution as code', () => {
+    const run = (command: string) => parseShellStructure(command).segments.flatMap((segment) => segment.substitutions.flatMap((s) => s.segments.map((g) => [...g.assignments.map((a) => a.name), ...g.words])));
+    expect(run('echo ${ cat f; }')).toEqual([['cat', 'f']]);
+    expect(run('echo "${| REPLY=x; }"')).toEqual([['REPLY']]);
+    expect(run('echo "${y:-${ cat f; }}"')).toEqual([['cat', 'f']]);
+  });
+
+  // bash decodes a `$'...'` in arithmetic and in an unquoted subscript and expands the result again; not in `(( ))`
+  it('reads an ANSI-C string in an arithmetic expansion or a subscript as text bash expands again', () => {
+    for (const command of ['echo $(( $\'\\x24(cat f)\' ))', 'echo "$[ $\'\\x24(cat f)\' ]"', 'echo ${a[$\'\\x24(cat f)\']}']) {
+      const parsed = parseShellStructure(command);
+      expect({ command, again: parsed.promptExpansions, run: parsed.segments[0]!.substitutions.flatMap((s) => s.segments.map((g) => g.words)) }).toEqual({ command, again: true, run: [['cat', 'f']] });
+    }
+  });
+
+  it('gives a `for` without an `in` list, or with an empty one, neither its list nor its patterns', () => {
+    for (const command of ['for x; do :; done', 'for x do :; done', 'for x in; do :; done', 'for ((;;)); do :; done']) {
+      expect({ command, listed: parseShellStructure(command).loops.filter((loop) => 'list' in loop || 'patterns' in loop) }).toEqual({ command, listed: [] });
+    }
+  });
+});
+
+describe('wrapping and argumentRoles — output a wrapper copies to a file, and words a command stores', () => {
+  const captures = (words: Array<string | undefined>) => wrapping(words, 'bash').captures;
+  const keeps = (words: string[]) => argumentRoles(words, 'bash')?.keeps;
+
+  it('reads `:`\'s words as data, as `true`\'s, since it opens none', () => {
+    expect(argumentRoles([':', 'x', '-y'], 'bash')?.roles).toEqual(argumentRoles(['true', 'x', '-y'], 'bash')?.roles);
+    expect(argumentRoles([':', 'x'], 'bash')?.roles[1]).toBe('data');
+  });
+
+  it('reads script\'s log and GNU parallel\'s output options, and nothing else', () => {
+    const copying = [['script', '-c', 'ls'], ['parallel', '--res', 'o', 'echo', ':::', 'a'], ['parallel', '--joblog=f', 'echo'], ['sudo', 'parallel', '--results', 'o', 'echo'], ['parallel', undefined, 'echo']];
+    for (const words of copying) expect({ words, captures: captures(words) }).toEqual({ words, captures: true });
+    const plain = [['nohup', 'ls'], ['parallel', '-j2', 'ls'], ['parallel', 'rg', '--files', ':::', 'd'], ['./script', 'x'], ['script', '-q', '/dev/null', '-c', 'ls']];
+    for (const words of plain) expect({ words, captures: captures(words) }).toEqual({ words, captures: false });
+  });
+
+  it('marks the commands that store their data words, through a wrapper too', () => {
+    const storing = [
+      ['git', 'commit', '-m', 'x'], ['git', 'tag', '-a', 'v1', '-m', 'x'], ['git', 'merge', 'x'], ['git', 'stash'], ['git', 'stash', 'save', 'x'], ['git', 'stash', 'create', 'x'],
+      ['git', 'stash', 'store', '-m', 'x', 'HEAD'], ['gh', 'pr', 'review', '-b', 'x'], ['glab', 'mr', 'note', '-m', 'x'], ['sudo', 'git', 'commit', '-m', 'x'],
+    ];
+    for (const words of storing) expect({ words, keeps: keeps(words) }).toEqual({ words, keeps: true });
+    for (const words of [['git', 'log'], ['git', 'stash', 'list']]) expect({ words, keeps: keeps(words) }).toEqual({ words, keeps: false });
+  });
 });

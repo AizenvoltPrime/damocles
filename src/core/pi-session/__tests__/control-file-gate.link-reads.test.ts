@@ -82,7 +82,7 @@ describe.runIf(process.platform === 'win32')('the links of an indexed folder a d
       expect(await shell('node build.js "$OUT"', root)).toBeUndefined();
       fs.rmSync(links[3]!, { force: true });
       fs.symlinkSync(PI_AGENT_DIR, links[3]!, 'junction');
-      expect(blockKind(await shell('node build.js "$OUT"', root))).toBe('credential');
+      expect(blockKind(await shell('node build.js "$OUT"', root))).toBe('undecided');
     } finally {
       platform.dispose();
     }
