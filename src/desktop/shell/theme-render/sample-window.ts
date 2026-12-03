@@ -1,6 +1,6 @@
 // The theme render page's sample content: what the drawn preview shows in the real components. It lives in the page bundle;
 // main sends none of it, and the page draws it in English.
-import type { ChatMessage } from '@shared/types/session';
+import type { ChatMessage, SessionStats } from '@shared/types/session';
 import type { ShellChat, ShellPlatform, ShellProject } from '../../preload/shell-channels';
 import type { TitleBarState } from '../components/title-bar-api';
 import type { Arrangement } from '@shared/themes/schema';
@@ -80,6 +80,20 @@ const SAMPLE_CODE = `export function readable(color: Oklch, ground: Oklch): Oklc
   const lift = contrast(color, ground) < 4.5 ? 0.12 : 0;
   return { ...color, l: Math.min(1, color.l + lift) };
 }`;
+
+// The sample chat's usage, for the status strip above the message box: a context ring short of every warning band.
+export const SAMPLE_STATS: SessionStats = {
+  totalInputTokens: 1_840,
+  totalOutputTokens: 2_310,
+  cacheReadTokens: 41_200,
+  cacheCreationTokens: 6_900,
+  costUsd: 0.18,
+  numTurns: 2,
+  contextInputTokens: 1_840,
+  contextCacheReadTokens: 41_200,
+  contextCacheWriteTokens: 6_900,
+  contextWindowSize: 1_000_000,
+};
 
 /** A user message, then a reply that read a file with a completed Read and answers with a code block. */
 export function sampleMessages(now: number): ChatMessage[] {

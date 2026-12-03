@@ -13,6 +13,7 @@ import { PanelViews, type DesktopPanel, type PagesHost } from '../views';
 import { ERROR_PAGE_STRINGS } from '../../../shared/panel-html';
 import type { BrowserPageStrings } from '../../../shared/browser-page-html';
 import type { HostActionResult } from '../../../shared/connect-failure';
+import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS } from '../../../shared/damocles-bridge';
 import { contentsOf, fakeStates, fakeWindow, viewOf } from './fake-views-electron';
 
 const BROWSER_STRINGS: BrowserPageStrings = { back: 'Back', forward: 'Forward', reload: 'Reload', pickElement: 'Pick', devTools: 'Tools', newTab: 'New Tab', urlPlaceholder: 'URL', notSecure: 'Not secure', notSecureDetail: 'Detail', waiting: 'Waiting' };
@@ -89,7 +90,7 @@ function views(width = 1200): PanelViews {
     onSavedSessionChange: (chat) => savedSessionChanges.push(chat),
     onThemeApplied: (panel, revision) => themeAcks.push(`${panel.panelId}:${revision}`),
     onDocumentGone: (panel) => themeAcks.push(`${panel.panelId}:gone`),
-    onModalChange: (chat) => modalChanges.push(`${chat.panelId}:${chat.modalOpen}`),
+    onModalChange: (chat) => modalChanges.push(`${chat.panelId}:${chat.modalLayers.open}:${chat.modalLayers.scrims}`),
     popupOpen: () => popupOpen,
     withholds: (chat) => withheld.has(chat),
   }, (p) => p);
@@ -744,7 +745,7 @@ describe('panel IPC', () => {
     expect(themeAcks).toEqual([`${chat.panelId}:0`, `${chat.panelId}:2`, `${chat.panelId}:gone`, `${chat.panelId}:gone`]);
   });
 
-  it("follows a chat page's modal layer from its own reports, each change once, and drops it when the page navigates or goes away", () => {
+  it("follows a chat page's modal layers from its own reports, each change once, and drops them when the page navigates, fails to load or goes away", () => {
     const tabs = views();
     const chat = tabs.create({ options: CHAT });
     const page = tabs.create({ options: pageOptions(chat) });
@@ -752,19 +753,33 @@ describe('panel IPC', () => {
       const contents = contentsOf(panel);
       contents.ipc.emit(PANEL_CHANNELS.modal, { sender: contents, senderFrame: { url: panel.pageUrl, parent: null } }, payload);
     };
-    send(chat, true);
-    send(chat, true);
-    send(chat, 'yes');
-    send(page, true);
-    expect(chat.modalOpen).toBe(true);
-    expect(page.modalOpen).toBe(false);
-    expect(lines.filter((line) => line.includes('dropped a malformed modal report'))).toHaveLength(2);
-    send(chat, false);
-    send(chat, true);
+    const malformed = [
+      true, 'yes', null, { open: 'yes', scrims: 1 }, { open: true }, { open: true, scrims: '1' }, { open: true, scrims: Number.NaN }, { open: true, scrims: Number.POSITIVE_INFINITY },
+      { open: true, scrims: -1 }, { open: true, scrims: 1.5 }, { open: true, scrims: MAX_MODAL_SCRIMS + 1 }, { open: false, scrims: 1 },
+    ];
+    send(chat, { open: true, scrims: 1 });
+    send(chat, { open: true, scrims: 1 });
+    for (const payload of malformed) send(chat, payload);
+    send(page, { open: true, scrims: 1 });
+    expect(chat.modalLayers).toEqual({ open: true, scrims: 1 });
+    expect(page.modalLayers).toEqual(NO_MODAL_LAYERS);
+    expect(lines.filter((line) => line.includes('dropped a malformed modal report'))).toHaveLength(malformed.length + 1);
+    send(chat, { open: true, scrims: 2 });
+    send(chat, { open: true, scrims: 0 });
+    send(chat, { open: false, scrims: 0 });
+    send(chat, { open: true, scrims: MAX_MODAL_SCRIMS });
     contentsOf(chat).emit('did-navigate');
-    send(chat, true);
+    send(chat, { open: true, scrims: 1 });
+    // an aborted load is replaced by another that loads, and a subframe's failure leaves the page; neither drops the layers
+    contentsOf(chat).emit('did-fail-load', {}, -3, 'ERR_ABORTED', chat.pageUrl, true);
+    contentsOf(chat).emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://a.example/', false);
+    contentsOf(chat).emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', chat.pageUrl, true);
+    send(chat, { open: true, scrims: 1 });
     contentsOf(chat).emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
-    expect(modalChanges).toEqual([`${chat.panelId}:true`, `${chat.panelId}:false`, `${chat.panelId}:true`, `${chat.panelId}:false`, `${chat.panelId}:true`, `${chat.panelId}:false`]);
+    const id = chat.panelId;
+    expect(modalChanges).toEqual([
+      `${id}:true:1`, `${id}:true:2`, `${id}:true:0`, `${id}:false:0`, `${id}:true:${MAX_MODAL_SCRIMS}`, `${id}:false:0`, `${id}:true:1`, `${id}:false:0`, `${id}:true:1`, `${id}:false:0`,
+    ]);
   });
 
   // a remote chat's picker names the host an endpoint lives on as this computer does, never as the remote core does

@@ -14,7 +14,7 @@ import { MAX_THEME_NAME_CHARS } from '@shared/themes/limits';
 import { FITS, LOOK_SEEDS, PANELS, type Fit, type Look, type LookColors, type Panel, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
 import { PANE_SURFACES, type LookKind } from '@shared/themes/tokens';
 import {
-  contrastOverImage, DEFAULT_PANEL_LOOK, DIM_RANGE, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, readableDim, SURFACE_OPACITY_RANGE, surfaceOpacityOf,
+  contrastOverImage, DEFAULT_PANEL_LOOK, DIM_RANGE, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, paneTexts, readableDim, SURFACE_OPACITY_RANGE, surfaceOpacityOf,
   thumbUrl, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats, type WallpaperPalette,
 } from '@shared/themes/wallpapers';
 import type { EditorImports, KnownImage } from './editor-imports';
@@ -269,17 +269,20 @@ const readability = computed<{ readonly ok: boolean; readonly text: string } | u
   const current = target.value;
   const stats = current?.sha ? info(current.sha)?.stats : undefined;
   const palette = look.value ? lookPalette(props.draft, props.kind) : undefined;
-  const muted = palette?.['--d-muted'];
-  if (!current || !stats || !palette || !muted) return undefined;
+  if (!current || !stats || !palette) return undefined;
   const panels = mode.value === 'span' ? spanPanels.value : [selected.value];
-  const ratios = panels.map((panel) => ({ panel, color: palette[PANE_SURFACES[panel]]!.slice(0, 7) })).map(({ color }) => ({ color, ratio: contrastOverImage(muted, color, current.dim, stats) }));
+  const ratios = panels
+    .map((panel) => ({ texts: paneTexts(palette, panel), color: palette[PANE_SURFACES[panel]]!.slice(0, 7) }))
+    .filter(({ texts }) => texts.length > 0)
+    .map(({ texts, color }) => ({ texts, color, ratio: contrastOverImage(texts, color, current.dim, stats) }));
+  if (ratios.length === 0) return undefined;
   const worst = ratios.reduce((a, b) => (b.ratio < a.ratio ? b : a));
   // rounded down, so a ratio below the threshold never reads as the threshold
   const ratio = format.ratio(worst.ratio);
   const need = format.need(AA);
   if (worst.ratio >= AA) return { ok: true, text: t('themeEditor.wallpapers.readable', { ratio }) };
   if (props.contrast === 'warn') return { ok: false, text: t('themeEditor.wallpapers.lowContrast', { ratio, need }) };
-  const raised = Math.max(...ratios.map(({ color }) => readableDim(muted, color, current.dim, stats)));
+  const raised = Math.max(...ratios.map(({ texts, color }) => readableDim(texts, color, current.dim, stats)));
   return { ok: false, text: t('themeEditor.wallpapers.raised', { ratio, need, dim: format.percent(Math.round(raised * 100) / 100) }) };
 });
 

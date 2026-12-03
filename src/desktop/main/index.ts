@@ -34,6 +34,7 @@ import type { PanelOptions } from '../../platform/window-service';
 import type { ChatPermissions, CoreRequests, PanelCreate, SettingsViewRemoteChat } from '../core-protocol';
 import { CLIENT_MODELS_FEATURE } from '../../shared/remote-user';
 import type { HostActionResult } from '../../shared/connect-failure';
+import { NO_MODAL_LAYERS } from '../../shared/damocles-bridge';
 import type { RelayView } from './core-services/host-services';
 import type { StoredSession } from '../../shared/types/session';
 import type { ChatAttachmentInput } from '../../shared/types/chat-attachment';
@@ -11337,7 +11338,7 @@ class DesktopApp {
       projects,
       selected: { ...(projectKey !== undefined ? { projectKey } : {}), ...(selectedId !== undefined ? { chatId: selectedId } : {}) },
       chatViewShown: shownChat !== undefined && !this.chatWithheld(shownChat),
-      chatModal: shownChat !== undefined && !this.chatWithheld(shownChat) && shownChat.modalOpen,
+      chatModal: shownChat !== undefined && !this.chatWithheld(shownChat) ? shownChat.modalLayers : NO_MODAL_LAYERS,
       ...(selected && selectedId !== undefined ? { selectedChat: { id: selectedId, ...(selectedTitle !== undefined ? { title: selectedTitle } : {}), status: statusOf(this.activityOf(selected)), ...(selectedDesign !== undefined ? { design: selectedDesign } : {}) } } : {}),
       effectiveTheme: currentThemeKind(),
       layout: this.windowLayout.sidebar(),

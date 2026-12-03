@@ -8,6 +8,7 @@ import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { browserPageHtml, type BrowserPageStrings } from '../../shared/browser-page-html';
 import { chatPageHtml, errorPageHtml, type ErrorPageStrings, type PageSpec } from '../../shared/panel-html';
 import type { HostActionResult } from '../../shared/connect-failure';
+import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS, type ModalLayers } from '../../shared/damocles-bridge';
 import { CHAT_WORKER_SRC } from '../app-urls';
 import { PAGE_STATE_TYPES } from '../core-protocol';
 import { HOST_ID } from '../daemon/control-messages';
@@ -16,7 +17,7 @@ import { onWindowActivated, onWindowDeactivated } from './activation-focus';
 import { GestureGrant, isActivationKey, isPrimaryClick } from './clipboard-gestures';
 import type { PanelStateStore } from './panel-state-store';
 import { APP_ORIGIN, isPanelId, panelPageUrl } from './protocol';
-import { loadAppPage, loggableUrl, registerPanelContents } from './security';
+import { loadAppPage, loggableUrl, mainFrameLoadFailed, registerPanelContents } from './security';
 import { chatSeeThrough, currentTheme, shownBackground } from './theme';
 import { parkedBounds, revealAfterPaint } from './chat-reveal';
 
@@ -229,12 +230,21 @@ interface PanelViewsDeps {
   readonly onThemeApplied: (panel: DesktopPanel, revision: number) => void;
   // A page's document is going: a navigation of its main frame to another document started, or its renderer ended.
   readonly onDocumentGone: (panel: DesktopPanel) => void;
-  // A chat's page opened its first modal layer or closed its last (DesktopPanel.modalOpen).
+  // A chat's page's modal layers changed (DesktopPanel.modalLayers).
   readonly onModalChange: (chat: DesktopPanel) => void;
   // An overlay popup is open, and so holds keyboard focus.
   readonly popupOpen: () => boolean;
   // The selected chat is another project's, kept while that project's host needs the user: its view hides (keptChatWithheld).
   readonly withholds: (chat: DesktopPanel) => boolean;
+}
+
+/** A page's modal report as main keeps it, or undefined for anything else: a scrim count no layer is open for is malformed. */
+function modalLayersOf(payload: unknown): ModalLayers | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const { open, scrims } = payload as { open?: unknown; scrims?: unknown };
+  if (typeof open !== 'boolean' || !Number.isSafeInteger(scrims)) return undefined;
+  const count = scrims as number;
+  return count >= 0 && count <= MAX_MODAL_SCRIMS && (open || count === 0) ? { open, scrims: count } : undefined;
 }
 
 // true moves keyboard focus into the chat's page now (once it commits); 'whenReady' once, when its page is ready in the focused
@@ -285,8 +295,8 @@ export class DesktopPanel implements PanelHost {
   // a click or activation key main observed in a remote chat's page, which its Allow YOLO ask takes
   private readonly yoloGesture = new GestureGrant<true>();
   private readonly connectGesture = new GestureGrant<true>();
-  // the chat's page shows a modal layer (PANEL_CHANNELS.modal); false again once its page navigates or goes away
-  private modal = false;
+  // the chat's page's modal layers (PANEL_CHANNELS.modal); none again once its page navigates or goes away
+  private modal: ModalLayers = NO_MODAL_LAYERS;
   private readonly owner: PanelViews;
   private readonly deps: PanelViewsDeps;
 
@@ -380,11 +390,12 @@ export class DesktopPanel implements PanelHost {
       deps.onThemeApplied(this, payload as number);
     });
     this.onIpc(PANEL_CHANNELS.modal, (_event, payload) => {
-      if (this.kind !== 'chat' || typeof payload !== 'boolean') {
+      const layers = this.kind === 'chat' ? modalLayersOf(payload) : undefined;
+      if (!layers) {
         deps.log(`[views] panel ${this.panelId}: dropped a malformed modal report`);
         return;
       }
-      this.setModal(payload);
+      this.setModal(layers);
     });
     this.onIpc(PANEL_CHANNELS.setState, (_event, payload) => {
       const normalized = asJsonValue(payload, MAX_STATE_JSON_CHARS);
@@ -424,14 +435,18 @@ export class DesktopPanel implements PanelHost {
       if (details.isMainFrame && !details.isSameDocument) deps.onDocumentGone(this);
     });
     contents.on('did-navigate', () => {
-      this.setModal(false);
+      this.setModal(NO_MODAL_LAYERS);
       owner.committed(this);
+    });
+    // an error page commits without did-navigate, and the page that reported the layers is gone
+    contents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
+      if (mainFrameLoadFailed(errorCode, isMainFrame)) this.setModal(NO_MODAL_LAYERS);
     });
     contents.on('dom-ready', () => owner.domReady(this));
     contents.on('render-process-gone', (_event, details) => {
       deps.log(`[views] panel ${this.panelId} renderer gone (${details.reason})`);
       deps.onDocumentGone(this);
-      this.setModal(false);
+      this.setModal(NO_MODAL_LAYERS);
       if (this.disposed || details.reason === 'clean-exit') return;
       if (this.kind === 'chat') deps.onRendererGone(this);
       const now = Date.now();
@@ -481,13 +496,13 @@ export class DesktopPanel implements PanelHost {
     return this.visible && this.deps.window.isFocused();
   }
 
-  get modalOpen(): boolean {
+  get modalLayers(): ModalLayers {
     return this.modal;
   }
 
-  private setModal(open: boolean): void {
-    if (this.disposed || this.modal === open) return;
-    this.modal = open;
+  private setModal(layers: ModalLayers): void {
+    if (this.disposed || (this.modal.open === layers.open && this.modal.scrims === layers.scrims)) return;
+    this.modal = layers;
     this.deps.onModalChange(this);
   }
 

@@ -101,6 +101,6 @@ export const PANEL_CHANNELS = {
   queueAction: 'damocles:panel:queue-action',
   // main → renderer, PanelHostNames after a host was added, renamed, recolored, forgotten, removed or found too new; every chat
   hostNames: 'damocles:panel:host-names',
-  // renderer → main, boolean: a chat page shows a modal layer, whose scrim the shell's chat gutter continues
+  // renderer → main, ModalLayers: a chat page's modal layers, whose scrims the shell's chat gutter continues
   modal: 'damocles:panel:modal',
 } as const;

@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, shallowRef } from 'vue';
 import type { ChatMessage } from '@shared/types/session';
 import VirtualItemWrapper from '@/components/VirtualItemWrapper.vue';
+import ComposerStatusStrip from '@/components/composer/ComposerStatusStrip.vue';
+import { SAMPLE_STATS } from './sample-window';
 import { useVirtualizedMessages } from '@/composables/useVirtualizedMessages';
 import { getGap } from '@/composables/useScrollEngine';
 
 // The sample chat in the chat view's own rows, built from its messages as the chat view builds them and stacked from their
-// measured heights with the list's gaps. Nothing scrolls, streams or arrives.
+// measured heights with the list's gaps, over the dock's status strip. Nothing scrolls, streams or arrives.
 const props = defineProps<{ messages: readonly ChatMessage[] }>();
 
 const { items } = useVirtualizedMessages({
@@ -71,6 +73,12 @@ const frame = computed(() => {
           :prompt-index="item.message.promptIndex ?? 0"
           @mounted="measure(item.id, $event)"
         />
+      </div>
+    </div>
+    <!-- The dock's status strip, spaced as App.vue's chat dock spaces it, so a drawn preview shows the composerStatus region. -->
+    <div class="shrink-0 pt-2 pb-3.5">
+      <div class="chat-column">
+        <ComposerStatusStrip :stats="SAMPLE_STATS" />
       </div>
     </div>
   </div>

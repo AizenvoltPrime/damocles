@@ -4673,7 +4673,8 @@
       "sidebar": "πλευρική στήλη",
       "editorChrome": "πλαίσιο επεξεργαστή",
       "terminalChrome": "πλαίσιο τερματικού",
-      "titlebar": "γραμμή τίτλου"
+      "titlebar": "γραμμή τίτλου",
+      "composerStatus": "γραμμή κατάστασης"
     },
     "dropped": {
       "title": "Αφαιρέθηκε από το CSS",

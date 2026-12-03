@@ -4673,7 +4673,8 @@
       "sidebar": "sidebar",
       "editorChrome": "editor chrome",
       "terminalChrome": "terminal chrome",
-      "titlebar": "title bar"
+      "titlebar": "title bar",
+      "composerStatus": "status strip"
     },
     "dropped": {
       "title": "Removed from the CSS",

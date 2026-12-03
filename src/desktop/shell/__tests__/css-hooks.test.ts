@@ -14,10 +14,15 @@ import { CHAT_VIEW_PROVIDE } from '@/__tests__/code-highlighter';
 import { IN_TRANSCRIPT } from '@/composables/transcript-scope';
 import { i18n } from '@/i18n';
 import { useTeamStore } from '@/stores/useTeamStore';
+import { useCompassStore } from '@/stores/useCompassStore';
+import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
 import { CHARACTER_STATES, type CharacterState, type CharacterView, type ShownCharacters } from '@shared/themes/characters';
-import { CSS_HOOKS, type CssHook } from '@shared/themes/css-hooks';
+import { CONTEXT_BANDS, CSS_HOOKS, type ContextBand, type CssHook } from '@shared/themes/css-hooks';
+import ComposerStatusStrip from '@/components/composer/ComposerStatusStrip.vue';
+import { useSettingsStore } from '@/stores/useSettingsStore';
+import { contextWarningBands } from '@/utils/contextBands';
 import { CHARACTER_SELECTIONS, CSS_REGIONS, type CharacterSelection, type CssRegion } from '@shared/themes/schema';
-import type { ChatMessage, ToolCall } from '@shared/types/session';
+import type { ChatMessage, SessionStats, ToolCall } from '@shared/types/session';
 import type { SubagentState } from '@shared/types/subagents';
 import type { ChatStatus, ShellEditorTab, ShellProject, ShellState } from '../../preload/shell-channels';
 import type { TerminalGroupInfo, TerminalInfo, TerminalStatus } from '../../preload/terminal-channels';
@@ -234,6 +239,36 @@ describe('sidebar and title bar hooks', () => {
     expect(row.attributes('data-chat-row')).toBe('');
     expect(row.attributes('data-selected')).toBe('');
     expect(row.attributes('data-chat-state')).toBe('running');
+  });
+});
+
+describe('composer status hooks', () => {
+  const STATS: SessionStats = {
+    totalInputTokens: 30, totalOutputTokens: 1500, cacheReadTokens: 9000, cacheCreationTokens: 970, costUsd: 0.75, numTurns: 3,
+    contextInputTokens: 2, contextCacheReadTokens: 3000, contextCacheWriteTokens: 100, contextWindowSize: 200_000,
+  };
+
+  it('puts each hook, with each context band, inside the composerStatus scope root, its indicators showing', () => {
+    setActivePinia(createPinia());
+    // the Compass, background-task and team indicators render inside the root, so their markup is checked too
+    useCompassStore().updateStatus({ state: 'ready', fileCount: 12, nodeCount: 340, edgeCount: 900, communityCount: 4, flowCount: 0, lastIndexedAt: null });
+    useBackgroundTaskStore().handleTaskStarted({ taskId: 'b1', toolUseId: 'u1', description: 'npm test', status: 'running' });
+    useTeamStore().$patch({ teams: { t1: { teamId: 't1', status: 'running' } } });
+    const { warning, soft, hard } = contextWarningBands(useSettingsStore().currentSettings.autoCompact.triggerPercent);
+    const percents = { ok: 0, warning, soft, critical: hard } satisfies Record<ContextBand, number>;
+    expect(keysOf(percents).sort()).toEqual([...CONTEXT_BANDS].sort());
+    for (const contextPercentage of Object.values(percents)) {
+      mounted.push(mount(ComposerStatusStrip, { props: { stats: { ...STATS, contextPercentage } }, global: { plugins: [i18n] }, attachTo: document.body }));
+    }
+
+    const seen: Seen = new Map();
+    collect('composerStatus', seen);
+    expectHooks('composerStatus', seen);
+    expectNoneOutside(['composerStatus']);
+    expect([...document.querySelectorAll('[data-theme-scope~="composerStatus"] [data-context-band]')].map((part) => part.getAttribute('data-part'))).toEqual(['context', 'context', 'context', 'context']);
+    for (const indicator of ['composer-compass', 'composer-background', 'composer-team']) {
+      expect(document.querySelectorAll(`[data-theme-scope~="composerStatus"] [data-testid="${indicator}"]`), indicator).toHaveLength(4);
+    }
   });
 });
 

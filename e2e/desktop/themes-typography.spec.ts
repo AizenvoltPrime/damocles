@@ -118,6 +118,39 @@ test('density 0.85 keeps every control in the shell and the chat at least 1.5rem
   }
 });
 
+// The strip's box clips at its padding box widened by its clip margin; each control's focus ring must lie inside that, and the
+// dock's gap must keep the clip margin's band off the items above and below.
+test('the status strip\'s box holds every control\'s focus ring at the densest and loosest style, and the dock\'s gap clears its clip margin', async ({ home, launch }) => {
+  useTheme(home, theme({ density: 0.85, lineHeight: 1.4 }));
+  const { app } = await launch();
+  const tab = await activeChat(app);
+  await expect(chatInput(tab)).toBeVisible();
+  for (const style of [{ density: 0.85, lineHeight: 1.4 }, { density: 1.15, lineHeight: 0.9 }, { density: 0.9, lineHeight: 1 }]) {
+    writeTheme(home, ID, theme(style));
+    await expect.poll(() => cssToken(tab, '--d-density')).toBe(String(style.density));
+    await expect.poll(() => cssToken(tab, '--d-line-scale')).toBe(String(style.lineHeight));
+    const fit = await tab.getByTestId('composer-status-box').evaluate((box) => {
+      const margin = Number.parseFloat(getComputedStyle(box).overflowClipMargin);
+      const outer = box.getBoundingClientRect();
+      const controls = [...box.querySelectorAll<HTMLElement>('button')].filter((control) => control.getBoundingClientRect().height > 0);
+      const outside = controls.map((control) => {
+        control.focus({ focusVisible: true } as FocusOptions);
+        const style = getComputedStyle(control);
+        const extent = Number.parseFloat(style.outlineWidth) + Math.max(0, Number.parseFloat(style.outlineOffset));
+        const rect = control.getBoundingClientRect();
+        control.blur();
+        return Math.max(outer.top - (rect.top - extent), (rect.bottom + extent) - outer.bottom, outer.left - (rect.left - extent), (rect.right + extent) - outer.right, 0);
+      });
+      return { margin, controls: controls.length, outside: Math.max(...outside), gap: Number.parseFloat(getComputedStyle(box.parentElement!).rowGap) };
+    });
+    const label = JSON.stringify(style);
+    // the context menu's button and the session log's at least, so the check measures something
+    expect(fit.controls, label).toBeGreaterThanOrEqual(2);
+    expect(fit.outside, label).toBeLessThanOrEqual(fit.margin);
+    expect(fit.gap, label).toBeGreaterThan(fit.margin);
+  }
+});
+
 test('a bundled font loads as dt-<sha8>-<name> from its blob, never shadows a built-in family, and trusted UI keeps Damocles\' fonts', async ({ home, launch }) => {
   const sha = storeBlob(home, fs.readFileSync(FONT_FILE));
   const family = `dt-${sha.slice(0, 8)}-Geist Variable`;

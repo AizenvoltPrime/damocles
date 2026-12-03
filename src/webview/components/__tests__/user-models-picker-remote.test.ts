@@ -54,7 +54,7 @@ window.damoclesBridge = {
   },
   allowYolo: async () => false,
   queueAction: () => undefined,
-  setModalOpen: () => undefined,
+  setModalLayers: () => undefined,
 };
 
 const { default: ModelEffortPopover } = await import('../composer/ModelEffortPopover.vue');

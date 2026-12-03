@@ -3,6 +3,15 @@ import type { HostColor } from './host-colors';
 import type { AppOutdated, HostUpdate } from './host-update';
 import type { HostActionResult } from './connect-failure';
 
+/** A chat page's modal layers: whether one is open, and how many scrims show at the page's edge (none under an opaque cover). */
+export interface ModalLayers {
+  readonly open: boolean;
+  readonly scrims: number;
+}
+export const NO_MODAL_LAYERS: ModalLayers = Object.freeze({ open: false, scrims: 0 });
+// The most scrims a report may name, far above any real overlay stack; main drops a report past it as malformed.
+export const MAX_MODAL_SCRIMS = 64;
+
 export interface BridgeHost {
   readonly hostId: string;
   readonly name: string;
@@ -63,6 +72,7 @@ export interface DamoclesBridge {
   // onHostNames hears it, and again after a host is added, renamed, recolored, forgotten, removed or found too new for this app
   getHostNames(): Readonly<Record<string, BridgeHostName>> | undefined;
   onHostNames(listener: (hostNames: Readonly<Record<string, BridgeHostName>>) => void): () => void;
-  // a chat page opened its first modal layer or closed its last; the shell's chat gutter, beside the page, shows a scrim meanwhile
-  setModalOpen(open: boolean): void;
+  // a chat page's modal layers changed; the shell's chat gutter, beside the page, takes no input while one is open and shows
+  // one scrim for each the page paints
+  setModalLayers(layers: ModalLayers): void;
 }

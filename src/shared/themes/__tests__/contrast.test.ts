@@ -73,6 +73,11 @@ describe.each(LOOK_KINDS)('checkPalette on the %s palette', (kind) => {
     expect(formatHex(tint)).toBe(formatHex(expected));
   });
 
+  it('checks the status strip\'s label color on the hover surface its Compass and background-task pills paint', () => {
+    const issues = checkPalette({ ...builtin, '--d-status-text': builtin['--d-hover']! }, kind);
+    expect(issues.filter((issue) => issue.fg === '--d-status-text').map((issue) => `${issue.rule} ${issue.bg}`)).toContain('hover-text --d-hover');
+  });
+
   it('describes an issue with its ratio and need', () => {
     const issue = checkPalette({ ...builtin, '--d-muted': builtin['--d-bg']! }, kind).find((i) => i.fg === ('--d-muted' as TokenName))!;
     expect(describeIssue(issue)).toMatch(/^--d-muted on --d-\w+: 1\.\d\d \(needs 4\.5\)$/);

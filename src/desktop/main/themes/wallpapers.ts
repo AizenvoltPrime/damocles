@@ -1,6 +1,6 @@
 // Which wallpapers the window draws and how (docs/invariants.md "Desktop themes"). Pure: main runs it on every input change.
 import {
-  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, panelWallpapers, protectionAlpha, readableDim, shownSet, stillUrl, stripAlpha, surfaceOpacityOf,
+  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, panelWallpapers, paneTexts, protectionAlpha, readableDim, shownSet, stillUrl, stripAlpha, surfaceOpacityOf,
   trustedSurfaceAlpha, wallpaperTokens, type FlashRecord, type ImageStats, type ShellWallpaper,
 } from '../../../shared/themes/wallpapers';
 import { AA, NON_TEXT } from '../../../shared/themes/contrast';
@@ -8,7 +8,7 @@ import { PANE_SURFACES, type ThemePalette, type TokenName } from '../../../share
 import type { Panel } from '../../../shared/themes/schema';
 import type { ShownTheme } from './appearance';
 
-// damocles.desktop.themes.wallpaperContrast: raise the dim until muted text reads at AA, or keep it and say so
+// damocles.desktop.themes.wallpaperContrast: raise the dim until the pane's plain text reads at AA, or keep it and say so
 export type WallpaperContrast = 'raiseDim' | 'warn';
 
 export interface WallpaperFlags {
@@ -30,7 +30,7 @@ export interface ShownWallpapers {
   readonly tokens: ThemePalette;
   // trusted cards' surface alpha
   readonly trustedAlpha: string;
-  // a panel whose muted text stays below AA over its image under `warn`, with its contrast
+  // a panel whose plain text (paneTexts) stays below AA over its image under `warn`, with its lowest contrast
   readonly lowContrast: ReadonlyArray<{ readonly panel: Panel; readonly ratio: number }>;
 }
 
@@ -53,8 +53,8 @@ export interface ShownWallpapersOptions {
 /**
  * The regions and tokens of the shown look's wallpapers; undefined when none shows. `url` is the blob's app:// URL; a region
  * whose asset names no size is left out, a moving one blurs at most MAX_MOVING_BLUR_PX and plays only once its flash check
- * passed or this computer's user allowed it, and its dim is raised until muted text reaches AA when `contrast` is raiseDim and
- * the image's luminance is known. The title bar's region carries the window controls' backdrop alpha: the least that keeps the
+ * passed or this computer's user allowed it, and its dim is raised until its plain text (paneTexts) reaches AA when `contrast`
+ * is raiseDim and the image's luminance is known. The title bar's region carries the window controls' backdrop alpha: the least that keeps the
  * trusted muted glyphs at 3:1 over any image at that dim, or 1 when the OS asks for reduced transparency.
  */
 export function shownWallpapers(
@@ -67,18 +67,18 @@ export function shownWallpapers(
 ): ShownWallpapers | undefined {
   if (wallpapersOff(shown, flags) !== undefined) return undefined;
   const lowContrast: { panel: Panel; ratio: number }[] = [];
-  const muted = palette['--d-muted'];
   const regions = panelWallpapers(shownSet(shown.look, setIndex)).flatMap((wallpaper): ShellWallpaper[] => {
     const asset = shown.assets?.[wallpaper.asset];
     if (!isWallpaperAsset(asset) || asset?.width === undefined || asset.height === undefined) return [];
     const moving = isMoving(asset.kind) ? { kind: asset.kind, still: stillUrl(wallpaper.asset), playable: flashPlayable(flash(wallpaper.asset)) } : undefined;
     const image = stats(wallpaper.asset);
     const paneColor = palette[PANE_SURFACES[wallpaper.panel]]?.slice(0, 7);
+    const texts = paneTexts(palette, wallpaper.panel);
     let dim = wallpaper.dim;
-    if (image && muted && paneColor) {
-      if (flags.contrast === 'raiseDim') dim = readableDim(muted, paneColor, dim, image);
+    if (image && paneColor && texts.length > 0) {
+      if (flags.contrast === 'raiseDim') dim = readableDim(texts, paneColor, dim, image);
       else {
-        const ratio = contrastOverImage(muted, paneColor, dim, image);
+        const ratio = contrastOverImage(texts, paneColor, dim, image);
         if (ratio < AA) lowContrast.push({ panel: wallpaper.panel, ratio });
       }
     }

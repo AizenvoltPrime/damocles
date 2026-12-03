@@ -9,6 +9,7 @@ import type { AuthorityKind } from '../../shared/project-location';
 import type { HostLatency, HostReconnect, HostRemoved } from '../../shared/host-connection';
 import type { HostColor } from '../../shared/host-colors';
 import type { HostUpdate } from '../../shared/host-update';
+import type { ModalLayers } from '../../shared/damocles-bridge';
 import type { JourneyStep, JourneyStepResult, TweaksDeclaration } from '../../shared/types/design';
 import type { MarkupJsonInput } from '../../shared/design-markup';
 import type { SearchFileKey, SearchFileResult, SearchQuery, SearchRange, SearchSortOrder } from '../../shared/text-search';
@@ -1884,8 +1885,8 @@ export interface ShellState {
   // a chat view covers the chat slot: the selected chat, or another project's kept while the project's core opens its own;
   // false while none is selected or the kept one is withheld (keptChatWithheld), and the slot shows the shell's placeholder
   readonly chatViewShown: boolean;
-  // the shown chat view's page shows a modal layer, whose scrim the chat slot's gutter continues
-  readonly chatModal: boolean;
+  // the shown chat view's page's modal layers, whose scrims the chat slot's gutter continues; none while no view shows
+  readonly chatModal: ModalLayers;
   // the breadcrumb's chat; title is absent until main has read it, and '' for a chat with no title yet; design as its chat list row has it
   readonly selectedChat?: { readonly id: string; readonly title?: string; readonly status: ChatStatus; readonly design?: ShellChat['design'] };
   // by project key, every project of the list (D31)

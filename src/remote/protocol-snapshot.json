@@ -8893,6 +8893,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -8913,6 +8914,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -9253,6 +9255,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -10499,6 +10505,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -10519,6 +10526,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -10859,6 +10867,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -12002,6 +12014,7 @@
               "optional": true,
               "type": {
                "union": [
+                "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
                 "\"terminalChrome\"",
@@ -12466,6 +12479,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -13901,6 +13918,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -14371,6 +14389,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -14598,6 +14617,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -15892,6 +15915,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -16366,6 +16390,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -17216,6 +17241,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -19137,6 +19166,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -19611,6 +19641,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -20461,6 +20492,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -34555,6 +34590,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -34575,6 +34611,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -34915,6 +34952,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -36193,6 +36234,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -36213,6 +36255,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -36553,6 +36596,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -39333,6 +39380,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -39353,6 +39401,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -39693,6 +39742,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -40935,6 +40988,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -40955,6 +41009,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -41295,6 +41350,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -42449,6 +42508,7 @@
               "optional": true,
               "type": {
                "union": [
+                "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
                 "\"terminalChrome\"",
@@ -43077,6 +43137,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -43547,6 +43608,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -43774,6 +43836,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -45068,6 +45134,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -45542,6 +45609,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -46392,6 +46460,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -48313,6 +48385,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -48787,6 +48860,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -49637,6 +49711,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -52234,6 +52312,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
                           "\"terminalChrome\"",
@@ -52254,6 +52333,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
                       "\"terminalChrome\"",
@@ -52594,6 +52674,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "composerStatus": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "editorChrome": {
                       "optional": true,
                       "type": "string"
@@ -58179,6 +58263,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
                         "\"terminalChrome\"",
@@ -58199,6 +58284,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
                     "\"terminalChrome\"",
@@ -58575,6 +58661,10 @@
                  "optional": true,
                  "type": {
                   "object": {
+                   "composerStatus": {
+                    "optional": true,
+                    "type": "string"
+                   },
                    "editorChrome": {
                     "optional": true,
                     "type": "string"
@@ -62082,6 +62172,7 @@
                    "optional": false,
                    "type": {
                     "union": [
+                     "\"composerStatus\"",
                      "\"editorChrome\"",
                      "\"sidebar\"",
                      "\"terminalChrome\"",
@@ -62102,6 +62193,7 @@
                "optional": false,
                "type": {
                 "union": [
+                 "\"composerStatus\"",
                  "\"editorChrome\"",
                  "\"sidebar\"",
                  "\"terminalChrome\"",
@@ -62541,6 +62633,10 @@
               "optional": true,
               "type": {
                "object": {
+                "composerStatus": {
+                 "optional": true,
+                 "type": "string"
+                },
                 "editorChrome": {
                  "optional": true,
                  "type": "string"
@@ -94465,6 +94561,7 @@
              "optional": false,
              "type": {
               "union": [
+               "\"composerStatus\"",
                "\"editorChrome\"",
                "\"sidebar\"",
                "\"terminalChrome\"",
@@ -94935,6 +95032,7 @@
            "optional": false,
            "type": {
             "union": [
+             "\"composerStatus\"",
              "\"editorChrome\"",
              "\"sidebar\"",
              "\"terminalChrome\"",
@@ -95356,6 +95454,10 @@
           "optional": true,
           "type": {
            "object": {
+            "composerStatus": {
+             "optional": true,
+             "type": "string"
+            },
             "editorChrome": {
              "optional": true,
              "type": "string"
@@ -96818,6 +96920,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
                     "\"terminalChrome\"",
@@ -96838,6 +96941,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
                 "\"terminalChrome\"",
@@ -97277,6 +97381,10 @@
              "optional": true,
              "type": {
               "object": {
+               "composerStatus": {
+                "optional": true,
+                "type": "string"
+               },
                "editorChrome": {
                 "optional": true,
                 "type": "string"
@@ -98933,6 +99041,10 @@
                "optional": true,
                "type": {
                 "object": {
+                 "composerStatus": {
+                  "optional": true,
+                  "type": "string"
+                 },
                  "editorChrome": {
                   "optional": true,
                   "type": "string"
@@ -106080,6 +106192,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
                     "\"terminalChrome\"",
@@ -106100,6 +106213,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
                 "\"terminalChrome\"",
@@ -106539,6 +106653,10 @@
              "optional": true,
              "type": {
               "object": {
+               "composerStatus": {
+                "optional": true,
+                "type": "string"
+               },
                "editorChrome": {
                 "optional": true,
                 "type": "string"

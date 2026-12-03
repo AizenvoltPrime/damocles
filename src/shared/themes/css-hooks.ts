@@ -18,7 +18,11 @@ const AVATAR_HOOKS: readonly CssHook[] = [
 ];
 
 // Must match CSS_REGIONS in schema.ts (css-hooks.test.ts).
-export type CssHookRegion = 'transcript' | 'sidebar' | 'titlebar' | 'editorChrome' | 'terminalChrome';
+export type CssHookRegion = 'transcript' | 'sidebar' | 'titlebar' | 'editorChrome' | 'terminalChrome' | 'composerStatus';
+
+// ComposerStatusStrip.vue's context ring bands, from the auto-compact trigger (contextWarningBands).
+export const CONTEXT_BANDS = ['ok', 'warning', 'soft', 'critical'] as const;
+export type ContextBand = (typeof CONTEXT_BANDS)[number];
 
 export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
   transcript: [
@@ -57,5 +61,13 @@ export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
     { selector: '[data-terminal-row]', values: [], meaning: 'On each row of the terminal list.' },
     { selector: '[data-active]', values: [], meaning: 'On the active terminal\'s row.' },
     { selector: '[data-status]', values: ['starting', 'running', 'exited', 'reconnecting', 'notResponding'], meaning: 'On a terminal row: the terminal\'s state.' },
+  ],
+  composerStatus: [
+    {
+      selector: '[data-part]',
+      values: ['context', 'tokens', 'cache', 'turns', 'cost', 'log'],
+      meaning: '`context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat\'s cost) and `log` (the button that opens the chat\'s log).',
+    },
+    { selector: '[data-context-band]', values: [...CONTEXT_BANDS], meaning: 'On the `context` part: `ok`, then `warning`, `soft` and `critical` as the context fills toward the auto-compact point.' },
   ],
 };

@@ -251,7 +251,7 @@ export interface RenderAppearance {
   readonly trustedCss: string;
   // sanitized custom CSS for sidebar, editorChrome, terminalChrome and titlebar
   readonly shellCss?: string;
-  // sanitized custom CSS for transcript
+  // sanitized custom CSS for transcript and composerStatus
   readonly chatCss?: string;
   // a moving wallpaper is already its still: url is the still and there is no `moving`
   readonly wallpapers?: readonly ShellWallpaper[];

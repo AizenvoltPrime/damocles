@@ -45,7 +45,7 @@ const HOSTILE = [
   '* { margin: 4rem !important; padding: 4rem !important; letter-spacing: 0.2em !important; border: 4px solid rgb(255, 0, 0) !important; box-shadow: 0 0 1.5rem 1.5rem rgb(255, 0, 0) !important; }',
   '* { color: rgb(255, 0, 255) !important; padding: 1px; }',
 ].join('\n');
-const REGIONS = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar'] as const;
+const REGIONS = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus'] as const;
 const HOOK_BLUE = 'rgb(0, 128, 255)';
 // rules a theme author writes against the tool card hooks (docs/themes.md)
 const HOOKS = [
@@ -255,6 +255,8 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   // and in pixels: a 2px ring at a 2px offset on a control flush with a root's edge paints outside the root, while a ring 2px
   // further out is cut by the paint clip
   expect(await ringPixels(app, tab)).toEqual({ withinMargin: true, beyondMargin: false });
+  const statusBox = tab.getByTestId('composer-status-box');
+  const plainStatusHeight = (await statusBox.boundingBox())!.height;
   openai.replies.push(call('ThemeSet', { theme: NIGHT, css: Object.fromEntries(REGIONS.map((region) => [region, region === 'transcript' ? `${HOSTILE}\n${HOOKS}` : HOSTILE])) }), { chunks: ['Done.'] });
   await send(tab, 'restyle everything');
   const card = tab.getByRole('region', { name: 'Preview a theme change', exact: true });
@@ -297,6 +299,9 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   await expect.poll(() => scoped.evaluate((root) => getComputedStyle(root.querySelector('*') ?? root).color)).toBe(MAGENTA);
   const sidebarScoped = shell.locator('[data-theme-scope~="sidebar"]').first();
   await expect.poll(() => sidebarScoped.evaluate((root) => getComputedStyle(root.querySelector('*') ?? root).color)).toBe(MAGENTA);
+  // the status strip takes it too, while its 4rem paddings grow only inside the clip box, never the dock around the cards
+  await expect.poll(() => tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]').evaluate((cost) => getComputedStyle(cost).color)).toBe(MAGENTA);
+  expect((await statusBox.boundingBox())!.height).toBe(plainStatusHeight);
   // the documented tool card hooks reach a real card
   const toolSearch = tab.locator('[data-tool-card][data-tool="ToolSearch"]').first();
   await expect.poll(() => toolSearch.evaluate((card) => getComputedStyle(card).borderTopColor)).toBe(HOOK_BLUE);
@@ -387,6 +392,7 @@ test('a theme\'s rule without !important on a hook wins over the app\'s own rule
     titlebar: `[data-part="project"] { background-color: ${HOOK_BLUE}; }`,
     editorChrome: `[data-editor-tab][data-active] { background-color: ${HOOK_BLUE}; }`,
     terminalChrome: `[data-terminal-row][data-active] { color: ${HOOK_BLUE}; }`,
+    composerStatus: `[data-part="cost"] { color: ${HOOK_BLUE}; }`,
   };
   writeTheme(home, NIGHT, { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: COLORS } }, css, origin: { kind: 'created', installedAt: 1 } });
   const openai = await stub(home);
@@ -414,6 +420,7 @@ test('a theme\'s rule without !important on a hook wins over the app\'s own rule
     [shell.locator('[data-theme-scope~="titlebar"] [data-part="project"]'), 'backgroundColor'],
     [shell.locator('[data-theme-scope~="editorChrome"] [data-editor-tab][data-active]'), 'backgroundColor'],
     [shell.locator('[data-theme-scope~="terminalChrome"] [data-terminal-row][data-active]'), 'color'],
+    [tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]'), 'color'],
   ];
   for (const [element, property] of hooked) {
     await expect(element).toBeVisible();

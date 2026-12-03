@@ -34,7 +34,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
 const { t } = useI18n()
 
 // A layer of the overlay stack while open, so it paints above the overlay it was opened from and below one opened over it.
-const zIndex = useDialogLayer(useTemplateRef<ComponentPublicInstance>("content"))
+const zIndex = useDialogLayer(useTemplateRef<ComponentPublicInstance>("content"), () => (props.scrim ? "scrim" : "none"))
 // reka's own exit keeps a closing dialog its highest dismissable layer, so the dialog beneath would not hear Escape until the
 // exit ends; unmounted at once, the content leaves reka's layers and its element plays the exit in the Transition
 const dialog = injectDialogRootContext()

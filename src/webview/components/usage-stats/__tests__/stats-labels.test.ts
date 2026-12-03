@@ -28,7 +28,7 @@ window.damoclesBridge = {
   onConnection: () => () => undefined,
   allowYolo: async () => false,
   queueAction: () => undefined,
-  setModalOpen: () => undefined,
+  setModalLayers: () => undefined,
 };
 
 const { useStatsLabels } = await import('../stats-labels');

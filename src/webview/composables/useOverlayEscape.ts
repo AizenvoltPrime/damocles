@@ -7,16 +7,23 @@ import {
   onScopeDispose,
   provide,
   shallowRef,
+  toValue,
   watch,
   type ComponentPublicInstance,
   type ComputedRef,
   type InjectionKey,
+  type MaybeRefOrGetter,
   type ShallowRef,
 } from 'vue';
+import type { ModalLayers } from '@shared/damocles-bridge';
+
+/** What a layer paints over the page under it: the page scrim (--d-scrim), nothing outside its own panel, or an opaque cover. */
+export type OverlayPaint = 'scrim' | 'none' | 'cover';
 
 interface EscapeEntry {
   readonly onClose: () => void;
   readonly modal: boolean;
+  readonly paint: MaybeRefOrGetter<OverlayPaint>;
   readonly root: (() => HTMLElement | null) | undefined;
 }
 
@@ -62,12 +69,28 @@ export function openOverlayCount(): number {
   return stack.value.length;
 }
 
+// The scrims the page shows at its edge: the stack is in paint order, and an opaque cover hides every layer under it.
+function shownScrims(entries: readonly EscapeEntry[]): number {
+  let count = 0;
+  for (const entry of entries) {
+    const paint = toValue(entry.paint);
+    if (paint === 'cover') count = 0;
+    else if (paint === 'scrim') count += 1;
+  }
+  return count;
+}
+
 /**
- * Calls `report` now and each time the page goes from no overlay to one or back. Every stack entry is a modal layer over the
- * whole page, so the desktop shell dims the chat gutter beside the page with it. Call once per page, from its root component.
+ * Calls `report` now and each time the page's modal layers change: whether one is open, and how many scrims show at the
+ * page's edge. Every stack entry is a modal layer over the whole page, so the desktop shell's chat gutter beside the page
+ * takes no input while one is open and stacks the same scrims. Call once per page, from its root component.
  */
-export function reportOverlayOpen(report: (open: boolean) => void): void {
-  watch(() => stack.value.length > 0, report, { immediate: true });
+export function reportModalLayers(report: (layers: ModalLayers) => void): void {
+  watch(
+    [() => stack.value.length > 0, () => shownScrims(stack.value)],
+    ([open, scrims]) => report({ open, scrims }),
+    { immediate: true },
+  );
 }
 
 /** The root element of the top overlay that registered one, where focus goes back when the control that opened a closing overlay is gone. */
@@ -86,6 +109,8 @@ export interface OverlayOptions {
   readonly active?: () => boolean;
   /** The overlay's root element, which takes focus when an overlay opened over it closes after its opener went away. */
   readonly root?: () => HTMLElement | null;
+  /** What the layer paints over the page under it; 'scrim' when unset. */
+  readonly paint?: MaybeRefOrGetter<OverlayPaint>;
 }
 
 /**
@@ -95,7 +120,7 @@ export interface OverlayOptions {
  * sibling order in `App.vue`; a nested overlay mounts strictly after the overlay it opens over.
  */
 export function useOverlayEscape(onClose: () => void, options: OverlayOptions = {}): OverlayLayer {
-  const entry: EscapeEntry = { onClose, modal: options.modal === true, root: options.root };
+  const entry: EscapeEntry = { onClose, modal: options.modal === true, paint: options.paint ?? 'scrim', root: options.root };
 
   // A dialog playing its exit keeps the layer it had while open, or it would drop behind the overlay it was opened over.
   let exitZIndex = BASE_Z_INDEX;
@@ -153,12 +178,13 @@ export function markClosed(element: Element): void {
 
 /**
  * A reka modal dialog's layer of the stack (`ui/alert-dialog`, `ui/dialog` content), held while the dialog is open, so an
- * overlay opened over it paints above it and takes Escape. `content` is the reka content component.
+ * overlay opened over it paints above it and takes Escape. `content` is the reka content component; `paint` is what the
+ * dialog draws behind its content.
  */
-export function useDialogLayer(content: Readonly<ShallowRef<ComponentPublicInstance | null>>): ComputedRef<number> {
+export function useDialogLayer(content: Readonly<ShallowRef<ComponentPublicInstance | null>>, paint: MaybeRefOrGetter<OverlayPaint> = 'scrim'): ComputedRef<number> {
   const dialog = injectDialogRootContext();
   // The stack reads the root only while the dialog is open, when reka renders its content element.
   const root = (): HTMLElement | null => (content.value?.$el as HTMLElement | undefined) ?? null;
   // reka's own dismissable layer takes Escape, which the stack leaves to an open dialog.
-  return useOverlayEscape(() => undefined, { active: () => dialog.open.value, root }).zIndex;
+  return useOverlayEscape(() => undefined, { active: () => dialog.open.value, root, paint }).zIndex;
 }

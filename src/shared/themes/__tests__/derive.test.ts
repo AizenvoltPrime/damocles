@@ -7,7 +7,7 @@ import { deriveLook, deriveLookDetails } from '../derive';
 import { paletteCss } from '../palette-css';
 import type { LookColors } from '../schema';
 import {
-  FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
+  FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
   type LookKind, type ThemePalette, type TokenName,
 } from '../tokens';
 
@@ -128,6 +128,19 @@ describe('deriveLook', () => {
     expect(derived['--d-text']).toBe(BUILTIN_PALETTES.dark['--d-text']);
     expect(derived['--d-safety-danger']).toBe(BUILTIN_PALETTES.dark['--d-safety-danger']);
     expect(derived['--d-font']).toBe(BUILTIN_PALETTES.dark['--d-font']);
+  });
+
+  it('keeps each status strip token on the token it follows, overridden or not, until the theme sets the status token itself', () => {
+    const colors = BUILTIN_THEME.looks.dark!.colors;
+    const plain = deriveLookDetails(colors, 'dark');
+    for (const [token, source] of Object.entries(STATUS_TOKENS)) expect(plain.palette[token as TokenName], token).toBe(plain.palette[source]);
+    const { derived, palette } = deriveLookDetails(colors, 'dark', { '--d-muted': '#abcdef', '--d-text': '#fafafa', '--d-status-cache': '#00ccff' });
+    expect(palette['--d-status-text']).toBe('#abcdef');
+    expect(palette['--d-status-value']).toBe('#fafafa');
+    expect(palette['--d-status-cache']).toBe('#00ccff');
+    // what the theme's 8 colors give before any override
+    expect(derived['--d-status-text']).toBe(plain.palette['--d-muted']);
+    expect(derived['--d-status-cache']).toBe(plain.palette['--d-info']);
   });
 
   it.each(LOOK_KINDS)('writes the built-in and derived %s palettes as CSS, and refuses a value that could break out of it', (kind) => {

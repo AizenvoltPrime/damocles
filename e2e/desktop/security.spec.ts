@@ -76,7 +76,8 @@ test.describe('renderer security at runtime', () => {
     // calls into main are postMessage, setState, the init read, and hostAction and queueAction, which main takes only from a
     // remote chat, allowYolo, which main takes only from a remote chat page on a user gesture, connectHost, which main takes
     // only from a chat page on a user gesture and for a host one of this computer's models is located on, and answers with how
-    // the attempt ended, and setModalOpen, a boolean main takes only from a chat page's own frame (views.ts); the getters and
+    // the attempt ended, and setModalLayers, whether a layer is open and how many scrims show, which main takes only from a
+    // chat page's own frame (views.ts); the getters and
     // on* listeners only read what main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
@@ -93,7 +94,7 @@ test.describe('renderer security at runtime', () => {
       'onMessage',
       'postMessage',
       'queueAction',
-      'setModalOpen',
+      'setModalLayers',
       'setState',
     ]);
 
@@ -328,16 +329,16 @@ test.describe('renderer security at runtime', () => {
         const sender = all.find((w) => w.getURL() === from);
         if (!target || !sender) throw new Error('views not found');
         const event = { sender, senderFrame: sender.mainFrame, processId: sender.getProcessId(), frameId: sender.mainFrame.routingId, returnValue: undefined, reply: () => {} };
-        target.ipc.emit('damocles:panel:modal', event, true);
+        target.ipc.emit('damocles:panel:modal', event, { open: true, scrims: 1 });
       }, { targetId: chatId, from: fromUrl });
       await expect.poll(() => desktop.output()).toContain(`[views] panel ${chatId}: rejected damocles:panel:modal from "${fromUrl}"`);
-      expect((await shellState(app)).chatModal).toBe(false);
+      expect((await shellState(app)).chatModal).toEqual({ open: false, scrims: 0 });
     }
     // the same report from the chat page itself is taken, so the refusals above are the sender check's
-    await chat.evaluate(() => window.damoclesBridge!.setModalOpen(true));
-    await expect.poll(async () => (await shellState(app)).chatModal).toBe(true);
-    await chat.evaluate(() => window.damoclesBridge!.setModalOpen(false));
-    await expect.poll(async () => (await shellState(app)).chatModal).toBe(false);
+    await chat.evaluate(() => window.damoclesBridge!.setModalLayers({ open: true, scrims: 1 }));
+    await expect.poll(async () => (await shellState(app)).chatModal).toEqual({ open: true, scrims: 1 });
+    await chat.evaluate(() => window.damoclesBridge!.setModalLayers({ open: false, scrims: 0 }));
+    await expect.poll(async () => (await shellState(app)).chatModal).toEqual({ open: false, scrims: 0 });
   });
 
   test('the overlay page has only its own bridge, and its channels refuse every other view', async ({ launch }) => {

@@ -31,7 +31,7 @@ beforeEach(() => {
       return () => undefined;
     },
     allowYolo: async () => false,
-    setModalOpen: () => undefined,
+    setModalLayers: () => undefined,
     queueAction: (action) => void actions.push(action),
   };
 });

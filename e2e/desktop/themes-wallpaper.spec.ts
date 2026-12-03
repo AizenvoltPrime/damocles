@@ -11,7 +11,7 @@ import { openInEditor, toggleTerminal } from './support/editor';
 import { answerOpenDialog, clickMenu } from './support/ui';
 import { alpha, cssToken, HOOKS, openThemeEditor, pinNativeTheme, skipWithoutGpuCompositing, storeBlob, themeDir, windowShowsWallpapers, writeTheme } from './support/themes';
 import { png } from '../../src/shared/themes/testing/image-fixtures';
-import { contrastOverImage, type ImageStats } from '../../src/shared/themes/wallpapers';
+import { contrastOverImage, PANE_TEXT, type ImageStats } from '../../src/shared/themes/wallpapers';
 
 // Still wallpapers (docs/invariants.md "Desktop themes"): one layer under the shell's panes, regions measured from the panes in
 // the frame they change, a see-through chat view only while the chat panel has a wallpaper, transparent Monaco and xterm only
@@ -312,7 +312,7 @@ test('pane headers and toolbars show the wallpaper, and active tabs keep the sur
   for (const [page, selector] of clear) await expect.poll(async () => alpha(await background(page, selector)), { message: selector }).toBe(1);
 });
 
-test('raiseDim dims the image until muted text reads at 4.5:1 over its luminance percentiles; warn keeps the dim', async ({ home, launch }) => {
+test('raiseDim dims the image until the chat\'s plain text reads at 4.5:1 over its luminance percentiles; warn keeps the dim', async ({ home, launch }) => {
   const image = DAWN();
   useWallpaper(home, image, span(image.sha, 0));
   const { app } = await launch(HOOKS);
@@ -324,13 +324,13 @@ test('raiseDim dims the image until muted text reads at 4.5:1 over its luminance
   await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
   expect(fs.existsSync(path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'thumb-480.webp'))).toBe(true);
   const stats = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as ImageStats;
-  const muted = await cssToken(tab, '--d-muted');
+  const texts = await Promise.all(PANE_TEXT.chat.map((token) => cssToken(tab, token)));
   const bg = await cssToken(tab, '--d-bg');
-  expect(contrastOverImage(muted, bg, 0, stats)).toBeLessThan(4.5);
+  expect(contrastOverImage(texts, bg, 0, stats)).toBeLessThan(4.5);
   await expect.poll(async () => (await shellState(app)).wallpapers?.find((region) => region.panel === 'chat')?.dim ?? 0, { timeout: 15_000 }).toBeGreaterThan(0);
   const chat = (await shellState(app)).wallpapers!.find((region) => region.panel === 'chat')!;
-  expect(contrastOverImage(muted, bg, chat.dim, stats)).toBeGreaterThanOrEqual(4.5);
-  expect(contrastOverImage(muted, bg, chat.dim - 0.01, stats)).toBeLessThan(4.5);
+  expect(contrastOverImage(texts, bg, chat.dim, stats)).toBeGreaterThanOrEqual(4.5);
+  expect(contrastOverImage(texts, bg, chat.dim - 0.01, stats)).toBeLessThan(4.5);
 
   writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID, 'damocles.desktop.themes.wallpaperContrast': 'warn' });
   await expect.poll(async () => (await shellState(app)).wallpapers?.find((region) => region.panel === 'chat')?.dim).toBe(0);

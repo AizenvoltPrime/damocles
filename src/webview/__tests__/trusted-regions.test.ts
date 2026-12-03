@@ -483,6 +483,20 @@ describe('the chat page', () => {
     expect(frame.contains(toaster)).toBe(true);
     expect(frame.contains(document.querySelector('[data-testid="chat-dock"]'))).toBe(false);
   });
+
+  // A shadow's blur reaches its blur radius past the offset box; a clipping box closer than that cuts the glow in a hard line.
+  it("keeps the jump-to-latest button's glow inside the box that clips it, in the transcript and in an overlay", () => {
+    const glow = /shadow-\[0_([\d.]+)rem_([\d.]+)rem_color-mix/.exec(readFileSync(join(WEBVIEW, 'components/JumpToLatestButton.vue'), 'utf8'));
+    expect(glow).not.toBeNull();
+    const [offsetY, blur] = [Number(glow![1]), Number(glow![2])];
+    for (const parent of ['App.vue', 'components/OverlayShell.vue']) {
+      const classes = /<JumpToLatestButton[^>]*?\sclass="([^"]*)"/.exec(readFileSync(join(WEBVIEW, parent), 'utf8'))?.[1] ?? '';
+      // a Tailwind spacing step is 0.25rem
+      const inset = (side: string): number => Number(new RegExp(`(?:^| )${side}-([\\d.]+)(?: |$)`).exec(classes)?.[1] ?? Number.NaN) * 0.25;
+      expect(offsetY + blur, parent).toBeLessThanOrEqual(inset('bottom'));
+      expect(blur, parent).toBeLessThanOrEqual(inset('inset-e'));
+    }
+  });
 });
 
 // IntersectionObserver v2 counts a shadow over a card as covering it, and a card's shadow reaches past the gap to the next
@@ -585,6 +599,21 @@ describe('the dock', () => {
     }
     const ownShadows = [...dock.querySelectorAll('[class]')].filter((element) => element.getAttribute('class')!.includes('shadow-(--d-shadow)'));
     expect(ownShadows.map((element) => element.outerHTML.slice(0, 120))).toEqual([]);
+  });
+
+  // Theme CSS can grow only what is inside a scope root, so the strip's box, sized by its own class, keeps the dock's height.
+  it('holds the status strip\'s scope root in an unscoped clip box that is an item of the dock\'s column', async () => {
+    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
+    await flushPromises();
+    const roots = [...document.querySelectorAll<HTMLElement>('[data-theme-scope~="composerStatus"]')];
+    expect(roots).toHaveLength(1);
+    const box = roots[0]!.parentElement!;
+    expect(box.dataset.testid).toBe('composer-status-box');
+    expect([...box.classList]).toEqual(expect.arrayContaining(['status-box', 'overflow-clip']));
+    expect(box.closest('[data-theme-scope]')).toBeNull();
+    const column = box.parentElement!;
+    expect(column.closest('[data-testid="chat-dock"]')).not.toBeNull();
+    expect([...column.classList]).toEqual(expect.arrayContaining(['flex-col', 'gap-2']));
   });
 });
 

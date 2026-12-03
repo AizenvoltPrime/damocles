@@ -1,6 +1,6 @@
 import { BUILTIN_MONO_STACK, BUILTIN_UI_STACK } from './fonts';
 import type { LookColors, ThemeFile } from './schema';
-import { OVERRIDABLE_TOKENS, SEED_TONES, type LookKind, type ThemePalette, type TokenName } from './tokens';
+import { OVERRIDABLE_TOKENS, SEED_TONES, STATUS_TOKENS, type LookKind, type ThemePalette, type TokenName } from './tokens';
 
 // The built-in Damocles theme, the one source of the built-in palettes (src/desktop/theme-palettes.ts re-exports them).
 // Text reaches WCAG AA on bg, panel, card and code, and each --d-*-text on a tint of its tone up to 22% and on hover,
@@ -59,6 +59,9 @@ const DARK: ThemePalette = {
   '--d-danger-text': '#ef7d82',
   '--d-info-text': '#8ab4ff',
   '--d-faint-text': '#939faa',
+  '--d-status-text': '#9aa7b4',
+  '--d-status-value': '#e6edf3',
+  '--d-status-cache': '#8ab4ff',
   '--d-safety-accent': '#4cc2ff',
   '--d-safety-success': '#3fcf8e',
   '--d-safety-warning': '#f0b429',
@@ -152,6 +155,9 @@ const LIGHT: ThemePalette = {
   '--d-danger-text': '#9a2b33',
   '--d-info-text': '#3952a4',
   '--d-faint-text': '#55616d',
+  '--d-status-text': '#4f5d6b',
+  '--d-status-value': '#0f1720',
+  '--d-status-cache': '#4867d2',
   '--d-safety-accent': '#0272bd',
   '--d-safety-success': '#037e51',
   '--d-safety-warning': '#9b6200',
@@ -238,8 +244,9 @@ const seeds = (palette: ThemePalette): LookColors => ({
   ...(Object.fromEntries(SEED_TONES.map((tone) => [tone, palette[`--d-${tone}-fill`]!])) as Pick<LookColors, (typeof SEED_TONES)[number]>),
 });
 
+// The status tokens stay unset, so they follow the tokens they alias, as in any theme that leaves them alone.
 const overrides = (palette: ThemePalette): Partial<Record<TokenName, string>> =>
-  Object.fromEntries(OVERRIDABLE_TOKENS.map((token) => [token, palette[token]!]));
+  Object.fromEntries(OVERRIDABLE_TOKENS.filter((token) => !Object.hasOwn(STATUS_TOKENS, token)).map((token) => [token, palette[token]!]));
 
 export const BUILTIN_THEME: ThemeFile = {
   schemaVersion: 1,

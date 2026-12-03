@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { useElementSize } from '@vueuse/core';
 import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSizes, ShellState } from '../../preload/shell-channels';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
+import { NO_MODAL_LAYERS } from '@shared/damocles-bridge';
 import { remPx } from '@/composables/useRemPx';
 import { atRootScale, GRID_SASH_REM } from '../layout';
 import { COLUMN_MIN_PX, GRID_SLOTS, gridAreas, gridTemplate, ROW_MIN_PX, slotOf, slotSizes } from './layout-model';
@@ -24,8 +25,8 @@ const ICONS = { main: 'square', side: 'panel-right', bottom: 'panel-bottom' } as
 
 const root = ref<HTMLElement | null>(null);
 const chatSlot = ref<HTMLElement | null>(null);
-// The editor's focus overlay hides the chat view, and its modal layer with it.
-const chatModal = computed(() => props.state.chatModal && props.state.chatViewShown && !props.focusOverlay);
+// The editor's focus overlay hides the chat view, and its modal layers with it.
+const chatModal = computed(() => (props.state.chatViewShown && !props.focusOverlay ? props.state.chatModal : NO_MODAL_LAYERS));
 const { width: gridWidth, height: gridHeight } = useElementSize(root);
 
 // The grid owns its sash sizes: a sash edits them here and reports them, and main's sizes replace them only when main
@@ -290,10 +291,11 @@ defineExpose({ chatSlot, root });
              header (h-11.5, header background, bottom border), so the grip sits where the editor's and terminal's do, and the
              cells under it continue the strips under that header (a design chat's design header, then the banner of a chat
              page or the slot's placeholder) across the gutter. -->
-        <!-- While the chat page shows a modal layer, the gutter takes the page's scrim and, like the page, no input. -->
+        <!-- While the chat page shows a modal layer the gutter, like the page, takes no input, and it stacks one scrim for each
+             the page paints, so a nested overlay darkens both sides of their edge alike. -->
         <div
           class="relative isolate flex w-4 shrink-0 flex-col"
-          :inert="chatModal"
+          :inert="chatModal.open"
           data-testid="chat-gutter"
         >
           <span class="flex h-11.5 shrink-0 items-center justify-center border-b border-(--d-border) bg-(--d-pane-chat-header)">
@@ -303,14 +305,15 @@ defineExpose({ chatSlot, root });
             />
           </span>
           <slot name="chatGutter" />
-          <Transition name="t-overlay">
+          <TransitionGroup name="t-overlay">
             <div
-              v-if="chatModal"
+              v-for="layer in chatModal.scrims"
+              :key="layer"
               aria-hidden="true"
               class="absolute inset-0 bg-(--d-scrim) backdrop-blur-xs"
               data-testid="chat-gutter-scrim"
             />
-          </Transition>
+          </TransitionGroup>
         </div>
         <main
           ref="chatSlot"

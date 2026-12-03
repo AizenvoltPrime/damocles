@@ -114,7 +114,7 @@ import { useMessageHandler } from "./composables/message-handler";
 import { useDoubleKeyStroke } from "./composables/useDoubleKeyStroke";
 import { useStickToBottom } from "./composables/useStickToBottom";
 import { useExpandedTool } from "./composables/useExpandedTool";
-import { hasOpenOverlay, reportOverlayOpen } from "./composables/useOverlayEscape";
+import { hasOpenOverlay, reportModalLayers } from "./composables/useOverlayEscape";
 import { useUserScopeMemory, type MemoryCreate } from "./composables/useUserScopeMemory";
 import {
   useUIStore,
@@ -164,7 +164,7 @@ const { vt } = useLocalizedText();
 initLocaleMessaging(postMessage);
 
 const desktopBridge = window.damoclesBridge;
-if (desktopBridge) reportOverlayOpen((open) => desktopBridge.setModalOpen(open));
+if (desktopBridge) reportModalLayers((layers) => desktopBridge.setModalLayers(layers));
 
 const uiStore = useUIStore();
 const connectionStore = useConnectionStore();

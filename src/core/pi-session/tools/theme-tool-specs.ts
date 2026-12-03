@@ -48,7 +48,7 @@ const SELECTION = Type.Union([Type.Literal('outline'), Type.Literal('none')], {
 
 const ASPECTS = ['16:9', '16:10', '21:9', '3:2', '4:3', '1:1', '9:16'] as const;
 
-const CSS_REGION_NAMES = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar'] as const;
+const CSS_REGION_NAMES = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus'] as const;
 const PANEL = Type.Union(['sidebar', 'chat', 'editor', 'terminal', 'titlebar'].map((panel) => Type.Literal(panel)));
 const FIT = Type.Union(['fill', 'fit', 'center', 'tile'].map((fit) => Type.Literal(fit)), { description: 'fill (default) covers the panel, fit shows the whole image, center keeps its size, tile repeats it.' });
 const IMAGE = Type.String({ minLength: 1, maxLength: 64, description: 'An asset name of this call, or the sha256 of an image the theme has.' });
@@ -155,7 +155,7 @@ const THEME_SET_PARAMETERS = Type.Object({
   css: Type.Optional(Type.Object(Object.fromEntries(CSS_REGION_NAMES.map((region) => [region, Type.Optional(Type.Union([Type.String({ maxLength: 65_536 }), Type.Null()]))])), {
     ...strict,
     description: [
-      "Custom CSS per region, replacing that region's CSS; null removes it. transcript: the chat's message and tool blocks; sidebar: the sidebar lists; editorChrome: the editor tabs and breadcrumbs; terminalChrome: the terminal list; titlebar: the title bar's brand and breadcrumb.",
+      "Custom CSS per region, replacing that region's CSS; null removes it. transcript: the chat's message and tool blocks; sidebar: the sidebar lists; editorChrome: the editor tabs and breadcrumbs; terminalChrome: the terminal list; titlebar: the title bar's brand and breadcrumb; composerStatus: the status strip above the message box (context, tokens, cache, turns, cost, the session log button).",
       'It reaches only those content blocks, never the permission and theme cards, the editor text or the terminal. Rules win over the app\'s own rules without !important; !important is needed only against an inline style and never beats the protected rules. ThemeRead about: css lists the data-* hooks each region\'s CSS may select on, such as [data-tool-card] and [data-project-row].',
       'Allowed: colors and backgrounds (gradients; data:image urls up to 16 KB), border up to 4px, border-radius up to 2rem, outline, box-shadow and text-shadow up to 1.5rem, padding and margin 0 to 4rem, gap, font-weight, font-style, font-variant, font-feature-settings, font-family (var(--d-font), var(--d-mono), the theme\'s own fonts or a generic family), letter-spacing within 0.2em, unitless line-height 1 to 2.5, text-decoration, text-transform, text-align, list-style-type, cursor, caret-color, accent-color, scrollbar-color, scrollbar-width, transitions of colors up to 300ms;',
       '@media (prefers-reduced-motion, prefers-contrast, forced-colors, hover, pointer), @supports, @container. color needs alpha at least 0.4 or var(--d-*). No other property, at-rule, url, calc() or var() fallback; 32 KB per region. The result lists what was removed.',

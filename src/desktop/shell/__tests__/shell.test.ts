@@ -507,6 +507,7 @@ describe("the chat gutter under the page's modal layer", () => {
   const TAB: ShellEditorTab = { id: 't1', kind: 'code', documentId: 'd1', title: 'a.ts', projectKey: 'p1', relativePath: 'a.ts', displayPath: '/w/alpha/a.ts', dirty: false, readOnly: false, conflict: false };
   const gutter = (wrapper: VueWrapper) => wrapper.get('[data-testid="grid-pane-chat"] [data-testid="chat-gutter"]');
   const scrim = (wrapper: VueWrapper) => wrapper.find('[data-testid="chat-gutter-scrim"]');
+  const scrims = (wrapper: VueWrapper) => wrapper.findAll('[data-testid="chat-gutter-scrim"]');
 
   function mountWith(state: ShellState) {
     const api = fakeShellApi([], { getState: vi.fn(async () => state), getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [TAB], activeTabId: TAB.id })) });
@@ -520,21 +521,38 @@ describe("the chat gutter under the page's modal layer", () => {
     expect(scrim(wrapper).exists()).toBe(false);
     expect(gutter(wrapper).attributes('inert')).toBeUndefined();
 
-    api.push({ ...STATE, chatModal: true });
+    api.push({ ...STATE, chatModal: { open: true, scrims: 1 } });
     await flushPromises();
     expect(scrim(wrapper).attributes('aria-hidden')).toBe('true');
     expect(scrim(wrapper).classes()).toEqual(expect.arrayContaining(['absolute', 'inset-0', 'bg-(--d-scrim)']));
     expect(gutter(wrapper).attributes('inert')).toBeDefined();
     expect(gutter(wrapper).find('[data-testid="pane-grip-chat"]').exists()).toBe(true);
 
-    api.push({ ...STATE, chatModal: false });
+    api.push({ ...STATE, chatModal: { open: false, scrims: 0 } });
     await flushPromises();
     expect(scrim(wrapper).exists()).toBe(false);
     expect(gutter(wrapper).attributes('inert')).toBeUndefined();
   });
 
+  // a member's overlay opens over its team's: the page paints two scrims, and a gutter painting one leaves a seam at their edge
+  it('stacks one scrim for each the page paints, and none beside an opaque cover, which still holds the grip', async () => {
+    const { api, wrapper } = mountWith({ ...STATE, chatModal: { open: true, scrims: 2 } });
+    await flushPromises();
+    expect(scrims(wrapper)).toHaveLength(2);
+    for (const layer of scrims(wrapper)) expect(layer.classes()).toEqual(expect.arrayContaining(['absolute', 'inset-0', 'bg-(--d-scrim)', 'backdrop-blur-xs']));
+
+    api.push({ ...STATE, chatModal: { open: true, scrims: 1 } });
+    await flushPromises();
+    expect(scrims(wrapper)).toHaveLength(1);
+
+    api.push({ ...STATE, chatModal: { open: true, scrims: 0 } });
+    await flushPromises();
+    expect(scrims(wrapper)).toHaveLength(0);
+    expect(gutter(wrapper).attributes('inert')).toBeDefined();
+  });
+
   it('shows no scrim while the focus overlay hides the chat view', async () => {
-    const { wrapper } = mountWith({ ...STATE, chatModal: true });
+    const { wrapper } = mountWith({ ...STATE, chatModal: { open: true, scrims: 1 } });
     await flushPromises();
     expect(scrim(wrapper).exists()).toBe(true);
     await wrapper.get('[data-testid="editor-focus-toggle"]').trigger('click');

@@ -266,24 +266,45 @@ function contrastOverRange(color: string, dark: Rgba, light: Rgba): number {
   return Math.min(contrast(color, dark), contrast(color, light));
 }
 
-/** The lowest contrast of `text` over the dimmed image, between its darker and its lighter percentile. */
-export function contrastOverImage(text: string, dimColor: string, dim: number, stats: ImageStats): number {
-  return contrastOverRange(text, dimmedBackdrop(dimColor, dim, stats.p10), dimmedBackdrop(dimColor, dim, stats.p90));
+/** The lowest contrast of any of `texts` over the dimmed image, between its darker and its lighter percentile. */
+export function contrastOverImage(texts: readonly string[], dimColor: string, dim: number, stats: ImageStats): number {
+  const [dark, light] = [dimmedBackdrop(dimColor, dim, stats.p10), dimmedBackdrop(dimColor, dim, stats.p90)];
+  return Math.min(...texts.map((text) => contrastOverRange(text, dark, light)));
 }
 
 // The step the raised dim searches in.
 const DIM_STEP = 0.01;
 
 /**
- * The least dim from `dim` up that keeps `text` at `min` over the image; at 1 the overlay is the pane's own color, which
- * the text reaches by derivation, so the search always ends.
+ * The least dim from `dim` up that keeps every one of `texts` at `min` over the image; at 1 the overlay is the pane's own
+ * color, which paneTexts' colors reach, so the search always ends.
  */
-export function readableDim(text: string, dimColor: string, dim: number, stats: ImageStats, min: number = AA): number {
+export function readableDim(texts: readonly string[], dimColor: string, dim: number, stats: ImageStats, min: number = AA): number {
   for (let step = Math.round(clamp(dim, 0, 1) / DIM_STEP); step * DIM_STEP <= 1 + 1e-9; step++) {
     const candidate = Math.round(step * DIM_STEP * 100) / 100;
-    if (contrastOverImage(text, dimColor, candidate, stats) >= min) return candidate;
+    if (contrastOverImage(texts, dimColor, candidate, stats) >= min) return candidate;
   }
   return 1;
+}
+
+// The plain text each panel draws straight on its pane, which its wallpaper's dim keeps at AA. Colored text (links, tones, the
+// status strip's cache rate) is held to AA on the plain surface only (contrastPairs).
+const PLAIN_TEXT: readonly TokenName[] = ['--d-text', '--d-muted'];
+export const PANE_TEXT: Readonly<Record<Panel, readonly TokenName[]>> = {
+  titlebar: PLAIN_TEXT,
+  sidebar: PLAIN_TEXT,
+  chat: [...PLAIN_TEXT, '--d-status-text', '--d-status-value'],
+  editor: PLAIN_TEXT,
+  terminal: PLAIN_TEXT,
+};
+
+/**
+ * The colors of `panel`'s PANE_TEXT that read at AA on its plain pane. One below AA there is the palette's contrast error
+ * (checkPalette), which no dim fixes, so it raises none.
+ */
+export function paneTexts(palette: Readonly<Record<TokenName, string>>, panel: Panel): string[] {
+  const pane = palette[PANE_SURFACES[panel]]!;
+  return PANE_TEXT[panel].map((token) => palette[token]!).filter((color) => contrast(color, pane) >= AA);
 }
 
 /** A color drawn on `fill`, which lies over the `dimColor` overlay at `dim` on a wallpaper. */

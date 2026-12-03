@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { applyHostTheme } from './apply-theme';
 import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from './panel-channels';
-import type { DamoclesBridge } from '../../shared/damocles-bridge';
+import type { DamoclesBridge, ModalLayers } from '../../shared/damocles-bridge';
 import type { HostActionResult } from '../../shared/connect-failure';
 
 // Hydrated on first use, not at preload start: main checks the sender frame's URL, which commits only after the preload has run.
@@ -155,8 +155,8 @@ const bridge: DamoclesBridge = {
     if (hydratedState) hydratedState.state = next;
     ipcRenderer.send(PANEL_CHANNELS.setState, next);
   },
-  setModalOpen: (open: boolean): void => {
-    ipcRenderer.send(PANEL_CHANNELS.modal, open === true);
+  setModalLayers: (layers: ModalLayers): void => {
+    ipcRenderer.send(PANEL_CHANNELS.modal, { open: layers.open, scrims: layers.scrims });
   },
 };
 

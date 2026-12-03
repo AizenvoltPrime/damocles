@@ -2,7 +2,7 @@
 import { formatHex, fromOklab, parseHex, quantize, toOklab } from '@shared/themes/color';
 import { AA, backdropLabel, backdropTokens, contrast, contrastPairs, NON_TEXT, type ContrastIssue } from '@shared/themes/contrast';
 import type { LookColors } from '@shared/themes/schema';
-import { ANSI_TOKENS, fillToken, onToken, SEED_TONES, SHADOW_TOKEN, SURFACE_TOKENS, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type TokenName } from '@shared/themes/tokens';
+import { ANSI_TOKENS, fillToken, onToken, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type TokenName } from '@shared/themes/tokens';
 
 export type Seed = keyof LookColors;
 export type Surface = 'background' | 'panel';
@@ -72,13 +72,14 @@ export function issueBackdrop(issue: ContrastIssue, kind: LookKind): readonly To
   return pairs.get(pairKey(issue.rule, issue.fg, issue.bg)) ?? [];
 }
 
-export type TokenGroup = 'surfaces' | 'text' | 'tones' | 'tints' | 'syntax' | 'ansi';
+export type TokenGroup = 'surfaces' | 'text' | 'tones' | 'status' | 'tints' | 'syntax' | 'ansi';
 
-/** Every overridable token of a look, in the Advanced table's six groups. */
+/** Every overridable token of a look, in the Advanced table's seven groups. */
 export const TOKEN_GROUPS: ReadonlyArray<readonly [TokenGroup, readonly TokenName[]]> = [
   ['surfaces', SURFACE_TOKENS],
   ['text', ['--d-text', '--d-muted', '--d-faint', '--d-faint-text']],
   ['tones', TONES.flatMap((tone) => [fillToken(tone), toneToken(tone), onToken(tone), toneTextToken(tone)])],
+  ['status', Object.keys(STATUS_TOKENS) as TokenName[]],
   ['tints', ['--d-accent-soft', '--d-add', '--d-del', '--d-scrim', SHADOW_TOKEN]],
   ['syntax', SYNTAX_TOKENS],
   ['ansi', ANSI_TOKENS],

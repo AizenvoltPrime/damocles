@@ -79,6 +79,15 @@ describe('the theme editor\'s token table', () => {
     expect(wrapper.get('#theme-token-d-shadow-invalid').text()).toBe('Not changed: a shadow is two to four px lengths and a #rrggbb or #rrggbbaa color.');
   });
 
+  it('shows a status token without its own override as the token it follows, that token\'s override included', async () => {
+    const wrapper = table({ '--d-muted': '#abcdef', '--d-status-value': '#fafafa' });
+    await flushPromises();
+    expect(field(wrapper, 'status-text').attributes('placeholder')).toBe('#abcdef');
+    expect(field(wrapper, 'status-cache').attributes('placeholder')).toBe(deriveLook(DARK, 'dark')['--d-info']);
+    // an overridden one names what it shows once its override goes
+    expect(field(wrapper, 'status-value').element.closest('tr')!.textContent).toContain(`derived ${deriveLook(DARK, 'dark')['--d-text']}`);
+  });
+
   it('takes a color typed with or without its #, and an emptied field as no override', async () => {
     const wrapper = table({ '--d-muted': '#9aa4b2' });
     await flushPromises();

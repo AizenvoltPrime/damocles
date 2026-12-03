@@ -27,7 +27,7 @@ window.damoclesBridge = {
   onConnection: () => () => undefined,
   allowYolo: async () => false,
   queueAction: () => undefined,
-  setModalOpen: () => undefined,
+  setModalLayers: () => undefined,
 };
 
 describe('PermissionPrompt on a remote chat whose host is renamed', () => {

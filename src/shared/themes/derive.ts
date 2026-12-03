@@ -4,7 +4,8 @@ import { AA, BACKGROUND_ANSI, backdropColor, contrast, contrastPairs, NON_TEXT, 
 import type { LookColors } from './schema';
 import {
   ANSI_TOKENS, fillToken, FONT_TOKENS, HEADER_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SURFACES, PANE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN,
-  STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type SeedTone, type ThemePalette, type Tone, type TokenName,
+  STATUS_TOKENS, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type SeedTone, type StatusToken, type ThemePalette, type Tone,
+  type TokenName,
 } from './tokens';
 
 // deriveLook: a look's 8 colors to every token of its kind (plan section 5.6). Offsets, mix ratios and alphas come
@@ -241,6 +242,8 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
   derived[SHADOW_TOKEN] = `${REFERENCES[kind].shadowGeometry} ${formatHex(withAlpha(stepped(toOklch(colorsOut.get('--d-bg')!), REFERENCES[kind].shadow), REFERENCES[kind].shadowAlpha))}`;
   const fixed: readonly TokenName[] = [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...SAFETY_TOKENS];
   for (const token of fixed) derived[token] = BUILTIN_PALETTES[kind][token]!;
+  const statusTokens = Object.entries(STATUS_TOKENS) as [StatusToken, TokenName][];
+  for (const [token, source] of statusTokens) derived[token] = derived[source]!;
 
   const palette: Record<TokenName, string> = { ...derived };
   const overridable = new Set<TokenName>(OVERRIDABLE_TOKENS);
@@ -251,6 +254,7 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
     palette[token] = lower;
     overridden.add(token);
   }
+  for (const [token, source] of statusTokens) if (!overridden.has(token)) palette[token] = palette[source]!;
   for (const out of [derived, palette]) {
     // opaque: a pane turns transparent only while it shows a wallpaper (wallpaperTokens)
     for (const [pane, token] of Object.entries(PANE_TOKENS) as [keyof typeof PANE_TOKENS, TokenName][]) out[token] = out[PANE_SURFACES[pane]]!.slice(0, 7);

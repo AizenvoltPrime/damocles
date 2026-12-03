@@ -18,10 +18,11 @@ function openFirstActive(): void {
 </script>
 
 <template>
+  <!-- Hover draws an inset ring, never a border, which would make the pill taller than the status strip's box (ComposerStatusStrip.vue). -->
   <button
     v-if="activeTeamCount > 0"
     type="button"
-    class="flex shrink-0 items-center gap-1.25 rounded-full border border-transparent bg-(--d-accent-soft) px-2 py-0.5 text-(--d-accent-text) transition-colors hover:border-(--d-accent-fill)"
+    class="flex shrink-0 items-center gap-1.25 rounded-full bg-(--d-accent-soft) px-2 py-0.5 text-(--d-accent-text) ring-1 ring-transparent ring-inset transition-[color,background-color,box-shadow] hover:ring-(--d-accent-fill)"
     data-testid="composer-team"
     @click="openFirstActive"
   >

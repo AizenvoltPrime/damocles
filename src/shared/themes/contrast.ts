@@ -1,5 +1,5 @@
 import { colorMix, over, parseHex, toLinear, TRANSPARENT, type Rgba } from './color';
-import { fillToken, onToken, safetyOnToken, safetyToken, SEED_TONES, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName } from './tokens';
+import { fillToken, onToken, safetyOnToken, safetyToken, SEED_TONES, STATUS_TOKENS, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName } from './tokens';
 
 export { colorMix, over, TRANSPARENT, type Rgba } from './color';
 
@@ -87,6 +87,10 @@ export function contrastPairs(kind: LookKind): readonly ContrastPair[] {
   const ansi = Array.from({ length: 16 }, (_, i): TokenName => `--d-ansi-${i}`).filter((token) => token !== BACKGROUND_ANSI[kind]);
   return [
     ...each('text', [...TEXT_TOKENS, ...SYNTAX_TOKENS], SURFACES.map(opaque)),
+    // The composer's status strip has no surface of its own: it sits on the chat pane's background, and its label color is
+    // also the text of the Compass and background-task pills, which paint --d-hover.
+    ...each('text', Object.keys(STATUS_TOKENS) as TokenName[], [opaque('--d-bg')]),
+    ...each('hover-text', ['--d-status-text'], [opaque('--d-hover')]),
     ...TONES.flatMap((tone) => each('on-fill', [onToken(tone)], [opaque(fillToken(tone))])),
     ...TONES.flatMap((tone) => each('tint-text', [toneTextToken(tone)], TINTED_SURFACES.map((surface) => layered(fillToken(tone), surface, MAX_TINT)))),
     ...Object.entries(TINTED_ROWS).flatMap(([row, texts]) => each('row-text', texts, TINTED_SURFACES.map((surface) => layered(row as TokenName, surface)))),

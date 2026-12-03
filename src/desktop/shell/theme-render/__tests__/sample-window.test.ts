@@ -128,6 +128,7 @@ describe('the sample window', () => {
     expect(sections.slice(0, 2)).toEqual(['sample-section-chats', 'sample-section-projects']);
 
     // a hidden pane's slot collapses, and its neighbour takes the room
+    for (const wrapper of mounted.splice(0)) wrapper.unmount();
     document.body.innerHTML = '';
     await sampleWindow({ arrangement: { ...arrangement, grid: { ...arrangement.grid, visible: { editor: true, terminal: false } } } });
     expect(document.querySelector<HTMLElement>('[data-testid="sample-pane-terminal"]')!.style.display).toBe('none');

@@ -303,7 +303,7 @@ export const DESKTOP_CONFIGURATION: Readonly<Record<string, DesktopSettingProper
     type: 'string',
     enum: WALLPAPER_CONTRAST_MODES,
     enumDescriptions: [
-      'Raise dim: a wallpaper is dimmed further until muted text over it reads at 4.5:1.',
+      'Raise dim: a wallpaper is dimmed further until plain text over it reads at 4.5:1.',
       'Warn only: the wallpaper keeps its dim and the theme editor says where text reads below 4.5:1.',
     ],
     default: 'raiseDim',

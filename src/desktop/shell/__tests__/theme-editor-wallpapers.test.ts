@@ -8,7 +8,7 @@ import { lookPalette } from '@/components/theme/theme-view';
 import { LOOK_SEEDS, type AssetMeta, type Look, type LookColors, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
 import { PANE_SURFACES } from '@shared/themes/tokens';
 import type { LookKind } from '@shared/themes/tokens';
-import { contrastOverImage, MAX_WALLPAPER_SETS, thumbUrl, type FlashRecord, type ImageStats, type WallpaperImport, type WallpaperPalette } from '@shared/themes/wallpapers';
+import { contrastOverImage, MAX_WALLPAPER_SETS, paneTexts, thumbUrl, type FlashRecord, type ImageStats, type WallpaperImport, type WallpaperPalette } from '@shared/themes/wallpapers';
 import type { DamoclesOverlayApi, ThemeEditorImageResult } from '../../preload/overlay-channels';
 import { createEditorImports, type EditorImports } from '../overlay/theme-editor/editor-imports';
 import WallpaperPanelMap from '../overlay/theme-editor/WallpaperPanelMap.vue';
@@ -253,21 +253,21 @@ describe('one image per panel', () => {
     expect(wrapper.get('[data-testid="wallpaper-flash-allowed"]').text()).toBe('Flashing is allowed for this file on this computer. Reduce motion still pauses it.');
   });
 
-  it('names how muted text reads over the image, and the dim the window raises it to', async () => {
+  it('names how plain text reads over the image, and the dim the window raises it to', async () => {
     const { wrapper } = section(theme({ wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0, blur: 0 } } }] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats: { p10: 0.2, p90: 0.95, mean: 0.6 } } } });
     await flushPromises();
-    expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toMatch(/^Muted text would read at [\d.]+:1, so the window dims this image to \d+% to keep it at 4\.5:1\.$/);
+    expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toMatch(/^Plain text would read at [\d.]+:1, so the window dims this image to \d+% to keep it at 4\.5:1\.$/);
   });
 });
 
 describe('how text reads over the image', () => {
-  // stats under which muted text over the chat surface reads at a ratio just below 4.5:1 with no dim
+  // stats under which the chat's plain text over its surface reads at a ratio just below 4.5:1 with no dim
   const justBelow = (): { stats: ImageStats; ratio: number } => {
     const palette = lookPalette(theme(), 'dark')!;
     const surface = palette[PANE_SURFACES.chat]!.slice(0, 7);
     for (let p90 = 0; p90 <= 1; p90 += 0.0005) {
       const stats = { p10: 0, p90, mean: p90 / 2 };
-      const ratio = contrastOverImage(palette['--d-muted']!, surface, 0, stats);
+      const ratio = contrastOverImage(paneTexts(palette, 'chat'), surface, 0, stats);
       if (ratio < 4.5 && ratio >= 4.45) return { stats, ratio };
     }
     throw new Error('no stats give a ratio between 4.45 and 4.5');
@@ -278,13 +278,24 @@ describe('how text reads over the image', () => {
     expect(ratio.toFixed(1)).toBe('4.5');
     const { wrapper } = section(theme({ wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0, blur: 0 } } }] }, { [SHA(1)]: still(2.5 * 1024 * 1024) }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
     await flushPromises();
-    expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toBe('Muted text reads at 4.4:1 over this image, below 4.5:1. Raise the dim, or let Text over wallpapers raise it for you.');
+    expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toBe('Plain text reads at 4.4:1 over this image, below 4.5:1. Raise the dim, or let Text over wallpapers raise it for you.');
     expect(slider(wrapper, 'Blur').attributes('aria-valuetext')).toBe('0 px');
 
     shellI18n.global.locale.value = 'el';
     await flushPromises();
     expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toContain('με αντίθεση 4,4:1 πάνω στην εικόνα, κάτω από 4,5:1.');
     expect(wrapper.text()).toContain('1920 × 1080 · 2,5 MB · στατική');
+  });
+
+  it('reads the chat\'s status strip colors a look sets weaker than muted', async () => {
+    const { stats } = justBelow();
+    const ratioOf = async (look: Partial<Look>): Promise<number> => {
+      const { wrapper } = section(theme({ ...look, wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0, blur: 0 } } }] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
+      await flushPromises();
+      return Number(/reads at ([\d.]+):1/.exec(wrapper.get('[data-testid="wallpaper-readability"]').text())![1]);
+    };
+    const faint = lookPalette(theme(), 'dark')!['--d-faint']!;
+    expect(await ratioOf({ tokens: { ...LOOK.tokens, '--d-status-value': faint } })).toBeLessThan(await ratioOf({}));
   });
 });
 

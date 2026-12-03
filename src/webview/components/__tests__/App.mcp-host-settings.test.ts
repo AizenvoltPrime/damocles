@@ -31,7 +31,7 @@ window.damoclesBridge = {
   onConnection: () => () => undefined,
   allowYolo: async () => false,
   queueAction: () => undefined,
-  setModalOpen: () => undefined,
+  setModalLayers: () => undefined,
 };
 
 let app: VueWrapper | null = null;

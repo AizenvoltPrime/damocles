@@ -15,7 +15,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const { zIndex, root, titleId } = useOverlayDialog(() => emit('close'));
+// It covers the page opaquely (bg-background, inset-0), hiding every scrim under it from the shell's chat gutter.
+const { zIndex, root, titleId } = useOverlayDialog(() => emit('close'), { paint: 'cover' });
 </script>
 
 <template>

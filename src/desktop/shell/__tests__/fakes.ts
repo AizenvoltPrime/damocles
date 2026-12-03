@@ -7,6 +7,7 @@ import type { DamoclesTerminalApi, TerminalData, TerminalPickShells, TerminalPro
 import type { ReleaseIndex, UpdateSnapshot, VersionInfo } from '../../preload/updates';
 import type { DamoclesScmApi, ScmArtifacts, ScmArtifactsChanged, ScmArtifactsRequest, ScmArtifactsResult, ScmCloneState, ScmCommitDetailsResult, ScmCommitInput, ScmHistoryResult, ScmDecorations, ScmRepoSnapshot, ScmSetInput, ScmSettings, ScmShellCommand, ScmShellState, ScmView } from '../../preload/scm-channels';
 import type { SettingsTarget } from '../../../shared/settings-sections';
+import { NO_MODAL_LAYERS } from '../../../shared/damocles-bridge';
 import type { ChooseAccountRows, CiChanged, CloneAccountsView, ClonePasteAnswer, CloneSearchAnswer, CloneStartAnswer, DamoclesForgeShellApi, ForgeChanged, JobLogUpdate } from '../../preload/forge-channels';
 import type { HostDefaultsView, RepoAccountsView } from '../../../shared/forge/bindings';
 import type { CiStatusView, CommitStatusView, JobLogView } from '../../../shared/forge/ci';
@@ -51,7 +52,7 @@ export const STATE: ShellState = {
   ],
   selected: { projectKey: 'p1', chatId: 'c1' },
   chatViewShown: true,
-  chatModal: false,
+  chatModal: NO_MODAL_LAYERS,
   selectedChat: { id: 'c1', title: 'Fix login', status: 'idle' },
   effectiveTheme: 'dark',
   layout: {

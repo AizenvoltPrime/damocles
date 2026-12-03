@@ -5,7 +5,7 @@ import { RotateCcw } from 'lucide-vue-next';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { ContrastIssue } from '@shared/themes/contrast';
-import { isValidTokenValue, SHADOW_TOKEN, type LookKind, type ThemePalette, type TokenName } from '@shared/themes/tokens';
+import { isValidTokenValue, SHADOW_TOKEN, STATUS_TOKENS, type LookKind, type StatusToken, type ThemePalette, type TokenName } from '@shared/themes/tokens';
 import { issueBackdrop, TOKEN_GROUPS } from './colors';
 import { useEditorFormat } from './format';
 
@@ -28,6 +28,8 @@ const { t } = useI18n();
 const format = useEditorFormat();
 
 const inputId = (token: TokenName): string => `theme-token-${token.slice(2)}`;
+// What the token shows without an override of its own: a status token follows its source, overridden or not.
+const unset = (token: TokenName): string => (Object.hasOwn(STATUS_TOKENS, token) ? props.shown[STATUS_TOKENS[token as StatusToken]] : props.derived[token]) ?? '';
 // The first failure each overridden token takes part in: as the text, or as a surface behind it.
 const warningOf = computed(() => {
   const out = new Map<TokenName, string>();
@@ -122,7 +124,7 @@ function leave(token: TokenName, field: HTMLInputElement): void {
             <span
               v-if="overrides[token] !== undefined"
               class="block text-10.5 text-(--d-faint-text)"
-            >{{ t('themeEditor.tokens.derived', { value: derived[token] ?? '' }) }}</span>
+            >{{ t('themeEditor.tokens.derived', { value: unset(token) }) }}</span>
           </TableHead>
           <TableCell class="px-0 py-1">
             <span
@@ -143,7 +145,7 @@ function leave(token: TokenName, field: HTMLInputElement): void {
               class="h-6.5 px-1.5 font-mono text-11"
               spellcheck="false"
               autocomplete="off"
-              :placeholder="(derived[token] ?? '').slice(0, token === SHADOW_TOKEN ? 40 : 7)"
+              :placeholder="unset(token).slice(0, token === SHADOW_TOKEN ? 40 : 7)"
               :readonly="readOnly"
               :aria-invalid="invalid[token] ? 'true' : undefined"
               :aria-describedby="describedBy(token)"

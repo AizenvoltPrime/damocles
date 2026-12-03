@@ -243,6 +243,18 @@
                   "type": "string",
                   "maxLength": 128
                 },
+                "--d-status-text": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-status-value": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-status-cache": {
+                  "type": "string",
+                  "maxLength": 128
+                },
                 "--d-accent-soft": {
                   "type": "string",
                   "maxLength": 128
@@ -984,6 +996,18 @@
                   "maxLength": 128
                 },
                 "--d-design-text": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-status-text": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-status-value": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-status-cache": {
                   "type": "string",
                   "maxLength": 128
                 },
@@ -1905,6 +1929,10 @@
           "maxLength": 65536
         },
         "titlebar": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "composerStatus": {
           "type": "string",
           "maxLength": 65536
         }

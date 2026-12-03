@@ -4697,7 +4697,8 @@
         "sidebar": "Sidebar",
         "editorChrome": "Editor chrome",
         "terminalChrome": "Terminal chrome",
-        "titlebar": "Title bar"
+        "titlebar": "Title bar",
+        "composerStatus": "Status strip"
       },
       "regionCss": "{region} CSS",
       "regionRemoved": "{region}, {n} part removed | {region}, {n} parts removed",
@@ -4804,9 +4805,9 @@
         "minutes": "Every {n} minute | Every {n} minutes",
         "minutesLabel": "Minutes between wallpaper sets"
       },
-      "readable": "Muted text reads at {ratio} over this image.",
-      "lowContrast": "Muted text reads at {ratio} over this image, below {need}. Raise the dim, or let Text over wallpapers raise it for you.",
-      "raised": "Muted text would read at {ratio}, so the window dims this image to {dim} to keep it at {need}.",
+      "readable": "Plain text reads at {ratio} over this image.",
+      "lowContrast": "Plain text reads at {ratio} over this image, below {need}. Raise the dim, or let Text over wallpapers raise it for you.",
+      "raised": "Plain text would read at {ratio}, so the window dims this image to {dim} to keep it at {need}.",
       "surface": "Surface opacity",
       "surfaceNote": "Bubbles, the composer, code blocks and cards let the wallpaper through. Not below {min}; cards that ask for your answer stay at {trusted} or more.",
       "paletteTitle": "Palette from wallpaper",
@@ -4928,6 +4929,7 @@
         "surfaces": "Surfaces",
         "text": "Text",
         "tones": "Accent and status",
+        "status": "Status strip above the message box",
         "tints": "Tints and shadow",
         "syntax": "Syntax",
         "ansi": "Terminal ANSI"

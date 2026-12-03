@@ -2,7 +2,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { hasOpenOverlay, reportOverlayOpen, useOverlayEscape, MODAL_Z_INDEX, type OverlayOptions } from '../useOverlayEscape';
+import { hasOpenOverlay, reportModalLayers, useOverlayEscape, MODAL_Z_INDEX, type OverlayOptions, type OverlayPaint } from '../useOverlayEscape';
+import type { ModalLayers } from '@shared/damocles-bridge';
 
 /**
  * Escape must reach exactly one overlay: the one the user is looking at.
@@ -204,21 +205,73 @@ describe('the derived paint order', () => {
 });
 
 describe('the page-wide overlay report', () => {
-  it('says closed at once, then only the first overlay opening and the last one closing', async () => {
-    const reports: boolean[] = [];
+  // the shell's chat gutter stacks one scrim per scrim the page paints, so a nested overlay darkens both sides of their edge alike
+  it('says none at once, then each change of whether a layer is open and of how many scrims show', async () => {
+    const reports: ModalLayers[] = [];
     const scope = effectScope();
-    scope.run(() => reportOverlayOpen((open) => reports.push(open)));
+    scope.run(() => reportModalLayers((layers) => reports.push(layers)));
     try {
+      const cover = openOverlay(vi.fn(), { paint: 'cover' });
+      await nextTick();
       const first = openOverlay(vi.fn());
       await nextTick();
       const second = openOverlay(vi.fn(), { modal: true });
       await nextTick();
       closeOverlay(first);
       await nextTick();
-      expect(reports).toEqual([false, true]);
       closeOverlay(second);
       await nextTick();
-      expect(reports).toEqual([false, true, false]);
+      closeOverlay(cover);
+      await nextTick();
+      expect(reports).toEqual([
+        { open: false, scrims: 0 },
+        { open: true, scrims: 0 },
+        { open: true, scrims: 1 },
+        { open: true, scrims: 2 },
+        { open: true, scrims: 1 },
+        { open: true, scrims: 0 },
+        { open: false, scrims: 0 },
+      ]);
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it('counts only the scrims above an opaque cover, which hides those under it, and none for a see-through layer', async () => {
+    const reports: ModalLayers[] = [];
+    const scope = effectScope();
+    scope.run(() => reportModalLayers((layers) => reports.push(layers)));
+    try {
+      openOverlay(vi.fn());
+      openOverlay(vi.fn(), { paint: 'none' });
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 1 });
+      const cover = openOverlay(vi.fn(), { paint: 'cover' });
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 0 });
+      openOverlay(vi.fn());
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 1 });
+      closeOverlay(cover);
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 2 });
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it('follows a layer whose paint changes while it is open', async () => {
+    const reports: ModalLayers[] = [];
+    const scope = effectScope();
+    scope.run(() => reportModalLayers((layers) => reports.push(layers)));
+    try {
+      const paint = ref<OverlayPaint>('none');
+      openOverlay(vi.fn(), { paint });
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 0 });
+      paint.value = 'scrim';
+      await nextTick();
+      expect(reports.at(-1)).toEqual({ open: true, scrims: 1 });
     } finally {
       scope.stop();
     }

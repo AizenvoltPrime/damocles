@@ -62,12 +62,20 @@ export const WALLPAPER_TOKENS: readonly TokenName[] = [...Object.values(PANE_TOK
 const TINT_TOKENS: readonly TokenName[] = ['--d-accent-soft', '--d-add', '--d-del', '--d-scrim'];
 // Color tokens that can be translucent: the tints and the scrim, and a pane or its header at alpha 00 under a wallpaper.
 export const TRANSLUCENT_TOKENS: ReadonlySet<string> = new Set([...TINT_TOKENS, ...Object.values(PANE_TOKENS), ...Object.values(HEADER_TOKENS)]);
+// The text of the status strip above the composer (ComposerStatusStrip.vue), each the token it follows until overridden.
+export type StatusToken = '--d-status-text' | '--d-status-value' | '--d-status-cache';
+export const STATUS_TOKENS: Readonly<Record<StatusToken, TokenName>> = {
+  '--d-status-text': '--d-muted',
+  '--d-status-value': '--d-text',
+  '--d-status-cache': '--d-info',
+};
 
 // The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes or safety tokens.
 export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
   ...SURFACE_TOKENS,
   '--d-text', '--d-muted', '--d-faint', '--d-faint-text',
   ...TONES.flatMap((tone) => [toneToken(tone), fillToken(tone), onToken(tone), toneTextToken(tone)]),
+  ...(Object.keys(STATUS_TOKENS) as StatusToken[]),
   ...TINT_TOKENS, SHADOW_TOKEN,
   ...SYNTAX_TOKENS,
   ...ANSI_TOKENS,

@@ -84,10 +84,10 @@ the schema cannot state are listed after it.
 | `license` | Optional SPDX id, or `LicenseRef-...`. |
 | `looks` | A `dark` look, a `light` look, or both; at least one. |
 | `looks.<kind>.colors` | The 8 main colors, each an opaque `#rrggbb`: `background`, `panel`, `text`, `accent`, `success`, `warning`, `danger`, `info`. |
-| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales and the host safety tokens cannot be overridden. |
+| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales and the host safety tokens cannot be overridden. The status strip above the message box has its own text tokens, `--d-status-text` (context, tokens, turns and the log button), `--d-status-value` (cost) and `--d-status-cache` (cache rate), which follow `--d-muted`, `--d-text` and `--d-info` until overridden and must read at 4.5:1 on `--d-bg`, and `--d-status-text` also on `--d-hover`, which the strip's Compass and background-task pills paint; over a chat wallpaper the first two count as plain text ("Wallpapers"). |
 | `looks.<kind>.wallpapers`, `looks.<kind>.cycle`, `looks.<kind>.surfaceOpacity` | Optional; see Wallpapers below. |
 | `style` | Optional; see Style below. |
-| `css` | Optional custom CSS per region (`transcript`, `sidebar`, `editorChrome`, `terminalChrome`, `titlebar`); see Custom CSS below. |
+| `css` | Optional custom CSS per region (`transcript`, `sidebar`, `editorChrome`, `terminalChrome`, `titlebar`, `composerStatus`); see Custom CSS below. |
 | `characters` | Optional set of project characters; see Characters below. |
 | `assets` | The files a theme bundles, at most 512, keyed by their SHA-256 (any other key is refused): `kind` (`font`, `image`, `animated`, `video` or `sprite`), `mime`, `bytes`, `family` (a font), `width` and `height` (a wallpaper or sprite), `frames` (an animated image, or a sprite strip's frames), `durationMs` (a video, or one loop of a sprite strip), `flash` (a moving wallpaper's or sprite's flash check, below) and `license` (`spdx`, `text`, `author`, `source`). Every bundled font the style names, every wallpaper a set names and every sprite a character names must be listed here. |
 
@@ -209,9 +209,12 @@ agent can never carry or give it (a `flash.allowed` key in a theme file is ignor
 allowed file.
 
 Text stays readable over a wallpaper. Settings › Appearance › Text over wallpapers (`damocles.desktop.themes.wallpaperContrast`,
-yours alone) decides how: Raise dim (the default) dims an image further, in the window only, until muted text reaches 4.5:1
+yours alone) decides how: Raise dim (the default) dims an image further, in the window only, until plain text reaches 4.5:1
 over its darkest and lightest tenths; Warn only keeps your dim and the theme editor's Wallpapers section says where text falls
-short. Show wallpapers (`damocles.desktop.themes.showWallpapers`) and Toggle Wallpapers (View menu, the command palette, or
+short. Plain text is text in `--d-text` and `--d-muted`, and in the chat also the status strip's `--d-status-text` and
+`--d-status-value`. Colored text (links, status colors, the strip's `--d-status-cache`) is held to 4.5:1 on the plain
+background only, and a color below 4.5:1 on the plain background is the theme's contrast error, which no dim fixes, so it
+raises none. Show wallpapers (`damocles.desktop.themes.showWallpapers`) and Toggle Wallpapers (View menu, the command palette, or
 Ctrl+Alt+Shift+W, Cmd+Alt+Shift+W on macOS) turn them off and on; the agent may propose turning them off, through its card or
 the keep-changes banner like any change, never on. Wallpapers stay off
 under a Windows contrast theme, without GPU compositing and in safe start, and with the operating system's reduced
@@ -423,7 +426,7 @@ with the Damocles look in its place, and changes nothing.
 }
 ```
 
-A theme's CSS restyles five content areas, one region each. Everything else (Settings, menus, dialogs, the notifier, the
+A theme's CSS restyles six content areas, one region each. Everything else (Settings, menus, dialogs, the notifier, the
 theme editor, the banners under the title bar, and every chat card that asks for your answer) is trusted UI and never takes
 theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm).
 
@@ -434,6 +437,7 @@ theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm)
 | `editorChrome` | The editor's tab strip and its breadcrumbs. |
 | `terminalChrome` | The terminal list beside the terminals. |
 | `titlebar` | The title bar's Damocles button and its project and chat breadcrumb. Its host chip and window controls are trusted UI. |
+| `composerStatus` | The status strip above the message box: the context ring, tokens, cache rate, turns, cost and the log button, with the team, Compass and background task indicators beside them. Its menus open outside it and take no theme CSS. |
 
 Each region's CSS applies to what is inside each element of that region, on its own (`@scope`), never to the element itself.
 It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a host group's icon and color dot),
@@ -511,6 +515,13 @@ below as the only ones. "Present or absent" marks an attribute with no value of 
 | `[data-terminal-row]` | Present or absent | On each row of the terminal list. |
 | `[data-active]` | Present or absent | On the active terminal's row. |
 | `[data-status]` | `starting`, `running`, `exited`, `reconnecting`, `notResponding` | On a terminal row: the terminal's state. |
+
+#### `composerStatus`
+
+| Selector | Values | Meaning |
+| --- | --- | --- |
+| `[data-part]` | `context`, `tokens`, `cache`, `turns`, `cost`, `log` | `context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat's cost) and `log` (the button that opens the chat's log). |
+| `[data-context-band]` | `ok`, `warning`, `soft`, `critical` | On the `context` part: `ok`, then `warning`, `soft` and `critical` as the context fills toward the auto-compact point. |
 
 ### Limits and rules
 

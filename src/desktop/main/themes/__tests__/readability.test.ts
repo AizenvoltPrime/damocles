@@ -1,19 +1,22 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_PALETTES } from '../../../../shared/themes/builtin';
+import { BUILTIN_EXAMPLE_IDS, BUILTIN_PALETTES } from '../../../../shared/themes/builtin';
 import { colorMix, formatHex, over, parseHex, TRANSPARENT, withAlpha } from '../../../../shared/themes/color';
 import { AA, contrast, NON_TEXT, STATUS_STRIP_TINT } from '../../../../shared/themes/contrast';
 import { deriveLook } from '../../../../shared/themes/derive';
-import type { Look } from '../../../../shared/themes/schema';
-import { PANE_SURFACES } from '../../../../shared/themes/tokens';
+import { PANELS, type Look } from '../../../../shared/themes/schema';
+import { PANE_SURFACES, type ThemePalette } from '../../../../shared/themes/tokens';
 import {
-  contrastOverImage, dimmedBackdrop, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
+  contrastOverImage, dimmedBackdrop, paneTexts, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
 } from '../../../../shared/themes/wallpapers';
 import { shownWallpapers, wallpapersOff, type WallpaperFlags } from '../wallpapers';
 import type { ShownTheme } from '../appearance';
 
-// Text over a wallpaper stays readable (docs/invariants.md "Desktop themes"): raiseDim dims the image until muted text reaches
-// 4.5:1 over its 10th and 90th luminance percentiles; warn keeps the dim and says where it falls short.
+// Text over a wallpaper stays readable (docs/invariants.md "Desktop themes"): raiseDim dims the image until the pane's plain text
+// reaches 4.5:1 over its 10th and 90th luminance percentiles; warn keeps the dim and says where it falls short.
 
+const REPO = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const SHA = 'a'.repeat(64);
 const BRIGHT: ImageStats = { p10: 0.35, p90: 0.85, mean: 0.6 };
 const DARK_IMAGE: ImageStats = { p10: 0.01, p90: 0.08, mean: 0.04 };
@@ -33,8 +36,13 @@ describe('contrastOverImage', () => {
     const wide: ImageStats = { p10: 0, p90: 1, mean: 0.5 };
     expect(contrast('#767676', '#000000')).toBeGreaterThanOrEqual(AA);
     expect(contrast('#767676', '#ffffff')).toBeGreaterThanOrEqual(AA);
-    expect(contrastOverImage('#767676', '#000000', 0, wide)).toBe(1);
-    expect(readableDim('#767676', '#000000', 0, wide)).toBeGreaterThan(0);
+    expect(contrastOverImage(['#767676'], '#000000', 0, wide)).toBe(1);
+    expect(readableDim(['#767676'], '#000000', 0, wide)).toBeGreaterThan(0);
+  });
+
+  it('reads the lowest of several colors', () => {
+    const [muted, text, bg] = [BUILTIN_PALETTES.dark['--d-muted']!, BUILTIN_PALETTES.dark['--d-text']!, BUILTIN_PALETTES.dark['--d-bg']!];
+    expect(contrastOverImage([text, muted], bg, 0.5, BRIGHT)).toBe(Math.min(contrastOverImage([text], bg, 0.5, BRIGHT), contrastOverImage([muted], bg, 0.5, BRIGHT)));
   });
 });
 
@@ -42,27 +50,45 @@ describe('readableDim', () => {
   it('raises the dim to the least value that brings muted text to 4.5:1 over both percentiles', () => {
     const muted = BUILTIN_PALETTES.dark['--d-muted']!;
     const bg = BUILTIN_PALETTES.dark['--d-bg']!;
-    expect(contrastOverImage(muted, bg, 0.2, BRIGHT)).toBeLessThan(AA);
-    const dim = readableDim(muted, bg, 0.2, BRIGHT);
-    expect(contrastOverImage(muted, bg, dim, BRIGHT)).toBeGreaterThanOrEqual(AA);
-    expect(contrastOverImage(muted, bg, dim - 0.01, BRIGHT)).toBeLessThan(AA);
+    expect(contrastOverImage([muted], bg, 0.2, BRIGHT)).toBeLessThan(AA);
+    const dim = readableDim([muted], bg, 0.2, BRIGHT);
+    expect(contrastOverImage([muted], bg, dim, BRIGHT)).toBeGreaterThanOrEqual(AA);
+    expect(contrastOverImage([muted], bg, dim - 0.01, BRIGHT)).toBeLessThan(AA);
   });
 
   it('keeps a dim that already reads, and never lowers one', () => {
     const muted = BUILTIN_PALETTES.dark['--d-muted']!;
     const bg = BUILTIN_PALETTES.dark['--d-bg']!;
-    const enough = readableDim(muted, bg, 0, DARK_IMAGE);
-    expect(readableDim(muted, bg, enough, DARK_IMAGE)).toBe(enough);
-    expect(readableDim(muted, bg, 0.8, DARK_IMAGE)).toBe(0.8);
+    const enough = readableDim([muted], bg, 0, DARK_IMAGE);
+    expect(readableDim([muted], bg, enough, DARK_IMAGE)).toBe(enough);
+    expect(readableDim([muted], bg, 0.8, DARK_IMAGE)).toBe(0.8);
+  });
+
+  // Muted is the weakest plain text of every built-in look, so --d-text and the strip's colors raise no built-in's dim.
+  it('dims a built-in look, the examples\' included, exactly as far as its muted text needs, on every panel', () => {
+    const looks: Array<[string, ThemePalette]> = (['dark', 'light'] as const).map((kind) => [`damocles ${kind}`, BUILTIN_PALETTES[kind]]);
+    for (const id of BUILTIN_EXAMPLE_IDS) {
+      const file = JSON.parse(fs.readFileSync(path.join(REPO, 'resources', 'themes', id, 'theme.json'), 'utf8')) as { looks: Partial<Record<'dark' | 'light', Look>> };
+      for (const [kind, exampleLook] of Object.entries(file.looks) as Array<['dark' | 'light', Look]>) looks.push([`${id} ${kind}`, deriveLook(exampleLook.colors, kind, exampleLook.tokens)]);
+    }
+    expect(looks.length).toBeGreaterThan(BUILTIN_EXAMPLE_IDS.length + 2);
+    for (const [name, shownPalette] of looks) {
+      for (const stats of [BRIGHT, DARK_IMAGE, { p10: 0.1, p90: 0.45, mean: 0.25 }]) {
+        for (const panel of PANELS) {
+          const pane = shownPalette[PANE_SURFACES[panel]]!;
+          expect(readableDim(paneTexts(shownPalette, panel), pane, 0, stats), `${name} ${panel}`).toBe(readableDim([shownPalette['--d-muted']!], pane, 0, stats));
+        }
+      }
+    }
   });
 
   it('reaches 4.5:1 for light text over a bright image and dark text over a dark one, dimming up to the full pane color', () => {
     for (const kind of ['dark', 'light'] as const) {
       const { '--d-muted': muted, '--d-bg': bg } = BUILTIN_PALETTES[kind];
       for (const stats of [BRIGHT, DARK_IMAGE, { p10: 0, p90: 1, mean: 0.5 }]) {
-        const dim = readableDim(muted!, bg!, 0, stats);
+        const dim = readableDim([muted!], bg!, 0, stats);
         expect(dim).toBeLessThanOrEqual(1);
-        expect(contrastOverImage(muted!, bg!, dim, stats), `${kind} ${JSON.stringify(stats)}`).toBeGreaterThanOrEqual(AA);
+        expect(contrastOverImage([muted!], bg!, dim, stats), `${kind} ${JSON.stringify(stats)}`).toBeGreaterThanOrEqual(AA);
       }
     }
   });
@@ -105,15 +131,36 @@ describe('protectionAlpha', () => {
 });
 
 describe('shownWallpapers', () => {
-  it('raises each region\'s dim until muted text reads at 4.5:1 over its image', () => {
+  it('raises each region\'s dim until its plain text reads at 4.5:1 over its image', () => {
     const shownNow = shownWallpapers(shown, palette, FLAGS, () => BRIGHT, url)!;
     expect(shownNow.regions.map((region) => region.panel)).toEqual(['sidebar', 'chat']);
     for (const region of shownNow.regions) {
       const pane = region.panel === 'sidebar' ? palette['--d-panel']! : palette['--d-bg']!;
       expect(region.dim).toBeGreaterThan(0.2);
-      expect(contrastOverImage(palette['--d-muted']!, pane, region.dim, BRIGHT)).toBeGreaterThanOrEqual(AA);
+      expect(contrastOverImage(paneTexts(palette, region.panel), pane, region.dim, BRIGHT)).toBeGreaterThanOrEqual(AA);
     }
     expect(shownNow.lowContrast).toEqual([]);
+  });
+
+  it('raises the chat\'s dim, and no other panel\'s, for a status strip color a theme sets weaker than muted', () => {
+    const faint = palette['--d-faint']!;
+    expect(contrast(faint, palette['--d-bg']!)).toBeGreaterThanOrEqual(AA);
+    const strip = { ...palette, '--d-status-value': faint };
+    const dims = (shownPalette: typeof palette, flags = FLAGS) => Object.fromEntries(shownWallpapers(shown, shownPalette, flags, () => BRIGHT, url)!.regions.map((region) => [region.panel, region.dim]));
+    expect(dims(strip)['sidebar']).toBe(dims(palette)['sidebar']);
+    expect(dims(strip)['chat']).toBeGreaterThan(dims(palette)['chat']!);
+    expect(contrastOverImage([faint], palette['--d-bg']!, dims(strip)['chat']!, BRIGHT)).toBeGreaterThanOrEqual(AA);
+    const warned = shownWallpapers(shown, strip, { ...FLAGS, contrast: 'warn' }, () => BRIGHT, url)!;
+    expect(warned.lowContrast.find((low) => low.panel === 'chat')!.ratio).toBe(contrastOverImage([faint], palette['--d-bg']!, 0.2, BRIGHT));
+  });
+
+  it('lets no color below 4.5:1 on the plain pane raise a dim, which could only hide the wallpaper', () => {
+    const failing = '#3a4152';
+    expect(contrast(failing, palette['--d-bg']!)).toBeLessThan(AA);
+    const strip = { ...palette, '--d-status-value': failing };
+    expect(paneTexts(strip, 'chat')).not.toContain(failing);
+    const chatDim = (shownPalette: typeof palette) => shownWallpapers(shown, shownPalette, FLAGS, () => BRIGHT, url)!.regions.find((region) => region.panel === 'chat')!.dim;
+    expect(chatDim(strip)).toBe(chatDim(palette));
   });
 
   it('keeps the dim under warn and names each panel that reads below 4.5:1', () => {

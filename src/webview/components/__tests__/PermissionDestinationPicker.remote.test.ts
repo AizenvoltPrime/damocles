@@ -26,7 +26,7 @@ window.damoclesBridge = {
   onConnection: () => () => undefined,
   allowYolo: async () => false,
   queueAction: () => undefined,
-  setModalOpen: () => undefined,
+  setModalLayers: () => undefined,
 };
 
 describe('the rule destination picker on a remote chat', () => {
