@@ -202,7 +202,7 @@ const ICON_BUTTON = 'd-press size-5.5 rounded-5 text-(--d-muted) hover:bg-(--d-b
     data-testid="timeline-tab"
     class="absolute inset-0 flex min-h-0 flex-col"
   >
-    <div class="flex h-7.5 shrink-0 items-center gap-2 border-b border-(--d-border) bg-(--d-bg) px-3 text-11.5 whitespace-nowrap text-(--d-faint-text)">
+    <div class="flex h-7.5 shrink-0 items-center gap-2 border-b border-(--d-border) bg-(--d-pane-editor) px-3 text-11.5 whitespace-nowrap text-(--d-faint-text)">
       <History
         aria-hidden="true"
         class="size-3.25 shrink-0"

@@ -72,7 +72,7 @@ async function remove(project: ShellProject): Promise<void> {
   >
     <header
       v-if="project"
-      class="flex h-11.5 shrink-0 items-center border-b border-(--d-border) bg-(--d-panel) ps-4 pe-2.5 text-(--d-text)"
+      class="flex h-11.5 shrink-0 items-center border-b border-(--d-border) bg-(--d-pane-chat-header) ps-4 pe-2.5 text-(--d-text)"
       data-testid="chat-placeholder-header"
     >
       <div class="flex min-w-0 items-baseline gap-1.5">

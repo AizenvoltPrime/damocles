@@ -165,7 +165,10 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
     @animationend="onAnimationEnd"
   >
     <!-- The chat header's height (h-11.5), background and border, so the pane tops read as one row across the grid. -->
-    <header class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-panel)">
+    <header
+      class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border)"
+      :class="focusPhase === 'off' ? 'bg-(--d-pane-editor-header)' : 'bg-(--d-panel)'"
+    >
       <span class="flex w-4 shrink-0 items-center justify-center">
         <PaneGrip
           pane="editor"
@@ -288,7 +291,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         v-if="store.saveError.value?.tabId === tab.id"
         role="alert"
         data-testid="editor-save-error"
-        class="flex shrink-0 items-center gap-2 border-b border-(--d-border) bg-[color-mix(in_srgb,var(--d-danger-fill)_10%,var(--d-bg))] px-3.5 py-1.5 text-12 text-(--d-danger-text)"
+        class="flex shrink-0 items-center gap-2 border-b border-(--d-border) bg-(--strip-danger) px-3.5 py-1.5 text-12 text-(--d-danger-text)"
       >
         <CircleAlert
           aria-hidden="true"

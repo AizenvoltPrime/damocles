@@ -9,7 +9,7 @@ import type { Atrule, AttributeSelector, CssNode, Declaration, FunctionNode, Med
 import { isStillDataImage } from './data-image';
 import { bundledFamily } from './fonts';
 import { CSS_REGIONS, type CssRegion, type ThemeFile } from './schema';
-import { isColorToken } from './tokens';
+import { isColorToken, TRANSLUCENT_TOKENS } from './tokens';
 import {
   CSS_DROPPED_TEXT_CHARS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
   type CssDropReason, type CssDroppedPart,
@@ -621,8 +621,6 @@ const COLOR_FUNCTIONS: ReadonlySet<string> = new Set(['rgb', 'rgba', 'hsl', 'hsl
 const GRADIENTS: ReadonlySet<string> = new Set(['linear-gradient', 'radial-gradient', 'conic-gradient', 'repeating-linear-gradient', 'repeating-radial-gradient', 'repeating-conic-gradient']);
 const EASING_FUNCTIONS: ReadonlySet<string> = new Set(['cubic-bezier', 'steps', 'linear']);
 const URL_FUNCTIONS: ReadonlySet<string> = new Set(['url', 'src']);
-// Color tokens a palette paints translucent (tints, scrims; a pane at alpha 00 under a wallpaper): never a text color.
-const TRANSLUCENT_TOKEN = /^--d-(?:pane-[a-z]+|accent-soft|add|del|scrim)$/;
 
 /**
  * A var() naming one of Damocles' color tokens, with no fallback: a fallback is never parsed, so it could hide anything. A
@@ -734,7 +732,8 @@ function splitCommas(nodes: readonly CssNode[]): CssNode[][] {
 function functionAlpha(node: FunctionNode): number | undefined {
   const name = fnName(node);
   const args = node.children.toArray().filter((child) => child.type !== 'WhiteSpace');
-  if (name === 'var') return tokenVar(node, (token) => isColorToken(token) && !TRANSLUCENT_TOKEN.test(token)) ? 1 : undefined;
+  // a translucent token as a text color shows the wallpaper or page through the text
+  if (name === 'var') return tokenVar(node, (token) => isColorToken(token) && !TRANSLUCENT_TOKENS.has(token)) ? 1 : undefined;
   if (name === 'light-dark') {
     const [a, b, ...rest] = splitCommas(args);
     if (rest.length > 0 || a?.length !== 1 || b?.length !== 1) return undefined;

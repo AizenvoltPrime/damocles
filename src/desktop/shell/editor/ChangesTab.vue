@@ -356,7 +356,7 @@ const noticeKey = (kind: 'diff' | 'binary' | 'tooLarge' | 'missing' | 'unreadabl
 };
 
 const lineClass = (line: DiffLine): string =>
-  line.type === 'addition' ? 'bg-(--d-add)' : line.type === 'deletion' ? 'bg-(--d-del)' : line.type === 'gap' ? 'text-(--d-faint-text) bg-(--d-panel)' : '';
+  line.type === 'addition' ? 'bg-(--d-add)' : line.type === 'deletion' ? 'bg-(--d-del)' : line.type === 'gap' ? 'text-(--d-faint-text) bg-(--d-pane-editor-header)' : '';
 // Faint text on an add or del row takes its -text shade (D48).
 const numberClass = (line: DiffLine): string => (line.type === 'addition' || line.type === 'deletion' ? 'text-(--d-faint-text)' : 'text-(--d-faint)');
 const sign = (line: DiffLine): string => (line.type === 'addition' ? '+' : line.type === 'deletion' ? '−' : '');
@@ -376,7 +376,7 @@ defineExpose({ scrollTo, addComment });
          flex basis is its min-content width, the wider of the lead and the summary, which wraps out of sight first. -->
     <div
       data-testid="changes-top"
-      class="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 border-b border-(--d-border) bg-(--d-bg) px-3 text-11.5 whitespace-nowrap text-(--d-faint-text)"
+      class="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 border-b border-(--d-border) bg-(--d-pane-editor) px-3 text-11.5 whitespace-nowrap text-(--d-faint-text)"
     >
       <!-- One line: the summary, its dot with it, wraps out of sight before the lead truncates, whatever the language's widths. -->
       <div
@@ -423,7 +423,7 @@ defineExpose({ scrollTo, addComment });
         tabindex="-1"
         data-testid="changes-list"
         :aria-label="t('changesTab.listLabel')"
-        class="w-55 shrink-0 overflow-x-hidden border-(--d-border) bg-(--d-panel) p-1 outline-none @min-[30rem]/changes:border-r @max-[40rem]/changes:w-40 @max-[30rem]/changes:max-h-[min(8rem,40%)] @max-[30rem]/changes:w-full @max-[30rem]/changes:border-b"
+        class="w-55 shrink-0 overflow-x-hidden border-(--d-border) bg-(--d-pane-editor-header) p-1 outline-none @min-[30rem]/changes:border-r @max-[40rem]/changes:w-40 @max-[30rem]/changes:max-h-[min(8rem,40%)] @max-[30rem]/changes:w-full @max-[30rem]/changes:border-b"
         @keydown="onListKeydown"
       >
         <div
@@ -500,7 +500,7 @@ defineExpose({ scrollTo, addComment });
       <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           v-if="selected"
-          class="@container/file relative flex h-7.5 shrink-0 items-center gap-1.75 border-b border-(--d-border) bg-(--d-panel) pr-1.5 pl-3 text-11.5"
+          class="@container/file relative flex h-7.5 shrink-0 items-center gap-1.75 border-b border-(--d-border) bg-(--d-pane-editor-header) pr-1.5 pl-3 text-11.5"
         >
           <FileIcon
             :path="selected.path"
@@ -620,7 +620,7 @@ defineExpose({ scrollTo, addComment });
               data-testid="changes-diff"
               :data-path="shown.path"
               :aria-label="t('review.diffLabel', { path: visibleText(shown.path) })"
-              class="@container min-h-0 flex-1 overflow-auto bg-(--d-bg) py-1 font-mono text-xs"
+              class="@container min-h-0 flex-1 overflow-auto bg-(--d-pane-editor) py-1 font-mono text-xs"
               :aria-busy="loading || undefined"
             >
               <div

@@ -164,7 +164,7 @@ async function openCenter(): Promise<void> {
       </div>
     </div>
     <!-- A trusted root never fades (its opacity is pinned), so the chip swaps at once; a recolor eases its colors in place.
-         Named by its dot ("prod-1 · 38 ms"), so the visible name is not read twice; on the trusted --d-panel, as WindowControls. -->
+         Named by its dot ("prod-1 · 38 ms"), so the visible name is not read twice; always on the opaque trusted --d-panel, since it is the host's safety mark. -->
     <button
       v-if="host"
       ref="hostChip"
@@ -397,6 +397,7 @@ async function openCenter(): Promise<void> {
       v-if="state.platform !== 'darwin' && state.windowState !== 'fullScreen'"
       :api="api"
       :window-state="state.windowState"
+      :backdrop="state.wallpapers?.find((region) => region.panel === 'titlebar')?.trustedBackdrop ?? 1"
     />
   </header>
 </template>

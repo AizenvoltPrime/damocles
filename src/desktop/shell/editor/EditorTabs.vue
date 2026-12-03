@@ -457,7 +457,7 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             :data-status="terminalOf(tab)?.status"
             :data-dragging="tab.terminal && draggedTerminal === tab.terminal.id ? 'true' : undefined"
             class="editor-tab group/tab relative flex shrink-0 cursor-pointer items-center gap-1.75 border-r border-(--d-border) pr-2 pl-3 outline-none select-none"
-            :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--d-bg) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH]"
+            :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--surface-bg) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH]"
             @click="select(tab)"
             @mousedown="onMouseDown"
             @auxclick="onAuxClick($event, tab)"

@@ -847,7 +847,8 @@ defineExpose({ focus, openFind });
         v-if="exited"
         role="status"
         data-testid="terminal-exited"
-        class="flex shrink-0 items-center gap-2.5 border-t border-(--d-border) bg-(--d-panel) py-1.5 pr-2 pl-3.5"
+        class="flex shrink-0 items-center gap-2.5 border-t border-(--d-border) py-1.5 pr-2 pl-3.5"
+        :class="inPanel ? 'bg-(--d-pane-terminal-header)' : 'bg-(--d-pane-editor-header)'"
       >
         <span
           class="flex size-5.5 shrink-0 items-center justify-center rounded-full"

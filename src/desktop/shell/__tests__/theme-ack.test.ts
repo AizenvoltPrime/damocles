@@ -97,7 +97,7 @@ describe('the shell acknowledges a theme revision', () => {
   it('not while its wallpapers fail to draw, saying so in the console', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     // the layer draws only while a wallpaper shows
-    const WALLPAPERS = { regions: [] } as unknown as NonNullable<ShellState['wallpapers']>;
+    const WALLPAPERS: NonNullable<ShellState['wallpapers']> = [];
     const api = await shell({ wallpapers: WALLPAPERS });
     expect(acked(api)).toEqual([1]);
     whenDrawn = async () => {

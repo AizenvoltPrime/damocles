@@ -48,7 +48,8 @@ export function shownAppearance(theme: ShownTheme, env: AppearanceEnv): ShownApp
   const palette = shownPalette(theme);
   const trustedLook = env.trusted ?? theme;
   const trustedLookPalette = trustedLook === theme ? palette : shownPalette(trustedLook);
-  const wallpapers = shownWallpapers(theme, palette, env.wallpapers, env.stats, themeBlobUrl, env.setIndex, env.flash);
+  const trusted = trustedPalette(trustedLookPalette, trustedLook.kind);
+  const wallpapers = shownWallpapers(theme, palette, env.wallpapers, env.stats, themeBlobUrl, { setIndex: env.setIndex, flash: env.flash, trusted });
   const pagePalette = wallpapers ? { ...palette, ...wallpapers.tokens } : palette;
   const regionExtra = wallpapers ? { [SURFACE_ALPHA_TOKEN]: wallpapers.trustedAlpha } : {};
   const source = env.characters?.source;
@@ -60,7 +61,7 @@ export function shownAppearance(theme: ShownTheme, env: AppearanceEnv): ShownApp
       region: trustedCss(trustedLookPalette, trustedLook.kind, 'region', trustedLook.style, env.textSize, regionExtra),
       root: trustedCss(trustedLookPalette, trustedLook.kind, 'root', trustedLook.style, env.textSize),
     },
-    trustedBackground: opaqueBackground(trustedPalette(trustedLookPalette, trustedLook.kind)),
+    trustedBackground: opaqueBackground(trusted),
     // forced colors and safe start show a built-in look, which has no custom CSS
     custom: theme.builtin ? {} : scopedThemeCss(theme),
     ...(wallpapers ? { wallpapers } : {}),

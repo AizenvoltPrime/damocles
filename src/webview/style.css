@@ -191,7 +191,14 @@
     --switch-track: color-mix(in srgb, var(--d-text) 20%, var(--d-bg));
 
     /* Bubbles, the composer, code blocks, quotes, tables and tool cards over a wallpaper: their color at the surface alpha, a
-       background alpha and never an `opacity`; a pane inside one of them stays opaque. Trusted UI's surface alpha has a floor of 0.92. */
+       background alpha and never an `opacity`; a pane inside one of them stays opaque. Trusted UI's surface alpha has a floor of 0.92.
+       --surface-bg is also the fill of active tabs. */
+    --surface-bg: rgb(from var(--d-bg) r g b / var(--d-surface-alpha, 1));
+    /* A status strip: its tone's fill at STATUS_STRIP_TINT (contrast.ts) over the background, at the strip alpha (stripAlpha). */
+    --strip-warning: rgb(from color-mix(in srgb, var(--d-warning-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
+    --strip-danger: rgb(from color-mix(in srgb, var(--d-danger-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
+    --strip-success: rgb(from color-mix(in srgb, var(--d-success-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
+    --strip-info: rgb(from color-mix(in srgb, var(--d-info-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
     --surface-card: rgb(from var(--d-card) r g b / var(--d-surface-alpha, 1));
     --surface-input: rgb(from var(--d-input) r g b / var(--d-surface-alpha, 1));
     --surface-code: rgb(from var(--d-code) r g b / var(--d-surface-alpha, 1));

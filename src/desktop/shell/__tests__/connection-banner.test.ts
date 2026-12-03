@@ -200,7 +200,7 @@ describe('chat slot placeholder', () => {
     mounted.push(wrapper);
     await nextTick();
     const header = wrapper.get('[data-testid="chat-placeholder-header"]');
-    expect(header.classes()).toEqual(expect.arrayContaining(['h-11.5', 'border-b', 'border-(--d-border)', 'bg-(--d-panel)']));
+    expect(header.classes()).toEqual(expect.arrayContaining(['h-11.5', 'border-b', 'border-(--d-border)', 'bg-(--d-pane-chat-header)']));
     expect(header.text()).toBe('appon prod-1');
     expect(header.element.compareDocumentPosition(wrapper.get('[data-testid="connection-banner"]').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const action of ['reconnect', 'showLog', 'editHost'] as const) await wrapper.get(`[data-testid="connection-banner-${action}"]`).trigger('click');

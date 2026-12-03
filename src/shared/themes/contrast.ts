@@ -36,6 +36,8 @@ export const TINTED_SURFACES: readonly TokenName[] = ['--d-bg', '--d-panel', '--
 export const MAX_TINT = 0.22;
 // DESIGN_STRIP (design-strip.ts): the design hue at 5% over the chat background, under the design header's labels.
 export const DESIGN_STRIP_TINT = 0.05;
+// A status strip's tone fill over the background, under its tone text (--strip-* in webview/style.css).
+export const STATUS_STRIP_TINT = 0.11;
 // The translucent rows (selected, added, deleted) and the text drawn on each; a hovered row is the opaque --d-hover.
 export const ROW_TEXT: readonly TokenName[] = ['--d-text', '--d-muted', '--d-faint-text'];
 export const TINTED_ROWS: Readonly<Record<string, readonly TokenName[]>> = {

@@ -6,6 +6,7 @@ import { KEEP_CHANGES_MS } from '@shared/themes/agent';
 import { canonicalHostColor } from '@shared/host-colors';
 import { BUILTIN_PALETTES } from '@shared/themes/builtin';
 import { checkPalette } from '@shared/themes/contrast';
+import type { ShellWallpaper } from '@shared/themes/wallpapers';
 import type { ShellEditorTab, ShellHost, ShellProject, ShellState } from '../../preload/shell-channels';
 import type { TerminalGroupInfo, TerminalInfo } from '../../preload/terminal-channels';
 import App from '../App.vue';
@@ -215,7 +216,7 @@ describe('the shell window', () => {
     expect(source.default).not.toMatch(/animate-\[/);
   });
 
-  it('paints each trusted title bar control on the trusted --d-panel, never on the see-through pane', async () => {
+  it('paints each trusted title bar control on the trusted --d-panel, opaque without a title bar wallpaper', async () => {
     const { color: _hostColor, ...plainHost } = HOST;
     const { color: _authorityColor, ...plainAuthority } = PROD;
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [plainHost], projects: [...STATE.projects, { ...REMOTE, authority: plainAuthority }] })) });
@@ -224,15 +225,45 @@ describe('the shell window', () => {
 
     const titleBar = document.querySelector('[data-testid="title-bar"]')!;
     expect(titleBar.getAttribute('data-wallpaper-panel')).toBe('titlebar');
-    for (const testId of ['title-bar-host', 'window-controls']) {
-      const control = titleBar.querySelector(`[data-testid="${testId}"]`)!;
-      expect(control.hasAttribute('data-trusted'), testId).toBe(true);
-      expect(control.classList.contains('bg-(--d-panel)'), testId).toBe(true);
-    }
+    const host = titleBar.querySelector('[data-testid="title-bar-host"]')!;
+    const controls = titleBar.querySelector<HTMLElement>('[data-testid="window-controls"]')!;
+    expect(host.hasAttribute('data-trusted')).toBe(true);
+    expect(host.classList.contains('bg-(--d-panel)')).toBe(true);
+    expect(controls.hasAttribute('data-trusted')).toBe(true);
+    expect(controls.classList.contains('bg-[rgb(from_var(--d-panel)_r_g_b/var(--backdrop-alpha))]')).toBe(true);
+    expect(controls.style.getPropertyValue('--backdrop-alpha')).toBe('1');
     // the plain host name is --d-text, which the trusted palette holds at AA on --d-panel
     expect(titleBar.querySelector('[data-testid="title-bar-host-name"]')!.classList.contains('text-(--d-text)')).toBe(true);
     expect(checkPalette(BUILTIN_PALETTES.dark, 'dark').filter((issue) => issue.severity === 'error')).toEqual([]);
     expect(checkPalette({ ...BUILTIN_PALETTES.dark, '--d-panel': `${BUILTIN_PALETTES.dark['--d-panel']!.slice(0, 7)}00` }, 'dark')).toContainEqual(expect.objectContaining({ rule: 'format', fg: '--d-panel', severity: 'error' }));
+  });
+
+  it('paints the window controls\' backdrop at the alpha main gives the title bar region; the host chip stays opaque', async () => {
+    const region = { panel: 'titlebar', asset: 'a'.repeat(64), fit: 'fill', dim: 0.4, blur: 0, url: 'app://damocles/theme-blob/a', width: 2400, height: 1600 } as const;
+    const backdrops = async (wallpapers: readonly ShellWallpaper[]): Promise<{ controls: string; host: boolean }> => {
+      const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [HOST], projects: [...STATE.projects, REMOTE], wallpapers })) });
+      const wrapper = mount(App, { props: { api }, global: { plugins: [shellI18n], stubs: { WallpaperLayer: true } }, attachTo: document.body });
+      mounted.push(wrapper);
+      await flushPromises();
+      return {
+        controls: wrapper.get<HTMLElement>('[data-testid="window-controls"]').element.style.getPropertyValue('--backdrop-alpha'),
+        host: wrapper.get('[data-testid="title-bar-host"]').classes().includes('bg-(--d-panel)'),
+      };
+    };
+    expect(await backdrops([region])).toEqual({ controls: '1', host: true });
+    expect(await backdrops([{ ...region, panel: 'sidebar', trustedBackdrop: 0.2 }])).toEqual({ controls: '1', host: true });
+    expect(await backdrops([{ ...region, trustedBackdrop: 0.37 }])).toEqual({ controls: '0.37', host: true });
+  });
+
+  it('presses a window control onto an opaque --d-panel, whatever the backdrop\'s alpha', async () => {
+    const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
+    const wrapper = mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body });
+    mounted.push(wrapper);
+    await flushPromises();
+    for (const testId of ['window-minimize', 'window-maximize']) {
+      expect(wrapper.get(`[data-testid="${testId}"]`).classes(), testId).toContain('active:[background:linear-gradient(var(--d-border2),var(--d-border2))_var(--d-panel)]');
+    }
+    expect(wrapper.get('[data-testid="window-close"]').classes()).toContain('active:bg-[color-mix(in_srgb,var(--d-danger-fill)_80%,var(--d-panel))]');
   });
 
   it('scopes the title bar\'s brand and breadcrumb, and every sidebar section body, never a section header', async () => {

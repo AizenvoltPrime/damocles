@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_PALETTES } from '../../../../shared/themes/builtin';
-import { AA } from '../../../../shared/themes/contrast';
+import { colorMix, formatHex, over, parseHex, TRANSPARENT, withAlpha } from '../../../../shared/themes/color';
+import { AA, contrast, NON_TEXT, STATUS_STRIP_TINT } from '../../../../shared/themes/contrast';
 import { deriveLook } from '../../../../shared/themes/derive';
 import type { Look } from '../../../../shared/themes/schema';
-import { contrastOverImage, readableDim, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats } from '../../../../shared/themes/wallpapers';
+import { PANE_SURFACES } from '../../../../shared/themes/tokens';
+import {
+  contrastOverImage, dimmedBackdrop, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
+} from '../../../../shared/themes/wallpapers';
 import { shownWallpapers, wallpapersOff, type WallpaperFlags } from '../wallpapers';
 import type { ShownTheme } from '../appearance';
 
@@ -23,6 +27,16 @@ const shown: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'> = {
 const palette = deriveLook(COLORS, 'dark');
 const FLAGS: WallpaperFlags = { enabled: true, gpuCompositing: true, reducedTransparency: false, contrast: 'raiseDim' };
 const url = (sha: string): string => `app://damocles/theme-blob/${sha}`;
+
+describe('contrastOverImage', () => {
+  it('reads 1:1 when a luminance between the percentiles matches the text, though each percentile alone reads', () => {
+    const wide: ImageStats = { p10: 0, p90: 1, mean: 0.5 };
+    expect(contrast('#767676', '#000000')).toBeGreaterThanOrEqual(AA);
+    expect(contrast('#767676', '#ffffff')).toBeGreaterThanOrEqual(AA);
+    expect(contrastOverImage('#767676', '#000000', 0, wide)).toBe(1);
+    expect(readableDim('#767676', '#000000', 0, wide)).toBeGreaterThan(0);
+  });
+});
 
 describe('readableDim', () => {
   it('raises the dim to the least value that brings muted text to 4.5:1 over both percentiles', () => {
@@ -54,6 +68,42 @@ describe('readableDim', () => {
   });
 });
 
+// The least contrast of `color` on `fill` at `alpha` over the dimmed image, swept over image luminances 0 to 1.
+function worstOver(color: string, fill: string, alpha: number, dimColor: string, dim: number): number {
+  const layer = colorMix(parseHex(fill)!, alpha, TRANSPARENT);
+  return Math.min(...Array.from({ length: 101 }, (_, i) => contrast(color, over(layer, dimmedBackdrop(dimColor, dim, i / 100)))));
+}
+
+describe('protectionAlpha', () => {
+  it('is the least alpha that keeps the color at the ratio over every image luminance, at any dim', () => {
+    for (const kind of ['dark', 'light'] as const) {
+      const { '--d-muted': muted, '--d-panel': panel } = BUILTIN_PALETTES[kind];
+      for (const min of [NON_TEXT, AA]) {
+        for (const dim of [0, 0.3, 0.55]) {
+          const alpha = protectionAlpha([{ color: muted!, fill: panel!, dimColor: panel!, dim }], min);
+          expect(worstOver(muted!, panel!, alpha, panel!, dim), `${kind} ${min} ${dim}`).toBeGreaterThanOrEqual(min);
+          if (alpha > 0) expect(worstOver(muted!, panel!, alpha - 0.01, panel!, dim), `${kind} ${min} ${dim}`).toBeLessThan(min);
+        }
+      }
+    }
+  });
+
+  it('refuses an alpha whose grounds lie on both sides of the color, though black and white each read', () => {
+    expect(contrast('#777777', '#000000')).toBeGreaterThanOrEqual(NON_TEXT);
+    expect(contrast('#777777', '#ffffff')).toBeGreaterThanOrEqual(NON_TEXT);
+    expect(protectionAlpha([{ color: '#777777', fill: '#000000', dimColor: '#000000', dim: 0 }], NON_TEXT)).toBeGreaterThan(0);
+  });
+
+  it('needs less the more the dim covers, none at a full dim, and starts its search at `from`', () => {
+    const { '--d-muted': muted, '--d-panel': panel } = BUILTIN_PALETTES.dark;
+    const at = (dim: number, from?: number): number => protectionAlpha([{ color: muted!, fill: panel!, dimColor: panel!, dim }], NON_TEXT, from);
+    expect(at(0.8)).toBeLessThanOrEqual(at(0.55));
+    expect(at(0.55)).toBeLessThanOrEqual(at(0));
+    expect(at(1)).toBe(0);
+    expect(at(1, 0.85)).toBe(0.85);
+  });
+});
+
 describe('shownWallpapers', () => {
   it('raises each region\'s dim until muted text reads at 4.5:1 over its image', () => {
     const shownNow = shownWallpapers(shown, palette, FLAGS, () => BRIGHT, url)!;
@@ -80,10 +130,45 @@ describe('shownWallpapers', () => {
     const { tokens, trustedAlpha } = shownWallpapers(shown, palette, FLAGS, () => BRIGHT, url)!;
     expect(tokens['--d-pane-sidebar']).toBe(`${palette['--d-panel']}00`);
     expect(tokens['--d-pane-chat']).toBe(`${palette['--d-bg']}00`);
+    expect(tokens['--d-pane-chat-header']).toBe(`${palette['--d-panel']}00`);
     expect(tokens['--d-pane-editor']).toBeUndefined();
+    expect(tokens['--d-pane-editor-header']).toBeUndefined();
     expect(tokens['--d-bg']).toBeUndefined();
     expect(tokens['--d-surface-alpha']).toBe('0.8');
     expect(Number(trustedAlpha)).toBe(TRUSTED_SURFACE_FLOOR);
+  });
+
+  it('gives the title bar\'s window controls the least trusted backdrop that keeps their glyphs at 3:1 over any image', () => {
+    const titled = { ...shown, look: { colors: COLORS, wallpapers: [{ panels: { titlebar: { asset: SHA, fit: 'fit', dim: 0.3, blur: 0 }, sidebar: { asset: SHA, fit: 'fill', dim: 0.3, blur: 0 } } }] } } as const;
+    const trusted = BUILTIN_PALETTES.light;
+    const backdrops = (theme: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'>, flags = FLAGS, stats: () => ImageStats | undefined = () => BRIGHT) =>
+      Object.fromEntries(shownWallpapers(theme, palette, flags, stats, url, { trusted })!.regions.map((region) => [region.panel, [region.trustedBackdrop, region.dim]]));
+    const [backdrop, dim] = backdrops(titled)['titlebar'] as [number, number];
+    expect(backdrops(titled)['sidebar']).toEqual([undefined, dim]);
+    // checked with the trusted palette's own muted and panel over the shown panel's dim, a trusted look of the other kind included
+    expect(worstOver(trusted['--d-muted']!, trusted['--d-panel']!, backdrop, palette['--d-panel']!, dim)).toBeGreaterThanOrEqual(NON_TEXT);
+    expect(worstOver(trusted['--d-muted']!, trusted['--d-panel']!, backdrop - 0.01, palette['--d-panel']!, dim)).toBeLessThan(NON_TEXT);
+    // nothing about the image is read: an unmeasured or a moving one gets a backdrop at its dim too
+    expect(backdrops(titled, FLAGS, () => undefined)['titlebar']![0]).toBe(protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-panel']!, dimColor: palette['--d-panel']!, dim: 0.3 }], NON_TEXT));
+    const video = { ...titled, assets: { [SHA]: { kind: 'video', mime: 'video/mp4', bytes: 1000, width: 1920, height: 1080, durationMs: 4000, license: {} } } } as const;
+    expect(backdrops(video)['titlebar']![0]).toBeTypeOf('number');
+    expect(backdrops(titled, { ...FLAGS, reducedTransparency: true })['titlebar']![0]).toBe(1);
+    expect(shownWallpapers(titled, palette, FLAGS, () => BRIGHT, url)!.regions.find((region) => region.panel === 'titlebar')!.trustedBackdrop).toBeUndefined();
+  });
+
+  it('raises the strip alpha from the surface alpha until every tone\'s text reads at 4.5:1 on its strip over any image', () => {
+    const { regions, tokens } = shownWallpapers(shown, palette, { ...FLAGS, contrast: 'warn' }, () => BRIGHT, url)!;
+    const alpha = Number(tokens['--d-strip-alpha']);
+    expect(alpha).toBeGreaterThanOrEqual(0.8);
+    const bg = parseHex(palette['--d-bg']!)!;
+    for (const region of regions) {
+      for (const tone of ['warning', 'danger', 'success', 'info'] as const) {
+        const fill = formatHex(over(withAlpha(parseHex(palette[`--d-${tone}-fill`]!)!, STATUS_STRIP_TINT), bg));
+        expect(worstOver(palette[`--d-${tone}-text`]!, fill, alpha, palette[PANE_SURFACES[region.panel]]!, region.dim), `${region.panel} ${tone}`).toBeGreaterThanOrEqual(AA);
+      }
+    }
+    expect(stripAlpha(palette, regions, 1)).toBe(1);
+    expect(shownWallpapers(shown, palette, { ...FLAGS, reducedTransparency: true }, () => BRIGHT, url)!.tokens['--d-strip-alpha']).toBe('1');
   });
 
   it('keeps surfaces opaque under reduced transparency, the wallpapers still showing', () => {
@@ -127,23 +212,23 @@ describe('moving wallpapers and wallpaper sets', () => {
   };
 
   it('caps a moving wallpaper\'s blur at 8 px, and keeps a still one\'s up to 24 px', () => {
-    const video = shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 0)!;
+    const video = shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url)!;
     expect(video.regions.map((region) => [region.panel, region.blur])).toEqual([['sidebar', 8], ['chat', 6]]);
-    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 1)!.regions[0]).toMatchObject({ panel: 'editor', blur: 8 });
-    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 2)!.regions[0]).toMatchObject({ panel: 'terminal', blur: 24 });
+    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { setIndex: 1 })!.regions[0]).toMatchObject({ panel: 'editor', blur: 8 });
+    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { setIndex: 2 })!.regions[0]).toMatchObject({ panel: 'terminal', blur: 24 });
   });
 
   it('shows the set the cycle names, wrapping past the last', () => {
-    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 4)!.regions.map((region) => region.panel)).toEqual(['editor']);
-    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, -1)!.regions.map((region) => region.panel)).toEqual(['terminal']);
+    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { setIndex: 4 })!.regions.map((region) => region.panel)).toEqual(['editor']);
+    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { setIndex: -1 })!.regions.map((region) => region.panel)).toEqual(['terminal']);
   });
 
   it('carries a moving wallpaper\'s still frame, and lets it play only once its flash check passed or the user allowed it', () => {
-    const regionOf = (flash: FlashRecord | undefined) => shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 0, () => flash)!.regions[0]!;
+    const regionOf = (flash: FlashRecord | undefined) => shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { flash: () => flash })!.regions[0]!;
     expect(regionOf(undefined).moving).toEqual({ kind: 'video', still: `app://damocles/theme-cache/${VIDEO}/still.png`, playable: false });
     expect(regionOf({ flagged: false }).moving?.playable).toBe(true);
     expect(regionOf({ flagged: true, atMs: 250 }).moving?.playable).toBe(false);
     expect(regionOf({ flagged: true, atMs: 250, allowed: true }).moving?.playable).toBe(true);
-    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, 2)!.regions[0]!.moving).toBeUndefined();
+    expect(shownWallpapers(moving, palette, FLAGS, () => BRIGHT, url, { setIndex: 2 })!.regions[0]!.moving).toBeUndefined();
   });
 });

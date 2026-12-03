@@ -278,7 +278,7 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
 <template>
   <div
     data-testid="terminal-list"
-    class="relative flex shrink-0 flex-col border-l border-(--d-border) bg-(--d-panel)"
+    class="relative flex shrink-0 flex-col border-l border-(--d-border) bg-(--d-pane-terminal-header)"
     :style="{ width: `${widthPx}px` }"
   >
     <Sash

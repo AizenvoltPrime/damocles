@@ -212,7 +212,7 @@ const OUTLINE = 'd-press h-7 gap-1.5 rounded-8 border-(--d-border2) bg-transpare
     class="@container/joblog absolute inset-0 flex min-h-0 flex-col"
     @keydown="onKeydown"
   >
-    <div class="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-(--d-border) bg-(--d-bg) py-1 ps-3.5 pe-2">
+    <div class="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-(--d-border) bg-(--d-pane-editor) py-1 ps-3.5 pe-2">
       <div class="flex min-w-0 flex-[1_1_14rem] items-center gap-2 text-12">
         <span
           class="max-w-1/2 shrink-0 truncate font-semibold"
@@ -383,7 +383,7 @@ const OUTLINE = 'd-press h-7 gap-1.5 rounded-8 border-(--d-border2) bg-transpare
         v-if="failure !== undefined"
         role="alert"
         data-testid="job-log-banner"
-        class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-(--d-border) bg-[color-mix(in_srgb,var(--d-warning-fill)_10%,var(--d-bg))] py-1.5 ps-3.5 pe-2 text-12 text-(--d-muted)"
+        class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-(--d-border) bg-(--strip-warning) py-1.5 ps-3.5 pe-2 text-12 text-(--d-muted)"
       >
         <TriangleAlert
           aria-hidden="true"

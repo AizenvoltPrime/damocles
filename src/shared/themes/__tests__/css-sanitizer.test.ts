@@ -788,9 +788,11 @@ describe('sanitizeThemeCss: text color and families', () => {
     ['color: rgb(from transparent r g b)', 'colorAlpha'], ['color: rgb(from red r g b / 0)', 'colorAlpha'], ['color: rgb(var(--d-text) / 0.1)', 'colorAlpha'],
     ['color: rgb(0 0 0 / var(--d-alpha))', 'function'], ['color: rgb(0 0 0 / var(--d-opacity-disabled))', 'function'], ['color: rgb(0 0 0 / calc(1))', 'function'], ['color: var(--d-text, transparent)', 'function'],
     ['color: red blue', 'valueOutOfRange'], ['color: 0', 'valueOutOfRange'],
-    // a pane token is alpha 00 under a wallpaper, and the tints, scrims and shadows are translucent in every palette
-    ['color: var(--d-pane-chat)', 'colorAlpha'], ['color: var(--d-accent-soft)', 'colorAlpha'], ['color: var(--d-scrim)', 'colorAlpha'],
+    // a pane token or its header is alpha 00 under a wallpaper, and the tints, scrims and shadows are translucent in every palette
+    ['color: var(--d-pane-chat)', 'colorAlpha'], ['color: var(--d-pane-chat-header)', 'colorAlpha'], ['color: var(--d-pane-editor-header)', 'colorAlpha'],
+    ['color: var(--d-pane-terminal-header)', 'colorAlpha'], ['color: var(--d-accent-soft)', 'colorAlpha'], ['color: var(--d-scrim)', 'colorAlpha'],
     ['color: color-mix(in srgb, var(--d-add) 90%, red)', 'colorAlpha'], ['background-color: var(--d-pane-chat)', undefined],
+    ['background-color: var(--d-pane-editor-header)', undefined], ['color: var(--d-panel)', undefined], ['color: var(--d-danger)', undefined],
     ['-webkit-text-stroke: 1px transparent', 'property'], ['border-image-outset: 4rem', 'property'],
   ] as const)('%s: %s', (declaration, expected) => {
     expect(verdict(declaration)).toBe(expected);

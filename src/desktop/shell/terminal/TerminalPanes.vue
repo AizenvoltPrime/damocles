@@ -278,7 +278,7 @@ function onPaneDrop(event: DragEvent, paneId: string): void {
       :key="ghost.key"
       aria-hidden="true"
       data-testid="terminal-pane-ghost"
-      class="terminal-pane-ghost pointer-events-none absolute inset-y-0 bg-(--d-bg)"
+      class="terminal-pane-ghost pointer-events-none absolute inset-y-0 bg-(--d-pane-terminal)"
       :style="{ left: pct(ghost.left), width: pct(ghost.width) }"
       @animationend="faded(ghost.key)"
     />

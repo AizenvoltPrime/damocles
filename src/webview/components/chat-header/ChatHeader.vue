@@ -112,7 +112,7 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
 <template>
   <header
     ref="rootRef"
-    class="flex h-11.5 shrink-0 items-center gap-2.5 border-b border-(--d-border) bg-(--d-panel) ps-4 pe-2.5 text-(--d-text)"
+    class="flex h-11.5 shrink-0 items-center gap-2.5 border-b border-(--d-border) bg-(--d-pane-chat-header) ps-4 pe-2.5 text-(--d-text)"
     :data-width="wide ? 'wide' : roomy ? 'roomy' : 'narrow'"
     data-testid="chat-header"
   >

@@ -7,12 +7,12 @@ import { deriveLook, deriveLookDetails } from '../derive';
 import { paletteCss } from '../palette-css';
 import type { LookColors } from '../schema';
 import {
-  FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
+  FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
   type LookKind, type ThemePalette, type TokenName,
 } from '../tokens';
 
 // The tokens no seed reaches, which every look of a kind takes from the built-in palette as they are.
-const fixedTokens = (kind: LookKind): readonly TokenName[] => [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, SURFACE_ALPHA_TOKEN, ...SAFETY_TOKENS, BACKGROUND_ANSI[kind]];
+const fixedTokens = (kind: LookKind): readonly TokenName[] => [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN, ...SAFETY_TOKENS, BACKGROUND_ANSI[kind]];
 
 const shadowParts = (value: string): readonly [string, string] => {
   const match = /^(.*) (#[0-9a-f]{6,8})$/.exec(value)!;

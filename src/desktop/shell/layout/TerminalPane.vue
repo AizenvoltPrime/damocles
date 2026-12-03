@@ -122,7 +122,7 @@ async function openNewMenu(): Promise<void> {
     <header
       data-testid="terminal-header"
       :data-drop="panelEndDrop ? 'true' : undefined"
-      class="terminal-header flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-panel)"
+      class="terminal-header flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-pane-terminal-header)"
       @dragenter="headerDrop.over"
       @dragover="headerDrop.over"
       @dragleave="headerDrop.leave"
@@ -164,7 +164,7 @@ async function openNewMenu(): Promise<void> {
               :title="[active.title, active.description, activeProject].filter((part) => part).join(' · ')"
               :draggable="store.renaming.value?.id !== active.id"
               :data-dragging="draggedTerminal === active.id ? 'true' : undefined"
-              class="terminal-tab group/tab relative flex max-w-60 min-w-0 cursor-pointer items-center gap-1.75 border-x border-(--d-border) bg-(--d-bg) pr-1.5 pl-3 text-(--d-text) outline-none select-none"
+              class="terminal-tab group/tab relative flex max-w-60 min-w-0 cursor-pointer items-center gap-1.75 border-x border-(--d-border) bg-(--surface-bg) pr-1.5 pl-3 text-(--d-text) outline-none select-none"
               @click="focusTab(active.id)"
               @keydown="onTabKeydown($event, active)"
               @contextmenu="onTabContextMenu($event, active)"

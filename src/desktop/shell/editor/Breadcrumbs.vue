@@ -97,7 +97,7 @@ watch([() => crumbs.value.join('\n'), placeLabel, () => props.place?.kind, rowRe
   <div
     data-testid="editor-breadcrumbs"
     data-theme-scope="editorChrome"
-    class="flex h-6.5 shrink-0 items-center gap-2 border-b border-(--d-border) bg-(--d-bg) px-3.5 text-11.5 text-(--d-faint-text)"
+    class="flex h-6.5 shrink-0 items-center gap-2 border-b border-(--d-border) bg-(--d-pane-editor) px-3.5 text-11.5 text-(--d-faint-text)"
   >
     <Breadcrumb
       :aria-label="t('editor.breadcrumbs')"

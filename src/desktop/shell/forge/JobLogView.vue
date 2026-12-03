@@ -240,7 +240,7 @@ const shown = computed(() => list.value.map(({ data: index }) => {
       data-testid="job-log"
       :aria-label="t('forge.log.label', { job: name })"
       :data-follow="follow"
-      class="min-h-0 flex-1 overflow-auto bg-(--d-bg) pt-2 pb-6 font-mono text-12 outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+      class="min-h-0 flex-1 overflow-auto bg-(--d-pane-editor) pt-2 pb-6 font-mono text-12 outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
       @scroll.passive="onScroll"
     >
       <div v-bind="wrapperProps">

@@ -50,10 +50,10 @@ const frame = computed(() => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-(--d-pane-chat) text-(--d-text)">
-    <!-- The chat header's surface (h-11.5, panel background, bottom border), which the chat gutter's top cell continues. -->
+    <!-- The chat header's surface (h-11.5, header background, bottom border), which the chat gutter's top cell continues. -->
     <div
       aria-hidden="true"
-      class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-panel)"
+      class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-chat-header)"
     />
     <div class="min-h-0 flex-1 overflow-hidden pt-4">
       <div

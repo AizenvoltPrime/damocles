@@ -6,7 +6,7 @@ export type UpdatePillApi = Pick<DamoclesShellApi, 'getUpdate' | 'onUpdate' | 'r
 export type WindowControlsApi = Pick<DamoclesShellApi, 'windowControl'>;
 export type TitleBarApi = Pick<DamoclesShellApi, 'openAppMenu' | 'showHostCard' | 'requestOverlay' | 'openQuickOpen' | 'toggleSidebar' | 'toggleTerminal' | 'toggleEditor' | 'toggleTheme' | 'openSettings'>
   & EnginePillApi & UpdatePillApi & WindowControlsApi;
-export type TitleBarState = Pick<ShellState, 'projects' | 'selected' | 'hosts' | 'selectedChat' | 'effectiveTheme' | 'notifications' | 'platform' | 'engineHalted' | 'engines' | 'windowState'> & {
+export type TitleBarState = Pick<ShellState, 'projects' | 'selected' | 'hosts' | 'selectedChat' | 'effectiveTheme' | 'notifications' | 'platform' | 'engineHalted' | 'engines' | 'windowState' | 'wallpapers'> & {
   readonly shortcuts: Pick<ShellState['shortcuts'], 'toggleSidebar' | 'settings' | 'quickOpen' | 'toggleTerminal'>;
   readonly layout: Pick<ShellLayout, 'sidebarVisible' | 'grid'>;
 };

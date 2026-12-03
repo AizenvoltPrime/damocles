@@ -539,7 +539,7 @@ const PILL = 'pointer-events-none absolute bottom-2.5 flex h-5.5 items-center ga
     role="group"
     @keydown="onTabKeydown"
   >
-    <div class="@container shrink-0 border-b border-(--d-border) bg-(--d-panel) px-2.5 py-1.5">
+    <div class="@container shrink-0 border-b border-(--d-border) bg-(--d-pane-editor-header) px-2.5 py-1.5">
       <div class="flex flex-col gap-1.5">
         <!-- Groups, not toolbars: they hold a text field and toggle groups that keep their own arrow keys. -->
         <div

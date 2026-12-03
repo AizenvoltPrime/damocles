@@ -132,7 +132,7 @@ const BUTTON = 'd-press h-7 flex-1 gap-1.5 rounded-7 px-2 text-12 aria-disabled:
     data-testid="design-tweaks"
     :aria-label="t('editor.designPreview.tweaks.panel')"
     :data-paused="paused || undefined"
-    class="flex min-h-0 flex-col border-s border-(--d-border) bg-(--d-panel)"
+    class="flex min-h-0 flex-col border-s border-(--d-border) bg-(--d-pane-editor-header)"
   >
     <header class="flex flex-none items-center gap-2 border-b border-(--d-border) py-2 ps-3 pe-1.5">
       <span

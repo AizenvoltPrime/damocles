@@ -275,6 +275,43 @@ test('Monaco and xterm are transparent only while their panes show a wallpaper, 
   await expect.poll(async () => alpha(await viewport.evaluate((element) => getComputedStyle(element).backgroundColor))).toBe(1);
 });
 
+test('pane headers and toolbars show the wallpaper, and active tabs keep the surface opacity', async ({ home, launch }, testInfo) => {
+  fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const answer = 42;\n');
+  const image = NIGHT();
+  useWallpaper(home, image, span(image.sha, 0.3), { surfaceOpacity: 0.7 });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  const chat = await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  expect(await openInEditor(app, { projectKey: await selectedProjectKey(app), relativePath: 'notes.ts' })).toMatchObject({ ok: true });
+  await toggleTerminal(app);
+  await expect.poll(() => regions(app)).toBe(5);
+  const clear = [
+    [chat, '[data-testid="chat-header"]'],
+    [shell, '[data-testid="chat-gutter"] > span'],
+    [shell, '[data-testid="editor-pane"] > header'],
+    [shell, '[data-testid="editor-breadcrumbs"]'],
+    [shell, '[data-testid="terminal-header"]'],
+  ] as const;
+  for (const [page, selector] of clear) await expect.poll(async () => alpha(await background(page, selector)), { message: selector }).toBe(0);
+  for (const selector of ['[data-editor-tab][aria-selected="true"]', '[data-testid="terminal-tab"]']) {
+    await expect.poll(async () => alpha(await background(shell, selector)), { message: selector }).toBeCloseTo(0.7, 2);
+  }
+  // the window controls paint the trusted --d-panel at the alpha main computed for the title bar's dim, below opaque
+  await expect.poll(async () => {
+    const [backdrop, color] = await shell.locator('[data-testid="window-controls"]').evaluate((element) => [getComputedStyle(element).getPropertyValue('--backdrop-alpha'), getComputedStyle(element).backgroundColor]);
+    return Number(backdrop) < 1 && Math.abs(alpha(color!) - Number(backdrop)) < 0.01;
+  }).toBe(true);
+  await settled(shell);
+  await shell.screenshot({ path: testInfo.outputPath('shell.png') });
+  await chat.screenshot({ path: testInfo.outputPath('chat.png') });
+
+  // without a wallpaper every header is its opaque panel color again
+  await clickMenu(app, 'damocles.themes.toggleWallpapers');
+  for (const [page, selector] of clear) await expect.poll(async () => alpha(await background(page, selector)), { message: selector }).toBe(1);
+});
+
 test('raiseDim dims the image until muted text reads at 4.5:1 over its luminance percentiles; warn keeps the dim', async ({ home, launch }) => {
   const image = DAWN();
   useWallpaper(home, image, span(image.sha, 0));

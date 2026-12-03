@@ -1,9 +1,9 @@
 // Which wallpapers the window draws and how (docs/invariants.md "Desktop themes"). Pure: main runs it on every input change.
 import {
-  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, panelWallpapers, readableDim, shownSet, stillUrl, surfaceOpacityOf, trustedSurfaceAlpha, wallpaperTokens,
-  type FlashRecord, type ImageStats, type ShellWallpaper,
+  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, panelWallpapers, protectionAlpha, readableDim, shownSet, stillUrl, stripAlpha, surfaceOpacityOf,
+  trustedSurfaceAlpha, wallpaperTokens, type FlashRecord, type ImageStats, type ShellWallpaper,
 } from '../../../shared/themes/wallpapers';
-import { AA } from '../../../shared/themes/contrast';
+import { AA, NON_TEXT } from '../../../shared/themes/contrast';
 import { PANE_SURFACES, type ThemePalette, type TokenName } from '../../../shared/themes/tokens';
 import type { Panel } from '../../../shared/themes/schema';
 import type { ShownTheme } from './appearance';
@@ -26,7 +26,7 @@ export type WallpapersOff = 'setting' | 'forcedColors' | 'gpu' | 'safeStart';
 
 export interface ShownWallpapers {
   readonly regions: readonly ShellWallpaper[];
-  // the page palette's pane tokens and surface alpha while the regions show
+  // the page palette's tokens while the regions show (wallpaperTokens)
   readonly tokens: ThemePalette;
   // trusted cards' surface alpha
   readonly trustedAlpha: string;
@@ -42,11 +42,20 @@ export function wallpapersOff(shown: Pick<ShownTheme, 'decidedBy'>, flags: Pick<
   return flags.gpuCompositing ? undefined : 'gpu';
 }
 
+export interface ShownWallpapersOptions {
+  // the look's set to show, wrapped
+  readonly setIndex?: number;
+  readonly flash?: (sha256: string) => FlashRecord | undefined;
+  // the palette trusted UI paints with, for the window controls over the title bar's image
+  readonly trusted?: ThemePalette;
+}
+
 /**
- * The regions and tokens of the shown look's wallpapers, from its set `setIndex` (wrapped); undefined when none shows. `url` is
- * the blob's app:// URL; a region whose asset names no size is left out, a moving one blurs at most MAX_MOVING_BLUR_PX and plays
- * only once its flash check passed or this computer's user allowed it, and its dim is raised until muted text reaches AA when
- * `contrast` is raiseDim and the image's luminance is known.
+ * The regions and tokens of the shown look's wallpapers; undefined when none shows. `url` is the blob's app:// URL; a region
+ * whose asset names no size is left out, a moving one blurs at most MAX_MOVING_BLUR_PX and plays only once its flash check
+ * passed or this computer's user allowed it, and its dim is raised until muted text reaches AA when `contrast` is raiseDim and
+ * the image's luminance is known. The title bar's region carries the window controls' backdrop alpha: the least that keeps the
+ * trusted muted glyphs at 3:1 over any image at that dim, or 1 when the OS asks for reduced transparency.
  */
 export function shownWallpapers(
   shown: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'>,
@@ -54,8 +63,7 @@ export function shownWallpapers(
   flags: WallpaperFlags,
   stats: (sha256: string) => ImageStats | undefined,
   url: (sha256: string) => string,
-  setIndex = 0,
-  flash: (sha256: string) => FlashRecord | undefined = () => undefined,
+  { setIndex = 0, flash = () => undefined, trusted }: ShownWallpapersOptions = {},
 ): ShownWallpapers | undefined {
   if (wallpapersOff(shown, flags) !== undefined) return undefined;
   const lowContrast: { panel: Panel; ratio: number }[] = [];
@@ -74,10 +82,16 @@ export function shownWallpapers(
         if (ratio < AA) lowContrast.push({ panel: wallpaper.panel, ratio });
       }
     }
-    return [{ ...wallpaper, dim, blur: blurFor(asset.kind, wallpaper.blur), url: url(wallpaper.asset), width: asset.width, height: asset.height, ...(moving ? { moving } : {}) }];
+    const trustedBackdrop = wallpaper.panel === 'titlebar' && trusted && paneColor
+      ? (flags.reducedTransparency ? 1 : protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-panel']!, dimColor: paneColor, dim }], NON_TEXT))
+      : undefined;
+    return [{
+      ...wallpaper, dim, blur: blurFor(asset.kind, wallpaper.blur), url: url(wallpaper.asset), width: asset.width, height: asset.height,
+      ...(moving ? { moving } : {}), ...(trustedBackdrop === undefined ? {} : { trustedBackdrop }),
+    }];
   });
   if (regions.length === 0) return undefined;
   const alpha = flags.reducedTransparency ? 1 : surfaceOpacityOf(shown.look);
-  const tokens: Record<TokenName, string> = wallpaperTokens(palette, regions.map((region) => region.panel), alpha);
+  const tokens: Record<TokenName, string> = wallpaperTokens(palette, regions.map((region) => region.panel), alpha, stripAlpha(palette, regions, alpha));
   return { regions, tokens, trustedAlpha: trustedSurfaceAlpha(alpha), lowContrast };
 }

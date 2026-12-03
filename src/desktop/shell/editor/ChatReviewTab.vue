@@ -150,7 +150,7 @@ const sendKey = computed(() => (props.platform === 'darwin' ? '⌘ Enter' : 'Ctr
         <p
           v-if="review.sharedWith"
           data-testid="chat-review-shared-note"
-          class="flex shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-panel) px-3 py-1 text-11.5 text-(--d-muted)"
+          class="flex shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-pane-editor-header) px-3 py-1 text-11.5 text-(--d-muted)"
         >
           <Users
             aria-hidden="true"
@@ -160,7 +160,7 @@ const sendKey = computed(() => (props.platform === 'darwin' ? '⌘ Enter' : 'Ctr
         <p
           v-if="review.shellChangesNotListed"
           data-testid="review-shell-note"
-          class="flex shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-panel) px-3 py-1 text-11.5 text-(--d-muted)"
+          class="flex shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-pane-editor-header) px-3 py-1 text-11.5 text-(--d-muted)"
         >
           <Info
             aria-hidden="true"
@@ -175,7 +175,7 @@ const sendKey = computed(() => (props.platform === 'darwin' ? '⌘ Enter' : 'Ctr
             data-testid="review-bar"
             role="region"
             :aria-label="t('review.barLabel')"
-            class="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-(--d-border) bg-(--d-panel) px-3 py-1.5"
+            class="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-(--d-border) bg-(--d-pane-editor-header) px-3 py-1.5"
           >
             <MessageSquareText
               aria-hidden="true"

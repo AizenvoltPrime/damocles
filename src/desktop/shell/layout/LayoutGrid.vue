@@ -287,7 +287,7 @@ defineExpose({ chatSlot, root });
     >
       <div class="flex min-h-0 min-w-0 flex-1">
         <!-- The chat view covers its slot, so its grip lives in a gutter beside it; the gutter's top cell continues the chat
-             header (h-11.5, panel background, bottom border), so the grip sits where the editor's and terminal's do, and the
+             header (h-11.5, header background, bottom border), so the grip sits where the editor's and terminal's do, and the
              cells under it continue the strips under that header (a design chat's design header, then the banner of a chat
              page or the slot's placeholder) across the gutter. -->
         <!-- While the chat page shows a modal layer, the gutter takes the page's scrim and, like the page, no input. -->
@@ -296,7 +296,7 @@ defineExpose({ chatSlot, root });
           :inert="chatModal"
           data-testid="chat-gutter"
         >
-          <span class="flex h-11.5 shrink-0 items-center justify-center border-b border-(--d-border) bg-(--d-panel)">
+          <span class="flex h-11.5 shrink-0 items-center justify-center border-b border-(--d-border) bg-(--d-pane-chat-header)">
             <PaneGrip
               pane="chat"
               class="h-5 w-3"

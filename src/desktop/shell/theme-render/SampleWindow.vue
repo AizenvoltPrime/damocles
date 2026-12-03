@@ -31,7 +31,10 @@ const { t } = useI18n();
 const arrangement = computed(() => props.appearance.arrangement);
 const projects = computed(() => sampleProjects(props.appearance.platform));
 const chatRows = computed(() => chatListRows(sampleChats(props.now), new Date(props.now)));
-const titleBarState = computed(() => sampleTitleBarState(props.appearance.platform, props.appearance.kind, arrangement.value, props.now));
+const titleBarState = computed(() => ({
+  ...sampleTitleBarState(props.appearance.platform, props.appearance.kind, arrangement.value, props.now),
+  ...(props.appearance.wallpapers ? { wallpapers: props.appearance.wallpapers } : {}),
+}));
 
 const titleBarApi = inertTitleBarApi(props.appearance.platform);
 
@@ -198,7 +201,7 @@ defineExpose({
         >
           <!-- The chat gutter's top cell continues the chat header. -->
           <div class="flex w-4 shrink-0 flex-col">
-            <span class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-panel)" />
+            <span class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-chat-header)" />
           </div>
           <main
             ref="chatSlot"
@@ -215,7 +218,7 @@ defineExpose({
           class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--d-pane-editor)"
           :style="{ gridArea: area('editor') }"
         >
-          <div class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-panel)">
+          <div class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-pane-editor-header)">
             <span class="w-4 shrink-0" />
             <div
               data-theme-scope="editorChrome"
@@ -232,11 +235,11 @@ defineExpose({
           class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--d-pane-terminal)"
           :style="{ gridArea: area('terminal') }"
         >
-          <div class="flex h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-panel)" />
+          <div class="flex h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-terminal-header)" />
           <div class="flex min-h-0 flex-1 justify-end">
             <div
               data-theme-scope="terminalChrome"
-              class="terminal-list relative min-h-0 w-[11.875rem] shrink-0 border-l border-(--d-border) p-1"
+              class="terminal-list relative min-h-0 w-[11.875rem] shrink-0 border-l border-(--d-border) bg-(--d-pane-terminal-header) p-1"
             />
           </div>
         </section>

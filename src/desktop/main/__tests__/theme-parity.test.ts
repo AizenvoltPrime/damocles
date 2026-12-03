@@ -122,6 +122,9 @@ describe('design token parity', () => {
     ['--d-pane-editor', '--d-bg'],
     ['--d-pane-terminal', '--d-bg'],
     ['--d-pane-titlebar', '--d-panel'],
+    ['--d-pane-chat-header', '--d-panel'],
+    ['--d-pane-editor-header', '--d-panel'],
+    ['--d-pane-terminal-header', '--d-panel'],
   ] as const)('defines %s in both palettes as its opaque %s, in tokens.css as var() of it, and a renderer reads it', (token, surface) => {
     for (const palette of [DARK_THEME, LIGHT_THEME]) expect(palette[token]).toBe(palette[surface]);
     expect(tokensCss).toContain(`${token}: var(${surface});`);

@@ -181,7 +181,7 @@ const BUTTON = 'd-press size-6.5 shrink-0 rounded-md text-(--d-muted) hover:bg-(
       role="group"
       :aria-label="t('editor.browser.navigation')"
       data-testid="browser-nav"
-      class="relative flex h-8.5 shrink-0 items-center gap-0.5 border-b border-(--d-border) bg-(--d-panel) px-1.5"
+      class="relative flex h-8.5 shrink-0 items-center gap-0.5 border-b border-(--d-border) bg-(--d-pane-editor-header) px-1.5"
     >
       <Button
         variant="ghost"
@@ -360,7 +360,7 @@ const BUTTON = 'd-press size-6.5 shrink-0 rounded-md text-(--d-muted) hover:bg-(
     </div>
     <!-- The page sits in a rounded card inset from the pane, as the reference draws it, so no square corner of its view
          covers a rounded corner of the pane. -->
-    <div class="min-h-0 flex-1 bg-(--d-bg) p-3.5">
+    <div class="min-h-0 flex-1 bg-(--d-pane-editor) p-3.5">
       <div
         ref="card"
         data-testid="browser-card"

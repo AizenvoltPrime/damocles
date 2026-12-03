@@ -3,8 +3,8 @@ import { BLACK, colorMix, formatHex, fromOklch, parseHex, quantize, toOklch, WHI
 import { AA, BACKGROUND_ANSI, backdropColor, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
 import type { LookColors } from './schema';
 import {
-  ANSI_TOKENS, fillToken, FONT_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SURFACES, PANE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN,
-  STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type SeedTone, type ThemePalette, type Tone, type TokenName,
+  ANSI_TOKENS, fillToken, FONT_TOKENS, HEADER_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SURFACES, PANE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN,
+  STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type SeedTone, type ThemePalette, type Tone, type TokenName,
 } from './tokens';
 
 // deriveLook: a look's 8 colors to every token of its kind (plan section 5.6). Offsets, mix ratios and alphas come
@@ -254,7 +254,9 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
   for (const out of [derived, palette]) {
     // opaque: a pane turns transparent only while it shows a wallpaper (wallpaperTokens)
     for (const [pane, token] of Object.entries(PANE_TOKENS) as [keyof typeof PANE_TOKENS, TokenName][]) out[token] = out[PANE_SURFACES[pane]]!.slice(0, 7);
+    for (const token of Object.values(HEADER_TOKENS)) out[token] = out['--d-panel']!.slice(0, 7);
     out[SURFACE_ALPHA_TOKEN] = '1';
+    out[STRIP_ALPHA_TOKEN] = '1';
   }
 
   const moved = SEED_TONES.flatMap((tone) => {

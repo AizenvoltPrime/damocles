@@ -78,7 +78,7 @@ function onAuxClick(event: MouseEvent): void {
   <div
     v-else
     data-testid="markdown-preview"
-    class="absolute inset-0 overflow-auto bg-(--d-bg) contain-[paint]"
+    class="absolute inset-0 overflow-auto bg-(--d-pane-editor) contain-[paint]"
   >
     <!-- eslint-disable vue/no-v-html -- markdownPreviewHtml sanitizes with DOMPurify -->
     <article

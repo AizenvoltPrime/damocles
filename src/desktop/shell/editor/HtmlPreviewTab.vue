@@ -95,7 +95,7 @@ const busy = (action: Action): true | undefined => (pending.value.has(action) ? 
       role="group"
       :aria-label="t('editor.htmlPreview.toolbar')"
       data-testid="html-preview-toolbar"
-      class="relative flex h-8.5 shrink-0 items-center gap-1 border-b border-(--d-border) bg-(--d-panel) px-1.5"
+      class="relative flex h-8.5 shrink-0 items-center gap-1 border-b border-(--d-border) bg-(--d-pane-editor-header) px-1.5"
     >
       <Button
         variant="ghost"
@@ -166,7 +166,7 @@ const busy = (action: Action): true | undefined => (pending.value.has(action) ? 
       </div>
     </Transition>
     <!-- The page sits in a rounded card inset from the pane, so no square corner of its view covers a rounded corner of the pane. -->
-    <div class="min-h-0 flex-1 bg-(--d-bg) p-3.5">
+    <div class="min-h-0 flex-1 bg-(--d-pane-editor) p-3.5">
       <div
         ref="card"
         data-testid="html-preview-card"

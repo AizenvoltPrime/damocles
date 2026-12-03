@@ -481,7 +481,7 @@ function setInputHost(side: 'incoming' | 'current', element: unknown): void {
     :data-conflicts-left="progress.left"
     class="absolute inset-0 flex min-h-0 flex-col"
   >
-    <div class="flex h-10 shrink-0 items-center gap-2.5 border-b border-(--d-border) bg-(--d-bg) px-3 text-11.5 whitespace-nowrap">
+    <div class="flex h-10 shrink-0 items-center gap-2.5 border-b border-(--d-border) bg-(--d-pane-editor) px-3 text-11.5 whitespace-nowrap">
       <template v-if="inputs">
         <span
           v-for="side in paneOrder"
@@ -653,7 +653,7 @@ function setInputHost(side: 'incoming' | 'current', element: unknown): void {
         class="flex min-h-0 flex-col"
         :aria-label="t('merge.resultPane')"
       >
-        <div class="flex h-6.5 shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-panel) px-3 text-11 text-(--d-muted)">
+        <div class="flex h-6.5 shrink-0 items-center gap-1.5 border-b border-(--d-border) bg-(--d-pane-editor-header) px-3 text-11 text-(--d-muted)">
           <FileCheck
             aria-hidden="true"
             class="size-2.75"

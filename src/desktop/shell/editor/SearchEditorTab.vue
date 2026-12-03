@@ -341,7 +341,7 @@ const messageText = computed(() => {
     class="absolute inset-0 flex flex-col"
   >
     <!-- VS Code's query-container: the Search section's fields, without replace, plus the context lines control. -->
-    <div class="@container flex shrink-0 flex-col gap-1 border-b border-(--d-border) bg-(--d-bg) py-2 pr-3.5 pl-3">
+    <div class="@container flex shrink-0 flex-col gap-1 border-b border-(--d-border) bg-(--d-pane-editor) py-2 pr-3.5 pl-3">
       <div class="flex items-start gap-1.5">
         <SearchField
           ref="queryField"

@@ -1,10 +1,10 @@
 // A look's wallpapers (docs/themes.md "Wallpapers"): which panel shows which image, the pane tokens that let it through, and
 // the readability of text over a dimmed image. Pure: core, main and the renderers import it.
-import { colorMix, fromLinear, over, parseHex, withAlpha, type Rgba } from './color';
-import { AA, contrast } from './contrast';
+import { colorMix, formatHex, fromLinear, over, parseHex, TRANSPARENT, withAlpha, type Rgba } from './color';
+import { AA, contrast, luminance, STATUS_STRIP_TINT } from './contrast';
 import { LOOK_SEEDS, PANELS, type AssetKind, type AssetMeta, type Fit, type Look, type LookColors, type Panel, type WallpaperSet } from './schema';
 import { MAX_BLUR_PX, MAX_VIDEO_MS, SURFACE_OPACITY_RANGE } from './limits';
-import { PANE_TOKENS, SURFACE_ALPHA_TOKEN, type TokenName } from './tokens';
+import { fillToken, HEADER_TOKENS, PANE_SURFACES, PANE_TOKENS, STRIP_ALPHA_TOKEN, SURFACE_ALPHA_TOKEN, toneTextToken, type TokenName } from './tokens';
 
 export { DIM_RANGE, MAX_ANIMATION_FRAMES, MAX_BLUR_PX, MAX_MOVING_BYTES, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, SURFACE_OPACITY_RANGE } from './limits';
 
@@ -74,12 +74,15 @@ export interface PanelWallpaper {
 /**
  * A panel's wallpaper as the shell draws it: the image's URL and natural size, and the dim it shows at (raised for readability).
  * A moving one carries its still frame, shown while it may not play, and whether its flash check lets it play at all.
+ * `trustedBackdrop`, on the title bar's region only: the alpha of the trusted --d-panel under the window controls
+ * (protectionAlpha); without it they paint it opaque.
  */
 export interface ShellWallpaper extends PanelWallpaper {
   readonly url: string;
   readonly width: number;
   readonly height: number;
   readonly moving?: { readonly kind: 'animated' | 'video'; readonly still: string; readonly playable: boolean };
+  readonly trustedBackdrop?: number;
 }
 
 /** The set the window shows: the cycle's `index`, wrapped to the sets the look has. */
@@ -120,15 +123,20 @@ const decimal = (value: number): string => String(Math.round(value * 1000) / 100
 export const surfaceOpacityOf = (look: Pick<Look, 'surfaceOpacity'> | undefined): number => clamp(look?.surfaceOpacity ?? 1, SURFACE_OPACITY_RANGE.min, SURFACE_OPACITY_RANGE.max);
 
 /**
- * The tokens a page paints while wallpapers show: each wallpapered panel's pane token at alpha 00 of its own color, and the
- * surface alpha. `palette` holds the opaque pane tokens deriveLook gives.
+ * The tokens a page paints while wallpapers show: each wallpapered panel's pane and header tokens at alpha 00 of their own
+ * color, the surface alpha and the strip alpha (stripAlpha). `palette` holds the opaque pane tokens deriveLook gives.
  */
-export function wallpaperTokens(palette: Readonly<Record<TokenName, string>>, panels: Iterable<Panel>, surfaceAlpha: number): Record<TokenName, string> {
-  const out: Record<TokenName, string> = { [SURFACE_ALPHA_TOKEN]: decimal(clamp(surfaceAlpha, SURFACE_OPACITY_RANGE.min, 1)) };
+export function wallpaperTokens(palette: Readonly<Record<TokenName, string>>, panels: Iterable<Panel>, surfaceAlpha: number, stripAlpha: number): Record<TokenName, string> {
+  const out: Record<TokenName, string> = {
+    [SURFACE_ALPHA_TOKEN]: decimal(clamp(surfaceAlpha, SURFACE_OPACITY_RANGE.min, 1)),
+    [STRIP_ALPHA_TOKEN]: decimal(clamp(stripAlpha, SURFACE_OPACITY_RANGE.min, 1)),
+  };
   for (const panel of panels) {
-    const token = PANE_TOKENS[panel];
-    const color = palette[token];
-    if (color !== undefined) out[token] = `${color.slice(0, 7)}00`;
+    const header = HEADER_TOKENS[panel];
+    for (const token of header ? [PANE_TOKENS[panel], header] : [PANE_TOKENS[panel]]) {
+      const color = palette[token];
+      if (color !== undefined) out[token] = `${color.slice(0, 7)}00`;
+    }
   }
   return out;
 }
@@ -248,9 +256,19 @@ export function dimmedBackdrop(dimColor: string, dim: number, y: number): Rgba {
   return over(colorMix(withAlpha(base, 1), clamp(dim, 0, 1), [0, 0, 0, 0]), grayOf(y));
 }
 
-/** The lowest contrast of `text` over the dimmed image, at its darker and its lighter percentile. */
+/**
+ * The lowest contrast of `color` over every ground between `dark` and `light`: 1 when they lie on both sides of its luminance,
+ * since a ground between them matches it.
+ */
+function contrastOverRange(color: string, dark: Rgba, light: Rgba): number {
+  const y = luminance(parseHex(color) ?? [0, 0, 0, 1]);
+  if ((luminance(dark) < y) !== (luminance(light) < y)) return 1;
+  return Math.min(contrast(color, dark), contrast(color, light));
+}
+
+/** The lowest contrast of `text` over the dimmed image, between its darker and its lighter percentile. */
 export function contrastOverImage(text: string, dimColor: string, dim: number, stats: ImageStats): number {
-  return Math.min(contrast(text, dimmedBackdrop(dimColor, dim, stats.p10)), contrast(text, dimmedBackdrop(dimColor, dim, stats.p90)));
+  return contrastOverRange(text, dimmedBackdrop(dimColor, dim, stats.p10), dimmedBackdrop(dimColor, dim, stats.p90));
 }
 
 // The step the raised dim searches in.
@@ -266,4 +284,47 @@ export function readableDim(text: string, dimColor: string, dim: number, stats: 
     if (contrastOverImage(text, dimColor, candidate, stats) >= min) return candidate;
   }
   return 1;
+}
+
+/** A color drawn on `fill`, which lies over the `dimColor` overlay at `dim` on a wallpaper. */
+export interface ProtectedColor {
+  readonly color: string;
+  readonly fill: string;
+  readonly dimColor: string;
+  readonly dim: number;
+}
+
+/**
+ * The least alpha from `from` up at which every fill keeps its color at `min` over any image: a pixel composites between the
+ * black and the white one, so no sampling of the image is needed. 1 when no lesser alpha does.
+ */
+export function protectionAlpha(colors: readonly ProtectedColor[], min: number, from = 0): number {
+  const checks = colors.map(({ color, fill, dimColor, dim }) => ({
+    color, top: withAlpha(parseHex(fill) ?? [0, 0, 0, 1], 1), black: dimmedBackdrop(dimColor, dim, 0), white: dimmedBackdrop(dimColor, dim, 1),
+  }));
+  for (let step = Math.max(0, Math.ceil(clamp(from, 0, 1) / DIM_STEP - 1e-9)); step * DIM_STEP < 1; step++) {
+    const alpha = Math.round(step * DIM_STEP * 100) / 100;
+    const reads = checks.every(({ color, top, black, white }) => {
+      const layer = colorMix(top, alpha, TRANSPARENT);
+      return contrastOverRange(color, over(layer, black), over(layer, white)) >= min;
+    });
+    if (reads) return alpha;
+  }
+  return 1;
+}
+
+// The tones a status strip paints (BANNER_TONE, the editor's strips).
+const STRIP_TONES = ['warning', 'danger', 'success', 'info'] as const;
+
+/**
+ * The status strips' background alpha while `regions` show: the least from the surface alpha up at which each tone's text
+ * keeps AA on its strip, the tone's fill at STATUS_STRIP_TINT over --d-bg, over any image of any region.
+ */
+export function stripAlpha(palette: Readonly<Record<TokenName, string>>, regions: readonly Pick<PanelWallpaper, 'panel' | 'dim'>[], surfaceAlpha: number): number {
+  const bg = parseHex(palette['--d-bg']!) ?? [0, 0, 0, 1];
+  const strips = STRIP_TONES.map((tone) => ({
+    color: palette[toneTextToken(tone)]!,
+    fill: formatHex(over(withAlpha(parseHex(palette[fillToken(tone)]!) ?? bg, STATUS_STRIP_TINT), withAlpha(bg, 1))),
+  }));
+  return protectionAlpha(regions.flatMap((region) => strips.map((strip) => ({ ...strip, dimColor: palette[PANE_SURFACES[region.panel]]!, dim: region.dim }))), AA, surfaceAlpha);
 }
