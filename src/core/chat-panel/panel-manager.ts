@@ -1,5 +1,6 @@
 import * as path from "path";
 import { AsyncResource } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 import type { Disposable } from "../../platform/disposable";
 import type { PlatformWithWorktrees } from "../worktrees/host";
 import type { PanelHost } from "../../platform/window-service";
@@ -1647,11 +1648,6 @@ export class PanelManager {
   }
 
   private getNonce(): string {
-    let text = "";
-    const possible = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    for (let i = 0; i < 32; i++) {
-      text += possible.charAt(Math.floor(Math.random() * possible.length));
-    }
-    return text;
+    return randomBytes(16).toString("base64");
   }
 }

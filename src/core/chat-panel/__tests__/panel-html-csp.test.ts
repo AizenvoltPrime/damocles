@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, folderEntry, makeFakeHost, type Harness } from './panel-manager-harness';
 
 function cspOf(html: string): string {
@@ -10,6 +10,7 @@ function cspOf(html: string): string {
 let harness: Harness | undefined;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   harness?.dispose();
   harness = undefined;
 });
@@ -35,5 +36,18 @@ describe('chat panel CSP worker-src', () => {
     harness = createHarness([folderEntry('/ws')]);
 
     expect(cspOf(harness.manager.getHtmlContent(makeFakeHost()))).not.toContain('worker-src');
+  });
+
+  // A predictable nonce lets injected markup carry a script the CSP admits.
+  it('draws the script nonce from a cryptographic source, not Math.random', () => {
+    harness = createHarness([folderEntry('/ws')]);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const nonceOf = (html: string): string | undefined => /'nonce-([^']+)'/.exec(html)?.[1];
+
+    const first = nonceOf(harness.manager.getHtmlContent(makeFakeHost()));
+    const second = nonceOf(harness.manager.getHtmlContent(makeFakeHost()));
+
+    expect(first).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+    expect(second).not.toBe(first);
   });
 });
