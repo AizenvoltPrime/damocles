@@ -295,11 +295,23 @@ describe('fork', () => {
     harness.stub.gitlab.forkPolls = Infinity;
     const controller = new AbortController();
     const polls = (): number => harness.stub.gitlab.requests.filter((request) => request.method === 'GET' && /^\/api\/v4\/projects\/\d+$/.test(request.path)).length;
+    // cancelled between polls, once the first one was answered, so no poll is still on its way to the stub
+    const paused = harness.service({
+      sleep: (ms, wait) => {
+        controller.abort();
+        return new Promise((resolve, reject) => {
+          if (wait.aborted) return reject(new Error('aborted'));
+          setTimeout(resolve, ms);
+        });
+      },
+    });
+    await paused.load();
     try {
-      const forking = service.publishing.fork({ serverId: 'gitlab.com', accountId: accountOf('gitlab.com').accountId, path: 'grp/sub/slow' }, controller.signal);
-      await expect.poll(polls).toBeGreaterThan(0);
-      controller.abort();
+      const account = (await paused.publishing.accounts()).accounts.find((item) => item.serverName === 'gitlab.com')!;
+      const before = polls();
+      const forking = paused.publishing.fork({ serverId: 'gitlab.com', accountId: account.accountId, path: 'grp/sub/slow' }, controller.signal);
       expect(await forking).toEqual({ kind: 'cancelled', path: 'alexios-s/slow' });
+      expect(polls()).toBe(before + 1);
       const after = polls();
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       expect(polls()).toBe(after);
