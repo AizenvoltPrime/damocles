@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -6,18 +6,29 @@ import * as path from 'node:path';
 import type { TreeWatcherFactory } from '../../../platform/tree-watcher';
 import { LinkIndex, LinkReads, MAX_WALKED_ENTRIES, type RemoteFolder, type RemoteLinkSource } from '..';
 
-/** Listings of the folders named here wait until the test lets them go. */
-const held = vi.hoisted(() => ({ folders: new Set<string>(), release: undefined as (() => void) | undefined, waiting: undefined as Promise<void> | undefined }));
+/** Listings of the folders named here wait until the test lets them go; `listing` holds those waiting. */
+const held = vi.hoisted(() => ({ folders: new Set<string>(), listing: new Set<string>(), release: undefined as (() => void) | undefined, waiting: undefined as Promise<void> | undefined }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
     readdir: (async (folder: string, options: unknown) => {
-      if (held.folders.has(String(folder))) await held.waiting;
+      if (held.folders.has(String(folder))) {
+        held.listing.add(String(folder));
+        await held.waiting;
+      }
       return (actual.readdir as (p: string, o: unknown) => Promise<unknown>)(folder, options);
     }) as unknown as typeof actual.readdir,
   };
+});
+
+// a held walk keeps one of the process's walk slots past a test that timed out, whose own cleanup never ran
+afterEach(() => {
+  held.release?.();
+  held.folders = new Set();
+  held.listing = new Set();
+  vi.restoreAllMocks();
 });
 
 const made: string[] = [];
@@ -233,15 +244,34 @@ describe('LinkIndex with a remote source', () => {
     index.track(project);
     held.folders = new Set([path.join(project, 'slow')]);
     held.waiting = new Promise((resolve) => (held.release = resolve));
-    try {
-      const answer = targets(index, project);
-      await vi.waitFor(() => expect(remote.syncs).toBe(1));
-      remote.down = false;
-      expect(await answer).toEqual([outside]);
-    } finally {
-      held.release!();
-      held.folders = new Set();
-    }
+    const answer = targets(index, project);
+    await vi.waitFor(() => expect(remote.syncs).toBe(1));
+    remote.down = false;
+    expect(await answer).toEqual([outside]);
+    index.dispose();
+  });
+
+  it('asks its remote when the retry falls due between a pass\'s reads of the clock, rather than waiting out the walk that stands in for it', async () => {
+    const outside = tmp('dam-lir-out-');
+    const project = tmp('dam-lir-proj-');
+    fs.mkdirSync(path.join(project, 'slow'));
+    link(outside, path.join(project, 'l'));
+    const remote = fakeRemote(() => ['l']);
+    remote.down = true;
+    // the clock stands still at the last of `reads`, giving the others first, one per read
+    const start = performance.now();
+    let reads = [start];
+    vi.spyOn(performance, 'now').mockImplementation(() => (reads.length > 1 ? reads.shift()! : reads[0]!));
+    const index = new LinkIndex({ watchers: countedWatchers(), log: quietLog, remote, remoteRetryMs: 50 });
+    index.track(project);
+    held.folders = new Set([path.join(project, 'slow')]);
+    held.waiting = new Promise((resolve) => (held.release = resolve));
+    const answer = targets(index, project);
+    await vi.waitFor(() => expect(remote.syncs).toBe(1));
+    remote.down = false;
+    // the pass the retry timer wakes reads the retry not yet due, then due, as a timer that fires a fraction of a millisecond early does
+    reads = [start + 49, start + 50];
+    expect(await answer).toEqual([outside]);
     index.dispose();
   });
 
@@ -254,16 +284,11 @@ describe('LinkIndex with a remote source', () => {
     held.folders = new Set([first, second]);
     held.waiting = new Promise((resolve) => (held.release = resolve));
     const background = new LinkIndex({ watchers: { watchTree: () => ({ ready: Promise.resolve(), dispose: () => undefined }) }, log: quietLog, background: true });
-    try {
-      background.track(first);
-      background.track(second);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await targets(new LinkIndex({ watchers: countedWatchers(), log: quietLog }), local)).toEqual([outside]);
-    } finally {
-      held.release!();
-      held.folders = new Set();
-      background.dispose();
-    }
+    background.track(first);
+    background.track(second);
+    await vi.waitFor(() => expect(held.listing.size).toBeGreaterThan(0));
+    expect(await targets(new LinkIndex({ watchers: countedWatchers(), log: quietLog }), local)).toEqual([outside]);
+    background.dispose();
   });
 
   it('finds the links below a folder asked in another case on a Windows drive, which WSL\'s mount finds in any case', async () => {

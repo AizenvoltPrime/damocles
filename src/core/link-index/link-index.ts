@@ -1028,7 +1028,8 @@ export class LinkIndex {
     let rechecked = false;
     for (;;) {
       if (root.disposed || !answers(root)) return false;
-      if (root.remote !== undefined && (root.relayed || performance.now() - root.remoteFailedAt >= this.remoteRetryMs)) {
+      const asking = root.remote !== undefined && (root.relayed || performance.now() - root.remoteFailedAt >= this.remoteRetryMs);
+      if (asking) {
         await this.asked(root, since);
         if (root.disposed) return false;
       }
@@ -1058,9 +1059,10 @@ export class LinkIndex {
         if (retryIn > 0) {
           let timer: NodeJS.Timeout | undefined;
           await Promise.race([scan, new Promise<void>((resolve) => void (timer = setTimeout(resolve, retryIn)).unref())]).finally(() => clearTimeout(timer));
-        } else {
+        } else if (asking || root.remote === undefined || root.relayed) {
           await scan;
         }
+        // otherwise the retry fell due after this pass's clock read, and the next pass asks
         continue;
       }
       if (root.polled) {
