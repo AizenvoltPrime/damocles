@@ -14,7 +14,7 @@
 
 import { DOMParser } from 'linkedom';
 import { safeFetch, readBodyCapped } from './safe-fetch';
-import { withTimeout, errorMessage } from './util';
+import { withTimeout, errorMessage, htmlText } from './util';
 
 const FEED_TIMEOUT_MS = 30_000;
 const FEED_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
@@ -87,20 +87,9 @@ function textOf(parent: FeedEl, names: readonly string[]): string {
   return childByNames(parent, names)?.textContent?.trim() ?? '';
 }
 
-/** Strip tags/entities from an HTML-bearing summary and collapse whitespace, capped to `SUMMARY_CAP`. */
-function stripHtml(html: string): string {
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/\s+/g, ' ')
-    .trim();
+/** The visible text of an HTML-bearing summary, capped to `SUMMARY_CAP`. */
+function summaryText(html: string): string {
+  const text = htmlText(html);
   return text.length > SUMMARY_CAP ? `${text.slice(0, SUMMARY_CAP).trimEnd()}…` : text;
 }
 
@@ -127,7 +116,7 @@ function parseRssItem(item: FeedEl): FeedItem {
     title: textOf(item, ['title']),
     link: textOf(item, ['link']) || childByNames(item, ['guid'])?.textContent?.trim() || '',
     published: normalizeDate(textOf(item, ['pubdate', 'date', 'dc:date', 'published', 'updated'])),
-    summary: stripHtml(textOf(item, ['description', 'content:encoded', 'summary', 'content'])),
+    summary: summaryText(textOf(item, ['description', 'content:encoded', 'summary', 'content'])),
   };
 }
 
@@ -136,7 +125,7 @@ function parseAtomEntry(entry: FeedEl): FeedItem {
     title: textOf(entry, ['title']),
     link: atomLink(entry),
     published: normalizeDate(textOf(entry, ['published', 'updated', 'dc:date', 'date'])),
-    summary: stripHtml(textOf(entry, ['summary', 'content'])),
+    summary: summaryText(textOf(entry, ['summary', 'content'])),
   };
 }
 

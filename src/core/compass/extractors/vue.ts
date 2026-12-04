@@ -109,7 +109,7 @@ async function fallbackExtractScripts(
 	source: string,
 	ctx: ExtractionContext,
 ): Promise<ExtractionResult> {
-	const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+	const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
 	let match;
 
 	while ((match = scriptRegex.exec(source)) !== null) {

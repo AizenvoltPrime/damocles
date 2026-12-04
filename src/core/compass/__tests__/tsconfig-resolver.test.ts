@@ -44,6 +44,13 @@ describe('TsconfigResolver', () => {
 		expect(result!.replace(/\\/g, '/')).toContain('src/components/Card.ts');
 	});
 
+	it('puts the matched text in place of the replacement\'s * as written, $ sequences included', () => {
+		fs.writeFileSync(path.join(tmpDir, 'src', 'utils', 'cost$&rate.ts'), 'export const rate = 1;');
+		const resolver = new TsconfigResolver();
+		const result = resolver.resolveAlias('@/utils/cost$&rate', path.join(tmpDir, 'src', 'app.ts'));
+		expect(result?.replace(/\\/g, '/')).toContain('src/utils/cost$&rate.ts');
+	});
+
 	it('resolves @components/ alias', () => {
 		const resolver = new TsconfigResolver();
 		const result = resolver.resolveAlias(

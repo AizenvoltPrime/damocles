@@ -312,7 +312,7 @@ export function psLinkKinds(types: ReadonlyArray<string | undefined> | undefined
   if (types === undefined) return new Set();
   const type = types.length === 1 ? types[0] : undefined;
   if (type === undefined || /[[`]/.test(type)) return new Set<PsLinkKind>(['symbolic', 'junction', 'hard']);
-  const pattern = new RegExp(`^${[...`${type}*`].map((ch) => (ch === '*' ? '.*' : ch === '?' ? '.' : ch.replace(/[\\^$.|+(){}\]]/, '\\$&'))).join('')}$`, 'is');
+  const pattern = new RegExp(`^${[...`${type}*`].map((ch) => (ch === '*' ? '.*' : ch === '?' ? '.' : ch.replace(/[\\^$.|+(){}\]]/g, '\\$&'))).join('')}$`, 'is');
   const kind = PS_ITEM_TYPES.find(([name]) => pattern.test(name))?.[1];
   return new Set(kind === undefined ? [] : [kind]);
 }

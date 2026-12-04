@@ -16,7 +16,7 @@ import TurndownService from 'turndown';
 import { getDocumentProxy } from 'unpdf';
 import { extractRSCContent } from './rsc-extract';
 import { safeFetch, readBodyCapped, assertPublicUrl, RedirectRefusedError } from './safe-fetch';
-import { mapWithConcurrency, withTimeout, errorMessage, isAbortError } from './util';
+import { mapWithConcurrency, withTimeout, errorMessage, isAbortError, visibleText } from './util';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const JINA_READER_BASE = 'https://r.jina.ai/';
@@ -176,7 +176,7 @@ function pdfTitle(metaTitle: string | undefined, url: string): string {
     const urlObj = new URL(url);
     const path = urlObj.pathname;
     let name = path.split('/').pop()?.replace(/\.pdf$/i, '') ?? '';
-    if (urlObj.hostname.includes('arxiv.org')) {
+    if (urlObj.hostname === 'arxiv.org' || urlObj.hostname.endsWith('.arxiv.org')) {
       const arxivId = path.match(/\/(?:pdf|abs)\/(\d+\.\d+)/)?.[1];
       if (arxivId) name = `arxiv-${arxivId}`;
     }
@@ -197,16 +197,8 @@ function isPDF(url: string, contentType?: string): boolean {
 }
 
 function isLikelyJSRendered(html: string): boolean {
-  const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1];
-  if (!body) return false;
-  const textContent = body
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const scriptCount = (html.match(/<script/gi) || []).length;
-  return textContent.length < 500 && scriptCount > 3;
+  const { document } = parseHTML(html);
+  return document.querySelectorAll('script').length > 3 && visibleText(document.body).length < 500;
 }
 
 /** Extract PDF bytes to markdown INLINE (no disk write), capping pages + chars to the budget. */

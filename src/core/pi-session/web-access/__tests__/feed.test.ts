@@ -96,6 +96,16 @@ describe('fetchFeed — RSS 2.0', () => {
     expect(result.items[1]!.summary).toContain('Full second content');
   });
 
+  it('decodes each entity of a summary once, drops scripts and keeps block text apart', async () => {
+    const xml = RSS_XML.replace(
+      '<description>Third summary.</description>',
+      '<description>&lt;p&gt;Use &amp;amp;lt;b&amp;amp;gt; tags&lt;/p&gt;&lt;p&gt;here&lt;/p&gt;&lt;script&gt;steal()&lt;/script&gt;</description>',
+    );
+    readBodyCappedMock.mockResolvedValue(encode(xml));
+    const result = await fetchFeed('https://example.com/feed.xml');
+    expect(result.items[2]!.summary).toBe('Use &lt;b&gt; tags here');
+  });
+
   it('respects the limit', async () => {
     readBodyCappedMock.mockResolvedValue(encode(RSS_XML));
     const result = await fetchFeed('https://example.com/feed.xml', undefined, 2);

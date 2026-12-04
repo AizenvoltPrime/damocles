@@ -1,3 +1,49 @@
+import { parseHTML } from 'linkedom';
+
+interface TextNode {
+  readonly nodeType: number;
+  readonly nodeName: string;
+  readonly nodeValue: string | null;
+  readonly childNodes: ArrayLike<TextNode>;
+}
+
+const HIDDEN_ELEMENTS: ReadonlySet<string> = new Set(['SCRIPT', 'STYLE']);
+
+/** The text of `root` outside script and style elements, a space at each element's start and end, whitespace collapsed. */
+export function visibleText(root: TextNode | null | undefined): string {
+  const parts: string[] = [];
+  // null marks an element's end
+  const stack: (TextNode | null)[] = root ? [root] : [];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || node === undefined) parts.push(' ');
+    else if (node.nodeType === 3) parts.push(node.nodeValue ?? '');
+    else if (!HIDDEN_ELEMENTS.has(node.nodeName.toUpperCase())) {
+      parts.push(' ');
+      stack.push(null, ...Array.from(node.childNodes).reverse());
+    }
+  }
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/** The visible text of an HTML fragment, parsed as a browser parses it. */
+export function htmlText(html: string): string {
+  const { document } = parseHTML('<!doctype html><html><body></body></html>');
+  document.body.innerHTML = html;
+  return visibleText(document.body);
+}
+
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+/** Decodes character references in one pass, so `&amp;lt;` becomes `&lt;`; one past U+10FFFF or with an unknown name stays as written. */
+export function decodeEntities(text: string): string {
+  return text.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));/g, (raw, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
+    if (name !== undefined) return NAMED_ENTITIES[name] ?? raw;
+    const code = dec !== undefined ? Number(dec) : parseInt(hex ?? '', 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+  });
+}
+
 /** Normalize any thrown value to a message string. */
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

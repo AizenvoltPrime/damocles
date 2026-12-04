@@ -315,6 +315,20 @@ describe('fetchTranscript — XML fallbacks', () => {
     expect(result.text).toContain('valid line');
     expect(result.text).toContain('&#9999999;'); // overflow entity left verbatim, not crashed
   });
+
+  it('decodes the XML layer and the caption layer once each, so caption text naming an entity stays literal', async () => {
+    const xml =
+      '<?xml version="1.0"?><transcript>' +
+      '<text start="0">write &amp;amp;lt;b&amp;amp;gt; for bold</text></transcript>';
+    const player = playerWith([{ baseUrl: 'https://www.youtube.com/api/timedtext?v=en', languageCode: 'en' }]);
+    route([
+      { match: (u) => u === WATCH_URL, res: resp(watchHtml(player, false)) },
+      { match: (u) => u.includes('fmt=json3'), res: resp(xml) },
+      { match: (u) => u.includes('timedtext'), res: resp(xml) },
+    ]);
+    const result = await fetchTranscript(VIDEO_ID);
+    expect(result.text).toBe('write &lt;b&gt; for bold');
+  });
 });
 
 describe('fetchTranscript — fail-soft modes', () => {

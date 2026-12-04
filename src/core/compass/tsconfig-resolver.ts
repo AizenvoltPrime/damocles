@@ -140,7 +140,9 @@ export class TsconfigResolver {
 			if (suffix === null) continue;
 
 			for (const replacement of replacements) {
-				const mapped = replacement.includes('*') ? replacement.replace('*', suffix) : replacement;
+				// TypeScript allows one * in a replacement
+				const star = replacement.indexOf('*');
+				const mapped = star < 0 ? replacement : replacement.slice(0, star) + suffix + replacement.slice(star + 1);
 				const candidateBase = path.resolve(baseDir, mapped);
 				const found = probePath(candidateBase);
 				if (found) return found;

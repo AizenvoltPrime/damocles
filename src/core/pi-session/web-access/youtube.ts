@@ -16,8 +16,9 @@
  * fail-soft with a DISTINCT diagnostic, letting the agent fall back to `WebFetch`/`WebSearch`. Never throws.
  */
 
+import { DOMParser } from 'linkedom';
 import { safeFetch, readBodyCapped } from './safe-fetch';
-import { withTimeout, errorMessage } from './util';
+import { withTimeout, errorMessage, decodeEntities } from './util';
 
 const YT_TIMEOUT_MS = 30_000;
 const WATCH_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
@@ -223,23 +224,6 @@ function chooseTrack({ tracks, originalIndex }: CaptionTracklist, lang?: string)
   return bestOf(tracks, undefined);
 }
 
-/** A Unicode scalar value (`String.fromCodePoint` throws RangeError outside this range). */
-function codePointToChar(n: number, rawEntity: string): string {
-  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : rawEntity;
-}
-
-/** Decode the XML/HTML entities that appear in timedtext node bodies. */
-function decodeEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (m, code: string) => codePointToChar(Number(code), m))
-    .replace(/&#x([0-9a-fA-F]+);/g, (m, code: string) => codePointToChar(parseInt(code, 16), m));
-}
-
 interface Json3Seg {
   utf8?: string;
 }
@@ -275,27 +259,15 @@ function parseJson3(body: string): string {
 /**
  * Parse timed-text XML into plain text. Handles both the legacy transcript format (`<text …>body</text>`)
  * and the srv3/TTML format (`<p …>…<s>seg</s>…</p>`, where segment text may sit in `<s>` children or as
- * `<p>` inner text). Cue bodies are entity-decoded (twice — timedtext double-encodes, e.g. `&amp;#39;`).
+ * `<p>` inner text). timedtext encodes cue text twice (`&amp;#39;`): the XML parser decodes the outer layer and
+ * `decodeEntities` the caption's own.
  */
 function parseTimedText(xml: string): string {
-  const lines: string[] = [];
-
-  const textRegex = /<text\b[^>]*>([\s\S]*?)<\/text>/g;
-  let match: RegExpExecArray | null;
-  while ((match = textRegex.exec(xml)) !== null) {
-    const decoded = decodeEntities(decodeEntities(match[1] ?? '')).replace(/\s+/g, ' ').trim();
-    if (decoded) lines.push(decoded);
-  }
-  if (lines.length > 0) return lines.join('\n');
-
-  // srv3/TTML: <p> cues, each with optional <s> segments. Strip inner tags, then decode.
-  const pRegex = /<p\b[^>]*>([\s\S]*?)<\/p>/g;
-  while ((match = pRegex.exec(xml)) !== null) {
-    const inner = (match[1] ?? '').replace(/<[^>]+>/g, '');
-    const decoded = decodeEntities(decodeEntities(inner)).replace(/\s+/g, ' ').trim();
-    if (decoded) lines.push(decoded);
-  }
-  return lines.join('\n');
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  const cues = (name: string): string[] =>
+    Array.from(doc.querySelectorAll(name) as ArrayLike<{ readonly textContent: string | null }>, (el) => decodeEntities(el.textContent ?? '').replace(/\s+/g, ' ').trim()).filter((line) => line !== '');
+  const legacy = cues('text');
+  return (legacy.length > 0 ? legacy : cues('p')).join('\n');
 }
 
 /** Extract the InnerTube API key embedded in the watch page (`"INNERTUBE_API_KEY":"AIza…"`). */
