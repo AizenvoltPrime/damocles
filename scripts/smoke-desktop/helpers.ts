@@ -141,7 +141,7 @@ export function createHelpers(getApp: () => ElectronApplication, dir: string, ge
         await t.keyboard.press('Escape');
         throw new Error(`"${name}" is not in the model menu, which offers: ${names.join(', ')}`);
       }
-      await items.filter({ hasText: new RegExp(`^${name.replace(/\./g, '\\.')}$`) }).first().click();
+      await items.nth(names.indexOf(name)).click();
       await sleep(800);
     };
     if (!(await label()).includes(model)) await pick(model);
