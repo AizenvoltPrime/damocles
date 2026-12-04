@@ -195,7 +195,7 @@ All notable changes to Damocles will be documented in this file.
 
 ### Fixed
 
-- **Libraries with known vulnerabilities updated.** The MCP SDK (1.32.2), Vue (3.5.47), ws, zod, smol-toml, markdown-it, vue-i18n and the server libraries the MCP SDK brings (hono, express's body-parser, proxy-addr, qs, fast-uri, ip-address) move to releases that fix their published advisories, and pi's cross-spawn and minimatch to the releases pi 1.8.0 pins.
+- **Libraries with known vulnerabilities updated.** The MCP SDK (1.32.2), Vue (3.5.47), DOMPurify (3.5.1, which sanitizes the desktop app's release notes and Markdown preview), ws, zod, smol-toml, markdown-it, vue-i18n and the server libraries the MCP SDK brings (hono, express's body-parser, proxy-addr, qs, fast-uri, ip-address) move to releases that fix their published advisories, and pi's cross-spawn and minimatch to the releases pi 1.8.0 pins.
 - **The chat page's script nonce comes from a cryptographic random source.** It came from `Math.random`, whose output can be predicted.
 - **Desktop: no light line beside the chat's dialogs.** A dialog in the chat dimmed the chat but not the narrow strip between it and the sidebar, which left a light line along the chat's edge. The strip now dims as deep as the chat, also when a member's dialog opens over its team's, and its resize grip waits until the dialog closes. Beside the full-screen diff view, which covers the chat, it stays undimmed.
 - **The jump-to-latest button's glow no longer ends in a hard line.** The glow reached past the edge the chat clips at; it is now tighter and stays inside it, in the chat and in agent dialogs.

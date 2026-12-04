@@ -1,4 +1,5 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
+// Not happy-dom: its Node.prototype nodeName getter returns '' for elements, so DOMPurify 3.4.10+ sanitizes nothing there.
 import { describe, expect, it } from 'vitest';
 import { ancestorsOf, autoRevealExcluded, flattenTree, type Listing } from '../files-tree';
 import { highlightSegments, quickOpenModel, quickOpenPick } from '../overlay/quick-pick';

@@ -1,4 +1,5 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
+// Not happy-dom: its Node.prototype nodeName getter returns '' for elements, so DOMPurify 3.4.10+ sanitizes nothing there.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import type { ShellDocumentContent, ShellEditorState, ShellEditorTab } from '../../preload/shell-channels';
@@ -206,12 +207,14 @@ beforeEach(() => {
   editors.length = 0;
   diffEditors.length = 0;
   models.clear();
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
 });
 
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('the markdown preview', () => {
