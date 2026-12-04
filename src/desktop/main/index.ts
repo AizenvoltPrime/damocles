@@ -5045,6 +5045,7 @@ class DesktopApp {
       relocateBindings: (fromKey, toKey) => this.core.run('Locate Project', (core) => core.client.relocateForgeBindings(fromKey, toKey)),
       relocateLooks: (fromKey, toKey) => this.core.run('Locate Project', (core) => core.client.themesRelocateProject(fromKey, toKey)),
       addHostAlias: (alias) => this.core.run('Locate Project', (core) => core.client.addHostAlias(alias)),
+      resync: () => this.remoteSessionsChanged(authority),
     });
     const relocated = new RelocatedProjects({
       ...remote,
@@ -9216,8 +9217,9 @@ class DesktopApp {
   }
 
   // The host's sub-call ledger and projects' session mirrors catch up, the most recently used project first: at each connect,
-  // when a project joins the host, when one of its chats settles a turn and when the daemon reports a mirrored project or the
-  // ledger changed (mirror.changed, mirror.subcallsChanged); requests that arrive while a sync runs coalesce into one more.
+  // when a project joins the host or a move re-keys one, when one of its chats settles a turn and when the daemon reports a
+  // mirrored project or the ledger changed (mirror.changed, mirror.subcallsChanged); requests that arrive while a sync runs
+  // coalesce into one more.
   private syncMirror(hostId: string, connection: RemoteConnection): void {
     const authority = this.authorityOfHost(hostId);
     const ordered = (): string[] => {
@@ -9248,11 +9250,21 @@ class DesktopApp {
       mirror = new SessionMirror({
         root: path.join(this.userDataDir, 'remote', hostId, 'mirror'),
         channel: () => this.mirrorChannel(authority),
+        moving: (folderKey) => this.projectMoving(authority, folderKey),
         log: (line) => log(`[mirror ${hostId}] ${line}`),
       });
       this.sessionMirrors.set(hostId, mirror);
     }
     return mirror;
+  }
+
+  // The listed project's folder is moving on its host: a Locate of this run waits on its relocate answer, or the host core's
+  // relocations mirror names a move from it that the list has not applied.
+  private projectMoving(authority: string, folderKey: string): boolean {
+    const project = this.remoteProjects().find((candidate) => candidate.authorityKey === authority && candidate.folderKey === folderKey);
+    if (!project) return false;
+    if (this.locateTargets.has(project.key)) return true;
+    return this.relocationMirrors.views(authority).some((view) => this.relocationKey(authority, view.from) === project.key && this.hostStore?.relocated(authority, view.id) !== true);
   }
 
   // mirror.sync is frozen: a daemon of another protocol serves it as this version's does

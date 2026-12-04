@@ -192,6 +192,23 @@ describe('SessionMirror', () => {
     expect(sync.mock.calls.map(([request]) => [request.projectKey, request.budgetBytes])).toEqual([[projectKey, MIRROR_QUOTA_BYTES], ['/srv/other', MIRROR_QUOTA_BYTES - 1000]]);
   });
 
+  it('never syncs a project whose folder its host moves, but counts its copies, so the move\'s rename carries them', async () => {
+    const target = daemon(agentDir);
+    const sync = vi.fn(target.sync);
+    let moving = false;
+    const mirror = new SessionMirror({ root, channel: () => ({ sync, receive: target.receive }), moving: (key) => moving && key === projectKey, log: () => undefined });
+    writeTarget('s1.jsonl', 'x'.repeat(1000));
+    await mirror.syncAll([projectKey]);
+    // the host's core moved the project's session folder; this computer has not re-keyed the project yet
+    fs.rmSync(piSessionDir(projectKey, agentDir), { recursive: true });
+    moving = true;
+    sync.mockClear();
+    await mirror.syncAll([projectKey, '/srv/other']);
+    expect(sync.mock.calls.map(([request]) => [request.projectKey, request.budgetBytes])).toEqual([['/srv/other', MIRROR_QUOTA_BYTES - 1000]]);
+    await mirror.relocateProject(projectKey, '/srv/moved');
+    expect(fs.readFileSync(path.join(projectMirrorFolder(root, '/srv/moved'), 's1.jsonl'), 'utf8')).toBe('x'.repeat(1000));
+  });
+
   it('syncs the later projects when one project\'s mirror folder cannot be read, counting nothing for it', async () => {
     const target = daemon(agentDir);
     const sync = vi.fn(target.sync);

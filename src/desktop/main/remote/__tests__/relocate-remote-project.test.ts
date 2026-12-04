@@ -66,6 +66,8 @@ async function setup(hostId: string | undefined, options: { readonly reopen?: bo
   });
   const aliases: Array<{ hostId: string; from: string; to: string }> = [];
   const trail: string[] = [];
+  // the host list's paths at each mirror sync the host part asked for
+  const resyncs: string[][] = [];
   const steps = remoteRelocation({
     authority: { kind: 'ssh', hostId: 'prod' },
     authorityKey: AUTHORITY,
@@ -83,6 +85,7 @@ async function setup(hostId: string | undefined, options: { readonly reopen?: bo
     addHostAlias: async (alias) => {
       if (!aliases.some((known) => known.hostId === alias.hostId && known.from === alias.from && known.to === alias.to)) aliases.push(alias);
     },
+    resync: () => { resyncs.push(store.projects().map((entry) => entry.project.path)); },
   });
   const projects = new RelocatedProjects({
     ...steps,
@@ -108,7 +111,7 @@ async function setup(hostId: string | undefined, options: { readonly reopen?: bo
     t: (message, ...args) => message.replace(/\{(\d+)\}/g, (_, index: string) => args[Number(index)] ?? ''),
   });
   const projectsFile = (): { looks: Record<string, unknown>; pins: Record<string, unknown> } => JSON.parse(fs.readFileSync(path.join(themesRoot, 'projects.json'), 'utf8'));
-  return { store, root, bindings, aliases, trail, projects, projectsFile };
+  return { store, root, bindings, aliases, trail, resyncs, projects, projectsFile };
 }
 
 describe('the host part of a remote project\'s relocation', () => {
@@ -135,6 +138,14 @@ describe('the host part of a remote project\'s relocation', () => {
     expect(trail).toEqual([`stores:${key('/srv/old')}->${key('/srv/new')}`, `select:${key('/srv/new')}`, 'Moved 1 chat of old to /srv/new.']);
   });
 
+  it('syncs the host\'s session mirror once the list names the new folder, and not again when the relocation is reported again', async () => {
+    const { resyncs, projects } = await setup('prod');
+    await projects.reached(view, LOCATED);
+    expect(resyncs).toEqual([['/srv/a', '/srv/new']]);
+    await projects.reached(view, LOCATED);
+    expect(resyncs).toHaveLength(1);
+  });
+
   it('changes nothing more when the mirror reports the relocation again, and its steps run again idempotently', async () => {
     const { store, root, bindings, aliases, trail, projects } = await setup('prod');
     await projects.reached(view, LOCATED);
@@ -143,7 +154,7 @@ describe('the host part of a remote project\'s relocation', () => {
     await projects.reached(view, LOCATED);
     expect(trail).toEqual([]);
     // a host part cut short after the list moved runs each step again: none of them changes anything
-    const steps = remoteRelocation({ authority: { kind: 'ssh', hostId: 'prod' }, authorityKey: AUTHORITY, hostId: 'prod', os: 'linux', store, mirror: () => new SessionMirror({ root, channel: () => { throw new Error('none'); }, log: () => undefined }), relocateBindings: async () => undefined, relocateLooks: async () => undefined, addHostAlias: async () => undefined });
+    const steps = remoteRelocation({ authority: { kind: 'ssh', hostId: 'prod' }, authorityKey: AUTHORITY, hostId: 'prod', os: 'linux', store, mirror: () => new SessionMirror({ root, channel: () => { throw new Error('none'); }, log: () => undefined }), relocateBindings: async () => undefined, relocateLooks: async () => undefined, addHostAlias: async () => undefined, resync: () => undefined });
     const from = { key: key('/srv/old'), fsPath: '/srv/old' };
     const to = { key: key('/srv/new'), fsPath: '/srv/new' };
     await steps.applyHostState(view, from, to);

@@ -61,6 +61,9 @@ export interface SessionMirrorDeps {
   readonly root: string;
   // the host's channel now; throws while it has none
   readonly channel: () => MirrorChannel;
+  // a project whose folder the host's core is moving, until this computer re-keys it: a sync would find its old session folder
+  // gone and delete every copy that relocateProject is to rename
+  readonly moving?: (folderKey: string) => boolean;
   readonly log: (line: string) => void;
 }
 
@@ -212,7 +215,7 @@ export class SessionMirror {
    * Syncs the target's sub-call ledger with the whole quota, then the projects in order of last use, each given the quota the
    * ones before it left as budgetBytes, so the daemon keeps the newest sessions that fit and answers deleted for the rest; a
    * file dropped that way is not sent again while the budget stays. A part that fails is logged and the next one still syncs
-   * within what is left.
+   * within what is left. A moving project is not synced, and what its mirror holds counts against the quota.
    */
   async syncAll(folderKeys: readonly string[]): Promise<void> {
     let left = MIRROR_QUOTA_BYTES;
@@ -228,7 +231,7 @@ export class SessionMirror {
     left = Math.max(0, left);
     for (const folderKey of folderKeys) {
       try {
-        left -= await this.syncProject(folderKey, left);
+        left -= this.deps.moving?.(folderKey) === true ? await this.heldBytes(folderKey) : await this.syncProject(folderKey, left);
       } catch (err) {
         this.deps.log(`[mirror] syncing a project failed: ${err instanceof Error ? err.message : String(err)}`);
         // a mirror folder that cannot be read counts nothing, so the later projects still sync
