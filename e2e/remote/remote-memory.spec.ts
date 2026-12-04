@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
@@ -31,9 +32,14 @@ const post = (tab: Page, message: Record<string, unknown>): Promise<void> => tab
 // The app's core writes the store while a spec reads it, so a read waits out its write lock as the core's own readers do.
 const BUSY_TIMEOUT_MS = 5000;
 
-/** A read of this computer's memory store; `empty` until its core created the memories table, as for the target's store. */
+/**
+ * A read of this computer's memory store; `empty` until its core created the store file and its memories table, as for the
+ * target's store. A read-only open never creates the file, and fails while it is missing.
+ */
 function readLocalStore<T>(damoclesDir: string, read: (db: DatabaseSync) => T, empty: T): T {
-  const db = new DatabaseSync(path.join(damoclesDir, 'memory.v3.db'), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+  const file = path.join(damoclesDir, 'memory.v3.db');
+  if (!fs.existsSync(file)) return empty;
+  const db = new DatabaseSync(file, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     const created = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'").get() !== undefined;
     return created ? read(db) : empty;

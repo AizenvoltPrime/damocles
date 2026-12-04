@@ -169,17 +169,20 @@ test('the agent starts the Vite fixture and opens http://localhost:5173: its pag
     await openRemoteFolder(app, hostId, APP);
     const key = await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
     await startDevServerFiles(fixture);
-    const node = (await fixture.sh('ls -d /home/dev/.damocles/server/*/node/node | head -n 1', 'dev')).trim();
+    // a node of the target's own, as a dev host has: the control-file gate blocks an agent's command that names ~/.damocles
+    await fixture.sh('install -m 0755 "$(ls -d /home/dev/.damocles/server/*/node/node | head -n 1)" /usr/local/bin/node', 'root');
     const tab = await newRemoteChat(app, key);
 
     stub.replies.push(
-      { chunks: [], toolCalls: [{ name: 'bash', arguments: { command: `(setsid ${node} ${APP}/dev-server.mjs ${APP} 5173 > /tmp/dev.log 2>&1 &); sleep 1; cat /tmp/dev.log` } }] },
+      // the agent opens the page once the server printed its Local line, as Vite's ready signal
+      { chunks: [], toolCalls: [{ name: 'bash', arguments: { command: `(setsid node ${APP}/dev-server.mjs ${APP} 5173 > /tmp/dev.log 2>&1 &); timeout 30 sh -c 'until grep -q Local: /tmp/dev.log; do sleep 0.1; done'; cat /tmp/dev.log` } }] },
       { chunks: [], toolCalls: [{ name: 'ToolSearch', arguments: { tools: ['browser'] } }] },
       { chunks: [], toolCalls: [{ name: 'BrowserNavigate', arguments: { url: 'http://localhost:5173/' } }] },
       { chunks: ['The dev server is open.'] },
     );
     await sendPrompt(tab, 'start the dev server and open it');
     await approveUntil(tab, 'The dev server is open.');
+    expect(await devLog(fixture)).toContain('Local:   http://localhost:5173/');
     const navigated = lastToolResultRequest(stub);
     expect(navigated).toContain('Navigated to: http://localhost:5173/');
     expect(navigated).not.toContain('5174');

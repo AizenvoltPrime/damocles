@@ -9,7 +9,8 @@ import { clickMenu } from '../desktop/support/ui';
 import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, control, openRemoteFolder, remoteEnv, SSH_TAG } from './support/remote';
-import { newRemoteChat } from './support/target-agent';
+import { chatShowing } from './support/remote-runs';
+import { newRemoteChat, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
 
@@ -151,40 +152,49 @@ test("a host's daemon restart while the Project tab shows keeps that tab, inert 
 
 // A new chat with no conversation that holds a message reopens in a new view after a fresh attach, named by its page's token;
 // the host tab lists This chat rows, so its page stays only when that token names the chat.
-test("a new remote chat holding a message keeps its host tab's page when a daemon restart reopens it in a new view", { tag: SSH_TAG }, async ({ foreground: _foreground, launch, mirror, ssh, proxied }) => {
+test("a new remote chat holding a message keeps its host tab's page when a daemon restart reopens it in a new view", { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, proxied }) => {
   test.setTimeout(300_000);
   const target = await proxied('prod-1');
   await target.fixture.sh(`mkdir -p ${APP}`, 'dev');
-  const { app } = await launch({ env: remoteEnv(ssh, mirror) });
-  const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
-  const key = await openRemoteFolder(app, hostId, APP);
-  const chat = await newRemoteChat(app, key);
+  // the chat's model runs on the host: a held message returned for a sign-in would open Settings at that account, on the User tab
+  const stub = await startTargetStub(home, target.fixture);
+  try {
+    const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+    const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
+    const key = await openRemoteFolder(app, hostId, APP);
+    const chat = await newRemoteChat(app, key);
 
-  const overlay = await openSettingsModal(app, 'defaults');
-  await expectTabLoaded(overlay, 'host');
-  const banner = overlay.getByTestId('settings-scope-banner');
-  await markElement(banner);
+    const overlay = await openSettingsModal(app, 'defaults');
+    await expectTabLoaded(overlay, 'host');
+    const banner = overlay.getByTestId('settings-scope-banner');
+    await markElement(banner);
 
-  // inside the grace the chat page stays and holds what is sent, which keeps the chat with no conversation in remote-state.json
-  target.proxy.refuse();
-  await expect(chat.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
-  await sendPrompt(chat, 'Held for the host');
-  await expect(chat.getByTestId('held-message')).toHaveCount(1);
-  // the daemon restarts meanwhile, so the next connection attaches fresh and the chat closes with the old core
-  const [pid] = await daemonPids(target.fixture);
-  await target.fixture.sh(`kill -KILL ${pid}`);
-  await expect.poll(() => daemonPids(target.fixture), { timeout: 30_000 }).not.toContain(pid);
-  target.proxy.restore();
-  await expect.poll(() => chat.isClosed(), { timeout: 120_000 }).toBe(true);
+    // inside the grace the chat page stays and holds what is sent, which keeps the chat with no conversation in remote-state.json
+    target.proxy.refuse();
+    await expect(chat.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
+    await sendPrompt(chat, 'Held for the host');
+    await expect(chat.getByTestId('held-message')).toHaveCount(1);
+    // the daemon restarts meanwhile, so the next connection attaches fresh and the chat closes with the old core
+    const [pid] = await daemonPids(target.fixture);
+    await target.fixture.sh(`kill -KILL ${pid}`);
+    await expect.poll(() => daemonPids(target.fixture), { timeout: 30_000 }).not.toContain(pid);
+    target.proxy.restore();
+    await expect.poll(() => chat.isClosed(), { timeout: 120_000 }).toBe(true);
+    // the reopened chat sent what it held and the host answered it, so nothing it sent can still move the modal
+    const reopened = await chatShowing(app, 'Held for the host');
+    await expect(reopened.locator('[data-testid="held-message"][data-status="queued"]')).toHaveCount(0, { timeout: 60_000 });
 
-  const away = overlay.getByTestId('settings-scope-away');
-  await expect(away).toHaveCount(0, { timeout: 120_000 });
-  await expectTabLoaded(overlay, 'host');
-  // the reopened chat's new view: the same chat, so the page stayed mounted
-  await expect(banner).toHaveAttribute('data-e2e-kept', '');
-  await closeSettingsModal(overlay);
+    const away = overlay.getByTestId('settings-scope-away');
+    await expect(away).toHaveCount(0, { timeout: 120_000 });
+    await expectTabLoaded(overlay, 'host');
+    // the reopened chat's new view: the same chat, so the page stayed mounted
+    await expect(banner).toHaveAttribute('data-e2e-kept', '');
+    await closeSettingsModal(overlay);
 
-  await shutdownHostDaemon(app, hostId, target.fixture);
+    await shutdownHostDaemon(app, hostId, target.fixture);
+  } finally {
+    await stub.close();
+  }
 });
 
 // The daemon restarts the engine on a live connection. The old core is stopped first, so the daemon's restart waits on its
