@@ -440,6 +440,21 @@ function bashFolder(folder: string): string {
   return process.platform === 'win32' ? folder.replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`).replaceAll('\\', '/') : folder;
 }
 
+// The inherited variables besides PATH Git Bash's runtime rewrites at start (msys2-runtime environ.cc `conv_envvars`); the rest keep Windows' form.
+const GIT_BASH_PATHS: ReadonlySet<string> = new Set(['HOME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP']);
+const GIT_BASH_PATH_LISTS: ReadonlySet<string> = new Set(['ORIGINAL_PATH', 'LD_LIBRARY_PATH']);
+
+/**
+ * An inherited variable's value as Git Bash gives it on win32, a path or `;` list in `bashFolder`'s spelling, which names the same
+ * folder as the mount spelling the runtime may give instead (`/tmp`). Undefined for PATH: Git's `bin\bash.exe` puts folders first.
+ */
+function gitBashValue(name: string, value: string): string | undefined {
+  if (process.platform !== 'win32') return value;
+  if (name === 'PATH') return undefined;
+  if (GIT_BASH_PATHS.has(name)) return bashFolder(value);
+  return GIT_BASH_PATH_LISTS.has(name) ? value.split(';').filter((entry) => entry !== '').map(bashFolder).join(':') : value;
+}
+
 /**
  * Whether a bash text reads the tool's output or its own command line back: docs/invariants.md "Permissions and plan mode"
  * (`readsToolOutput`). `starts`: the folders the text may start in, undefined for one the check cannot name.
@@ -2985,7 +3000,7 @@ class TextScan {
 
   /**
    * Each text a word written with `${NAME}` parts may be where it runs: a variable the command may set as each value it may
-   * hold (`choicesOf`, UNREAD_TEXT for a value no text gives), the inherited one this environment's, else empty text, or as
+   * hold (`choicesOf`, UNREAD_TEXT for a value no text gives), the inherited one this environment's as Git Bash gives it (`gitBashValue`), else empty text, or as
    * written for a word. `text`: the result is shell text a shell parses again, so the rest is expanded too (`literal`);
    * otherwise the rest stays as written. Undefined past MAX_TEXT_READINGS.
    */
@@ -2997,7 +3012,9 @@ class TextScan {
     let texts = [text ? read(masked) ?? masked : masked];
     for (const [k, name] of names.entries()) {
       // a word keeps an unset variable as written, which `expand` reads as the scan reads one no text assigns
-      const choices = this.choicesOf(name, this.variable(name) ?? (text ? '' : `\${${name}}`), read, UNREAD_TEXT);
+      const inherited = this.variable(name);
+      const bash = inherited === undefined ? undefined : (gitBashValue(name, inherited) ?? UNREAD_TEXT);
+      const choices = this.choicesOf(name, bash ?? (text ? '' : `\${${name}}`), read, UNREAD_TEXT);
       texts = texts.flatMap((all) => [...choices].map((choice) => all.replaceAll(`\u0003${k}\u0003`, choice)));
       if (texts.length > MAX_TEXT_READINGS) return undefined;
     }
@@ -3065,10 +3082,10 @@ class TextScan {
 
   /**
    * A word's one text with `~` and the variables the check can read expanded; undefined where more than one or a computed part remains.
-   * Git Bash's `$HOME` and `~` are `/`-separated whatever form it inherits, while `$USERPROFILE` keeps Windows' `\`.
+   * In bash an inherited variable reads as Git Bash's runtime gives it (`gitBashValue`), so `$TEMP` is `/`-separated and `$USERPROFILE` keeps `\`.
    */
   literal(written: string): string | undefined {
-    const expansions = this.expansions(written, this.dialect === 'bash' ? this.home.replaceAll('\\', '/') : this.home, this.home);
+    const expansions = this.expansions(written, this.home, this.dialect === 'bash');
     return expansions.length === 1 && !this.unexpanded.test(unmarked(expansions[0]!)) ? expansions[0] : undefined;
   }
 
@@ -3446,7 +3463,7 @@ class TextScan {
   }
 
   private resolveWord(written: string, options: WordOptions, home: string): void {
-    const expansions = options.literal === true ? [pathSpelling(written)] : this.expansions(written, home);
+    const expansions = options.literal === true ? [this.mounted(pathSpelling(written))] : this.expansions(written, home);
     const unresolved = options.glob === true || (options.literal !== true && expansions.some((expanded) => this.unexpanded.test(expanded)));
     const text = unmarked(written);
     // a word not resolved names a project-level control file by its text, which its prompt then shows
@@ -3543,7 +3560,7 @@ class TextScan {
     return name.includes('.') && this.entryFileNames.has(name);
   }
 
-  /** A Git Bash `/x` word names a folder under Git's own root, never one above the home. */
+  /** A Git Bash `/x` word, its `/tmp` read as the mount (`mounted`), names a folder under Git's own root, never one above the home. */
   private gitBashRoot(word: string): boolean {
     return process.platform === 'win32' && this.dialect === 'bash' && /^\/(?![A-Za-z](?:\/|$)|cygdrive\/|mnt\/)/.test(word);
   }
@@ -3564,11 +3581,12 @@ class TextScan {
 
   /**
    * The texts `token` may expand to, `~` and `$HOME` as `home`: each choice `expand` leaves, then a reference to the shell's own
-   * folder as each folder the scan holds, the rest as `expand` reads it.
+   * folder as each folder the scan holds, the rest as `expand` reads it, and Git Bash's `/tmp` as its mount (`mounted`).
+   * `gitBash`: an inherited variable as Git Bash's runtime gives it (`gitBashValue`).
    */
-  private expansions(token: string, home: string, profile = home): string[] {
+  private expansions(token: string, home: string, gitBash = false): string[] {
     const choices: string[][] = [];
-    let variants = [this.expand(token, home, profile, choices)];
+    let variants = [this.expand(token, home, gitBash, choices)];
     for (const [k, values] of choices.entries()) {
       variants = variants.flatMap((variant) => substituted(variant, `${CHOICE}${k}${CHOICE}`, values));
       if (variants.length > MAX_BASES) {
@@ -3586,26 +3604,34 @@ class TextScan {
         return [];
       }
     }
-    return variants;
+    return variants.map((variant) => this.mounted(variant));
+  }
+
+  /** Git Bash's `/tmp`, in any case, as the folder its runtime mounts there: GetTempPathW's (msys2-runtime mount.cc `usertemp`). */
+  private mounted(text: string): string {
+    if (process.platform !== 'win32' || this.dialect !== 'bash' || !/^\/tmp(?=\/|$)/i.test(text)) return text;
+    const temp = ['TMP', 'TEMP', 'USERPROFILE', 'SystemRoot'].map((name) => this.variable(name)).find((value) => value !== undefined);
+    return temp === undefined ? text : `${bashFolder(temp).replace(/\/+$/, '')}${text.slice('/tmp'.length)}`;
   }
 
   /**
    * The environment the shell tools start with is this process's, so its variables expand here, except those the shell sets
    * itself: its folders (`$PWD`, `~+`, `$OLDPWD`, `~-`, `~N`) become marks `expansions` reads, and the rest stay unexpanded.
-   * `profile`: what `USERPROFILE` gives, `home` unless it keeps Windows' spelling where `home` does not (`literal`). A variable the text may set,
-   * a PowerShell `$env:NAME` included, is each value it may hold (`choicesOf`, `$()` for one no literal gives), as a CHOICE mark
+   * `gitBash`: `~`, `$HOME` and every other inherited `$NAME` as Git Bash's runtime gives them (`gitBashValue`), `USERPROFILE` as
+   * `home`. A variable the text may set, a PowerShell `$env:NAME` included, is each value it may hold (`choicesOf`, `$()` for one no literal gives), as a CHOICE mark
    * where more than one, which `choices` gets; cmd's `%NAME%` is `cmdVariable`'s. A HOME or USERPROFILE the text may set gives
    * its `$` uses, and bash's `~` HOME's, each value it may hold and the real home.
    */
-  private expand(token: string, home: string, profile: string, choices: string[][]): string {
+  private expand(token: string, home: string, gitBash: boolean, choices: string[][]): string {
     // cmd expanded its words before its commands got them, and reads `~` and `$` as text
     if (this.dialect === 'cmd') return token;
     const homeSet = this.changes('HOME');
     const profileSet = this.changes('USERPROFILE');
+    const shellHome = gitBash ? gitBashValue('HOME', home)! : home;
     let text = pathSpelling(token);
-    text = text.replace(/^~(?=$|[\\/])/, homeSet && this.dialect === 'bash' ? '${HOME}' : home);
-    text = text.replace(homeSet ? /%HOME%/gi : /\$\{(?:env:)?HOME\}|\$(?:env:)?HOME(?!\w)|%HOME%/gi, home);
-    text = text.replace(profileSet ? /%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi : /\$\{(?:env:)?USERPROFILE\}|\$(?:env:)?USERPROFILE(?!\w)|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi, profile);
+    text = text.replace(/^~(?=$|[\\/])/, homeSet && this.dialect === 'bash' ? '${HOME}' : shellHome);
+    text = text.replace(homeSet ? /%HOME%/gi : /\$\{(?:env:)?HOME\}|\$(?:env:)?HOME(?!\w)|%HOME%/gi, shellHome);
+    text = text.replace(profileSet ? /%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi : /\$\{(?:env:)?USERPROFILE\}|\$(?:env:)?USERPROFILE(?!\w)|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%/gi, home);
     text = text.replace(/\$\{(?:env:)?([A-Za-z_]\w*)\}|\$(?:env:)?([A-Za-z_]\w*)|%([A-Za-z_][\w()]*)%/gi, (whole, braced?: string, plain?: string, percent?: string) => {
       const name = braced ?? plain ?? percent ?? '';
       const environment = percent !== undefined || /env:/i.test(whole);
@@ -3613,12 +3639,14 @@ class TextScan {
       const spelled = environment && process.platform === 'win32' ? name.toUpperCase() : own;
       const homeName = spelled === 'HOME' || spelled === 'USERPROFILE';
       const inherited = (): string => {
-        if (spelled === 'HOME') return home;
-        if (spelled === 'USERPROFILE') return profile;
+        if (spelled === 'HOME') return shellHome;
+        if (spelled === 'USERPROFILE') return home;
         if (!environment && (own === 'PWD' || own === 'DIRSTACK')) return SHELL_FOLDER;
         if (!environment && own === 'OLDPWD') return PREVIOUS_FOLDER;
         if (SHELL_SET_VARIABLE.test(own) || BASH_UNREAD.test(own)) return whole;
-        return this.variable(name) ?? whole;
+        const value = this.variable(name);
+        if (value === undefined) return whole;
+        return gitBash && !environment ? (gitBashValue(own, value) ?? whole) : value;
       };
       const key = percent !== undefined ? undefined : environment ? this.environmentKey(name) : name;
       if (key === undefined || (!this.values.has(key) && !this.computed.has(key))) return inherited();

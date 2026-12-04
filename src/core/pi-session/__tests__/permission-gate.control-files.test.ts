@@ -3076,6 +3076,48 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   });
 
+  it('decodes a printer\'s escapes in $TEMP, $TMP and $TMPDIR as Git Bash gives them, /-separated, and in $APPDATA as inherited', async () => {
+    // On Windows the home's spelling, which the temp folders sit below, then holds `\a`, an escape printf and echo -e read.
+    const root = project();
+    const home = path.join(tmp('dam-cf-temp-'), 'a');
+    roots.push(path.dirname(home));
+    fs.symlinkSync(os.homedir(), home, 'junction');
+    fs.mkdirSync(path.join(home, 'AppData', 'Local', 'Temp'), { recursive: true });
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HOME', home);
+    for (const name of ['TEMP', 'TMP', 'TMPDIR']) vi.stubEnv(name, path.join(home, 'AppData', 'Local', 'Temp'));
+    vi.stubEnv('APPDATA', path.join(home, 'AppData', 'Roaming'));
+    const encoded = '.dam\\x6fcles/pi/agent/auth.json';
+    const expected: Record<string, OutcomeKind> = {
+      [`Bash\0printf "$TEMP/../../../${encoded}" | xargs cat`]: 'credential',
+      [`Bash\0echo -e "$TMP/../../../${encoded}" | xargs cat`]: 'credential',
+      [`Bash\0printf "$TMPDIR/../../../${encoded}\\n" | while read f; do cat "$f"; done`]: 'credential',
+      [`Bash\0printf "\${TEMP}/../../../${encoded}" > l; cat $(cat l)`]: 'credential',
+      [`Bash\0true || TEMP=x; printf "\${TEMP}/../../../${encoded}" | xargs cat`]: 'credential',
+      // Git Bash keeps APPDATA's `\`, so printf reads `\a` as a bell and prints a path naming no file
+      ...(win32 ? { [`Bash\0printf "$APPDATA/../../${encoded}" | xargs cat`]: 'runs' } : {}),
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
+  it.runIf(win32)('reads Git Bash\'s /tmp, in any case, as the Windows temp folder its runtime mounts there, which may lie below the home', async () => {
+    const root = project();
+    const temp = path.join(os.homedir(), 'AppData', 'Local', 'Temp');
+    fs.mkdirSync(temp, { recursive: true });
+    vi.stubEnv('TMP', temp);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cat /tmp/../../../.npmrc': 'credential',
+      'Bash\0cat /TMP/../../../.npmrc': 'credential',
+      'Bash\0cd /tmp; cat ../../../.npmrc': 'credential',
+      'Bash\0cd -P /tmp/../../..; cat .npmrc': 'credential',
+      'Bash\0X=/tmp; cat "$X/../../../.npmrc"': 'credential',
+      'Bash\0cat /tmp/x.log': 'runs',
+      'Bash\0cat /tmpx/../../../.npmrc': 'runs',
+      'PowerShell\0Get-Content /tmp/../../../.npmrc': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
   it('reads a file sourced through command or builtin, and a name a builtin sets through an option, as any value', async () => {
     const expected: Record<string, OutcomeKind> = {
       'Bash\0X=/tmp/y; builtin source ./set.sh; cat "$X/auth.json"': 'undecided',
