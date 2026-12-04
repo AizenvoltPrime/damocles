@@ -26,9 +26,19 @@ export function visibleText(root: TextNode | null | undefined): string {
   return parts.join('').replace(/\s+/g, ' ').trim();
 }
 
+interface ParsedDocument {
+  readonly body: TextNode & { innerHTML: string };
+  querySelectorAll(selector: string): ArrayLike<unknown>;
+}
+
+/** An HTML document parsed by linkedom; its typings assume the DOM lib, which core builds without. */
+export function parsedHtml(html: string): ParsedDocument {
+  return (parseHTML(html) as unknown as { document: ParsedDocument }).document;
+}
+
 /** The visible text of an HTML fragment, parsed as a browser parses it. */
 export function htmlText(html: string): string {
-  const { document } = parseHTML('<!doctype html><html><body></body></html>');
+  const document = parsedHtml('<!doctype html><html><body></body></html>');
   document.body.innerHTML = html;
   return visibleText(document.body);
 }

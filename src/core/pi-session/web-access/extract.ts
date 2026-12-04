@@ -16,7 +16,7 @@ import TurndownService from 'turndown';
 import { getDocumentProxy } from 'unpdf';
 import { extractRSCContent } from './rsc-extract';
 import { safeFetch, readBodyCapped, assertPublicUrl, RedirectRefusedError } from './safe-fetch';
-import { mapWithConcurrency, withTimeout, errorMessage, isAbortError, visibleText } from './util';
+import { mapWithConcurrency, withTimeout, errorMessage, isAbortError, parsedHtml, visibleText } from './util';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const JINA_READER_BASE = 'https://r.jina.ai/';
@@ -197,7 +197,7 @@ function isPDF(url: string, contentType?: string): boolean {
 }
 
 function isLikelyJSRendered(html: string): boolean {
-  const { document } = parseHTML(html);
+  const document = parsedHtml(html);
   return document.querySelectorAll('script').length > 3 && visibleText(document.body).length < 500;
 }
 
