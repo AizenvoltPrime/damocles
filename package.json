@@ -1363,7 +1363,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "concurrently": "^9.1.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "css-tree": "3.2.1",
     "d3-drag": "^3.0.0",
     "d3-force": "^3.0.0",
@@ -1411,12 +1411,21 @@
     "unpdf": "^1.6.2",
     "vite": "^6.0.0",
     "vitest": "^4.1.0",
-    "vue": "^3.5.0",
+    "vue": "^3.5.47",
     "vue-eslint-parser": "^9.4.3",
     "vue-i18n": "^11.2.8",
     "vue-sonner": "^2.0.9",
     "vue-tsc": "^2.2.10",
     "ws": "^8.18.0",
     "yaml": "2.9.0"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent": {
+      "cross-spawn": "7.1.2",
+      "minimatch": "11.0.9"
+    },
+    "@earendil-works/pi-mcp": {
+      "cross-spawn": "7.1.2"
+    }
   }
 }

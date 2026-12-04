@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // A thenable module namespace makes `import()` reject, as a Monaco chunk that fails to load does.
+const loadAttempts = vi.hoisted(() => ({ count: 0 }));
 vi.mock('@/components/editor/EditorOverlayHost.vue', () => ({
-  then: (_resolve: unknown, reject: (err: Error) => void) => reject(new Error('chunk failed')),
+  then: (_resolve: unknown, reject: (err: Error) => void) => {
+    loadAttempts.count++;
+    reject(new Error('chunk failed'));
+  },
 }));
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
@@ -29,18 +33,22 @@ describe('App when the editor chunk fails to load', () => {
   it('closes what asked for an editor, so the next request loads the chunk again', async () => {
     useSettingsStore().setHostCapabilities({ ...VSCODE_HOST_CAPABILITIES, hostSettingsEditor: false, settingsSources: true, monaco: true });
     const editorStore = useEditorStore();
-    // Vue reports the failed load to the app error handler after onError fails it.
-    const errors: unknown[] = [];
-    mounted.push(mount(App, { global: { plugins: [i18n], config: { errorHandler: (err) => { errors.push(err); } } } }) as VueWrapper);
+    mounted.push(mount(App, { global: { plugins: [i18n] } }) as VueWrapper);
 
     const doc = { name: 'a.ts', path: '/w/a.ts', body: { kind: 'text' as const, content: 'x', languageId: 'typescript' } };
-    editorStore.showDiff({ type: 'editorShowDiff', viewId: 'v1', title: { message: 'a.ts' }, purpose: 'proposal', approvalId: 'tool-1', original: doc, modified: doc });
-    editorStore.openProposal('tool-1');
+    const requestEditor = async (viewId: string, approvalId: string): Promise<void> => {
+      editorStore.showDiff({ type: 'editorShowDiff', viewId, title: { message: 'a.ts' }, purpose: 'proposal', approvalId, original: doc, modified: doc });
+      editorStore.openProposal(approvalId);
+      await vi.waitFor(() => {
+        expect(editorStore.hasOpenOverlay).toBe(false);
+      });
+    };
 
-    await vi.waitFor(() => {
-      expect(editorStore.hasOpenOverlay).toBe(false);
-    });
+    await requestEditor('v1', 'tool-1');
     expect(editorStore.view).toBeNull();
-    expect(errors).toHaveLength(1);
+    expect(loadAttempts.count).toBe(1);
+
+    await requestEditor('v2', 'tool-2');
+    expect(loadAttempts.count).toBe(2);
   });
 });
