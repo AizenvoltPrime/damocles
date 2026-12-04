@@ -4,10 +4,11 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { chatRequests, type OpenAIStub } from '../desktop/support/openai-stub';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { awaitTurnEnd } from '../desktop/support/ui';
-import { shutdownHostDaemon } from './support/daemon-teardown';
+import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, openRemoteFolder, remoteEnv, remoteHosts, remoteProjectKey, SSH_TAG } from './support/remote';
-import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { chatShowing } from './support/remote-runs';
+import { namedConversation, newRemoteChat, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
 const QUEUED = 'Queued · sends when prod-1 reconnects';
@@ -70,6 +71,42 @@ test('messages typed while the host is away queue as chips, Cancel removes one, 
     await expect(chips(tab)).toHaveCount(0);
     expect(sentTexts(stub)).toEqual(['Online first', 'Queued one', 'Queued three']);
     await expect(tab.getByText('Echo: Queued two', { exact: true })).toHaveCount(0);
+    await shutdownHostDaemon(app, hostId, target.fixture);
+  } finally {
+    await stub.close();
+  }
+});
+
+// The daemon restarts while the host is away, so the next connection attaches fresh and the new chat reopens on a new core under
+// a new session: the same empty chat, which takes every message it held.
+test('messages a new chat held while the host was away send to it in order after a daemon restart reopens it', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, proxied }) => {
+  test.setTimeout(600_000);
+  const target = await proxied('prod-1');
+  const stub = await startTargetStub(home, target.fixture);
+  try {
+    const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+    const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
+    const key = await openRemoteFolder(app, hostId, APP);
+    const tab = await newRemoteChat(app, key);
+    // what it holds names the new chat's session, which ends with the daemon
+    const typedIn = await namedConversation(tab);
+
+    target.proxy.refuse();
+    await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
+    for (const text of ['New chat one', 'New chat two']) await sendPrompt(tab, text);
+    await expect(chips(tab)).toHaveCount(2);
+    const [pid] = await daemonPids(target.fixture);
+    await target.fixture.sh(`kill -KILL ${pid}`);
+    await expect.poll(() => daemonPids(target.fixture), { timeout: 30_000 }).not.toContain(pid);
+    target.proxy.restore();
+    await expect.poll(() => tab.isClosed(), { timeout: 120_000 }).toBe(true);
+
+    const reopened = await chatShowing(app, 'New chat one');
+    await expect(reopened.getByText('Echo: New chat two', { exact: true })).toBeVisible({ timeout: 120_000 });
+    expect(await namedConversation(reopened)).not.toBe(typedIn);
+    await awaitTurnEnd(reopened);
+    await expect(chips(reopened)).toHaveCount(0);
+    expect(sentTexts(stub)).toEqual(['New chat one', 'New chat two']);
     await shutdownHostDaemon(app, hostId, target.fixture);
   } finally {
     await stub.close();

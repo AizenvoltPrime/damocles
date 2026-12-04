@@ -382,7 +382,7 @@ import { terminalManagedServers } from './forge/terminal-managed-servers';
 import { authoritiesToConnectAtLaunch } from './remote/launch-connect';
 import { connectionMirrorChannel, followMirrorChanges, frozenMirrorChannel, SessionMirror, type MirrorChannel } from './remote/session-mirror';
 import { mirroredCopy, OfflineTranscripts } from './remote/offline-transcripts';
-import { MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue } from './remote/offline-queue';
+import { MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue, shownConversationOf, type ShownConversation } from './remote/offline-queue';
 import { e2eManifest, remoteE2eEnvironment } from './remote/remote-e2e-environment';
 import { visibleLines } from '../../shared/visible-text';
 import { adoptCompatibleDaemon, belowFloorSwitch, followCompatibleDaemon, followOtherProtocolDaemon, handOverIfIdle, handOverNow, otherDeviceCount, PendingSwitches, requiredDeadline, serverInUseNotice, SHUTDOWN_WHEN_IDLE_CLIENTS_FEATURE, shutDownNow, supersedes, type SwitchListing } from './remote/app-update-flow';
@@ -714,6 +714,10 @@ class DesktopApp {
   private remoteState: RemoteState | undefined;
   // remote chat pages' sends held while their host is away, made with remoteState
   private offlineQueue: OfflineQueue | undefined;
+  // the conversation each remote chat page shows, from the sessionStarted core posts it
+  private readonly shownConversations = new WeakMap<DesktopPanel, ShownConversation>();
+  // live remote chat pages whose held flush waits for their sessionStarted
+  private readonly flushAwaitingConversation = new WeakSet<DesktopPanel>();
   // the connections whose device list the host cards follow
   private readonly devicesWatched = new WeakSet<RemoteConnection>();
   // the connections whose terminals.responding events main follows
@@ -2899,7 +2903,10 @@ class DesktopApp {
         },
         connection: (panel) => this.panelConnection(panel),
         onQueueAction: (panel, action) => this.heldMessageAction(panel, action),
-        takeCoreMessage: (panel, type, json) => (this.takeHeldVerdict(panel, type, json) ? undefined : this.relayedConsents.card(panel, type, json)),
+        takeCoreMessage: (panel, type, json) => {
+          if (type === 'sessionStarted') this.conversationShown(panel, json);
+          return this.takeHeldVerdict(panel, type, json) ? undefined : this.relayedConsents.card(panel, type, json);
+        },
         states: this.states,
         pages: {
           pageAdded: (page) => browserTabs.pageAdded(page),
@@ -3848,6 +3855,8 @@ class DesktopApp {
       void this.chatReviews.panelClosed(key).catch(this.report('Closing a chat review'));
     }
     for (const key of [...this.worktreeStates.keys()]) if (parseChatKey(key).authority === authority) this.worktreeStates.delete(key);
+    // a new chat's session ends with its core; the next core's sessionStarted names the conversation each page shows
+    for (const view of this.views?.chats() ?? []) if (view.authority === authority) this.shownConversations.delete(view);
   }
 
   // The chat's stored session: the one core bound, else, while it restores, the one a lease retry or its saved state names.
@@ -9430,7 +9439,7 @@ class DesktopApp {
     const token = panel.heldToken;
     const queue = this.offlineQueue;
     if (!queue || panel.authority === 'local' || panel.offline || token === undefined || this.authorities?.connection(panel.authority)) return false;
-    const outcome = queue.hold(panel.authority, token, message);
+    const outcome = queue.hold(panel.authority, token, message, this.shownConversations.get(panel));
     if (outcome === 'held' || outcome === 'ignored') return outcome === 'held';
     // past the bounds the message goes back to the composer with why, as core gives back a send it refuses
     // the chat's page renders it in its own language
@@ -9498,16 +9507,38 @@ class DesktopApp {
         log(`[remote] held messages of a chat that is not open on ${authority} wait for it`);
         continue;
       }
-      (this.chatRestores.get(view) ?? Promise.resolve())
-        // a round trip on the core channel: the activity core emitted during the drop (replayed after a resume) is in by its answer
-        .then(() => this.chatHost(authority).run('Send the held chat messages', (core) => core.client.whenSetUp(view.panelId)))
-        .then(() => {
-          if (view.isDisposed || !this.authorities?.connection(authority)) return;
-          const state = this.activityOf(view)?.state;
-          queue.flush(token, state === 'running' || state === 'requires_action', (message) => view.deliver(message));
-        })
-        .catch(this.report('Sending the held chat messages'));
+      this.flushHeldMessagesOf(view, token);
     }
+  }
+
+  private flushHeldMessagesOf(view: DesktopPanel, token: string): void {
+    const queue = this.offlineQueue;
+    if (!queue) return;
+    const authority = view.authority;
+    (this.chatRestores.get(view) ?? Promise.resolve())
+      // a round trip on the core channel: the activity core emitted during the drop (replayed after a resume) is in by its answer
+      .then(() => this.chatHost(authority).run('Send the held chat messages', (core) => core.client.whenSetUp(view.panelId)))
+      .then(() => {
+        if (view.isDisposed || !this.authorities?.connection(authority)) return;
+        const shown = this.shownConversations.get(view);
+        // a message typed in a new chat goes to the conversation the page shows, which core names once the chat's session starts
+        if (shown === undefined && queue.awaitsConversation(token)) {
+          this.flushAwaitingConversation.add(view);
+          return;
+        }
+        const state = this.activityOf(view)?.state;
+        queue.flush(token, state === 'running' || state === 'requires_action', (message) => view.deliver(message), shown);
+      })
+      .catch(this.report('Sending the held chat messages'));
+  }
+
+  // A remote chat page's sessionStarted: the conversation its held messages typed in a new chat go to.
+  private conversationShown(panel: DesktopPanel, json: string): void {
+    const shown = shownConversationOf(json);
+    if (!shown) return;
+    this.shownConversations.set(panel, shown);
+    const token = panel.panelToken;
+    if (this.flushAwaitingConversation.delete(panel) && !panel.offline && token !== undefined) this.flushHeldMessagesOf(panel, token);
   }
 
   // A new core epoch after a drop: the chats reopened with their permissions; the user hears which side restarted.

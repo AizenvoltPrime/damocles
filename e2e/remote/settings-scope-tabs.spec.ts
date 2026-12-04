@@ -10,7 +10,7 @@ import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, control, openRemoteFolder, remoteEnv, SSH_TAG } from './support/remote';
 import { chatShowing } from './support/remote-runs';
-import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { namedConversation, newRemoteChat, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
 
@@ -163,6 +163,8 @@ test("a new remote chat holding a message keeps its host tab's page when a daemo
     const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
     const key = await openRemoteFolder(app, hostId, APP);
     const chat = await newRemoteChat(app, key);
+    // what it holds names the new chat's session, which ends with the daemon
+    const typedIn = await namedConversation(chat);
 
     const overlay = await openSettingsModal(app, 'defaults');
     await expectTabLoaded(overlay, 'host');
@@ -180,9 +182,12 @@ test("a new remote chat holding a message keeps its host tab's page when a daemo
     await expect.poll(() => daemonPids(target.fixture), { timeout: 30_000 }).not.toContain(pid);
     target.proxy.restore();
     await expect.poll(() => chat.isClosed(), { timeout: 120_000 }).toBe(true);
-    // the reopened chat sent what it held and the host answered it, so nothing it sent can still move the modal
+    // the reopened chat is the same empty chat, so it sent what it held and the host answered it: nothing it sent can still
+    // move the modal, and no chip says the message was not sent
     const reopened = await chatShowing(app, 'Held for the host');
-    await expect(reopened.locator('[data-testid="held-message"][data-status="queued"]')).toHaveCount(0, { timeout: 60_000 });
+    await expect(reopened.getByText('Echo: Held for the host', { exact: true })).toBeVisible({ timeout: 120_000 });
+    await expect(reopened.getByTestId('held-message')).toHaveCount(0);
+    expect(await namedConversation(reopened)).not.toBe(typedIn);
 
     const away = overlay.getByTestId('settings-scope-away');
     await expect(away).toHaveCount(0, { timeout: 120_000 });

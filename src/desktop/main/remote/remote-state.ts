@@ -79,9 +79,11 @@ export interface RemoteSelection {
 
 // A message a remote chat's page sent while its host was away: its text and images, and the conversation the page showed then.
 // notSent: core refused it after the reconnect because the chat had moved to another conversation; it is never sent again.
+// unstored: conversationId named a new chat's session, which had no file yet and ends with the core that holds it.
 export interface OfflineEntry {
   readonly id: string;
   readonly conversationId: string | null;
+  readonly unstored?: true;
   readonly content: string | readonly UserContentBlock[];
   readonly status: 'queued' | 'notSent';
 }
@@ -221,7 +223,7 @@ function parseEntry(value: unknown): OfflineEntry | undefined {
   const content = parseContent(own(record, 'content'));
   if (typeof id !== 'string' || !ENTRY_ID.test(id) || content === undefined || (status !== 'queued' && status !== 'notSent')) return undefined;
   if (conversationId !== null && !(isText(conversationId) && conversationId.length <= 256)) return undefined;
-  return { id, conversationId, content, status };
+  return { id, conversationId, content, status, ...(conversationId !== null && own(record, 'unstored') === true ? { unstored: true as const } : {}) };
 }
 
 function parseQueue(value: unknown): Map<string, QueuedPanel> {

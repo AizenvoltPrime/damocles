@@ -41,6 +41,14 @@ export async function startTargetStub(home: HermeticHome, fixture: Pick<SshdFixt
   return stub;
 }
 
+/** The conversation the chat's page names in its sends (its last sessionStarted's), once it has heard one. */
+export async function namedConversation(tab: Page): Promise<string> {
+  type Host = Element & { __vue_app__?: { config: { globalProperties: { $pinia: { state: { value: { session?: { currentSessionId: string | null } } } } } } } };
+  const named = (): Promise<string | null> => tab.evaluate(() => (document.getElementById('app') as Host | null)?.__vue_app__?.config.globalProperties.$pinia.state.value.session?.currentSessionId ?? null);
+  await expect.poll(named, { timeout: 60_000 }).toBeTruthy();
+  return (await named())!;
+}
+
 /** Selects the project and starts a new chat there; resolves with its page once its composer shows. */
 export async function newRemoteChat(app: ElectronApplication, projectKey: string): Promise<Page> {
   const known = [await activeChat(app), ...app.windows()];

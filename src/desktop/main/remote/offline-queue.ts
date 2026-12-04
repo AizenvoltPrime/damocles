@@ -11,11 +11,30 @@ export const MAX_HELD_BYTES: number = 8 * 1024 * 1024;
 // this queue does not read (an extension command commits no prompt)
 export const VERDICT_WAIT_MS = 60_000;
 
-// What a flush hands the chat's relay: the page's own message, naming the conversation the page showed when it was typed.
+// What a flush hands the chat's relay: the page's own message, naming the conversation it goes to (flushTarget).
 export interface QueuedSend {
   readonly type: 'sendMessage' | 'queueMessage';
   readonly content: string | UserContentBlock[];
   readonly sessionId: string | null;
+}
+
+// The conversation a chat page shows, as the last sessionStarted core posted it says; stored: it has a session file.
+export interface ShownConversation {
+  readonly sessionId: string;
+  readonly stored: boolean;
+}
+
+/** The conversation a core message to a chat page shows it, or undefined when it is no sessionStarted naming one. */
+export function shownConversationOf(json: string): ShownConversation | undefined {
+  let message: { type?: unknown; sessionId?: unknown; stored?: unknown } | null;
+  try {
+    message = JSON.parse(json) as typeof message;
+  } catch {
+    return undefined;
+  }
+  if (message?.type !== 'sessionStarted' || typeof message.sessionId !== 'string' || message.sessionId === '') return undefined;
+  // a replay that failed names a stored conversation without saying so
+  return { sessionId: message.sessionId, stored: message.stored !== false };
 }
 
 // held: kept for the flush; ignored: not a send this queue holds; tooMany, tooLarge: a send refused past the bounds;
@@ -55,14 +74,23 @@ const textOf = (content: string | readonly UserContentBlock[]): string => extrac
 const bytesOf = (content: string | readonly UserContentBlock[]): number => Buffer.byteLength(JSON.stringify(content));
 
 /** The page's sendMessage or queueMessage with only the fields a held message keeps; undefined for anything else or an empty one. */
-function heldSend(message: unknown): Pick<OfflineEntry, 'content' | 'conversationId'> | undefined {
+function heldSend(message: unknown, shown: ShownConversation | undefined): Pick<OfflineEntry, 'content' | 'conversationId' | 'unstored'> | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const { type, content, sessionId } = message as { type?: unknown; content?: unknown; sessionId?: unknown };
   if (type !== 'sendMessage' && type !== 'queueMessage') return undefined;
   if (sessionId !== null && (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > 256)) return undefined;
   const parsed = parseContent(content);
   if (parsed === undefined || (textOf(parsed).trim() === '' && (typeof parsed === 'string' || !parsed.some((block) => block.type === 'image')))) return undefined;
-  return { content: parsed, conversationId: sessionId };
+  const unstored = sessionId !== null && shown?.sessionId === sessionId && !shown.stored;
+  return { content: parsed, conversationId: sessionId, ...(unstored ? { unstored: true as const } : {}) };
+}
+
+// Typed in a chat with no stored conversation: the page named none, or a session that ends with its core.
+const typedInNewChat = (entry: OfflineEntry): boolean => entry.conversationId === null || entry.unstored === true;
+
+/** The conversation a flushed message names: docs/invariants.md "Desktop host", held messages. */
+function flushTarget(entry: OfflineEntry, shown: ShownConversation | undefined): string | null {
+  return typedInNewChat(entry) && shown !== undefined && !shown.stored ? shown.sessionId : entry.conversationId;
 }
 
 /** The messages remote chat pages sent while their host was away: docs/invariants.md "Desktop host", held messages. */
@@ -78,9 +106,12 @@ export class OfflineQueue {
     this.panels = new Map(deps.stored);
   }
 
-  /** Holds the page's send, or refuses it past the bounds; anything else is not this queue's and goes its usual way. */
-  hold(authority: string, panelToken: string, message: unknown): HoldOutcome {
-    const held = heldSend(message);
+  /**
+   * Holds the page's send, or refuses it past the bounds; anything else is not this queue's and goes its usual way. shown: the
+   * conversation the page shows, undefined while main has not heard it.
+   */
+  hold(authority: string, panelToken: string, message: unknown, shown?: ShownConversation): HoldOutcome {
+    const held = heldSend(message, shown);
     if (!held || !isPanelToken(panelToken)) return 'ignored';
     if (!this.deps.canSave()) return 'unsaved';
     const entries = this.panels.get(panelToken)?.entries ?? [];
@@ -114,11 +145,16 @@ export class OfflineQueue {
     return true;
   }
 
+  /** Whether a waiting message was typed in a new chat, so its flush waits until main heard which conversation the page shows. */
+  awaitsConversation(panelToken: string): boolean {
+    return this.panels.get(panelToken)?.entries.some((entry) => entry.status === 'queued' && typedInNewChat(entry)) ?? false;
+  }
+
   /**
    * Hands the page's waiting messages to send, in order, as the page itself posts them: the first as a send unless the
-   * chat's turn still runs, the rest queued behind it.
+   * chat's turn still runs, the rest queued behind it. shown: the conversation the page shows now.
    */
-  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void): void {
+  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownConversation): void {
     const panel = this.panels.get(panelToken);
     const waiting = panel?.entries.filter((entry) => entry.status === 'queued') ?? [];
     if (!panel || waiting.length === 0) return;
@@ -127,7 +163,7 @@ export class OfflineQueue {
     this.delivered.set(panelToken, delivered);
     waiting.forEach((entry, index) => {
       delivered.entries.push({ entry, text: textOf(entry.content), at: this.now(), paused: false });
-      send({ type: index === 0 && !busy ? 'sendMessage' : 'queueMessage', content: typeof entry.content === 'string' ? entry.content : [...entry.content], sessionId: entry.conversationId });
+      send({ type: index === 0 && !busy ? 'sendMessage' : 'queueMessage', content: typeof entry.content === 'string' ? entry.content : [...entry.content], sessionId: flushTarget(entry, shown) });
     });
   }
 
