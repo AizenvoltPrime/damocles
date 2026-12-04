@@ -15,21 +15,19 @@ const SECTIONS: ReadonlySet<string> = new Set(['added', 'changed', 'fixed', 'rem
  */
 export function releaseNotesHtml(source: string): string {
   const html = marked.parse(source, { async: false, gfm: true });
-  const fragment = DOMPurify.sanitize(html, {
+  const holder = document.createElement('div');
+  holder.innerHTML = DOMPurify.sanitize(html, {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ['href', 'title'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i,
-    RETURN_DOM_FRAGMENT: true,
   });
-  for (const anchor of fragment.querySelectorAll('a[href]')) {
+  for (const anchor of holder.querySelectorAll('a[href]')) {
     anchor.setAttribute('target', '_blank');
     anchor.setAttribute('rel', 'noopener noreferrer');
   }
-  for (const heading of fragment.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+  for (const heading of holder.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
     const section = heading.textContent?.trim().toLowerCase() ?? '';
     if (SECTIONS.has(section)) heading.setAttribute('data-section', section);
   }
-  const holder = document.createElement('div');
-  holder.append(fragment);
   return holder.innerHTML;
 }
