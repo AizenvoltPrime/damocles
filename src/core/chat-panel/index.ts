@@ -1109,8 +1109,8 @@ export class ChatPanelProvider {
   }
 
   /** A new chat on `host` working in the live chat worktree `worktreeId` of project `projectKey`; rejects when refused. */
-  startInWorktree(host: PanelHost, projectKey: string, worktreeId: string): Promise<string> {
-    return this.panelManager.startInWorktree(host, projectKey, worktreeId);
+  startInWorktree(host: PanelHost, projectKey: string, worktreeId: string, permissions?: ChatPermissions): Promise<string> {
+    return this.panelManager.startInWorktree(host, projectKey, worktreeId, permissions);
   }
 
   /** A remote chat's session mirror copy on host, read-only: replayed on each ready, nothing written (transcript-view.ts). */

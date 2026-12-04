@@ -322,9 +322,9 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     // a session names its folders as they were; this computer's journal knows the host's moves since
     return mirrored === null ? [] : withModelNames(await listMirroredSessions(mirrored, query ?? '', os ?? process.platform, (named, recordedAt) => currentHostPathOf(currentRelocations().aliases, hostId, named, recordedAt), project));
   });
-  endpoint.serve('chats.startInWorktree', async ({ viewId, projectKey, worktreeId }) => {
+  endpoint.serve('chats.startInWorktree', async ({ viewId, projectKey, worktreeId, permissions }) => {
     const host = panels.attach(viewId);
-    publishChat(await provider.startInWorktree(host, projectKey, worktreeId));
+    publishChat(await provider.startInWorktree(host, projectKey, worktreeId, permissions));
   });
   endpoint.serve('chats.whenSetUp', async ({ viewId }) => {
     const host = panels.get(viewId);

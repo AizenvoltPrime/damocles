@@ -473,7 +473,7 @@ export interface MainRequests {
   'core.shutdown': Call<object, void>;
   // core attaches to a chat view main created and restores it there; settles once core set it up, registered or not
   'chats.restore': Call<{ readonly viewId: string; readonly folderKey?: string; readonly permissions?: ChatPermissions }, void>;
-  'chats.startInWorktree': Call<{ readonly viewId: string; readonly projectKey: string; readonly worktreeId: string }, void>;
+  'chats.startInWorktree': Call<{ readonly viewId: string; readonly projectKey: string; readonly worktreeId: string; readonly permissions?: ChatPermissions }, void>;
   // a local core shows the session mirror's copy of a remote chat on the view main created, read-only: file lies under
   // <userData>/remote/<hostId>/mirror/, which core checks again, and core writes nothing for it
   'chats.openTranscript': Call<{ readonly viewId: string; readonly hostId: string; readonly file: string }, void>;
@@ -2298,7 +2298,7 @@ const MIRROR_TOPICS: Tables<MainToCore>['mirrors'] = {
 const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'core.shutdown': method(nothing, done),
   'chats.restore': method(obj({ viewId: id, folderKey: opt(filePath), permissions: opt(chatPermissions) }), done),
-  'chats.startInWorktree': method(obj({ viewId: id, projectKey: filePath, worktreeId: id }), done),
+  'chats.startInWorktree': method(obj({ viewId: id, projectKey: filePath, worktreeId: id, permissions: opt(chatPermissions) }), done),
   'chats.openTranscript': method(obj({ viewId: id, hostId: id, file: filePath }), done),
   'chats.listMirrored': method(obj({ hostId: id, folder: filePath, query: opt(label), os: opt(oneOf(MIRROR_HOST_OSES)), project: opt(filePath) }), rows),
   'chats.whenSetUp': method(viewRef, done),

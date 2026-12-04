@@ -382,7 +382,7 @@ import { terminalManagedServers } from './forge/terminal-managed-servers';
 import { authoritiesToConnectAtLaunch } from './remote/launch-connect';
 import { connectionMirrorChannel, followMirrorChanges, frozenMirrorChannel, SessionMirror, type MirrorChannel } from './remote/session-mirror';
 import { mirroredCopy, OfflineTranscripts } from './remote/offline-transcripts';
-import { MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue, shownConversationOf, type ShownConversation } from './remote/offline-queue';
+import { HeldFlushes, MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue, type ShownChat } from './remote/offline-queue';
 import { e2eManifest, remoteE2eEnvironment } from './remote/remote-e2e-environment';
 import { visibleLines } from '../../shared/visible-text';
 import { adoptCompatibleDaemon, belowFloorSwitch, followCompatibleDaemon, followOtherProtocolDaemon, handOverIfIdle, handOverNow, otherDeviceCount, PendingSwitches, requiredDeadline, serverInUseNotice, SHUTDOWN_WHEN_IDLE_CLIENTS_FEATURE, shutDownNow, supersedes, type SwitchListing } from './remote/app-update-flow';
@@ -714,10 +714,17 @@ class DesktopApp {
   private remoteState: RemoteState | undefined;
   // remote chat pages' sends held while their host is away, made with remoteState
   private offlineQueue: OfflineQueue | undefined;
-  // the conversation each remote chat page shows, from the sessionStarted core posts it
-  private readonly shownConversations = new WeakMap<DesktopPanel, ShownConversation>();
-  // live remote chat pages whose held flush waits for their sessionStarted
-  private readonly flushAwaitingConversation = new WeakSet<DesktopPanel>();
+  // what each remote chat page shows, read from the core messages relayed to it, and when its held messages flush
+  private readonly heldFlushes = new HeldFlushes<DesktopPanel>({
+    awaitsConversation: (view) => view.panelToken !== undefined && this.offlineQueue?.awaitsConversation(view.panelToken) === true,
+    flush: (view, shown) => this.handHeldMessages(view, shown),
+    wait: (ms, elapsed) => {
+      const timer = setTimeout(elapsed, ms);
+      return () => clearTimeout(timer);
+    },
+  });
+  // a new remote chat reopened from a record naming its chat worktree, until its page shows where it works
+  private readonly keptChatWorktrees = new WeakMap<DesktopPanel, string>();
   // the connections whose device list the host cards follow
   private readonly devicesWatched = new WeakSet<RemoteConnection>();
   // the connections whose terminals.responding events main follows
@@ -2904,7 +2911,7 @@ class DesktopApp {
         connection: (panel) => this.panelConnection(panel),
         onQueueAction: (panel, action) => this.heldMessageAction(panel, action),
         takeCoreMessage: (panel, type, json) => {
-          if (type === 'sessionStarted') this.conversationShown(panel, json);
+          this.heldFlushes.coreMessage(panel, type, json);
           return this.takeHeldVerdict(panel, type, json) ? undefined : this.relayedConsents.card(panel, type, json);
         },
         states: this.states,
@@ -3855,8 +3862,7 @@ class DesktopApp {
       void this.chatReviews.panelClosed(key).catch(this.report('Closing a chat review'));
     }
     for (const key of [...this.worktreeStates.keys()]) if (parseChatKey(key).authority === authority) this.worktreeStates.delete(key);
-    // a new chat's session ends with its core; the next core's sessionStarted names the conversation each page shows
-    for (const view of this.views?.chats() ?? []) if (view.authority === authority) this.shownConversations.delete(view);
+    for (const view of this.views?.chats() ?? []) if (view.authority === authority) this.heldFlushes.coreEnded(view);
   }
 
   // The chat's stored session: the one core bound, else, while it restores, the one a lease retry or its saved state names.
@@ -4525,6 +4531,7 @@ class DesktopApp {
     const projectKey = this.projectOf(panel);
     this.chatsChanged(projectKey);
     if (panel.authority !== 'local') {
+      this.heldFlushes.closed(panel);
       this.saveRemoteChats(panel.authority);
       this.foreignViews.viewClosed(panel.panelId);
     }
@@ -7532,6 +7539,7 @@ class DesktopApp {
   private keptRemoteChatView(core: RemoteHostedCore, record: RemoteChatRecord): DesktopPanel {
     const host = this.requireViews().create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { ...(record.sessionId !== undefined ? { sessionId: record.sessionId } : {}), panelToken: record.panelToken } }, authority: core.authority });
     this.trackChat(host, keptRemoteChatProjectKey(record, { listed: (key) => this.projectListed(key), movedFrom: (key) => this.movedFrom(key), defaultKey: this.defaultProjectKey(core) }));
+    if (record.worktreeId !== undefined) this.keptChatWorktrees.set(host, record.worktreeId);
     this.lastViewed.set(host, ++this.viewCount);
     if (this.reselectRemote.get(core.authority) === record.panelToken && !this.views?.selected()) this.showChat(host, { focus: 'whenReady' });
     return host;
@@ -7543,10 +7551,35 @@ class DesktopApp {
     await reopenKeptChat(record, rejoin, {
       join: (viewKey, sessionId) => core.rejoin(host, viewKey, sessionId),
       restoreJoining: async () => {
-        if (!host.isDisposed) await core.client.restoreRelayed(host.panelId, permissions);
+        if (host.isDisposed) return;
+        if (record.sessionId === undefined) await this.startKeptNewChat(core, host, record.worktreeId, permissions, true);
+        else await core.client.restoreRelayed(host.panelId, permissions);
       },
-      restore: () => core.client.restoreChat(host, undefined, permissions),
+      restore: () => (record.sessionId === undefined ? this.startKeptNewChat(core, host, record.worktreeId, permissions, false) : core.client.restoreChat(host, undefined, permissions)),
     });
+  }
+
+  // A kept new chat starts again where it worked, since what it holds was typed there (docs/invariants.md "Desktop host", held
+  // messages): in its chat worktree while main lists it live, else in its project. relayed: a rejoin core refused relays the view.
+  private async startKeptNewChat(core: RemoteHostedCore, host: DesktopPanel, worktreeId: string | undefined, permissions: ChatPermissions | undefined, relayed: boolean): Promise<void> {
+    const projectKey = this.openedInProject.get(host);
+    const worktree = worktreeId !== undefined ? this.newChatInTarget(this.worktreeRegistry(core.authority)?.get(worktreeId)) : undefined;
+    if (projectKey !== undefined && worktree?.projectKey === projectKey) {
+      try {
+        if (relayed) await core.client.startRelayedInWorktree(host.panelId, projectKey, worktree.worktreeId, permissions);
+        else await core.client.startInWorktree(host, projectKey, worktree.worktreeId, permissions);
+        return;
+      } catch (err) {
+        if (host.isDisposed) return;
+        // the start relayed the view either way
+        log(`[remote] a new chat could not start again in its worktree ${worktree.worktreeId}, so it opens in its project: ${errorText(err)}`);
+        await core.client.restoreRelayed(host.panelId, permissions, projectKey);
+        return;
+      }
+    }
+    if (worktreeId !== undefined) log(`[remote] the worktree ${worktreeId} of a new chat is gone, so it opens in its project`);
+    if (relayed) await core.client.restoreRelayed(host.panelId, permissions, projectKey);
+    else await core.client.restoreChat(host, projectKey, permissions);
   }
 
   // The skipped chats of a remote project whose folder is back, or that moved (saved under its new key by then), open again.
@@ -7571,21 +7604,33 @@ class DesktopApp {
     const state = this.remoteState;
     const remote = this.remoteCores.get(authority);
     if (!views || !state || !remote || !this.reopenedRemoteChats.has(authority) || views.retainingAuthority(authority)) return;
-    const open: RemoteChatRecord[] = this.remoteChatViews(authority).flatMap((view) => {
+    const open: RemoteChatRecord[] = this.remoteChatViews(authority).flatMap((view): RemoteChatRecord[] => {
       const sessionId = this.sessionIdOf(view);
       const panelToken = view.panelToken;
       if (panelToken === undefined) return [];
       const projectKey = this.projectOf(view);
       const project = projectKey !== undefined ? { projectKey } : {};
       if (sessionId !== undefined) return [{ authority, sessionId, panelToken, ...project }];
-      // a new chat that has no conversation yet reopens new, with the messages it holds
-      return (this.offlineQueue?.queued(panelToken).length ?? 0) > 0 ? [{ authority, panelToken, ...project }] : [];
+      // a new chat that has no conversation yet reopens new where it worked, with the messages it holds
+      if ((this.offlineQueue?.queued(panelToken).length ?? 0) === 0) return [];
+      const worktreeId = projectKey !== undefined ? this.newChatWorktreeOf(view) : undefined;
+      return [{ authority, panelToken, ...project, ...(worktreeId !== undefined ? { worktreeId } : {}) }];
     });
     const records = [...open, ...[...this.skippedRemoteChats.values()].filter((skipped) => skipped.authority === authority)];
     const text = JSON.stringify([records, remote.epoch()]);
     if (this.savedRemoteChats.get(authority) === text) return;
     this.savedRemoteChats.set(authority, text);
     state.setChats(authority, records, remote.epoch()).catch(this.report('Saving the remote chats'));
+  }
+
+  // The chat worktree a new remote chat works in as its page shows it, else, until its page showed where it works, the one the
+  // record it reopened from named.
+  private newChatWorktreeOf(view: DesktopPanel): string | undefined {
+    const shown = this.heldFlushes.chat(view);
+    if (shown?.folderKey === undefined) return this.keptChatWorktrees.get(view);
+    const os = this.knownAuthorityOs(view.authority);
+    if (shown.worktree !== 'worktree' || os === undefined) return undefined;
+    return this.worktreeRegistry(view.authority)?.records().find((record) => record.kind === 'chat' && record.deletedAt === undefined && folderKeyOn(os, record.workingFolder) === shown.folderKey)?.id;
   }
 
   private requireRemoteState(): RemoteState {
@@ -9434,12 +9479,14 @@ class DesktopApp {
     return { state: this.chatConnectionState(panel.authority), queued: token === undefined ? [] : (this.offlineQueue?.queued(token) ?? []) };
   }
 
-  // A live remote chat page's send while its host is away waits in main (docs/invariants.md "Desktop host", offline chat queue).
+  // A live remote chat page's send while its host is away, or while its held messages wait to send, waits in main
+  // (docs/invariants.md "Desktop host", offline chat queue).
   private holdWhileAway(panel: DesktopPanel, message: unknown): boolean {
     const token = panel.heldToken;
     const queue = this.offlineQueue;
-    if (!queue || panel.authority === 'local' || panel.offline || token === undefined || this.authorities?.connection(panel.authority)) return false;
-    const outcome = queue.hold(panel.authority, token, message, this.shownConversations.get(panel));
+    if (!queue || panel.authority === 'local' || panel.offline || token === undefined) return false;
+    if (this.authorities?.connection(panel.authority) && !this.heldFlushes.holdsSends(panel)) return false;
+    const outcome = queue.hold(panel.authority, token, message, this.heldFlushes.chat(panel));
     if (outcome === 'held' || outcome === 'ignored') return outcome === 'held';
     // past the bounds the message goes back to the composer with why, as core gives back a send it refuses
     // the chat's page renders it in its own language
@@ -9507,38 +9554,32 @@ class DesktopApp {
         log(`[remote] held messages of a chat that is not open on ${authority} wait for it`);
         continue;
       }
-      this.flushHeldMessagesOf(view, token);
+      this.flushHeldMessagesOf(view);
     }
   }
 
-  private flushHeldMessagesOf(view: DesktopPanel, token: string): void {
-    const queue = this.offlineQueue;
-    if (!queue) return;
+  private flushHeldMessagesOf(view: DesktopPanel): void {
     const authority = view.authority;
+    const ticket = this.heldFlushes.begin(view);
     (this.chatRestores.get(view) ?? Promise.resolve())
       // a round trip on the core channel: the activity core emitted during the drop (replayed after a resume) is in by its answer
       .then(() => this.chatHost(authority).run('Send the held chat messages', (core) => core.client.whenSetUp(view.panelId)))
       .then(() => {
-        if (view.isDisposed || !this.authorities?.connection(authority)) return;
-        const shown = this.shownConversations.get(view);
-        // a message typed in a new chat goes to the conversation the page shows, which core names once the chat's session starts
-        if (shown === undefined && queue.awaitsConversation(token)) {
-          this.flushAwaitingConversation.add(view);
-          return;
-        }
-        const state = this.activityOf(view)?.state;
-        queue.flush(token, state === 'running' || state === 'requires_action', (message) => view.deliver(message), shown);
+        if (view.isDisposed || !this.authorities?.connection(authority)) this.heldFlushes.abandon(view, ticket);
+        else this.heldFlushes.setUp(view, ticket);
       })
-      .catch(this.report('Sending the held chat messages'));
+      .catch((err: unknown) => {
+        this.heldFlushes.abandon(view, ticket);
+        this.report('Sending the held chat messages')(err);
+      });
   }
 
-  // A remote chat page's sessionStarted: the conversation its held messages typed in a new chat go to.
-  private conversationShown(panel: DesktopPanel, json: string): void {
-    const shown = shownConversationOf(json);
-    if (!shown) return;
-    this.shownConversations.set(panel, shown);
-    const token = panel.panelToken;
-    if (this.flushAwaitingConversation.delete(panel) && !panel.offline && token !== undefined) this.flushHeldMessagesOf(panel, token);
+  // HeldFlushes hands the page's held messages over, naming what flushTarget gives for the chat it shows.
+  private handHeldMessages(view: DesktopPanel, shown: ShownChat | undefined): void {
+    const token = view.panelToken;
+    if (!this.offlineQueue || token === undefined || view.isDisposed || view.offline || !this.authorities?.connection(view.authority)) return;
+    const state = this.activityOf(view)?.state;
+    this.offlineQueue.flush(token, state === 'running' || state === 'requires_action', (message) => view.deliver(message), shown);
   }
 
   // A new core epoch after a drop: the chats reopened with their permissions; the user hears which side restarted.

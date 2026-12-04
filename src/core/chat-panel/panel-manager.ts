@@ -589,12 +589,12 @@ export class PanelManager {
 
   /**
    * Opens a new chat on `host` bound to the live chat worktree `worktreeId` of the open project `projectKey`; its first
-   * session starts in the working folder. Resolves the panel id; rejects, with no panel left registered, when the worktree is
-   * refused or the session cannot start.
+   * session starts in the working folder, with `permissions` in place of the folder's defaults when given. Resolves the panel
+   * id; rejects, with no panel left registered, when the worktree is refused or the session cannot start.
    */
-  async startInWorktree(host: PanelHost, projectKey: string, worktreeId: string): Promise<string> {
+  async startInWorktree(host: PanelHost, projectKey: string, worktreeId: string, permissions?: ChatPermissions): Promise<string> {
     this.showChatPage(host);
-    return this.initializeHost(host, { worktree: { projectKey, worktreeId } });
+    return this.initializeHost(host, { worktree: { projectKey, worktreeId }, ...(permissions ? { permissions } : {}) });
   }
 
   initializeHost(

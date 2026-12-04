@@ -1,7 +1,7 @@
 import { extractTextFromContent } from '../../../shared/utils';
 import type { UserContentBlock } from '../../../shared/types/content';
 import type { PanelQueuedMessage } from '../../preload/panel-channels';
-import { isPanelToken, parseContent, type OfflineEntry, type QueuedPanel } from './remote-state';
+import { isPanelToken, parseContent, type HeldPlace, type OfflineEntry, type QueuedPanel } from './remote-state';
 
 // remote-state.json holds every page's messages and is rewritten whole on each change, so a page holds at most this many
 export const MAX_HELD_PER_PANEL = 50;
@@ -10,6 +10,10 @@ export const MAX_HELD_BYTES: number = 8 * 1024 * 1024;
 // core answers a flushed message as it takes it; one unanswered this long while the host stayed connected got an answer
 // this queue does not read (an extension command commits no prompt)
 export const VERDICT_WAIT_MS = 60_000;
+// a page whose session core has not announced this long after its set-up got an answer this queue does not read (a start
+// that failed, a rejoin that only cleared its conversation), read as VERDICT_WAIT_MS reads core's silence on a verdict;
+// what it held for a new chat then becomes not-sent (flushTarget)
+export const CONVERSATION_WAIT_MS: number = VERDICT_WAIT_MS;
 
 // What a flush hands the chat's relay: the page's own message, naming the conversation it goes to (flushTarget).
 export interface QueuedSend {
@@ -24,18 +28,63 @@ export interface ShownConversation {
   readonly stored: boolean;
 }
 
-/** The conversation a core message to a chat page shows it, or undefined when it is no sessionStarted naming one. */
-export function shownConversationOf(json: string): ShownConversation | undefined {
-  let message: { type?: unknown; sessionId?: unknown; stored?: unknown } | null;
-  try {
-    message = JSON.parse(json) as typeof message;
-  } catch {
-    return undefined;
-  }
-  if (message?.type !== 'sessionStarted' || typeof message.sessionId !== 'string' || message.sessionId === '') return undefined;
-  // a replay that failed names a stored conversation without saying so
-  return { sessionId: message.sessionId, stored: message.stored !== false };
+// What main read of a remote chat page from the core messages relayed to it.
+export interface ShownChat {
+  readonly conversation?: ShownConversation;
+  // workspaceFolderUpdate's panelFolderKey: core's key of the folder the chat works in
+  readonly folderKey?: string;
+  // worktreeState: the chat works in a chat worktree, or its first send creates one
+  readonly worktree?: 'worktree' | 'optIn';
+  readonly design?: true;
 }
+
+const SHOWN_CHAT_TYPES: ReadonlySet<string> = new Set(['sessionStarted', 'workspaceFolderUpdate', 'worktreeState', 'noWorktreeState', 'designState']);
+
+/** The chat after a core message to its page of `type`; the same object when the message changes nothing main reads. */
+export function shownChatAfter(chat: ShownChat | undefined, type: string, json: string): ShownChat | undefined {
+  if (!SHOWN_CHAT_TYPES.has(type)) return chat;
+  let message: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (typeof parsed !== 'object' || parsed === null || (parsed as { type?: unknown }).type !== type) return chat;
+    message = parsed as Record<string, unknown>;
+  } catch {
+    return chat;
+  }
+  const base = chat ?? {};
+  switch (type) {
+    case 'sessionStarted': {
+      const { sessionId, stored } = message;
+      if (typeof sessionId !== 'string' || sessionId === '') return chat;
+      // a replay that failed names a stored conversation without saying so
+      return { ...base, conversation: { sessionId, stored: stored !== false } };
+    }
+    case 'workspaceFolderUpdate': {
+      const folderKey = message['panelFolderKey'];
+      return typeof folderKey === 'string' && folderKey !== '' ? { ...base, folderKey } : chat;
+    }
+    case 'designState': {
+      const { design: _shown, ...others } = base;
+      return typeof message['design'] === 'object' && message['design'] !== null ? { ...others, design: true } : others;
+    }
+    default: {
+      const { worktree: _shown, ...others } = base;
+      const { place, phase } = message;
+      // a project chat in any phase but none and deleted holds an opt-in, whose first send creates its worktree
+      const worktree = type === 'noWorktreeState' ? undefined : place === 'worktree' ? 'worktree' : place === 'project' && phase !== 'none' && phase !== 'deleted' ? 'optIn' : undefined;
+      return worktree ? { ...others, worktree } : others;
+    }
+  }
+}
+
+/** Where and as what the chat works, for a held message typed in it; undefined until main read its folder. */
+function placeOf(chat: ShownChat | undefined): HeldPlace | undefined {
+  if (chat?.folderKey === undefined) return undefined;
+  return { folderKey: chat.folderKey, ...(chat.worktree === 'optIn' ? { optIn: true as const } : {}), ...(chat.design ? { design: true as const } : {}) };
+}
+
+const samePlace = (a: HeldPlace | undefined, b: HeldPlace | undefined): boolean =>
+  a !== undefined && b !== undefined && a.folderKey === b.folderKey && a.optIn === b.optIn && a.design === b.design;
 
 // held: kept for the flush; ignored: not a send this queue holds; tooMany, tooLarge: a send refused past the bounds;
 // unsaved: a send refused while remote-state.json takes no writes
@@ -74,23 +123,35 @@ const textOf = (content: string | readonly UserContentBlock[]): string => extrac
 const bytesOf = (content: string | readonly UserContentBlock[]): number => Buffer.byteLength(JSON.stringify(content));
 
 /** The page's sendMessage or queueMessage with only the fields a held message keeps; undefined for anything else or an empty one. */
-function heldSend(message: unknown, shown: ShownConversation | undefined): Pick<OfflineEntry, 'content' | 'conversationId' | 'unstored'> | undefined {
+function heldSend(message: unknown, shown: ShownChat | undefined): Pick<OfflineEntry, 'content' | 'conversationId' | 'unstored' | 'place'> | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const { type, content, sessionId } = message as { type?: unknown; content?: unknown; sessionId?: unknown };
   if (type !== 'sendMessage' && type !== 'queueMessage') return undefined;
   if (sessionId !== null && (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > 256)) return undefined;
   const parsed = parseContent(content);
   if (parsed === undefined || (textOf(parsed).trim() === '' && (typeof parsed === 'string' || !parsed.some((block) => block.type === 'image')))) return undefined;
-  const unstored = sessionId !== null && shown?.sessionId === sessionId && !shown.stored;
-  return { content: parsed, conversationId: sessionId, ...(unstored ? { unstored: true as const } : {}) };
+  const unstored = sessionId !== null && shown?.conversation?.sessionId === sessionId && !shown.conversation.stored;
+  const place = sessionId === null || unstored ? placeOf(shown) : undefined;
+  return { content: parsed, conversationId: sessionId, ...(unstored ? { unstored: true as const } : {}), ...(place ? { place } : {}) };
 }
 
 // Typed in a chat with no stored conversation: the page named none, or a session that ends with its core.
 const typedInNewChat = (entry: OfflineEntry): boolean => entry.conversationId === null || entry.unstored === true;
 
-/** The conversation a flushed message names: docs/invariants.md "Desktop host", held messages. */
-function flushTarget(entry: OfflineEntry, shown: ShownConversation | undefined): string | null {
-  return typedInNewChat(entry) && shown !== undefined && !shown.stored ? shown.sessionId : entry.conversationId;
+/**
+ * The conversation a flushed message names, undefined when main refuses it itself: docs/invariants.md "Desktop host", held
+ * messages. shown: the chat the page shows now.
+ */
+function flushTarget(entry: OfflineEntry, shown: ShownChat | undefined): string | null | undefined {
+  if (!typedInNewChat(entry)) return entry.conversationId;
+  const conversation = shown?.conversation;
+  // its session ended with its core, and a chat whose start failed reaches no listener, so core would never answer it
+  if (conversation === undefined) return undefined;
+  const samePlaced = samePlace(entry.place, placeOf(shown));
+  if (samePlaced && !conversation.stored) return conversation.sessionId;
+  // core takes a send naming no conversation into any that has no file, wherever that chat works
+  if (entry.conversationId === null && !samePlaced) return undefined;
+  return entry.conversationId;
 }
 
 /** The messages remote chat pages sent while their host was away: docs/invariants.md "Desktop host", held messages. */
@@ -108,9 +169,9 @@ export class OfflineQueue {
 
   /**
    * Holds the page's send, or refuses it past the bounds; anything else is not this queue's and goes its usual way. shown: the
-   * conversation the page shows, undefined while main has not heard it.
+   * chat the page shows, undefined while main has heard nothing of it.
    */
-  hold(authority: string, panelToken: string, message: unknown, shown?: ShownConversation): HoldOutcome {
+  hold(authority: string, panelToken: string, message: unknown, shown?: ShownChat): HoldOutcome {
     const held = heldSend(message, shown);
     if (!held || !isPanelToken(panelToken)) return 'ignored';
     if (!this.deps.canSave()) return 'unsaved';
@@ -152,19 +213,25 @@ export class OfflineQueue {
 
   /**
    * Hands the page's waiting messages to send, in order, as the page itself posts them: the first as a send unless the
-   * chat's turn still runs, the rest queued behind it. shown: the conversation the page shows now.
+   * chat's turn still runs, the rest queued behind it; one flushTarget refuses becomes not-sent unsent. shown: the chat the
+   * page shows now.
    */
-  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownConversation): void {
+  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownChat): void {
     const panel = this.panels.get(panelToken);
     const waiting = panel?.entries.filter((entry) => entry.status === 'queued') ?? [];
     if (!panel || waiting.length === 0) return;
     this.set(panelToken, { ...panel, entries: panel.entries.filter((entry) => entry.status !== 'queued') });
-    const delivered = this.delivered.get(panelToken) ?? { authority: panel.authority, entries: [] };
-    this.delivered.set(panelToken, delivered);
-    waiting.forEach((entry, index) => {
-      delivered.entries.push({ entry, text: textOf(entry.content), at: this.now(), paused: false });
-      send({ type: index === 0 && !busy ? 'sendMessage' : 'queueMessage', content: typeof entry.content === 'string' ? entry.content : [...entry.content], sessionId: flushTarget(entry, shown) });
-    });
+    const targets = waiting.map((entry) => ({ entry, sessionId: flushTarget(entry, shown) }));
+    const sending = targets.flatMap(({ entry, sessionId }) => (sessionId === undefined ? [] : [{ entry, sessionId }]));
+    if (sending.length > 0) {
+      const delivered = this.delivered.get(panelToken) ?? { authority: panel.authority, entries: [] };
+      this.delivered.set(panelToken, delivered);
+      sending.forEach(({ entry, sessionId }, index) => {
+        delivered.entries.push({ entry, text: textOf(entry.content), at: this.now(), paused: false });
+        send({ type: index === 0 && !busy ? 'sendMessage' : 'queueMessage', content: typeof entry.content === 'string' ? entry.content : [...entry.content], sessionId });
+      });
+    }
+    this.notSent(panelToken, panel.authority, targets.flatMap(({ entry, sessionId }) => (sessionId === undefined ? [entry] : [])));
   }
 
   /** Whether the page has flushed messages core has not answered, so its next verdicts are worth reading. */
@@ -279,5 +346,106 @@ export class OfflineQueue {
     else this.panels.delete(panelToken);
     this.deps.save(panelToken, kept).catch(this.deps.report);
     this.deps.changed(panelToken);
+  }
+}
+
+export interface HeldFlushesDeps<V> {
+  // a waiting message of the view's page was typed in a new chat (OfflineQueue.awaitsConversation)
+  readonly awaitsConversation: (view: V) => boolean;
+  // hands the page's waiting messages to its relay for the chat it shows (OfflineQueue.flush)
+  readonly flush: (view: V, shown: ShownChat | undefined) => void;
+  // runs elapsed after ms unless the returned cancel ran first
+  readonly wait: (ms: number, elapsed: () => void) => () => void;
+}
+
+interface Flushing {
+  readonly ticket: number;
+  // the bounded wait for the page's sessionStarted, once the chat is set up
+  cancel?: () => void;
+}
+
+/**
+ * When each remote chat page's held messages flush, and the chat main read they go to: docs/invariants.md "Desktop host", held
+ * messages. From a flush's start until it hands them over, the page's own sends wait behind them.
+ */
+export class HeldFlushes<V extends object> {
+  private readonly deps: HeldFlushesDeps<V>;
+  private readonly chats = new WeakMap<V, ShownChat>();
+  private readonly flushing = new Map<V, Flushing>();
+  private tickets = 0;
+
+  constructor(deps: HeldFlushesDeps<V>) {
+    this.deps = deps;
+  }
+
+  /** A core message on its way to the view's page: main's reading of the chat follows it, and a sessionStarted ends the wait. */
+  coreMessage(view: V, type: string, json: string): void {
+    const before = this.chats.get(view);
+    const after = shownChatAfter(before, type, json);
+    if (after === before || after === undefined) return;
+    this.chats.set(view, after);
+    if (type === 'sessionStarted' && after.conversation !== undefined && this.flushing.get(view)?.cancel !== undefined) this.hand(view);
+  }
+
+  /** What main read of the chat the view's page shows. */
+  chat(view: V): ShownChat | undefined {
+    return this.chats.get(view);
+  }
+
+  /** A flush of the page's held messages starts; its ticket names it to setUp and abandon, which ignore an earlier one's. */
+  begin(view: V): number {
+    this.flushing.get(view)?.cancel?.();
+    const ticket = ++this.tickets;
+    this.flushing.set(view, { ticket });
+    return ticket;
+  }
+
+  /** The chat is set up: its messages go now, or once its session starts, at most CONVERSATION_WAIT_MS later. */
+  setUp(view: V, ticket: number): void {
+    const flushing = this.flushing.get(view);
+    if (flushing?.ticket !== ticket || flushing.cancel !== undefined) return;
+    if (this.chats.get(view)?.conversation !== undefined || !this.deps.awaitsConversation(view)) {
+      this.hand(view);
+      return;
+    }
+    flushing.cancel = this.deps.wait(CONVERSATION_WAIT_MS, () => {
+      if (this.flushing.get(view)?.ticket === ticket) this.hand(view);
+    });
+  }
+
+  /** The flush cannot go on (its set-up failed, the host went away): its messages wait for the next one. */
+  abandon(view: V, ticket: number): void {
+    if (this.flushing.get(view)?.ticket === ticket) this.stop(view);
+  }
+
+  /** The page's own sends wait behind its held messages. */
+  holdsSends(view: V): boolean {
+    return this.flushing.has(view);
+  }
+
+  /** The core the page showed its chat from ended: the conversation ended with it, and nothing flushes to it. */
+  coreEnded(view: V): void {
+    this.stop(view);
+    const chat = this.chats.get(view);
+    if (chat?.conversation === undefined) return;
+    const { conversation: _ended, ...place } = chat;
+    this.chats.set(view, place);
+  }
+
+  /** The page closed. */
+  closed(view: V): void {
+    this.stop(view);
+    this.chats.delete(view);
+  }
+
+  // the state goes first: a flushed message reaches the page's relay as the page's own send, which must not wait again
+  private hand(view: V): void {
+    this.stop(view);
+    this.deps.flush(view, this.chats.get(view));
+  }
+
+  private stop(view: V): void {
+    this.flushing.get(view)?.cancel?.();
+    this.flushing.delete(view);
   }
 }

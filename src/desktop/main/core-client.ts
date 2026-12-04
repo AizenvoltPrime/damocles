@@ -254,14 +254,21 @@ export class CoreClient implements Disposable {
     return this.request('views.join', { viewId, viewKey, ...(sessionId !== undefined ? { sessionId } : {}) });
   }
 
-  /** chats.restore for a view main already relays (a rejoin core refused). */
-  restoreRelayed(viewId: string, permissions?: ChatPermissions): Promise<void> {
-    return this.request('chats.restore', { viewId, ...(permissions ? { permissions } : {}) });
+  /** chats.restore for a view main already relays (a rejoin core refused, a start in a worktree that failed). */
+  restoreRelayed(viewId: string, permissions?: ChatPermissions, folderKey?: string): Promise<void> {
+    const coreKey = folderKey === undefined ? undefined : this.keys.toCore(folderKey);
+    return this.request('chats.restore', { viewId, ...(coreKey !== undefined ? { folderKey: coreKey } : {}), ...(permissions ? { permissions } : {}) });
   }
 
-  async startInWorktree(view: RelayView, projectKey: string, worktreeId: string): Promise<void> {
+  /** permissions: as restoreChat's; a daemon from before they were sent starts the chat with the folder's defaults. */
+  async startInWorktree(view: RelayView, projectKey: string, worktreeId: string, permissions?: ChatPermissions): Promise<void> {
     const coreKey = this.keys.toCore(projectKey);
-    return this.adoptView(view, () => this.request('chats.startInWorktree', { viewId: view.panelId, projectKey: coreKey, worktreeId }));
+    return this.adoptView(view, () => this.request('chats.startInWorktree', { viewId: view.panelId, projectKey: coreKey, worktreeId, ...(permissions ? { permissions } : {}) }));
+  }
+
+  /** chats.startInWorktree for a view main already relays (a rejoin core refused). */
+  startRelayedInWorktree(viewId: string, projectKey: string, worktreeId: string, permissions?: ChatPermissions): Promise<void> {
+    return this.request('chats.startInWorktree', { viewId, projectKey: this.keys.toCore(projectKey), worktreeId, ...(permissions ? { permissions } : {}) });
   }
 
   whenSetUp(viewId: string): Promise<void> {

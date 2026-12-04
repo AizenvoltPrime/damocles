@@ -3,13 +3,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue, shownConversationOf, VERDICT_WAIT_MS, type QueuedSend } from '../offline-queue';
+import { CONVERSATION_WAIT_MS, HeldFlushes, MAX_HELD_BYTES, MAX_HELD_PER_PANEL, OfflineQueue, shownChatAfter, VERDICT_WAIT_MS, type QueuedSend, type ShownChat } from '../offline-queue';
 import { REMOTE_STATE_FILE, RemoteState } from '../remote-state';
 import { REMOTE_CHAT_USER_SETTING_MESSAGES, VOICE_VIEW_MESSAGES } from '../../../../shared/remote-user';
 
 const TOKEN = '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60';
 const OTHER_PAGE = '1a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60';
 const AUTHORITY = 'ssh+h1';
+// core's keys of a project folder and of a chat worktree's working folder
+const PROJECT = '/srv/app';
+const WORKTREE = '/home/dev/.damocles/worktrees/a1b2c3d4/app';
+
+// what main read of a page: where its chat works, and the conversation it shows
+const shown = (folderKey: string, sessionId?: string, stored = false, more: Pick<ShownChat, 'worktree' | 'design'> = {}): ShownChat =>
+  ({ folderKey, ...(sessionId !== undefined ? { conversation: { sessionId, stored } } : {}), ...more });
 
 let userData: string;
 
@@ -133,8 +140,8 @@ describe('OfflineQueue', () => {
 
   it('hands the page any other return of a flushed message, and still reads verdicts after a resume', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'one', sessionId: null });
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'two', sessionId: null });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'one', sessionId: 'conv-1' });
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'two', sessionId: 'conv-1' });
     flushAll(queue);
     expect(queue.fromCore(TOKEN, { type: 'promptReturned', content: [{ type: 'text', text: 'one' }], reason: 'worktreeFinishing' })).toBe(false);
     queue.hostLost(AUTHORITY);
@@ -148,8 +155,8 @@ describe('OfflineQueue', () => {
   it('turns flushed messages core never answered into not-sent chips when their connection ends without resuming', async () => {
     const state = await RemoteState.open(userData, () => undefined);
     const { queue, changed } = await queueOn(state);
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'answered', sessionId: null });
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'unanswered', sessionId: null });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'answered', sessionId: 'conv-1' });
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'unanswered', sessionId: 'conv-1' });
     flushAll(queue);
     queue.fromCore(TOKEN, { type: 'userMessage', content: 'answered', correlationId: 'c', promptIndex: 0 });
     queue.hostLost(AUTHORITY);
@@ -182,7 +189,7 @@ describe('OfflineQueue', () => {
 
   it('passes on core text that is not JSON instead of throwing in the relay, still awaiting its verdicts', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'deploy', sessionId: null });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'deploy', sessionId: 'conv-1' });
     flushAll(queue);
     expect(queue.fromCoreText(TOKEN, '{"type":"promptReturned",')).toBe(false);
     expect(queue.fromCoreText(TOKEN, JSON.stringify({ type: 'promptReturned', content: [{ type: 'text', text: 'deploy' }], reason: 'conversationChanged' }))).toBe(true);
@@ -192,7 +199,7 @@ describe('OfflineQueue', () => {
     let now = 1_000;
     const state = await RemoteState.open(userData, () => undefined);
     const queue = new OfflineQueue({ stored: state.offlineQueue(), save: (token, panel) => state.setOfflineQueue(token, panel), canSave: () => state.unreadable() === undefined, changed: () => undefined, newId: () => randomUUID(), report: () => undefined, now: () => now });
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'deploy', sessionId: null });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'deploy', sessionId: 'conv-1' });
     flushAll(queue);
     queue.hostLost(AUTHORITY);
     now += 10 * VERDICT_WAIT_MS;
@@ -202,63 +209,144 @@ describe('OfflineQueue', () => {
   });
 
   // the daemon restarted while the host was away: the chat reopens as a new chat on a new core, under a new session id
-  it('sends what a new chat held to the chat that reopens it while that one has no stored conversation either, each held message behind the first', async () => {
+  it('sends what a new chat held to the chat that reopens it in the same place while that one has no stored conversation either, each held message behind the first', async () => {
     const state = await RemoteState.open(userData, () => undefined);
     const { queue } = await queueOn(state);
-    const typedIn = { sessionId: 'old-core-new-chat', stored: false };
+    const typedIn = shown(PROJECT, 'old-core-new-chat');
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, typedIn);
     queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'old-core-new-chat' }, typedIn);
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'third', sessionId: null }, undefined);
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'third', sessionId: null }, shown(PROJECT));
     expect(queue.awaitsConversation(TOKEN)).toBe(true);
     await state.flush();
 
     const relaunched = (await queueOn(await RemoteState.open(userData, () => undefined))).queue;
     const sent: QueuedSend[] = [];
-    relaunched.flush(TOKEN, false, (message) => sent.push(message), { sessionId: 'reopened', stored: false });
+    relaunched.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
     expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'reopened'], ['second', 'reopened'], ['third', 'reopened']]);
   });
 
   it('names what a new chat held as it was typed once the chat that reopens it holds a stored conversation, so core refuses it as moved', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, { sessionId: 'old-core-new-chat', stored: false });
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, undefined);
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(PROJECT, 'old-core-new-chat'));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(PROJECT));
     const sent: QueuedSend[] = [];
-    queue.flush(TOKEN, false, (message) => sent.push(message), { sessionId: 'conv-9', stored: true });
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'conv-9', true));
     expect(sent.map((message) => message.sessionId)).toEqual(['old-core-new-chat', null]);
+  });
+
+  // a new worktree chat whose daemon restarted reopened in its project: what it held would edit the main checkout (D62)
+  it('never sends what a new chat held to a chat that reopens it in another folder: one naming its session goes as typed, so core refuses it as moved, and main refuses one naming none', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    const { queue } = await queueOn(state);
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'refactor the auth module', sessionId: 'old-core-new-chat' }, shown(WORKTREE, 'old-core-new-chat', false, { worktree: 'worktree' }));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'and its tests', sessionId: null }, shown(WORKTREE, undefined, false, { worktree: 'worktree' }));
+    const sent: QueuedSend[] = [];
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
+    expect(sent).toEqual([{ type: 'sendMessage', content: 'refactor the auth module', sessionId: 'old-core-new-chat' }]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['and its tests', 'notSent']]);
+    expect(queue.awaitsVerdict(TOKEN)).toBe(true);
+    await state.flush();
+    const relaunched = (await queueOn(await RemoteState.open(userData, () => undefined))).queue;
+    expect(relaunched.queued(TOKEN).map((message) => message.status)).toEqual(['notSent']);
+    expect(flushAll(relaunched)).toEqual([]);
+  });
+
+  // a new design chat reopens as a plain chat, which may write where a design chat may not
+  it('never sends what a new design chat or a chat holding a worktree opt-in held to a plain chat in the same folder', async () => {
+    for (const typedIn of [{ design: true as const }, { worktree: 'optIn' as const }]) {
+      const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+      queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(PROJECT, 'old-core-new-chat', false, typedIn));
+      queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(PROJECT, undefined, false, typedIn));
+      const sent: QueuedSend[] = [];
+      queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
+      expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'old-core-new-chat']]);
+      expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent']]);
+      queue.forget(TOKEN);
+    }
+  });
+
+  // a resume on the same core: the page shows the chat it was typed in, design role and opt-in included
+  it('sends what a new chat held to the chat it shows in the same place and role', async () => {
+    const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+    const design = shown(PROJECT, 'design-chat', false, { design: true });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: null }, shown(PROJECT, undefined, false, { design: true }));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'design-chat' }, design);
+    const sent: QueuedSend[] = [];
+    queue.flush(TOKEN, false, (message) => sent.push(message), design);
+    expect(sent.map((message) => message.sessionId)).toEqual(['design-chat', 'design-chat']);
+  });
+
+  // remote-state.json from an app that kept no place, or a page whose folder main had not heard
+  it('sends a message a new chat held where main never read its place only as typed, and refuses one that named no conversation', async () => {
+    const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, { conversation: { sessionId: 'old-core-new-chat', stored: false } });
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null });
+    const sent: QueuedSend[] = [];
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
+    expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'old-core-new-chat']]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent']]);
   });
 
   // a resume after a drop that hid the announcement of the new chat's first write: the chat still shows that conversation
   it('sends what a new chat held to its own conversation once that one is stored', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'next', sessionId: 'conv-1' }, { sessionId: 'conv-1', stored: false });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'next', sessionId: 'conv-1' }, shown(PROJECT, 'conv-1'));
     const sent: QueuedSend[] = [];
-    queue.flush(TOKEN, false, (message) => sent.push(message), { sessionId: 'conv-1', stored: true });
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'conv-1', true));
     expect(sent.map((message) => message.sessionId)).toEqual(['conv-1']);
   });
 
-  it('keeps a message typed in a stored conversation naming it whatever the chat shows at the flush', async () => {
+  it('keeps a message typed in a stored conversation naming it whatever the chat shows at the flush, keeping no place for it', async () => {
     const state = await RemoteState.open(userData, () => undefined);
     const { queue } = await queueOn(state);
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'stored', sessionId: 'conv-1' }, { sessionId: 'conv-1', stored: true });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'stored', sessionId: 'conv-1' }, shown(PROJECT, 'conv-1', true));
     // a page whose conversation main has not heard yet names what it names
     queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'unheard', sessionId: 'conv-1' }, undefined);
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'other', sessionId: 'conv-1' }, { sessionId: 'conv-2', stored: false });
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'other', sessionId: 'conv-1' }, shown(PROJECT, 'conv-2'));
     expect(queue.awaitsConversation(TOKEN)).toBe(false);
     await state.flush();
     const persisted = JSON.parse(fs.readFileSync(path.join(userData, REMOTE_STATE_FILE), 'utf8')) as { offlineQueue: Record<string, { entries: Array<Record<string, unknown>> }> };
     for (const entry of persisted.offlineQueue[TOKEN]!.entries) expect(Object.keys(entry).sort()).toEqual(['content', 'conversationId', 'id', 'status']);
     const sent: QueuedSend[] = [];
-    queue.flush(TOKEN, false, (message) => sent.push(message), { sessionId: 'reopened', stored: false });
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(WORKTREE, 'reopened'));
     expect(sent.map((message) => message.sessionId)).toEqual(['conv-1', 'conv-1', 'conv-1']);
   });
 
-  it('reads the conversation a page shows from the sessionStarted core posts it, counting one whose storage it does not say as stored', () => {
-    expect(shownConversationOf(JSON.stringify({ type: 'sessionStarted', sessionId: 'conv-1', stored: false }))).toEqual({ sessionId: 'conv-1', stored: false });
-    expect(shownConversationOf(JSON.stringify({ type: 'sessionStarted', sessionId: 'conv-1', stored: true }))).toEqual({ sessionId: 'conv-1', stored: true });
-    expect(shownConversationOf(JSON.stringify({ type: 'sessionStarted', sessionId: 'conv-1' }))).toEqual({ sessionId: 'conv-1', stored: true });
-    expect(shownConversationOf(JSON.stringify({ type: 'sessionStarted', sessionId: '' }))).toBeUndefined();
-    expect(shownConversationOf(JSON.stringify({ type: 'resumeAccepted', sessionId: 'conv-1' }))).toBeUndefined();
-    expect(shownConversationOf('{"type":"sessionStarted",')).toBeUndefined();
+  it('keeps where a new chat\'s held message was typed in remote-state.json beside unstored, and drops a malformed place with the message kept', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    const { queue } = await queueOn(state);
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(WORKTREE, 'old-core-new-chat', false, { design: true, worktree: 'worktree' }));
+    await state.flush();
+    const file = path.join(userData, REMOTE_STATE_FILE);
+    const persisted = JSON.parse(fs.readFileSync(file, 'utf8')) as { offlineQueue: Record<string, { entries: Array<Record<string, unknown>> }> };
+    const [entry] = persisted.offlineQueue[TOKEN]!.entries;
+    expect(entry).toMatchObject({ conversationId: 'old-core-new-chat', unstored: true, place: { folderKey: WORKTREE, design: true } });
+    expect(Object.keys(entry!['place'] as object).sort()).toEqual(['design', 'folderKey']);
+
+    entry!['place'] = { folderKey: 42, design: true };
+    fs.writeFileSync(file, JSON.stringify(persisted));
+    const relaunched = (await RemoteState.open(userData, () => undefined)).offlineQueue().get(TOKEN)!.entries;
+    expect(relaunched.map((held) => [held.conversationId, held.unstored, held.place])).toEqual([['old-core-new-chat', true, undefined]]);
+  });
+
+  it('reads where a page\'s chat works and the conversation it shows from the core messages relayed to it, and nothing else', () => {
+    let chat: ShownChat | undefined;
+    const post = (type: string, message: Record<string, unknown>): ShownChat | undefined => (chat = shownChatAfter(chat, type, JSON.stringify({ type, ...message })));
+    expect(post('workspaceFolderUpdate', { folders: [], panelFolderKey: PROJECT, defaultFolderKey: PROJECT })).toEqual({ folderKey: PROJECT });
+    expect(post('sessionStarted', { sessionId: 'conv-1', stored: false })).toEqual({ folderKey: PROJECT, conversation: { sessionId: 'conv-1', stored: false } });
+    // a replay that failed names a stored conversation without saying so
+    expect(post('sessionStarted', { sessionId: 'conv-1' })?.conversation).toEqual({ sessionId: 'conv-1', stored: true });
+    expect(post('worktreeState', { phase: 'pending', place: 'project', canHandOff: false })?.worktree).toBe('optIn');
+    expect(post('worktreeState', { phase: 'none', place: 'project', canHandOff: true })?.worktree).toBeUndefined();
+    expect(post('worktreeState', { phase: 'ready', place: 'worktree', canHandOff: false })?.worktree).toBe('worktree');
+    expect(post('noWorktreeState', {})?.worktree).toBeUndefined();
+    expect(post('designState', { design: { phase: 'brief' }, link: null })?.design).toBe(true);
+    expect(post('designState', { design: null, link: null })?.design).toBeUndefined();
+    const before = chat;
+    expect(shownChatAfter(before, 'streamDelta', JSON.stringify({ type: 'streamDelta', text: 'x' }))).toBe(before);
+    expect(shownChatAfter(before, 'sessionStarted', JSON.stringify({ type: 'sessionStarted', sessionId: '' }))).toBe(before);
+    expect(shownChatAfter(before, 'sessionStarted', JSON.stringify({ type: 'resumeAccepted', sessionId: 'conv-2' }))).toBe(before);
+    expect(shownChatAfter(before, 'sessionStarted', '{"type":"sessionStarted",')).toBe(before);
   });
 
   it('refuses a send past a page\'s count or the bytes every page holds, holding nothing', async () => {
@@ -296,7 +384,7 @@ describe('OfflineQueue', () => {
 
   it('lets go of a forgotten host\'s pages, chips and awaited verdicts included', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'sent', sessionId: null });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'sent', sessionId: 'conv-1' });
     flushAll(queue);
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'waiting', sessionId: null });
     queue.hold('ssh+h2', OTHER_PAGE, { type: 'sendMessage', content: 'other host', sessionId: null });
@@ -361,5 +449,175 @@ describe('OfflineQueue with a chat several devices show', () => {
     expect(queue.fromCore(TOKEN, { type: 'promptReturned', reason: 'conversationChanged', content: [], correlationId: 'corr-other' })).toBe(false);
     expect(queue.queued(TOKEN)).toEqual([]);
     expect(queue.awaitsVerdict(TOKEN)).toBe(true);
+  });
+});
+
+describe('HeldFlushes', () => {
+  interface View { readonly token: string }
+
+  // main's wiring around one reopened page: its queue, its relay and its timers
+  async function flushesOn() {
+    const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+    const view: View = { token: TOKEN };
+    const sent: QueuedSend[] = [];
+    const waits: Array<{ readonly ms: number; readonly elapsed: () => void; cancelled: boolean }> = [];
+    const flushes = new HeldFlushes<View>({
+      awaitsConversation: (page) => queue.awaitsConversation(page.token),
+      flush: (page, chat) => queue.flush(page.token, false, (message) => sent.push(message), chat),
+      wait: (ms, elapsed) => {
+        const wait = { ms, elapsed, cancelled: false };
+        waits.push(wait);
+        return () => {
+          wait.cancelled = true;
+        };
+      },
+    });
+    const post = (type: string, message: Record<string, unknown> = {}): void => flushes.coreMessage(view, type, JSON.stringify({ type, ...message }));
+    // what the page's ready posts before any session starts
+    const ready = (folderKey: string = PROJECT): void => post('workspaceFolderUpdate', { folders: [], panelFolderKey: folderKey, defaultFolderKey: PROJECT });
+    const started = (sessionId = 'reopened'): void => post('sessionStarted', { sessionId, stored: false });
+    // two messages a new chat in `folderKey` held under the session its ended core gave it
+    const heldInNewChat = (folderKey: string = PROJECT): void => {
+      queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(folderKey, 'old-core-new-chat'));
+      queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(folderKey));
+    };
+    const named = (): Array<[unknown, string | null]> => sent.map((message) => [message.content, message.sessionId]);
+    return { queue, view, sent, waits, flushes, post, ready, started, heldInNewChat, named };
+  }
+
+  it('flushes at set-up naming the conversation a sessionStarted that came first named', async () => {
+    const { flushes, view, waits, ready, started, heldInNewChat, named } = await flushesOn();
+    heldInNewChat();
+    const ticket = flushes.begin(view);
+    ready();
+    started();
+    expect(named()).toEqual([]);
+    flushes.setUp(view, ticket);
+    expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened']]);
+    expect(waits).toEqual([]);
+    expect(flushes.holdsSends(view)).toBe(false);
+  });
+
+  it('waits after set-up for the page\'s sessionStarted, then flushes naming it once, however often it comes', async () => {
+    const { flushes, view, waits, sent, ready, started, heldInNewChat, named } = await flushesOn();
+    heldInNewChat();
+    const ticket = flushes.begin(view);
+    ready();
+    flushes.setUp(view, ticket);
+    expect(sent).toEqual([]);
+    expect(waits.map((wait) => wait.ms)).toEqual([CONVERSATION_WAIT_MS]);
+    expect(flushes.holdsSends(view)).toBe(true);
+    started();
+    expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened']]);
+    expect(sent.map((message) => message.type)).toEqual(['sendMessage', 'queueMessage']);
+    expect(waits[0]!.cancelled).toBe(true);
+    started('again');
+    waits[0]!.elapsed();
+    expect(sent).toHaveLength(2);
+    expect(flushes.chat(view)?.conversation?.sessionId).toBe('again');
+  });
+
+  // the engine never starts, or a rejoined panel only clears its conversation: no chat main saw start could take them
+  it('makes what a new chat held not-sent once no sessionStarted came within the bound, sending nothing', async () => {
+    const { flushes, view, waits, queue, ready, heldInNewChat, sent } = await flushesOn();
+    heldInNewChat();
+    const ticket = flushes.begin(view);
+    ready();
+    flushes.setUp(view, ticket);
+    waits[0]!.elapsed();
+    expect(sent).toEqual([]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['first', 'notSent'], ['second', 'notSent']]);
+    expect(flushes.holdsSends(view)).toBe(false);
+    expect(queue.waiting(AUTHORITY)).toEqual([]);
+  });
+
+  // core shows its error page for a reopen whose session could not be made, and a message to that panel reaches no listener
+  it('sends nothing to a reopened chat whose start failed before its page was ready, making what it held not-sent', async () => {
+    const { flushes, view, waits, queue, heldInNewChat, sent } = await flushesOn();
+    heldInNewChat();
+    flushes.setUp(view, flushes.begin(view));
+    waits[0]!.elapsed();
+    expect(sent).toEqual([]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['first', 'notSent'], ['second', 'notSent']]);
+  });
+
+  it('holds the page\'s own sends behind its held messages while they wait, and sends them in order', async () => {
+    const { flushes, view, queue, ready, started, heldInNewChat, named, sent } = await flushesOn();
+    heldInNewChat();
+    const ticket = flushes.begin(view);
+    ready();
+    flushes.setUp(view, ticket);
+    expect(flushes.holdsSends(view)).toBe(true);
+    expect(queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'typed meanwhile', sessionId: null }, flushes.chat(view))).toBe('held');
+    started();
+    expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened'], ['typed meanwhile', 'reopened']]);
+    expect(sent.map((message) => message.type)).toEqual(['sendMessage', 'queueMessage', 'queueMessage']);
+    expect(flushes.holdsSends(view)).toBe(false);
+  });
+
+  it('refuses what a new chat held in another folder when the reopened chat\'s session starts', async () => {
+    const { flushes, view, queue, ready, started, heldInNewChat, named } = await flushesOn();
+    heldInNewChat(WORKTREE);
+    const ticket = flushes.begin(view);
+    ready(PROJECT);
+    flushes.setUp(view, ticket);
+    started();
+    expect(named()).toEqual([['first', 'old-core-new-chat']]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent']]);
+  });
+
+  it('flushes nothing to a page that closed or whose core ended while it waited, and keeps its messages for the next page', async () => {
+    for (const end of ['closed', 'coreEnded'] as const) {
+      const { flushes, view, waits, queue, ready, started, heldInNewChat, sent } = await flushesOn();
+      heldInNewChat();
+      const ticket = flushes.begin(view);
+      ready();
+      flushes.setUp(view, ticket);
+      flushes[end](view);
+      expect(waits[0]!.cancelled).toBe(true);
+      expect(flushes.holdsSends(view)).toBe(false);
+      waits[0]!.elapsed();
+      started();
+      expect(sent).toEqual([]);
+      expect(queue.waiting(AUTHORITY)).toEqual([TOKEN]);
+      queue.forget(TOKEN);
+    }
+  });
+
+  it('forgets the conversation an ended core showed, keeping where the chat works', async () => {
+    const { flushes, view, ready, started } = await flushesOn();
+    ready(WORKTREE);
+    started();
+    flushes.coreEnded(view);
+    expect(flushes.chat(view)).toEqual({ folderKey: WORKTREE });
+    flushes.closed(view);
+    expect(flushes.chat(view)).toBeUndefined();
+  });
+
+  it('flushes at set-up what names a stored conversation, waiting for no session', async () => {
+    const { flushes, view, queue, waits, named } = await flushesOn();
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'stored', sessionId: 'conv-1' }, shown(PROJECT, 'conv-1', true));
+    flushes.setUp(view, flushes.begin(view));
+    expect(named()).toEqual([['stored', 'conv-1']]);
+    expect(waits).toEqual([]);
+  });
+
+  // two reconnects before the first set-up answered: only the latest flush decides
+  it('lets only the latest flush of a page set up or abandon it', async () => {
+    const { flushes, view, waits, ready, heldInNewChat, sent } = await flushesOn();
+    heldInNewChat();
+    const earlier = flushes.begin(view);
+    const latest = flushes.begin(view);
+    ready();
+    flushes.setUp(view, earlier);
+    flushes.abandon(view, earlier);
+    expect(waits).toEqual([]);
+    expect(flushes.holdsSends(view)).toBe(true);
+    flushes.setUp(view, latest);
+    expect(waits).toHaveLength(1);
+    flushes.abandon(view, latest);
+    expect(flushes.holdsSends(view)).toBe(false);
+    waits[0]!.elapsed();
+    expect(sent).toEqual([]);
   });
 });

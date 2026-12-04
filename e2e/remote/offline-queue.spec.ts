@@ -1,16 +1,46 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { activeChat, nextChat } from '../desktop/support/fixtures';
 import { chatRequests, type OpenAIStub } from '../desktop/support/openai-stub';
 import { sendPrompt } from '../desktop/support/loopback-agent';
+import { shellPage } from '../desktop/support/shell';
 import { awaitTurnEnd } from '../desktop/support/ui';
+import { optIn } from '../desktop/support/worktree-chat';
 import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, openRemoteFolder, remoteEnv, remoteHosts, remoteProjectKey, SSH_TAG } from './support/remote';
 import { chatShowing } from './support/remote-runs';
+import { TARGET_HOME, TARGET_USER, type SshdFixture } from './support/sshd';
 import { namedConversation, newRemoteChat, startTargetStub } from './support/target-agent';
 
 const APP = '/srv/app';
+const REPO = `${TARGET_HOME}/acme`;
+
+interface WorktreeRecord {
+  readonly id: string;
+  readonly kind: 'chat' | 'adopted';
+  readonly projectPath?: string;
+  readonly workingFolder: string;
+  readonly deletedAt?: number;
+}
+
+/** A git repository at `folder` on the target, with one commit, so its chats can opt into a worktree. */
+async function targetRepo(fixture: Pick<SshdFixture, 'sh'>, folder: string): Promise<void> {
+  await fixture.sh([
+    "git config --global user.name 'E2E Dev'",
+    'git config --global user.email dev@prod-1.invalid',
+    `git init -q -b main '${folder}'`,
+    `cd '${folder}'`,
+    'mkdir src && echo one > src/a.txt && git add -A && git commit -q -m init',
+  ].join(' && '), TARGET_USER);
+}
+
+/** The target's worktree registry records (core's registry.json). */
+async function targetRegistry(fixture: Pick<SshdFixture, 'sh'>): Promise<WorktreeRecord[]> {
+  const text = await fixture.sh(`f=${TARGET_HOME}/.damocles/worktrees/registry.json; [ -f "$f" ] && cat "$f" || true`, TARGET_USER);
+  return text.trim() === '' ? [] : (JSON.parse(text) as { records?: WorktreeRecord[] }).records ?? [];
+}
 const QUEUED = 'Queued · sends when prod-1 reconnects';
 const NOT_SENT = 'Not sent: this chat moved to another conversation';
 // a conversation id no chat shows: what a page names after its chat moved on elsewhere
@@ -107,6 +137,57 @@ test('messages a new chat held while the host was away send to it in order after
     await awaitTurnEnd(reopened);
     await expect(chips(reopened)).toHaveCount(0);
     expect(sentTexts(stub)).toEqual(['New chat one', 'New chat two']);
+    await shutdownHostDaemon(app, hostId, target.fixture);
+  } finally {
+    await stub.close();
+  }
+});
+
+// D62: the chat reopens in its chat worktree, so what it held edits the worktree and never the project's own checkout.
+test('a message a new chat in a worktree held while the host was away sends to it in that worktree after a daemon restart reopens it', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, proxied }) => {
+  test.setTimeout(900_000);
+  const target = await proxied('prod-1');
+  await targetRepo(target.fixture, REPO);
+  const stub = await startTargetStub(home, target.fixture);
+  try {
+    const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+    const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
+    const key = await openRemoteFolder(app, hostId, REPO);
+    await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, REPO);
+    // a chat that opts in makes the chat worktree the new chat starts in
+    const optedIn = await optIn(app);
+    await sendPrompt(optedIn, 'Make the worktree');
+    await expect(optedIn.getByText('Echo: Make the worktree', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await awaitTurnEnd(optedIn);
+    let worktree: WorktreeRecord | undefined;
+    await expect.poll(async () => (worktree = (await targetRegistry(target.fixture)).find((record) => record.kind === 'chat' && record.projectPath === REPO && record.deletedAt === undefined)), { timeout: 30_000 }).toBeDefined();
+    const known = [await activeChat(app), ...app.windows()];
+    await (await shellPage(app)).evaluate((request) => window.damoclesShell!.newChatInWorktree(request), { projectKey: key, worktreeId: worktree!.id });
+    const tab = await nextChat(app, known);
+    await expect(tab.getByTestId('chat-header-worktree')).toBeVisible({ timeout: 60_000 });
+    // what it holds names the new chat's session, which ends with the daemon
+    const typedIn = await namedConversation(tab);
+
+    target.proxy.refuse();
+    await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
+    await sendPrompt(tab, 'Refactor the auth module');
+    await expect(chips(tab)).toHaveCount(1);
+    const [pid] = await daemonPids(target.fixture);
+    await target.fixture.sh(`kill -KILL ${pid}`);
+    await expect.poll(() => daemonPids(target.fixture), { timeout: 30_000 }).not.toContain(pid);
+    target.proxy.restore();
+    await expect.poll(() => tab.isClosed(), { timeout: 120_000 }).toBe(true);
+
+    const reopened = await chatShowing(app, 'Refactor the auth module');
+    await expect(reopened.getByText('Echo: Refactor the auth module', { exact: true })).toBeVisible({ timeout: 120_000 });
+    await awaitTurnEnd(reopened);
+    await expect(chips(reopened)).toHaveCount(0);
+    expect(await namedConversation(reopened)).not.toBe(typedIn);
+    await expect(reopened.getByTestId('chat-header-worktree')).toBeVisible();
+    // the turn the held message started ran in the worktree (a sub-call offers one tool and is left out)
+    const turns = chatRequests(stub).map((request) => request.body as { tools?: unknown[] }).filter((body) => body.tools?.length !== 1).map((body) => JSON.stringify(body)).filter((body) => body.includes('Refactor the auth module'));
+    expect(turns.length).toBeGreaterThan(0);
+    expect(turns.every((body) => body.includes(`Primary working directory: ${worktree!.workingFolder}`))).toBe(true);
     await shutdownHostDaemon(app, hostId, target.fixture);
   } finally {
     await stub.close();

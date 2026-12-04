@@ -99,6 +99,24 @@ describe('RemoteState', () => {
     expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([fresh]);
   });
 
+  it('keeps the chat worktree a new chat works in, and drops one a stored chat, a record with no project or a malformed id names', async () => {
+    const tokens = ['0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c', '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60', '1a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60', '2a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60'];
+    const projectKey = 'ssh+h1|/home/dev/acme';
+    const state = await RemoteState.open(userData, () => undefined);
+    await state.setChats('ssh+h1', [
+      { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey, worktreeId: 'a1b2c3d4' },
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[1]!, projectKey, worktreeId: 'a1b2c3d4' },
+      { authority: 'ssh+h1', panelToken: tokens[2]!, worktreeId: 'a1b2c3d4' },
+      { authority: 'ssh+h1', panelToken: tokens[3]!, projectKey, worktreeId: '../a1b2c3' },
+    ], null);
+    expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([
+      { authority: 'ssh+h1', panelToken: tokens[0], projectKey, worktreeId: 'a1b2c3d4' },
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[1], projectKey },
+      { authority: 'ssh+h1', panelToken: tokens[2] },
+      { authority: 'ssh+h1', panelToken: tokens[3], projectKey },
+    ]);
+  });
+
   it('keeps the project a chat was open in, and drops a project key of another authority while keeping the chat', async () => {
     const token = '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60';
     const other = '0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c';

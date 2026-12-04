@@ -49,6 +49,13 @@ describe('a new chat in a worktree: its first session starts in the working fold
     expect(h.instance(panelId).folder).toMatchObject({ key: folderKey(record.workingFolder), ownerKey: folderKey(project) });
   });
 
+  // a new remote chat its daemon's restart reopened there, with what its ended core published for it
+  it('takes the permissions it is given in place of the folder\'s defaults', async () => {
+    const { h, project, record } = await setup();
+    const panelId = await h.manager.startInWorktree(makeFakeHost(), folderKey(project), record.id, { permissionMode: 'plan', dangerouslySkipPermissions: false });
+    expect(h.instance(panelId).permissionHandler.getPermissions()).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
+  });
+
   it('refuses a deleted worktree with no session created and no panel registered', async () => {
     const { h, project, registry, record } = await setup();
     await registry.markDeleted(record.id);

@@ -23371,6 +23371,27 @@
         "optional": false,
         "type": {
          "object": {
+          "permissions": {
+           "optional": true,
+           "type": {
+            "object": {
+             "dangerouslySkipPermissions": {
+              "optional": false,
+              "type": "boolean"
+             },
+             "permissionMode": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"acceptEdits\"",
+                "\"default\"",
+                "\"plan\""
+               ]
+              }
+             }
+            }
+           }
+          },
           "projectKey": {
            "optional": false,
            "type": "string"

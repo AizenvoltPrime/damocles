@@ -6,6 +6,7 @@ import { isTerminalId } from '../../pty-host/protocol';
 import { isTerminalColor, isTerminalCustomIcon, parseTerminalName } from '../terminal/terminal-service';
 import { isImageBlock, type UserContentBlock } from '../../../shared/types/content';
 import { authorityKeyOfProject } from '../../../shared/project-location';
+import { isWorktreeId } from '../../../shared/worktree-id';
 
 const SCHEMA_VERSION = 1;
 export const REMOTE_STATE_FILE = 'remote-state.json';
@@ -31,6 +32,8 @@ export interface RemoteChatRecord {
   readonly panelToken: string;
   // the project the chat was open in, whose missing folder keeps it closed; absent in a record an older version wrote
   readonly projectKey?: string;
+  // a new chat's: the chat worktree of projectKey it worked in, where it starts again
+  readonly worktreeId?: string;
 }
 
 // A chat whose turn was running when this app detached from its host, which the next attach tells about once it finished.
@@ -80,12 +83,22 @@ export interface RemoteSelection {
 // A message a remote chat's page sent while its host was away: its text and images, and the conversation the page showed then.
 // notSent: core refused it after the reconnect because the chat had moved to another conversation; it is never sent again.
 // unstored: conversationId named a new chat's session, which had no file yet and ends with the core that holds it.
+// place: where and as what the new chat it was typed in worked, when main knew.
 export interface OfflineEntry {
   readonly id: string;
   readonly conversationId: string | null;
   readonly unstored?: true;
+  readonly place?: HeldPlace;
   readonly content: string | readonly UserContentBlock[];
   readonly status: 'queued' | 'notSent';
+}
+
+// A chat's place as its core showed it: the folder it works in by core's key, whether its first send creates a chat worktree
+// (an opt-in), and whether it is a design chat.
+export interface HeldPlace {
+  readonly folderKey: string;
+  readonly optIn?: true;
+  readonly design?: true;
 }
 
 // One chat page's held messages, in the order it sent them, under the authority whose core they go to.
@@ -150,7 +163,8 @@ function parseChat(value: unknown, authority: string): RemoteChatRecord | undefi
   if (own(record, 'authority') !== authority || typeof panelToken !== 'string' || !PANEL_TOKEN.test(panelToken)) return undefined;
   const projectKey = own(record, 'projectKey');
   const project = isText(projectKey) && projectKey.length <= MAX_PROJECT_KEY && authorityKeyOfProject(projectKey) === authority ? { projectKey } : {};
-  if (sessionId === undefined) return { authority, panelToken, ...project };
+  const worktreeId = own(record, 'worktreeId');
+  if (sessionId === undefined) return { authority, panelToken, ...project, ...('projectKey' in project && isWorktreeId(worktreeId) ? { worktreeId } : {}) };
   if (!isText(sessionId) || sessionId.length > 256) return undefined;
   return { authority, sessionId, panelToken, ...project };
 }
@@ -223,7 +237,17 @@ function parseEntry(value: unknown): OfflineEntry | undefined {
   const content = parseContent(own(record, 'content'));
   if (typeof id !== 'string' || !ENTRY_ID.test(id) || content === undefined || (status !== 'queued' && status !== 'notSent')) return undefined;
   if (conversationId !== null && !(isText(conversationId) && conversationId.length <= 256)) return undefined;
-  return { id, conversationId, content, status, ...(conversationId !== null && own(record, 'unstored') === true ? { unstored: true as const } : {}) };
+  const unstored = conversationId !== null && own(record, 'unstored') === true;
+  const place = conversationId === null || unstored ? parsePlace(own(record, 'place')) : undefined;
+  return { id, conversationId, content, status, ...(unstored ? { unstored: true as const } : {}), ...(place ? { place } : {}) };
+}
+
+function parsePlace(value: unknown): HeldPlace | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const folderKey = own(record, 'folderKey');
+  if (!isText(folderKey) || folderKey.length > MAX_PROJECT_KEY) return undefined;
+  return { folderKey, ...(own(record, 'optIn') === true ? { optIn: true as const } : {}), ...(own(record, 'design') === true ? { design: true as const } : {}) };
 }
 
 function parseQueue(value: unknown): Map<string, QueuedPanel> {
