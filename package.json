@@ -1373,7 +1373,7 @@
     "d3-zoom": "^3.0.0",
     "diff": "^8.0.2",
     "dompurify": "~3.5.1",
-    "electron": "45.4.1",
+    "electron": "45.5.0",
     "electron-builder": "26.15.7",
     "esbuild": "^0.24.0",
     "eslint": "^9.39.4",
