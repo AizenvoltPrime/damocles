@@ -2986,14 +2986,14 @@ class TextScan {
   /**
    * Each text a word written with `${NAME}` parts may be where it runs: a variable the command may set as each value it may
    * hold (`choicesOf`, UNREAD_TEXT for a value no text gives), the inherited one this environment's, else empty text, or as
-   * written for a word. `text`: the result is shell text a shell parses again, so the rest is expanded too (`textLiteral`);
+   * written for a word. `text`: the result is shell text a shell parses again, so the rest is expanded too (`literal`);
    * otherwise the rest stays as written. Undefined past MAX_TEXT_READINGS.
    */
   readings(written: string, { text }: { readonly text: boolean }): string[] | undefined {
     const names = [...new Set([...written.matchAll(/\$\{([A-Za-z_]\w*)\}/g)].map((match) => match[1]!))].filter((name) => this.values.has(name) || this.computed.has(name));
     // each assigned variable stands apart while the rest is read, so a value is never expanded a second time
     const masked = names.reduce((all, name, k) => all.replaceAll(`\${${name}}`, `\u0003${k}\u0003`), written);
-    const read = (value: string): string | undefined => (text ? this.textLiteral(value) : this.literal(value));
+    const read = (value: string): string | undefined => this.literal(value);
     let texts = [text ? read(masked) ?? masked : masked];
     for (const [k, name] of names.entries()) {
       // a word keeps an unset variable as written, which `expand` reads as the scan reads one no text assigns
@@ -3037,13 +3037,6 @@ class TextScan {
     return values.some((value) => value.includes(UNREAD_TEXT)) ? null : [...new Set(values.join(''))].join('');
   }
 
-  /** `literal` for text a shell parses again: Git Bash's `$HOME` and `~` are `/`-separated, while `$USERPROFILE` keeps Windows' `\`. */
-  private textLiteral(written: string): string | undefined {
-    const home = this.dialect === 'bash' ? this.home.replaceAll('\\', '/') : this.home;
-    const expansions = this.expansions(written, home, this.home);
-    return expansions.length === 1 && !this.unexpanded.test(unmarked(expansions[0]!)) ? expansions[0] : undefined;
-  }
-
   /**
    * What cmd's `%NAME%` gives (`parseCmdLine`): the command's own setting, else this environment's, matched without case;
    * computed where either may stand (`inherits`) and they differ, or after cmd's own `set`.
@@ -3070,9 +3063,12 @@ class TextScan {
     return value === undefined ? undefined : { value, environment: true };
   }
 
-  /** A word's one text with `~` and the variables the check can read expanded; undefined where more than one or a computed part remains. */
+  /**
+   * A word's one text with `~` and the variables the check can read expanded; undefined where more than one or a computed part remains.
+   * Git Bash's `$HOME` and `~` are `/`-separated whatever form it inherits, while `$USERPROFILE` keeps Windows' `\`.
+   */
   literal(written: string): string | undefined {
-    const expansions = this.expansions(written, this.home);
+    const expansions = this.expansions(written, this.dialect === 'bash' ? this.home.replaceAll('\\', '/') : this.home, this.home);
     return expansions.length === 1 && !this.unexpanded.test(unmarked(expansions[0]!)) ? expansions[0] : undefined;
   }
 
@@ -3596,7 +3592,7 @@ class TextScan {
   /**
    * The environment the shell tools start with is this process's, so its variables expand here, except those the shell sets
    * itself: its folders (`$PWD`, `~+`, `$OLDPWD`, `~-`, `~N`) become marks `expansions` reads, and the rest stay unexpanded.
-   * `profile`: what `USERPROFILE` gives, the home unless the text is parsed again (`textLiteral`). A variable the text may set,
+   * `profile`: what `USERPROFILE` gives, `home` unless it keeps Windows' spelling where `home` does not (`literal`). A variable the text may set,
    * a PowerShell `$env:NAME` included, is each value it may hold (`choicesOf`, `$()` for one no literal gives), as a CHOICE mark
    * where more than one, which `choices` gets; cmd's `%NAME%` is `cmdVariable`'s. A HOME or USERPROFILE the text may set gives
    * its `$` uses, and bash's `~` HOME's, each value it may hold and the real home.

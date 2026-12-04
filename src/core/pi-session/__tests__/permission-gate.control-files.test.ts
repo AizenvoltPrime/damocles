@@ -3060,6 +3060,22 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   });
 
+  it('decodes a printer\'s escapes in $HOME and ~ as Git Bash gives them, /-separated, whatever form the home is inherited in', async () => {
+    // On Windows the home's own spelling then holds `\a`, an escape printf and echo -e read.
+    const home = path.join(tmp('dam-cf-home-'), 'a');
+    roots.push(path.dirname(home));
+    fs.symlinkSync(os.homedir(), home, 'junction');
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HOME', home);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0printf "$HOME/.dam\\x6fcles/pi/agent/auth.json" | xargs cat': 'credential',
+      'Bash\0echo -e "$HOME/.dam\\x6fcles/pi/agent/auth.json" | xargs cat': 'credential',
+      'Bash\0printf %b ~/.dam\\\\x6fcles/pi/agent/auth.json | xargs cat': 'credential',
+      'Bash\0printf "$HOME/.dam\\x6fcles/pi/agent/auth.json" > l; cat $(cat l)': 'credential',
+    };
+    expect(await outcomes(Object.keys(expected))).toEqual(expected);
+  });
+
   it('reads a file sourced through command or builtin, and a name a builtin sets through an option, as any value', async () => {
     const expected: Record<string, OutcomeKind> = {
       'Bash\0X=/tmp/y; builtin source ./set.sh; cat "$X/auth.json"': 'undecided',

@@ -195,6 +195,7 @@ All notable changes to Damocles will be documented in this file.
 
 ### Fixed
 
+- **Windows: the permission check decodes printf's and `echo -e`'s escapes in `$HOME` as Git Bash gives it.** Git Bash turns the home it inherits into a `/`-separated path, but the check decoded escapes in the Windows path. Where that path held one, such as the `\a` of `C:\Users\alice`, `printf "$HOME/.dam\x6fcles/pi/agent/auth.json" | xargs cat` was allowed to read pi's sign-ins in YOLO mode.
 - **Libraries with known vulnerabilities updated.** The MCP SDK (1.32.2), Vue (3.5.47), DOMPurify (3.5.1, which sanitizes the desktop app's release notes and Markdown preview), tar (8.1.2, which unpacks the voice runtime's Python download), ws, zod, smol-toml, markdown-it, vue-i18n and the server libraries the MCP SDK brings (hono, express's body-parser, proxy-addr, qs, fast-uri, ip-address) move to releases that fix their published advisories, and pi's cross-spawn and minimatch to the releases pi 1.8.0 pins.
 - **The chat page's script nonce comes from a cryptographic random source.** It came from `Math.random`, whose output can be predicted.
 - **FeedRead summaries and YouTubeTranscript captions decode each entity once.** Text that names an entity, such as `&amp;lt;b&amp;gt;`, reached the agent as `<b>`; the summaries and captions are now read with an HTML or XML parser.
