@@ -3734,6 +3734,7 @@ export class PiSession implements ChatSession {
       },
       homeFolders: () => this.shellToolEnv().then(shellHomeFolders),
       lookupFolders: () => this.shellToolEnv().then(shellLookupFolders),
+      shellPath: () => this.shellOptions().shellPath,
     };
   }
 

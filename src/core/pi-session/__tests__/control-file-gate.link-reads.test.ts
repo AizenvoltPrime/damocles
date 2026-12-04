@@ -7,6 +7,7 @@ import { initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { installIndexedPlatform } from '../../../__mocks__/indexed-platform';
 import { TOOL_BASH } from '../../../shared/tool-names';
+import { gitBashInstall } from './git-bash-fixture';
 
 /** How many times each path was read as a link. */
 const reads = vi.hoisted(() => new Map<string, number>());
@@ -52,7 +53,8 @@ function store(): { root: string; links: string[] } {
   return { root, links };
 }
 
-const shell = (command: string, cwd: string): Promise<ControlVerdict> => controlFileVerdict(TOOL_BASH, { command }, cwd, { mcpReadOnly: false });
+const bash = gitBashInstall();
+const shell = (command: string, cwd: string): Promise<ControlVerdict> => controlFileVerdict(TOOL_BASH, { command }, cwd, { bash, mcpReadOnly: false });
 const blockKind = (verdict: ControlVerdict): string | undefined => (verdict !== undefined && 'reason' in verdict ? verdict.block?.kind ?? 'undecided' : undefined);
 
 describe.runIf(process.platform === 'win32')('the links of an indexed folder a decision reads again (win32)', () => {

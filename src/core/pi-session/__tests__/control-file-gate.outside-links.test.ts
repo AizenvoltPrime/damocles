@@ -9,6 +9,7 @@ import { installFakePlatform } from '../../../__mocks__/fake-platform';
 import { platform } from '../../platform-host';
 import { linkIndexFor, nodeTreeWatchers } from '../../link-index';
 import { TOOL_BASH, TOOL_POWERSHELL } from '../../../shared/tool-names';
+import { gitBashInstall } from './git-bash-fixture';
 
 // the check-time walk's cap scaled down, so a tree of a hundred entries stands for one past 200,000
 vi.mock('../../link-index/link-index', async (importOriginal) => ({ ...await importOriginal<typeof import('../../link-index/link-index')>(), MAX_WALKED_ENTRIES: 50 }));
@@ -73,7 +74,8 @@ function subpackage(): { readonly store: string; readonly big: string; readonly 
   return { store, big, small, project };
 }
 
-const shell = (command: string, cwd: string, tool = TOOL_BASH): Promise<ControlVerdict> => controlFileVerdict(tool, { command }, cwd, { mcpReadOnly: false });
+const bash = gitBashInstall();
+const shell = (command: string, cwd: string, tool = TOOL_BASH): Promise<ControlVerdict> => controlFileVerdict(tool, { command }, cwd, { bash, mcpReadOnly: false });
 const blockKind = (verdict: ControlVerdict): string | undefined => (verdict !== undefined && 'reason' in verdict ? verdict.block?.kind ?? 'undecided' : undefined);
 
 describe('a program that follows links in a project whose links lead into a large tree outside it', () => {

@@ -11,6 +11,7 @@ import { platform } from '../../platform-host';
 import { LinkReads, linkIndexFor, nodeTreeWatchers } from '../../link-index';
 import { TOOL_BASH, TOOL_POWERSHELL } from '../../../shared/tool-names';
 import { DAMOCLES_HOME_DIR, sshKeyFolderIn } from '../../paths';
+import { gitBashInstall } from './git-bash-fixture';
 
 beforeAll(async () => {
   await initPiLoader();
@@ -85,7 +86,8 @@ function project(): string {
   return root;
 }
 
-const shell = (command: string, cwd: string, tool = TOOL_BASH): Promise<ControlVerdict> => controlFileVerdict(tool, { command }, cwd, { mcpReadOnly: false });
+const bash = gitBashInstall();
+const shell = (command: string, cwd: string, tool = TOOL_BASH): Promise<ControlVerdict> => controlFileVerdict(tool, { command }, cwd, { bash, mcpReadOnly: false });
 const blockKind = (verdict: ControlVerdict): string | undefined => (verdict !== undefined && 'reason' in verdict ? verdict.block?.kind ?? 'undecided' : undefined);
 
 describe('a walker that follows links below the folder it walks', () => {

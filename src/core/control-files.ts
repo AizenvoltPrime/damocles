@@ -11,7 +11,7 @@ import type * as McpPaths from './pi-session/mcp/paths';
 import type * as CheckpointPaths from './pi-session/checkpoints/resolver';
 import type * as SessionLease from './pi-session/session-store/session-lease';
 import { DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, PROJECT_RELOCATIONS_PATH, SUBCALL_USAGE_LEDGER_PATH, THEMES_DIR, WORKTREES_ROOT_DIR, sshKeyFolderIn } from './paths';
-import { canonicalPath, loopbackShare, openedForms, physicalPath, spelledPath, thisComputer, type PathOpener, type PathQueries, type RememberedReads } from './canonical-path';
+import { canonicalPath, loopbackShare, namespaceWalk, openedForms, physicalPath, spelledPath, thisComputer, type PathNamespace, type PathOpener, type PathQueries, type RememberedReads } from './canonical-path';
 import { placedReads } from './mapped-drives';
 import type { ShareFolder } from './net-shares';
 import { platform } from './platform-host';
@@ -476,6 +476,11 @@ export class ControlIndex {
     const found = this.formsUnremembered(p, opener);
     memo?.set(p, found);
     return found;
+  }
+
+  /** `p`, a path of `namespace` with `..` kept, as its runtime walks it through links (`namespaceWalk`), read with this index's reads. */
+  physical(p: string, namespace: PathNamespace): string | undefined {
+    return namespaceWalk(p, this.queries, namespace);
   }
 
   private formsUnremembered(p: string, opener: PathOpener): string[] {

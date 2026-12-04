@@ -57,6 +57,7 @@ import { englishText } from '../../../shared/localized-text';
 import type { ToolCallHookResult } from '../hooks/dispatch';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import { provenReadOnlyShell, type ChatMachine } from '../proven-shell';
+import { gitBashInstall } from './git-bash-fixture';
 import * as piMcp from '@earendil-works/pi-mcp';
 
 // An Edit's approval diff runs pi's edit.
@@ -69,11 +70,13 @@ function ev(toolName: string, toolCallId: string, input: Record<string, unknown>
 }
 
 // A machine whose PowerShell PATH is empty, so PowerShell finds no script for any command.
+const GIT_BASH = gitBashInstall();
 const NO_PATH_MACHINE: ChatMachine = {
   platform: process.platform,
   allowedNetworkHosts: () => Promise.resolve(new Set()),
   powerShellSearch: () => Promise.resolve({ path: '', pathext: undefined, pwshHome: undefined }),
   lookupFolders: () => Promise.resolve([]),
+  shellPath: () => GIT_BASH,
 };
 
 function makePanel(opts: {
@@ -2147,7 +2150,7 @@ describe('ImportAsset\'s permission: a URL as a WebFetch of it, an outside file 
 });
 
 describe.runIf(process.platform === 'win32')('a file tool whose path may reach a network host asks (win32)', () => {
-  const machine = (hosts: string[] = []): ChatMachine => ({ platform: 'win32', allowedNetworkHosts: () => Promise.resolve(new Set(hosts)) });
+  const machine = (hosts: string[] = []): ChatMachine => ({ platform: 'win32', allowedNetworkHosts: () => Promise.resolve(new Set(hosts)), shellPath: () => GIT_BASH });
   const roots: string[] = [];
   afterAll(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -2591,7 +2594,7 @@ describe('the three readers of a shell call\'s read-only verdict agree (plan mod
   function windows(...files: string[]): ChatMachine {
     const folder = fs.mkdtempSync(path.join(root, 'bin-'));
     for (const file of files) fs.writeFileSync(path.join(folder, file), '');
-    return { platform: 'win32', allowedNetworkHosts: () => Promise.resolve(new Set()), powerShellSearch: () => Promise.resolve({ path: folder, pathext: '.COM;.EXE;.BAT;.CMD', pwshHome: undefined }), lookupFolders: () => Promise.resolve([folder]) };
+    return { platform: 'win32', allowedNetworkHosts: () => Promise.resolve(new Set()), powerShellSearch: () => Promise.resolve({ path: folder, pathext: '.COM;.EXE;.BAT;.CMD', pwshHome: undefined }), lookupFolders: () => Promise.resolve([folder]), shellPath: () => GIT_BASH };
   }
 
   // A win32 machine's working folder is a drive path on any host; a POSIX one names no drive and refuses every command.

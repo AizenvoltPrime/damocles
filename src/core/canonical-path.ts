@@ -321,8 +321,18 @@ export function loopbackShare(target: string): { readonly share: string; readonl
 }
 
 /**
+ * A POSIX namespace laid over Windows' folders, Git Bash's mount table: `native` gives the Windows path of a namespace path
+ * without `.` or `..`, undefined where the namespace cannot place it, and `spelled` the namespace path of a Windows path
+ * (`gitBashNamespace`).
+ */
+export interface PathNamespace {
+  native(p: string): string | undefined;
+  spelled(native: string): string;
+}
+
+/**
  * `target` (absolute) as a POSIX kernel walks it: each `..` leaves the folder its prefix resolves to through links, so `l/..`
- * is the parent of the folder `l` leads to. Win32 and Cygwin collapse `..` as text, so there it is `path.resolve(target)`.
+ * is the parent of the folder `l` leads to. Win32 collapses `..` as text, so there it is `path.resolve(target)`.
  */
 export function physicalPath(target: string, queries: PathQueries = fileSystem): string {
   if (process.platform === 'win32') return path.resolve(target);
@@ -334,6 +344,34 @@ export function physicalPath(target: string, queries: PathQueries = fileSystem):
     current = segment === '..' ? path.dirname(queries.realpath(current) ?? current) : path.join(current, segment);
   }
   return current;
+}
+
+/**
+ * `target` (absolute, `/`-separated) as `namespace`'s runtime walks it (msys2-runtime path.cc `normalize_posix_path`), in the
+ * namespace's spelling: each `..` leaves the folder its prefix resolves to, respelled there unless it resolves to itself, so a
+ * mount's `..` is its mount point's parent. Undefined where a prefix before a `..` cannot be placed.
+ */
+export function namespaceWalk(target: string, queries: PathQueries, namespace: PathNamespace): string | undefined {
+  let current = '/';
+  for (const segment of target.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment !== '..') {
+      current = path.posix.join(current, segment);
+      continue;
+    }
+    const named = namespace.native(current);
+    if (named === undefined) return undefined;
+    // a prefix that does not resolve is missing, and only a write that creates it (`mkdir -p`) goes on, through it as written
+    const real = queries.realpath(named);
+    current = path.posix.dirname(real === null || sameFolder(real, named) ? current : namespace.spelled(real));
+  }
+  return current;
+}
+
+/** Whether two Windows paths without `.` or `..` name one folder as text: in any case, a trailing separator aside. */
+function sameFolder(a: string, b: string): boolean {
+  const key = (p: string): string => p.replace(/[\\/]+$/, '').toLowerCase();
+  return key(a) === key(b);
 }
 
 /**

@@ -701,12 +701,15 @@ async function decideToolCall(
   let control: Promise<ControlVerdict> | undefined;
   const controlCheck = (): Promise<ControlVerdict> => (control ??= GATE_ALLOW_ALWAYS.has(damoclesName)
     ? Promise.resolve(undefined)
-    : callFacts().then((facts) => controlFileVerdict(
-      damoclesName,
-      normalizeToolInput(event.toolName, event.input as Record<string, unknown>),
-      panel.permissionHandler.sessionCwd(),
-      { ...(facts.shellVerdict ? { shellVerdict: facts.shellVerdict } : {}), mcpReadOnly },
-    )));
+    : callFacts().then((facts) => {
+      const bash = panel.machine?.shellPath?.();
+      return controlFileVerdict(
+        damoclesName,
+        normalizeToolInput(event.toolName, event.input as Record<string, unknown>),
+        panel.permissionHandler.sessionCwd(),
+        { ...(facts.shellVerdict ? { shellVerdict: facts.shellVerdict } : {}), ...(bash !== undefined ? { bash } : {}), mcpReadOnly },
+      );
+    }));
   const controlAsk = async (): Promise<ControlFilePrompt | undefined> => {
     const verdict = await controlCheck();
     return verdict !== undefined && 'ask' in verdict ? verdict.ask : undefined;

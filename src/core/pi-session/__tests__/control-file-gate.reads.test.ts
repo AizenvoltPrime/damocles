@@ -8,6 +8,7 @@ import { PI_AGENT_DIR } from '../agent-dir';
 import { DAMOCLES_HOME_DIR } from '../../paths';
 import { TOOL_BASH, TOOL_READ } from '../../../shared/tool-names';
 import type { ShareFolder } from '../../net-shares';
+import { gitBashInstall } from './git-bash-fixture';
 
 /** While `recording`, every path a synchronous file system call is given. */
 const syncReads = vi.hoisted(() => ({ recording: false, paths: [] as string[] }));
@@ -78,6 +79,7 @@ beforeAll(async () => {
 
 const project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dam-cfg-reads-')));
 afterAll(() => fs.rmSync(project, { recursive: true, force: true }));
+const bash = gitBashInstall();
 
 const write = (file: string): void => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -143,11 +145,11 @@ describe('the control-file verdict on a call', () => {
   // `$PATH` expands to one word of hundreds of segments below the home, which the canonical walk climbs a read at a time
   it('reads nothing on the core thread for a shell command, a word holding $PATH included', async () => {
     write(path.join(PI_AGENT_DIR, 'auth.json'));
-    const { result, paths, win32: calls } = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'cd ~ && PATH=/tmp/bin:$PATH && git log | rg foo' }, project, { mcpReadOnly: false }));
+    const { result, paths, win32: calls } = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'cd ~ && PATH=/tmp/bin:$PATH && git log | rg foo' }, project, { bash, mcpReadOnly: false }));
     expect(result).toMatchObject({ block: { kind: 'credential' } });
     expect(paths).toEqual([]);
     expect(calls).toEqual([]);
-    const written = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'echo x > .damocles/settings.json' }, project, { mcpReadOnly: false }));
+    const written = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'echo x > .damocles/settings.json' }, project, { bash, mcpReadOnly: false }));
     expect(written.result).toMatchObject({ ask: { kind: 'permissionRules' } });
     expect(written.paths).toEqual([]);
   });
@@ -157,10 +159,10 @@ describe('the control-file verdict on a call', () => {
     const config = path.join(project, 'rgconfig');
     fs.writeFileSync(config, '--files\n');
     const shell = config.replace(/\\/g, '/');
-    const configured = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: `cd ~ && git log | RIPGREP_CONFIG_PATH="${shell}" rg` }, project, { mcpReadOnly: false }));
+    const configured = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: `cd ~ && git log | RIPGREP_CONFIG_PATH="${shell}" rg` }, project, { bash, mcpReadOnly: false }));
     expect(configured.result).toMatchObject({ block: { kind: 'credential' } });
     expect(configured.paths).toEqual([]);
-    const login = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'sudo -i -u nobody-here rg token' }, project, { mcpReadOnly: false }));
+    const login = await syncCallsOf(() => controlFileVerdict(TOOL_BASH, { command: 'sudo -i -u nobody-here rg token' }, project, { bash, mcpReadOnly: false }));
     expect(login.result).toMatchObject({ block: { kind: 'credential' } });
     expect(login.paths).toEqual([]);
   });

@@ -6,6 +6,7 @@ import { controlFileVerdict, type ControlVerdict } from '../control-file-gate';
 import { initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { TOOL_BASH } from '../../../shared/tool-names';
+import { gitBashInstall } from './git-bash-fixture';
 
 /** Links whose text the index reports as given here, by path, as a POSIX system's readlink would answer it. */
 const reported = vi.hoisted(() => new Map<string, { readonly target: string; readonly climbs: boolean }>());
@@ -34,6 +35,7 @@ afterAll(() => {
   for (const folder of made) fs.rmSync(folder, { recursive: true, force: true });
 });
 
+const bash = gitBashInstall();
 const blockKind = (verdict: ControlVerdict): string | undefined => (verdict !== undefined && 'reason' in verdict ? verdict.block?.kind ?? 'undecided' : undefined);
 
 fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
@@ -48,10 +50,10 @@ describe('a link whose text climbs after a name', () => {
     fs.symlinkSync(PI_AGENT_DIR, evil, 'junction');
     // `l/../agent` with `l` a link elsewhere: its text collapses to a folder inside the walked one
     reported.set(evil, { target: path.join(root, 'agent'), climbs: true });
-    expect(blockKind(await controlFileVerdict(TOOL_BASH, { command: 'grep -R oauth .' }, root, { mcpReadOnly: false }))).toBe('credential');
+    expect(blockKind(await controlFileVerdict(TOOL_BASH, { command: 'grep -R oauth .' }, root, { bash, mcpReadOnly: false }))).toBe('credential');
     // text that climbs only before its names collapses as the system walks it, so it adds nothing below the walked folder
     reported.set(evil, { target: path.join(root, 'agent'), climbs: false });
-    expect(await controlFileVerdict(TOOL_BASH, { command: 'grep -R oauth .' }, root, { mcpReadOnly: false })).toBeUndefined();
+    expect(await controlFileVerdict(TOOL_BASH, { command: 'grep -R oauth .' }, root, { bash, mcpReadOnly: false })).toBeUndefined();
     reported.clear();
   });
 });

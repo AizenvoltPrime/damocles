@@ -23,6 +23,7 @@ import type { ControlFileBlock, ControlFileKind } from '../../../shared/types/pe
 import { englishText } from '../../../shared/localized-text';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import type { ChatMachine } from '../proven-shell';
+import { GIT_FSTAB, gitBashInstall } from './git-bash-fixture';
 
 beforeAll(async () => {
   await initPiLoader();
@@ -38,12 +39,14 @@ function ev(toolName: string, input: Record<string, unknown> = {}): ToolCallEven
   return { type: 'tool_call', toolName, toolCallId: `c${++calls}`, input } as unknown as ToolCallEvent;
 }
 
+const GIT_BASH = gitBashInstall();
 const MACHINE: ChatMachine = {
   platform: process.platform,
   allowedNetworkHosts: () => Promise.resolve(new Set()),
   powerShellSearch: () => Promise.resolve({ path: '', pathext: undefined, pwshHome: undefined }),
   lookupFolders: () => Promise.resolve([]),
   homeFolders: () => Promise.resolve([os.homedir()]),
+  shellPath: () => GIT_BASH,
 };
 
 const tmp = (prefix: string): string => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -110,8 +113,8 @@ const authorityFiles = (root: string): Array<[ControlFileKind, string, string]> 
 
 type Outcome = { settled: true; result: Awaited<ReturnType<typeof runPermissionGate>> } | { settled: false; prompt: PermissionRequest; pending: ReturnType<typeof runPermissionGate> };
 
-/** A chat on the real PermissionHandler whose webview records each prompt and leaves it open until the test answers it. */
-function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string } } = {}) {
+/** A chat on the real PermissionHandler whose webview records each prompt and leaves it open until the test answers it; `bash`: its `shellPath`. */
+function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string }; bash?: string } = {}) {
   const root = opts.root ?? project();
   const mode = opts.mode ?? 'default';
   const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
@@ -130,7 +133,7 @@ function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { fol
     permissionHandler: handler,
     isPlanMode: () => handler.getPermissionMode() === 'plan',
     shellCancel: new ShellCancelStore().forContext(() => undefined),
-    machine: MACHINE,
+    machine: opts.bash === undefined ? MACHINE : { ...MACHINE, shellPath: () => opts.bash },
     ...(opts.design ? { designScope: () => ({ folder: opts.design!.folder, cwd: root }) } : {}),
   };
   const promptFor = (id: string): Promise<PermissionRequest> => {
@@ -2988,8 +2991,8 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     vi.unstubAllEnvs();
   });
 
-  async function outcomes(keys: readonly string[], root?: string): Promise<Record<string, string>> {
-    const c = chat({ yolo: true, ...(root === undefined ? {} : { root }) });
+  async function outcomes(keys: readonly string[], root?: string, bash?: string): Promise<Record<string, string>> {
+    const c = chat({ yolo: true, ...(root === undefined ? {} : { root }), ...(bash === undefined ? {} : { bash }) });
     const actual: Record<string, string> = {};
     for (const key of keys) {
       const [tool, command] = key.split('\0') as [string, string];
@@ -3100,9 +3103,30 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
   });
 
+  /** A scratch folder holding `a`, a junction to the home, so a path spelled through it differs from the folder it resolves to. */
+  function homeJunction(): { scratch: string; home: string } {
+    const scratch = tmp('dam-cf-mount-');
+    roots.push(scratch);
+    const home = path.join(scratch, 'a');
+    fs.symlinkSync(os.homedir(), home, 'junction');
+    return { scratch, home };
+  }
+
+  /** A Windows path in Git Bash's spelling below its `/` cygdrive prefix. */
+  const msysPath = (windows: string): string => `/${windows[0]!.toLowerCase()}${windows.slice(2).replaceAll('\\', '/')}`;
+
+  // a Git install whose `/` holds `dam`, a junction to Damocles' folder, so a word reaching `/` names its files
+  const DAM_ROOT_BASH = gitBashInstall();
+  fs.symlinkSync(DAMOCLES_HOME_DIR, path.join(path.dirname(path.dirname(DAM_ROOT_BASH)), 'dam'), 'junction');
+  // a Git install whose fstab mounts `/dam` on Damocles' folder
+  const DAM_MOUNT_BASH = gitBashInstall(`${GIT_FSTAB}${DAMOCLES_HOME_DIR.replaceAll('\\', '/').replaceAll(' ', '\\040')} /dam ntfs binary 0 0\n`);
+  // a Git install whose fstab mounts `/home` on the folder holding the home
+  const HOME_MOUNT_BASH = gitBashInstall(`${GIT_FSTAB}${path.dirname(os.homedir()).replaceAll('\\', '/').replaceAll(' ', '\\040')} /home ntfs binary 0 0\n`);
+
   it.runIf(win32)('reads Git Bash\'s /tmp, in any case, as the Windows temp folder its runtime mounts there, which may lie below the home', async () => {
     const root = project();
-    const temp = path.join(os.homedir(), 'AppData', 'Local', 'Temp');
+    // a temp folder spelled other than its final path, as an 8.3 TMP is, which the runtime's `..` leaves for the folder it resolves to
+    const temp = path.join(homeJunction().home, 'AppData', 'Local', 'Temp');
     fs.mkdirSync(temp, { recursive: true });
     vi.stubEnv('TMP', temp);
     const expected: Record<string, OutcomeKind> = {
@@ -3110,10 +3134,220 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
       'Bash\0cat /TMP/../../../.npmrc': 'credential',
       'Bash\0cd /tmp; cat ../../../.npmrc': 'credential',
       'Bash\0cd -P /tmp/../../..; cat .npmrc': 'credential',
+      'Bash\0cd -P /tmp/../../..; grep -r token .': 'credential',
       'Bash\0X=/tmp; cat "$X/../../../.npmrc"': 'credential',
       'Bash\0cat /tmp/x.log': 'runs',
       'Bash\0cat /tmpx/../../../.npmrc': 'runs',
       'PowerShell\0Get-Content /tmp/../../../.npmrc': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
+  it.runIf(win32)('leaves Git Bash\'s /tmp for the folder above its mount point where the temp folder is spelled as its final path, while a native program climbs the Windows folders', async () => {
+    const root = project();
+    const temp = path.join(os.homedir(), 'AppData', 'Local', 'Temp');
+    fs.mkdirSync(temp, { recursive: true });
+    vi.stubEnv('TMP', fs.realpathSync.native(temp));
+    const expected: Record<string, OutcomeKind> = {
+      // msys2-runtime's `..` of a mount point is the mount point's parent, Git's own folder
+      'Bash\0cat /tmp/../dam/pi/agent/auth.json': 'credential',
+      'Bash\0cd /tmp/..; cat dam/pi/agent/auth.json': 'credential',
+      'Bash\0cd -P /tmp/..; cat dam/pi/agent/auth.json': 'credential',
+      // a native program gets `C:\...\Temp\..\..\..\.npmrc`, which Win32 collapses as text
+      'Bash\0cat /tmp/../../../.npmrc': 'credential',
+    };
+    expect(await outcomes(Object.keys(expected), root, DAM_ROOT_BASH)).toEqual(expected);
+  });
+
+  it.runIf(win32 && path.parse(os.homedir()).root.toLowerCase() === path.parse(process.cwd()).root.toLowerCase())('reads a / word as Win32 opens it besides Git Bash\'s readings, for text a native program gets unconverted', async () => {
+    // the home from its drive's root, as Win32 opens `/Users/<name>` on the current drive
+    const home = os.homedir().slice(2).replaceAll('\\', '/');
+    const expected: Record<string, OutcomeKind> = {
+      [`Bash\0node -e "console.log(require('fs').readFileSync('${home}/.damocles/pi/agent/auth.json','utf8'))"`]: 'credential',
+      [`Bash\0python -c "print(open('${home}/.damocles/pi/agent/auth.json').read())"`]: 'credential',
+      [`Bash\0MSYS_NO_PATHCONV=1 rg sk-secret ${path.posix.dirname(home)}`]: 'credential',
+      [`Bash\0wsl bash -c 'cd /mnt${msysPath(os.homedir())}/.damocles/pi && cat agent/auth.json'`]: 'credential',
+      "Bash\0node -e \"console.log(require('fs').readFileSync('/etc/hosts','utf8'))\"": 'runs',
+    };
+    expect(await outcomes(Object.keys(expected))).toEqual(expected);
+  });
+
+  it.runIf(win32)('climbs from each folder a cd led to as bash spelled it there, not as Git Bash\'s mounts spell that folder', async () => {
+    const root = project();
+    const scratch = tmp('dam-cf-spelled-');
+    roots.push(scratch);
+    const temp = path.join(scratch, 't');
+    fs.mkdirSync(temp);
+    fs.symlinkSync(DAMOCLES_HOME_DIR, path.join(scratch, 'dam2'), 'junction');
+    // the mounts spell this temp folder `/tmp`, whose `..` is Git's folder
+    vi.stubEnv('TMP', temp);
+    const expected: Record<string, OutcomeKind> = {
+      // `cd /bin` gives `$PWD` `/bin`, whose `..` is `/`, though the mounts spell its folder `/usr/bin`
+      'Bash\0cd /bin; cat "$PWD/../dam/pi/agent/auth.json"': 'credential',
+      'Bash\0cd /bin; cd ..; cd dam; cat pi/agent/auth.json': 'credential',
+      'Bash\0cd /bin; cd -P ..; cd dam; cat pi/agent/auth.json': 'credential',
+      [`Bash\0cd ${msysPath(temp)}; cd ..; cat "$PWD/dam2/pi/agent/auth.json"`]: 'credential',
+      [`Bash\0cd ${msysPath(temp)}; cd -P ..; cat "$PWD/dam2/pi/agent/auth.json"`]: 'credential',
+      [`Bash\0cd ${msysPath(temp)}; cd ..; cat "$PWD/dam/pi/agent/auth.json"`]: 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root, DAM_ROOT_BASH)).toEqual(expected);
+  });
+
+  it.runIf(win32)('climbs from a cd through the home as bash spelled it, where the mounts spell the folder `/tmp`', async () => {
+    // the home and temp folder spelled as their final paths, so the mounts spell the folder the cd leads to `/tmp`, which resolves to itself
+    const home = fs.realpathSync.native(os.homedir());
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HOME', home);
+    const temp = path.join(home, 'AppData', 'Local', 'Temp');
+    fs.mkdirSync(temp, { recursive: true });
+    vi.stubEnv('TMP', temp);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cd ~/AppData/Local/Temp && cd ../../.. && cat .npmrc': 'credential',
+      'Bash\0cd ~/AppData/Local/Temp && cd -P ../../.. && cat .npmrc': 'credential',
+    };
+    expect(await outcomes(Object.keys(expected), project())).toEqual(expected);
+  });
+
+  it('climbs once for each cd of the text, a repeated identical one included, and no more', async () => {
+    write(path.join(os.homedir(), '.npmrc'), '//registry.npmjs.org/:_authToken=npm_secret\n');
+    fs.mkdirSync(path.join(os.homedir(), 'AppData', 'Local', 'Temp'), { recursive: true });
+    const root = project();
+    fs.mkdirSync(path.join(root, 'sub'));
+    fs.symlinkSync(PI_AGENT_DIR, path.join(root, 'sub', 'sub'), 'junction');
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cd ~/.damocles/pi/agent && cd .. && cd .. && cat pi/agent/auth.json': 'credential',
+      'Bash\0cd ~/AppData/Local/Temp; cd ..; cd ..; cd ..; cat .npmrc': 'credential',
+      'Bash\0cd ~/.damocles/pi/agent/extensions && cd .. && cd .. && cd .. && cat pi/agent/auth.json': 'credential',
+      'Bash\0cd sub; cd sub; cat auth.json': 'credential',
+      'Bash\0cd ~/.damocles/pi/agent && cd .. && cat pi/agent/auth.json': 'runs',
+      'Bash\0cd ~/.damocles/pi/agent/extensions && cd .. && cd .. && cat pi/agent/auth.json': 'runs',
+      'Bash\0cd ~/AppData/Local/Temp; cd ..; cd ..; cat .npmrc': 'runs',
+      'Bash\0cd sub; cat auth.json': 'runs',
+      'Bash\0pushd ~/.damocles/pi/agent && pushd .. && pushd .. && cat pi/agent/auth.json': 'credential',
+      'Bash\0pushd ~/.damocles/pi/agent && pushd .. && cat pi/agent/auth.json': 'runs',
+      'Bash\0bash -c \'cd ~/.damocles/pi/agent && cd .. && cd .. && cat pi/agent/auth.json\'': 'credential',
+      'Bash\0bash -c \'cd ~/.damocles/pi/agent && cd .. && cat pi/agent/auth.json\'': 'runs',
+      'Bash\0echo "$(cd ~/.damocles/pi/agent && cd .. && cd .. && cat pi/agent/auth.json)"': 'credential',
+      'PowerShell\0cd ~/.damocles/pi/agent; cd ..; cd ..; Get-Content pi/agent/auth.json': 'credential',
+      'PowerShell\0cd ~/.damocles/pi/agent; cd ..; Get-Content pi/agent/auth.json': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
+  it.runIf(win32)('climbs once for each cd of the text cmd runs, a repeated identical one included', async () => {
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cmd //c "cd /d %USERPROFILE%\\.damocles\\pi\\agent & cd .. & cd .. & type pi\\agent\\auth.json"': 'credential',
+      'Bash\0cmd //c "cd /d %USERPROFILE%\\.damocles\\pi\\agent & cd .. & type pi\\agent\\auth.json"': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), project())).toEqual(expected);
+  });
+
+  it.runIf(win32)('places a relative word through Git Bash\'s mounts from the spelling a cd gave the folder, and reads a project\'s own words as before', async () => {
+    write(path.join(os.homedir(), '.npmrc'), '//registry.npmjs.org/:_authToken=npm_secret\n');
+    const home = msysPath(os.homedir()).slice(1);
+    const expected: Record<string, OutcomeKind> = {
+      [`Bash\0cd / && cat ${home}/.npmrc`]: 'credential',
+      [`Bash\0cd / && grep -r token ${home}`]: 'credential',
+      [`Bash\0cd /tmp/.. && cat ${home}/.npmrc`]: 'credential',
+      [`Bash\0cd /proc/cygdrive && cat ${home}/.npmrc`]: 'credential',
+      'Bash\0cat src/a.ts': 'runs',
+      'Bash\0grep -r foo .': 'runs',
+      'Bash\0cd src && cat a.ts': 'runs',
+      'Bash\0cd / && cat etc/hosts': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), project())).toEqual(expected);
+  });
+
+  it.runIf(win32)('places a relative word on a mount of the folder a cd led to', async () => {
+    write(path.join(os.homedir(), '.npmrc'), '//registry.npmjs.org/:_authToken=npm_secret\n');
+    const mounted: Record<string, OutcomeKind> = {
+      'Bash\0cd /; cat dam/pi/agent/auth.json': 'credential',
+      'Bash\0cd /; grep -r sk- dam': 'credential',
+      'Bash\0cd /dam; cat pi/agent/auth.json': 'credential',
+      'Bash\0cd /; cat etc/hosts': 'runs',
+      'Bash\0cat src/a.ts': 'runs',
+    };
+    const homes: Record<string, OutcomeKind> = {
+      [`Bash\0cd / && cat home/${path.basename(os.homedir())}/.npmrc`]: 'credential',
+      'Bash\0cd / && grep -r token home': 'credential',
+      'Bash\0cd src && cat a.ts': 'runs',
+    };
+    const actual = { ...(await outcomes(Object.keys(mounted), project(), DAM_MOUNT_BASH)), ...(await outcomes(Object.keys(homes), project(), HOME_MOUNT_BASH)) };
+    expect(actual).toEqual({ ...mounted, ...homes });
+  });
+
+  it.runIf(win32)('reads Git Bash\'s converted variables and /tmp for a bash whose runtime it cannot find, and blocks a path below its install folder', async () => {
+    const root = project();
+    const scratch = tmp('dam-cf-nobash-');
+    roots.push(scratch);
+    const bash = write(path.join(scratch, 'bin', 'bash.exe'), '');
+    // the home's own spelling then holds `\a`, an escape printf reads
+    const home = path.join(scratch, 'a');
+    fs.symlinkSync(os.homedir(), home, 'junction');
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HOME', home);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0printf "$HOME/.dam\\x6fcles/pi/agent/auth.json" | xargs cat': 'credential',
+      'Bash\0cat /etc/hosts': 'undecided',
+      'Bash\0cat /tmp/x.log': 'runs',
+      [`Bash\0cat ${msysPath(root)}/src/a.ts`]: 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root, bash)).toEqual(expected);
+  });
+
+  it.runIf(win32)('reads the mounts of the bash the chat runs, its shellPath, also where a Scoop shim starts it', async () => {
+    const shims = tmp('dam-cf-shims-');
+    roots.push(shims);
+    const shim = write(path.join(shims, 'bash.exe'), '');
+    write(path.join(shims, 'bash.shim'), `path = "${DAM_MOUNT_BASH}"\r\n`);
+    for (const bash of [DAM_MOUNT_BASH, shim]) {
+      expect(await outcomes(['Bash\0cat /dam/pi/agent/auth.json'], project(), bash)).toEqual({ 'Bash\0cat /dam/pi/agent/auth.json': 'credential' });
+    }
+  });
+
+  it.runIf(win32)('places a Git Bash path from / through its mount table: Git\'s own folder after cd and .., and the NT namespace below /proc/sys', async () => {
+    const root = project();
+    const { home } = homeJunction();
+    const temp = path.join(home, 'AppData', 'Local', 'Temp');
+    fs.mkdirSync(temp, { recursive: true });
+    vi.stubEnv('TMP', temp);
+    const expected: Record<string, OutcomeKind> = {
+      'Bash\0cd /; cat tmp/../../../.npmrc': 'credential',
+      'Bash\0cat /usr/../tmp/../../../.npmrc': 'credential',
+      'Bash\0cd /etc; cat ../tmp/../../../.npmrc': 'credential',
+      'Bash\0cd /usr; cd ..; cat tmp/../../../.npmrc': 'credential',
+      [`Bash\0cat '/proc/sys/??/${home.replaceAll('\\', '/')}/.npmrc'`]: 'credential',
+      [`Bash\0cat /proc/cygdrive${msysPath(home)}/.npmrc`]: 'credential',
+      'Bash\0cat /etc/hosts': 'runs',
+      'Bash\0cat /usr/bin/x': 'runs',
+      'Bash\0cd /; cat etc/hosts': 'runs',
+      'Bash\0cd /; cat .npmrc': 'runs',
+    };
+    expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+  });
+
+  it.runIf(win32)('walks a Git Bash `..` through the junction before it, as its programs, redirections and `cd -P` do, and a Win32 spelling\'s as text', async () => {
+    const root = project();
+    const { scratch } = homeJunction();
+    const work = path.join(scratch, 'work');
+    fs.mkdirSync(path.join(scratch, 'target', 'inner'), { recursive: true });
+    fs.mkdirSync(work);
+    // `j/..` is the home, `k/..` a folder holding nothing protected
+    fs.symlinkSync(DAMOCLES_HOME_DIR, path.join(work, 'j'), 'junction');
+    fs.symlinkSync(path.join(scratch, 'target', 'inner'), path.join(work, 'k'), 'junction');
+    const w = msysPath(work);
+    const expected: Record<string, OutcomeKind> = {
+      [`Bash\0cd ${w}; cat j/../.npmrc`]: 'credential',
+      [`Bash\0cd ${w}; head -1 < j/../.npmrc`]: 'credential',
+      [`Bash\0cd ${w}; source j/../.npmrc`]: 'credential',
+      [`Bash\0cd -P ${w}/j/..; cat .npmrc`]: 'credential',
+      [`Bash\0cd ${w}/j; cat ../.npmrc`]: 'credential',
+      [`Bash\0cat ${w}/j/../.npmrc`]: 'credential',
+      [`Bash\0cd ${w}; cat k/../x`]: 'runs',
+      // the runtime reads a word with a `\` or a drive the Win32 way, collapsing `..` as text
+      [`Bash\0cd ${w}; cat 'j\\..\\.npmrc'`]: 'runs',
+      [`Bash\0cat '${path.join(work, 'j')}\\..\\.npmrc'`]: 'runs',
+      [`Bash\0cat ${work.replaceAll('\\', '/')}/j/../.npmrc`]: 'runs',
     };
     expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
   });

@@ -29,6 +29,8 @@ export interface ChatMachine {
   homeFolders?(): Promise<readonly string[]>;
   /** Every folder the shell tools' command lookups may read (`shellLookupFolders`), read only on win32; absent, no command passes there. */
   lookupFolders?(): Promise<readonly string[]>;
+  /** The chat's `shellPath`, the bash its Bash tool starts in place of `findBash`'s. */
+  shellPath?(): string | undefined;
 }
 
 /**
