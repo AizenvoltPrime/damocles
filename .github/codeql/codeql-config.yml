@@ -1,0 +1,9 @@
+name: Damocles CodeQL config
+
+# Applies to the interpreted languages; a compiled language's database holds only what its build step compiles.
+paths-ignore:
+  # Parser inputs of the Compass extractor tests, in languages Damocles does not ship.
+  - src/core/compass/__tests__/fixtures
+  # Third-party code kept as its authors publish it.
+  - python/damocles_voice_sidecar/damocles_voice_sidecar/vendor
+  - .claude/skills

@@ -1,0 +1,59 @@
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Weekly, so new queries also reach code that has not changed.
+  schedule:
+    - cron: '27 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: actions, build-mode: none, runner: ubuntu-latest }
+          - { language: javascript-typescript, build-mode: none, runner: ubuntu-latest }
+          - { language: python, build-mode: none, runner: ubuntu-latest }
+          # Windows programs, compiled below with compilers CodeQL traces. The release builds browser.c with zig
+          # (scripts/browser-helper.ts), which CodeQL cannot trace, and ssh-askpass.cs with this csc (scripts/askpass-trampoline.ts).
+          - { language: c-cpp, build-mode: manual, runner: windows-latest }
+          - { language: csharp, build-mode: manual, runner: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+
+      # Both preprocessor variants: the server packages' helper and the checkout's (DAMOCLES_CHECKOUT).
+      - name: Compile browser.c with MSVC
+        if: matrix.language == 'c-cpp'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find VC\Auxiliary\Build\vcvars64.bat`) do call "%%i"
+          cl /nologo /c /W4 /Fo"%RUNNER_TEMP%\browser.obj" resources\server-bin\helpers\browser.c || exit /b 1
+          cl /nologo /c /W4 /DDAMOCLES_CHECKOUT /Fo"%RUNNER_TEMP%\browser-checkout.obj" resources\server-bin\helpers\browser.c || exit /b 1
+
+      - name: Compile ssh-askpass.cs with csc
+        if: matrix.language == 'csharp'
+        shell: pwsh
+        run: '& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$env:RUNNER_TEMP\ssh-askpass.exe" resources\askpass\ssh-askpass.cs'
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

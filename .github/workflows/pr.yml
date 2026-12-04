@@ -1,7 +1,9 @@
-name: Pull request checks
+name: Checks
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      # The whole history, so the base branch's protocol snapshot can be read below.
+      # The whole history, so the base's protocol snapshot can be read below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -37,15 +39,16 @@ jobs:
       - name: Protocol compatibility
         run: node scripts/protocol-compat.ts --check
 
-      # The contracts against the base branch's committed snapshot, so a regenerated snapshot cannot hide a breaking change.
-      - name: Protocol compatibility with the base branch
+      # The contracts against the base's committed snapshot, so a regenerated snapshot cannot hide a breaking change. The
+      # base is the target branch of a pull request, and the commit main held before a push to it.
+      - name: Protocol compatibility with the base
         env:
-          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref || github.event.repository.default_branch) }}
         run: |
-          git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" > /dev/null
-          snapshot="origin/$BASE_REF:src/remote/protocol-snapshot.json"
+          git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null
+          snapshot="$BASE:src/remote/protocol-snapshot.json"
           if ! git cat-file -e "$snapshot" 2>/dev/null; then
-            echo "origin/$BASE_REF has no protocol snapshot yet"
+            echo "$BASE has no protocol snapshot yet"
             exit 0
           fi
           git show "$snapshot" > "$RUNNER_TEMP/base-protocol-snapshot.json"

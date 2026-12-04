@@ -316,15 +316,15 @@ describe('a contract whose link has a feature list of its own', () => {
   });
 });
 
-describe('the pull request workflow', () => {
+describe('the checks workflow', () => {
   const workflow = parse(fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr.yml'), 'utf8')) as { jobs: Record<string, { steps: Array<{ uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> }> }> };
   const steps = workflow.jobs['checks']!.steps;
 
-  it('checks the contracts against the base branch\'s committed snapshot, the base ref passed through the environment', () => {
+  it('checks the contracts against the base\'s committed snapshot, the base passed through the environment', () => {
     const against = steps.find((step) => step.run?.includes('protocol-compat.ts --against'));
-    expect(against?.env?.['BASE_REF']).toBe('${{ github.base_ref || github.event.repository.default_branch }}');
+    expect(against?.env?.['BASE']).toBe("${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref || github.event.repository.default_branch) }}");
     expect(against?.run).not.toContain('${{');
-    expect(against?.run).toContain('snapshot="origin/$BASE_REF:src/remote/protocol-snapshot.json"');
+    expect(against?.run).toContain('snapshot="$BASE:src/remote/protocol-snapshot.json"');
     expect(against?.run).toContain('git show "$snapshot"');
     expect(steps.find((step) => step.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth']).toBe(0);
     expect(steps.some((step) => step.run === 'node scripts/protocol-compat.ts --check')).toBe(true);
