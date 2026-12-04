@@ -21,7 +21,7 @@ import { psHasWildcard, psPathSegment } from './ps-wildcard';
 import { mayExpandWildcards, searchStringAt, WINDOWS_WILDCARD, windowsWildcard } from './windows-wildcard';
 import { cmdCommands, cmdSwitches, cmdTokens, parseCmdLine, type CmdCommand, type CmdSegment, type CmdVariable } from './cmd-structure';
 import { PS_REDIRECTION, psCommandLines, psCommandTokens, psEscapeForms, psExpression, scanPowershell, type PsSegment } from './ps-structure';
-import { resolveToCwd } from './tools/search-tools';
+import { normalizeWindowsShellPath, resolveToCwd } from './tools/search-tools';
 import { toolCategory } from './tool-normalization';
 import { BASH_UNREAD, drivesOf, msysCommandLine, nativeArgumentReadings, onChatHosts, SHELL_SET_VARIABLE, toolShell } from './worktree-isolation';
 import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, type GitBashMounts, type GitBashNamespace } from './git-bash-mounts';
@@ -287,7 +287,7 @@ const CD_COMMANDS: ReadonlySet<string> = new Set(['cd', 'pushd', 'chdir', 'sl', 
 function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, readOnly: boolean, links: LinkReads, gitBash: GitBashMounts | undefined): Judged {
   const command = typeof input['command'] === 'string' ? input['command'] : '';
   const dialect = name === TOOL_BASH ? 'bash' : 'powershell';
-  const scan = new TextScan(index, cwd, dialect, links, gitBash);
+  const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd);
   if (dialect === 'bash') bashText(command, scan, true, true, 0);
   else powershellText(command, scan);
   scan.finish();
@@ -800,7 +800,7 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const below: WordOptions = listing ? { shallow: true, lists: true, follows, flat } : roles?.shallow ? { shallow: true, follows, flat } : { follows };
     const destination = commandDestination(configured.words, 'bash', wrapped);
     // a `cd` with no folder goes to the home
-    if (cd && segment.words.slice(1).every((word) => word?.startsWith('-') === true)) scan.word('~', { cd: true });
+    if (cd && segment.words.slice(1).every((word) => word?.startsWith('-') === true)) scan.word('~', { cd: true, builtin: true });
     // a shell sudo starts expands `$NAME` in the words it is given in the user's environment
     const switched = wrapped.user?.expands === true ? scan.homesOf(wrapped.user) : undefined;
     // a Windows program may match a pattern bash handed it as written itself, as FindFirstFile does
@@ -826,7 +826,7 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
         }
         return;
       }
-      const options: WordOptions = cd && k > 0 ? { cd: true } : k === 0 ? { ancestors: true } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)) };
+      const options: WordOptions = cd && k > 0 ? { cd: true, builtin: true } : k === 0 ? { ancestors: true } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)) };
       const login = switched !== undefined && k >= wrapped.userAt;
       if (role === 'data' && literalData && word !== undefined && !login) {
         scan.word(word, { ...options, literal: true });
@@ -2739,6 +2739,8 @@ interface WordOptions {
   readonly ancestors?: boolean;
   /** The word is a `cd` target, which later words resolve against. */
   readonly cd?: boolean;
+  /** The `cd` is the shell's own, which Git Bash runs through its runtime, never handing the target to Win32. */
+  readonly builtin?: boolean;
   /** The word is a pattern the shell expands. */
   readonly glob?: boolean;
   /** The word as the command writes it, for a prompt about a path the check could not resolve. */
@@ -2825,7 +2827,7 @@ class TextScan {
   /** Each base's spellings in Git Bash (`ShellFolder.spelled`), undefined for one its runtime spells through its mounts. */
   private readonly baseSpellings = new Map<string, Set<string | undefined>>();
   /** The cd targets, one per cd in the order the text gives them, with the homes `~` may be, and the other words, each with its home, which `finish` resolves. */
-  private readonly cdTargets: { readonly written: string; readonly homes: readonly string[]; readonly dialect: ScanDialect }[] = [];
+  private readonly cdTargets: { readonly written: string; readonly homes: readonly string[]; readonly dialect: ScanDialect; readonly builtin: boolean }[] = [];
   private readonly pending: { readonly written: string; readonly options: WordOptions; readonly home: string; readonly dialect: ScanDialect }[] = [];
   /** A command reads the history or work tree of the repository a folder of the text lies in; `unknownRepository`: of one the check cannot place. */
   private readsRepository = false;
@@ -2857,6 +2859,10 @@ class TextScan {
   private checks = 0;
   /** A cd led to a folder the check cannot name, so a relative word may be opened anywhere. */
   private unknownFolder = false;
+  /** Of those, one whose drive no text before its unknown part fixes, so a word rooted without a drive may open on any drive. */
+  private unknownDrive = false;
+  /** The folder whose drive a word rooted without one opens on before any cd: the one the program starts in. */
+  private readonly driveFolder: string;
   /** A cd may have led into the folder an inherited OLDPWD names, which may hold any credential. */
   private inheritedFolder = false;
   private readonly reach = new Map<string, boolean>();
@@ -2871,13 +2877,16 @@ class TextScan {
   /**
    * `links`: where the links below a folder lead; without them a walker that follows links is judged by the paths it names.
    * `gitBash`: the mounts of the Git Bash that runs the scan's bash text, which places its `/`-separated words (`targetsOf`).
+   * `driveFolder`: the folder the program starts in, whose drive a word rooted without one opens on: a shell's `cwd`, and this
+   * process's folder for a tool that resolves such a word with `path.resolve`.
    */
-  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts) {
+  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts, driveFolder = process.cwd()) {
     this.index = index;
     this.cwd = cwd;
     this.dialect = dialect;
     this.links = links;
     this.gitBash = gitBash;
+    this.driveFolder = driveFolder;
     this.bases = [cwd];
     this.baseSpellings.set(cwd, new Set([undefined]));
     this.homes = [this.home];
@@ -2916,17 +2925,17 @@ class TextScan {
 
   /**
    * `word` against `base` as the shell's programs may open it, docs/invariants.md "Permissions and plan mode": as Win32 opens
-   * text no runtime converts (`shellTarget`), and in Git Bash, for a word written with `/` alone, also as its runtime walks it
+   * text no runtime converts (`shellTargets`), and in Git Bash, for a word written with `/` alone, also as its runtime walks it
    * and as a native program gets it converted, a relative one from each spelling bash gives the base, which the mounts may place
    * elsewhere (`cd /; cat c/x` is `C:\x`); a `cd` target gets bash's logical and `cd -P` readings, each with the spelling bash
    * then gives it. A reading the namespace cannot place leaves the call undecided.
    */
-  private placements(word: string, base: string | ShellFolder, cd: boolean): ShellFolder[] {
-    const win32: ShellFolder = { path: shellTarget(word, typeof base === 'string' ? base : base.path) };
+  private placements(word: string, base: string | ShellFolder, cd: boolean, builtin = false): ShellFolder[] {
     const msys = this.msys;
     const absolute = word.startsWith('/');
+    const natives = this.runtimeCd(word, builtin) ? posixDrivePath(word) : shellTargets(word, typeof base === 'string' ? base : base.path);
     // the runtime reads a word with a drive or a `\` the Win32 way (path.cc `normalize_posix_path`); a `//` one is a share
-    if (msys === undefined || /^[A-Za-z]:|\\|^\/\//.test(word)) return [win32];
+    if (msys === undefined || /^[A-Za-z]:|\\|^\/\//.test(word)) return natives.map((native) => ({ path: native }));
     const found: ShellFolder[] = [];
     const placed = (spelled: string | undefined, native: string | undefined): void => {
       if (spelled === undefined || native === undefined) this.cannotTell();
@@ -2942,7 +2951,38 @@ class TextScan {
     // a native program's text keeps `..`, which Win32 collapses
     const readings = found.map((folder) => (cd ? folder : { path: path.win32.resolve(folder.path) }));
     // a folder a runtime reading reaches keeps bash's spellings alone, never one respelled through the mounts
-    return readings.some((folder) => folder.path === win32.path) ? readings : [win32, ...readings];
+    return [...natives.filter((native) => !readings.some((folder) => folder.path === native)).map((native) => ({ path: native })), ...readings];
+  }
+
+  /**
+   * The folders an absolute word is placed from: the starting folder, except on win32 for a word rooted without a drive, which
+   * opens on the drive of the folder its program runs in, the starting one or one a cd led to, one folder for each drive.
+   */
+  private absoluteBases(word: string): string[] {
+    if (process.platform !== 'win32' || !DRIVELESS_ROOT.test(word)) return [this.cwd];
+    const byDrive = new Map<string, string>();
+    for (const folder of [this.driveFolder, ...this.bases.slice(1)]) {
+      const drive = path.win32.parse(folder).root.toLowerCase();
+      if (!byDrive.has(drive)) byDrive.set(drive, folder);
+    }
+    return [...byDrive.values()];
+  }
+
+  /**
+   * After a cd to a folder on a drive the check cannot name, the drives a word rooted without one may open a control file on:
+   * each a control entry lies on, as `C:` or `\\server\share`; none otherwise.
+   */
+  private unknownDrives(word: string): string[] {
+    if (!this.unknownDrive || process.platform !== 'win32' || !DRIVELESS_ROOT.test(word)) return [];
+    return [...new Set(this.entries.map((entry) => path.win32.parse(entry.path).root.replace(/[\\/]$/, '')))];
+  }
+
+  /**
+   * Whether Git Bash's runtime alone places a target of the shell's own cd (`WordOptions.builtin`), one written with `/` alone:
+   * bash moves itself, so Win32 never opens it, and only WSL's `/mnt/c` reading stays beside the mounts.
+   */
+  private runtimeCd(word: string, builtin: boolean): boolean {
+    return builtin && this.msys !== undefined && word.startsWith('/') && !/\\|^\/\//.test(word);
   }
 
   /** The spellings Git Bash gives `base`: a cd's (`ShellFolder.spelled`), else its Windows path through the mounts. */
@@ -3196,8 +3236,10 @@ class TextScan {
   /** The text of a configuration file a program opens at an absolute path, read off the host thread; undefined for a relative path or one that cannot be read. */
   configText(file: string): string | undefined {
     if (!isAbsoluteSpelling(file)) return undefined;
+    // a path rooted without a drive opens on the drive of the folder the shell is in, which a cd before it may change
+    if (process.platform === 'win32' && DRIVELESS_ROOT.test(file) && this.shellFolder() === undefined) return undefined;
     // the program may open any reading of the path, so readings that differ or one that cannot be read give no one text
-    const texts = new Set(this.targetsOf(file, this.cwd).map((target) => this.index.text(target)));
+    const texts = new Set(this.absoluteBases(file).flatMap((base) => this.targetsOf(file, base)).map((target) => this.index.text(target)));
     return texts.size === 1 ? ([...texts][0] ?? undefined) : undefined;
   }
 
@@ -3314,7 +3356,7 @@ class TextScan {
     const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}${options.literal ? 'L' : ''}`;
     // each cd is a step of its own, since a repeated one moves the shell again (`cd ..; cd ..`)
     if (options.cd) {
-      this.cdTargets.push({ written, homes: this.homes, dialect: this.dialect });
+      this.cdTargets.push({ written, homes: this.homes, dialect: this.dialect, builtin: options.builtin === true });
       return;
     }
     for (const home of this.homes) {
@@ -3327,9 +3369,9 @@ class TextScan {
 
   /** cd targets first, in text order, then every other word against all bases, so a word before a cd (a loop, a script) counts. */
   finish(): void {
-    for (const { written, homes, dialect } of this.cdTargets) {
+    for (const { written, homes, dialect, builtin } of this.cdTargets) {
       // each home is one reading of the same cd, so all are resolved from the folders before it
-      const targets = this.withDialect(dialect, () => homes.flatMap((home) => this.cdTargetsOf(written, home)));
+      const targets = this.withDialect(dialect, () => homes.flatMap((home) => this.cdTargetsOf(written, home, builtin)));
       for (const target of targets) {
         if (!this.bases.includes(target.path)) {
           if (this.bases.length >= MAX_BASES || !this.counted()) {
@@ -3373,8 +3415,8 @@ class TextScan {
       // `.` and a `..` word are opened from the shell's folders (the bases), never another word's (`cp x ..`); a folder a command takes as its own (`tar -C`) is a path it walks
       if (written === '.' || written.split(/[\\/]/).includes('..')) continue;
       for (const folder of reaching) {
-        for (const form of this.index.forms(folder)) {
-          if (!this.resolveTarget(shellTarget(written, form), walks, reach)) return;
+        for (const target of this.index.forms(folder).flatMap((form) => shellTargets(written, form))) {
+          if (!this.resolveTarget(target, walks, reach)) return;
         }
       }
       if (reach !== undefined) joined = Math.max(joined ?? reach, reach) as Reach;
@@ -3520,7 +3562,7 @@ class TextScan {
     if (this.unknownFolder) return false;
     return this.expansions(written, this.home).every((expanded) => {
       if (this.unexpanded.test(expanded)) return false;
-      const targets = (isAbsoluteSpelling(expanded) ? [this.cwd] : this.bases).flatMap((base) => this.targetsOf(expanded, base));
+      const targets = (isAbsoluteSpelling(expanded) ? this.absoluteBases(expanded) : this.bases).flatMap((base) => this.targetsOf(expanded, base));
       return targets.every((target) => this.counted() && this.index.isFile(target));
     });
   }
@@ -3552,8 +3594,8 @@ class TextScan {
     into.set(folder, Math.max(reach, into.get(folder) ?? ENTRIES) as Reach);
   }
 
-  /** The folders a cd target may lead to from the folders known so far; none for a target the check cannot spell out. */
-  private cdTargetsOf(written: string, home: string): ShellFolder[] {
+  /** The folders a cd target may lead to from the folders known so far; none for a target the check cannot spell out. `builtin`: the shell's own cd. */
+  private cdTargetsOf(written: string, home: string, builtin: boolean): ShellFolder[] {
     const targets: ShellFolder[] = [];
     for (const expanded of this.expansions(written, home)) {
       const plain = unmarked(expanded);
@@ -3562,6 +3604,8 @@ class TextScan {
         this.unknownPart(plain, unexpanded.index);
         if (plain.startsWith(INHERITED_OLDPWD)) this.inheritedFolder = true;
         this.unknownFolder = true;
+        // only a drive or share written before it keeps the part on one drive: `..` climbs out of Git Bash's `/c` to `/d`
+        if (!DRIVE_FIXED.test(plain.slice(0, unexpanded.index))) this.unknownDrive = true;
         continue;
       }
       // a pattern leads into each control folder it matches, and into folders the check cannot list; cmd's cd into the first match
@@ -3573,10 +3617,15 @@ class TextScan {
         continue;
       }
       // bash and pwsh look a target that does not start with `.` up in each CDPATH folder too
-      const searched = isAbsoluteSpelling(expanded) || /^\.\.?(?:[\\/]|$)/.test(expanded) ? [] : this.cdPath();
-      const from = isAbsoluteSpelling(expanded) ? [this.cwd] : [...this.bases, ...searched];
+      const searched = isAbsoluteSpelling(expanded) || /^\.\.?(?:[\\/]|$)/.test(expanded) ? [] : this.cdPath(builtin);
+      const from = isAbsoluteSpelling(expanded) ? this.absoluteBases(expanded) : [...this.bases, ...searched];
+      // a folder on a drive the check cannot name is no base, though the cd into it may reach a credential folder
+      this.possibly(() => {
+        const drives = this.runtimeCd(plain, builtin) ? [] : this.unknownDrives(plain);
+        for (const drive of drives) for (const target of this.placements(`${drive}${expanded}`, this.cwd, true)) this.add(this.index.classify(target.path));
+      });
       // `cd -P`, and a plain cd whose folder as written is missing, take the folder `..` leads to through links
-      for (const target of from.flatMap((base) => this.placements(expanded, base, true))) {
+      for (const target of from.flatMap((base) => this.placements(expanded, base, true, builtin))) {
         targets.push(...this.index.forms(target.path).map((form) => (form === target.path ? target : { path: form })));
       }
     }
@@ -3601,6 +3650,8 @@ class TextScan {
 
   private resolveExpanded(expanded: string, options: WordOptions): void {
     const plain = unmarked(expanded);
+    const drives = this.unknownDrives(plain);
+    if (drives.length > 0) this.possibly(() => drives.forEach((drive) => this.resolveExpanded(`${drive}${expanded}`, options)));
     const unexpanded = options.literal === true ? null : this.unexpanded.exec(plain);
     if (unexpanded !== null) {
       this.unknownPart(plain, unexpanded.index, options);
@@ -3617,7 +3668,7 @@ class TextScan {
     const bare = !PATH_LIKE.test(expanded) && !entryName && !SHORT_NAME.test(expanded);
     if (bare && (options.bareIsName === true || (options.text === true && options.code !== true))) return;
     const absolute = isAbsoluteSpelling(expanded);
-    const targets = (absolute ? [this.cwd] : this.basesFor(expanded)).flatMap((base) => this.targetsOf(expanded, base));
+    const targets = (absolute ? this.absoluteBases(expanded) : this.basesFor(expanded)).flatMap((base) => this.targetsOf(expanded, base));
     if (!absolute && this.inheritedFolder && options.ancestors) {
       this.possibly(() => {
         for (const entry of this.entries) if (entry.class === 'credential') this.add(matchOfEntry(entry));
@@ -3684,8 +3735,8 @@ class TextScan {
     return name.includes('.') && this.entryFileNames.has(name);
   }
 
-  /** The folders of CDPATH, as the command assigns it and as the environment gives it, which a cd before the assignment reads; home spellings expanded. */
-  private cdPath(): ShellFolder[] {
+  /** The folders of CDPATH, as the command assigns it and as the environment gives it, which a cd before the assignment reads; home spellings expanded. `builtin`: the shell's own cd. */
+  private cdPath(builtin: boolean): ShellFolder[] {
     const values = [this.assigned.get('CDPATH'), this.variable('CDPATH')].filter((value) => value !== undefined);
     // `:` separates entries in bash, `;` on Windows; a lone letter before `:` is a drive
     const parts = values.flatMap((value) => [...value.split(/[:;]/), '']);
@@ -3695,7 +3746,7 @@ class TextScan {
       if (/^[A-Za-z]$/.test(part) && k + 1 < parts.length && /^[\\/]/.test(parts[k + 1]!)) folders.push(`${part}:${parts[++k]}`);
       else if (part !== '') folders.push(part);
     }
-    return folders.flatMap((folder) => this.expansions(folder, this.home)).flatMap((folder) => (this.msys === undefined ? [{ path: resolveToCwd(folder, this.cwd) }] : this.placements(folder, this.cwd, true)));
+    return folders.flatMap((folder) => this.expansions(folder, this.home)).flatMap((folder) => (isAbsoluteSpelling(folder) ? this.absoluteBases(folder) : [this.cwd]).flatMap((base) => this.placements(folder, base, true, builtin)));
   }
 
   /**
@@ -3817,7 +3868,7 @@ class TextScan {
     if (cut >= 0 || /^~/.test(prefix)) {
       const folder = cut >= 0 ? prefix.slice(0, cut + 1) : prefix;
       if (!this.counted()) return;
-      for (const base of isAbsoluteSpelling(folder) ? [this.cwd] : this.basesFor(folder)) for (const target of this.walkedTargets(this.targetsOf(folder, base))) this.atOrBelow(target);
+      for (const base of isAbsoluteSpelling(folder) ? this.absoluteBases(folder) : this.basesFor(folder)) for (const target of this.walkedTargets(this.targetsOf(folder, base))) this.atOrBelow(target);
       this.linksNamed(folder, undefined, options);
       return;
     }
@@ -3902,7 +3953,7 @@ class TextScan {
     if (this.links === undefined || options.cd === true || options.text === true) return;
     const walks = options.ancestors === true;
     const reach: Reach | undefined = options.follows !== true ? undefined : walks ? CONTENTS : options.flat === true ? ENTRIES : NAMES;
-    for (const target of (isAbsoluteSpelling(folder) ? [this.cwd] : this.bases).flatMap((base) => this.targetsOf(folder, base))) {
+    for (const target of (isAbsoluteSpelling(folder) ? this.absoluteBases(folder) : this.bases).flatMap((base) => this.targetsOf(folder, base))) {
       if (!this.index.isFolder(target)) continue;
       const real = this.index.canonical(target);
       // how many of a link's names lie past the word's last name (-1 for a computed part), undefined where the word cannot reach it
@@ -3962,7 +4013,7 @@ class TextScan {
       const deep = reading !== lookup && parts.includes('**');
       const at = (root: string, segments: readonly string[]): { folder: string; deeper: boolean } =>
         deep ? { folder: root, deeper: false } : { folder: path.join(root, ...segments.slice(0, parts.length)), deeper: segments.length > parts.length };
-      for (const base of isAbsoluteSpelling(literal) ? [this.cwd] : cover !== undefined ? this.bases : this.basesFor(literal)) {
+      for (const base of isAbsoluteSpelling(literal) ? this.absoluteBases(literal) : cover !== undefined ? this.bases : this.basesFor(literal)) {
         for (const root of this.targetsOf(literal, base).flatMap((target) => this.index.forms(target))) {
           if (!this.counted()) return found;
           this.add(this.index.classify(root));
@@ -4105,15 +4156,30 @@ interface ShellFolder {
   readonly spelled?: string;
 }
 
+// A path rooted without a drive or share, which Win32 opens on the drive of the folder the program runs in.
+const DRIVELESS_ROOT = /^[\\/](?![\\/])/;
+// A drive or a share's root, which a folder below it cannot leave.
+const DRIVE_FIXED = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/])/;
+
 /**
- * A shell word against folder `base` as the kernel opens it: on win32 as the file tools resolve it; elsewhere as written, with
- * no `file:` URL or `@` read as the file tools read them, and a word holding `..` keeps it, for the classifier to walk through
- * the links before it (`ControlIndex.forms`).
+ * A shell word against folder `base`, the folder its program runs in, as the kernel opens it. On win32 a word rooted without a
+ * drive is on `base`'s drive, and a `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` one also on drive C:, as Git Bash's programs and WSL
+ * place it; any other as the file tools resolve it. Elsewhere as written, with no `file:` URL or `@` read as the file tools read
+ * them, and a word holding `..` keeps it, for the classifier to walk through the links before it (`ControlIndex.forms`).
  */
-function shellTarget(word: string, base: string): string {
-  if (process.platform === 'win32') return resolveToCwd(word, base);
-  if (!word.split('/').includes('..')) return path.resolve(base, word);
-  return path.isAbsolute(word) ? word : `${base.replace(/\/+$/, '')}/${word}`;
+function shellTargets(word: string, base: string): string[] {
+  if (process.platform === 'win32') {
+    if (!DRIVELESS_ROOT.test(word)) return [resolveToCwd(word, base)];
+    return [...new Set([path.win32.resolve(path.win32.parse(base).root, word), ...posixDrivePath(word)])];
+  }
+  if (!word.split('/').includes('..')) return [path.resolve(base, word)];
+  return [path.isAbsolute(word) ? word : `${base.replace(/\/+$/, '')}/${word}`];
+}
+
+/** A `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` word as the Windows path Git Bash's programs and WSL give it; none for another word. */
+function posixDrivePath(word: string): string[] {
+  const converted = normalizeWindowsShellPath(word);
+  return converted === word ? [] : [path.win32.resolve(converted)];
 }
 
 /** A brace word's unescaped `$NAME`, which bash reads once its braces are expanded (`$HO{ME,X}`), as `${NAME}`. */

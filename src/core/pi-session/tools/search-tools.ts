@@ -53,7 +53,7 @@ const GREP_MAX_LINE_LENGTH = 500;
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 /** Git Bash, MSYS, Cygwin and WSL drive paths in the form native Windows APIs accept. */
-function normalizeWindowsShellPath(filePath: string): string {
+export function normalizeWindowsShellPath(filePath: string): string {
   if (!filePath.startsWith('/') || filePath.startsWith('//') || filePath.includes('\\')) return filePath;
   const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
   if (!match) return filePath;

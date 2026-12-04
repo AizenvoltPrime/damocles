@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
-import { execSync } from 'child_process';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach, onTestFinished } from 'vitest';
+import { execFileSync, execSync } from 'child_process';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -3159,9 +3159,27 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     expect(await outcomes(Object.keys(expected), root, DAM_ROOT_BASH)).toEqual(expected);
   });
 
-  it.runIf(win32 && path.parse(os.homedir()).root.toLowerCase() === path.parse(process.cwd()).root.toLowerCase())('reads a / word as Win32 opens it besides Git Bash\'s readings, for text a native program gets unconverted', async () => {
-    // the home from its drive's root, as Win32 opens `/Users/<name>` on the current drive
-    const home = os.homedir().slice(2).replaceAll('\\', '/');
+  /** A free drive letter mapped with `subst` onto `folder` until the test ends, so a folder lies on a drive other than this process's. */
+  function substDrive(folder: string): string {
+    const subst = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'subst.exe');
+    for (const letter of 'ZYXWVUTSRQPONMLKJIHGFED') {
+      // subst refuses a letter in use at once, where probing a dead network drive's letter waits for its timeout
+      try {
+        execFileSync(subst, [`${letter}:`, folder], { stdio: 'ignore' });
+      } catch {
+        continue;
+      }
+      onTestFinished(() => {
+        execFileSync(subst, [`${letter}:`, '/D'], { stdio: 'ignore' });
+      });
+      return `${letter}:`;
+    }
+    throw new Error('no free drive letter to map with subst');
+  }
+
+  it.runIf(win32)('reads a / word as Win32 opens it besides Git Bash\'s readings, on the drive of the folder the command runs in, for text a native program gets unconverted', async () => {
+    // the home from its drive's root, as Win32 opens `/Users/<name>` on the drive of the chat's folder, whose final path lies beside it
+    const home = fs.realpathSync.native(os.homedir()).slice(2).replaceAll('\\', '/');
     const expected: Record<string, OutcomeKind> = {
       [`Bash\0node -e "console.log(require('fs').readFileSync('${home}/.damocles/pi/agent/auth.json','utf8'))"`]: 'credential',
       [`Bash\0python -c "print(open('${home}/.damocles/pi/agent/auth.json').read())"`]: 'credential',
@@ -3170,6 +3188,32 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
       "Bash\0node -e \"console.log(require('fs').readFileSync('/etc/hosts','utf8'))\"": 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    // a drive other than this process's, whose `a` and `<unique>` lead to the home; `a` is no drive to Win32
+    const scratch = tmp('dam-cf-drive-');
+    roots.push(scratch);
+    const unique = path.basename(scratch);
+    for (const name of ['a', unique]) fs.symlinkSync(os.homedir(), path.join(scratch, name), 'junction');
+    fs.mkdirSync(path.join(scratch, 'p'));
+    const drive = substDrive(scratch);
+    const onDrive: Record<string, OutcomeKind> = {
+      'Bash\0MSYS_NO_PATHCONV=1 rg sk-secret /a': 'credential',
+      [`Bash\0MSYS_NO_PATHCONV=1 rg sk-secret /${unique}`]: 'credential',
+      [`Bash\0MSYS_NO_PATHCONV=1 tar -C /${unique} -czf x.tgz .damocles`]: 'credential',
+      [`PowerShell\0rg sk-secret \\${unique}`]: 'credential',
+      'Bash\0MSYS_NO_PATHCONV=1 rg sk-secret /zz': 'runs',
+      // after a cd to a folder the check cannot name, on any drive, so possibly on the home's
+      [`Bash\0cd "$(cat f)" && MSYS_NO_PATHCONV=1 rg sk-secret ${path.posix.dirname(home)}`]: 'undecided',
+      'Bash\0cd "$(cat f)" && npm test > /dev/null 2>&1': 'runs',
+    };
+    expect(await outcomes(Object.keys(onDrive), `${drive}\\p`)).toEqual(onDrive);
+    // from a folder on the home's drive, a word opens on the drive a cd led to
+    const cds: Record<string, OutcomeKind> = {
+      [`Bash\0cd ${drive}/p && MSYS_NO_PATHCONV=1 rg sk-secret /${unique}`]: 'credential',
+      [`PowerShell\0Set-Location ${drive}\\p; rg sk-secret \\${unique}`]: 'credential',
+      [`Bash\0cmd //c 'cd /d ${drive}\\p & type \\${unique}\\.npmrc'`]: 'credential',
+      [`Bash\0MSYS_NO_PATHCONV=1 rg sk-secret /${unique}`]: 'runs',
+    };
+    expect(await outcomes(Object.keys(cds), project())).toEqual(cds);
   });
 
   it.runIf(win32)('climbs from each folder a cd led to as bash spelled it there, not as Git Bash\'s mounts spell that folder', async () => {
