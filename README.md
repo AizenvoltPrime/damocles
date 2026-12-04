@@ -2,6 +2,7 @@
   <img src="https://raw.githubusercontent.com/AizenvoltPrime/damocles/main/resources/icon.png" alt="Damocles" width="128">
   <h1>Damocles</h1>
   <p>An agentic development environment, just keep in mind that just because something works doesn't mean it's good.</p>
+  <p><a href="https://www.bestpractices.dev/projects/17458"><img src="https://www.bestpractices.dev/projects/17458/badge" alt="OpenSSF Best Practices"></a></p>
 </div>
 
 Damocles is an agentic development environment (ADE) for Windows, macOS and Linux: a desktop app built around an AI coding agent that runs on the [pi](https://github.com/earendil-works/pi) agent engine. The app puts your projects and chats in a sidebar beside an editor, terminals, search and source control, and connects to SSH hosts, WSL distros and dev containers. The agent helps with coding, debugging and refactoring, and talks to Anthropic, OpenAI, GitHub Copilot and other model providers directly.
