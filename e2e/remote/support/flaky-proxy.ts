@@ -8,7 +8,7 @@ import * as path from 'node:path';
 // - refuse: every live connection is reset and every new one too, until restore, as a host that is unreachable.
 // - blackhole: connections stay open, live and new, and no byte either way gets through, with no reset, as a silent Wi-Fi
 //   loss; the bytes are held as TCP retransmits them, and restore delivers them in order on the same connections.
-// - delay: every chunk either way is forwarded that many ms late, in order.
+// - delay: every chunk either way is forwarded that many ms late, in order: a later chunk waits behind an earlier one.
 
 const CONNECTOR = path.join(import.meta.dirname, 'proxy-connect.cjs');
 // ssh's config parser reads a backslash as an escape
@@ -24,7 +24,7 @@ export interface FlakyProxy {
   cut(): void;
   refuse(): void;
   blackhole(): void;
-  /** Every chunk from now on is forwarded ms late, both ways; 0 forwards at once. */
+  /** Every chunk from now on is forwarded ms late, both ways, never ahead of an earlier one; 0 forwards at once. */
   delay(ms: number): void;
   /** Normal forwarding; the bytes a blackhole held go on first, in order, on their own connections. */
   restore(): void;
@@ -32,11 +32,44 @@ export interface FlakyProxy {
   close(): Promise<void>;
 }
 
+/** The socket a lane forwards to. */
+export interface LaneTarget {
+  readonly destroyed: boolean;
+  write(chunk: Buffer): unknown;
+  end(): unknown;
+}
+
+/** One direction of a relayed connection: takes a chunk, or null for the sender's end. */
+export type Lane = (chunk: Buffer | null) => void;
+
+/** Forwards each chunk `delayMs()` late, never ahead of an earlier one, so a delay that shrinks or ends holds later chunks behind it. */
+export function delayLane(to: LaneTarget, delayMs: () => number): Lane {
+  const queue: Array<{ readonly due: number; readonly chunk: Buffer | null }> = [];
+  let timer: NodeJS.Timeout | undefined;
+  const pump = (): void => {
+    timer = undefined;
+    for (let next = queue[0]; next !== undefined && next.due <= performance.now(); next = queue[0]) {
+      queue.shift();
+      if (to.destroyed) continue;
+      if (next.chunk === null) to.end();
+      else to.write(next.chunk);
+    }
+    const head = queue[0];
+    if (head !== undefined) timer = setTimeout(pump, head.due - performance.now());
+  };
+  return (chunk) => {
+    queue.push({ due: performance.now() + delayMs(), chunk });
+    if (timer === undefined) pump();
+  };
+}
+
 interface Relayed {
   readonly client: net.Socket;
   readonly upstream: net.Socket;
-  // what a blackhole holds, in arrival order, with the socket each chunk goes to; null is the sender's end
-  readonly held: Array<{ readonly to: net.Socket; readonly chunk: Buffer | null }>;
+  readonly toClient: Lane;
+  readonly toUpstream: Lane;
+  // what a blackhole holds, in arrival order, with the lane each chunk goes on; null is the sender's end
+  readonly held: Array<{ readonly lane: Lane; readonly chunk: Buffer | null }>;
 }
 
 /** Starts a relay on 127.0.0.1 to the sshd on 127.0.0.1:`targetPort`. */
@@ -45,25 +78,17 @@ export async function startFlakyProxy(targetPort: number): Promise<FlakyProxy> {
   let delayMs = 0;
   let accepted = 0;
   const live = new Set<Relayed>();
+  const delay = (): number => delayMs;
 
   const reset = (relayed: Relayed): void => {
     relayed.client.resetAndDestroy();
     relayed.upstream.resetAndDestroy();
     live.delete(relayed);
   };
-  const send = (to: net.Socket, chunk: Buffer): void => {
-    if (delayMs === 0) to.write(chunk);
-    else setTimeout(() => !to.destroyed && to.write(chunk), delayMs);
-  };
-  const endAfterDelay = (to: net.Socket): void => {
-    if (delayMs === 0) to.end();
-    else setTimeout(() => !to.destroyed && to.end(), delayMs);
-  };
   // a chunk goes on unless the network is blackholed; a delayed one finds its socket gone when the relay was cut meanwhile
-  const forward = (relayed: Relayed, to: net.Socket, chunk: Buffer | null): void => {
-    if (mode === 'blackhole') relayed.held.push({ to, chunk });
-    else if (chunk === null) endAfterDelay(to);
-    else send(to, chunk);
+  const forward = (relayed: Relayed, lane: Lane, chunk: Buffer | null): void => {
+    if (mode === 'blackhole') relayed.held.push({ lane, chunk });
+    else lane(chunk);
   };
 
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
@@ -73,12 +98,12 @@ export async function startFlakyProxy(targetPort: number): Promise<FlakyProxy> {
       return;
     }
     const upstream = net.connect({ host: '127.0.0.1', port: targetPort, allowHalfOpen: true });
-    const relayed: Relayed = { client, upstream, held: [] };
+    const relayed: Relayed = { client, upstream, toClient: delayLane(client, delay), toUpstream: delayLane(upstream, delay), held: [] };
     live.add(relayed);
-    client.on('data', (chunk: Buffer) => forward(relayed, upstream, chunk));
-    upstream.on('data', (chunk: Buffer) => forward(relayed, client, chunk));
-    client.on('end', () => forward(relayed, upstream, null));
-    upstream.on('end', () => forward(relayed, client, null));
+    client.on('data', (chunk: Buffer) => forward(relayed, relayed.toUpstream, chunk));
+    upstream.on('data', (chunk: Buffer) => forward(relayed, relayed.toClient, chunk));
+    client.on('end', () => forward(relayed, relayed.toUpstream, null));
+    upstream.on('end', () => forward(relayed, relayed.toClient, null));
     // one side gone takes the other with it; a reset is what the spec asked for, never an error of the test
     for (const [socket, other] of [[client, upstream], [upstream, client]] as const) {
       socket.on('error', () => other.resetAndDestroy());
@@ -115,11 +140,7 @@ export async function startFlakyProxy(targetPort: number): Promise<FlakyProxy> {
       mode = 'pass';
       delayMs = 0;
       for (const relayed of live) {
-        for (const { to, chunk } of relayed.held.splice(0)) {
-          if (to.destroyed) continue;
-          if (chunk === null) to.end();
-          else to.write(chunk);
-        }
+        for (const { lane, chunk } of relayed.held.splice(0)) lane(chunk);
       }
     },
     close: async () => {
