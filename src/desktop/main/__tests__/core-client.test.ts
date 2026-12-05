@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCoreEndpoint, createLoopback, createMainEndpoint, type ChatEntry, type FolderTargetEntry } from '../../core-protocol';
 import { CoreClient } from '../core-client';
-import { LOCAL_PROJECT_KEYS } from '../remote/remote-project-keys';
+import { LOCAL_PROJECT_KEYS, type ProjectKeys } from '../remote/remote-project-keys';
 
 const PROJECT = path.resolve('/projects/a');
 const WORKING = path.resolve('/worktrees/a-1');
@@ -129,6 +129,45 @@ describe('CoreClient', () => {
     await client.restoreChat(view, 'a', chat.permissions);
     await client.restoreChat(view, undefined);
     expect(restores).toEqual([{ viewId: 'view-1', folderKey: 'a', permissions: chat.permissions }, { viewId: 'view-1' }]);
+  });
+
+  // a rejoin the new core refused: main relays the view already, so core attaches to it as it is
+  it('restores a view main already relays into a new core, in its project or its chat worktree, with core\'s keys and the permissions given', async () => {
+    const { main, core } = createLoopback();
+    const mainEnd = createMainEndpoint(main, () => undefined);
+    const coreEnd = createCoreEndpoint(core, () => undefined);
+    const keys: ProjectKeys = { authorityKey: 'ssh+h1', toCore: (key) => `core:${key}`, toShell: (key) => key.replace(/^core:/, '') };
+    const adopted: string[] = [];
+    const client = new CoreClient(mainEnd, (view, attach) => {
+      adopted.push(view.panelId);
+      return attach();
+    }, keys);
+    closers.push(() => {
+      client.dispose();
+      mainEnd.close('closed');
+      coreEnd.close('closed');
+    });
+    const calls: unknown[] = [];
+    coreEnd.serve('chats.restore', (params) => void calls.push(['restore', params]));
+    coreEnd.serve('chats.startInWorktree', (params) => void calls.push(['startInWorktree', params]));
+    await client.restoreRelayed('view-1', chat.permissions, 'a');
+    await client.restoreRelayed('view-2');
+    await client.startRelayedInWorktree('view-3', 'a', 'wt-1', chat.permissions);
+    await client.startRelayedInWorktree('view-4', 'a', 'wt-1');
+    expect(calls).toEqual([
+      ['restore', { viewId: 'view-1', folderKey: 'core:a', permissions: chat.permissions }],
+      ['restore', { viewId: 'view-2' }],
+      ['startInWorktree', { viewId: 'view-3', projectKey: 'core:a', worktreeId: 'wt-1', permissions: chat.permissions }],
+      ['startInWorktree', { viewId: 'view-4', projectKey: 'core:a', worktreeId: 'wt-1' }],
+    ]);
+    expect(adopted).toEqual([]);
+  });
+
+  it('asks core whether a session has a file where the view\'s chat works', async () => {
+    const { client, core } = connect();
+    core.serve('chats.sessionFileExists', ({ viewId, sessionId }) => viewId === 'view-1' && sessionId === 's-stored');
+    expect(await client.sessionFileExists('view-1', 's-stored')).toBe(true);
+    expect(await client.sessionFileExists('view-1', 's-empty')).toBe(false);
   });
 
   it('offers a chat\'s review reads only while core lists it as loaded', () => {

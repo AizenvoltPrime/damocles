@@ -84,7 +84,8 @@
   "views.merge",
   "userModels",
   "runs.modelRequests",
-  "user.links"
+  "user.links",
+  "chats.sessionFileExists"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -23329,6 +23330,32 @@
        "result": {
         "optional": false,
         "type": "void"
+       }
+      }
+     }
+    },
+    "chats.sessionFileExists": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "sessionId": {
+           "optional": false,
+           "type": "string"
+          },
+          "viewId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "boolean"
        }
       }
      }

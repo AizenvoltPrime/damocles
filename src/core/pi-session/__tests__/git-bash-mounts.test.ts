@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { namespaceWalk, type PathNamespace, type PathQueries } from '../../canonical-path';
-import { gitBashMounts, gitBashNamespace, mountTable } from '../git-bash-mounts';
+import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, mountTable, type GitBashMounts } from '../git-bash-mounts';
 import { GIT_FSTAB } from './git-bash-fixture';
 const ROOT = 'C:\\Program Files\\Git';
 const SHORT_TEMP = 'C:\\Users\\ALICEL~1\\AppData\\Local\\Temp';
@@ -113,6 +113,39 @@ describe('Git Bash\'s mount table, as msys2-runtime 3.6 reads and applies it', (
     expect(cygdrive.reachesDrives(ROOT)).toBe(true);
     expect(cygdrive.reachesDrives(`${ROOT}\\etc`)).toBe(false);
   });
+
+  it('reads the descriptor devices as devices whatever the root, and no other path below /dev', () => {
+    for (const namespace of [git, gitBashNamespace(DEFAULT_MOUNTS, SHORT_TEMP)]) {
+      expect(['/dev/null', '/dev/stdin', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/12', '/dev//null', '/proc/self/root/dev/null'].every((p) => namespace.isDevice(p))).toBe(true);
+      expect(['/dev', '/dev/shm/x', '/dev/fd', '/dev/nullx', '/devnull', '/tmp/dev/null'].some((p) => namespace.isDevice(p))).toBe(false);
+    }
+  });
+
+  it('meets /proc\'s links in a walk that follows links where it reaches /proc, except /proc/registry, which holds none', () => {
+    const proc = `${ROOT}\\proc`;
+    expect(git.reachesProc(ROOT, false)).toBe(true);
+    expect(git.reachesProc(`${proc}\\self`, false)).toBe(true);
+    expect(git.reachesProc(`${proc}\\12\\cwd`, true)).toBe(true);
+    expect(git.reachesProc(proc, true)).toBe(true);
+    expect(git.reachesProc('\\\\?\\GLOBALROOT\\Device', false)).toBe(true);
+    // `/` holds `/proc` as a folder, no link, so a walk of the links directly in `/` meets none of its own
+    expect(git.reachesProc(ROOT, true)).toBe(false);
+    expect(git.reachesProc(`${proc}\\registry\\HKEY_CURRENT_USER`, false)).toBe(false);
+    expect(git.reachesProc(`${proc}\\registry64`, false)).toBe(false);
+    expect(git.reachesProc(`${ROOT}\\etc`, false)).toBe(false);
+    expect(git.reachesProc('C:\\Users', false)).toBe(false);
+  });
+});
+
+describe('a Git Bash walk through a link onto a share', () => {
+  it('keeps the share\'s leading // when it climbs from where the link leads and names a folder below it', () => {
+    const namespace = gitBashNamespace(mountTable(ROOT, GIT_FSTAB, ''), SHORT_TEMP);
+    const link = `${ROOT}\\link`;
+    const onShare = { realpath: (p: string) => (p === link ? '\\\\server\\share\\x' : p) } as unknown as PathQueries;
+    const spelled = namespaceWalk('/link/../y/z', onShare, namespace);
+    expect(spelled).toBe('//server/share/y/z');
+    expect(namespace.native(spelled!)).toBe('\\\\server\\share\\y\\z');
+  });
 });
 
 describe.runIf(process.platform === 'win32')('the mounts of the bash a chat runs', () => {
@@ -124,6 +157,25 @@ describe.runIf(process.platform === 'win32')('the mounts of the bash a chat runs
     return p;
   };
 
+  /** `bash`'s mounts, which a test expects it could read. */
+  const mountsOf = async (bash: string): Promise<GitBashMounts> => {
+    const read = await gitBashMounts(bash);
+    if ('unreadable' in read) throw new Error(`unreadable ${read.unreadable.file}`);
+    return read;
+  };
+  /** A scratch install's `bin\bash.exe`, its runtime and fstab files, each last written a minute ago. */
+  const install = (name: string, fstab: string | null = GIT_FSTAB): { root: string; bash: string } => {
+    const root = path.join(scratch, name);
+    const written = [file(path.join(root, 'usr', 'bin', 'msys-2.0.dll')), file(path.join(root, 'bin', 'bash.exe'))];
+    if (fstab !== null) written.push(file(path.join(root, 'etc', 'fstab'), fstab));
+    for (const each of written) aged(each);
+    return { root, bash: path.join(root, 'bin', 'bash.exe') };
+  };
+  const aged = (p: string, seconds = 60): void => {
+    const then = new Date(Date.now() - seconds * 1000);
+    fs.utimesSync(p, then, then);
+  };
+
   it('reads the runtime beside bash, in usr\\bin for Git\'s bin\\bash.exe, and beside the program a Scoop shim names', async () => {
     const root = path.join(scratch, 'git');
     for (const name of ['msys-2.0.dll', 'bash.exe']) file(path.join(root, 'usr', 'bin', name));
@@ -132,12 +184,51 @@ describe.runIf(process.platform === 'win32')('the mounts of the bash a chat runs
     const shim = file(path.join(scratch, 'shims', 'bash.exe'));
     file(path.join(scratch, 'shims', 'bash.shim'), `path = "${path.join(root, 'bin', 'bash.exe')}"\r\nargs = --login\r\n`);
     for (const bash of [path.join(root, 'usr', 'bin', 'bash.exe'), path.join(root, 'bin', 'bash.exe'), shim]) {
-      expect(gitBashNamespace(await gitBashMounts(bash), SHORT_TEMP).native('/etc/fstab')).toBe(path.join(root, 'etc', 'fstab'));
+      expect(gitBashNamespace(await mountsOf(bash), SHORT_TEMP).native('/etc/fstab')).toBe(path.join(root, 'etc', 'fstab'));
     }
   });
 
+  it('reads fstab and the user\'s fstab on every call, so a rewrite of the same size with its last write time put back counts', async () => {
+    const { root, bash } = install('rewritten', `${GIT_FSTAB}D:/aaaa /data ntfs binary 0 0\n`);
+    const fstab = path.join(root, 'etc', 'fstab');
+    const placed = async (p: string): Promise<string | undefined> => gitBashNamespace(await mountsOf(bash), SHORT_TEMP).native(p);
+    expect(await placed('/data/x')).toBe('D:\\aaaa\\x');
+    const { atime, mtime } = fs.statSync(fstab);
+    fs.writeFileSync(fstab, `${GIT_FSTAB}E:/bbbb /data ntfs binary 0 0\n`);
+    fs.utimesSync(fstab, atime, mtime);
+    expect(await placed('/data/x')).toBe('E:\\bbbb\\x');
+    const user = file(path.join(root, 'etc', 'fstab.d', os.userInfo().username), 'E:/mine /mine ntfs binary 0 0\n');
+    aged(user);
+    expect(await placed('/mine/x')).toBe('E:\\mine\\x');
+    const { atime: userAtime, mtime: userMtime } = fs.statSync(user);
+    fs.writeFileSync(user, 'F:/mine /mine ntfs binary 0 0\n');
+    fs.utimesSync(user, userAtime, userMtime);
+    expect(await placed('/mine/x')).toBe('F:\\mine\\x');
+  });
+
+  it('tells a mount whose programs the runtime may start as its own, which then get their words as written', () => {
+    const lines = (extra: string): boolean => mountTable(ROOT, `${GIT_FSTAB}${extra}`, '').cygexec;
+    expect([lines(''), lines('C:/x /x ntfs binary,noacl 0 0\n'), lines('C:/x /x ntfs binary,acl,noacl 0 0\n'), lines('C:/x /x\n')]).toEqual([false, false, false, false]);
+    expect([lines('C:/x /x ntfs binary,noacl,cygexec 0 0\n'), lines('C:/x /x ntfs binary 0 0\n'), lines('C:/x /x ntfs binary,noacl,acl 0 0\n'), lines('none /c cygdrive binary 0 0\n')]).toEqual([true, true, true, true]);
+    // a line the runtime skips adds no mount
+    expect(lines('C:/x /x ntfs binary,cygexec,bogus 0 0\n')).toBe(false);
+    expect(mountTable(ROOT, GIT_FSTAB, 'C:/x /x ntfs binary,noacl,cygexec 0 0\n').cygexec).toBe(true);
+  });
+
+  it('applies msys2\'s defaults for a missing fstab, skips the lines it cannot read, and names an fstab it cannot read', async () => {
+    const missing = await mountsOf(install('nofstab', null).bash);
+    expect(gitBashNamespace(missing, SHORT_TEMP).native('/c/x')).toBe(`${path.join(scratch, 'nofstab')}\\c\\x`);
+    const lines = ['garbage', 'C:/a', 'none', '/x /y ntfs', 'D:/data /data ntfs binary,nosuchoption 0 0', '\u0000\u0001', 'D:/ok /ok ntfs binary 0 0'].join('\n');
+    const skipped = gitBashNamespace(await mountsOf(install('badlines', lines).bash), SHORT_TEMP);
+    expect([skipped.native('/ok/x'), skipped.native('/data/x')]).toEqual(['D:\\ok\\x', `${path.join(scratch, 'badlines')}\\data\\x`]);
+    const { root, bash } = install('folderfstab', null);
+    const fstab = path.join(root, 'etc', 'fstab');
+    fs.mkdirSync(fstab, { recursive: true });
+    expect(await gitBashMounts(bash)).toEqual({ unreadable: { file: fstab, error: 'EISDIR' } });
+  });
+
   it('gives a bash whose runtime it cannot find Git\'s default table, which places drives and /tmp but nothing below the install folder', async () => {
-    const namespace = gitBashNamespace(await gitBashMounts(file(path.join(scratch, 'other', 'bash.exe'))), SHORT_TEMP);
+    const namespace = gitBashNamespace(await mountsOf(file(path.join(scratch, 'other', 'bash.exe'))), SHORT_TEMP);
     expect(['/c/x', '/tmp/x', '/etc/hosts', '/bin/x', '/'].map((p) => namespace.native(p))).toEqual(['C:\\x', `${SHORT_TEMP}\\x`, undefined, undefined, undefined]);
     expect(walked('/c/Users/..', namespace)).toBe('C:\\');
     expect(walked('/c/..', namespace)).toBeUndefined();

@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectPresences, type CheckedProject } from '../../project-presence';
-import { keptChatFate, oncePerConversation, openThenRestore, reopenKeptChat, type KeptChatProjects } from '../kept-remote-chats';
+import { keptChatFate, oncePerConversation, openThenRestore, reopenKeptChat, startKeptNewChat, type KeptChatProjects, type KeptNewChatStart } from '../kept-remote-chats';
 import { RemoteState, type RemoteChatRecord } from '../remote-state';
 
 const AUTHORITY = 'ssh+h1';
@@ -130,5 +130,83 @@ describe('a kept remote chat reopening on its host\'s core', () => {
     expect(oncePerConversation(records, ['s-c3']).map((record) => record.panelToken)).toEqual(['a1', 'n1', 'n2']);
     // the record of the chat selected when the core went is the one kept, so it is selected again
     expect(oncePerConversation(records, [], 'b2').map((record) => record.panelToken)).toEqual(['b2', 'c3', 'n1', 'n2']);
+  });
+});
+
+// docs/invariants.md "Desktop host", held messages: what a kept new chat holds was typed where it worked, so it starts there again
+describe('a kept new remote chat starting again on a new core', () => {
+  const PERMISSIONS = { permissionMode: 'plan', dangerouslySkipPermissions: false } as const;
+  const LIVE = { projectKey: APP.key, worktreeId: 'wt-1' };
+
+  // the new core's answers, and each call main made of it
+  function newCore(worktreeStart: 'starts' | 'refuses' = 'starts') {
+    const calls: unknown[][] = [];
+    const client = {
+      restoreChat: vi.fn(async (view: { panelId: string }, folderKey: string | undefined, permissions?: unknown) => void calls.push(['restoreChat', view.panelId, folderKey, permissions])),
+      restoreRelayed: vi.fn(async (viewId: string, permissions?: unknown, folderKey?: string) => void calls.push(['restoreRelayed', viewId, folderKey, permissions])),
+      startInWorktree: vi.fn(async (view: { panelId: string }, projectKey: string, worktreeId: string, permissions?: unknown) => {
+        calls.push(['startInWorktree', view.panelId, projectKey, worktreeId, permissions]);
+        if (worktreeStart === 'refuses') throw new Error('the worktree is finishing');
+      }),
+      startRelayedInWorktree: vi.fn(async (viewId: string, projectKey: string, worktreeId: string, permissions?: unknown) => {
+        calls.push(['startRelayedInWorktree', viewId, projectKey, worktreeId, permissions]);
+        if (worktreeStart === 'refuses') throw new Error('the worktree is finishing');
+      }),
+    };
+    const logged: string[] = [];
+    const view = { panelId: 'view-1', isDisposed: false };
+    const start = (place: Pick<KeptNewChatStart, 'projectKey' | 'worktreeId' | 'liveWorktree' | 'relayed'>): Promise<void> =>
+      startKeptNewChat({ client: client as unknown as KeptNewChatStart['client'], view: view as unknown as KeptNewChatStart['view'], permissions: PERMISSIONS, log: (line) => logged.push(line), ...place });
+    return { calls, logged, view, start };
+  }
+
+  it('starts in its chat worktree while main lists it live in the project it opened in, with the permissions its ended core published', async () => {
+    for (const relayed of [false, true]) {
+      const { calls, start } = newCore();
+      await start({ projectKey: APP.key, worktreeId: 'wt-1', liveWorktree: LIVE, relayed });
+      expect(calls).toEqual([[relayed ? 'startRelayedInWorktree' : 'startInWorktree', 'view-1', APP.key, 'wt-1', PERMISSIONS]]);
+    }
+  });
+
+  // the start relayed the view either way, so the chat restores into the view main relays
+  it('opens in its project when its worktree refuses the start, and leaves a view closed meanwhile alone', async () => {
+    for (const relayed of [false, true]) {
+      const { calls, logged, start } = newCore('refuses');
+      await start({ projectKey: APP.key, worktreeId: 'wt-1', liveWorktree: LIVE, relayed });
+      expect(calls.at(-1)).toEqual(['restoreRelayed', 'view-1', APP.key, PERMISSIONS]);
+      expect(logged.join('\n')).toContain('wt-1');
+    }
+    const closed = newCore('refuses');
+    closed.view.isDisposed = true;
+    await closed.start({ projectKey: APP.key, worktreeId: 'wt-1', liveWorktree: LIVE, relayed: false });
+    expect(closed.calls.map(([call]) => call)).toEqual(['startInWorktree']);
+  });
+
+  it('opens in its project when its worktree is gone or another project\'s, and with no worktree', async () => {
+    for (const liveWorktree of [undefined, { projectKey: MOVED.key, worktreeId: 'wt-1' }]) {
+      for (const relayed of [false, true]) {
+        const { calls, logged, start } = newCore();
+        await start({ projectKey: APP.key, worktreeId: 'wt-1', liveWorktree, relayed });
+        expect(calls).toEqual([relayed ? ['restoreRelayed', 'view-1', APP.key, PERMISSIONS] : ['restoreChat', 'view-1', APP.key, PERMISSIONS]]);
+        expect(logged.join('\n')).toContain('wt-1');
+      }
+    }
+    const { calls, logged, start } = newCore();
+    await start({ projectKey: APP.key, worktreeId: undefined, liveWorktree: undefined, relayed: false });
+    expect(calls).toEqual([['restoreChat', 'view-1', APP.key, PERMISSIONS]]);
+    expect(logged).toEqual([]);
+  });
+
+  // a rejoin under the epoch it was open in that the core refused: the view main already relays restores into a new panel
+  it('restores the view main relays already when the core it rejoins holds no panel of its token', async () => {
+    const { calls, start } = newCore();
+    const join = vi.fn(async () => false);
+    await reopenKeptChat({ panelToken: 'n1' }, true, {
+      join,
+      restoreJoining: () => start({ projectKey: APP.key, worktreeId: undefined, liveWorktree: undefined, relayed: true }),
+      restore: () => start({ projectKey: APP.key, worktreeId: undefined, liveWorktree: undefined, relayed: false }),
+    });
+    expect(join).toHaveBeenCalledWith('n1', undefined);
+    expect(calls).toEqual([['restoreRelayed', 'view-1', APP.key, PERMISSIONS]]);
   });
 });

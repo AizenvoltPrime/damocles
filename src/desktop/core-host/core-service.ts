@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { ChatPanelProvider, flushCoreWrites } from '../../core/chat-panel';
 import { announceLeaseRefusal, findStoredSessionHolder, leaseRefusalFor } from '../../core/chat-panel/session-ownership';
 import { listMirroredSessions, mirroredProjectFolder, mirroredSessionFile } from '../../core/chat-panel/transcript-view';
+import { sessionFileExistsFrom } from '../../core/chat-panel/session-file-presence';
 import { currentHostPathOf } from '../../core/project-relocation/aliases';
 import { currentRelocations } from '../../core/project-relocation/current';
 import type { PanelManager } from '../../core/chat-panel/panel-manager';
@@ -331,6 +332,11 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     if (!host) return;
     await panelManager.whenSetUp(host);
     publishHost(host);
+  });
+  endpoint.serve('chats.sessionFileExists', ({ viewId, sessionId }) => {
+    const found = panelOfView(viewId);
+    if (!found) throw new Error('The chat is not loaded');
+    return sessionFileExistsFrom(found[1].folder.fsPath, sessionId);
   });
   endpoint.serve('chats.setWorktreeOptIn', async ({ panelId, startRef, bringChanges }) => {
     await panelManager.setWorktreeOptIn(panelId, { startRef, bringChanges });

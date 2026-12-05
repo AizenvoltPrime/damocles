@@ -356,16 +356,22 @@ export function namespaceWalk(target: string, queries: PathQueries, namespace: P
   for (const segment of target.split('/')) {
     if (segment === '' || segment === '.') continue;
     if (segment !== '..') {
-      current = path.posix.join(current, segment);
+      current = current.endsWith('/') ? `${current}${segment}` : `${current}/${segment}`;
       continue;
     }
     const named = namespace.native(current);
     if (named === undefined) return undefined;
     // a prefix that does not resolve is missing, and only a write that creates it (`mkdir -p`) goes on, through it as written
     const real = queries.realpath(named);
-    current = path.posix.dirname(real === null || sameFolder(real, named) ? current : namespace.spelled(real));
+    current = parentSpelling(real === null || sameFolder(real, named) ? current : namespace.spelled(real));
   }
   return current;
+}
+
+/** The folder above namespace path `p`, a share's leading `//` kept (`//server` is above `//server/share`), as the runtime climbs it. */
+function parentSpelling(p: string): string {
+  const parent = path.posix.dirname(p);
+  return p.startsWith('//') && !parent.startsWith('//') ? '//' : parent;
 }
 
 /** Whether two Windows paths without `.` or `..` name one folder as text: in any case, a trailing separator aside. */

@@ -7,6 +7,8 @@ import type { PathNamespace } from '../canonical-path';
 
 const win32 = path.win32;
 const RUNTIME = 'msys-2.0.dll';
+// The tables parsed, by their files' text; cleared whole when full.
+const MAX_TABLES = 16;
 // The fstab options msys2-runtime knows (mount.cc `oopts`); a line with any other is skipped.
 const FSTAB_OPTIONS: ReadonlySet<string> = new Set(['acl', 'auto', 'binary', 'bind', 'cygexec', 'dos', 'exec', 'ihash', 'noacl', 'nosuid', 'notexec', 'nouser', 'override', 'posix=0', 'posix=1', 'sparse', 'text', 'user']);
 /** Git for Windows' own `/etc/fstab`: the cygdrive prefix `/`, and `/tmp` on GetTempPathW's folder. */
@@ -32,35 +34,78 @@ export interface GitBashMounts {
   readonly mounts: readonly Mount[];
   /** The cygdrive prefix, ending in `/`, below which a letter names a drive. */
   readonly cygdrive: string;
+  /**
+   * An fstab line may make the runtime start a Windows program as one of its own, which then gets its words unconverted under
+   * MSYS's `wincmdln` (spawn.cc `av::setup`): a `cygexec` mount, or one with ACLs, where a program it cannot read counts as one.
+   */
+  readonly cygexec: boolean;
+}
+
+/** An fstab the check could not read, which the runtime may have read, so its mounts are unknown. */
+export interface GitBashUnreadable {
+  readonly unreadable: { readonly file: string; readonly error: string };
 }
 
 /** A Git Bash namespace (`gitBashNamespace`). */
 export interface GitBashNamespace extends PathNamespace {
   /** `p` with the runtime's own links read: `/proc/self/root` as `/` and `/proc/cygdrive` as the cygdrive prefix. */
   unlinked(p: string): string;
+  /** Whether `p`, without `..`, is one of the runtime's descriptor devices, which no root places and no file is. */
+  isDevice(p: string): boolean;
+  /**
+   * Rooted POSIX path `p` without `..` as the runtime's `path_conv` hands it to a native program, `/`-separated with a trailing
+   * `/` kept, a descriptor device as its `/proc/self/fd` link; undefined below the runtime's other virtual folders, or a mount it
+   * cannot place.
+   */
+  argument(p: string): string | undefined;
   /** The Windows folders a walk of Windows folder `native` reaches besides it, the mounts below its spelling here; undefined where one cannot be placed. */
   mountsBelow(native: string): string[] | undefined;
   /** Whether a walk of Windows folder `native` reaches every drive, as the cygdrive folder lies at or below its spelling here. */
   reachesDrives(native: string): boolean;
+  /**
+   * Whether a walk of Windows folder `native` that follows links meets `/proc`'s links (a process's `cwd`, `root` and `fd`, the
+   * NT namespace's), which lead anywhere: directly in it for `entries`, else at any depth. `/proc/registry` holds no link.
+   */
+  reachesProc(native: string, entries: boolean): boolean;
 }
+
+// Each install folder's table, by the text of its fstab and the user's fstab.
+const tables = new Map<string, GitBashMounts>();
 
 /**
  * The mounts of the Git Bash `bash` (a `bash.exe`), from the msys2 runtime beside it, in `usr\bin` for Git's `bin\bash.exe`, or
  * beside the program a Scoop shim's `.shim` file names. A bash of no runtime found so gets Git for Windows' default table over
- * an install folder the check cannot name (`mountTable` without a root).
+ * an install folder the check cannot name (`mountTable` without a root). Every call reads the files again, since the agent may
+ * write them, and a table is kept only by the text it was parsed from.
  */
-export async function gitBashMounts(bash: string): Promise<GitBashMounts> {
-  const runtime = (await runtimeFolder(bash)) ?? (await runtimeFolder(await shimTarget(bash)));
+export async function gitBashMounts(bash: string): Promise<GitBashMounts | GitBashUnreadable> {
+  let runtime = await runtimeFolder(bash);
+  if (runtime === undefined) {
+    const text = await readText(`${bash.replace(/\.exe$/i, '')}.shim`);
+    const target = typeof text === 'string' ? shimTarget(text) : undefined;
+    if (target !== undefined) runtime = await runtimeFolder(target);
+  }
   if (runtime === undefined) return DEFAULT_MOUNTS;
   // the runtime's own folder as GetFinalPathNameByHandleW gives it, two folders up (mm/cygheap.cc `init_installation_root`)
   const root = win32.dirname(win32.dirname(await fs.realpath(runtime)));
   const etc = win32.join(root, 'etc');
-  return mountTable(root, await fstabText(win32.join(etc, 'fstab')), await fstabText(win32.join(etc, 'fstab.d', os.userInfo().username)));
+  const texts: string[] = [];
+  for (const file of [win32.join(etc, 'fstab'), win32.join(etc, 'fstab.d', os.userInfo().username)]) {
+    const text = await readText(file);
+    if (typeof text !== 'string' && text !== null) return { unreadable: { file, error: text.error } };
+    texts.push(text ?? '');
+  }
+  const key = JSON.stringify([root, ...texts]);
+  const kept = tables.get(key);
+  if (kept !== undefined) return kept;
+  if (tables.size >= MAX_TABLES) tables.clear();
+  const table = mountTable(root, texts[0]!, texts[1]!);
+  tables.set(key, table);
+  return table;
 }
 
 /** The folder holding the msys2 runtime `program` loads: its own, or for Git's `bin\bash.exe` wrapper the `usr\bin` beside it. */
-async function runtimeFolder(program: string | undefined): Promise<string | undefined> {
-  if (program === undefined) return undefined;
+async function runtimeFolder(program: string): Promise<string | undefined> {
   const folder = win32.dirname(program);
   for (const candidate of [folder, win32.join(win32.dirname(folder), 'usr', 'bin')]) {
     if (await fs.stat(win32.join(candidate, RUNTIME)).then((stat) => stat.isFile(), () => false)) return candidate;
@@ -68,20 +113,23 @@ async function runtimeFolder(program: string | undefined): Promise<string | unde
   return undefined;
 }
 
-/** The program a Scoop shim starts: the absolute `path` of the `.shim` file of its name beside it, as the shim reads it. */
-async function shimTarget(program: string): Promise<string | undefined> {
-  const text = await fs.readFile(`${program.replace(/\.exe$/i, '')}.shim`, 'utf8').catch(() => undefined);
-  const named = text === undefined ? undefined : /^[ \t]*path[ \t]*=[ \t]*(.*?)[ \t]*\r?$/m.exec(text)?.[1]?.replace(/^"(.*)"$/, '$1');
+/** The absolute `path` a Scoop shim's `.shim` text names, as the shim reads it. */
+function shimTarget(text: string): string | undefined {
+  const named = /^[ \t]*path[ \t]*=[ \t]*(.*?)[ \t]*\r?$/m.exec(text)?.[1]?.replace(/^"(.*)"$/, '$1');
   return named !== undefined && win32.isAbsolute(named) ? named : undefined;
 }
 
-async function fstabText(file: string): Promise<string> {
+/**
+ * A file's text: null where it is missing (msys2's defaults apply), the error's code where it cannot be read, which
+ * msys2-runtime might still read (mount.cc `from_fstab` opens it for backup).
+ */
+async function readText(file: string): Promise<string | null | { readonly error: string }> {
   try {
     return await fs.readFile(file, 'utf8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return '';
-    throw err;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    return { error: code ?? (err instanceof Error ? err.message : String(err)) };
   }
 }
 
@@ -94,6 +142,7 @@ export function mountTable(root: string | undefined, fstab: string, userFstab: s
   const under = (...parts: string[]): Placement => (root === undefined ? { unknown: true } : { folder: win32.join(win32.normalize(root), ...parts) });
   const mounts: Mount[] = [{ posix: '/', native: under(), caseless: false, system: true, immutable: true }];
   let cygdrive = '/cygdrive/';
+  let cygexec = false;
   const add = (mount: Mount, override: boolean): void => {
     const at = mounts.findIndex((each) => each.posix === mount.posix);
     if (at < 0) mounts.push(mount);
@@ -118,12 +167,16 @@ export function mountTable(root: string | undefined, fstab: string, userFstab: s
       if (!flags.every((flag) => FSTAB_OPTIONS.has(flag))) continue;
       let caseless = type === 'cygdrive';
       let system = !user;
+      let acl = true;
       for (const flag of flags) {
         if (flag === 'posix=0') caseless = true;
         if (flag === 'posix=1') caseless = false;
         if (flag === 'user') system = false;
         if (flag === 'nouser' && !user) system = true;
+        if (flag === 'acl' || flag === 'noacl') acl = flag === 'acl';
       }
+      // a `bind` line without `noacl` may take the bound folder's flags, and counts as one with ACLs
+      cygexec ||= acl || flags.includes('cygexec');
       if (type === 'cygdrive') {
         cygdrive = posix === '/' ? '/' : `${posix}/`;
         continue;
@@ -142,7 +195,7 @@ export function mountTable(root: string | undefined, fstab: string, userFstab: s
   read(fstab, false);
   if (!mounts.some((mount) => mount.posix === '/bin')) mounts.push({ posix: '/bin', native: under('usr', 'bin'), caseless: false, system: true, immutable: false });
   read(userFstab, true);
-  return { mounts, cygdrive };
+  return { mounts, cygdrive, cygexec };
 }
 
 /** Git for Windows' default table over an install folder the check cannot name, whose `/` and `/bin` it cannot place. */
@@ -253,15 +306,42 @@ export function gitBashNamespace({ mounts, cygdrive }: GitBashMounts, temp: stri
     return windows.replaceAll('\\', '/');
   };
   const cygdriveFolder = cygdriveHead === '' ? '/' : cygdriveHead;
+  const native = (p: string): string | undefined => folderOf(placement(unlinked(p), mounts, cygdrive));
   return {
-    native: (p) => folderOf(placement(unlinked(p), mounts, cygdrive)),
+    native,
     spelled,
     unlinked,
+    isDevice: (p) => DESCRIPTOR_DEVICE.test(path.posix.normalize(unlinked(p))),
+    argument: (p) => {
+      const posix = path.posix.normalize(unlinked(p));
+      if (posix === '/dev/null') return 'nul';
+      const device = DESCRIPTOR_DEVICE.exec(posix);
+      if (device !== null) return `/proc/self/fd/${device[1] === undefined ? device[2] : STANDARD_STREAMS.indexOf(device[1])}`;
+      if (/^\/(?:proc|dev)(?:\/|$)/.test(posix)) return undefined;
+      const folder = native(posix.length > 1 ? posix.replace(/\/+$/, '') : posix);
+      if (folder === undefined) return undefined;
+      const slashed = folder.replaceAll('\\', '/');
+      return posix.endsWith('/') && !slashed.endsWith('/') ? `${slashed}/` : slashed;
+    },
     mountsBelow: (native) => {
       const folder = spelled(native);
       const reached = placed.filter(({ mount }) => mount.posix !== folder && atOrBelow(folder, mount.posix, true, '/'));
       return reached.every((each) => each.folder !== undefined) ? reached.map((each) => each.folder!) : undefined;
     },
     reachesDrives: (native) => cygdriveHead !== '' && atOrBelow(spelled(native), cygdriveFolder, false, '/'),
+    reachesProc: (native, entries) => {
+      if (/^\\\\\?\\GLOBALROOT(?:\\|$)/i.test(native)) return true;
+      const folder = spelled(native);
+      if (atOrBelow('/proc', folder, false, '/')) return PROC_LINKS.test(folder);
+      return !entries && atOrBelow(folder, '/proc', false, '/');
+    },
   };
 }
+
+// The `/proc` folders that hold or are links leading anywhere (fhandler_process.cc, fhandler_procsys.cc): a process's folder,
+// its `fd`, `cwd` and `root`, the NT namespace and the cygdrive link; a descriptor itself (`fd/0`) and `/proc/registry` are none.
+const PROC_LINKS = /^\/proc(?:\/(?:sys|cygdrive)(?:\/.*)?|\/(?:\d+|self|thread-self)(?:\/task\/\d+)?(?:\/(?:fd|cwd(?:\/.*)?|root(?:\/.*)?))?)?$/;
+
+const STANDARD_STREAMS = ['stdin', 'stdout', 'stderr'];
+// The runtime's descriptor devices, links into `/proc/self/fd` whatever its root (devices.in), which open no file of their own.
+const DESCRIPTOR_DEVICE = /^\/dev\/(?:(stdin|stdout|stderr)|fd\/(\d+))$|^\/dev\/null$/;

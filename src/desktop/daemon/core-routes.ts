@@ -338,6 +338,7 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'chats.listMirrored': 'refused',
   'chats.startInWorktree': 'restore',
   'chats.whenSetUp': 'view',
+  'chats.sessionFileExists': 'view',
   'chats.setWorktreeOptIn': 'core',
   'chats.restoreDraft': 'core',
   // the browser runs on the client's own core

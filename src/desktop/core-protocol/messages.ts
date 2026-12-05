@@ -486,6 +486,8 @@ export interface MainRequests {
   'chats.listMirrored': Call<{ readonly hostId: string; readonly folder: string; readonly query?: string; readonly os?: MirrorHostOs; readonly project?: string }, readonly unknown[]>;
   // settles once core set up a chat it created itself, registered or not
   'chats.whenSetUp': Call<{ readonly viewId: string }, void>;
+  // whether the session has a file in the session directories of the folder the view's chat works in; rejects when one cannot be read
+  'chats.sessionFileExists': Call<{ readonly viewId: string; readonly sessionId: string }, boolean>;
   'chats.setWorktreeOptIn': Call<{ readonly panelId: string; readonly startRef: string; readonly bringChanges: boolean }, void>;
   'chats.restoreDraft': Call<{ readonly panelId: string; readonly content: readonly unknown[] }, void>;
   'chats.restorePages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number }, void>;
@@ -2302,6 +2304,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'chats.openTranscript': method(obj({ viewId: id, hostId: id, file: filePath }), done),
   'chats.listMirrored': method(obj({ hostId: id, folder: filePath, query: opt(label), os: opt(oneOf(MIRROR_HOST_OSES)), project: opt(filePath) }), rows),
   'chats.whenSetUp': method(viewRef, done),
+  'chats.sessionFileExists': method(obj({ viewId: id, sessionId: id }), bool),
   'chats.setWorktreeOptIn': method(obj({ panelId: id, startRef: label, bringChanges: bool }), done),
   'chats.restoreDraft': method(obj({ panelId: id, content: rows }), done),
   'chats.restorePages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)) }), done),

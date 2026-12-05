@@ -33,6 +33,12 @@ const H = vi.hoisted(() => ({
   browserReleases: [] as unknown[][],
   browserEnabled: undefined as (() => boolean) | undefined,
   catalogRows: [] as unknown[],
+  // by the folder looked from: the sessions with a file there
+  sessionFiles: new Map<string, Set<string>>(),
+}));
+
+vi.mock('../../../core/chat-panel/session-file-presence', () => ({
+  sessionFileExistsFrom: async (cwd: string, sessionId: string) => H.sessionFiles.get(cwd)?.has(sessionId) === true,
 }));
 
 // a context's page calls, recorded under its authority
@@ -411,6 +417,17 @@ describe('chats.unload', () => {
     expect(await main.request('chats.unload', { viewId: 'view-1', empty: true })).toBe(false);
     chat.instance.session = { storedSessionId: null, hasConversation: () => false, processing: false };
     expect(await main.request('chats.unload', { viewId: 'view-1', empty: true })).toBe(true);
+  });
+});
+
+describe('chats.sessionFileExists', () => {
+  it('looks for the session\'s file from the folder the view\'s chat works in, and refuses a view with no chat', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    H.sessionFiles.set('/p', new Set(['s-stored']));
+    expect(await main.request('chats.sessionFileExists', { viewId: 'view-1', sessionId: 's-stored' })).toBe(true);
+    expect(await main.request('chats.sessionFileExists', { viewId: 'view-1', sessionId: 's-empty' })).toBe(false);
+    await expect(main.request('chats.sessionFileExists', { viewId: 'view-2', sessionId: 's-stored' })).rejects.toThrow('not loaded');
   });
 });
 

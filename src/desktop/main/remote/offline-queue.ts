@@ -10,10 +10,11 @@ export const MAX_HELD_BYTES: number = 8 * 1024 * 1024;
 // core answers a flushed message as it takes it; one unanswered this long while the host stayed connected got an answer
 // this queue does not read (an extension command commits no prompt)
 export const VERDICT_WAIT_MS = 60_000;
-// a page whose session core has not announced this long after its set-up got an answer this queue does not read (a start
-// that failed, a rejoin that only cleared its conversation), read as VERDICT_WAIT_MS reads core's silence on a verdict;
-// what it held for a new chat then becomes not-sent (flushTarget)
+// a page whose session core has not announced, or whose host has not answered HeldFlushesDeps.storedNothing, this long after
+// its set-up got an answer this queue does not read (a start that failed, a rejoin that only cleared its conversation), read
+// as VERDICT_WAIT_MS reads core's silence on a verdict; what it held for a new chat then goes as flushTarget gives it unconfirmed
 export const CONVERSATION_WAIT_MS: number = VERDICT_WAIT_MS;
+const CONFIRMED_NONE: ReadonlySet<string> = new Set();
 
 // What a flush hands the chat's relay: the page's own message, naming the conversation it goes to (flushTarget).
 export interface QueuedSend {
@@ -36,6 +37,8 @@ export interface ShownChat {
   // worktreeState: the chat works in a chat worktree, or its first send creates one
   readonly worktree?: 'worktree' | 'optIn';
   readonly design?: true;
+  // the core attach main read it over (HeldFlushes): a new one once that core ended
+  readonly attach?: object;
 }
 
 const SHOWN_CHAT_TYPES: ReadonlySet<string> = new Set(['sessionStarted', 'workspaceFolderUpdate', 'worktreeState', 'noWorktreeState', 'designState']);
@@ -138,20 +141,27 @@ function heldSend(message: unknown, shown: ShownChat | undefined): Pick<OfflineE
 // Typed in a chat with no stored conversation: the page named none, or a session that ends with its core.
 const typedInNewChat = (entry: OfflineEntry): boolean => entry.conversationId === null || entry.unstored === true;
 
+// A message typed in a new chat whose session another empty chat in the same place may take: docs/invariants.md "Desktop host", held messages.
+const redirectableTo = (entry: OfflineEntry, shown: ShownChat | undefined): entry is OfflineEntry & { readonly conversationId: string } =>
+  entry.unstored === true && entry.conversationId !== null && shown?.conversation !== undefined && !shown.conversation.stored
+  && shown.conversation.sessionId !== entry.conversationId && samePlace(entry.place, placeOf(shown));
+
 /**
  * The conversation a flushed message names, undefined when main refuses it itself: docs/invariants.md "Desktop host", held
- * messages. shown: the chat the page shows now.
+ * messages. shown: the chat the page shows now; typedOver: the attach a message naming none was typed over; storedNothing:
+ * the sessions the host confirmed have no file.
  */
-function flushTarget(entry: OfflineEntry, shown: ShownChat | undefined): string | null | undefined {
+function flushTarget(entry: OfflineEntry, shown: ShownChat | undefined, typedOver: object | undefined, storedNothing: ReadonlySet<string>): string | null | undefined {
   if (!typedInNewChat(entry)) return entry.conversationId;
   const conversation = shown?.conversation;
   // its session ended with its core, and a chat whose start failed reaches no listener, so core would never answer it
   if (conversation === undefined) return undefined;
-  const samePlaced = samePlace(entry.place, placeOf(shown));
-  if (samePlaced && !conversation.stored) return conversation.sessionId;
-  // core takes a send naming no conversation into any that has no file, wherever that chat works
-  if (entry.conversationId === null && !samePlaced) return undefined;
-  return entry.conversationId;
+  if (entry.conversationId === null) {
+    // core takes a send naming no conversation into any that has no file, so only the chat it was typed in may take it
+    if (typedOver === undefined || typedOver !== shown?.attach || !samePlace(entry.place, placeOf(shown))) return undefined;
+    return conversation.stored ? null : conversation.sessionId;
+  }
+  return redirectableTo(entry, shown) && storedNothing.has(entry.conversationId) ? conversation.sessionId : entry.conversationId;
 }
 
 /** The messages remote chat pages sent while their host was away: docs/invariants.md "Desktop host", held messages. */
@@ -160,6 +170,8 @@ export class OfflineQueue {
   private readonly now: () => number;
   private readonly panels: Map<string, QueuedPanel>;
   private readonly delivered = new Map<string, Delivered>();
+  // by entry id: the attach a waiting message naming no conversation was typed over; never saved, so a relaunch forgets it
+  private readonly typedOver = new Map<string, object>();
 
   constructor(deps: OfflineQueueDeps) {
     this.deps = deps;
@@ -179,8 +191,24 @@ export class OfflineQueue {
     if (entries.length >= MAX_HELD_PER_PANEL) return 'tooMany';
     const heldBytes = [...this.panels.values()].reduce((sum, panel) => sum + panel.entries.reduce((total, entry) => total + bytesOf(entry.content), 0), 0);
     if (heldBytes + bytesOf(held.content) > MAX_HELD_BYTES) return 'tooLarge';
-    this.set(panelToken, { authority, entries: [...entries, { id: this.deps.newId(), ...held, status: 'queued' }] });
+    const id = this.deps.newId();
+    if (held.conversationId === null && shown?.attach !== undefined) this.typedOver.set(id, shown.attach);
+    this.set(panelToken, { authority, entries: [...entries, { id, ...held, status: 'queued' }] });
     return 'held';
+  }
+
+  /** Whether the page has messages waiting to send, which its own later sends wait behind. */
+  waits(panelToken: string): boolean {
+    return this.panels.get(panelToken)?.entries.some((entry) => entry.status === 'queued') ?? false;
+  }
+
+  /**
+   * The sessions the page's waiting messages named that go to the conversation shown instead only once the host confirms they
+   * have no file: each typed in a new chat whose session ended, in the place shown works.
+   */
+  redirectable(panelToken: string, shown: ShownChat | undefined): string[] {
+    const waiting = this.panels.get(panelToken)?.entries.filter((entry) => entry.status === 'queued') ?? [];
+    return [...new Set(waiting.flatMap((entry) => (redirectableTo(entry, shown) ? [entry.conversationId] : [])))];
   }
 
   /** The page's chips, in the order it sent them. */
@@ -202,6 +230,7 @@ export class OfflineQueue {
   remove(panelToken: string, id: string, status: OfflineEntry['status']): boolean {
     const panel = this.panels.get(panelToken);
     if (!panel?.entries.some((entry) => entry.id === id && entry.status === status)) return false;
+    this.typedOver.delete(id);
     this.set(panelToken, { ...panel, entries: panel.entries.filter((entry) => entry.id !== id) });
     return true;
   }
@@ -214,14 +243,15 @@ export class OfflineQueue {
   /**
    * Hands the page's waiting messages to send, in order, as the page itself posts them: the first as a send unless the
    * chat's turn still runs, the rest queued behind it; one flushTarget refuses becomes not-sent unsent. shown: the chat the
-   * page shows now.
+   * page shows now; storedNothing: those of redirectable's sessions the host confirmed have no file.
    */
-  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownChat): void {
+  flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownChat, storedNothing: ReadonlySet<string> = CONFIRMED_NONE): void {
     const panel = this.panels.get(panelToken);
     const waiting = panel?.entries.filter((entry) => entry.status === 'queued') ?? [];
     if (!panel || waiting.length === 0) return;
     this.set(panelToken, { ...panel, entries: panel.entries.filter((entry) => entry.status !== 'queued') });
-    const targets = waiting.map((entry) => ({ entry, sessionId: flushTarget(entry, shown) }));
+    const targets = waiting.map((entry) => ({ entry, sessionId: flushTarget(entry, shown, this.typedOver.get(entry.id), storedNothing) }));
+    for (const entry of waiting) this.typedOver.delete(entry.id);
     const sending = targets.flatMap(({ entry, sessionId }) => (sessionId === undefined ? [] : [{ entry, sessionId }]));
     if (sending.length > 0) {
       const delivered = this.delivered.get(panelToken) ?? { authority: panel.authority, entries: [] };
@@ -306,6 +336,7 @@ export class OfflineQueue {
   /** The page closed for good (the user closed the chat): its held messages go with it. */
   forget(panelToken: string): void {
     this.delivered.delete(panelToken);
+    for (const entry of this.panels.get(panelToken)?.entries ?? []) this.typedOver.delete(entry.id);
     if (this.panels.has(panelToken)) this.set(panelToken, undefined);
   }
 
@@ -314,6 +345,7 @@ export class OfflineQueue {
     for (const [token, delivered] of [...this.delivered]) if (delivered.authority === authority) this.delivered.delete(token);
     for (const [token, panel] of [...this.panels]) {
       if (panel.authority !== authority) continue;
+      for (const entry of panel.entries) this.typedOver.delete(entry.id);
       this.panels.delete(token);
       this.deps.changed(token);
     }
@@ -352,15 +384,23 @@ export class OfflineQueue {
 export interface HeldFlushesDeps<V> {
   // a waiting message of the view's page was typed in a new chat (OfflineQueue.awaitsConversation)
   readonly awaitsConversation: (view: V) => boolean;
+  // the sessions whose file decides where the page's waiting messages go in the chat it shows (OfflineQueue.redirectable)
+  readonly redirectable: (view: V, shown: ShownChat | undefined) => readonly string[];
+  // those of sessionIds the view's host confirms have no file where its chat works; rejects when it cannot tell
+  readonly storedNothing: (view: V, sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
   // hands the page's waiting messages to its relay for the chat it shows (OfflineQueue.flush)
-  readonly flush: (view: V, shown: ShownChat | undefined) => void;
+  readonly flush: (view: V, shown: ShownChat | undefined, storedNothing: ReadonlySet<string>) => void;
   // runs elapsed after ms unless the returned cancel ran first
   readonly wait: (ms: number, elapsed: () => void) => () => void;
+  readonly report: (err: unknown) => void;
 }
 
 interface Flushing {
   readonly ticket: number;
-  // the bounded wait for the page's sessionStarted, once the chat is set up
+  setUp?: true;
+  // the host was asked storedNothing
+  asked?: true;
+  // the bound on the wait for the page's sessionStarted and the host's answer, from the set-up on
   cancel?: () => void;
 }
 
@@ -380,11 +420,12 @@ export class HeldFlushes<V extends object> {
 
   /** A core message on its way to the view's page: main's reading of the chat follows it, and a sessionStarted ends the wait. */
   coreMessage(view: V, type: string, json: string): void {
-    const before = this.chats.get(view);
+    const before = this.chats.get(view) ?? { attach: {} };
     const after = shownChatAfter(before, type, json);
     if (after === before || after === undefined) return;
     this.chats.set(view, after);
-    if (type === 'sessionStarted' && after.conversation !== undefined && this.flushing.get(view)?.cancel !== undefined) this.hand(view);
+    const flushing = this.flushing.get(view);
+    if (type === 'sessionStarted' && after.conversation !== undefined && flushing?.setUp && !flushing.asked) this.proceed(view, flushing);
   }
 
   /** What main read of the chat the view's page shows. */
@@ -400,17 +441,15 @@ export class HeldFlushes<V extends object> {
     return ticket;
   }
 
-  /** The chat is set up: its messages go now, or once its session starts, at most CONVERSATION_WAIT_MS later. */
+  /**
+   * The chat is set up: its messages go now, or once its session starts and the host answered which conversations they were
+   * typed in have no file, at most CONVERSATION_WAIT_MS later.
+   */
   setUp(view: V, ticket: number): void {
     const flushing = this.flushing.get(view);
-    if (flushing?.ticket !== ticket || flushing.cancel !== undefined) return;
-    if (this.chats.get(view)?.conversation !== undefined || !this.deps.awaitsConversation(view)) {
-      this.hand(view);
-      return;
-    }
-    flushing.cancel = this.deps.wait(CONVERSATION_WAIT_MS, () => {
-      if (this.flushing.get(view)?.ticket === ticket) this.hand(view);
-    });
+    if (flushing?.ticket !== ticket || flushing.setUp) return;
+    flushing.setUp = true;
+    this.proceed(view, flushing);
   }
 
   /** The flush cannot go on (its set-up failed, the host went away): its messages wait for the next one. */
@@ -423,13 +462,13 @@ export class HeldFlushes<V extends object> {
     return this.flushing.has(view);
   }
 
-  /** The core the page showed its chat from ended: the conversation ended with it, and nothing flushes to it. */
+  /** The core the page showed its chat from ended: the conversation and the attach ended with it, and nothing flushes to it. */
   coreEnded(view: V): void {
     this.stop(view);
     const chat = this.chats.get(view);
-    if (chat?.conversation === undefined) return;
-    const { conversation: _ended, ...place } = chat;
-    this.chats.set(view, place);
+    if (chat === undefined) return;
+    const { conversation: _ended, attach: _over, ...place } = chat;
+    this.chats.set(view, { ...place, attach: {} });
   }
 
   /** The page closed. */
@@ -438,10 +477,40 @@ export class HeldFlushes<V extends object> {
     this.chats.delete(view);
   }
 
+  private proceed(view: V, flushing: Flushing): void {
+    const shown = this.chats.get(view);
+    if (shown?.conversation === undefined && this.deps.awaitsConversation(view)) {
+      this.bound(view, flushing);
+      return;
+    }
+    const asking = this.deps.redirectable(view, shown);
+    if (asking.length === 0) {
+      this.hand(view, CONFIRMED_NONE);
+      return;
+    }
+    flushing.asked = true;
+    this.bound(view, flushing);
+    this.deps.storedNothing(view, asking).then(
+      (storedNothing) => {
+        if (this.flushing.get(view) === flushing) this.hand(view, storedNothing);
+      },
+      (err: unknown) => {
+        this.deps.report(err);
+        if (this.flushing.get(view) === flushing) this.hand(view, CONFIRMED_NONE);
+      },
+    );
+  }
+
+  private bound(view: V, flushing: Flushing): void {
+    flushing.cancel ??= this.deps.wait(CONVERSATION_WAIT_MS, () => {
+      if (this.flushing.get(view) === flushing) this.hand(view, CONFIRMED_NONE);
+    });
+  }
+
   // the state goes first: a flushed message reaches the page's relay as the page's own send, which must not wait again
-  private hand(view: V): void {
+  private hand(view: V, storedNothing: ReadonlySet<string>): void {
     this.stop(view);
-    this.deps.flush(view, this.chats.get(view));
+    this.deps.flush(view, this.chats.get(view), storedNothing);
   }
 
   private stop(view: V): void {

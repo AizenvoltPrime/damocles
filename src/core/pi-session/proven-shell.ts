@@ -31,6 +31,10 @@ export interface ChatMachine {
   lookupFolders?(): Promise<readonly string[]>;
   /** The chat's `shellPath`, the bash its Bash tool starts in place of `findBash`'s. */
   shellPath?(): string | undefined;
+  /** The chat's shell command prefix, which pi's bash tool runs before each command. */
+  commandPrefix?(): string | undefined;
+  /** The environment the shell tools start with (`shellToolEnv`); absent, this process's. */
+  shellEnvironment?(): Promise<Readonly<Record<string, string | undefined>>>;
 }
 
 /**

@@ -114,7 +114,7 @@ const authorityFiles = (root: string): Array<[ControlFileKind, string, string]> 
 type Outcome = { settled: true; result: Awaited<ReturnType<typeof runPermissionGate>> } | { settled: false; prompt: PermissionRequest; pending: ReturnType<typeof runPermissionGate> };
 
 /** A chat on the real PermissionHandler whose webview records each prompt and leaves it open until the test answers it; `bash`: its `shellPath`. */
-function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string }; bash?: string } = {}) {
+function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string }; bash?: string; machine?: Partial<ChatMachine> } = {}) {
   const root = opts.root ?? project();
   const mode = opts.mode ?? 'default';
   const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
@@ -133,7 +133,7 @@ function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { fol
     permissionHandler: handler,
     isPlanMode: () => handler.getPermissionMode() === 'plan',
     shellCancel: new ShellCancelStore().forContext(() => undefined),
-    machine: opts.bash === undefined ? MACHINE : { ...MACHINE, shellPath: () => opts.bash },
+    machine: { ...MACHINE, ...(opts.bash === undefined ? {} : { shellPath: () => opts.bash }), ...opts.machine },
     ...(opts.design ? { designScope: () => ({ folder: opts.design!.folder, cwd: root }) } : {}),
   };
   const promptFor = (id: string): Promise<PermissionRequest> => {
@@ -3153,7 +3153,8 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
       'Bash\0cat /tmp/../dam/pi/agent/auth.json': 'credential',
       'Bash\0cd /tmp/..; cat dam/pi/agent/auth.json': 'credential',
       'Bash\0cd -P /tmp/..; cat dam/pi/agent/auth.json': 'credential',
-      // a native program gets `C:\...\Temp\..\..\..\.npmrc`, which Win32 collapses as text
+      // a native program gets `C:\...\Temp\..\..\..\.npmrc`, which Win32 collapses as text, and any command name may run one
+      'Bash\0rg sk- /tmp/../../../.npmrc': 'credential',
       'Bash\0cat /tmp/../../../.npmrc': 'credential',
     };
     expect(await outcomes(Object.keys(expected), root, DAM_ROOT_BASH)).toEqual(expected);
@@ -3347,6 +3348,21 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     for (const bash of [DAM_MOUNT_BASH, shim]) {
       expect(await outcomes(['Bash\0cat /dam/pi/agent/auth.json'], project(), bash)).toEqual({ 'Bash\0cat /dam/pi/agent/auth.json': 'credential' });
     }
+  });
+
+  it.runIf(win32)('reads every Git Bash word as written too under the chat\'s shell command prefix, or a shell environment that may rename commands or keep words unconverted', async () => {
+    const { home } = homeJunction();
+    // a path from `/` through a junction to the home: below Git's folder for Git Bash's programs, the home for a program given it as written
+    const command = `rg sk- ${msysPath(home).replace(/^\/[a-z]/, '')}/.npmrc`;
+    const outcome = async (machine: Partial<ChatMachine>): Promise<OutcomeKind | 'other'> => {
+      const c = chat({ yolo: true, machine });
+      const event = ev('Bash', { command });
+      return outcomeKind(await c.call(event), event.toolCallId);
+    };
+    expect(await outcome({})).toBe('runs');
+    expect(await outcome({ commandPrefix: () => 'source ~/.bashrc' })).toBe('credential');
+    expect(await outcome({ shellEnvironment: () => Promise.resolve({ ...process.env, MSYS_NO_PATHCONV: '1' }) })).toBe('credential');
+    expect(await outcome({ shellEnvironment: () => Promise.resolve({ ...process.env, BASH_ENV: '~/.bash_env' }) })).toBe('credential');
   });
 
   it.runIf(win32)('places a Git Bash path from / through its mount table: Git\'s own folder after cd and .., and the NT namespace below /proc/sys', async () => {

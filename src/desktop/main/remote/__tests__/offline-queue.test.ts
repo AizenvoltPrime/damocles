@@ -15,7 +15,7 @@ const PROJECT = '/srv/app';
 const WORKTREE = '/home/dev/.damocles/worktrees/a1b2c3d4/app';
 
 // what main read of a page: where its chat works, and the conversation it shows
-const shown = (folderKey: string, sessionId?: string, stored = false, more: Pick<ShownChat, 'worktree' | 'design'> = {}): ShownChat =>
+const shown = (folderKey: string, sessionId?: string, stored = false, more: Pick<ShownChat, 'worktree' | 'design' | 'attach'> = {}): ShownChat =>
   ({ folderKey, ...(sessionId !== undefined ? { conversation: { sessionId, stored } } : {}), ...more });
 
 let userData: string;
@@ -209,28 +209,66 @@ describe('OfflineQueue', () => {
   });
 
   // the daemon restarted while the host was away: the chat reopens as a new chat on a new core, under a new session id
-  it('sends what a new chat held to the chat that reopens it in the same place while that one has no stored conversation either, each held message behind the first', async () => {
+  it('sends what a new chat held to the chat that reopens it in the same place once the host confirms the conversation it was typed in has no file, each held message behind the first', async () => {
     const state = await RemoteState.open(userData, () => undefined);
     const { queue } = await queueOn(state);
     const typedIn = shown(PROJECT, 'old-core-new-chat');
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, typedIn);
     queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'old-core-new-chat' }, typedIn);
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'third', sessionId: null }, shown(PROJECT));
     expect(queue.awaitsConversation(TOKEN)).toBe(true);
     await state.flush();
 
     const relaunched = (await queueOn(await RemoteState.open(userData, () => undefined))).queue;
+    const reopened = shown(PROJECT, 'reopened');
+    expect(relaunched.redirectable(TOKEN, reopened)).toEqual(['old-core-new-chat']);
     const sent: QueuedSend[] = [];
-    relaunched.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
-    expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'reopened'], ['second', 'reopened'], ['third', 'reopened']]);
+    relaunched.flush(TOKEN, false, (message) => sent.push(message), reopened, new Set(['old-core-new-chat']));
+    expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'reopened'], ['second', 'reopened']]);
+  });
+
+  // a drop hid the announcement of the new chat's first save: the conversation it was typed in may be stored on the host
+  it('names what a new chat held as it was typed while the host has not confirmed the conversation it was typed in has no file, so core refuses it as moved', async () => {
+    const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+    const typedIn = shown(PROJECT, 'old-core-new-chat');
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, typedIn);
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'old-core-new-chat' }, typedIn);
+    const sent: QueuedSend[] = [];
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'), new Set(['another-conversation']));
+    expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'old-core-new-chat'], ['second', 'old-core-new-chat']]);
+  });
+
+  // one naming no conversation identifies the chat it was typed in only by the core attach main read that chat over
+  it('sends a message a new chat held naming no conversation only to the chat it shows over the attach it was typed over, else makes it not-sent', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    const { queue } = await queueOn(state);
+    const attach = {};
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'same attach', sessionId: null }, shown(PROJECT, undefined, false, { attach }));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'ended attach', sessionId: null }, shown(PROJECT, undefined, false, { attach: {} }));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'no attach', sessionId: null }, shown(PROJECT));
+    expect(queue.redirectable(TOKEN, shown(PROJECT, 'reopened', false, { attach }))).toEqual([]);
+    const sent: QueuedSend[] = [];
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened', false, { attach }));
+    expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['same attach', 'reopened']]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['ended attach', 'notSent'], ['no attach', 'notSent']]);
+
+    // the attach is not kept across a relaunch
+    queue.hold(AUTHORITY, OTHER_PAGE, { type: 'sendMessage', content: 'before the relaunch', sessionId: null }, shown(PROJECT, undefined, false, { attach }));
+    await state.flush();
+    const relaunched = (await queueOn(await RemoteState.open(userData, () => undefined))).queue;
+    relaunched.flush(OTHER_PAGE, false, (message) => sent.push(message), shown(PROJECT, 'reopened', false, { attach }));
+    expect(sent).toHaveLength(1);
+    expect(relaunched.queued(OTHER_PAGE).map((message) => [message.text, message.status])).toEqual([['before the relaunch', 'notSent']]);
   });
 
   it('names what a new chat held as it was typed once the chat that reopens it holds a stored conversation, so core refuses it as moved', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
+    const attach = {};
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(PROJECT, 'old-core-new-chat'));
-    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(PROJECT));
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(PROJECT, undefined, false, { attach }));
+    const stored = shown(PROJECT, 'conv-9', true, { attach });
+    expect(queue.redirectable(TOKEN, stored)).toEqual([]);
     const sent: QueuedSend[] = [];
-    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'conv-9', true));
+    queue.flush(TOKEN, false, (message) => sent.push(message), stored, new Set(['old-core-new-chat']));
     expect(sent.map((message) => message.sessionId)).toEqual(['old-core-new-chat', null]);
   });
 
@@ -240,8 +278,9 @@ describe('OfflineQueue', () => {
     const { queue } = await queueOn(state);
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'refactor the auth module', sessionId: 'old-core-new-chat' }, shown(WORKTREE, 'old-core-new-chat', false, { worktree: 'worktree' }));
     queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'and its tests', sessionId: null }, shown(WORKTREE, undefined, false, { worktree: 'worktree' }));
+    expect(queue.redirectable(TOKEN, shown(PROJECT, 'reopened'))).toEqual([]);
     const sent: QueuedSend[] = [];
-    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
+    queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'), new Set(['old-core-new-chat']));
     expect(sent).toEqual([{ type: 'sendMessage', content: 'refactor the auth module', sessionId: 'old-core-new-chat' }]);
     expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['and its tests', 'notSent']]);
     expect(queue.awaitsVerdict(TOKEN)).toBe(true);
@@ -258,7 +297,7 @@ describe('OfflineQueue', () => {
       queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(PROJECT, 'old-core-new-chat', false, typedIn));
       queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(PROJECT, undefined, false, typedIn));
       const sent: QueuedSend[] = [];
-      queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'));
+      queue.flush(TOKEN, false, (message) => sent.push(message), shown(PROJECT, 'reopened'), new Set(['old-core-new-chat']));
       expect(sent.map((message) => [message.content, message.sessionId])).toEqual([['first', 'old-core-new-chat']]);
       expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent']]);
       queue.forget(TOKEN);
@@ -268,8 +307,9 @@ describe('OfflineQueue', () => {
   // a resume on the same core: the page shows the chat it was typed in, design role and opt-in included
   it('sends what a new chat held to the chat it shows in the same place and role', async () => {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
-    const design = shown(PROJECT, 'design-chat', false, { design: true });
-    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: null }, shown(PROJECT, undefined, false, { design: true }));
+    const attach = {};
+    const design = shown(PROJECT, 'design-chat', false, { design: true, attach });
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: null }, shown(PROJECT, undefined, false, { design: true, attach }));
     queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'design-chat' }, design);
     const sent: QueuedSend[] = [];
     queue.flush(TOKEN, false, (message) => sent.push(message), design);
@@ -455,15 +495,22 @@ describe('OfflineQueue with a chat several devices show', () => {
 describe('HeldFlushes', () => {
   interface View { readonly token: string }
 
-  // main's wiring around one reopened page: its queue, its relay and its timers
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  // main's wiring around one reopened page: its queue, its relay, its timers and its host's answers
   async function flushesOn() {
     const { queue } = await queueOn(await RemoteState.open(userData, () => undefined));
     const view: View = { token: TOKEN };
     const sent: QueuedSend[] = [];
     const waits: Array<{ readonly ms: number; readonly elapsed: () => void; cancelled: boolean }> = [];
+    // each question to the host: the sessions asked about, and its answer
+    const asked: Array<{ readonly sessionIds: readonly string[]; readonly answer: (storedNothing: ReadonlySet<string>) => void; readonly fail: (err: Error) => void }> = [];
+    const reported: unknown[] = [];
     const flushes = new HeldFlushes<View>({
       awaitsConversation: (page) => queue.awaitsConversation(page.token),
-      flush: (page, chat) => queue.flush(page.token, false, (message) => sent.push(message), chat),
+      redirectable: (page, chat) => queue.redirectable(page.token, chat),
+      storedNothing: (_page, sessionIds) => new Promise((resolve, reject) => asked.push({ sessionIds, answer: resolve, fail: reject })),
+      flush: (page, chat, storedNothing) => queue.flush(page.token, false, (message) => sent.push(message), chat, storedNothing),
       wait: (ms, elapsed) => {
         const wait = { ms, elapsed, cancelled: false };
         waits.push(wait);
@@ -471,6 +518,7 @@ describe('HeldFlushes', () => {
           wait.cancelled = true;
         };
       },
+      report: (err) => reported.push(err),
     });
     const post = (type: string, message: Record<string, unknown> = {}): void => flushes.coreMessage(view, type, JSON.stringify({ type, ...message }));
     // what the page's ready posts before any session starts
@@ -478,43 +526,92 @@ describe('HeldFlushes', () => {
     const started = (sessionId = 'reopened'): void => post('sessionStarted', { sessionId, stored: false });
     // two messages a new chat in `folderKey` held under the session its ended core gave it
     const heldInNewChat = (folderKey: string = PROJECT): void => {
-      queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, shown(folderKey, 'old-core-new-chat'));
-      queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: null }, shown(folderKey));
+      const typedIn = shown(folderKey, 'old-core-new-chat');
+      queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'first', sessionId: 'old-core-new-chat' }, typedIn);
+      queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: 'second', sessionId: 'old-core-new-chat' }, typedIn);
+    };
+    // the host's answer to the last question: every session it was asked about has no file
+    const confirm = async (): Promise<void> => {
+      const question = asked.at(-1)!;
+      question.answer(new Set(question.sessionIds));
+      await settle();
     };
     const named = (): Array<[unknown, string | null]> => sent.map((message) => [message.content, message.sessionId]);
-    return { queue, view, sent, waits, flushes, post, ready, started, heldInNewChat, named };
+    return { queue, view, sent, waits, asked, reported, flushes, post, ready, started, heldInNewChat, confirm, named };
   }
 
-  it('flushes at set-up naming the conversation a sessionStarted that came first named', async () => {
-    const { flushes, view, waits, ready, started, heldInNewChat, named } = await flushesOn();
+  it('flushes at set-up to the conversation a sessionStarted that came first named, once the host confirmed the one they were typed in has no file', async () => {
+    const { flushes, view, waits, asked, ready, started, heldInNewChat, confirm, named } = await flushesOn();
     heldInNewChat();
     const ticket = flushes.begin(view);
     ready();
     started();
     expect(named()).toEqual([]);
     flushes.setUp(view, ticket);
+    expect(asked.map((question) => question.sessionIds)).toEqual([['old-core-new-chat']]);
+    expect(named()).toEqual([]);
+    expect(flushes.holdsSends(view)).toBe(true);
+    await confirm();
     expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened']]);
-    expect(waits).toEqual([]);
+    expect(waits.map((wait) => [wait.ms, wait.cancelled])).toEqual([[CONVERSATION_WAIT_MS, true]]);
     expect(flushes.holdsSends(view)).toBe(false);
   });
 
-  it('waits after set-up for the page\'s sessionStarted, then flushes naming it once, however often it comes', async () => {
-    const { flushes, view, waits, sent, ready, started, heldInNewChat, named } = await flushesOn();
+  it('waits after set-up for the page\'s sessionStarted, then asks the host once, however often it comes', async () => {
+    const { flushes, view, waits, asked, sent, ready, started, heldInNewChat, confirm, named } = await flushesOn();
     heldInNewChat();
     const ticket = flushes.begin(view);
     ready();
     flushes.setUp(view, ticket);
     expect(sent).toEqual([]);
+    expect(asked).toEqual([]);
     expect(waits.map((wait) => wait.ms)).toEqual([CONVERSATION_WAIT_MS]);
     expect(flushes.holdsSends(view)).toBe(true);
     started();
+    started();
+    expect(asked).toHaveLength(1);
+    await confirm();
     expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened']]);
     expect(sent.map((message) => message.type)).toEqual(['sendMessage', 'queueMessage']);
     expect(waits[0]!.cancelled).toBe(true);
     started('again');
     waits[0]!.elapsed();
+    expect(asked).toHaveLength(1);
     expect(sent).toHaveLength(2);
     expect(flushes.chat(view)?.conversation?.sessionId).toBe('again');
+  });
+
+  // a drop hid the announcement of the first save of the chat they were typed in, which the host kept
+  it('sends what a new chat held as it was typed when the host says the conversation it was typed in has a file, or cannot tell', async () => {
+    for (const answer of ['hasFile', 'failed'] as const) {
+      const { flushes, view, asked, reported, ready, started, heldInNewChat, named, queue } = await flushesOn();
+      heldInNewChat();
+      const ticket = flushes.begin(view);
+      ready();
+      started();
+      flushes.setUp(view, ticket);
+      if (answer === 'hasFile') asked[0]!.answer(new Set());
+      else asked[0]!.fail(new Error('unreadable session directory'));
+      await settle();
+      expect(named()).toEqual([['first', 'old-core-new-chat'], ['second', 'old-core-new-chat']]);
+      expect(reported).toHaveLength(answer === 'failed' ? 1 : 0);
+      queue.forget(TOKEN);
+    }
+  });
+
+  it('sends what a new chat held as it was typed once the bound passed with the host\'s answer outstanding, and ignores the late answer', async () => {
+    const { flushes, view, waits, asked, ready, started, heldInNewChat, named } = await flushesOn();
+    heldInNewChat();
+    const ticket = flushes.begin(view);
+    ready();
+    started();
+    flushes.setUp(view, ticket);
+    waits[0]!.elapsed();
+    expect(named()).toEqual([['first', 'old-core-new-chat'], ['second', 'old-core-new-chat']]);
+    expect(flushes.holdsSends(view)).toBe(false);
+    asked[0]!.answer(new Set(['old-core-new-chat']));
+    await settle();
+    expect(named()).toHaveLength(2);
   });
 
   // the engine never starts, or a rejoined panel only clears its conversation: no chat main saw start could take them
@@ -542,7 +639,7 @@ describe('HeldFlushes', () => {
   });
 
   it('holds the page\'s own sends behind its held messages while they wait, and sends them in order', async () => {
-    const { flushes, view, queue, ready, started, heldInNewChat, named, sent } = await flushesOn();
+    const { flushes, view, queue, ready, started, heldInNewChat, confirm, named, sent } = await flushesOn();
     heldInNewChat();
     const ticket = flushes.begin(view);
     ready();
@@ -550,56 +647,68 @@ describe('HeldFlushes', () => {
     expect(flushes.holdsSends(view)).toBe(true);
     expect(queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'typed meanwhile', sessionId: null }, flushes.chat(view))).toBe('held');
     started();
-    expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened'], ['typed meanwhile', 'reopened']]);
-    expect(sent.map((message) => message.type)).toEqual(['sendMessage', 'queueMessage', 'queueMessage']);
+    expect(flushes.holdsSends(view)).toBe(true);
+    expect(queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'typed while it asked', sessionId: 'reopened' }, flushes.chat(view))).toBe('held');
+    await confirm();
+    expect(named()).toEqual([['first', 'reopened'], ['second', 'reopened'], ['typed meanwhile', 'reopened'], ['typed while it asked', 'reopened']]);
+    expect(sent.map((message) => message.type)).toEqual(['sendMessage', 'queueMessage', 'queueMessage', 'queueMessage']);
     expect(flushes.holdsSends(view)).toBe(false);
   });
 
-  it('refuses what a new chat held in another folder when the reopened chat\'s session starts', async () => {
-    const { flushes, view, queue, ready, started, heldInNewChat, named } = await flushesOn();
+  it('asks nothing and sends as typed what a new chat held in another folder when the reopened chat\'s session starts', async () => {
+    const { flushes, view, asked, ready, started, heldInNewChat, named } = await flushesOn();
     heldInNewChat(WORKTREE);
     const ticket = flushes.begin(view);
     ready(PROJECT);
     flushes.setUp(view, ticket);
     started();
-    expect(named()).toEqual([['first', 'old-core-new-chat']]);
-    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent']]);
+    expect(asked).toEqual([]);
+    expect(named()).toEqual([['first', 'old-core-new-chat'], ['second', 'old-core-new-chat']]);
   });
 
-  it('flushes nothing to a page that closed or whose core ended while it waited, and keeps its messages for the next page', async () => {
+  it('flushes nothing to a page that closed or whose core ended while it waited or asked, and keeps its messages for the next page', async () => {
     for (const end of ['closed', 'coreEnded'] as const) {
-      const { flushes, view, waits, queue, ready, started, heldInNewChat, sent } = await flushesOn();
-      heldInNewChat();
-      const ticket = flushes.begin(view);
-      ready();
-      flushes.setUp(view, ticket);
-      flushes[end](view);
-      expect(waits[0]!.cancelled).toBe(true);
-      expect(flushes.holdsSends(view)).toBe(false);
-      waits[0]!.elapsed();
-      started();
-      expect(sent).toEqual([]);
-      expect(queue.waiting(AUTHORITY)).toEqual([TOKEN]);
-      queue.forget(TOKEN);
+      for (const asking of [false, true]) {
+        const { flushes, view, waits, asked, queue, ready, started, heldInNewChat, sent } = await flushesOn();
+        heldInNewChat();
+        const ticket = flushes.begin(view);
+        ready();
+        flushes.setUp(view, ticket);
+        if (asking) started();
+        flushes[end](view);
+        expect(waits[0]!.cancelled).toBe(true);
+        expect(flushes.holdsSends(view)).toBe(false);
+        waits[0]!.elapsed();
+        if (asking) asked[0]!.answer(new Set(['old-core-new-chat']));
+        else started();
+        await settle();
+        expect(sent).toEqual([]);
+        expect(queue.waiting(AUTHORITY)).toEqual([TOKEN]);
+        queue.forget(TOKEN);
+      }
     }
   });
 
-  it('forgets the conversation an ended core showed, keeping where the chat works', async () => {
+  it('forgets the conversation an ended core showed and the attach it was read over, keeping where the chat works', async () => {
     const { flushes, view, ready, started } = await flushesOn();
     ready(WORKTREE);
     started();
+    const attach = flushes.chat(view)?.attach;
+    expect(attach).toBeDefined();
     flushes.coreEnded(view);
-    expect(flushes.chat(view)).toEqual({ folderKey: WORKTREE });
+    expect(flushes.chat(view)).toEqual({ folderKey: WORKTREE, attach: expect.any(Object) });
+    expect(flushes.chat(view)?.attach).not.toBe(attach);
     flushes.closed(view);
     expect(flushes.chat(view)).toBeUndefined();
   });
 
-  it('flushes at set-up what names a stored conversation, waiting for no session', async () => {
-    const { flushes, view, queue, waits, named } = await flushesOn();
+  it('flushes at set-up what names a stored conversation, waiting for no session and asking nothing', async () => {
+    const { flushes, view, queue, waits, asked, named } = await flushesOn();
     queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'stored', sessionId: 'conv-1' }, shown(PROJECT, 'conv-1', true));
     flushes.setUp(view, flushes.begin(view));
     expect(named()).toEqual([['stored', 'conv-1']]);
     expect(waits).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   // two reconnects before the first set-up answered: only the latest flush decides

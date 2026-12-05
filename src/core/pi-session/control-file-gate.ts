@@ -24,7 +24,8 @@ import { PS_REDIRECTION, psCommandLines, psCommandTokens, psEscapeForms, psExpre
 import { normalizeWindowsShellPath, resolveToCwd } from './tools/search-tools';
 import { toolCategory } from './tool-normalization';
 import { BASH_UNREAD, drivesOf, msysCommandLine, nativeArgumentReadings, onChatHosts, SHELL_SET_VARIABLE, toolShell } from './worktree-isolation';
-import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, type GitBashMounts, type GitBashNamespace } from './git-bash-mounts';
+import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, type GitBashMounts, type GitBashNamespace, type GitBashUnreadable } from './git-bash-mounts';
+import { argumentKept, msysArgument } from './git-bash-arguments';
 import { findBash } from '../system-tools';
 import { destinationOf, followsLinks, listsBelow, type Destination } from './link-following';
 import { personalConfigRoot } from '../worktrees/personal-config';
@@ -39,6 +40,10 @@ export interface ControlCallFacts {
   readonly shellVerdict?: ReadOnlyVerdict;
   /** The bash the Bash tool starts, the chat's `shellPath`; absent, the one `findBash` finds. */
   readonly bash?: string;
+  /** The text pi's bash tool runs before each command (`${commandPrefix}\n${command}`). */
+  readonly commandPrefix?: string;
+  /** The environment the shell tools start with (`shellToolEnv`); absent, this process's. */
+  readonly shellEnv?: Readonly<Record<string, string | undefined>>;
   /** A read-only-annotated MCP tool, whose string inputs name files it reads. */
   readonly mcpReadOnly: boolean;
 }
@@ -64,6 +69,8 @@ const UNREADABLE_TEXT = l('Damocles could not tell which files this command open
 const UNREADABLE_CALL = l('Damocles could not tell which files this call opens, so it was blocked. Write out the paths it opens.');
 // A folder whose links could not all be read, a walk past its entry budget included; the decision's own bounds keep UNDECIDED.
 const unreadLinks = (folder: string): LocalizedText => l('Damocles could not read every link below {0} that this call may follow, so it was blocked. Name the files it opens, or point it at a smaller folder.', folder);
+// An fstab of the chat's Git Bash that the runtime may read where the check could not, so no Git Bash path can be placed.
+const unreadFstab = (file: string, error: string): LocalizedText => l('Damocles could not read {0} ({1}), which decides where Git Bash\'s paths lead, so this command was blocked. Make the file readable.', file, error);
 
 /** Reads nothing off this computer's drives but the session folder's and home's hosts: a word may name any server (docs/permissions.md "Control files"). */
 export async function controlFileVerdict(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts): Promise<ControlVerdict> {
@@ -111,14 +118,14 @@ interface Judged {
  * The mounts of the bash the shell tools run (`gitBashMounts`): `bash`, else the one `findBash` finds, else Git's default table
  * over an unknown install folder; none for WSL's bash, which no msys2 runtime starts.
  */
-async function shellMounts(bash: string | undefined): Promise<GitBashMounts | undefined> {
+async function shellMounts(bash: string | undefined): Promise<GitBashMounts | GitBashUnreadable | undefined> {
   const found = bash ?? (await findBash());
   if (found === undefined) return DEFAULT_MOUNTS;
   return toolShell(found) === 'wsl' ? undefined : gitBashMounts(found);
 }
 
-function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads, gitBash: GitBashMounts | undefined): Judged {
-  if (SHELL_TOOLS.has(name)) return shellVerdict(name, input, cwd, index, facts.shellVerdict?.readOnly === true, links, gitBash);
+function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads, gitBash: GitBashMounts | GitBashUnreadable | undefined): Judged {
+  if (SHELL_TOOLS.has(name)) return shellVerdict(name, input, cwd, index, facts, links, gitBash);
   const named = namedPaths(name, input, cwd);
   if (named !== undefined) {
     let verdict: ControlVerdict;
@@ -282,18 +289,23 @@ function stringsOf(value: unknown, depth = 0): string[] | undefined {
 }
 
 const CD_COMMANDS: ReadonlySet<string> = new Set(['cd', 'pushd', 'chdir', 'sl', 'set-location', 'push-location']);
+// Variables bash reads at start that run code or define functions before the command (bash's `run_startup_files`, `initialize_shell_functions`).
+const STARTUP_CODE = /^(?:BASH_ENV|ENV|BASH_FUNC_.*%%)$/i;
 
 /** A command proven read-only may read state and authority files, never a credential. */
-function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, readOnly: boolean, links: LinkReads, gitBash: GitBashMounts | undefined): Judged {
+function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, facts: ControlCallFacts, links: LinkReads, gitBash: GitBashMounts | GitBashUnreadable | undefined): Judged {
   const command = typeof input['command'] === 'string' ? input['command'] : '';
   const dialect = name === TOOL_BASH ? 'bash' : 'powershell';
-  const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd);
-  if (dialect === 'bash') bashText(command, scan, true, true, 0);
+  const environment = facts.shellEnv ?? process.env;
+  const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd, environment);
+  // a prefix or startup code may rename any command or set any variable, so no command name is known
+  const opaque = (facts.commandPrefix ?? '') !== '' || Object.entries(environment).some(([key, value]) => STARTUP_CODE.test(key) && value !== undefined && value !== '');
+  if (dialect === 'bash') bashText(command, scan, true, !opaque, 0);
   else powershellText(command, scan);
   scan.finish();
   // a state file a word the command writes names gets the write reason; any other, that the check could not prove a read
   const writes = scan.match?.class === 'state' && scan.written?.class === 'state';
-  return { verdict: unsureVerdict(scan, UNREADABLE_TEXT) ?? matchVerdict(scan.match, readOnly ? 'read' : writes ? 'write' : 'unknown', true), settled: scan.undecided };
+  return { verdict: unsureVerdict(scan, UNREADABLE_TEXT) ?? matchVerdict(scan.match, facts.shellVerdict?.readOnly === true ? 'read' : writes ? 'write' : 'unknown', true), settled: scan.undecided };
 }
 
 // Commands that print names and sizes, never file contents; a listing whose output nothing reads back may name a folder above a credential.
@@ -765,6 +777,9 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     return segment.words.length > 0 && (name === undefined || CD_COMMANDS.has(name.toLowerCase()) || name === 'popd');
   });
   const startFolder = moves ? undefined : scan.startFolder();
+  // the Bash tool's own text alone hands its words to the programs it starts, whose conversion settings its words give
+  const receivers = depth === 0 && named && process.platform === 'win32';
+  const bashOpens: ProgramChain | undefined = receivers ? { settings: new Map(), shell: true } : undefined;
   for (const segment of segments) {
     const first = segment.words[0]?.toLowerCase();
     const cd = first !== undefined && CD_COMMANDS.has(first);
@@ -810,6 +825,14 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     // a word holding xargs' or find's replace string gets each input item, in every reading, a value split before it included
     const replaced = new Map(inners.flatMap((inner, n) => (inner.replaced ?? []).map((word): [number, ReplacedWord] => [readings[n]!.origin[word.k]!, word])));
     const fedInput = replaced.size > 0 || inners.some((inner) => inner.texts.length > 0 || inner.input !== undefined) ? segmentInput(segment, structure, input, scan) : undefined;
+    // the conversion settings the words of the programs a path word passes through give the next
+    const settings = receivers ? conversionSettings(segment, words, program) : undefined;
+    const openedBy = (k: number): WordOptions => {
+      // a computed command name may be any program, a wrapper among them
+      if (settings === undefined || wrapped.names.some((name) => name < k && segment.words[name] === undefined)) return {};
+      // only a known command's path word is read in pieces; an unknown command's words are read as code
+      return { program: { settings }, ...(roles !== undefined && k > 0 && k < segment.words.length ? { pieces: destinationWord(destination, shift(k)) } : {}) };
+    };
     // the words no role reads, read as code together, so a `cd` and its target stay one text
     const unroled: string[] = [];
     segment.words.forEach((word, k) => {
@@ -826,7 +849,9 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
         }
         return;
       }
-      const options: WordOptions = cd && k > 0 ? { cd: true, builtin: true } : k === 0 ? { ancestors: true } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)) };
+      // a data word may be read back by another program, so only a path word is read as a program gets it
+      const opened = role === 'path' ? openedBy(k) : {};
+      const options: WordOptions = cd && k > 0 ? { cd: true, builtin: true } : k === 0 ? { ancestors: true, ...opened } : { ancestors: below.shallow !== true, ...below, ...destinationWord(destination, shift(k)), ...opened };
       const login = switched !== undefined && k >= wrapped.userAt;
       if (role === 'data' && literalData && word !== undefined && !login) {
         scan.word(word, { ...options, literal: true });
@@ -843,8 +868,8 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
         if (replacing !== undefined && written !== undefined) for (const text of replacedTexts(written, replacing, fedInput)) scan.word(text, options);
         // an option's attached file (`--file=x`, `-fx`) and a variable a wrapper sets (`env NAME=x`) are paths of their own
         const option = written === undefined ? patternOption(segment.patterns[k]) : undefined;
-        if (role === 'path' && option !== undefined) scan.patternWord(option.value, { ancestors: below.shallow !== true, ...below });
-        else if (role === 'path' && value !== undefined) scan.word(value, { ancestors: below.shallow !== true, ...below });
+        if (role === 'path' && option !== undefined) scan.patternWord(option.value, { ancestors: below.shallow !== true, ...below, ...opened });
+        else if (role === 'path' && value !== undefined) scan.word(value, { ancestors: below.shallow !== true, ...below, ...opened });
         if (expanding && role === 'path' && k > program && k !== searchString) {
           // bash passes on a pattern that matches nothing as written
           const handed = written !== undefined ? [written] : (braceExpansion(patternOf(segment.patterns[k]), MAX_BRACE_WORDS) ?? []).map(patternLiteral);
@@ -855,7 +880,7 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
       else record();
       // a known command's path is read as one, which its pieces join (`--file=x`); free text would read it from any folder
       if (role !== 'path' || roles === undefined) unroled.push(decodedWord(segment, k));
-      else if (written !== undefined && k > 0) scan.pieces(written, destinationWord(destination, shift(k)));
+      else if (written !== undefined && k > 0) scan.pieces(written, { ...destinationWord(destination, shift(k)), ...(opened.program === undefined ? {} : { program: opened.program, piece: true }) });
     });
     const unroledText = unroled.join(' ');
     scan.code(unroledText, false);
@@ -880,10 +905,11 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const root = cd ? undefined : implicitRoot(rooted, 'bash', { stdin: false });
     if (root !== undefined) {
       const stdin = named ? readableStdin(segment, segments, depth === 0) : undefined;
-      const options: WordOptions = listing ? { shallow: true, lists: true, follows, flat } : { ancestors: true, follows };
+      const walker = openedBy(segment.words.length);
+      const options: WordOptions = listing ? { shallow: true, lists: true, follows, flat, ...walker } : { ancestors: true, follows, ...walker };
       // rg searches a readable standard input instead of the folder it runs in
       if (stdin === undefined || implicitRoot(rooted, 'bash', { stdin: true }) !== undefined) scan.word(root, options);
-      else scan.wordUnlessFiles(root, stdin, { ancestors: true, follows });
+      else scan.wordUnlessFiles(root, stdin, { ancestors: true, follows, ...walker });
     }
     // a mapfile or readarray callback is bash code its own shell runs
     const sets = builtinSets(words);
@@ -961,11 +987,12 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
       if (ownRedirects.has(target)) read.push([target.offset, target.offset + target.raw.length]);
       continue;
     }
-    const options: WordOptions = { ancestors: true, ...(writesFile(target) ? { writes: true } : {}) };
+    // bash opens a redirection's file itself
+    const options: WordOptions = { ancestors: true, ...(writesFile(target) ? { writes: true } : {}), ...(bashOpens === undefined ? {} : { program: bashOpens }) };
     if (target.word !== undefined) scan.word(target.word, options);
     else if (target.template !== undefined) scan.assignedWord(templateText(target.template), splitsValue(target.template), { ...options, shown: unquoted(target.raw) });
     else scan.patternWord(patternOf(target.pattern), options);
-    if (written !== undefined) scan.pieces(written, {});
+    if (written !== undefined) scan.pieces(written, bashOpens === undefined ? {} : { program: bashOpens, piece: true });
     if (ownRedirects.has(target)) read.push([target.offset, target.offset + target.raw.length]);
   }
   const free = unread(command, read);
@@ -1540,6 +1567,8 @@ function markInheritedUses(command: string, structure: ShellStructure, scan: Tex
     if (end === undefined || use.index < end) scan.inherits(name);
   }
   for (const name of computed) scan.computes(name);
+  // the runtime reads these itself, so a text that may set any variable may set them, read or not
+  if (anyName) for (const name of CONVERSION_SETTINGS) scan.computes(name);
 }
 
 /** The command lines cmd may get from its words, as the shell that starts it builds one (`ShellText.args`). */
@@ -2319,6 +2348,31 @@ function configuredWords(words: ReadonlyArray<string | undefined>, wrapped: Wrap
   return configured(lines ?? [undefined], setting.environment ? setting.value : undefined);
 }
 
+/**
+ * The values a command's prefix assignments and its wrappers' `NAME=value` words give msys2-runtime's conversion settings in the
+ * environment of a program the command starts, each a value one of its programs may hand the next; null where one is computed,
+ * appended, or may be dropped or replaced by a word the check cannot read (`env -i`, `-u`, `-S`).
+ */
+function conversionSettings(segment: ShellSegment, words: ReadonlyArray<string | undefined>, program: number): Map<string, Array<string | null>> {
+  const settings = new Map<string, Array<string | null>>();
+  const set = (name: string, value: string | null): void => {
+    settings.set(name, [...(settings.get(name) ?? []), value]);
+  };
+  for (const assignment of segment.assignments) {
+    if (CONVERSION_SETTINGS.includes(assignment.name)) set(assignment.name, assignment.append ? null : assignment.value ?? null);
+  }
+  for (let k = 1; k < program; k++) {
+    const word = words[k];
+    const named = word === undefined ? null : /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(word);
+    if (named !== null) {
+      if (CONVERSION_SETTINGS.includes(named[1]!)) set(named[1]!, named[2]!);
+    } else if (word === undefined || /^-(?:[^-]*[iuS]|-(?:ignore-environment|unset|split-string))/.test(word)) {
+      for (const name of CONVERSION_SETTINGS) set(name, null);
+    }
+  }
+  return settings;
+}
+
 /** `text` with each span replaced by a space, so no piece joins across one. */
 function unread(text: string, spans: ReadonlyArray<readonly [number, number]>): string {
   const parts: string[] = [];
@@ -2773,7 +2827,31 @@ interface WordOptions {
   readonly writes?: boolean;
   /** Text a program reads back as written: no `~`, variable or substitution in it expands. */
   readonly literal?: boolean;
+  /** How the top-level Git Bash text hands the word to the program that opens it (`TextScan.finish`). */
+  readonly program?: ProgramChain;
+  /** With `program`: the options of the argument's pieces, which a native program gets converted whole (`TextScan.resolveArgument`). */
+  readonly pieces?: WordOptions;
+  /** With `program`: a piece of an argument, which `pieces` reads instead where its program gets it converted. */
+  readonly piece?: boolean;
 }
+
+/**
+ * The values the word's own prefix and wrapper words give msys2-runtime's conversion settings (`conversionSettings`), and
+ * `shell` where bash opens the word itself.
+ */
+interface ProgramChain {
+  readonly settings: ReadonlyMap<string, ReadonlyArray<string | null>>;
+  readonly shell?: boolean;
+}
+
+// msys2-runtime's settings that keep a native program's arguments as bash gave them (msys2_path_conv.cc, path.cc, spawn.cc).
+const CONVERSION_SETTINGS = ['MSYS_NO_PATHCONV', 'MSYS2_ARG_CONV_EXCL', 'MSYS'];
+
+/**
+ * How a word is read while `finish` resolves it: `msys` through Git Bash's namespace, as its runtime opens it; `native` as a
+ * Windows program gets it from the runtime (`resolveArgument`); `win32` as that program opens what it got.
+ */
+type Receiver = 'msys' | 'native' | 'win32';
 
 // The most words one brace word may expand to before it counts as unbounded (`TextScan.patternWord`).
 const MAX_BRACE_WORDS = 1024;
@@ -2869,24 +2947,28 @@ class TextScan {
   /** Each target's class, and the targets whose contents were judged, read once per call. */
   private readonly classified = new Map<string, ControlMatch | undefined>();
   private readonly walked = new Set<string>();
-  /** This process's variables, each looked up once per call: on win32 a lookup lists the whole environment. */
+  /** The environment the scanned program starts with, each variable looked up once per call: on win32 a lookup lists the whole environment. */
+  private readonly inheritedEnvironment: Readonly<Record<string, string | undefined>>;
   private readonly environment = new Map<string, string | undefined>();
-  private readonly gitBash: GitBashMounts | undefined;
+  private readonly gitBash: GitBashMounts | GitBashUnreadable | undefined;
   private gitBashPaths: GitBashNamespace | undefined;
+  /** While `finish` resolves a word: how it is read (`Receiver`); undefined, every way. */
+  private receiver: Receiver | undefined;
 
   /**
    * `links`: where the links below a folder lead; without them a walker that follows links is judged by the paths it names.
    * `gitBash`: the mounts of the Git Bash that runs the scan's bash text, which places its `/`-separated words (`targetsOf`).
    * `driveFolder`: the folder the program starts in, whose drive a word rooted without one opens on: a shell's `cwd`, and this
-   * process's folder for a tool that resolves such a word with `path.resolve`.
+   * process's folder for a tool that resolves such a word with `path.resolve`. `environment`: the one the program starts with.
    */
-  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts, driveFolder = process.cwd()) {
+  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts | GitBashUnreadable, driveFolder = process.cwd(), environment: Readonly<Record<string, string | undefined>> = process.env) {
     this.index = index;
     this.cwd = cwd;
     this.dialect = dialect;
     this.links = links;
     this.gitBash = gitBash;
     this.driveFolder = driveFolder;
+    this.inheritedEnvironment = environment;
     this.bases = [cwd];
     this.baseSpellings.set(cwd, new Set([undefined]));
     this.homes = [this.home];
@@ -2903,8 +2985,78 @@ class TextScan {
   /** Git Bash's namespace where the words recorded now are its bash's; its `/tmp` is GetTempPathW's folder in this environment. */
   private get msys(): GitBashNamespace | undefined {
     if (this.dialect !== 'bash' || this.gitBash === undefined) return undefined;
+    if ('unreadable' in this.gitBash) {
+      this.cannotTell(unreadFstab(this.gitBash.unreadable.file, this.gitBash.unreadable.error));
+      return undefined;
+    }
     this.gitBashPaths ??= gitBashNamespace(this.gitBash, ['TMP', 'TEMP', 'USERPROFILE', 'SystemRoot'].map((name) => this.variable(name)).find((value) => value !== undefined));
     return this.gitBashPaths;
+  }
+
+  /**
+   * How the top-level Git Bash text hands a word to what opens it: `shell` for a word bash opens itself through its runtime,
+   * `program` for one a command name gets, whatever program the name runs when the command runs; undefined, every way, for a
+   * pattern, which bash expands before any program gets it, and outside Git Bash.
+   */
+  private openerOf(options: WordOptions): 'shell' | 'program' | undefined {
+    const chain = options.program;
+    if (chain === undefined || options.glob === true || this.msys === undefined) return undefined;
+    return chain.shell === true ? 'shell' : 'program';
+  }
+
+  /**
+   * A word a Windows program may get from Git Bash: converted as msys2-runtime converts it, its text, each path it placed and
+   * each piece read as Win32 reads them, and as written too where the runtime may keep it (`argumentKeptAsWritten`); every way
+   * where a part is only known at run time or the conversion meets a path the namespace cannot place.
+   */
+  private resolveArgument(expanded: string, options: WordOptions): void {
+    const plain = unmarked(expanded);
+    const msys = this.msys!;
+    const conversion = this.unexpanded.test(plain) ? undefined : msysArgument(plain, (posix) => msys.argument(posix));
+    const saved = this.receiver;
+    try {
+      if (conversion === undefined) {
+        this.receiver = undefined;
+        this.resolveExpanded(expanded, options);
+        return;
+      }
+      this.receiver = 'win32';
+      const pieces = options.pieces;
+      for (const text of this.argumentKeptAsWritten(plain, options.program!) ? [conversion.text, expanded] : [conversion.text]) {
+        this.resolveExpanded(text, options);
+        if (pieces !== undefined) for (const piece of text.split(SEPARATORS)) if (piece !== '' && !this.undecided) this.resolveExpanded(piece, pieces);
+      }
+      for (const converted of conversion.paths) this.resolveExpanded(converted, pieces ?? {});
+    } finally {
+      this.receiver = saved;
+    }
+  }
+
+  /**
+   * Whether msys2-runtime may hand `arg` to a Windows program as written, in the shell's environment or one a program of the
+   * command gives the next (`conversionSettings`): MSYS_NO_PATHCONV set, an MSYS2_ARG_CONV_EXCL entry matching it
+   * (`argumentKept`), or an fstab mount that may start the program as the runtime's own (`GitBashMounts.cygexec`) with MSYS's
+   * `wincmdln`; also where the check cannot read a value.
+   */
+  private argumentKeptAsWritten(arg: string, chain: ProgramChain): boolean {
+    const may = (name: string, test: (value: string) => boolean): boolean => [...this.shellSettings(name), ...(chain.settings.get(name) ?? [])].some((value) => value === null || (value !== undefined && test(value)));
+    const cygexec = this.gitBash !== undefined && !('unreadable' in this.gitBash) && this.gitBash.cygexec;
+    // any value, an empty one included, turns conversion off
+    return may('MSYS_NO_PATHCONV', () => true)
+      || may('MSYS2_ARG_CONV_EXCL', (value) => argumentKept(arg, value))
+      || (cygexec && may('MSYS', (value) => /wincmdln/i.test(value)));
+  }
+
+  /**
+   * The values conversion setting `name` may hold in the shell when it starts a program: the inherited one (undefined: unset) and
+   * each the text assigns; null for one the check cannot read, or where the environment holds the name in another case, which
+   * the runtime may keep apart.
+   */
+  private shellSettings(name: string): Array<string | null | undefined> {
+    const keys = envSpellings(this.inheritedEnvironment, name, process.platform);
+    const inherited = keys.length === 0 ? undefined : keys.length === 1 && keys[0] === name ? (this.inheritedEnvironment[name] ?? '') : null;
+    const assigned = (this.values.get(name) ?? []).map((value) => (value !== undefined && 'literal' in value ? value.literal : null));
+    return [inherited, ...assigned, ...(this.computed.has(name) ? [null] : [])];
   }
 
   /** An inherited variable's value as the shell reading the words gives it: Git Bash's runtime respells some (`gitBashValue`). */
@@ -2928,14 +3080,17 @@ class TextScan {
    * text no runtime converts (`shellTargets`), and in Git Bash, for a word written with `/` alone, also as its runtime walks it
    * and as a native program gets it converted, a relative one from each spelling bash gives the base, which the mounts may place
    * elsewhere (`cd /; cat c/x` is `C:\x`); a `cd` target gets bash's logical and `cd -P` readings, each with the spelling bash
-   * then gives it. A reading the namespace cannot place leaves the call undecided.
+   * then gives it. A word read as Git Bash's runtime opens it (`receiver` `msys`) gets the runtime's walk, and the drive
+   * another Cygwin runtime or WSL places `/cygdrive/c` and `/mnt/c` on; one a Windows program got (`win32`) Win32's reading
+   * alone. A descriptor device is no file; a reading the namespace cannot place leaves the call undecided.
    */
   private placements(word: string, base: string | ShellFolder, cd: boolean, builtin = false): ShellFolder[] {
     const msys = this.msys;
     const absolute = word.startsWith('/');
-    const natives = this.runtimeCd(word, builtin) ? posixDrivePath(word) : shellTargets(word, typeof base === 'string' ? base : base.path);
+    const receiver = cd ? undefined : this.receiver;
+    const natives = this.runtimeCd(word, builtin) ? posixDrivePath(word) : shellTargets(word, typeof base === 'string' ? base : base.path, receiver !== 'win32');
     // the runtime reads a word with a drive or a `\` the Win32 way (path.cc `normalize_posix_path`); a `//` one is a share
-    if (msys === undefined || /^[A-Za-z]:|\\|^\/\//.test(word)) return natives.map((native) => ({ path: native }));
+    if (msys === undefined || receiver === 'win32' || /^[A-Za-z]:|\\|^\/\//.test(word)) return natives.map((native) => ({ path: native }));
     const found: ShellFolder[] = [];
     const placed = (spelled: string | undefined, native: string | undefined): void => {
       if (spelled === undefined || native === undefined) this.cannotTell();
@@ -2943,13 +3098,15 @@ class TextScan {
     };
     for (const spelling of absolute ? [''] : this.spellingsOf(base, msys)) {
       const posix = msys.unlinked(absolute ? word : `${spelling.replace(/\/+$/, '')}/${word}`);
+      if (!posix.split('/').includes('..') && msys.isDevice(posix)) continue;
       if (cd) placed(path.posix.normalize(posix), msys.native(path.posix.normalize(posix)));
-      else placed(posix, msys.native(posix));
+      else if (receiver !== 'msys') placed(posix, msys.native(posix));
       const physical = this.index.physical(posix, msys);
       placed(physical, physical === undefined ? undefined : msys.native(physical));
     }
     // a native program's text keeps `..`, which Win32 collapses
     const readings = found.map((folder) => (cd ? folder : { path: path.win32.resolve(folder.path) }));
+    if (receiver === 'msys') return [...(/^\/[A-Za-z](?:\/|$)/.test(word) ? [] : posixDrivePath(word)).map((native) => ({ path: native })), ...readings];
     // a folder a runtime reading reaches keeps bash's spellings alone, never one respelled through the mounts
     return [...natives.filter((native) => !readings.some((folder) => folder.path === native)).map((native) => ({ path: native })), ...readings];
   }
@@ -2992,10 +3149,15 @@ class TextScan {
     return [...new Set([...spellings].map((spelled) => spelled ?? msys.spelled(basePath)))];
   }
 
-  /** `targets` of a walker, and in Git Bash the folders mounted below them, which its walk reaches too, and every drive where it reaches the cygdrive folder. */
-  private walkedTargets(targets: readonly string[]): string[] {
+  /**
+   * `targets` of a walker, and in Git Bash the folders mounted below them, which its walk reaches too, and every drive where it
+   * reaches the cygdrive folder; none in the reading a Windows program gets, which walks Windows' folders. A walk reaching `/proc`'s links as far
+   * as `reach` follows them is undecided (`reachesProc`).
+   */
+  private walkedTargets(targets: readonly string[], reach?: Reach): string[] {
     const msys = this.msys;
-    if (msys === undefined) return [...targets];
+    if (msys === undefined || this.receiver === 'win32') return [...targets];
+    if (reach !== undefined && targets.some((target) => msys.reachesProc(target, reach === ENTRIES))) this.cannotTell();
     const drives = targets.some((target) => msys.reachesDrives(target)) ? this.entries.map((entry) => path.win32.parse(entry.path).root) : [];
     const mounted = targets.flatMap((target) => {
       const below = msys.mountsBelow(target);
@@ -3112,7 +3274,7 @@ class TextScan {
   environmentKey(name: string): string {
     if (process.platform !== 'win32') return name;
     const upper = name.toUpperCase();
-    return [...this.values.keys(), ...this.computed].find((key) => key.toUpperCase() === upper) ?? envSpellings(process.env, name, 'win32')[0] ?? name;
+    return [...this.values.keys(), ...this.computed].find((key) => key.toUpperCase() === upper) ?? envSpellings(this.inheritedEnvironment, name, 'win32')[0] ?? name;
   }
 
   /** A variable cmd's `set` sets, whose `%NAME%` a later expansion may read as any value. */
@@ -3353,7 +3515,7 @@ class TextScan {
   }
 
   private record(written: string, options: WordOptions): void {
-    const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}${options.literal ? 'L' : ''}`;
+    const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}${options.literal ? 'L' : ''}${options.piece ? 'q' : ''}${options.program === undefined ? '' : JSON.stringify([options.program.shell === true, [...options.program.settings], options.pieces ?? null])}`;
     // each cd is a step of its own, since a repeated one moves the shell again (`cd ..; cd ..`)
     if (options.cd) {
       this.cdTargets.push({ written, homes: this.homes, dialect: this.dialect, builtin: options.builtin === true });
@@ -3396,7 +3558,17 @@ class TextScan {
     for (const { written, options, home, dialect } of this.pending) {
       if (this.undecided) return;
       this.writing = options.writes === true;
-      this.withDialect(dialect, () => this.resolveWord(written, options, home));
+      this.withDialect(dialect, () => {
+        const opener = this.openerOf(options);
+        this.receiver = opener === undefined ? undefined : 'msys';
+        this.resolveWord(written, options, home);
+        // any command name may run a Windows program, which gets its argument converted whole, whose pieces `resolveArgument` reads
+        if (opener === 'program' && options.piece !== true) {
+          this.receiver = 'native';
+          this.resolveWord(written, options, home);
+        }
+        this.receiver = undefined;
+      });
       this.writing = false;
     }
     if (this.readsRepository && !this.repositoryOf()) return;
@@ -3640,7 +3812,8 @@ class TextScan {
     if (unresolved) this.add(this.index.nameInText(text, options.shown ?? text));
     for (const expanded of expansions) {
       if (this.undecided) return;
-      this.resolveExpanded(expanded, options);
+      if (this.receiver === 'native') this.resolveArgument(expanded, options);
+      else this.resolveExpanded(expanded, options);
     }
     // a command's relative path resolved against every folder it may be opened in is placed; its text names nothing more
     if (!options.text && !unresolved && !expansions.some(isAbsoluteSpelling) && !this.unknownFolder) return;
@@ -3650,7 +3823,8 @@ class TextScan {
 
   private resolveExpanded(expanded: string, options: WordOptions): void {
     const plain = unmarked(expanded);
-    const drives = this.unknownDrives(plain);
+    // Git Bash's runtime places a word rooted without a drive through its namespace, on no drive of its folder's
+    const drives = this.receiver === 'msys' ? [] : this.unknownDrives(plain);
     if (drives.length > 0) this.possibly(() => drives.forEach((drive) => this.resolveExpanded(`${drive}${expanded}`, options)));
     const unexpanded = options.literal === true ? null : this.unexpanded.exec(plain);
     if (unexpanded !== null) {
@@ -3678,10 +3852,10 @@ class TextScan {
     const reach: Reach | undefined = options.follows !== true ? undefined : walks ? CONTENTS : options.flat === true ? ENTRIES : NAMES;
     const inBases = absolute ? [] : this.bases.flatMap((base) => this.targetsOf(expanded, base));
     // a link below a base that holds no control entry may still lead to one
-    if (reach !== undefined) for (const target of this.walkedTargets(inBases)) this.follow(target, reach);
+    if (reach !== undefined) for (const target of this.walkedTargets(inBases, reach)) this.follow(target, reach);
     // a copy writes names the check cannot spell out in the folder (below it, for a folder it cannot spell out), into the folder a link of such a name leads to
     if ((reach === ENTRIES || reach === NAMES) && options.destination === true) for (const target of [...targets, ...inBases]) this.writtenInto.add(target);
-    for (const target of walks || reach !== undefined ? this.walkedTargets(targets) : targets) if (!this.resolveTarget(target, walks, reach)) return;
+    for (const target of walks || reach !== undefined ? this.walkedTargets(targets, reach) : targets) if (!this.resolveTarget(target, walks, reach)) return;
     const named = (folder: string): void => {
       this.destinationOnly.set(folder, (this.destinationOnly.get(folder) ?? true) && options.destination === true);
     };
@@ -3831,7 +4005,7 @@ class TextScan {
   }
 
   private variable(name: string): string | undefined {
-    if (!this.environment.has(name)) this.environment.set(name, environmentValue(name));
+    if (!this.environment.has(name)) this.environment.set(name, environmentValue(this.inheritedEnvironment, name));
     return this.environment.get(name);
   }
 
@@ -4135,10 +4309,10 @@ function pathSpelling(text: string): string {
   return text.replace(PROVIDER_PREFIX, '').replace(PROC_ROOT, '/');
 }
 
-/** The value of an environment variable of this process, looked up as Windows does (any case) on win32. */
-function environmentValue(name: string): string | undefined {
-  const key = envSpellings(process.env, name, process.platform)[0];
-  const value = key === undefined ? undefined : process.env[key];
+/** The value of a variable of `environment`, looked up as Windows does (any case) on win32. */
+function environmentValue(environment: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
+  const key = envSpellings(environment, name, process.platform)[0];
+  const value = key === undefined ? undefined : environment[key];
   return value === '' ? undefined : value;
 }
 
@@ -4163,14 +4337,16 @@ const DRIVE_FIXED = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/])/;
 
 /**
  * A shell word against folder `base`, the folder its program runs in, as the kernel opens it. On win32 a word rooted without a
- * drive is on `base`'s drive, and a `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` one also on drive C:, as Git Bash's programs and WSL
- * place it; any other as the file tools resolve it. Elsewhere as written, with no `file:` URL or `@` read as the file tools read
+ * drive is on `base`'s drive, and a `/cygdrive/c/x` or `/mnt/c/x` one also on drive C:, as Cygwin's programs and WSL place it,
+ * and with `letterDrive` a `/c/x` one, as Git Bash's do; any other as the file tools resolve it. Elsewhere as written, with no `file:` URL or `@` read as the file tools read
  * them, and a word holding `..` keeps it, for the classifier to walk through the links before it (`ControlIndex.forms`).
  */
-function shellTargets(word: string, base: string): string[] {
+function shellTargets(word: string, base: string, letterDrive = true): string[] {
   if (process.platform === 'win32') {
     if (!DRIVELESS_ROOT.test(word)) return [resolveToCwd(word, base)];
-    return [...new Set([path.win32.resolve(path.win32.parse(base).root, word), ...posixDrivePath(word)])];
+    // `/c/x` names drive C: only to an msys2 runtime whose cygdrive prefix is `/`, never to a program given it as written
+    const drives = letterDrive || !/^\/[A-Za-z](?:\/|$)/.test(word) ? posixDrivePath(word) : [];
+    return [...new Set([path.win32.resolve(path.win32.parse(base).root, word), ...drives])];
   }
   if (!word.split('/').includes('..')) return [path.resolve(base, word)];
   return [path.isAbsolute(word) ? word : `${base.replace(/\/+$/, '')}/${word}`];

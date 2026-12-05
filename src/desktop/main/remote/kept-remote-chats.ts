@@ -1,4 +1,6 @@
 // What a host's attach does with each chat remote-state.json kept for it (docs/invariants.md "Remote daemon and wire").
+import type { ChatPermissions } from '../../core-protocol';
+import type { CoreClient } from '../core-client';
 import type { RemoteChatRecord } from './remote-state';
 
 export interface KeptChatProjects {
@@ -64,4 +66,43 @@ export async function reopenKeptChat(record: Pick<RemoteChatRecord, 'panelToken'
   if (!rejoin && record.sessionId === undefined) return open.restore();
   if (await open.join(rejoin ? record.panelToken : undefined, record.sessionId)) return;
   await open.restoreJoining();
+}
+
+export interface KeptNewChatStart {
+  readonly client: Pick<CoreClient, 'restoreChat' | 'restoreRelayed' | 'startInWorktree' | 'startRelayedInWorktree'>;
+  readonly view: Parameters<CoreClient['restoreChat']>[0] & { readonly isDisposed: boolean };
+  // the project the chat's view opened in
+  readonly projectKey: string | undefined;
+  // the chat worktree its record names, and New Chat in This Worktree's target for it while main lists that worktree live
+  readonly worktreeId: string | undefined;
+  readonly liveWorktree: { readonly projectKey: string; readonly worktreeId: string } | undefined;
+  // what its ended core published for it
+  readonly permissions: ChatPermissions | undefined;
+  // main relays the view already: a rejoin core refused
+  readonly relayed: boolean;
+  readonly log: (line: string) => void;
+}
+
+/**
+ * A kept new chat starts again where it worked, since what it holds was typed there (docs/invariants.md "Desktop host", held
+ * messages): in its chat worktree while main lists it live in the chat's project, else in its project.
+ */
+export async function startKeptNewChat(start: KeptNewChatStart): Promise<void> {
+  const { client, view, projectKey, worktreeId, liveWorktree, permissions, relayed, log } = start;
+  if (projectKey !== undefined && liveWorktree?.projectKey === projectKey) {
+    try {
+      if (relayed) await client.startRelayedInWorktree(view.panelId, projectKey, liveWorktree.worktreeId, permissions);
+      else await client.startInWorktree(view, projectKey, liveWorktree.worktreeId, permissions);
+      return;
+    } catch (err) {
+      if (view.isDisposed) return;
+      // the start relayed the view either way
+      log(`[remote] a new chat could not start again in its worktree ${liveWorktree.worktreeId}, so it opens in its project: ${err instanceof Error ? err.message : String(err)}`);
+      await client.restoreRelayed(view.panelId, permissions, projectKey);
+      return;
+    }
+  }
+  if (worktreeId !== undefined) log(`[remote] the worktree ${worktreeId} of a new chat is gone, so it opens in its project`);
+  if (relayed) await client.restoreRelayed(view.panelId, permissions, projectKey);
+  else await client.restoreChat(view, projectKey, permissions);
 }

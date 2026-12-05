@@ -275,6 +275,11 @@ export class CoreClient implements Disposable {
     return this.request('chats.whenSetUp', { viewId });
   }
 
+  /** Only for a core whose connection lists SESSION_FILE_EXISTS_FEATURE (held-delivery.ts). */
+  sessionFileExists(viewId: string, sessionId: string): Promise<boolean> {
+    return this.request('chats.sessionFileExists', { viewId, sessionId });
+  }
+
   setWorktreeOptIn(panelId: string, startRef: string, bringChanges: boolean): Promise<void> {
     return this.request('chats.setWorktreeOptIn', { panelId, startRef, bringChanges });
   }

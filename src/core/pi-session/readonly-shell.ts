@@ -581,6 +581,8 @@ const ARGUMENT_ROLES: ReadonlyMap<string, CommandRoles> = new Map<string, Comman
   ['tr', { operands: 'data', stdin: 'data' }],
   // bash's `type` names what a command name runs and opens nothing
   ['type', { operands: 'data', dialect: 'bash' }],
+  // bash's `pwd` prints the folder it is in and opens nothing; PowerShell's is Get-Location
+  ['pwd', { operands: 'data', dialect: 'bash', stdin: 'data', options: optionTable([FLAG, '-L -P']) }],
   ['tee', PATHS_FROM_STDIN],
   ...['cat', 'head', 'tail', 'wc', 'nl', 'tac'].map((name): [string, CommandRoles] => [name, { ...PATHS_FROM_STDIN, shallow: true }]),
   ...['ls', 'dir', 'vdir', 'stat', 'file', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'ln', 'diff', 'cmp', 'du', 'tree', 'readlink', 'realpath'].map((name): [string, CommandRoles] => [name, PATHS_ONLY]),
