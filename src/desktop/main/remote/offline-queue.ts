@@ -243,7 +243,8 @@ export class OfflineQueue {
   /**
    * Hands the page's waiting messages to send, in order, as the page itself posts them: the first as a send unless the
    * chat's turn still runs, the rest queued behind it; one flushTarget refuses becomes not-sent unsent. shown: the chat the
-   * page shows now; storedNothing: those of redirectable's sessions the host confirmed have no file.
+   * page shows now; storedNothing: those of redirectable's sessions the host confirmed have no file. A send that throws
+   * handed nothing: that message and every one after it become not-sent unsent, and the error is thrown on.
    */
   flush(panelToken: string, busy: boolean, send: (message: QueuedSend) => void, shown?: ShownChat, storedNothing: ReadonlySet<string> = CONFIRMED_NONE): void {
     const panel = this.panels.get(panelToken);
@@ -253,15 +254,32 @@ export class OfflineQueue {
     const targets = waiting.map((entry) => ({ entry, sessionId: flushTarget(entry, shown, this.typedOver.get(entry.id), storedNothing) }));
     for (const entry of waiting) this.typedOver.delete(entry.id);
     const sending = targets.flatMap(({ entry, sessionId }) => (sessionId === undefined ? [] : [{ entry, sessionId }]));
-    if (sending.length > 0) {
-      const delivered = this.delivered.get(panelToken) ?? { authority: panel.authority, entries: [] };
-      this.delivered.set(panelToken, delivered);
-      sending.forEach(({ entry, sessionId }, index) => {
-        delivered.entries.push({ entry, text: textOf(entry.content), at: this.now(), paused: false });
+    const handed = new Set<OfflineEntry>();
+    try {
+      for (const [index, { entry, sessionId }] of sending.entries()) {
         send({ type: index === 0 && !busy ? 'sendMessage' : 'queueMessage', content: typeof entry.content === 'string' ? entry.content : [...entry.content], sessionId });
-      });
+        handed.add(entry);
+        const delivered = this.delivered.get(panelToken) ?? { authority: panel.authority, entries: [] };
+        this.delivered.set(panelToken, delivered);
+        delivered.entries.push({ entry, text: textOf(entry.content), at: this.now(), paused: false });
+      }
+    } finally {
+      this.notSent(panelToken, panel.authority, waiting.filter((entry) => !handed.has(entry)));
     }
-    this.notSent(panelToken, panel.authority, targets.flatMap(({ entry, sessionId }) => (sessionId === undefined ? [entry] : [])));
+  }
+
+  /**
+   * The page's flush failed with its host connected, which no later flush follows before a reconnect or a reopen: its waiting
+   * messages become not-sent unsent, and its sends no longer wait behind them.
+   */
+  flushFailed(panelToken: string): void {
+    const panel = this.panels.get(panelToken);
+    const waiting = panel?.entries.filter((entry) => entry.status === 'queued') ?? [];
+    if (!panel || waiting.length === 0) return;
+    for (const entry of waiting) this.typedOver.delete(entry.id);
+    const kept = panel.entries.filter((entry) => entry.status !== 'queued');
+    this.panels.set(panelToken, { ...panel, entries: kept });
+    this.notSent(panelToken, panel.authority, waiting);
   }
 
   /** Whether the page has flushed messages core has not answered, so its next verdicts are worth reading. */
@@ -390,6 +408,8 @@ export interface HeldFlushesDeps<V> {
   readonly storedNothing: (view: V, sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
   // hands the page's waiting messages to its relay for the chat it shows (OfflineQueue.flush)
   readonly flush: (view: V, shown: ShownChat | undefined, storedNothing: ReadonlySet<string>) => void;
+  // the page's waiting messages become not-sent (OfflineQueue.flushFailed)
+  readonly failed: (view: V) => void;
   // runs elapsed after ms unless the returned cancel ran first
   readonly wait: (ms: number, elapsed: () => void) => () => void;
   readonly report: (err: unknown) => void;
@@ -406,7 +426,7 @@ interface Flushing {
 
 /**
  * When each remote chat page's held messages flush, and the chat main read they go to: docs/invariants.md "Desktop host", held
- * messages. From a flush's start until it hands them over, the page's own sends wait behind them.
+ * messages. From a flush's start until it hands them over or fails, the page's own sends wait behind them.
  */
 export class HeldFlushes<V extends object> {
   private readonly deps: HeldFlushesDeps<V>;
@@ -452,9 +472,16 @@ export class HeldFlushes<V extends object> {
     this.proceed(view, flushing);
   }
 
-  /** The flush cannot go on (its set-up failed, the host went away): its messages wait for the next one. */
+  /** The flush cannot go on yet (the host went away, the chat's core is not up): its messages wait for the next one. */
   abandon(view: V, ticket: number): void {
     if (this.flushing.get(view)?.ticket === ticket) this.stop(view);
+  }
+
+  /** The flush failed with its host connected and its core up: its messages become not-sent and the page's sends go on. */
+  fail(view: V, ticket: number): void {
+    if (this.flushing.get(view)?.ticket !== ticket) return;
+    this.stop(view);
+    this.deps.failed(view);
   }
 
   /** The page's own sends wait behind its held messages. */

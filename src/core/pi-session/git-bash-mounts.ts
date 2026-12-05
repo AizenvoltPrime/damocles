@@ -4,9 +4,9 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { PathNamespace } from '../canonical-path';
+import { msysRuntimeFolder } from '../msys-runtime';
 
 const win32 = path.win32;
-const RUNTIME = 'msys-2.0.dll';
 // The tables parsed, by their files' text; cleared whole when full.
 const MAX_TABLES = 16;
 // The fstab options msys2-runtime knows (mount.cc `oopts`); a line with any other is skipped.
@@ -79,12 +79,7 @@ const tables = new Map<string, GitBashMounts>();
  * write them, and a table is kept only by the text it was parsed from.
  */
 export async function gitBashMounts(bash: string): Promise<GitBashMounts | GitBashUnreadable> {
-  let runtime = await runtimeFolder(bash);
-  if (runtime === undefined) {
-    const text = await readText(`${bash.replace(/\.exe$/i, '')}.shim`);
-    const target = typeof text === 'string' ? shimTarget(text) : undefined;
-    if (target !== undefined) runtime = await runtimeFolder(target);
-  }
+  const runtime = await msysRuntimeFolder(bash);
   if (runtime === undefined) return DEFAULT_MOUNTS;
   // the runtime's own folder as GetFinalPathNameByHandleW gives it, two folders up (mm/cygheap.cc `init_installation_root`)
   const root = win32.dirname(win32.dirname(await fs.realpath(runtime)));
@@ -102,21 +97,6 @@ export async function gitBashMounts(bash: string): Promise<GitBashMounts | GitBa
   const table = mountTable(root, texts[0]!, texts[1]!);
   tables.set(key, table);
   return table;
-}
-
-/** The folder holding the msys2 runtime `program` loads: its own, or for Git's `bin\bash.exe` wrapper the `usr\bin` beside it. */
-async function runtimeFolder(program: string): Promise<string | undefined> {
-  const folder = win32.dirname(program);
-  for (const candidate of [folder, win32.join(win32.dirname(folder), 'usr', 'bin')]) {
-    if (await fs.stat(win32.join(candidate, RUNTIME)).then((stat) => stat.isFile(), () => false)) return candidate;
-  }
-  return undefined;
-}
-
-/** The absolute `path` a Scoop shim's `.shim` text names, as the shim reads it. */
-function shimTarget(text: string): string | undefined {
-  const named = /^[ \t]*path[ \t]*=[ \t]*(.*?)[ \t]*\r?$/m.exec(text)?.[1]?.replace(/^"(.*)"$/, '$1');
-  return named !== undefined && win32.isAbsolute(named) ? named : undefined;
 }
 
 /**

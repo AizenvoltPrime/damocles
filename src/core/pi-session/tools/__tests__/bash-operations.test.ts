@@ -1,11 +1,11 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 // The REAL pi operations, because the point of these cases is parity with the implementation replaced.
 import { createBashToolDefinition, createLocalBashOperations, getShellConfig, type BashOperations, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { PiCodingAgentModule } from '../../pi-loader';
-import { createBashTool, createTrackedBashOperations } from '../bash-tool';
+import { COMMAND_TOO_LONG, createBashTool, createTrackedBashOperations } from '../bash-tool';
 import { createShellJob, killProcessTree } from '../process-tree';
 import { spawn } from 'child_process';
 import { setInterval as timersSetInterval } from 'node:timers';
@@ -71,7 +71,7 @@ interface RunResult {
 async function run(
   ops: BashOperations,
   command: string,
-  options: { cwd?: string; timeout?: number; signal?: AbortSignal; abortAfterMs?: number; abortOnFirstOutput?: boolean } = {},
+  options: { cwd?: string; timeout?: number; signal?: AbortSignal; abortAfterMs?: number; abortOnFirstOutput?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<RunResult> {
   let output = '';
   const controller = new AbortController();
@@ -87,7 +87,7 @@ async function run(
       },
       ...(signal ? { signal } : {}),
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-      env: process.env,
+      env: options.env ?? process.env,
     });
     return { exitCode: result.exitCode, output, error: undefined };
   } catch (error) {
@@ -289,6 +289,60 @@ describe('process lifetime wiring', () => {
     expect(jobState.disposed).toBe(1);
     kill.mockRestore();
   }, 15_000);
+});
+
+/**
+ * The permission gate judges the command's text, so bash must run exactly that text. Git Bash started from Windows builds
+ * its own argv from the command line (msys2-runtime `dcrt0.cc` `build_argv`), which globs, brace-expands, reads `@file`
+ * and splits at a newline in an argument left unquoted, and halves `\\` inside quotes.
+ */
+describe('the command reaches bash as written', () => {
+  const ops = createTrackedBashOperations(pi, () => ({}), undefined);
+  let dir = '';
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'damocles-argv-'));
+    for (const name of ['echo', 'echoB']) writeFileSync(join(dir, name), '');
+    writeFileSync(join(dir, 'payload'), '"echo INSERTED"');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('globs a wildcard only as bash globs it', async () => {
+    // bash expands the word to `echo echoB`; a runtime glob makes `echoB` bash's $0, so echo prints nothing
+    const result = await run(ops, 'echo*', { cwd: dir });
+    expect(result.output.trim()).toBe('echoB');
+  });
+
+  it('runs a leading @ as a command name, never as a file of arguments', async () => {
+    const result = await run(ops, '@payload', { cwd: dir });
+    expect(result.output).not.toContain('INSERTED');
+    expect(result.exitCode).toBe(127);
+  });
+
+  it('keeps a newline inside the command', async () => {
+    const result = await run(ops, ':\npwd', { cwd: dir });
+    expect(result.output).toContain(basename(dir));
+  });
+
+  it('keeps backslashes, quotes, braces and a tilde', async () => {
+    const command = `printf %s "$BASH_EXECUTION_STRING" # a\\\\b \\" {x,y} ~ 'q' @payload *`;
+    const result = await run(ops, command, { cwd: dir });
+    expect(result.output).toBe(command);
+  });
+
+  it('keeps them under MSYS=noglob too, which every program the command starts inherits', async () => {
+    const command = `printf %s "$BASH_EXECUTION_STRING" # a\\\\b \\" x"y 'q' '' "" @payload *`;
+    const result = await run(ops, command, { cwd: dir, env: { ...process.env, MSYS: 'noglob' } });
+    expect(result.output).toBe(command);
+  });
+
+  // Git Bash's glob cuts an argument past 8186 characters, which would run the start of the command alone.
+  it.runIf(process.platform === 'win32')('refuses a command longer than Git Bash passes whole, running none of it, and says what to do', async () => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(msys|lang|lc_all|lc_ctype)$/i.test(name)));
+    const result = await run(ops, `touch ran; : ${'y'.repeat(9000)}`, { cwd: dir, env });
+    expect(result.error).toBe(COMMAND_TOO_LONG);
+    expect(existsSync(join(dir, 'ran'))).toBe(false);
+  });
 });
 
 /**

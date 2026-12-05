@@ -720,6 +720,7 @@ class DesktopApp {
   private readonly heldDelivery = new HeldDelivery<DesktopPanel>({
     queue: () => this.offlineQueue,
     connection: (authority) => this.authorities?.connection(authority),
+    serving: (view) => this.clientOf(view) !== undefined,
     busy: (view) => {
       const state = this.activityOf(view)?.state;
       return state === 'running' || state === 'requires_action';

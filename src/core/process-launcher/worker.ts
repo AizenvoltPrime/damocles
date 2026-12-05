@@ -17,6 +17,7 @@ import {
   type ShellSessionJob,
 } from '../pi-session/tools/process-tree';
 import { LAUNCHER_WORKER_MARKER, MAX_UNACKED_BYTES, type LauncherEvent, type LauncherRequest, type LauncherWorkerData, type ReapTarget, type SpawnErrorInfo } from './protocol';
+import { msysArguments } from './msys-command-line';
 import { adoptSpawnLock, withSpawnLock } from './spawn-lock';
 
 export type SpawnFunction = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -48,6 +49,15 @@ function errorInfo(err: unknown): SpawnErrorInfo {
     ...(typeof errno === 'number' ? { errno } : {}),
     ...(syscall !== undefined ? { syscall } : {}),
     ...(path !== undefined ? { path } : {}),
+  };
+}
+
+/** A start of an msys2 program, whose command line it splits itself; msys2-runtime's `build_argv` strips argv[0]'s quotes. */
+function msysStart(file: string, args: readonly string[], options: SpawnOptions): { command: string; args: string[]; options: SpawnOptions } {
+  return {
+    command: file,
+    args: msysArguments(args, options.env ?? process.env),
+    options: { ...options, argv0: `"${file}"`, windowsVerbatimArguments: true },
   };
 }
 
@@ -98,6 +108,7 @@ export function createLauncherHost(deps: LauncherHostDeps): (request: LauncherRe
         stdio: [...(spec.stdio ?? ['pipe', 'pipe', 'pipe'])],
       };
       let start = { command: spec.file, args: [...spec.args], options };
+      if (spec.msysRuntime && process.platform === 'win32') start = msysStart(spec.file, spec.args, options);
       if (spec.crossSpawn) {
         // A worker thread cannot chdir, so cross-spawn would look up a relative path against the process's folder.
         const file = spec.cwd !== undefined && /[\\/]/.test(spec.file) && !path.isAbsolute(spec.file) ? path.resolve(spec.cwd, spec.file) : spec.file;

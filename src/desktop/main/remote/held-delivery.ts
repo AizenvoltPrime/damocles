@@ -23,6 +23,8 @@ export interface HeldDeliveryDeps<V extends HeldPage> {
   readonly queue: () => OfflineQueue | undefined;
   // the features of the authority's usable connection; undefined while it has none
   readonly connection: (authority: string) => { readonly features: readonly string[] } | undefined;
+  // the chat's core is up; false while it is halted, restarts or attaches, after which its chats' reopening flushes again
+  readonly serving: (view: V) => boolean;
   // the chat's turn runs, so a flushed message queues behind it
   readonly busy: (view: V) => boolean;
   // settles once the chat is set up on its core: its restore, then core's own set-up
@@ -47,6 +49,9 @@ export class HeldDelivery<V extends HeldPage> {
       redirectable: (view, shown) => (view.panelToken === undefined ? [] : deps.queue()?.redirectable(view.panelToken, shown) ?? []),
       storedNothing: (view, sessionIds) => this.storedNothing(view, sessionIds),
       flush: (view, shown, storedNothing) => this.hand(view, shown, storedNothing),
+      failed: (view) => {
+        if (view.panelToken !== undefined) deps.queue()?.flushFailed(view.panelToken);
+      },
       wait: deps.wait,
       report: deps.report,
     });
@@ -60,18 +65,23 @@ export class HeldDelivery<V extends HeldPage> {
     return this.deps.connection(view.authority) === undefined || this.flushes.holdsSends(view) || queue.waits(token);
   }
 
-  /** The page's held messages flush once its chat is set up on its core; its own sends wait behind them meanwhile. */
+  /**
+   * The page's held messages flush once its chat is set up on its core; its own sends wait behind them meanwhile. A set-up
+   * that fails with the host connected and its core up makes them not-sent, since nothing flushes them before a reconnect.
+   */
   flush(view: V): void {
     const ticket = this.flushes.begin(view);
-    this.deps.setUp(view)
-      .then(() => {
+    this.deps.setUp(view).then(
+      () => {
         if (view.isDisposed || !this.deps.connection(view.authority)) this.flushes.abandon(view, ticket);
         else this.flushes.setUp(view, ticket);
-      })
-      .catch((err: unknown) => {
-        this.flushes.abandon(view, ticket);
+      },
+      (err: unknown) => {
         this.deps.report(err);
-      });
+        if (view.isDisposed || !this.deps.connection(view.authority) || !this.deps.serving(view)) this.flushes.abandon(view, ticket);
+        else this.flushes.fail(view, ticket);
+      },
+    ).catch(this.deps.report);
   }
 
   // a host from before chats.sessionFileExists confirms nothing, so no held message goes elsewhere than it was typed for
@@ -85,6 +95,10 @@ export class HeldDelivery<V extends HeldPage> {
     const token = view.panelToken;
     const queue = this.deps.queue();
     if (!queue || token === undefined || view.isDisposed || view.offline || !this.deps.connection(view.authority)) return;
-    queue.flush(token, this.deps.busy(view), (message) => view.deliver(message), shown, storedNothing);
+    try {
+      queue.flush(token, this.deps.busy(view), (message) => view.deliver(message), shown, storedNothing);
+    } catch (err) {
+      this.deps.report(err);
+    }
   }
 }

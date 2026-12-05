@@ -1,7 +1,8 @@
 import type { McpServerConfig, McpServerErrorInfo } from '../../../shared/types/mcp';
 import { initPiLoader } from '../pi-loader';
-import { processLauncher } from '../../process-launcher';
+import { isCommandLineTooLong, processLauncher } from '../../process-launcher';
 import { findBash } from '../../system-tools';
+import { loadsMsysRuntime } from '../../msys-runtime';
 import { interpolateEnvVars } from './utils';
 
 /** pi runs config commands with a 10 s timeout (`resolve-config-value.ts`). */
@@ -95,7 +96,7 @@ interface CaptureResult {
 function capture(
   file: string,
   args: readonly string[],
-  options: { shell: boolean; input?: string; timeoutMs: number; signal?: AbortSignal },
+  options: { shell: boolean; msysRuntime?: boolean; input?: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<CaptureResult> {
   return new Promise((resolve) => {
     if (options.signal?.aborted) {
@@ -106,6 +107,7 @@ function capture(
       file,
       args,
       shell: options.shell,
+      ...(options.msysRuntime ? { msysRuntime: true } : {}),
       // POSIX gets its own process group so a timeout can kill the command's children too.
       detached: process.platform !== 'win32',
       stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
@@ -141,7 +143,8 @@ function capture(
     });
     if (options.input !== undefined) child.end(options.input);
     // Windows refuses a .cmd or .bat shell with shell: false (EINVAL), and a missing one is ENOENT: both are a shell that cannot start.
-    child.pid.catch(() => finish({ started: false, value: undefined }));
+    // A command too long for the shell's command line is no reason to run it in another shell.
+    child.pid.catch((err: unknown) => finish({ started: isCommandLineTooLong(err), value: undefined }));
     Promise.all([child.exited, child.closed]).then(([{ code }]) => {
       if (code !== 0) {
         finish({ started: true, value: undefined });
@@ -175,6 +178,7 @@ export async function runConfigCommand(
       const result = await capture(shellConfig.shell, fromStdin ? shellConfig.args : [...shellConfig.args, command], {
         ...base,
         shell: false,
+        msysRuntime: await loadsMsysRuntime(shellConfig.shell),
         ...(fromStdin ? { input: command } : {}),
       });
       if (result.started) return result.value;

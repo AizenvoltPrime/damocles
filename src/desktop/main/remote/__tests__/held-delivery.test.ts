@@ -32,7 +32,10 @@ async function deliveryOn(features: readonly string[] = [SESSION_FILE_EXISTS_FEA
   const state = await RemoteState.open(fs.mkdtempSync(path.join(userData, 'run-')), () => undefined);
   const queue = new OfflineQueue({ stored: state.offlineQueue(), save: (token, panel) => state.setOfflineQueue(token, panel), canSave: () => true, changed: () => undefined, newId: () => randomUUID(), report: () => undefined });
   let connected = false;
+  let serving = true;
   let busy = false;
+  // the relay throws on this message's text
+  let refused: string | undefined;
   const setUps: Array<{ readonly resolve: () => void; readonly reject: (err: Error) => void }> = [];
   const waits: Array<{ readonly ms: number; readonly elapsed: () => void; cancelled: boolean }> = [];
   // the sessions with a file on the host, and each one main asked about
@@ -42,6 +45,7 @@ async function deliveryOn(features: readonly string[] = [SESSION_FILE_EXISTS_FEA
   const delivery = new HeldDelivery<Page>({
     queue: () => queue,
     connection: () => (connected ? { features } : undefined),
+    serving: () => serving,
     busy: () => busy,
     setUp: () => new Promise((resolve, reject) => setUps.push({ resolve, reject })),
     sessionFileExists: async (_view, sessionId) => {
@@ -60,6 +64,7 @@ async function deliveryOn(features: readonly string[] = [SESSION_FILE_EXISTS_FEA
   // the page's send as main's relay takes it: held in main, else on to core
   const post = (page: Page, message: QueuedSend): 'held' | 'relayed' => {
     if (delivery.holds(page) && queue.hold(page.authority, TOKEN, message, delivery.flushes.chat(page)) === 'held') return 'held';
+    if (message.content === refused) throw new Error('the relay could not post it');
     page.relayed.push(message);
     return 'relayed';
   };
@@ -82,6 +87,12 @@ async function deliveryOn(features: readonly string[] = [SESSION_FILE_EXISTS_FEA
     queue, delivery, setUps, waits, files, asked, reported, post, page, core, send,
     connect: (up = true) => {
       connected = up;
+    },
+    serve: (up = true) => {
+      serving = up;
+    },
+    refuse: (text: string) => {
+      refused = text;
     },
     running: (runs = true) => {
       busy = runs;
@@ -121,20 +132,87 @@ describe('HeldDelivery', () => {
     expect(post(view, send('after the flush', 'conv-1'))).toBe('relayed');
   });
 
-  it('keeps holding a page\'s sends behind held messages whose flush failed on a live connection, for the next flush', async () => {
-    const { connect, page, post, send, delivery, setUps, reported } = await deliveryOn();
+  // nothing flushes again until a reconnect or a reopen, so a message left waiting would hold every later send with it
+  it('makes held messages not-sent when their chat\'s set-up fails on a live connection and core, and sends what the page types next straight to core', async () => {
+    const { connect, page, post, send, delivery, setUps, reported, queue } = await deliveryOn();
     const view = page();
     post(view, send('typed while away', 'conv-1'));
     connect();
     delivery.flush(view);
+    expect(post(view, send('typed while the chat set up', 'conv-1'))).toBe('held');
     setUps[0]!.reject(new Error('the chat could not be set up'));
     await settle();
     expect(reported).toHaveLength(1);
-    expect(post(view, send('typed after the failure', 'conv-1'))).toBe('held');
+    expect(view.relayed).toEqual([]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['typed while away', 'notSent'], ['typed while the chat set up', 'notSent']]);
+    expect(delivery.flushes.holdsSends(view)).toBe(false);
+    expect(post(view, send('typed after the failure', 'conv-1'))).toBe('relayed');
+    expect(queue.waiting(AUTHORITY)).toEqual([]);
+  });
+
+  // a halted or restarting core and a drop each flush again once the chats reopen or the host is back
+  it('keeps held messages waiting when their chat\'s set-up fails because its core is not up or its host went away, for the next flush', async () => {
+    for (const gone of ['core', 'away'] as const) {
+      const { connect, serve, page, post, send, delivery, setUps, reported, queue } = await deliveryOn();
+      const view = page();
+      post(view, send('typed while away', 'conv-1'));
+      connect();
+      delivery.flush(view);
+      if (gone === 'core') serve(false);
+      else connect(false);
+      setUps[0]!.reject(new Error('the core ended'));
+      await settle();
+      expect(reported).toHaveLength(1);
+      expect(queue.queued(TOKEN).map((message) => message.status)).toEqual(['queued']);
+      connect();
+      serve();
+      expect(post(view, send('typed after the failure', 'conv-1'))).toBe('held');
+      delivery.flush(view);
+      setUps[1]!.resolve();
+      await settle();
+      expect(sent(view)).toEqual([['sendMessage', 'typed while away', 'conv-1'], ['queueMessage', 'typed after the failure', 'conv-1']]);
+    }
+  });
+
+  // a reconnect began a new flush before the first one's set-up failed, or the core ended first and closed its requests
+  it('lets a set-up failure of an earlier flush, or of one the ended core stopped, change nothing', async () => {
+    for (const before of ['reconnect', 'coreEnded'] as const) {
+      const { connect, page, post, send, delivery, setUps, queue } = await deliveryOn();
+      const view = page();
+      post(view, send('typed while away', 'conv-1'));
+      connect();
+      delivery.flush(view);
+      if (before === 'reconnect') delivery.flush(view);
+      else delivery.flushes.coreEnded(view);
+      setUps[0]!.reject(new Error('the core ended'));
+      await settle();
+      expect(queue.queued(TOKEN).map((message) => message.status)).toEqual(['queued']);
+      expect(post(view, send('typed after the failure', 'conv-1'))).toBe('held');
+      if (before === 'coreEnded') delivery.flush(view);
+      setUps[1]!.resolve();
+      await settle();
+      expect(sent(view)).toEqual([['sendMessage', 'typed while away', 'conv-1'], ['queueMessage', 'typed after the failure', 'conv-1']]);
+    }
+  });
+
+  // nothing after a message the relay refused may overtake it, and what the relay took is never also not-sent
+  it('makes the message the relay throws on and every one after it not-sent, keeps what went before awaiting core, and reports it', async () => {
+    const { connect, refuse, page, post, send, delivery, setUps, reported, queue } = await deliveryOn();
+    const view = page();
+    post(view, send('first', 'conv-1'));
+    post(view, send('second', 'conv-1'));
+    post(view, send('third', 'conv-1'));
+    connect();
+    refuse('second');
     delivery.flush(view);
-    setUps[1]!.resolve();
+    setUps[0]!.resolve();
     await settle();
-    expect(sent(view)).toEqual([['sendMessage', 'typed while away', 'conv-1'], ['queueMessage', 'typed after the failure', 'conv-1']]);
+    expect(sent(view)).toEqual([['sendMessage', 'first', 'conv-1']]);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['second', 'notSent'], ['third', 'notSent']]);
+    expect(queue.fromCore(TOKEN, { type: 'userMessage', content: 'first' })).toBe(false);
+    expect(queue.awaitsVerdict(TOKEN)).toBe(false);
+    expect(reported).toHaveLength(1);
+    expect(post(view, send('after the failure', 'conv-1'))).toBe('relayed');
   });
 
   it('queues every flushed message behind the chat\'s running turn', async () => {

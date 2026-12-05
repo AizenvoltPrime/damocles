@@ -19,6 +19,8 @@ export interface SpawnSpec {
   readonly detached?: boolean;
   readonly windowsHide?: boolean;
   readonly windowsVerbatimArguments?: boolean;
+  // on Windows the file loads the msys2 runtime, which builds its argv from the command line itself (dcrt0.cc `build_argv`), so every argument goes quoted as it reads one under the child's MSYS, and an argument its glob would cut short fails the start with E2BIG
+  readonly msysRuntime?: boolean;
   // as cross-spawn starts it: on Windows the file is found through PATH and PATHEXT, and a .cmd or .bat runs through cmd.exe
   readonly crossSpawn?: boolean;
   // stdin, stdout, stderr; each is 'pipe' when left out

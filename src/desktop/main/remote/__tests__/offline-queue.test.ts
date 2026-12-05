@@ -75,6 +75,45 @@ describe('OfflineQueue', () => {
     expect(flushAll(queue, true).map((message) => message.type)).toEqual(['queueMessage', 'queueMessage']);
   });
 
+  it('makes the message whose send throws and every one after it not-sent, keeps the ones before awaiting core, and throws on', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    const { queue } = await queueOn(state);
+    for (const text of ['a', 'b', 'c']) queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: text, sessionId: 'conv-1' });
+    const sent: unknown[] = [];
+    const refused = new Error('the relay could not post it');
+    expect(() => queue.flush(TOKEN, false, (message) => {
+      if (message.content === 'b') throw refused;
+      sent.push(message.content);
+    })).toThrow(refused);
+    expect(sent).toEqual(['a']);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['b', 'notSent'], ['c', 'notSent']]);
+    expect(queue.fromCore(TOKEN, { type: 'promptReturned', content: [{ type: 'text', text: 'b' }], reason: 'conversationChanged' })).toBe(false);
+    expect(queue.fromCore(TOKEN, { type: 'userMessage', content: 'a' })).toBe(false);
+    expect(queue.awaitsVerdict(TOKEN)).toBe(false);
+    await state.flush();
+    const relaunched = await queueOn(await RemoteState.open(userData, () => undefined));
+    expect(relaunched.queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['b', 'notSent'], ['c', 'notSent']]);
+  });
+
+  // a flush whose chat could not be set up while its host stayed connected: nothing would flush them before a reconnect
+  it('makes every waiting message not-sent, text and images kept, when the page\'s flush failed', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    const { queue, changed } = await queueOn(state);
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'a', sessionId: 'conv-1' });
+    queue.hold(AUTHORITY, TOKEN, { type: 'queueMessage', content: [{ type: 'text', text: 'b' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBOR' } }], sessionId: null }, shown(PROJECT, 'new', false, { attach: {} }));
+    changed.length = 0;
+    queue.flushFailed(TOKEN);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.imageCount, message.status])).toEqual([['a', 0, 'notSent'], ['b', 1, 'notSent']]);
+    expect(changed).toEqual([TOKEN]);
+    expect(queue.waits(TOKEN)).toBe(false);
+    expect(queue.waiting(AUTHORITY)).toEqual([]);
+    queue.flushFailed(TOKEN);
+    expect(changed).toEqual([TOKEN]);
+    await state.flush();
+    const relaunched = await queueOn(await RemoteState.open(userData, () => undefined));
+    expect(relaunched.queue.queued(TOKEN).map((message) => message.status)).toEqual(['notSent', 'notSent']);
+  });
+
   it('keeps held messages in remote-state.json across a relaunch, without the page\'s other fields', async () => {
     const state = await RemoteState.open(userData, () => undefined);
     const { queue } = await queueOn(state);
@@ -511,6 +550,7 @@ describe('HeldFlushes', () => {
       redirectable: (page, chat) => queue.redirectable(page.token, chat),
       storedNothing: (_page, sessionIds) => new Promise((resolve, reject) => asked.push({ sessionIds, answer: resolve, fail: reject })),
       flush: (page, chat, storedNothing) => queue.flush(page.token, false, (message) => sent.push(message), chat, storedNothing),
+      failed: (page) => queue.flushFailed(page.token),
       wait: (ms, elapsed) => {
         const wait = { ms, elapsed, cancelled: false };
         waits.push(wait);
@@ -728,5 +768,39 @@ describe('HeldFlushes', () => {
     expect(flushes.holdsSends(view)).toBe(false);
     waits[0]!.elapsed();
     expect(sent).toEqual([]);
+  });
+
+  it('makes what the latest flush held not-sent when it fails, ending its wait, and lets an earlier flush\'s failure change nothing', async () => {
+    const { flushes, view, waits, asked, queue, ready, started, heldInNewChat, sent } = await flushesOn();
+    heldInNewChat();
+    const earlier = flushes.begin(view);
+    const latest = flushes.begin(view);
+    ready();
+    flushes.setUp(view, latest);
+    started();
+    flushes.fail(view, earlier);
+    expect(flushes.holdsSends(view)).toBe(true);
+    expect(queue.waits(TOKEN)).toBe(true);
+    flushes.fail(view, latest);
+    expect(flushes.holdsSends(view)).toBe(false);
+    expect(waits[0]!.cancelled).toBe(true);
+    expect(queue.queued(TOKEN).map((message) => [message.text, message.status])).toEqual([['first', 'notSent'], ['second', 'notSent']]);
+    expect(queue.waiting(AUTHORITY)).toEqual([]);
+    asked[0]!.answer(new Set(['old-core-new-chat']));
+    waits[0]!.elapsed();
+    await settle();
+    expect(sent).toEqual([]);
+    expect(queue.queued(TOKEN).map((message) => message.status)).toEqual(['notSent', 'notSent']);
+  });
+
+  it('lets a failure after the hand-over change nothing, so a message handed to core is never also not-sent', async () => {
+    const { flushes, view, queue, sent } = await flushesOn();
+    queue.hold(AUTHORITY, TOKEN, { type: 'sendMessage', content: 'stored', sessionId: 'conv-1' }, shown(PROJECT, 'conv-1', true));
+    const ticket = flushes.begin(view);
+    flushes.setUp(view, ticket);
+    flushes.fail(view, ticket);
+    expect(sent).toHaveLength(1);
+    expect(queue.queued(TOKEN)).toEqual([]);
+    expect(queue.awaitsVerdict(TOKEN)).toBe(true);
   });
 });

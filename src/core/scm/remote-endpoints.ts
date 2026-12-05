@@ -8,6 +8,7 @@ import type { RemoteEndpoint, RemoteLocation } from '../../shared/forge/bindings
 import { isSafeAlias } from '../../shared/ssh-alias';
 import { locationOf, parseRemoteUrl, usernameHintOf } from '../forge/remote-url';
 import { resolveGitExecutable } from '../git-executable';
+import { loadsMsysRuntime } from '../msys-runtime';
 import { runProcess } from '../process-launcher';
 import { findOnAbsolutePathAsync, resolveGitShell } from '../system-tools';
 import type { Remote } from './remotes';
@@ -138,7 +139,8 @@ function errorText(err: unknown): string {
 async function querySsh(alias: string, ssh: GitSsh, deps: RemoteEndpointsDeps): Promise<SshAnswer> {
   let output: Awaited<ReturnType<typeof runProcess>>;
   try {
-    output = await runProcess({ file: ssh.file, args: [...ssh.prefix, '-G', '--', alias], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }, { timeoutMs: SSH_QUERY_TIMEOUT_MS });
+    const msysRuntime = await loadsMsysRuntime(ssh.file);
+    output = await runProcess({ file: ssh.file, args: [...ssh.prefix, '-G', '--', alias], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(msysRuntime ? { msysRuntime } : {}) }, { timeoutMs: SSH_QUERY_TIMEOUT_MS });
   } catch (err) {
     deps.log(`[scm] ${ssh.label} -G ${alias} could not start (${errorText(err)}); the alias stays as written`);
     return undefined;

@@ -205,6 +205,25 @@ describe('git\'s ssh for an alias', () => {
       h.service.dispose();
     });
 
+    it('hands git\'s shell the command as git runs it, backslashes included', async () => {
+      const { h, repoId } = await opened('backslash-ssh-command', "v='a\\\\b'; [ ${#v} = 4 ] && printf 'hostname gitlab.com\\n'; :");
+      expect((await h.service.remoteEndpoints(repoId))[0]?.fetch).toMatchObject({ host: 'gitlab.com', aliasResolved: true });
+      h.service.dispose();
+    });
+
+    // Git Bash's glob cuts an argument past 8186 characters, which would run the start of the command alone.
+    it.runIf(process.platform === 'win32')('starts none of a core.sshCommand longer than Git Bash passes whole, and logs why', async () => {
+      vi.stubEnv('MSYS', undefined);
+      const marker = path.join(sandbox, 'long-ssh-command-ran').replace(/\\/g, '/');
+      const { h, repoId, log } = await opened('long-ssh-command', `touch '${marker}'; printf 'hostname gitlab.com\\n'; : ${'y'.repeat(9000)}`);
+      const fetch = (await h.service.remoteEndpoints(repoId))[0]?.fetch;
+      expect(fetch).toMatchObject({ host: 'gl-work' });
+      expect(fetch).not.toMatchObject({ aliasResolved: true });
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(log.join('\n')).toMatch(/core\.sshCommand -G gl-work could not start \(.*too long.*\); the alias stays as written/);
+      h.service.dispose();
+    });
+
     it('maps the remote to no server when the command rejects -G or prints no hostname line, and logs why', async () => {
       const rejecting = await opened('rejecting-ssh-command', 'exit 255; :');
       expect(await rejecting.h.service.remoteEndpoints(rejecting.repoId)).toEqual([{ remote: 'origin' }]);

@@ -276,6 +276,21 @@ describe('runConfigCommand', () => {
     await expect(runConfigCommand('echo "  padded  "', {})).resolves.toBe('padded');
     await expect(runConfigCommand('echo out; exit 1', {})).resolves.toBeUndefined();
   }, SPAWN_TEST_TIMEOUT_MS);
+
+  // Git Bash started from Windows would split an unquoted argument at the newline and run `:` alone.
+  it('runs the command as written, a newline included', async () => {
+    const pwd = await runConfigCommand('pwd', {});
+    expect(pwd).toBeTruthy();
+    await expect(runConfigCommand(':\npwd', {})).resolves.toBe(pwd);
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  // Git Bash's glob cuts an argument past 8186 characters, which would run the start of the command alone.
+  it.runIf(process.platform === 'win32')('runs none of a command longer than Git Bash passes whole', async () => {
+    vi.stubEnv('MSYS', undefined);
+    const marker = join(dir, 'ran').replace(/\\/g, '/');
+    await expect(runConfigCommand(`touch '${marker}'; echo ran; : ${'y'.repeat(9000)}`, {})).resolves.toBeUndefined();
+    expect(existsSync(marker)).toBe(false);
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe('migrateOwnedMcpFile: Damocles-owned files adopt the pi format', () => {

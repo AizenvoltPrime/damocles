@@ -7,8 +7,9 @@ import type { BashOperations, ToolDefinition } from '@earendil-works/pi-coding-a
 import type { AnyToolDefinition } from './any-tool-definition';
 import type { PiCodingAgentModule } from '../pi-loader';
 import { withUrlWatch } from './shell-url-watch';
-import { processLauncher, type LaunchedProcess, type SessionJob } from '../../process-launcher';
+import { isCommandLineTooLong, processLauncher, type LaunchedProcess, type SessionJob } from '../../process-launcher';
 import { findBash } from '../../system-tools';
+import { loadsMsysRuntime } from '../../msys-runtime';
 import { withEnvOverrides } from '../../../shared/env-spellings';
 import { currentShellLease, withShellCredentials, type ShellCredentials } from './shell-credentials';
 
@@ -17,6 +18,8 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 /** A detached descendant can hold the shell's stdout open forever, so the wait ends on an idle pipe. */
 export const SHELL_EXIT_OUTPUT_GRACE_MS = 100;
+/** The tool result for a command whose start was refused or failed for its length, so none of it ran. */
+export const COMMAND_TOO_LONG: string = `The command is too long for ${process.platform === 'win32' ? "Git Bash's" : "the shell's"} command line, so none of it ran. Write long content to a file with the Write tool, then run it as a script file.`;
 
 /** The subset of pi's `BashToolOptions` that comes from user settings. */
 export interface ShellOptions {
@@ -182,6 +185,7 @@ export function createTrackedBashOperations(
       }
 
       const commandFromStdin = shellConfig.commandTransport === 'stdin';
+      const msysRuntime = await loadsMsysRuntime(shellConfig.shell);
       const lease = currentShellLease();
       const shell = processLauncher().launch({
         file: shellConfig.shell,
@@ -193,6 +197,7 @@ export function createTrackedBashOperations(
         stdio: [commandFromStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         windowsHide: true,
         exitOutputIdleMs: SHELL_EXIT_OUTPUT_GRACE_MS,
+        ...(msysRuntime ? { msysRuntime } : {}),
         ...(lease ? { reportsLeftRunning: true } : {}),
         ...(shellJob ? { job: shellJob.id } : {}),
       });
@@ -220,7 +225,9 @@ export function createTrackedBashOperations(
           if (signal.aborted) killShell();
           else signal.addEventListener('abort', killShell, { once: true });
         }
-        const exit = await waitForShellExit(shell);
+        const exit = await waitForShellExit(shell).catch((err: unknown) => {
+          throw isCommandLineTooLong(err) ? new Error(COMMAND_TOO_LONG) : err;
+        });
         if (signal?.aborted) throw new Error('aborted');
         if (timedOut) throw exitClock.timeoutError(timeout, exit);
         return { exitCode: shellExitCode(exit) };
