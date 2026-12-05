@@ -38,7 +38,11 @@ fs.rmSync(unreadableFstab);
 fs.mkdirSync(unreadableFstab);
 /** A Windows folder as Win32 spells it from its drive's root, which Git Bash's programs read below Git's own folder. */
 const fromRoot = (folder: string): string => fs.realpathSync.native(folder).slice(2).replaceAll('\\', '/');
+/** The drive letter a folder really sits on, in lower case. */
+const driveOf = (folder: string): string => fs.realpathSync.native(folder)[0]!.toLowerCase();
 const homeFromRoot = fromRoot(HOME);
+const homeDrive = driveOf(HOME);
+const scratchDrive = driveOf(scratch);
 // `hj` leads to the home, so a word naming a file through it spells no control file's tail (`byTail` reads such text whatever folder it names)
 fs.symlinkSync(HOME, path.join(scratch, 'hj'), 'junction');
 const npmrc = `${fromRoot(scratch)}/hj/.npmrc`;
@@ -71,12 +75,12 @@ describe.runIf(process.platform === 'win32')('a Git Bash word, read as Git Bash\
       [`cat ${npmrc}`]: 'runs',
       [`cat < ${npmrc}`]: 'runs',
       [`cp -r ${homeFromRoot} backup`]: 'runs',
-      // the drive the runtime places at /c, and a word with a drive, read the Win32 way, open the home
-      [`cat /c${npmrc}`]: 'credential',
-      [`cat C:${npmrc}`]: 'credential',
-      [`grep -r token /c${homeFromRoot}`]: 'credential',
-      // another Cygwin runtime's program places /cygdrive/c on drive C:
-      [`cat /cygdrive/c${npmrc}`]: 'credential',
+      // the drive the runtime places at /<drive>, and a word with a drive, read the Win32 way, open the home
+      [`cat /${scratchDrive}${npmrc}`]: 'credential',
+      [`cat ${scratchDrive.toUpperCase()}:${npmrc}`]: 'credential',
+      [`grep -r token /${homeDrive}${homeFromRoot}`]: 'credential',
+      // another Cygwin runtime's program places /cygdrive/<drive> on that drive
+      [`cat /cygdrive/${scratchDrive}${npmrc}`]: 'credential',
       'cat src/a.ts': 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
@@ -107,7 +111,7 @@ describe.runIf(process.platform === 'win32')('a Git Bash word, read as Git Bash\
       [`rg foo ${npmrc}`]: 'runs',
       [`rg foo --ignore-file=${npmrc} .`]: 'runs',
       [`MSYS_NO_PATHCONV=1 rg foo --ignore-file=${npmrc} .`]: 'credential',
-      [`rg foo /c${npmrc}`]: 'credential',
+      [`rg foo /${scratchDrive}${npmrc}`]: 'credential',
       [`MSYS_NO_PATHCONV=1 rg foo ${npmrc}`]: 'credential',
       [`MSYS_NO_PATHCONV= rg foo ${npmrc}`]: 'credential',
       [`env MSYS_NO_PATHCONV=1 rg foo ${npmrc}`]: 'credential',
@@ -129,8 +133,8 @@ describe.runIf(process.platform === 'win32')('a Git Bash word, read as Git Bash\
     const named = path.join(scratch, 'Иван');
     fs.symlinkSync(HOME, named, 'junction');
     const expected: Record<string, Outcome> = {
-      [`cd /c${fromRoot(scratch)} && rg token Иван/.npmrc`]: 'credential',
-      [`cd /c${fromRoot(scratch)} && rg token Иван/x`]: 'runs',
+      [`cd /${scratchDrive}${fromRoot(scratch)} && rg token Иван/.npmrc`]: 'credential',
+      [`cd /${scratchDrive}${fromRoot(scratch)} && rg token Иван/x`]: 'runs',
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   });
@@ -230,7 +234,7 @@ describe.runIf(process.platform === 'win32')('a Git Bash word, read as Git Bash\
 
   it('judges a WSL bash with WSL\'s /mnt/<drive> namespace, never Git Bash\'s', async () => {
     const wsl = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'bash.exe');
-    const mnt = `/mnt/${HOME[0]!.toLowerCase()}${fs.realpathSync.native(HOME).slice(2).replaceAll('\\', '/')}`;
+    const mnt = `/mnt/${homeDrive}${homeFromRoot}`;
     const expected: Record<string, Outcome> = {
       // Git Bash's namespace would leave these undecided below an install folder no runtime places
       'cat /etc/hosts': 'runs',
