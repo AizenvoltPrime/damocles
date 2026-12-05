@@ -934,20 +934,26 @@ export function onChatHosts(queries: PathQueries, folders: readonly string[]): P
     }
     return found;
   };
+  // absolute `p` where Windows sends it when its drive is mapped to a share or a subst target; undefined on any other drive
+  const throughDrive = (p: string): string | undefined => {
+    const { root } = path.parse(p);
+    const drive = process.platform === 'win32' ? DRIVE_ROOT.exec(root)?.[1] : undefined;
+    const device = drive === undefined ? null : queries.dosDevice(driveDeviceName(drive));
+    const mapped = device === null ? null : dosDeviceTargetPath(device);
+    return mapped === null ? undefined : path.join(mapped, ...p.slice(root.length).split(path.sep).filter(Boolean));
+  };
   // whether following p's links, its last segment's too when `last`, meets a path off the drives
   const leadsOff = (p: string, last: boolean): boolean => {
     let current = path.resolve(p);
     for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
       if (offDrives(current)) return true;
-      const { root } = path.parse(current);
       // a drive Windows maps elsewhere leads there before any of its paths is read, as a link at its root would
-      const drive = process.platform === 'win32' ? DRIVE_ROOT.exec(root)?.[1] : undefined;
-      const device = drive === undefined ? null : queries.dosDevice(driveDeviceName(drive));
-      const mapped = device === null ? null : dosDeviceTargetPath(device);
-      if (mapped !== null) {
-        current = path.join(mapped, ...current.slice(root.length).split(path.sep).filter(Boolean));
+      const mapped = throughDrive(current);
+      if (mapped !== undefined) {
+        current = mapped;
         continue;
       }
+      const { root } = path.parse(current);
       const link = firstLink(last ? current : path.dirname(current), root);
       if (link === null) return false;
       const target = queries.readlink(link);
@@ -967,14 +973,24 @@ export function onChatHosts(queries: PathQueries, folders: readonly string[]): P
     }
     return off;
   };
-  const local = <T>(read: (p: string) => T | null, last: boolean) => (p: string): T | null => (leadsOffOnce(p, last) ? null : read(p));
+  // a path on a mapped drive is read where the drive leads, as the walk reads its folders, so a climb up it finds them answered
+  const placed = (p: string): string => {
+    let current = p;
+    for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
+      const mapped = throughDrive(path.resolve(current));
+      if (mapped === undefined) return current;
+      current = mapped;
+    }
+    return current;
+  };
+  const local = <T>(read: (p: string) => T | null, last: boolean) => (p: string): T | null => (leadsOffOnce(p, last) ? null : read(placed(p)));
   return {
     realpath: local(queries.realpath, true),
     lstat: local(queries.lstat, false),
     lstatBigint: local(queries.lstatBigint, false),
     readlink: local(queries.readlink, false),
     readText: local(queries.readText, true),
-    exists: (p) => !leadsOffOnce(p, true) && queries.exists(p),
+    exists: (p) => !leadsOffOnce(p, true) && queries.exists(placed(p)),
     // Windows answers these from this computer's tables, reading no path
     dosDevice: queries.dosDevice,
     shareFolder: queries.shareFolder,

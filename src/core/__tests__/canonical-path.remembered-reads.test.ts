@@ -2,7 +2,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, rememberedReads, spelledPath, type PathPlacement } from '../canonical-path';
+import { canonicalPath, rememberedReads, spelledPath, type PathPlacement, type PathQueries } from '../canonical-path';
+import { onChatHosts } from '../pi-session/worktree-isolation';
 
 /** While `recording`, every path a synchronous file system call is given. */
 const syncReads = vi.hoisted(() => ({ recording: false, paths: [] as string[] }));
@@ -76,6 +77,39 @@ describe('rememberedReads', () => {
     }]);
     expect(settled).toBe(canonicalPath(target));
     expect(runs).toBeLessThanOrEqual(4);
+  });
+
+  // the link walk lstats the folders a mapped drive leads to, so a read must name them there too for the climb to see them missing
+  it.runIf(process.platform === 'win32')('settles a climb up a long missing path on a substituted drive in as many runs as on the folder it substitutes', async () => {
+    const folders = new Set(['c:\\', 'c:\\sub', 'c:\\sub\\home']);
+    // Windows reads X: as `subst X: C:\sub` places it
+    const real = (p: string): string => {
+      const resolved = path.resolve(p);
+      return /^x:/i.test(resolved) ? path.join('C:\\sub', resolved.slice(3)) : resolved;
+    };
+    const folder = { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true } as fs.Stats;
+    const source: PathQueries = {
+      realpath: (p) => (folders.has(real(p).toLowerCase()) ? real(p) : null),
+      lstat: (p) => (folders.has(real(p).toLowerCase()) ? folder : null),
+      lstatBigint: () => null,
+      readlink: () => null,
+      readText: () => null,
+      exists: (p) => folders.has(real(p).toLowerCase()),
+      dosDevice: (name) => (name === 'X:' ? '\\??\\C:\\sub' : null),
+      shareFolder: () => ({ missing: true }),
+    };
+    const settle = async (target: string): Promise<{ readonly runs: number; readonly canonical: string | undefined }> => {
+      const reads = rememberedReads({ source });
+      await Promise.all(['C:', 'X:'].map((drive) => reads.ask('dosDevice', drive)));
+      let runs = 0;
+      const [canonical] = await reads.settleInWaves([(queries) => {
+        runs++;
+        return canonicalPath(target, onChatHosts(queries, ['X:\\home']));
+      }]);
+      return { runs, canonical };
+    };
+    const missing = Array.from({ length: 100 }, (_, k) => `missing${k}`);
+    expect(await settle(path.join('X:\\home', ...missing))).toEqual(await settle(path.join('C:\\sub\\home', ...missing)));
   });
 
   it('places drives and shares only through the placement it is given, off the host thread in a settle', async () => {
