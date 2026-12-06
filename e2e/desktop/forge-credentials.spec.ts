@@ -118,16 +118,18 @@ async function scmPush(run: CredentialRun, home: HermeticHome, dir: string): Pro
   await expect.poll(() => remoteHead(run, home), CHECKED).toBe(head);
 }
 
-/** Runs `command` in the active terminal with its output in `file` under the project, and returns that output once it is complete. */
+let terminalOutputs = 0;
+
+/** Runs `command` in the active terminal (cmd on Windows, else bash) with its output in a fresh file under the project named after `file`, and returns that output once it is complete. */
 async function terminalOutput(shell: Page, dir: string, command: string, file: string): Promise<string> {
-  const out = path.join(dir, file);
-  const done = `${out}.done`;
-  // the marker file is written after the command ends, so a half-written output is never read
-  await runInTerminal(shell, `${command} > ${file} 2>&1 && echo ok> ${file}.done || echo failed> ${file}.done`);
-  await expect.poll(() => fs.existsSync(done), CHECKED).toBe(true);
-  const text = fs.readFileSync(out, 'utf8');
-  fs.rmSync(done);
-  return text;
+  const name = `${++terminalOutputs}-${file}`;
+  const partial = `${name}.partial`;
+  // the shell renames the output into place after closing it, so the name existing means it is complete and no process holds it
+  const rename = process.platform === 'win32' ? `& ren ${partial} ${name}` : `; mv ${partial} ${name}`;
+  await runInTerminal(shell, `${command} > ${partial} 2>&1 ${rename}`);
+  const out = path.join(dir, name);
+  await expect.poll(() => fs.existsSync(out), CHECKED).toBe(true);
+  return fs.readFileSync(out, 'utf8');
 }
 
 test('Source Control push uses the bound account; the user\'s helper is never asked for gitlab.com and still answers an unmanaged server', async ({ home, launch }) => {
