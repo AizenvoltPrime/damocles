@@ -143,12 +143,14 @@ describe('the askpass server', () => {
     const { server, log } = start();
     const registration = await server.register('interactive', 'push');
     const handle = registration.env['DAMOCLES_ASKPASS_HANDLE']!;
+    let closed = 0;
     const idle = await Promise.all(Array.from({ length: MAX_WAITING_CONNECTIONS + 2 }, () => new Promise<net.Socket>((resolve) => {
       const socket = net.connect(handle, () => resolve(socket));
       socket.on('error', () => undefined);
+      socket.on('close', () => closed++);
     })));
-    let closed = 0;
-    for (const socket of idle) socket.on('close', () => closed++);
+    // a client's connect fires before the server accepts it; two evictions show the server has taken all the idle ones
+    await vi.waitFor(() => expect(closed).toBe(2));
     const answer = await exchange(handle, line({ nonce: registration.env['DAMOCLES_ASKPASS_NONCE'], kind: 'askpass', argv: ["Password for 'https://example.com': "] }));
     expect(answer.reply).toBe(`${JSON.stringify({ answer: SECRET })}\n`);
     // the helper made the 19th connection, so three idle ones made way

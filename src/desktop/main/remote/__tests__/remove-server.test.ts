@@ -581,9 +581,9 @@ describe('the POSIX removal stage in a real sh', { timeout: 120_000 }, async () 
     const script = [
       'HOME=/root; run="$HOME/.damocles/server/run-0123456789abcdef"',
       'mkdir -p "$run/terminal-hosts"',
-      // the exec'd sleep never reaps the child it inherits
-      `sh -c 'sleep 0 & echo $! > /tmp/zombie; exec sleep 300' &`,
-      'sleep 1; zombie=$(cat /tmp/zombie)',
+      // the child exits only once its parent has exec'd sleep, which never reaps it; an earlier exit lets ash reap it
+      `sh -c 'p=$$; (while [ "$(cat /proc/$p/comm)" != sleep ]; do sleep 0.01; done) & echo $! > /tmp/zombie; exec sleep 300' &`,
+      'i=0; while [ $i -lt 100 ]; do zombie=$(cat /tmp/zombie 2>/dev/null); [ -n "$zombie" ] && [ "$(cut -d " " -f 3 "/proc/$zombie/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; i=$((i+1)); done',
       'printf \'state=%s\\n\' "$(cut -d " " -f 3 "/proc/$zombie/stat")"',
       'printf \'{"version":"3.6.0","pid":%s,"hostname":"box"}\' "$zombie" > "$run/terminal-hosts/$zombie.json"',
       `( ${buildPosixRemoval({ runKey: RUN_KEY, disableLinger: false })}\n)`,
