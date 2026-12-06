@@ -51,7 +51,9 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import * as fs from 'node:fs';
 import type { OpenFolder, WorkspaceFolders } from '../../../platform/workspace-folders';
-import type { FileWatcher } from '../../../platform/file-watcher';
+import type { FileWatcher, FileWatcherFactory } from '../../../platform/file-watcher';
+import { artifactFolderOf } from '../../../core/artifacts/artifact-paths';
+import { ArtifactWatches, type ArtifactChange } from '../../../core/artifacts/artifact-watch';
 import { createInProcessTreeHost, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
 import picomatch from 'picomatch';
 import { isShallowGlob, literalGlob, watchRoot } from '../../../core/watch-root';
@@ -560,6 +562,96 @@ describe('startParcel', () => {
     watch.deliver(null, [{ type: 'delete', path: real }, { type: 'delete', path: path.join(real, 'index.html') }]);
     expect(watch.emitted).toEqual(['delete meta.json', 'delete ', 'delete index.html']);
     expect(watch.lost).toHaveBeenCalledTimes(1);
+  });
+
+  // parcel drops the delete of a path whose create shares its batch (its EventList).
+  it('reports each path a removed root held as deleted when parcel sends only the root\'s own delete', async () => {
+    const { root, real } = artifactFolder();
+    fs.mkdirSync(path.join(root, 'assets'));
+    fs.writeFileSync(path.join(root, 'assets', 'logo.svg'), '<svg/>');
+    const watch = await parcelWatch(root);
+    fs.rmSync(root, { recursive: true, force: true });
+
+    watch.deliver(null, [{ type: 'delete', path: real }]);
+    const logo = `delete ${path.join('assets', 'logo.svg')}`;
+    expect(watch.emitted[0]).toBe('delete ');
+    expect(watch.emitted.slice(1).sort()).toEqual(['delete assets', 'delete index.html', 'delete meta.json', logo].sort());
+    expect(watch.emitted.indexOf(logo)).toBeLessThan(watch.emitted.indexOf('delete assets'));
+    expect(watch.lost).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports at the root\'s loss what it reported created since, and no path twice', async () => {
+    const { root, real } = artifactFolder();
+    const watch = await parcelWatch(root);
+    fs.writeFileSync(path.join(root, 'late.html'), 'x');
+    watch.deliver(null, [{ type: 'create', path: path.join(real, 'late.html') }]);
+    fs.rmSync(root, { recursive: true, force: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      watch.deliver(null, [{ type: 'delete', path: path.join(real, 'meta.json') }]);
+      vi.advanceTimersByTime(PARCEL_ROOT_GONE_MS);
+      expect(watch.emitted).toEqual(['create late.html', 'delete meta.json', 'delete index.html', 'delete late.html']);
+      expect(watch.lost).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The factory passes on only paths strictly inside a root, so its consumers never see the root's own delete.
+  it('shows an artifact removed through the factory when parcel sends only its folder\'s delete', async () => {
+    let deliver: SubscribeCallback | undefined;
+    vi.resetModules();
+    vi.doMock('@parcel/watcher', () => ({
+      subscribe: (_dir: string, fn: SubscribeCallback) => {
+        deliver = fn;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    }));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const id = '0190a0b1-0000-7000-8000-000000000001.dashboard';
+    const folder = artifactFolderOf(id);
+    let macFactory: DesktopFileWatcherFactory | undefined;
+    let artifactWatches: ArtifactWatches | undefined;
+    try {
+      // the backend is chosen when the module loads
+      Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+      let loaded: typeof import('../file-watcher-factory');
+      try {
+        loaded = await import('../file-watcher-factory');
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+      const log = (line: string): number => lines.push(line);
+      const mac = new loaded.DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log));
+      macFactory = mac;
+      const watchers: FileWatcher[] = [];
+      const fileWatchers: FileWatcherFactory = {
+        watch: (base, glob) => {
+          const watcher = mac.watch(base, glob);
+          watchers.push(watcher);
+          return watcher;
+        },
+        watchWorkspace: (glob) => mac.watchWorkspace(glob),
+        onDidRenameFiles: (cb) => mac.onDidRenameFiles(cb),
+      };
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'index.html'), '<title>T</title>');
+      fs.writeFileSync(path.join(folder, 'meta.json'), '{}');
+      const real = fs.realpathSync.native(folder);
+      const changes: ArtifactChange[] = [];
+      artifactWatches = new ArtifactWatches({ fileWatchers, changed: (change) => changes.push(change) });
+      artifactWatches.lease('panel-1', id, true);
+      await watchers[0]!.ready;
+
+      fs.rmSync(folder, { recursive: true, force: true });
+      deliver!(null, [{ type: 'delete', path: real }]);
+      await vi.waitFor(() => expect(changes).toEqual([{ artifactId: id, removed: true }]), WAIT);
+    } finally {
+      artifactWatches?.dispose();
+      await macFactory?.close();
+      fs.rmSync(folder, { recursive: true, force: true });
+      vi.doUnmock('@parcel/watcher');
+    }
   });
 
   it('ends the watch of a root gone without its own delete once parcel\'s callbacks are quiet', async () => {

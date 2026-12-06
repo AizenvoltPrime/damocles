@@ -242,34 +242,101 @@ function startShallow(dir: string, base: string, emit: RawListener, lost: () => 
   };
 }
 
+// A parcel watch's paths below its root, by name, each holding the entries under it.
+type KnownDir = Map<string, KnownDir>;
+
+// The paths a parcel watch's consumers may know of, relative to its root: those listed once its subscribe settled and those it
+// reported since, less those it reported deleted. At most REPLAY_LIMIT are kept; past that, only parcel's own deletes tell.
+function knownPaths(): { add(rel: string): void; remove(rel: string): void; drain(each: (rel: string) => void): void } {
+  const top: KnownDir = new Map();
+  let size = 0;
+  const count = (entry: KnownDir): number => {
+    let total = 1;
+    for (const child of entry.values()) total += count(child);
+    return total;
+  };
+  // each entry's own entries before it, as a recursive removal goes
+  const drainUnder = (entries: KnownDir, rel: string, each: (rel: string) => void): void => {
+    for (const [name, child] of entries) {
+      const childRel = path.join(rel, name);
+      drainUnder(child, childRel, each);
+      each(childRel);
+    }
+  };
+  return {
+    add: (rel) => {
+      let entries = top;
+      for (const name of rel.split(path.sep)) {
+        let next = entries.get(name);
+        if (!next) {
+          if (size >= REPLAY_LIMIT) return;
+          next = new Map();
+          entries.set(name, next);
+          size++;
+        }
+        entries = next;
+      }
+    },
+    remove: (rel) => {
+      const names = rel.split(path.sep);
+      const name = names.pop()!;
+      let entries: KnownDir | undefined = top;
+      for (const each of names) entries = entries?.get(each);
+      const entry = entries?.get(name);
+      if (!entries || !entry) return;
+      entries.delete(name);
+      size -= count(entry);
+    },
+    drain: (each) => {
+      drainUnder(top, '', each);
+      top.clear();
+      size = 0;
+    },
+  };
+}
+
 // The OS watch covers the whole tree, but a directory moved in arrives as one create with nothing for what it holds, so it is listed.
 // Every subscribe and unsubscribe goes through track, so the factory's close() can wait for it.
-// A deleted root's removal arrives over several callbacks (parcel's debounce sends a burst's first event alone), and parcel
-// stops the stream after the root's own delete, its last event, so the watch ends there and drops no file's delete.
+// parcel may report a removed file without its delete, so a lost root reports its known paths deleted; the watch ends at the root's
+// own delete, parcel's last event, so past REPLAY_LIMIT the later callbacks' deletes still arrive (docs/invariants.md "Desktop
+// watchers never throw and never die quietly").
 export function startParcel(dir: string, emit: RawListener, lost: () => void, log: Log, track: TrackWork, parcel: () => Promise<ParcelModule> = () => import('@parcel/watcher')): StartedWatch {
   // FSEvents reports real paths, so a root under a symlink (/var is /private/var on macOS) is watched at its real path and events map back to dir.
   const real = fs.realpathSync.native(dir);
   const toCaller = (eventPath: string): string => (real === dir ? eventPath : path.join(dir, path.relative(real, eventPath)));
+  const known = knownPaths();
   let disposed = false;
   let goneTimer: NodeJS.Timeout | undefined;
+  const report = (type: RawEventType, eventPath: string): void => {
+    const rel = path.relative(real, eventPath);
+    if (isStrictlyInside(rel)) {
+      if (type === 'delete') known.remove(rel);
+      else known.add(rel);
+    }
+    emit(type, toCaller(eventPath));
+  };
+  const gone = (): void => {
+    known.drain((rel) => emit('delete', path.join(dir, rel)));
+    lost();
+  };
   const checkRoot = (): void => {
-    if (!disposed && !fs.existsSync(dir)) lost();
+    if (!disposed && !fs.existsSync(dir)) gone();
   };
   const onEvents: SubscribeCallback = (err, events) => {
     if (disposed) return;
     if (err) log(`[watcher] ${dir}: ${err.message}`);
     const reported = new Set(events.map((event) => event.path));
-    for (const event of events) emit(event.type === 'update' ? 'change' : event.type, toCaller(event.path));
+    for (const event of events) report(event.type === 'update' ? 'change' : event.type, event.path);
     for (const event of events) {
       if (event.type !== 'create' || !lstatNow(event.path, log)?.isDirectory()) continue;
       replayExisting(event.path, true, (type, fsPath) => {
         if (reported.has(fsPath)) return;
         reported.add(fsPath);
-        emit(type, toCaller(fsPath));
+        report(type, fsPath);
       }, log, (fsPath) => ignoredUnder(real, fsPath));
     }
     if (events.some((event) => event.type === 'delete' && event.path === real)) {
-      lost();
+      gone();
       return;
     }
     clearTimeout(goneTimer);
@@ -281,6 +348,10 @@ export function startParcel(dir: string, emit: RawListener, lost: () => void, lo
     log(`[watcher] could not watch ${dir}: ${errorText(err)}`);
     checkRoot();
     return undefined;
+  }).then((subscription) => {
+    // Listed once the stream is live, so a path made meanwhile is listed, reported, or both.
+    if (subscription && !disposed) replayExisting(real, true, (_type, fsPath) => known.add(path.relative(real, fsPath)), log, (fsPath) => ignoredUnder(real, fsPath));
+    return subscription;
   });
   return {
     ready: subscribed.then(() => undefined),
