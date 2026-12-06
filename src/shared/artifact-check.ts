@@ -41,7 +41,7 @@ export const AXE_RULE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag2
 export const ARTIFACT_CHECK_ROUNDS = 2;
 /** Artifacts one boundary checks; the rest wait for the next. */
 export const MAX_CHECKED_ARTIFACTS = 4;
-/** main aborts a page's check after this long and answers `timedOut`. */
+/** main aborts a page's check this long after its load started and answers `timedOut`. */
 export const ARTIFACT_CHECK_PAGE_MS = 15_000;
 /** A loaded page settles this long before its errors are read and it is scanned. */
 export const ARTIFACT_CHECK_SETTLE_MS = 2_000;

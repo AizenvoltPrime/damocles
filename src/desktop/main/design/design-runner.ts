@@ -97,7 +97,7 @@ export interface DesignRunnerDeps {
   // wrapper can drop it
   readonly openPage: (origin: string, width: number, events: RunnerPageEvents, kind: PageKind, state: readonly (readonly [string, string])[] | undefined) => RunnerPage;
   readonly log: (line: string) => void;
-  // every run's bound, an artifact check's included
+  // every run's bound from its slot, RUN_TIMEOUT_MS unless set
   readonly timeoutMs?: number;
   readonly stableMs?: number;
   // an artifact check's wait after the load, ARTIFACT_CHECK_SETTLE_MS unless set
@@ -190,8 +190,8 @@ const THUMBNAIL_FRAME = {
   scale: MAX_ARTIFACT_THUMBNAIL_WIDTH / THUMBNAIL_FRAME_WIDTH,
 } as const;
 
-/** A run that passed its time bound; an artifact check answers what it collected instead of failing. */
-class RunTimedOut extends Error {}
+/** A page that passed its own bound, counted from its load; an artifact check answers what it collected instead of failing. */
+class PageTimedOut extends Error {}
 
 export interface ProbeRequest {
   readonly relPath: string;
@@ -500,8 +500,9 @@ export class DesignRunner {
 
   /**
    * An artifact page's end-of-turn check: loaded at THUMBNAIL_FRAME's width with its saved state's snapshot, left to settle
-   * ARTIFACT_CHECK_SETTLE_MS, then the thumbnail's frame and the scan. Past ARTIFACT_CHECK_PAGE_MS from its slot it answers the
-   * errors it collected until then, timed out.
+   * ARTIFACT_CHECK_SETTLE_MS, then the thumbnail's frame and the scan. Past ARTIFACT_CHECK_PAGE_MS from the start of its load
+   * it answers the errors it collected until then, timed out; the renderer's start and the page's window are not the page's,
+   * so a run that passes its own bound before the load fails instead.
    */
   async artifactCheck(target: ArtifactViewTarget, request: ArtifactCheckRequest, signal: AbortSignal): Promise<ArtifactCheckRun> {
     const lines: string[] = [];
@@ -523,9 +524,9 @@ export class DesignRunner {
           return { lines: [...lines], frame };
         }
         return { lines: [...lines], violations, frame };
-      }, collect, request.media, { timeoutMs: ARTIFACT_CHECK_PAGE_MS, state: request.state });
+      }, collect, request.media, { pageTimeoutMs: ARTIFACT_CHECK_PAGE_MS, state: request.state });
     } catch (err) {
-      if (err instanceof RunTimedOut) return { lines: [...lines], timedOut: true };
+      if (err instanceof PageTimedOut) return { lines: [...lines], timedOut: true };
       throw err;
     }
   }
@@ -751,8 +752,9 @@ export class DesignRunner {
     body: (page: RunnerPage, abort: AbortSignal) => Promise<T>,
     consoleError: (text: string) => void = () => undefined,
     media: DesignRenderMedia = DEFAULT_RENDER_MEDIA,
-    // timeoutMs: the run's bound from its slot, which fails it with RunTimedOut; state: an artifact check's saved state snapshot
-    options: { readonly timeoutMs?: number; readonly state?: readonly (readonly [string, string])[] } = {},
+    // pageTimeoutMs: the page's bound from the start of its load, which fails the run with PageTimedOut; state: an artifact
+    // check's saved state snapshot
+    options: { readonly pageTimeoutMs?: number; readonly state?: readonly (readonly [string, string])[] } = {},
   ): Promise<T> {
     const run: Run = { controller: new AbortController(), page: undefined };
     const abort = run.controller.signal;
@@ -761,13 +763,14 @@ export class DesignRunner {
     signal.addEventListener('abort', onAbort, { once: true });
     this.runs.add(run);
     let timer: NodeJS.Timeout | undefined;
+    let pageTimer: NodeJS.Timeout | undefined;
     let token: string | undefined;
     let started = false;
     try {
       await this.slot(abort, loads.target.authority);
       started = true;
-      const timeoutMs = this.deps.timeoutMs ?? options.timeoutMs ?? RUN_TIMEOUT_MS;
-      timer = setTimeout(() => run.controller.abort(new RunTimedOut(`The design render took longer than ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+      const timeoutMs = this.deps.timeoutMs ?? RUN_TIMEOUT_MS;
+      timer = setTimeout(() => run.controller.abort(new Error(`The design render took longer than ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
       token = randomBytes(16).toString('hex');
       const origin = `${loads.kind === 'artifact' ? ARTIFACT_SCHEME : DESIGN_SCHEME}://${token}`;
       this.tokens.set(token, loads);
@@ -779,10 +782,13 @@ export class DesignRunner {
       // pinned before the load, so the page's first script and style already see it, never the system's or the app's theme;
       // an artifact keeps no media type override, so its PDF prints with the page's print styles
       await untilAborted(run.page.cdp('Emulation.setEmulatedMedia', { media: loads.kind === 'artifact' ? '' : 'screen', features: mediaFeatures(media) }), abort);
+      const { pageTimeoutMs } = options;
+      if (pageTimeoutMs !== undefined) pageTimer = setTimeout(() => run.controller.abort(new PageTimedOut(`The page took longer than ${Math.round(pageTimeoutMs / 1000)} s`)), pageTimeoutMs);
       await untilAborted(run.page.load(`${origin}/${relPath.split('/').map(encodeURIComponent).join('/')}`), abort);
       return await untilAborted(body(run.page, abort), abort);
     } finally {
       clearTimeout(timer);
+      clearTimeout(pageTimer);
       signal.removeEventListener('abort', onAbort);
       run.page?.close();
       if (token !== undefined) {

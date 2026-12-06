@@ -1,5 +1,5 @@
 import { parseHTML } from 'linkedom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const windows = vi.hoisted(() => [] as { options: Record<string, unknown>; contents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> }; destroyed: boolean }[]);
 const registered = vi.hoisted(() => [] as { contents: unknown; origin: string; loadedAlready: boolean }[]);
@@ -38,6 +38,7 @@ vi.mock('../security', () => ({
 }));
 vi.mock('../protocol', () => ({ DESIGN_SCHEME: 'damocles-design', ARTIFACT_SCHEME: 'damocles-artifact' }));
 
+import { ARTIFACT_CHECK_PAGE_MS } from '../../../shared/artifact-check';
 import { DEFAULT_RENDER_MEDIA, imageSize, MAX_CONSOLE_ERRORS, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_WIDTHS, pngSize } from '../../../shared/design-render';
 import { MAX_JOURNEY_OUTLINE_CHARS } from '../../../shared/design-journey';
 import { CORE_TO_MAIN } from '../../core-protocol/messages';
@@ -71,6 +72,7 @@ interface FakePage extends RunnerPage {
   readonly state: unknown;
   closed: number;
   release(): void;
+  releaseMedia(): void;
 }
 
 /** A JPEG of `width` × `height` as far as its header goes: SOI, an APP0 segment, then SOF0. */
@@ -85,6 +87,8 @@ function jpeg(width: number, height: number, padding = 0): Uint8Array {
 
 interface HarnessOptions {
   hold?: boolean;
+  // the media emulation, the last step before the load, waits for `releaseMedia`, as a slow renderer start or window does
+  holdMedia?: boolean;
   contentHeight?: number;
   scrollWidth?: (width: number) => number;
   timeoutMs?: number;
@@ -116,6 +120,8 @@ function harness(options: HarnessOptions = {}) {
     openPage: (origin, width, events, kind, state) => {
       let release = (): void => undefined;
       const held = options.hold ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
+      let releaseMedia = (): void => undefined;
+      const mediaHeld = options.holdMedia ? new Promise<void>((resolve) => (releaseMedia = resolve)) : Promise.resolve();
       let size: [number, number] = [width, 900];
       let debuggee: JourneyCdp | undefined;
       const page: FakePage = {
@@ -129,6 +135,7 @@ function harness(options: HarnessOptions = {}) {
         media: [],
         closed: 0,
         release: () => release(),
+        releaseMedia: () => releaseMedia(),
         load: () => held,
         resize: async (w, h) => {
           size = [w, h];
@@ -161,7 +168,7 @@ function harness(options: HarnessOptions = {}) {
         cdp: (method, params) => {
           if (method === 'Emulation.setEmulatedMedia') {
             page.media.push(params);
-            return Promise.resolve({});
+            return mediaHeld.then(() => ({}));
           }
           if (!options.cdp) return Promise.reject(new Error('No debugger in this test'));
           debuggee ??= options.cdp(size[0]);
@@ -778,13 +785,47 @@ describe('the artifact target', () => {
     expect((await checking).lines).toHaveLength(20);
   });
 
-  it('answers what a check collected, timed out, when the page passes its bound', async () => {
-    const { runner, pages } = harness({ hold: true, timeoutMs: 50 });
-    const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
-    await flush();
-    pages[0]!.events.consoleError('Uncaught RangeError: too much recursion');
-    expect(await checking).toEqual({ lines: ['Uncaught RangeError: too much recursion'], timedOut: true });
-    expect(pages[0]!.closed).toBe(1);
+  // The page's bound counts from its load: a renderer start or window that took longer is Damocles' time, not the page's.
+  describe("a check's page bound", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('answers what a check collected, timed out, ARTIFACT_CHECK_PAGE_MS after its load started, however long the page took to open', async () => {
+      const { runner, pages } = harness({ hold: true, holdMedia: true });
+      let settled = false;
+      const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      pages[0]!.releaseMedia();
+      await vi.advanceTimersByTimeAsync(ARTIFACT_CHECK_PAGE_MS - 1);
+      pages[0]!.events.consoleError('Uncaught RangeError: too much recursion');
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await checking).toEqual({ lines: ['Uncaught RangeError: too much recursion'], timedOut: true });
+      expect(pages[0]!.closed).toBe(1);
+    });
+
+    it('checks a page whose window took longer than ARTIFACT_CHECK_PAGE_MS to open', async () => {
+      const { runner, pages } = harness({ holdMedia: true });
+      const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(ARTIFACT_CHECK_PAGE_MS + 1_000);
+      pages[0]!.releaseMedia();
+      expect(await checking).toEqual({ lines: [], violations: [], frame: expect.any(Uint8Array) });
+    });
+
+    it('fails a check whose run passed its own bound before the page loaded, rather than answering the page timed out', async () => {
+      const { runner, pages } = harness({ holdMedia: true, timeoutMs: 50 });
+      const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
+      const failed = expect(checking).rejects.toThrow(/took longer than/);
+      await vi.advanceTimersByTimeAsync(50);
+      await failed;
+      expect(pages[0]!.closed).toBe(1);
+    });
   });
 
   it("fails a check whose request was aborted, rather than answering it timed out", async () => {

@@ -19,7 +19,8 @@ import type { ArtifactCheckCandidates } from './session-artifacts';
 /** A check's record on the branch: a failed check's draft message (`details`), a clean or skipped one's hidden entry (`data`). */
 export const ARTIFACT_CHECK_ENTRY = 'damocles.artifact-check';
 
-// main's page bound counts from the page's slot in its runner; this covers the request with its state snapshot, the channel and the capture
+// main's page bound counts from the page's load; this covers the state snapshot, the channel, the design renderer's start and
+// the page's window, and a page main answers after it is not checked
 const CORE_WAIT_GRACE_MS = 5_000;
 
 export interface ArtifactCheckDeps {
