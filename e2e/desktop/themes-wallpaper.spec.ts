@@ -298,11 +298,17 @@ test('pane headers and toolbars show the wallpaper, and active tabs keep the sur
   for (const selector of ['[data-editor-tab][aria-selected="true"]', '[data-testid="terminal-tab"]']) {
     await expect.poll(async () => alpha(await background(shell, selector)), { message: selector }).toBeCloseTo(0.7, 2);
   }
-  // the window controls paint the trusted --d-panel at the alpha main computed for the title bar's dim, below opaque
-  await expect.poll(async () => {
-    const [backdrop, color] = await shell.locator('[data-testid="window-controls"]').evaluate((element) => [getComputedStyle(element).getPropertyValue('--backdrop-alpha'), getComputedStyle(element).backgroundColor]);
-    return Number(backdrop) < 1 && Math.abs(alpha(color!) - Number(backdrop)) < 0.01;
-  }).toBe(true);
+  // the window controls paint the trusted --d-panel at the alpha main computed for the title bar's dim, below opaque;
+  // macOS draws native traffic lights instead, so the shell renders no window controls there
+  if (process.platform === 'darwin') {
+    await expect(shell.getByTestId('title-bar')).toHaveClass(/title-bar-darwin/);
+    await expect(shell.locator('[data-testid="window-controls"]')).toHaveCount(0);
+  } else {
+    await expect.poll(async () => {
+      const [backdrop, color] = await shell.locator('[data-testid="window-controls"]').evaluate((element) => [getComputedStyle(element).getPropertyValue('--backdrop-alpha'), getComputedStyle(element).backgroundColor]);
+      return Number(backdrop) < 1 && Math.abs(alpha(color!) - Number(backdrop)) < 0.01;
+    }).toBe(true);
+  }
   await settled(shell);
   await shell.screenshot({ path: testInfo.outputPath('shell.png') });
   await chat.screenshot({ path: testInfo.outputPath('chat.png') });
