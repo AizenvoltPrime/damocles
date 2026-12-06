@@ -24,13 +24,15 @@ test.describe.configure({ timeout: 300_000 });
 
 const TITLE = 'Release dashboard';
 
-// The page hangs its renderer on a click, so only a test that clicks into the view reaches the stopped state.
+// The page hangs its renderer on a click, so only a test that clicks into the view reaches the stopped state. It logs
+// LOOPING first, which main still receives once the renderer hangs.
+const LOOPING = 'release-dashboard: looping';
 const PAGE = (heading: string): string => [
   '<!doctype html>',
   '<html lang="en">',
   `<head><meta charset="utf-8"><title>${TITLE}</title><script type="module" src="assets/m.js"></script></head>`,
   `<body style="font-family: var(--damocles-font)"><h1 id="heading">${heading}</h1>`,
-  '<script>addEventListener("click", () => { for (;;) {} });</script>',
+  `<script>addEventListener("click", () => { console.log(${JSON.stringify(LOOPING)}); for (;;) {} });</script>`,
   '</body></html>',
   '',
 ].join('\n');
@@ -137,10 +139,11 @@ test('a Write opens one tab with no prompt; an Edit and another writer reload it
     const loadedFamilies = (await inArtifactView<string[]>(app, '[...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family)')).map((family) => family.replace(/^["']|["']$/g, ''));
     expect(loadedFamilies).toContain(firstFamily);
 
+    // setLook waits for main's theme, not the page's sheet; the sheet's one :root rule sets color-scheme with the variables.
     await setLook(app, 'dark');
-    const darkBg = await inArtifactView<string>(app, 'getComputedStyle(document.documentElement).getPropertyValue("--damocles-bg")');
     // prefers-color-scheme is not asserted: Playwright emulates a light scheme in every page it attaches to.
     await expect.poll(() => inArtifactView<string>(app, 'getComputedStyle(document.documentElement).colorScheme')).toBe('dark');
+    const darkBg = await inArtifactView<string>(app, 'getComputedStyle(document.documentElement).getPropertyValue("--damocles-bg")');
     await setLook(app, 'light');
     await expect.poll(() => inArtifactView<string>(app, 'getComputedStyle(document.documentElement).getPropertyValue("--damocles-bg")')).not.toBe(darkBg);
     await expect.poll(() => inArtifactView<string>(app, 'getComputedStyle(document.documentElement).colorScheme')).toBe('light');
@@ -227,18 +230,25 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
     await writeDashboard(app, stub, tab, folder);
     const shell = await shellPage(app);
 
-    // A click starts an endless loop. Chromium's hang monitor reports nothing while DevTools (Playwright) is attached to the
-    // renderer, so once the page is seen hung the test raises the 'unresponsive' Chromium raises after the user's next input.
-    const hung = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, shellUrl]) => {
+    // A click starts an endless loop, seen by its LOOPING line, since an executeJavaScript probe can reach the page's main thread
+    // before the input does. Chromium's hang monitor reports nothing while DevTools (Playwright) is attached to the renderer,
+    // so once the page is seen hung the test raises the 'unresponsive' Chromium raises after the user's next input.
+    const hung = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, shellUrl, looping]) => {
       const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-      const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+      const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+      const seen = new Promise<string>((resolve) => {
+        view.webContents.on('console-message', (event) => {
+          if (event.message === looping) resolve('looping');
+        });
+      });
       view.webContents.sendInputEvent({ type: 'mouseDown', x: 50, y: 50, button: 'left', clickCount: 1 });
       view.webContents.sendInputEvent({ type: 'mouseUp', x: 50, y: 50, button: 'left', clickCount: 1 });
-      const answer = await Promise.race([view.webContents.executeJavaScript('"alive"', true), new Promise((resolve) => setTimeout(() => resolve('hung'), 3_000))]);
-      if (answer === 'hung') view.webContents.emit('unresponsive');
+      // a bound for the failure message only: the line arrives within milliseconds of the click
+      const answer = await Promise.race([seen, new Promise<string>((resolve) => setTimeout(() => resolve('no click reached the page'), 15_000))]);
+      if (answer === 'looping') view.webContents.emit('unresponsive');
       return answer;
-    }, [ARTIFACT_SCHEME, SHELL_URL] as const);
-    expect(hung).toBe('hung');
+    }, [ARTIFACT_SCHEME, SHELL_URL, LOOPING] as const);
+    expect(hung).toBe('looping');
     await expect(tabStatus(shell)).toHaveAttribute('data-status', 'stopped', { timeout: 60_000 });
     const status = shell.getByTestId('artifact-status');
     await expect(status.getByText('This page stopped responding')).toBeVisible();
