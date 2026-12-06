@@ -33,8 +33,11 @@ export function birthTimesRead(): boolean {
   return !statxRefused;
 }
 
+/** A reading's birth and change times, which tell apart the files or folders one inode held in turn. */
+type Times = { readonly birthtimeNs: bigint; readonly ctimeNs: bigint };
+
 // only a birth time equal to the change time in both readings may be libuv's stand-in
-const sameBirth = (identity: FolderIdentity, stats: BigIntStats, read: () => boolean): boolean =>
+export const sameBirth = (identity: Times, stats: Times, read: () => boolean = birthTimesRead): boolean =>
   stats.birthtimeNs === identity.birthtimeNs || (identity.birthtimeNs === identity.ctimeNs && stats.birthtimeNs === stats.ctimeNs && !read());
 
 /** Whether `stats` is the folder `identity` was taken of; `read` (`birthTimesRead`) is asked after `stats` was read. */

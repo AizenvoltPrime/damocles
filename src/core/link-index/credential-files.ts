@@ -1,5 +1,5 @@
-// The device and inode of every regular file in each credential entry's folder, which a hard link anywhere on its device shares,
-// for the control-file check off Windows (docs/link-index.md "Credential folders").
+// The device, inode and birth time of every regular file in each credential entry's folder, which a hard link anywhere on its
+// device shares, for the control-file check off Windows (docs/link-index.md "Credential folders").
 import { lstatSync, type BigIntStats, type Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -7,7 +7,7 @@ import type { TreeWatch, TreeWatcherFactory } from '../../platform/tree-watcher'
 import { MAX_LINK_HOPS, type HardLinkNames, type HardLinkReads } from '../canonical-path';
 import { mountRows, remoteMountAt, type MountRow } from '../mountinfo';
 import { CASELESS } from '../name-case';
-import { folderIdentity, identityOf, isSameFolder, type FolderIdentity } from './folder-identity';
+import { folderIdentity, identityOf, isSameFolder, sameBirth, type FolderIdentity } from './folder-identity';
 import { remoteNameReader, type ReadRemoteName, type RemoteName } from './remote-links';
 import { inSlot } from './walk-slots';
 
@@ -39,9 +39,16 @@ const goneAsUndefined = (err: unknown): undefined => {
   throw err;
 };
 
+/** A regular file as a table read it: its identity (`identityOf`) and the times that tell it from a later file given its inode. */
+interface FileRead {
+  readonly identity: string;
+  readonly birthtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
+
 /** The regular files below one folder: each one's identity by path, the paths of each identity, and the folders that hold them. */
 class FileTree {
-  private readonly identities = new Map<string, string>();
+  private readonly identities = new Map<string, FileRead>();
   private readonly children = new Map<string, Set<string>>();
   private readonly paths = new Map<string, Set<string>>();
   /** The folders closed to this user, listed again once a change is reported at them. */
@@ -62,7 +69,7 @@ class FileTree {
   file(p: string, stats: BigIntStats): void {
     this.remove(p);
     const identity = identityOf(stats);
-    this.identities.set(p, identity);
+    this.identities.set(p, { identity, birthtimeNs: stats.birthtimeNs, ctimeNs: stats.ctimeNs });
     this.children.get(path.dirname(p))?.add(p);
     const same = this.paths.get(identity);
     if (same === undefined) this.paths.set(identity, new Set([p]));
@@ -73,12 +80,12 @@ class FileTree {
   /** Forgets `p` and everything below it. */
   remove(p: string): void {
     this.closed.delete(p);
-    const identity = this.identities.get(p);
-    if (identity !== undefined) {
+    const read = this.identities.get(p);
+    if (read !== undefined) {
       this.identities.delete(p);
-      const same = this.paths.get(identity);
+      const same = this.paths.get(read.identity);
       same?.delete(p);
-      if (same?.size === 0) this.paths.delete(identity);
+      if (same?.size === 0) this.paths.delete(read.identity);
     }
     const below = this.children.get(p);
     if (below !== undefined) {
@@ -101,8 +108,12 @@ class FileTree {
     return this.closed.has(p);
   }
 
-  namesOf(stats: { readonly dev: bigint; readonly ino: bigint }): string[] {
-    return [...this.paths.get(identityOf(stats)) ?? []];
+  /** The paths of the file `stats` read, but one read of a removed file whose inode it took: ext4 gives that inode to the next file made. */
+  namesOf(stats: BigIntStats): string[] {
+    return [...this.paths.get(identityOf(stats)) ?? []].filter((p) => {
+      const read = this.identities.get(p);
+      return read !== undefined && sameBirth(read, stats);
+    });
   }
 }
 
@@ -461,8 +472,9 @@ export class CredentialFiles {
   }
 
   /**
-   * The reads of a check that started at `since`: the names in the tables of a regular file's device and inode, or the table on its
-   * device that is being read; a table no watch keeps is walked once for the checks that start within `UNWATCHED_REUSE_MS` of the walk.
+   * The reads of a check that started at `since`: the names in the tables of a regular file's device, inode and birth time, or the
+   * table on its device that is being read; a table no watch keeps is walked once for the checks that start within
+   * `UNWATCHED_REUSE_MS` of the walk.
    */
   reads(since: number = performance.now()): HardLinkReads {
     return {

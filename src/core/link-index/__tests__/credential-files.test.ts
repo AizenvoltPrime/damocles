@@ -8,8 +8,11 @@ import { nodeTreeWatchers } from '../node-tree-watch';
 import type { ReadRemoteName } from '../remote-links';
 import { inSlot } from '../walk-slots';
 
-/** Listings a test makes fail, paths whose `lstat` a test holds back, every folder listed and every path read. */
-const disk = vi.hoisted(() => ({ failing: new Map<string, Error>(), held: new Map<string, Promise<void>>(), listed: [] as string[], touched: [] as string[] }));
+/**
+ * Listings a test makes fail, paths whose `lstat` a test holds back, every folder listed and every path read, and paths whose
+ * `lstat` reports the device and inode of a removed file, as a file made after it took its inode.
+ */
+const disk = vi.hoisted(() => ({ failing: new Map<string, Error>(), held: new Map<string, Promise<void>>(), listed: [] as string[], touched: [] as string[], reused: new Map<string, fs.BigIntStats>() }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -28,7 +31,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       disk.touched.push(String(args[0]));
       await disk.held.get(String(args[0]));
-      return actual.lstat(...args);
+      const stats = await actual.lstat(...args);
+      const removed = disk.reused.get(String(args[0]));
+      return removed === undefined ? stats : Object.assign(stats, { dev: removed.dev, ino: removed.ino, birthtimeNs: removed.birthtimeNs + 1n, ctimeNs: removed.ctimeNs + 1n });
     },
     readlink: async (...args: Parameters<typeof actual.readlink>) => {
       disk.touched.push(String(args[0]));
@@ -78,6 +83,7 @@ describe.skipIf(process.platform === 'win32')('the table of the files in each cr
     disk.held.clear();
     disk.listed.length = 0;
     disk.touched.length = 0;
+    disk.reused.clear();
     for (const table of tables.splice(0)) table.dispose();
     for (const folder of made.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
   });
@@ -304,6 +310,27 @@ describe.skipIf(process.platform === 'win32')('the table of the files in each cr
     expect(await table.reads().namesLater(linked)).toEqual({ names: [key] });
     expect(await table.reads().namesLater(linked)).toEqual({ names: [key] });
     expect(walksOf(keys)).toBe(before + 1);
+  });
+
+  it('takes no file for a removed one whose inode it took, while a walk read before the removal answers', async () => {
+    const root = scratch();
+    const keys = path.join(root, 'keys');
+    const removed = file(path.join(keys, 'id_ed25519'));
+    const kept = file(path.join(keys, 'id_rsa'));
+    const hand = handWatchers();
+    const table = tableOn(hand.factory);
+    await table.follow(whole(keys));
+    hand.ready(keys);
+    hand.changes(keys).unwatchable();
+    const linked = path.join(root, 'linked');
+    fs.linkSync(kept, linked);
+    expect(await table.reads().namesLater(linked)).toEqual({ names: [kept] });
+    disk.reused.set(path.join(root, 'pair-a'), fs.lstatSync(removed, { bigint: true }));
+    fs.rmSync(removed);
+    const pair = file(path.join(root, 'pair-a'));
+    fs.linkSync(pair, path.join(root, 'pair-b'));
+    expect(await table.reads().namesLater(pair)).toEqual({ names: [] });
+    expect(await table.reads().namesLater(linked)).toEqual({ names: [kept] });
   });
 
   it("treats the folder's devices as the folder's while it is opened again", async () => {
