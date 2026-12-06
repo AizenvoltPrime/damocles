@@ -4,8 +4,10 @@ const webPreferences: unknown[] = vi.hoisted(() => []);
 vi.mock('electron', async () => (await import('./fake-views-electron')).fakeViewsElectron(webPreferences));
 
 import { nativeImage } from 'electron';
+import type { ArtifactPageResult } from '../../../shared/artifact-page-api';
 import { MAX_ARTIFACT_TABS } from '../../preload/shell-channels';
-import { ArtifactTabs, thumbnailJpeg, type ArtifactChat, type ArtifactSupport, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
+import { installArtifactBridge } from '../artifacts/artifact-bridge';
+import { ArtifactTabs, ClosingArtifactViews, thumbnailJpeg, type ArtifactChat, type ArtifactSupport, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
 import { MAX_LIVE_PAGE_VIEWS } from '../page-views';
 import { fakeWindow, type FakeContents, type FakeView } from './fake-views-electron';
 
@@ -108,6 +110,7 @@ ${artifactId}`),
       h.dismissed.add(`${authority}
 ${artifactId}`);
     }),
+    closing: new ClosingArtifactViews(),
     platform: 'win32',
     now: () => h.clock,
     thumbnailDelayMs: 0,
@@ -791,6 +794,108 @@ describe("the page's document", () => {
     const third = h.tabs.pageOf(otherContents as never)!.document;
     h.tabs.close(other);
     expect(third.aborted).toBe(true);
+  });
+});
+
+describe("a closing view's page calls", () => {
+  type Handler = (event: unknown, raw: unknown) => Promise<ArtifactPageResult>;
+  const state = { get: vi.fn(), set: vi.fn(), remove: vi.fn(), keys: vi.fn() };
+  const actions = { sendToChat: vi.fn(), openFile: vi.fn(), model: vi.fn(), toolCall: vi.fn() };
+  let handler: Handler;
+  beforeEach(() => {
+    state.set.mockReset().mockResolvedValue({ bytes: 12 });
+    state.get.mockReset().mockResolvedValue({ json: '1' });
+    for (const fn of Object.values(actions)) fn.mockReset();
+    installArtifactBridge({
+      ipcMain: { handle: (_channel: string, listener: Handler) => { handler = listener; } } as never,
+      viewOf: (contents) => h.tabs.pageOf(contents),
+      closingViewOf: (contents) => h.deps.closing.of(contents),
+      stateSupported: () => true,
+      state,
+      stateBytes: () => undefined,
+      actionsSupported: () => true,
+      actions,
+      modelCallSettled: () => undefined,
+      liveDataSupported: () => true,
+      toolCallSettled: () => undefined,
+      render: (text) => text.message,
+      log: () => undefined,
+    });
+  });
+  // the invoke of the page's main frame, as Electron names its sender
+  const pageCall = (contents: FakeContents, op: string, args: readonly unknown[]): Promise<ArtifactPageResult> => {
+    const url = new URL(contents.getURL());
+    return handler({ sender: contents, senderFrame: { ...contents.mainFrame, detached: false, origin: `${url.protocol}//${url.host}` } }, { op, args });
+  };
+
+  const click = (contents: FakeContents): void => {
+    contents.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', x: 5, y: 5, modifiers: [] });
+  };
+  const acted = (): number => Object.values(actions).reduce((count, fn) => count + fn.mock.calls.length, 0);
+
+  it("runs a closed tab's page's saved state calls and refuses its other calls until its webContents is destroyed", async () => {
+    const { tabId, contents } = await shown(h);
+    const token = new URL(contents.getURL()).host;
+    click(contents);
+    h.tabs.close(tabId);
+    // no click, file or clipboard write is left to it
+    expect(h.tabs.pageOf(contents as never)).toBeUndefined();
+    expect(h.tabs.targetOf(token)).toBeUndefined();
+    expect(await pageCall(contents, 'state.set', ['n', '1'])).toEqual({ ok: true });
+    expect(state.set).toHaveBeenCalledWith({ authority: 'local', panelId: 'chat-1', artifactId: ARTIFACT }, 'n', '1');
+    expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: true, value: '1' });
+    for (const [op, args] of [['chat.send', ['hi']], ['openFile', ['a.ts', 1]], ['model.complete', ['p', null, null]], ['tools.call', ['ForgeIssues', '{}']]] as const) {
+      expect(await pageCall(contents, op, args)).toEqual({ ok: false, error: 'unavailable' });
+    }
+    expect(acted()).toBe(0);
+    contents.emit('destroyed');
+    expect(h.deps.closing.of(contents as never)).toBeUndefined();
+    await expect(pageCall(contents, 'state.set', ['n', '2'])).rejects.toThrow('Refused');
+    expect(state.set).toHaveBeenCalledOnce();
+  });
+
+  it('keeps answering the pages of the views dispose() closes, a call in flight across it included, and cancels their model calls', async () => {
+    const { contents } = await shown(h);
+    let saved!: (answer: { bytes: number }) => void;
+    state.set.mockReturnValueOnce(new Promise((resolve) => { saved = resolve; }));
+    const saving = pageCall(contents, 'state.set', ['n', '1']);
+    actions.model.mockImplementationOnce((_target: unknown, _request: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    click(contents);
+    const asking = pageCall(contents, 'model.complete', ['p', null, null]);
+    await vi.waitFor(() => expect(actions.model).toHaveBeenCalledOnce());
+    h.tabs.dispose();
+    expect(await asking).toEqual({ ok: false, error: 'cancelled' });
+    expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: true, value: '1' });
+    saved({ bytes: 12 });
+    expect(await saving).toEqual({ ok: true });
+    contents.emit('destroyed');
+    await expect(pageCall(contents, 'state.get', ['n'])).rejects.toThrow('Refused');
+  });
+
+  it("ends the saved state calls of the artifact's closing views before its saved state is cleared, and of no other artifact's", async () => {
+    const { tabId: closedTab, contents: closed } = await shown(h);
+    const { tabId: otherTab, contents: other } = await shown(h, `${CHAT_ID}.other`);
+    h.tabs.close(closedTab);
+    h.tabs.close(otherTab);
+    const { tabId, contents } = await shown(h);
+    let atClear: ArtifactPageResult[] = [];
+    vi.mocked(h.deps.stateClear).mockImplementationOnce(async () => {
+      atClear = await Promise.all([closed, contents].map((page) => pageCall(page, 'state.set', ['n', '1'])));
+      return { bytes: 0 };
+    });
+    await h.tabs.action({ tabId, action: 'clearState' });
+    expect(atClear).toEqual([{ ok: false, error: 'unavailable' }, { ok: false, error: 'unavailable' }]);
+    expect(state.set).not.toHaveBeenCalled();
+    expect(await pageCall(other, 'state.set', ['n', '1'])).toEqual({ ok: true });
+  });
+
+  it('leaves nothing closing for a page that closed itself, whose calls then come from an unknown sender', async () => {
+    const { contents } = await shown(h);
+    contents.emit('destroyed');
+    expect(h.deps.closing.of(contents as never)).toBeUndefined();
+    await expect(pageCall(contents, 'state.get', ['n'])).rejects.toThrow('Refused');
   });
 });
 

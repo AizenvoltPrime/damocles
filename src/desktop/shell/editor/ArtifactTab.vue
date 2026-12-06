@@ -4,11 +4,10 @@ const spokenNotices = new Set<string>();
 </script>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Component } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Component, type ComponentPublicInstance } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ChevronDown, ChevronRight, CircleAlert, CircleDot, Code, Ellipsis, ExternalLink, FileX, LayoutGrid, LoaderCircle, MessageSquare, Package, Plug, RotateCw, Server, Shield, Sparkles, Terminal, Upload, Wrench, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
-import { remPx } from '@/composables/useRemPx';
 import { cn } from '@/lib/utils';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
 import { visibleText } from '@shared/visible-text';
@@ -16,7 +15,6 @@ import { ARTIFACT_ALLOW_PROTECTION_MS, type ArtifactActionRequest, type Damocles
 import type { OverlayIcon, OverlayMenuItem, OverlayRect } from '../../preload/overlay-channels';
 import { watchContentBounds } from '../content-bounds';
 import { TOOLBAR_BUTTON } from './design-toolbar';
-import { toolbarLayout, type ToolbarAction } from './artifact-toolbar';
 import { fileSize } from './file-size';
 import { EDITOR_STORE } from './editor-store';
 import PageStandIn from './PageStandIn.vue';
@@ -41,17 +39,15 @@ watch(() => artifact.value.stateBytes, (next, previous) => {
   if (next !== undefined && previous !== undefined) stateGrew.value = next >= previous;
 });
 
-const root = ref<HTMLElement | null>(null);
 const stage = ref<HTMLElement | null>(null);
 const moreButton = ref<{ $el: HTMLElement } | null>(null);
 const versionButton = ref<{ $el: HTMLElement } | null>(null);
 
-// The tab's own width in rem decides the toolbar's layout: the overflow lands in More, an overlay menu outside the tab.
-const widthRem = ref<number | undefined>(undefined);
-
-// label: the icon button's name; menuLabel: its More item's label, when it differs
-interface TabAction extends ToolbarAction {
+// overflows: hidden in a narrow tab, where More lists it; label: the icon button's name; menuLabel: its More item's label,
+// when it differs
+interface TabAction {
   readonly id: Click;
+  readonly overflows: boolean;
   readonly label: string;
   readonly menuLabel?: string;
   readonly title: string;
@@ -66,7 +62,12 @@ const actions = computed<TabAction[]>(() => [
   { id: 'openInBrowser', overflows: true, label: t('editor.artifact.openInBrowser'), title: t('editor.artifact.openInBrowserTitle'), icon: ExternalLink, menuIcon: 'arrow-up-right', disabled: removed.value },
   { id: 'export', overflows: true, label: t('editor.artifact.export'), menuLabel: t('editor.artifact.exportMenu'), title: t('editor.artifact.exportTitle'), icon: Upload, menuIcon: 'arrow-up-from-line', disabled: removed.value },
 ]);
-const layout = computed(() => toolbarLayout(actions.value, widthRem.value));
+const actionButtons = new Map<Click, HTMLElement>();
+function keepActionButton(id: Click, button: Element | ComponentPublicInstance | null): void {
+  const element: unknown = button instanceof Element ? button : button?.$el;
+  if (element instanceof HTMLElement) actionButtons.set(id, element);
+  else actionButtons.delete(id);
+}
 
 // A request in flight keeps its button focusable (aria-disabled) and refuses a second click.
 const pending = ref<ReadonlySet<Action>>(new Set());
@@ -220,8 +221,9 @@ const menuOpener = ref<'more' | 'access' | undefined>(undefined);
 const MENU_ACTIONS: readonly Click[] = ['copyPath', 'showGallery', 'attach', 'resetAccess'];
 async function openMore(opener: 'more' | 'access'): Promise<void> {
   if (menuOpener.value !== undefined) return;
-  // the answer names an item of this list, whatever the layout became while the menu was open
-  const overflow = layout.value.overflow;
+  // A narrow tab's container query hides an overflowing button; checkVisibility recalculates style before it answers.
+  // The answer names an item of this list, whatever the tab's width became while the menu was open.
+  const overflow = actions.value.filter((action) => action.overflows && actionButtons.get(action.id)?.checkVisibility() === false);
   const items: OverlayMenuItem[] = [
     ...overflow.map((action): OverlayMenuItem => ({ kind: 'item', id: action.id, label: action.menuLabel ?? action.label, icon: action.menuIcon, ...(action.disabled ? { disabled: true } : {}) })),
     ...(overflow.length > 0 ? [{ kind: 'separator' } as const] : []),
@@ -312,15 +314,7 @@ watch(lastFrameId, (id) => {
 }, { immediate: true });
 
 let stopBounds: (() => void) | undefined;
-let rootObserver: ResizeObserver | undefined;
 onMounted(() => {
-  if (root.value) {
-    rootObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      if (width !== undefined && width > 0) widthRem.value = width / remPx(1);
-    });
-    rootObserver.observe(root.value);
-  }
   const element = stage.value;
   if (!element) return;
   // Main shows the page over the stage only while it is ready; a hidden editor pane (display: none) measures empty.
@@ -330,7 +324,6 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
-  rootObserver?.disconnect();
   stopBounds?.();
   props.api.reportArtifactBounds(null);
 });
@@ -344,7 +337,6 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
 
 <template>
   <div
-    ref="root"
     data-testid="artifact-tab"
     :data-status="artifact.status"
     role="group"
@@ -422,11 +414,12 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
       </span>
       <span class="flex-1" />
       <Button
-        v-for="action in layout.inline"
+        v-for="action in actions"
         :key="action.id"
+        :ref="(button) => keepActionButton(action.id, button)"
         variant="ghost"
         :data-testid="`artifact-${action.id}`"
-        :class="cn(TOOLBAR_BUTTON, 'w-6.5 px-0')"
+        :class="cn(TOOLBAR_BUTTON, 'w-6.5 px-0', action.overflows && '@max-[28rem]/artifact:hidden')"
         :aria-label="action.label"
         :title="action.title"
         :aria-disabled="busy(action.id) ?? (action.disabled || undefined)"
@@ -786,7 +779,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
           class="size-1.5 rounded-full bg-(--d-success-fill) shadow-[0_0_0.375rem_var(--d-success-fill)]"
         />{{ t('editor.artifact.sandboxed') }}
       </span>
-      <!-- Hidden below OVERFLOW_BELOW_REM (artifact-toolbar.ts), the width where the toolbar's overflow moves into More. -->
+      <!-- Hidden below 28rem, the width where the toolbar hides its overflowing actions and More lists them. -->
       <i18n-t
         v-if="stateSize !== undefined"
         keypath="editor.artifact.savedState"

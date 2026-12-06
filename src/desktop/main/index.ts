@@ -86,7 +86,7 @@ import { BrowserTabs } from './browser-tabs';
 import { createDesignSession, serveDesignRequest, type DesignViewTarget } from './design/design-session';
 import { DesignPreviews, markupPngForModel, type DesignSupport } from './design/design-previews';
 import { createArtifactSession, serveArtifactRequest, type ArtifactPagePolicyDeps, type ArtifactViewTarget } from './artifacts/artifact-session';
-import { ArtifactTabs, thumbnailJpeg, type ArtifactChat, type ArtifactSupport } from './artifacts/artifact-tabs';
+import { ArtifactTabs, ClosingArtifactViews, thumbnailJpeg, type ArtifactChat, type ArtifactSupport } from './artifacts/artifact-tabs';
 import { installArtifactBridge, requestStateSnapshot, type ArtifactActionCalls, type ArtifactBridge, type ArtifactStateCalls } from './artifacts/artifact-bridge';
 import { artifactCheckResult } from './artifacts/artifact-check-parse';
 import { ARTIFACTS_STATE_FEATURE } from '../../shared/artifact-page-api';
@@ -1259,6 +1259,8 @@ class DesktopApp {
   // the run's damocles-artifact-downloads-* folder, removed at quit; undefined when it could not be made
   private artifactDownloads: Promise<string | undefined> | undefined;
   private artifactBridge: ArtifactBridge | undefined;
+  // a closed window's artifact views stay closing past its artifactTabs, so the bridge still answers their pages
+  private readonly closingArtifactViews = new ClosingArtifactViews();
   private readonly artifactTheme = new ArtifactTheme({
     look: () => currentPageLook(),
     resourceRoot,
@@ -7445,6 +7447,7 @@ class DesktopApp {
       accessReset: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsAccessReset(corePanelId, artifactId)),
       importedNoticeDismissed: (authority, artifactId) => this.importedNotices.has(authority, artifactId),
       dismissImportedNotice: (authority, artifactId) => this.importedNotices.dismiss(authority, artifactId),
+      closing: this.closingArtifactViews,
     });
   }
 
@@ -7497,6 +7500,7 @@ class DesktopApp {
       this.artifactBridge = installArtifactBridge({
         ipcMain,
         viewOf: (contents) => this.artifactTabs?.pageOf(contents),
+        closingViewOf: (contents) => this.closingArtifactViews.of(contents),
         stateSupported: (authority) => this.artifactStateSupported(authority),
         state: this.artifactStateCalls(),
         stateBytes: (target, bytes) => this.artifactTabs?.stateBytesChanged(target.authority, target.artifactId, bytes),

@@ -14,11 +14,11 @@ import {
 } from '../bundles';
 import { l, verbatim } from '../l10n';
 import { log } from '../logger';
-import { MAX_SERVED_FILE_BYTES, readFolderFile, sha256Of, writeJsonAtomic, writeTextAtomic } from '../page-folders';
+import { MAX_SERVED_FILE_BYTES, sha256Of, writeJsonAtomic, writeTextAtomic } from '../page-folders';
 import { artifactListChanged } from './artifact-list';
 import { pageTitleOf, readArtifactMeta, withArtifactLock, type ArtifactProject } from './artifact-meta';
 import { artifactFolderOf, chatArtifactsFolderOf, INDEX_FILE, isAgentArtifactRelative, isArtifactFolderInPlace, isChatArtifactsFolderInPlace, MAX_ARTIFACTS_PER_CHAT, META_FILE, STATE_FILE } from './artifact-paths';
-import { MAX_STATE_FILE_BYTES, releaseArtifactState, savedStateText } from './artifact-state';
+import { exportedState, MAX_STATE_FILE_BYTES, releaseArtifactState, savedStateText, stateFileText } from './artifact-state';
 import { reserveNew } from './artifact-write-rule';
 import {
   manifestNumbers, manifestOf, MAX_ARTIFACT_VERSION, MAX_MANIFEST_BYTES, MAX_VERSION_TREE_BYTES, OBJECTS_DIR, readManifest, storeOf, underLock, VERSIONS_DIR,
@@ -152,11 +152,9 @@ export async function exportArtifactBundle(artifactId: string, options: Artifact
       objectBytes += readBytes;
       manifests.push(manifest);
     }
-    const state = options.includeState ? await readFolderFile(folder, STATE_FILE, MAX_STATE_FILE_BYTES) : undefined;
-    const stateText = state?.kind === 'file' ? savedStateText(state.bytes) : undefined;
-    if (state?.kind === 'file' && stateText === undefined) log('[ArtifactBundle] the state.json of artifact %s is no saved state, so the bundle leaves it out', artifactId);
+    const state = options.includeState ? await exportedState(artifactId) : undefined;
     const meta = await readArtifactMeta(folder);
-    return { manifests, objects, stateText, meta };
+    return { manifests, objects, stateText: state && stateFileText(state), meta };
   });
   if (!read) return undefined;
   if (read === 'tooLarge') return tooLargeRefusal();

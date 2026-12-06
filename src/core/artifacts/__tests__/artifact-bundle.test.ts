@@ -1,23 +1,29 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_DATE_MS } from '../../../shared/date-range';
 import { englishText } from '../../../shared/localized-text';
 import { MAX_ARTIFACT_TITLE_CHARS } from '../../../shared/types/artifacts';
 import type { ArtifactBundleSummary, BundleSummary } from '../../../shared/types/bundles';
 import { BUNDLE_LIMITS, openZip } from '../../bundles';
 import { crc32, hexText, S_IFDIR, S_IFLNK, unixMode, zip, type FixtureEntry } from '../../bundles/__tests__/zip-fixture';
+import { log } from '../../logger';
 import { sha256Of } from '../../page-folders/content-store';
 import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
 import { folderKey } from '../../workspace-folders/folder-key';
 import { ArchiveRefusedError } from '../../bundles';
 import { readArtifactBundle, sanitizedTools } from '../artifact-bundle';
 import { artifactFolderOf, chatArtifactsFolderOf, MAX_ARTIFACTS_PER_CHAT } from '../artifact-paths';
-import { artifactStateGet, artifactStateSet } from '../artifact-state';
+import { artifactStateGet, artifactStateSet, flushArtifactStates } from '../artifact-state';
 import { artifactVersionHistory, MAX_ARTIFACT_VERSION, MAX_MANIFEST_BYTES, recordArtifactVersion } from '../artifact-versions';
 import { reserveNew } from '../artifact-write-rule';
 import { SessionArtifacts, type PreparedArtifactImport } from '../session-artifacts';
+
+vi.mock('../../logger', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../logger')>();
+  return { ...real, log: vi.fn(real.log) };
+});
 
 const CHAT_A = '0190a0b1-0000-7000-8000-000000000601';
 const CHAT_B = '0190a0b1-0000-7000-8000-000000000602';
@@ -148,6 +154,36 @@ describe('an artifact exported in one chat and imported in another', () => {
     expect(summary).toMatchObject({ kind: 'artifact', includesState: true });
     const { artifactId } = (await artifacts(CHAT_B, 'Chat B').commitImport(prepared!)) as { artifactId: string };
     expect(await artifactStateGet(artifactId, 'count', allow)).toEqual({ json: '3' });
+  });
+
+  it('carries the saved state a page reads: a change still pending, and nothing of a state.json that is no saved state, moved aside and logged', async () => {
+    const dir = await chart();
+    await flushArtifactStates();
+    const stateOf = async (bytes: Uint8Array): Promise<{ readonly includesState: boolean; readonly state?: string }> => {
+      const entries = await entriesOf(bytes);
+      const text = (name: string): string | undefined => {
+        const entry = entries.find((candidate) => candidate.name === name);
+        return entry && new TextDecoder().decode(entry.data);
+      };
+      const state = text('state.json');
+      return { includesState: (JSON.parse(text('bundle.json')!) as { includesState: boolean }).includesState, ...(state === undefined ? {} : { state }) };
+    };
+    // the pending write waits on a timer that never fires here, so only the export's own release lets it land
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await artifactStateSet(ID, 'pending', '"yes"', allow);
+      expect(await stateOf(await exported(true))).toEqual({ includesState: true, state: '{\n  "count": 3,\n  "pending": "yes"\n}\n' });
+    } finally {
+      vi.useRealTimers();
+    }
+    const corrupt = '{"count": 3,';
+    fs.writeFileSync(path.join(dir, 'state.json'), corrupt);
+    vi.mocked(log).mockClear();
+    expect(await stateOf(await exported(true))).toEqual({ includesState: false });
+    expect(fs.existsSync(path.join(dir, 'state.json'))).toBe(false);
+    const aside = fs.readdirSync(dir).filter((name) => /^state\.corrupt-\d+\.json$/.test(name));
+    expect(aside.map((name) => fs.readFileSync(path.join(dir, name), 'utf8'))).toEqual([corrupt]);
+    expect(vi.mocked(log).mock.calls.filter((call) => call.includes(ID) && call.includes(path.join(dir, aside[0]!)))).toHaveLength(1);
   });
 
   it('gives each import of one bundle its own folder', async () => {

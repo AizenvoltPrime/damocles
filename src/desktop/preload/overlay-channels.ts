@@ -1645,7 +1645,7 @@ export type OverlayAnswer =
   | { readonly kind: 'dismissed' }
   // the clone picker's "Open Git hosting settings": main opens Settings › Models & accounts › Git hosting once the picker closed
   | { readonly kind: 'cloneFromAccount'; readonly openAccounts: true }
-  // includeState only with the bundle format; Cancel, Escape and the scrim answer dismissed
+  // includeState only with the bundle or html format; Cancel, Escape and the scrim answer dismissed
   | { readonly kind: 'artifactExport'; readonly format: ArtifactExportDialogFormat; readonly includeState: boolean }
   // import only for an artifact or design summary, chooseAnother only for a newer or bad bundle; Cancel, Escape and the scrim answer dismissed
   | { readonly kind: 'bundleImport'; readonly choice: 'import' | 'chooseAnother' }

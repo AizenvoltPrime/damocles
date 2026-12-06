@@ -654,8 +654,8 @@ export interface MainRequests {
   'artifacts.pruneVersions': Call<{ readonly panelId: string; readonly artifactId: string; readonly olderThan: number }, ArtifactPruneResult>;
   // the user's editor saved path on this core's machine; core records the user's version of an artifact chat panelId may open
   'artifacts.userSaved': Call<{ readonly panelId: string; readonly path: string }, void>;
-  // feature artifacts.bundles: an artifact chat panelId may open as a bundle (its saved state when includeState) or a standalone
-  // page in `look`, held for bundles.chunk; refused with the reason; nothing when the chat may not open it or it is gone
+  // feature artifacts.bundles: an artifact chat panelId may open as a bundle or a standalone page in `look`, its saved state when
+  // includeState, held for bundles.chunk; refused with the reason; nothing when the chat may not open it or it is gone
   'artifacts.exportStart': Call<{ readonly panelId: string; readonly artifactId: string; readonly format: ArtifactExportFormat; readonly includeState: boolean; readonly look?: ArtifactExportLook }, ArtifactExportStart>;
   // feature bundles: chunk `index` (BUNDLE_CHUNK_BYTES each) of a held export; nothing for an unknown, ended or dropped transfer
   'bundles.chunk': Call<{ readonly transferId: string; readonly index: number }, { readonly bytes: Uint8Array } | undefined>;

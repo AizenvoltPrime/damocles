@@ -44,6 +44,8 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+// per artifact id, its hold from opening until its write settled, which `peekArtifactStateBytes` reads without awaiting it
+const openedHolds = new Map<string, Hold>();
 // the lock runs not yet settled, which flushArtifactStates waits for
 const running = new Set<Promise<void>>();
 // per artifact id, the last state call queued (`inOrder`)
@@ -164,16 +166,51 @@ async function current(artifactId: string): Promise<State> {
   return withArtifactLock(artifactFolderOf(artifactId), () => loadLocked(artifactId, entry, false));
 }
 
-function stateText(state: State): string {
-  if (state.values.size === 0) return '{}\n';
+/**
+ * The state's size (`stateEntryBytes` summed) as a page's read would count it now, this process's pending change included, without joining
+ * the call order or taking the lock, and changing nothing: a state.json that is no saved state counts as 0 and stays for the
+ * page's own read to move aside. Any error but a missing file or folder rejects.
+ */
+export async function peekArtifactStateBytes(artifactId: string): Promise<number> {
+  const folder = artifactFolderOf(artifactId);
+  const file = path.join(folder, STATE_FILE);
+  for (let attempt = 0; ; attempt++) {
+    // a hold still waiting for the lock has changed nothing yet, so the kept state or the file answers for it
+    const held = openedHolds.get(artifactId);
+    if (held) return held.state.bytes;
+    const stamp = await stampOf(file);
+    const kept = entries.get(artifactId)?.state;
+    if (kept?.stamp === stamp) return kept.bytes;
+    if (stamp === MISSING) return 0;
+    const read = await readFolderFile(folder, STATE_FILE, MAX_STATE_FILE_BYTES);
+    if (read.kind === 'file') return stateOf(read.bytes, stamp)?.bytes ?? 0;
+    if (read.kind === 'tooLarge' || (await entryKindOf(file)) !== 'file') return 0;
+    // the walk and the open saw different files, as in loadLocked
+    if (attempt > 0) throw new Error(`The state.json of artifact ${artifactId} changed while it was read`);
+  }
+}
+
+/** A saved state's keys with their values' JSON text as state.json's text, as core writes it. */
+export function stateFileText(values: Iterable<readonly [key: string, json: string]>): string {
   // one entry per line, so the agent can read the file
-  return `{\n${[...state.values].map(([key, json]) => `  ${JSON.stringify(key)}: ${json}`).join(',\n')}\n}\n`;
+  const lines = Array.from(values, ([key, json]) => `  ${JSON.stringify(key)}: ${json}`);
+  return lines.length === 0 ? '{}\n' : `{\n${lines.join(',\n')}\n}\n`;
 }
 
 /** `bytes` as state.json's text as core writes it, when they hold a saved state within every bound; undefined otherwise. */
 export function savedStateText(bytes: Buffer): string | undefined {
   const state = bytes.length <= MAX_STATE_FILE_BYTES ? stateOf(bytes, MISSING) : undefined;
-  return state ? stateText(state) : undefined;
+  return state ? stateFileText(state.values) : undefined;
+}
+
+/**
+ * The saved state an export carries: the state as a page's read takes it from disk, a file that is no saved state moved aside
+ * and logged; undefined while it holds no key. The caller holds the artifact's lock, taken once `releaseArtifactState` let the
+ * pending change be written.
+ */
+export async function exportedState(artifactId: string): Promise<ArtifactStateSnapshot | undefined> {
+  const state = await loadLocked(artifactId, entryOf(artifactId), true);
+  return state.values.size === 0 ? undefined : [...state.values];
 }
 
 async function writeState(artifactId: string, entry: Entry, state: State): Promise<void> {
@@ -185,7 +222,7 @@ async function writeState(artifactId: string, entry: Entry, state: State): Promi
     return;
   }
   try {
-    await writeTextAtomic(file, stateText(state), { mode: 0o600, createFolder: false });
+    await writeTextAtomic(file, stateFileText(state.values), { mode: 0o600, createFolder: false });
     state.stamp = await stampOf(file);
   } catch (err) {
     // the kept state holds what never reached the file, so the next read takes the file again
@@ -218,9 +255,14 @@ function openHold(artifactId: string, entry: Entry): Promise<Hold> {
         },
       };
       opened = true;
+      openedHolds.set(artifactId, held);
       resolve(held);
-      await released;
-      if (held.dirty) await writeState(artifactId, entry, state);
+      try {
+        await released;
+        if (held.dirty) await writeState(artifactId, entry, state);
+      } finally {
+        openedHolds.delete(artifactId);
+      }
     });
     const settled = run.then(() => undefined, (err: unknown) => {
       if (entry.hold === hold) entry.hold = undefined;

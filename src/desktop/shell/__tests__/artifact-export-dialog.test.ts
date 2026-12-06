@@ -54,25 +54,46 @@ describe('ArtifactExportDialog', () => {
     expect(document.querySelector('[data-testid="artifact-export-html-note"]')).toBeNull();
   });
 
-  it('names its button after the format and offers saved state only for the bundle', async () => {
+  it('names its button after the format, keeps the saved state tick on HTML and clears it for PDF and the image', async () => {
     await open();
     stateBox().click();
     await flushPromises();
     expect(stateBox().getAttribute('aria-checked')).toBe('true');
     await pick('Standalone HTML');
     expect(go().textContent!.trim()).toBe('Export HTML…');
-    expect(stateBox().hasAttribute('disabled')).toBe(true);
-    expect(stateBox().getAttribute('aria-checked')).toBe('false');
-    expect(note()).toBe('Only a Damocles bundle carries saved state.');
-    expect(document.querySelector('[data-testid="artifact-export-html-note"]')!.textContent!.trim()).toBe('Saved state and live data do not work outside Damocles.');
+    expect(stateBox().hasAttribute('disabled')).toBe(false);
+    expect(stateBox().getAttribute('aria-checked')).toBe('true');
+    expect(note()).toBe('What the page saved (2 kB). Off unless you choose it.');
+    expect(document.querySelector('[data-testid="artifact-export-html-note"]')!.textContent!.trim()).toBe('Outside Damocles, live data does not work, and what the page saves lasts only until it reloads.');
     await pick('PDF');
     expect(go().textContent!.trim()).toBe('Export PDF…');
+    expect(stateBox().hasAttribute('disabled')).toBe(true);
+    expect(stateBox().getAttribute('aria-checked')).toBe('false');
+    expect(note()).toBe('PDF and image exports never carry saved state.');
     expect(document.querySelector('[data-testid="artifact-export-html-note"]')).toBeNull();
     await pick('Image');
     expect(go().textContent!.trim()).toBe('Export image…');
-    await pick('Damocles bundle');
+    expect(stateBox().hasAttribute('disabled')).toBe(true);
+    await pick('Standalone HTML');
     expect(stateBox().hasAttribute('disabled')).toBe(false);
     expect(stateBox().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('answers saved state with HTML when its box is ticked there', async () => {
+    await open();
+    await pick('Standalone HTML');
+    stateBox().click();
+    await flushPromises();
+    go().click();
+    await flushPromises();
+    expect(answers).toEqual([{ kind: 'artifactExport', format: 'html', includeState: true }]);
+  });
+
+  it('disables the box for HTML too when the page saved nothing', async () => {
+    await open({ kind: 'artifactExport', title: 'Release dashboard', stateBytes: 0 });
+    await pick('Standalone HTML');
+    expect(stateBox().hasAttribute('disabled')).toBe(true);
+    expect(note()).toBe('This page has saved nothing.');
   });
 
   it('answers the format and the box, and saved state never with another format', async () => {
@@ -117,5 +138,9 @@ describe('ArtifactExportDialog', () => {
     await open();
     expect(go().textContent!.trim()).toBe('Εξαγωγή πακέτου…');
     expect(dialog().textContent).toContain('Συμπερίληψη αποθηκευμένης κατάστασης');
+    await pick('Αυτόνομο HTML');
+    expect(document.querySelector('[data-testid="artifact-export-html-note"]')!.textContent!.trim()).toBe('Εκτός Damocles, τα ζωντανά δεδομένα δεν λειτουργούν, και ό,τι αποθηκεύει η σελίδα διατηρείται μόνο μέχρι την επαναφόρτωσή της.');
+    await pick('Εικόνα');
+    expect(note()).toBe('Οι εξαγωγές PDF και εικόνας δεν περιέχουν ποτέ αποθηκευμένη κατάσταση.');
   });
 });

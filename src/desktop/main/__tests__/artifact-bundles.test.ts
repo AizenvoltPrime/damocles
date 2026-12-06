@@ -110,11 +110,14 @@ describe('export', () => {
     expect(toasts).toEqual([`Imported a${'\\u{7}'.repeat(23)} into Release planning.`]);
   });
 
-  it('exports the standalone page with the window\'s look and never with saved state', async () => {
-    const { bundles, deps } = setUp({ askExport: vi.fn(async () => ({ format: 'html' as const, includeState: true })) });
-    await bundles.exportArtifact(chat, ARTIFACT, {});
-    expect(deps.pickSavePath).toHaveBeenCalledWith('html', 'release-dashboard.html');
-    expect(deps.exportStart).toHaveBeenCalledWith(chat, ARTIFACT, 'html', false, LOOK);
+  it('exports the standalone page with the window\'s look and its saved state as chosen', async () => {
+    for (const includeState of [true, false]) {
+      const { bundles, deps } = setUp({ askExport: vi.fn(async () => ({ format: 'html' as const, includeState })) });
+      await bundles.exportArtifact(chat, ARTIFACT, { stateBytes: 40 });
+      expect(deps.askExport).toHaveBeenCalledWith({ title: 'Release dashboard', stateBytes: 40 });
+      expect(deps.pickSavePath).toHaveBeenCalledWith('html', 'release-dashboard.html');
+      expect(deps.exportStart).toHaveBeenCalledWith(chat, ARTIFACT, 'html', includeState, LOOK);
+    }
   });
 
   it('ends the export and toasts the cause when a chunk fails, leaving no file', async () => {

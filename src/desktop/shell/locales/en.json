@@ -4781,8 +4781,8 @@
     "stateSize": "What the page saved ({size}). Off unless you choose it.",
     "stateUnknownSize": "What the page saved. Off unless you choose it.",
     "stateNone": "This page has saved nothing.",
-    "stateOnlyBundle": "Only a Damocles bundle carries saved state.",
-    "htmlNote": "Saved state and live data do not work outside Damocles.",
+    "stateNotRendered": "PDF and image exports never carry saved state.",
+    "htmlNote": "Outside Damocles, live data does not work, and what the page saves lasts only until it reloads.",
     "cancel": "Cancel",
     "go": {
       "bundle": "Export bundle…",

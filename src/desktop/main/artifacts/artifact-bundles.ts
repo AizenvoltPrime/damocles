@@ -130,7 +130,7 @@ export class ArtifactBundles {
         return;
       }
       step = 'build';
-      const start = await this.deps.exportStart(chat, artifactId, format, format === 'bundle' && choice.includeState, format === 'html' ? this.deps.look() : undefined);
+      const start = await this.deps.exportStart(chat, artifactId, format, choice.includeState, format === 'html' ? this.deps.look() : undefined);
       if (start === undefined) return this.failed('export', title, t('The chat cannot open this artifact.'));
       if ('refused' in start) return this.failed('export', title, this.deps.render(start.refused));
       step = 'write';

@@ -61,22 +61,39 @@ export function artifactMeta(project: ArtifactProject, chatId: string, title: st
 
 export const artifactPage = (title: string): string => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1></body></html>\n`;
 
-/** Drags the side sash until `pane` is `width` px wide (within 12 px); the editor sits on either side of it. */
+/**
+ * `pane`'s width once the layout grid stops moving it: no animation runs on the grid (its tracks' glide) or its children (a
+ * pane's glide or fade), and two reads a poll interval apart agree, which also catches a glide that starts late. Never the
+ * grid's subtree: pane content runs motion.css's endless spinners and pulses.
+ */
+async function settledWidth(shell: Page, pane: Locator): Promise<number> {
+  const grid = shell.getByTestId('layout-grid');
+  let width = Number.NaN;
+  await expect.poll(async () => {
+    const previous = width;
+    width = (await pane.boundingBox())!.width;
+    const gliding = await grid.evaluate((element) => [element, ...element.children].some((each) => each.getAnimations().some((animation) => animation.playState === 'running')));
+    return width === previous && !gliding;
+  }, { message: 'the layout grid stops resizing the pane' }).toBe(true);
+  return width;
+}
+
+/** Drags the side sash until `pane` settles `width` px wide (within 12 px); the editor sits on either side of it. */
 export async function paneWidth(shell: Page, pane: Locator, width: number): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
+    const current = await settledWidth(shell, pane);
+    if (Math.abs(current - width) <= 12) return;
     const box = (await pane.boundingBox())!;
-    if (Math.abs(box.width - width) <= 12) return;
     const sash = (await shell.getByTestId('sash-side').boundingBox())!;
     const x = sash.x + sash.width / 2;
     const y = sash.y + sash.height / 2;
-    const dx = box.x > sash.x ? box.width - width : width - box.width;
+    const dx = box.x > sash.x ? current - width : width - current;
     await shell.mouse.move(x, y);
     await shell.mouse.down();
     await shell.mouse.move(x + dx, y, { steps: 6 });
     await shell.mouse.up();
-    await expect.poll(async () => (await pane.boundingBox())!.width).not.toBe(box.width);
   }
-  expect(Math.abs((await pane.boundingBox())!.width - width)).toBeLessThanOrEqual(12);
+  expect(Math.abs((await settledWidth(shell, pane)) - width), `the pane settles ${width} px wide`).toBeLessThanOrEqual(12);
 }
 
 /**

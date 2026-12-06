@@ -8,7 +8,7 @@ import { ARTIFACT_THEME_VARS } from '../../../shared/artifact-theme-vars';
 import { BUILTIN_PALETTES } from '../../../shared/themes/builtin';
 import { paletteCss } from '../../../shared/themes/palette-css';
 import { DESKTOP_FONT_FILES } from '../desktop-fonts';
-import { ArtifactTabs, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
+import { ArtifactTabs, ClosingArtifactViews, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
 import { ArtifactTheme, artifactThemeCss, type AppFontFile, type PageLook } from '../artifacts/artifact-theme';
 import { fakeWindow, type FakeView } from './fake-views-electron';
 
@@ -158,6 +158,7 @@ describe('the sheet in a live artifact view', () => {
       accessReset: async () => undefined,
       importedNoticeDismissed: () => false,
       dismissImportedNotice: async () => undefined,
+      closing: new ClosingArtifactViews(),
     };
     const tabs = new ArtifactTabs(deps);
     const chat = { panelId: 'chat-1', authority: 'local' };

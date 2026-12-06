@@ -21,18 +21,18 @@ const FORMATS: Readonly<Record<ArtifactExportDialogFormat, { readonly icon: Comp
 };
 
 const format = ref<ArtifactExportDialogFormat>('bundle');
-// Off by default, and only a bundle with something saved carries the saved state.
 const includeState = ref(false);
-const stateOffered = computed(() => format.value === 'bundle' && props.request.stateBytes !== 0);
+const carriesState = computed(() => format.value === 'bundle' || format.value === 'html');
+const stateOffered = computed(() => carriesState.value && props.request.stateBytes !== 0);
 
 function choose(next: unknown): void {
   if (!(ARTIFACT_EXPORT_DIALOG_FORMATS as readonly unknown[]).includes(next)) return;
   format.value = next as ArtifactExportDialogFormat;
-  if (next !== 'bundle') includeState.value = false;
+  if (!stateOffered.value) includeState.value = false;
 }
 
 const stateNote = computed(() => {
-  if (format.value !== 'bundle') return t('artifactExport.stateOnlyBundle');
+  if (!carriesState.value) return t('artifactExport.stateNotRendered');
   const bytes = props.request.stateBytes;
   if (bytes === 0) return t('artifactExport.stateNone');
   return bytes === undefined ? t('artifactExport.stateUnknownSize') : t('artifactExport.stateSize', { size: fileSize(bytes, locale.value) });

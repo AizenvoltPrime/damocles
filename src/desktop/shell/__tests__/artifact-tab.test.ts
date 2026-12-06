@@ -6,7 +6,6 @@ import type { ShellArtifact, ShellEditorTab } from '../../preload/shell-channels
 import { ref } from 'vue';
 import ArtifactTab from '../editor/ArtifactTab.vue';
 import { EDITOR_STORE } from '../editor/editor-store';
-import { toolbarLayout } from '../editor/artifact-toolbar';
 import { applyShellLocale, shellI18n } from '../i18n';
 import { FORGE_READ_TOOLS } from '../../../shared/tool-names';
 import { FakeResizeObserver, fakeShellApi, type FakeShellApi } from './fakes';
@@ -29,11 +28,9 @@ function mountTab(tab: Tab = artifactTab(), api: FakeShellApi = fakeShellApi(), 
   return { wrapper, api };
 }
 
-// The tab's own width, as its ResizeObserver reports it; 16 px is a rem in happy-dom.
-async function resizeTab(wrapper: VueWrapper, widthPx: number): Promise<void> {
-  const observer = FakeResizeObserver.instances.find((instance) => instance.observed.includes(wrapper.element));
-  (observer!.callback as (entries: readonly { contentRect: { width: number } }[]) => void)([{ contentRect: { width: widthPx } }]);
-  await flushPromises();
+// What the tab's container query does to Open in browser and Export below 28rem; the test DOM runs no container queries.
+function hideOverflowing(wrapper: VueWrapper, hidden: boolean): void {
+  for (const id of ['openInBrowser', 'export']) (wrapper.get(`[data-testid="artifact-${id}"]`).element as HTMLElement).style.display = hidden ? 'none' : '';
 }
 
 const statusText = (wrapper: VueWrapper): string => wrapper.get('[data-testid="artifact-status"]').text();
@@ -136,43 +133,47 @@ describe('the toolbar', () => {
     expect(api.overlayRequests.at(-1)).toMatchObject({ items: [{ id: 'copyPath', disabled: true }, { id: 'showGallery' }, { id: 'attach' }, { kind: 'separator' }, { id: 'clearState' }, { id: 'resetAccess' }, { kind: 'separator' }, { id: 'delete' }] });
   });
 
-  it('shows its actions as icons named by their labels at every width, and moves Open in browser and Export into More below 28rem', async () => {
-    const { wrapper, api } = mountTab();
-    for (const [id, name] of [['editSource', 'Edit source'], ['reload', 'Reload'], ['openInBrowser', 'Open in browser'], ['export', 'Export']]) {
+  it('shows its actions as icons named by their labels, and only Open in browser and Export hide in a tab narrower than 28rem', () => {
+    const { wrapper } = mountTab();
+    for (const [id, name, hidesNarrow] of [['editSource', 'Edit source', false], ['reload', 'Reload', false], ['openInBrowser', 'Open in browser', true], ['export', 'Export', true]] as const) {
       const button = wrapper.get(`[data-testid="artifact-${id}"]`);
       expect(button.text()).toBe('');
       expect(button.find('svg').exists()).toBe(true);
       expect(button.attributes('aria-label')).toBe(name);
+      expect(button.classes().includes('@max-[28rem]/artifact:hidden')).toBe(hidesNarrow);
     }
-    await resizeTab(wrapper, 28 * 16);
-    expect(wrapper.get('[data-testid="artifact-chat-crumb"]').text()).toBe('Release planning');
-    expect(wrapper.find('[data-testid="artifact-export"]').exists()).toBe(true);
-    await resizeTab(wrapper, 27 * 16);
-    expect(wrapper.find('[data-testid="artifact-reload"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid="artifact-export"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="artifact-openInBrowser"]').exists()).toBe(false);
+  });
+
+  it('lists Open in browser and Export at the top of More only while the tab hides their buttons, and runs the one chosen', async () => {
+    const { wrapper, api } = mountTab();
+    const menuItems = async (): Promise<unknown> => {
+      await wrapper.get('[data-testid="artifact-more"]').trigger('click');
+      await flushPromises();
+      const request = api.overlayRequests.at(-1);
+      return request?.kind === 'menu' ? request.items : undefined;
+    };
+    const rest = [{ id: 'copyPath' }, { id: 'showGallery' }, { id: 'attach' }, { kind: 'separator' }, { id: 'clearState' }, { id: 'resetAccess' }, { kind: 'separator' }, { id: 'delete' }];
+    expect(await menuItems()).toMatchObject(rest);
+    hideOverflowing(wrapper, true);
     api.answerNext({ kind: 'menu', itemId: 'export' });
-    await wrapper.get('[data-testid="artifact-more"]').trigger('click');
-    await flushPromises();
-    expect(api.overlayRequests.at(-1)).toMatchObject({
-      items: [
-        { kind: 'item', id: 'openInBrowser', label: 'Open in browser', icon: 'arrow-up-right' },
-        { kind: 'item', id: 'export', label: 'Export…', icon: 'arrow-up-from-line' },
-        { kind: 'separator' },
-        { id: 'copyPath' }, { id: 'showGallery' }, { id: 'attach' }, { kind: 'separator' }, { id: 'clearState' }, { id: 'resetAccess' }, { kind: 'separator' }, { id: 'delete' },
-      ],
-    });
-    expect(api.artifactAction).toHaveBeenCalledWith({ tabId: TAB_ID, action: 'export' });
+    expect(await menuItems()).toMatchObject([
+      { kind: 'item', id: 'openInBrowser', label: 'Open in browser', icon: 'arrow-up-right' },
+      { kind: 'item', id: 'export', label: 'Export…', icon: 'arrow-up-from-line' },
+      { kind: 'separator' },
+      ...rest,
+    ]);
+    expect(api.artifactAction).toHaveBeenCalledExactlyOnceWith({ tabId: TAB_ID, action: 'export' });
+    hideOverflowing(wrapper, false);
+    expect(await menuItems()).toMatchObject(rest);
   });
 
   it('runs a More choice it offered even when the tab widened while the menu was open', async () => {
     let answer: (value: OverlayAnswer) => void = () => undefined;
     const api = fakeShellApi([], { requestOverlay: vi.fn(() => new Promise<OverlayAnswer>((resolve) => { answer = resolve; })) });
     const { wrapper } = mountTab(artifactTab(), api);
-    await resizeTab(wrapper, 27 * 16);
+    hideOverflowing(wrapper, true);
     await wrapper.get('[data-testid="artifact-more"]').trigger('click');
-    await resizeTab(wrapper, 50 * 16);
-    expect(wrapper.find('[data-testid="artifact-export"]').exists()).toBe(true);
+    hideOverflowing(wrapper, false);
     answer({ kind: 'menu', itemId: 'export' });
     await flushPromises();
     expect(api.artifactAction).toHaveBeenCalledExactlyOnceWith({ tabId: TAB_ID, action: 'export' });
@@ -421,22 +422,6 @@ describe('saved state', () => {
     await flushPromises();
     expect(api.overlayRequests.filter((request) => request.kind === 'confirm')).toHaveLength(2);
     expect(api.artifactAction).not.toHaveBeenCalled();
-  });
-});
-
-describe('the toolbar layout', () => {
-  const ACTIONS = [
-    { id: 'reload', overflows: false },
-    { id: 'openInBrowser', overflows: true },
-    { id: 'export', overflows: true },
-  ];
-
-  it('keeps every action in a tab not measured yet or at least 28rem wide', () => {
-    for (const width of [undefined, 28, 80]) expect(toolbarLayout(ACTIONS, width)).toEqual({ inline: ACTIONS, overflow: [] });
-  });
-
-  it('moves Open in browser and Export into More below 28rem, in their order', () => {
-    expect(toolbarLayout(ACTIONS, 27.9)).toEqual({ inline: [ACTIONS[0]], overflow: [ACTIONS[1], ACTIONS[2]] });
   });
 });
 

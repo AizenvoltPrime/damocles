@@ -52,11 +52,11 @@ export function artifactExportRequest(input: { readonly title: string; readonly 
   return { kind: 'artifactExport', title, ...(version !== undefined ? { version } : {}), ...(stateBytes !== undefined ? { stateBytes } : {}) };
 }
 
-/** Exactly `{kind, format, includeState}`; saved state only with a bundle of a page that may have some. */
+/** Exactly `{kind, format, includeState}`; saved state only with a bundle or a standalone page of a page that may have some. */
 export function parseArtifactExportAnswer(raw: Record<string, unknown>, request: ExportRequest): OverlayAnswer | undefined {
   const { format, includeState } = raw;
   if (Object.keys(raw).length !== 3 || !(ARTIFACT_EXPORT_DIALOG_FORMATS as readonly unknown[]).includes(format) || typeof includeState !== 'boolean') return undefined;
-  if (includeState && (format !== 'bundle' || request.stateBytes === 0)) return undefined;
+  if (includeState && ((format !== 'bundle' && format !== 'html') || request.stateBytes === 0)) return undefined;
   return { kind: 'artifactExport', format: format as ArtifactExportDialogFormat, includeState };
 }
 

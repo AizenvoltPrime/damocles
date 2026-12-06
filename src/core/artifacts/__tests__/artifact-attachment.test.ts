@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { englishText } from '../../../shared/localized-text';
 import { attachmentContent } from '../../chat-panel/mcp-resource-attachments';
 import { TerminalAttachmentManager, type TakenAttachment } from '../../chat-panel/terminal-attachment-manager';
@@ -11,7 +11,7 @@ import { folderKey } from '../../workspace-folders/folder-key';
 import { ARTIFACT_ATTACHED_ENTRY, touchedArtifactIds } from '../artifact-entries';
 import { artifactFolderOf } from '../artifact-paths';
 import { recordArtifactVersion } from '../artifact-versions';
-import { SessionArtifacts } from '../session-artifacts';
+import { SessionArtifacts, type ArtifactAttachmentRead } from '../session-artifacts';
 
 const CHAT = '0190a0b1-0000-7000-8000-000000000301';
 const OTHER = '0190a0b1-0000-7000-8000-000000000302';
@@ -83,9 +83,9 @@ describe('an attached artifact', () => {
     expect(focused).toEqual([false, false, true]);
   });
 
-  it("sends a block naming its title, index.html, state.json with its size and its version, that a reload reads back as the chip", async () => {
+  it("sends a block naming its title, index.html, state.json with its saved state's size and its version, that a reload reads back as the chip", async () => {
     const dir = artifact(CHAT, 'dashboard', 'Release "dashboard"');
-    fs.writeFileSync(path.join(dir, 'state.json'), '{\n  "k": 1\n}\n');
+    fs.writeFileSync(path.join(dir, 'state.json'), '{\n  "kk": 1\n}\n');
     await recordArtifactVersion(ID, { chatId: CHAT, chatTitle: 'c' }, 'agent');
     const built = await attachmentContent([taken(ID, 'Old title')], 0, noResources, (id) => artifacts().attachmentRead(id), new AbortController().signal);
     expect(built.ok).toBe(true);
@@ -94,14 +94,15 @@ describe('an attached artifact', () => {
     expect(block).toContain('title="Release &quot;dashboard&quot;"');
     expect(block).toContain(`index="${path.join(dir, 'index.html')}"`);
     expect(block).toContain(`state="${path.join(dir, 'state.json')}"`);
-    expect(block).toContain(`state_bytes="${fs.statSync(path.join(dir, 'state.json')).size}"`);
+    // the quota's measure: the key's and the value's JSON text's UTF-8 bytes
+    expect(block).toContain('state_bytes="3"');
     expect(block).toContain('version="1"');
     const split = splitTerminalAttachments(`${block}\nWhat does it show?`, 1);
     expect(split).toEqual({ attachments: [{ kind: 'artifact', artifactId: ID, title: 'Release "dashboard"', version: 1 }], text: 'What does it show?' });
     expect(attachmentInfo('x', split.attachments[0]!)).toEqual({ id: 'x', kind: 'artifact', artifactId: ID, title: 'Release "dashboard"', version: 1 });
   });
 
-  it('names no state size while the artifact has no state.json, and no version while it has none', () => {
+  it('names no state size or version its body lacks', () => {
     const block = formatArtifactAttachmentBlock({ kind: 'artifact', artifactId: ID, title: 'T' }, { indexPath: '/a/index.html', statePath: '/a/state.json' });
     expect(block).not.toContain('state_bytes');
     expect(block).not.toContain('version');
@@ -113,6 +114,23 @@ describe('an attached artifact', () => {
       const split = splitTerminalAttachments(`${block.replace('version="3"', `version="${bad}"`)}\nq`, 1);
       expect(split.attachments).toEqual([{ kind: 'artifact', artifactId: ID, title: 'T' }]);
     }
+  });
+
+  it('answers stopped as the send is stopped while an artifact is read, without waiting for the read, through one abort listener', async () => {
+    artifact(CHAT, 'dashboard', 'Release dashboard');
+    const controller = new AbortController();
+    const listen = vi.spyOn(controller.signal, 'addEventListener');
+    const asked: string[] = [];
+    // the second read waits as one behind a held lock would
+    const read = (id: string): Promise<ArtifactAttachmentRead | undefined> => {
+      asked.push(id);
+      return asked.length === 1 ? artifacts().attachmentRead(id) : new Promise(() => undefined);
+    };
+    const built = attachmentContent([taken(ID, 'Release dashboard'), taken(ID, 'Release dashboard')], 0, noResources, read, controller.signal);
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    controller.abort();
+    expect(await Promise.race([built, new Promise((resolve) => setTimeout(() => resolve('still reading'), 500))])).toEqual({ ok: false, stopped: true });
+    expect(listen.mock.calls.filter(([type]) => type === 'abort')).toHaveLength(1);
   });
 
   it('refuses the whole message when the artifact is gone by the send', async () => {

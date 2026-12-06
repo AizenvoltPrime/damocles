@@ -155,6 +155,7 @@ describe('the rate', () => {
     installArtifactBridge({
       ipcMain: { handle: (_channel: string, listener: typeof handler) => { handler = listener; } } as never,
       viewOf: () => ({ origin: mainFrame.origin, target: { authority: 'local', panelId: 'chat-1', artifactId: 'c.page' }, takeGesture: () => false, document: new AbortController().signal }),
+      closingViewOf: () => undefined,
       stateSupported: () => true,
       state: { get: async () => undefined, set: async () => ({ bytes: 0 }), remove: async () => ({ bytes: 0 }), keys: async () => ({ keys: [], bytes: 0 }) },
       stateBytes: () => undefined,

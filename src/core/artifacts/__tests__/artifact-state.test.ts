@@ -229,6 +229,113 @@ describe('artifact saved state', () => {
     await expect(store.artifactStateSnapshot(ID, async () => { throw new Error('The chat may not open it'); })).rejects.toThrow('may not open');
   });
 
+  it('peeks at the size while another holds the artifact\'s lock, never waiting for it or for a change queued behind it', async () => {
+    fs.writeFileSync(FILE, '{"a": 1, "bb": [2]}');
+    const order: string[] = [];
+    let peeked!: Promise<number>;
+    let set!: Promise<unknown>;
+    // an export, a version restore or another process holding the lock for long
+    await withArtifactLock(FOLDER, async () => {
+      set = store.artifactStateSet(ID, 'c', '3', open);
+      // the set's hold is then waiting for the lock, unsettled
+      await sleep(50);
+      peeked = store.peekArtifactStateBytes(ID).finally(() => order.push('peeked'));
+      await Promise.race([peeked, sleep(500)]);
+      order.push('released');
+    });
+    expect(await peeked).toBe(2 + 5);
+    expect(order).toEqual(['peeked', 'released']);
+    await set;
+    expect(await store.peekArtifactStateBytes(ID)).toBe(2 + 5 + 2);
+  });
+
+  it('peeks at a pending change as a page reads it: an open hold\'s state even after state.json changed outside the lock, until it is written', async () => {
+    await store.artifactStateSet(ID, 'a', '1', open);
+    expect(await store.peekArtifactStateBytes(ID)).toBe(2);
+    // an editor's write while the hold is open, which the hold's write replaces
+    fs.writeFileSync(FILE, '{"other": "value"}');
+    expect(await store.peekArtifactStateBytes(ID)).toBe(2);
+    expect(await store.artifactStateKeys(ID, open)).toEqual({ keys: ['a'], bytes: 2 });
+    await store.releaseArtifactState(ID);
+    expect(await store.peekArtifactStateBytes(ID)).toBe(2);
+    await store.flushArtifactStates();
+    expect(stateFileText()).toBe('{\n  "a": 1\n}\n');
+    expect(await store.peekArtifactStateBytes(ID)).toBe(2);
+  });
+
+  it('peeks at a state.json that is no saved state, or a folder in its place, as 0, leaving it for the page\'s own read to move aside', async () => {
+    const corrupt = '{"secret-value": ';
+    fs.writeFileSync(FILE, corrupt);
+    expect(await store.peekArtifactStateBytes(ID)).toBe(0);
+    expect(fs.readdirSync(FOLDER).sort()).toEqual(['index.html', STATE_FILE]);
+    expect(stateFileText()).toBe(corrupt);
+    expect(seen.logs).toEqual([]);
+    expect(await store.artifactStateKeys(ID, open)).toEqual({ keys: [], bytes: 0 });
+    expect(fs.existsSync(FILE)).toBe(false);
+    for (const name of fs.readdirSync(FOLDER)) if (name !== 'index.html') fs.rmSync(path.join(FOLDER, name));
+    fs.mkdirSync(FILE);
+    expect(await store.peekArtifactStateBytes(ID)).toBe(0);
+    expect(fs.statSync(FILE).isDirectory()).toBe(true);
+  });
+
+  it('peeks at no state.json, or no artifact folder, as 0, whatever state it kept', async () => {
+    await store.artifactStateSet(ID, 'a', '1', open);
+    await store.flushArtifactStates();
+    fs.rmSync(FILE);
+    expect(await store.peekArtifactStateBytes(ID)).toBe(0);
+    fs.rmSync(FOLDER, { recursive: true });
+    expect(await store.peekArtifactStateBytes(ID)).toBe(0);
+    fs.writeFileSync(FOLDER, 'not a folder');
+    expect(await store.peekArtifactStateBytes(ID)).toBe(0);
+  });
+
+  it('peeks again once when the read saw another file than the walk, and rejects any other read error', async () => {
+    fs.writeFileSync(FILE, '{"kept": true}');
+    seen.outsideReads = 1;
+    expect(await store.peekArtifactStateBytes(ID)).toBe(8);
+    seen.outsideReads = 2;
+    await expect(store.peekArtifactStateBytes(ID)).rejects.toThrow(`The state.json of artifact ${ID} changed while it was read`);
+    const lstat = fs.promises.lstat;
+    const denied = vi.spyOn(fs.promises, 'lstat').mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => (target === FILE
+      ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+      : (lstat as (...args: unknown[]) => Promise<unknown>)(target, ...rest))) as never);
+    try {
+      await expect(store.peekArtifactStateBytes(ID)).rejects.toThrow('EACCES');
+    } finally {
+      denied.mockRestore();
+    }
+    expect(fs.readdirSync(FOLDER).sort()).toEqual(['index.html', STATE_FILE]);
+  });
+
+  it('gives an export, under the lock, the state a page reads: a pending change once let go, and nothing while it holds none', async () => {
+    const exported = (): Promise<unknown> => withArtifactLock(FOLDER, () => store.exportedState(ID));
+    expect(await exported()).toBeUndefined();
+    await store.artifactStateSet(ID, 'a', '1', open);
+    await store.artifactStateSet(ID, 'b', '[true]', open);
+    await store.releaseArtifactState(ID);
+    expect(await exported()).toEqual([['a', '1'], ['b', '[true]']]);
+    expect(stateFileText()).toBe('{\n  "a": 1,\n  "b": [true]\n}\n');
+    await store.artifactStateClear(ID, open);
+    await store.releaseArtifactState(ID);
+    expect(await exported()).toBeUndefined();
+    expect(stateFileText()).toBe('{}\n');
+  });
+
+  it('gives an export nothing of a state.json that is no saved state, moving it aside and logging it as a page\'s read does', async () => {
+    const corrupt = '{"secret-value": ';
+    fs.writeFileSync(FILE, corrupt);
+    expect(await withArtifactLock(FOLDER, () => store.exportedState(ID))).toBeUndefined();
+    const aside = fs.readdirSync(FOLDER).filter((name) => /^state\.corrupt-\d+\.json$/.test(name));
+    expect(aside).toHaveLength(1);
+    expect(fs.readFileSync(path.join(FOLDER, aside[0]!), 'utf8')).toBe(corrupt);
+    expect(fs.existsSync(FILE)).toBe(false);
+    expect(seen.logs).toEqual([expect.stringContaining(aside[0]!)]);
+    expect(seen.logs[0]).toContain(ID);
+    // the page then reads that same empty state from the kept copy, with nothing more to move or log
+    expect(await store.artifactStateKeys(ID, open)).toEqual({ keys: [], bytes: 0 });
+    expect(seen.logs).toHaveLength(1);
+  });
+
   it('drops a pending change of an artifact removed before it was written', async () => {
     await store.artifactStateSet(ID, 'a', '1', open);
     fs.rmSync(FOLDER, { recursive: true });

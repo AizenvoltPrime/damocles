@@ -21,6 +21,14 @@ export interface ArtifactPageView {
   readonly document: AbortSignal;
 }
 
+/** An artifact view from main's close of it until its webContents is destroyed, while its page still runs. */
+export interface ClosingArtifactView {
+  readonly origin: string;
+  readonly target: ArtifactViewTarget;
+  // its saved state calls still run; false once a clear of its artifact started, so none saves a cleared value back
+  readonly state: boolean;
+}
+
 /** The page actions on the host chat's own core (feature artifacts.actions), which resolves the artifact and checks the chat may open it. */
 export interface ArtifactActionCalls {
   sendToChat(target: ArtifactViewTarget, text: string): Promise<ArtifactSendAnswer>;
@@ -60,6 +68,8 @@ export interface ArtifactBridgeDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>;
   // the live artifact view whose webContents this is, else undefined
   readonly viewOf: (contents: WebContents) => ArtifactPageView | undefined;
+  // the closing artifact view whose webContents this is, else undefined
+  readonly closingViewOf: (contents: WebContents) => ClosingArtifactView | undefined;
   // the authority's core serves artifacts.state now
   readonly stateSupported: (authority: string) => boolean;
   readonly state: ArtifactStateCalls;
@@ -95,9 +105,9 @@ const refused = (error: Extract<ArtifactPageResult, { ok: false }>['error']): Ar
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
- * Why `event` is not a page call main accepts: the sender must be a live artifact view, the frame its current main frame (a
- * stale document's frame is detached or reads null; a WebFrameMain wrapper's identity is not stable, its process and routing
- * ids are), and both the committed URL's origin and Chromium's security origin the view's own. Undefined when it passes.
+ * Why `event` is not a page call main accepts: the sender must be a live or closing artifact view, the frame its current main
+ * frame (a stale document's frame is detached or reads null; a WebFrameMain wrapper's identity is not stable, its process and
+ * routing ids are), and both the committed URL's origin and Chromium's security origin the view's own. Undefined when it passes.
  */
 export function senderRefusal(event: ArtifactBridgeEvent, view: Pick<ArtifactPageView, 'origin'> | undefined): string | undefined {
   if (!view) return 'not a live artifact view';
@@ -269,7 +279,10 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
 
   deps.ipcMain.handle(ARTIFACT_PAGE_CHANNEL, async (event, raw: unknown): Promise<ArtifactPageResult> => {
     const bridgeEvent = event as ArtifactBridgeEvent;
-    const view = bridgeEvent.sender.isDestroyed() ? undefined : deps.viewOf(bridgeEvent.sender);
+    const destroyed = bridgeEvent.sender.isDestroyed();
+    const live = destroyed ? undefined : deps.viewOf(bridgeEvent.sender);
+    const closing = destroyed || live ? undefined : deps.closingViewOf(bridgeEvent.sender);
+    const view = live ?? closing;
     const refusal = senderRefusal(bridgeEvent, view);
     if (refusal !== undefined || !view) {
       // never the frame's URL: its host is the view's token
@@ -279,6 +292,8 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
     const { target } = view;
     const request = parseArtifactPageRequest(raw);
     if (!request) return refused('invalid');
+    // a closing view takes no click and acts on nothing; its saved state calls already sent still land
+    if (!live && !(closing?.state === true && isStateRequest(request))) return refused('unavailable');
     const rate = rateOf(bridgeEvent.sender);
     const bounds = pageCallRefusal(request, rate.page, now());
     if (bounds === 'rateLimited' && isStateRequest(request) && !rate.overflowLogged) {
@@ -286,7 +301,7 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
       deps.log(`[artifacts] the page of artifact ${target.artifactId} passed its saved state call rate; its calls are refused until it slows`);
     }
     if (bounds) return refused(bounds);
-    if (!isStateRequest(request)) return act(bridgeEvent.sender, view, request);
+    if (!isStateRequest(request)) return live ? act(bridgeEvent.sender, live, request) : refused('unavailable');
     if (!deps.stateSupported(target.authority)) return refused('unavailable');
     try {
       return await forward(target, request);

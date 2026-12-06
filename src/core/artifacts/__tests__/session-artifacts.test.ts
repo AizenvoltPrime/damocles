@@ -22,6 +22,7 @@ import { touchedArtifactIds } from '../artifact-entries';
 import { SessionArtifacts } from '../session-artifacts';
 import type { RunLifecycle } from '../../pi-session/run-lifecycle';
 import { flushArtifactStates } from '../artifact-state';
+import { underLock } from '../artifact-versions';
 import { TOOL_GROUP_SETTINGS } from '../../../shared/types/tools';
 
 const CHAT = '0190a0b1-0000-7000-8000-000000000101';
@@ -454,6 +455,34 @@ describe('what a chat may open', () => {
     h.settings[TOOL_GROUP_SETTINGS.artifacts] = false;
     await expect(h.artifacts.stateGet(`${CHAT}.kept`, 'done')).rejects.toThrow('may not open');
     await flushArtifactStates();
+  });
+
+  it('names an attachment\'s saved state size as its page counts it, a pending change included, without waiting on the artifact\'s lock or moving a state.json that is no saved state', async () => {
+    const h = harness();
+    const id = `${CHAT}.sized`;
+    fs.mkdirSync(path.dirname(own('sized')), { recursive: true });
+    fs.writeFileSync(own('sized'), 'x');
+    expect(await h.artifacts.attachmentRead(id)).toMatchObject({ stateBytes: 0 });
+    await h.artifacts.stateSet(id, 'done', 'true');
+    expect(fs.existsSync(own('sized', 'state.json'))).toBe(false);
+    expect(await h.artifacts.attachmentRead(id)).toMatchObject({ stateBytes: 8 });
+    await flushArtifactStates();
+    const order: string[] = [];
+    let read!: Promise<unknown>;
+    // a version restore holding the lock while another process's write left the kept state stale
+    await underLock(id, async () => {
+      fs.writeFileSync(own('sized', 'state.json'), '{"done": true, "more": [1]}');
+      read = h.artifacts.attachmentRead(id).finally(() => order.push('read'));
+      await Promise.race([read, new Promise((resolve) => setTimeout(resolve, 500))]);
+      order.push('released');
+    });
+    expect(await read).toMatchObject({ stateBytes: 8 + 7 });
+    expect(order).toEqual(['read', 'released']);
+    const corrupt = '{"done": true, "more": [';
+    fs.writeFileSync(own('sized', 'state.json'), corrupt);
+    expect(await h.artifacts.attachmentRead(id)).toMatchObject({ stateBytes: 0 });
+    expect(fs.readFileSync(own('sized', 'state.json'), 'utf8')).toBe(corrupt);
+    expect(fs.readdirSync(path.dirname(own('sized'))).filter((name) => name.startsWith('state.'))).toEqual(['state.json']);
   });
 });
 

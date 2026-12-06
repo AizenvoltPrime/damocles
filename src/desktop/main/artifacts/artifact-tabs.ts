@@ -15,7 +15,7 @@ import { buildPageView, captureLastFrame, evictedViews, frameArea, lastFrameOf, 
 import type { PersistedArtifactTab } from '../panel-state-store';
 import { ARTIFACT_SCHEME } from '../protocol';
 import { mainFrameLoadFailed } from '../security';
-import type { ArtifactPageView } from './artifact-bridge';
+import type { ArtifactPageView, ClosingArtifactView } from './artifact-bridge';
 import { ArtifactConsole } from './artifact-console';
 import { ARTIFACT_PARTITION, type ArtifactViewTarget } from './artifact-session';
 
@@ -103,6 +103,8 @@ export interface ArtifactTabsDeps {
   // the user's Got it on an imported artifact's notice, kept in main's own data; undefined until main read it
   readonly importedNoticeDismissed: (authority: string, artifactId: string) => boolean | undefined;
   readonly dismissImportedNotice: (authority: string, artifactId: string) => Promise<void>;
+  // the process's closing views, which outlive this window's tabs
+  readonly closing: ClosingArtifactViews;
   readonly platform?: NodeJS.Platform;
   // milliseconds on a clock that never goes back
   readonly now?: () => number;
@@ -206,6 +208,31 @@ export function thumbnailJpeg(image: Pick<NativeImage, 'isEmpty' | 'getSize' | '
 // The name half of the id until meta.json's title arrives.
 const nameOf = (artifactId: string): string => parsePageFolderId(artifactId)?.name ?? artifactId;
 
+const viewTarget = (tab: ArtifactTab): ArtifactViewTarget => ({ authority: tab.chat.authority, panelId: tab.chat.panelId, artifactId: tab.artifactId });
+
+/**
+ * Artifact views from their close until their webContents is destroyed, whose pages the bridge still answers. One per process,
+ * since a window's tabs are disposed before their views are gone.
+ */
+export class ClosingArtifactViews {
+  private readonly views = new Map<WebContents, { readonly origin: string; readonly target: ArtifactViewTarget; state: boolean }>();
+
+  // before the view's close, which may destroy its webContents at once
+  add(contents: WebContents, origin: string, target: ArtifactViewTarget): void {
+    this.views.set(contents, { origin, target, state: true });
+    contents.once('destroyed', () => this.views.delete(contents));
+  }
+
+  of(contents: WebContents): ClosingArtifactView | undefined {
+    return this.views.get(contents);
+  }
+
+  /** A clear of the artifact's saved state is about to be sent: its closing views' saved state calls end. */
+  endState(authority: string, artifactId: string): void {
+    for (const view of this.views.values()) if (view.target.authority === authority && view.target.artifactId === artifactId) view.state = false;
+  }
+}
+
 export class ArtifactTabs {
   private readonly deps: ArtifactTabsDeps;
   private readonly chats = new Map<ArtifactChat, ChatTabs>();
@@ -246,7 +273,7 @@ export class ArtifactTabs {
   /** The artifact a live view's token names, for the artifact scheme's handler. */
   targetOf(token: string): ArtifactViewTarget | undefined {
     const tab = this.tokens.get(token);
-    return tab ? { authority: tab.chat.authority, panelId: tab.chat.panelId, artifactId: tab.artifactId } : undefined;
+    return tab ? viewTarget(tab) : undefined;
   }
 
   /** The live artifact view whose webContents `contents` is, for the page bridge. */
@@ -256,7 +283,7 @@ export class ArtifactTabs {
     if (!tab || !live) return undefined;
     return {
       origin: `${ARTIFACT_SCHEME}://${live.token}`,
-      target: { authority: tab.chat.authority, panelId: tab.chat.panelId, artifactId: tab.artifactId },
+      target: viewTarget(tab),
       takeGesture: () => live.grant.take() === true,
       document: live.document.signal,
     };
@@ -678,8 +705,8 @@ export class ArtifactTabs {
     }, (err: unknown) => this.deps.log(`[artifacts] artifacts.history of ${tab.artifactId} failed: ${errorText(err)}`));
   }
 
-  // The artifact's views close before the clear is sent and load again after it answered, so no page's unload handler or
-  // earlier copy saves a cleared value back.
+  // The artifact's views close, and every closing view of it stops saving, before the clear is sent; they load again after it
+  // answered, so no page's unload handler or earlier copy saves a cleared value back.
   private async clearState(tab: ArtifactTab): Promise<void> {
     const { authority } = tab.chat;
     const { artifactId } = tab;
@@ -696,6 +723,7 @@ export class ArtifactTabs {
       other.status = 'loading';
       this.changed(other);
     }
+    this.deps.closing.endState(authority, artifactId);
     const cleared = this.deps.stateClear(tab.chat, artifactId);
     // the failure is reported below; the views only wait for the answer
     this.clearing.set(key, cleared.then(() => undefined, () => undefined));
@@ -1108,6 +1136,7 @@ export class ArtifactTabs {
     const hadFocus = !contents.isDestroyed() && contents.isFocused();
     if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(live.view);
     if (!contents.isDestroyed()) {
+      this.deps.closing.add(contents, `${ARTIFACT_SCHEME}://${live.token}`, viewTarget(tab));
       if (live.hung) contents.forcefullyCrashRenderer();
       contents.close();
     }

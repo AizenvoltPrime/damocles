@@ -599,7 +599,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   subscriptions.push({ dispose: () => bundleTransfers.dispose() });
   endpoint.serve('artifacts.exportStart', async ({ panelId, artifactId, format, includeState, look }) => {
     const { artifacts } = (await readiedInstance(panelId)).session;
-    const made = await artifacts.exportArtifact(artifactId, format === 'html' ? { format, ...(look ? { look } : {}) } : { format, includeState, appVersion: platform.init.appInfo.version });
+    const made = await artifacts.exportArtifact(artifactId, format === 'html' ? { format, includeState, ...(look ? { look } : {}) } : { format, includeState, appVersion: platform.init.appInfo.version });
     if (!made || 'refused' in made) return made;
     return { ...bundleTransfers.offer(made.bytes), fileName: made.fileName };
   });

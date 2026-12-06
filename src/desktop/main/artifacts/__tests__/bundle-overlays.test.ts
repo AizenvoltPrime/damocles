@@ -44,10 +44,17 @@ describe('the export dialog answer', () => {
     expect(parseOverlayAnswer({ kind: 'dismissed' }, request)).toEqual({ kind: 'dismissed' });
   });
 
-  it('refuses saved state with any format but the bundle, or for a page that saved nothing', () => {
-    for (const format of ['html', 'pdf', 'png']) expect(parseOverlayAnswer({ kind: 'artifactExport', format, includeState: true }, exportRequest(2048))).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'artifactExport', format: 'bundle', includeState: true }, exportRequest(0))).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'artifactExport', format: 'bundle', includeState: true }, exportRequest())).toEqual({ kind: 'artifactExport', format: 'bundle', includeState: true });
+  it('takes saved state with a bundle or Standalone HTML of a page that may have some', () => {
+    for (const format of ['bundle', 'html']) {
+      for (const request of [exportRequest(2048), exportRequest()]) expect(parseOverlayAnswer({ kind: 'artifactExport', format, includeState: true }, request)).toEqual({ kind: 'artifactExport', format, includeState: true });
+    }
+  });
+
+  it('refuses saved state with PDF or PNG, or for a page that saved nothing', () => {
+    for (const format of ['pdf', 'png']) {
+      for (const request of [exportRequest(2048), exportRequest()]) expect(parseOverlayAnswer({ kind: 'artifactExport', format, includeState: true }, request)).toBeUndefined();
+    }
+    for (const format of ['bundle', 'html']) expect(parseOverlayAnswer({ kind: 'artifactExport', format, includeState: true }, exportRequest(0))).toBeUndefined();
   });
 
   it('refuses another format, a missing or extra field, and a non-boolean box', () => {

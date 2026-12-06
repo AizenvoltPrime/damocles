@@ -33,7 +33,7 @@ import type { ImportAssetDetails } from '../../shared/types/design';
 import { englishText } from '../../shared/localized-text';
 import { createArtifactMeta, pageTitleOf, readArtifactMeta, updateArtifactGrants, updateArtifactMeta } from './artifact-meta';
 import { agentArtifactFileOf, artifactFolderOf, ASSETS_DIR, chatArtifactsFolderOf, INDEX_FILE, isAgentArtifactRelative, isArtifactFolderInPlace, STATE_FILE, THUMBNAIL_FILE } from './artifact-paths';
-import { artifactStateClear, artifactStateGet, artifactStateKeys, artifactStateRemove, artifactStateSet, artifactStateSnapshot } from './artifact-state';
+import { artifactStateClear, artifactStateGet, artifactStateKeys, artifactStateRemove, artifactStateSet, artifactStateSnapshot, peekArtifactStateBytes } from './artifact-state';
 import { MAX_ARTIFACT_TURN_PATHS, MAX_ARTIFACT_TURN_ROWS, type ArtifactTurnData, type ArtifactTurnRow, type ArtifactTurnTool } from './artifact-turns';
 import { artifactVersionHistory, latestArtifactVersion, pruneArtifactVersions, recordArtifactVersion, restoreArtifactVersion, underLock, versionRoomRefusal, type VersionAuthor } from './artifact-versions';
 import { artifactWriteBlock, type ArtifactGateScope, type ArtifactScope } from './artifact-write-rule';
@@ -73,16 +73,16 @@ export interface ArtifactAttachmentRead {
   readonly title: string;
   readonly indexPath: string;
   readonly statePath: string;
-  /** state.json's size; absent while it has none. */
-  readonly stateBytes?: number;
+  /** The saved state's size as its page counts it (`peekArtifactStateBytes`), this process's pending change included; 0 while it holds no key. */
+  readonly stateBytes: number;
   /** The artifact's latest version; absent while it has none. */
   readonly version?: number;
 }
 
-/** What `exportArtifact` makes: a bundle, its saved state when asked for, or a standalone page in the window's look. */
+/** What `exportArtifact` makes: a bundle, or a standalone page in the window's look, each with its saved state when asked for. */
 export type ArtifactExportRequest =
   | { readonly format: 'bundle'; readonly includeState: boolean; readonly appVersion: string }
-  | { readonly format: 'html'; readonly look?: ArtifactExportLook };
+  | { readonly format: 'html'; readonly includeState: boolean; readonly look?: ArtifactExportLook };
 
 /** A bundle checked for an import into one chat, with the folder name its summary showed. */
 export interface PreparedArtifactImport {
@@ -400,13 +400,9 @@ export class SessionArtifacts {
     const folder = artifactFolderOf(artifactId);
     const indexPath = path.join(folder, INDEX_FILE);
     if (!(await exists(indexPath))) return undefined;
-    const statePath = path.join(folder, STATE_FILE);
-    const stateBytes = await fs.lstat(statePath).then((stat) => (stat.isFile() ? stat.size : undefined), (err: unknown) => {
-      const code = (err as NodeJS.ErrnoException).code;
-      return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : Promise.reject(err);
-    });
+    const stateBytes = await peekArtifactStateBytes(artifactId);
     const version = await latestArtifactVersion(artifactId);
-    return { artifactId, title: await this.titleOf(artifactId), indexPath, statePath, ...(stateBytes !== undefined ? { stateBytes } : {}), ...(version !== undefined ? { version } : {}) };
+    return { artifactId, title: await this.titleOf(artifactId), indexPath, statePath: path.join(folder, STATE_FILE), stateBytes, ...(version !== undefined ? { version } : {}) };
   }
 
   /**
@@ -723,7 +719,7 @@ export class SessionArtifacts {
   /** An artifact the chat may open as a bundle or a standalone page; undefined for one it may not open or that is gone. */
   async exportArtifact(artifactId: string, request: ArtifactExportRequest): Promise<{ readonly bytes: Uint8Array; readonly fileName: string } | { readonly refused: LocalizedText } | undefined> {
     if (!(await this.mayOpen(artifactId))) return undefined;
-    if (request.format === 'html') return standaloneHtml(artifactId, request.look);
+    if (request.format === 'html') return standaloneHtml(artifactId, request);
     return exportArtifactBundle(artifactId, { includeState: request.includeState, appVersion: request.appVersion, now: Date.now() });
   }
 

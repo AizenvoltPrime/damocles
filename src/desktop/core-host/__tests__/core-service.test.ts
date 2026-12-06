@@ -841,7 +841,7 @@ describe("a chat's artifact bundles", () => {
     expect(await main.request('bundles.chunk', { transferId, index: 0 })).toBeUndefined();
   });
 
-  it('pass a standalone page the look, and refuse a look value outside its token\'s format before core sees it', async () => {
+  it('pass a standalone page the look and the saved state box, and refuse a look value outside its token\'s format before core sees it', async () => {
     const { main, addChat } = start();
     const chat = addChat('panel-1', 'view-1');
     const asked: unknown[] = [];
@@ -853,7 +853,7 @@ describe("a chat's artifact bundles", () => {
     };
     const palette = Object.fromEntries(ARTIFACT_THEME_VARS.map(([, token]) => [token, token === '--d-font' || token === '--d-mono' ? 'monospace' : token.endsWith('-size') ? '13px' : '#112233']));
     expect(await main.request('artifacts.exportStart', { panelId: 'panel-1', artifactId: ID, format: 'html', includeState: true, look: { kind: 'light', palette } })).toBeUndefined();
-    expect(asked).toEqual([{ format: 'html', look: { kind: 'light', palette } }]);
+    expect(asked).toEqual([{ format: 'html', includeState: true, look: { kind: 'light', palette } }]);
     await expect(main.request('artifacts.exportStart', { panelId: 'panel-1', artifactId: ID, format: 'html', includeState: false, look: { kind: 'light', palette: { ...palette, '--d-font': 'x; } * { background: url(https://x.example)' } } })).rejects.toThrow('Core protocol violation');
   });
 

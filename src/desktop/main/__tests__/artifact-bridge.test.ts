@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATE_QUOTA_BYTES, jsonDepthWithin, stateEntryBytes, type ArtifactPageResult } from '../../../shared/artifact-page-api';
-import { installArtifactBridge, installCheckStateSnapshot, readStateSnapshot, requestStateSnapshot, type ArtifactBridge, type ArtifactBridgeDeps, type ArtifactPageView } from '../artifacts/artifact-bridge';
+import { installArtifactBridge, installCheckStateSnapshot, readStateSnapshot, requestStateSnapshot, type ArtifactBridge, type ArtifactBridgeDeps, type ArtifactPageView, type ClosingArtifactView } from '../artifacts/artifact-bridge';
 
 vi.mock('electron', () => ({}));
 // spied on, so a test can tell whether a set's JSON text was scanned
@@ -17,6 +17,8 @@ const TARGET = { authority: 'ssh:box', panelId: 'chat-2', artifactId: ARTIFACT }
 let granted: boolean;
 let documentGone: AbortController;
 let VIEW: ArtifactPageView;
+// the view's tab closed: main still knows its page as closing
+let closingView: ClosingArtifactView | undefined;
 
 interface Frame { detached: boolean; processId: number; routingId: number; url: string; origin: string }
 
@@ -63,6 +65,7 @@ beforeEach(() => {
   documentGone = new AbortController();
   // the grant a click left; taking it spends it
   VIEW = { origin: ORIGIN, target: TARGET, takeGesture: () => { const had = granted; granted = false; return had; }, get document() { return documentGone.signal; } };
+  closingView = undefined;
   actionsSupported = true;
   actions.sendToChat.mockReset().mockResolvedValue('sent');
   actions.openFile.mockReset().mockResolvedValue('opened');
@@ -76,7 +79,8 @@ beforeEach(() => {
       expect(channel).toBe('damocles:artifact-page:call');
       handler = listener;
     } } as unknown as ArtifactBridgeDeps['ipcMain'],
-    viewOf: (candidate) => (candidate === (contents as unknown) ? VIEW : undefined),
+    viewOf: (candidate) => (candidate === (contents as unknown) && !closingView ? VIEW : undefined),
+    closingViewOf: (candidate) => (candidate === (contents as unknown) ? closingView : undefined),
     stateSupported: () => supported,
     state,
     stateBytes,
@@ -226,6 +230,60 @@ describe('the rate', () => {
     expect(await call(get())).toEqual({ ok: false, error: 'rateLimited' });
     contents.emit('destroyed');
     expect(await call(get())).toEqual({ ok: true, value: '{"n":1}' });
+  });
+});
+
+describe('a closing view', () => {
+  const close = (state = true): void => {
+    closingView = { origin: ORIGIN, target: TARGET, state };
+  };
+  const others = [
+    { op: 'chat.send', args: ['hi'] },
+    { op: 'openFile', args: ['a.ts', 1] },
+    { op: 'model.complete', args: ['p', null, null] },
+    { op: 'tools.call', args: ['ForgeIssues', '{}'] },
+  ];
+  const acted = (): number => Object.values(actions).reduce((count, fn) => count + fn.mock.calls.length, 0);
+
+  it("runs its page's saved state calls with a live view's checks, on its tab's host chat", async () => {
+    close();
+    expect(await call(get())).toEqual({ ok: true, value: '{"n":1}' });
+    expect(await call({ op: 'state.set', args: ['n', '2'] })).toEqual({ ok: true });
+    expect(state.set).toHaveBeenCalledWith(TARGET, 'n', '2');
+    expect(await call({ op: 'state.remove', args: ['n'] })).toEqual({ ok: true });
+    expect(await call({ op: 'state.keys', args: [] })).toEqual({ ok: true, value: ['n'] });
+    expect(await call(get(''))).toEqual({ ok: false, error: 'invalid' });
+    // at quit core stops before the window's views close
+    state.set.mockRejectedValueOnce(new Error('Damocles Core stopped'));
+    expect(await call({ op: 'state.set', args: ['n', '3'] })).toEqual({ ok: false, error: 'unavailable' });
+    supported = false;
+    expect(await call(get())).toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('answers every other call unavailable, past any rate, and asks its core nothing', async () => {
+    close();
+    for (const raw of [...others, ...others]) expect(await call(raw)).toEqual({ ok: false, error: 'unavailable' });
+    expect(acted()).toBe(0);
+  });
+
+  it('answers its saved state calls unavailable once a clear of its artifact started', async () => {
+    close(false);
+    for (const raw of [get(), { op: 'state.set', args: ['n', '1'] }, { op: 'state.remove', args: ['n'] }, { op: 'state.keys', args: [] }]) {
+      expect(await call(raw)).toEqual({ ok: false, error: 'unavailable' });
+    }
+    expect(forwarded()).toBe(0);
+  });
+
+  it("refuses a call from a frame other than its main frame, and any from its destroyed webContents, as a live view's", async () => {
+    close();
+    await expect(call(get(), frame({ routingId: 2 }))).rejects.toThrow('Refused');
+    contents.destroyed = true;
+    await expect(call(get())).rejects.toThrow('Refused');
+    expect(forwarded()).toBe(0);
+    expect(logs).toEqual([
+      `[artifacts] refused a page call from webContents 7 of artifact ${ARTIFACT}: not its main frame`,
+      '[artifacts] refused a page call from webContents 7: not a live artifact view',
+    ]);
   });
 });
 

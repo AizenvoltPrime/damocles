@@ -211,6 +211,7 @@ export async function attachmentContent(
   artifacts: (artifactId: string) => Promise<ArtifactAttachmentRead | undefined>,
   signal: AbortSignal,
 ): Promise<AttachmentContent> {
+  const stopped = whenAborted(signal);
   const resourceAttachments = attached.flatMap(({ attachment }) => (attachment.kind === 'mcpResource' ? [attachment] : []));
   const reads = new Map<McpResourceAttachmentInput, ResourceRead>();
   if (resourceAttachments.length > 0) {
@@ -219,7 +220,7 @@ export async function attachmentContent(
       if (!port) return null;
       return Promise.all(resourceAttachments.map((attachment) => readAttached(port, filter, attachment, signal)));
     })();
-    const results = await Promise.race([reading, whenAborted(signal)]);
+    const results = await Promise.race([reading, stopped]);
     if (results === 'stopped') return { ok: false, stopped: true };
     if (!results) return { ok: false, reason: l('MCP is not available in this chat yet.') };
     resourceAttachments.forEach((attachment, index) => reads.set(attachment, results[index]!));
@@ -229,8 +230,8 @@ export async function attachmentContent(
   let chars = 0;
   for (const { attachment } of attached) {
     if (attachment.kind === 'artifact') {
-      const read = await artifacts(attachment.artifactId);
-      if (signal.aborted) return { ok: false, stopped: true };
+      const read = await Promise.race([artifacts(attachment.artifactId), stopped]);
+      if (read === 'stopped') return { ok: false, stopped: true };
       if (!read) return { ok: false, reason: l('The artifact {0} is gone, or this chat may not open it.', attachment.title) };
       blocks.push(formatArtifactAttachmentBlock({ ...attachment, title: read.title }, read));
       continue;

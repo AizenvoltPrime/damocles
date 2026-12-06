@@ -115,7 +115,7 @@ export function formatMcpResourceAttachmentBlock(attachment: McpResourceReferenc
 export interface ArtifactAttachmentBody {
   readonly indexPath: string;
   readonly statePath: string;
-  /** state.json's size; absent while it has none. */
+  /** The saved state's size as the page counts it, this process's pending change included, read without waiting on the artifact's lock; 0 while it is empty. */
   readonly stateBytes?: number;
   /** The artifact's latest version; absent while it has none. */
   readonly version?: number;

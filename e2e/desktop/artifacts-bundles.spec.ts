@@ -110,13 +110,14 @@ async function setup(home: HermeticHome, launch: Launch, stub: OpenAIStub): Prom
 interface StandaloneRun {
   readonly requests: readonly string[];
   readonly marks: Readonly<Record<'asset' | 'net' | 'heading', string | undefined>>;
+  readonly read: unknown;
 }
 
 /**
  * Loads `page` (a file path or an http URL) in a hidden window of its own session and waits until its asset set both marks;
- * returns the marks, the heading and every request but a data: URL.
+ * returns the marks, the heading, what the expression `read` resolves to in the page then, and every request but a data: URL.
  */
-async function standaloneRun(app: ElectronApplication, partition: string, page: string): Promise<StandaloneRun> {
+async function standaloneRun(app: ElectronApplication, partition: string, page: string, read?: string): Promise<StandaloneRun> {
   type Requests = { __e2eStandaloneRequests?: Map<number, string[]> };
   const windowId = await app.evaluate(async ({ BrowserWindow, session }, [part, target]) => {
     const requests: string[] = [];
@@ -135,6 +136,7 @@ async function standaloneRun(app: ElectronApplication, partition: string, page: 
     marks = await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.webContents.executeJavaScript('({ asset: document.body.dataset.asset, net: document.body.dataset.net, heading: document.getElementById("heading")?.textContent })'), windowId);
     return marks.asset !== undefined && marks.net !== undefined;
   }, { message: 'the standalone page set its asset and network marks' }).toBe(true);
+  const value = read === undefined ? undefined : await app.evaluate(({ BrowserWindow }, [id, code]) => BrowserWindow.fromId(id)!.webContents.executeJavaScript(code) as Promise<unknown>, [windowId, read] as const);
   const requests = await app.evaluate(({ BrowserWindow }, id) => {
     BrowserWindow.fromId(id)!.destroy();
     const all = (globalThis as Requests).__e2eStandaloneRequests!;
@@ -142,7 +144,7 @@ async function standaloneRun(app: ElectronApplication, partition: string, page: 
     all.delete(id);
     return seen;
   }, windowId);
-  return { requests, marks };
+  return { requests, marks, read: value };
 }
 
 type SystemFileDrag = (type: 'dragEnter' | 'dragOver' | 'drop') => Promise<void>;
@@ -283,7 +285,7 @@ for (const width of WIDTHS) {
   });
 }
 
-test('the export dialog offers saved state only for a bundle, notes what the standalone page lacks, and writes HTML, PDF and PNG', async ({ foreground: _foreground, home, launch }) => {
+test('the export dialog offers saved state for a bundle and Standalone HTML but not PDF or Image, writes HTML, PDF and PNG, and a standalone page exported with saved state opens on it', async ({ foreground: _foreground, home, launch }) => {
   const stub = await startOpenAIStub();
   try {
     const s = await setup(home, launch, stub);
@@ -294,20 +296,24 @@ test('the export dialog offers saved state only for a bundle, notes what the sta
     const overlay = await readyOverlay(app);
     const dialog = exportDialog(overlay);
     const state = dialog.getByRole('checkbox', { name: 'Include saved state' });
-    const note = dialog.getByText('Saved state and live data do not work outside Damocles.', { exact: true });
+    const note = dialog.getByText('Outside Damocles, live data does not work, and what the page saves lasts only until it reloads.', { exact: true });
 
     await openExport(shell, overlay, 1280);
     await expect(state).toBeEnabled();
     await expect(note).toBeHidden();
+    await state.check();
     await dialog.getByRole('radio', { name: 'Standalone HTML', exact: true }).check();
-    await expect(state).toBeDisabled();
+    await expect(state).toBeEnabled();
+    await expect(state).toBeChecked();
     await expect(note).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Export HTML…', exact: true })).toBeVisible();
     await dialog.getByRole('radio', { name: 'PDF', exact: true }).check();
     await expect(state).toBeDisabled();
+    await expect(state).not.toBeChecked();
     await expect(note).toBeHidden();
     await expect(dialog.getByRole('button', { name: 'Export PDF…', exact: true })).toBeVisible();
     await dialog.getByRole('radio', { name: 'Image', exact: true }).check();
+    await expect(state).toBeDisabled();
     await expect(dialog.getByRole('button', { name: 'Export image…', exact: true })).toBeVisible();
     await dialog.getByRole('radio', { name: 'Damocles bundle', exact: true }).check();
     await expect(state).toBeEnabled();
@@ -315,27 +321,44 @@ test('the export dialog offers saved state only for a bundle, notes what the sta
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toBeHidden();
 
-    const exportAs = async (radio: string, button: string, file: string): Promise<Buffer> => {
+    const exportAs = async (radio: string, button: string, file: string, includeState = false): Promise<Buffer> => {
       await stubSave(app, file);
       await openExport(shell, overlay, 1280);
       await dialog.getByRole('radio', { name: radio, exact: true }).check();
+      await expect(state).not.toBeChecked();
+      if (includeState) await state.check();
       await dialog.getByRole('button', { name: button, exact: true }).click();
       const popup = await popupPage(app, 30_000);
       await expect(popupToasts(popup).getByText(`Exported ${TITLE} to ${path.basename(file)}.`, { exact: false })).toBeVisible({ timeout: 60_000 });
       return fs.readFileSync(file);
     };
-    const html = (await exportAs('Standalone HTML', 'Export HTML…', path.join(home.root, `${NAME}.html`))).toString('utf8');
+    // A key the page never sets itself, so only an export's saved state brings it to a standalone page.
+    expect(await inArtifactView<string>(app, 'damocles.state.set("seeded", "from the app").then(() => "saved")')).toBe('saved');
+    const readSeed = 'damocles.state.get("seeded").then((value) => value ?? null)';
+    const plainFile = path.join(home.root, `${NAME}.html`);
+    const html = (await exportAs('Standalone HTML', 'Export HTML…', plainFile)).toString('utf8');
     expect(html).toContain('http-equiv="Content-Security-Policy"');
     expect(html).toContain("connect-src 'none'");
     expect(html).not.toContain('saved-marker');
     expect((await exportAs('PDF', 'Export PDF…', path.join(home.root, `${NAME}.pdf`))).subarray(0, 5).toString('latin1')).toBe('%PDF-');
     expect((await exportAs('Image', 'Export image…', path.join(home.root, `${NAME}.png`))).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    const stateFile = path.join(home.root, `${NAME}-with-state.html`);
+    const withState = (await exportAs('Standalone HTML', 'Export HTML…', stateFile, true)).toString('utf8');
+    expect(withState).toContain('saved-marker');
+    expect(withState).toContain("connect-src 'none'");
 
-    // The standalone file opened in a browser window: its inlined script runs, and the only request is the file itself.
-    const loaded = await standaloneRun(app, 'e2e-standalone-file', path.join(home.root, `${NAME}.html`));
+    // The standalone files opened in a browser window: the inlined script runs, the only request is the file itself, and only
+    // the file exported with saved state starts from it.
+    const loaded = await standaloneRun(app, 'e2e-standalone-file', plainFile, readSeed);
     expect(loaded.marks).toEqual({ asset: 'ran', net: 'blocked', heading: 'v2' });
+    expect(loaded.read).toBeNull();
     expect(loaded.requests).toHaveLength(1);
     expect(loaded.requests[0]).toMatch(/^file:/);
+    const seeded = await standaloneRun(app, 'e2e-standalone-state', stateFile, readSeed);
+    expect(seeded.marks).toEqual({ asset: 'ran', net: 'blocked', heading: 'v2' });
+    expect(seeded.read).toBe('from the app');
+    expect(seeded.requests).toHaveLength(1);
+    expect(seeded.requests[0]).toMatch(/^file:/);
   } finally {
     await stub.close();
   }
