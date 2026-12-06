@@ -41,6 +41,18 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     readonly forcefullyCrashRenderer = vi.fn();
     // an evicted surface captures as an empty image; mockResolvedValueOnce(EMPTY_CAPTURE) gives one
     readonly capturePage = vi.fn(async () => ({ isEmpty: () => false, getSize: () => ({ width: 640, height: 400 }), resize: () => { throw new Error('no resize below the cap'); }, toJPEG: () => Buffer.from('jpeg'), toPNG: () => Buffer.from('png') }));
+    // CDP over the page: Page.captureScreenshot answers with a frame the page presents; mockReturnValueOnce(new Promise(() => {})) presents none
+    private attached = false;
+    readonly debugger = {
+      isAttached: (): boolean => this.attached,
+      attach: vi.fn(() => {
+        this.attached = true;
+      }),
+      detach: vi.fn(() => {
+        this.attached = false;
+      }),
+      sendCommand: vi.fn(async (_method: string, _params?: object): Promise<unknown> => ({ data: Buffer.from('png').toString('base64') })),
+    };
     zoom = 1;
     getZoomFactor(): number {
       return this.zoom;
@@ -156,6 +168,12 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
       getSize: () => ({ width: 100, height: 100 }),
       resize: () => { throw new Error('no resize below the cap'); },
       toPNG: () => Buffer.from('png'),
+    })),
+    createFromBuffer: vi.fn((buffer: Buffer) => ({
+      isEmpty: () => buffer.length === 0,
+      getSize: () => ({ width: 640, height: 400 }),
+      resize: () => { throw new Error('no resize below the cap'); },
+      toJPEG: () => Buffer.from('jpeg'),
     })),
   };
   return {

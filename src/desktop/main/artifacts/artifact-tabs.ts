@@ -11,7 +11,7 @@ import { ARTIFACT_ALLOW_PROTECTION_MS, MAX_ARTIFACT_TABS, type ArtifactActionReq
 import type { BrowserTabsEditor } from '../browser-tabs';
 import { GestureGrant, isActivationKey, isPrimaryClick } from '../clipboard-gestures';
 import type { PartStep } from '../page-focus';
-import { buildPageView, captureLastFrame, evictedViews, frameArea, layViews, newViewToken, type ViewFrame } from '../page-views';
+import { buildPageView, captureLastFrame, evictedViews, frameArea, layViews, newViewToken, presentedLastFrame, type LastFrame, type ViewFrame } from '../page-views';
 import type { PersistedArtifactTab } from '../panel-state-store';
 import { ARTIFACT_SCHEME } from '../protocol';
 import { mainFrameLoadFailed } from '../security';
@@ -30,6 +30,8 @@ export type ArtifactSupport = 'yes' | 'updateServer' | 'offline';
 
 // after the first load, so the page has painted what its scripts draw first
 const THUMBNAIL_DELAY_MS = 1_000;
+// how long an asking page has to present its last frame before its view hides with none
+const ASK_FRAME_MS = 3_000;
 
 export interface ArtifactTabsDeps {
   readonly editor: Pick<BrowserTabsEditor, 'activeTabId' | 'activateBrowserTab' | 'leaveBrowserTab' | 'browserTabsChanged'>;
@@ -105,6 +107,7 @@ export interface ArtifactTabsDeps {
   // milliseconds on a clock that never goes back
   readonly now?: () => number;
   readonly thumbnailDelayMs?: number;
+  readonly askFrameMs?: number;
 }
 
 interface LiveView {
@@ -129,6 +132,8 @@ interface LiveView {
   readonly grant: GestureGrant<true>;
   // aborted when the current document goes, which cancels its model call
   document: AbortController;
+  // the asks' frame capture under way, which a later ask joins, since one debugger session at a time captures
+  askFrame: Promise<LastFrame> | undefined;
 }
 
 // The page's model or tool call asks the user: the bar shows once the view's last frame was taken (framed), and the view hides.
@@ -139,6 +144,8 @@ interface AccessAsk {
   // the view whose call asks, and a tool call's id
   readonly contents: WebContents;
   readonly callId?: string;
+  // the view showed, and its last frame is being taken
+  capturing: boolean;
   framed: boolean;
   // when the bar was published, which an Allow must come ARTIFACT_ALLOW_PROTECTION_MS after
   framedAt: number;
@@ -476,33 +483,46 @@ export class ArtifactTabs {
 
   /**
    * A model or tool call of the page in `contents` asks the user (core's prompt `promptId`; a tool call's with its `callId`): no
-   * click counts in the page from now, and once its last frame is taken the view hides under the approval bar, so it takes no
-   * input. False when no tab shows that page.
+   * click counts in the page from now, and once its view showed and its last frame is taken the view hides under the approval
+   * bar, so it takes no input. False when no tab holds that page.
    */
   accessRequested(contents: WebContents, promptId: string, asked: ArtifactAsk, callId?: string): boolean {
     const tab = this.allTabs().find((candidate) => candidate.live?.contents === contents);
     const live = tab?.live;
     if (!tab || !live) return false;
     live.grant.clear();
-    const ask: AccessAsk = { id: ++this.accessIds, promptId, ask: asked, contents, ...(callId !== undefined ? { callId } : {}), framed: false, framedAt: 0 };
+    const behindBar = tab.access?.framed === true;
+    const ask: AccessAsk = { id: ++this.accessIds, promptId, ask: asked, contents, ...(callId !== undefined ? { callId } : {}), capturing: false, framed: false, framedAt: 0 };
     tab.access = ask;
-    const framed = (): void => {
-      if (tab.access !== ask) return;
-      ask.framed = true;
-      ask.framedAt = this.now();
-      this.changed(tab);
-      this.layout();
-    };
-    if (!live.view.getVisible()) {
-      framed();
-      return true;
-    }
-    captureLastFrame(live.contents).then((frame) => {
+    // an ask that replaces a shown bar keeps the frame the view already hides behind
+    if (behindBar) this.showBar(tab, ask);
+    else this.frameAsk(tab);
+    return true;
+  }
+
+  // A page asks as it loads, before its view first shows, or from a tab not shown: its ask waits for the view to show, so the
+  // bar never covers a page the user has not seen.
+  private frameAsk(tab: ArtifactTab): void {
+    const ask = tab.access;
+    const live = tab.live;
+    if (!ask || ask.capturing || ask.framed || !live?.view.getVisible()) return;
+    ask.capturing = true;
+    live.askFrame ??= presentedLastFrame(live.contents, this.deps.askFrameMs ?? ASK_FRAME_MS).finally(() => {
+      live.askFrame = undefined;
+    });
+    live.askFrame.then((frame) => {
       if (tab.access !== ask) return;
       if ('none' in frame) this.deps.log(`[artifacts] the last frame of artifact ${tab.artifactId} ${frame.none}; none is kept`);
       else tab.lastFrame = { id: ++this.frameIds, url: frame.url };
-    }, (err: unknown) => this.deps.log(`[artifacts] capturing the last frame of artifact ${tab.artifactId} failed: ${errorText(err)}`)).finally(framed);
-    return true;
+    }, (err: unknown) => this.deps.log(`[artifacts] capturing the last frame of artifact ${tab.artifactId} failed: ${errorText(err)}`)).finally(() => this.showBar(tab, ask));
+  }
+
+  private showBar(tab: ArtifactTab, ask: AccessAsk): void {
+    if (tab.access !== ask) return;
+    ask.framed = true;
+    ask.framedAt = this.now();
+    this.changed(tab);
+    this.layout();
   }
 
   /** Core's access prompt `promptId` of the artifact closed (answered or aborted): its bar goes and the tabs read the grants again. */
@@ -933,7 +953,7 @@ export class ArtifactTabs {
     const view = buildPageView({ partition: ARTIFACT_PARTITION, origin, preload: this.deps.preloadPath, focusPart: this.deps.focusPart });
     const contents = view.webContents;
     const grant = new GestureGrant<true>();
-    const live: LiveView = { view, contents, token, loaded: false, failed: false, hung: false, doc: 0, documentReady: false, sheet: Promise.resolve(undefined), grant, document: new AbortController() };
+    const live: LiveView = { view, contents, token, loaded: false, failed: false, hung: false, doc: 0, documentReady: false, sheet: Promise.resolve(undefined), grant, document: new AbortController(), askFrame: undefined };
     this.tokens.set(token, tab);
     // A page's window.close() destroys its own WebContents (measured on Electron 45): the tab stops, as for a crash.
     contents.on('destroyed', () => {
@@ -1120,6 +1140,7 @@ export class ArtifactTabs {
     const area = frameArea(frame?.bounds, this.deps.window);
     const shown = frame && area && active?.live && active.status === 'ready' && !active.access?.framed ? { view: active.live.view, area, radius: frame.radius, zoomFactor: frame.zoomFactor } : undefined;
     if (layViews(this.allTabs().flatMap((tab) => (tab.live ? [tab.live.view] : [])), shown)) this.deps.focusAway();
+    if (shown && active) this.frameAsk(active);
     if (shown && active?.live?.loaded && active.thumbnail === 'due') this.scheduleThumbnail(active, active.live);
   }
 

@@ -809,6 +809,40 @@ describe('access asks', () => {
     expect(view.getVisible()).toBe(true);
   });
 
+  it('lets a page that asks as it loads show first, then hides it behind a frame it presented after the ask', async () => {
+    h.tabs.open(local, ARTIFACT);
+    await flush();
+    const tabId = h.active!;
+    h.tabs.setBounds({ tabId, bounds: { x: 300, y: 100, width: 640, height: 400 }, radius: 6, zoomFactor: 1 });
+    const view = views(h)[0]!;
+    const contents = view.webContents;
+    expect(view.getVisible()).toBe(false);
+    expect(h.tabs.accessRequested(contents as never, 'artifactaccess-8', { access: { kind: 'model' } })).toBe(true);
+    await flush();
+    expect(artifactOf(h).accessAsk).toBeUndefined();
+    expect(contents.debugger.sendCommand).not.toHaveBeenCalled();
+    contents.emit('did-finish-load');
+    await flush();
+    // capturePage of a view that only now shows copies nothing on Linux; CDP waits for a frame the page presents
+    expect(contents.debugger.sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', expect.objectContaining({ fromSurface: true }));
+    expect(artifactOf(h)).toMatchObject({ status: 'ready', accessAsk: { access: { kind: 'model' } }, lastFrameId: expect.any(Number) });
+    expect(h.tabs.lastFrame(tabId)).toMatch(/^data:image\/jpeg;base64,/);
+    expect(view.getVisible()).toBe(false);
+    expect(contents.debugger.isAttached()).toBe(false);
+  });
+
+  it('shows the bar with no frame when the page presents none in time, and ends the capture', async () => {
+    (h.deps as { askFrameMs?: number }).askFrameMs = 5;
+    const { tabId, contents } = await shown(h);
+    vi.mocked(contents.debugger.sendCommand).mockReturnValueOnce(new Promise(() => undefined));
+    h.tabs.accessRequested(contents as never, 'artifactaccess-9', { access: { kind: 'model' } });
+    await vi.waitFor(() => expect(artifactOf(h).accessAsk).toBeDefined());
+    expect(artifactOf(h).lastFrameId).toBeUndefined();
+    expect(h.tabs.lastFrame(tabId)).toBeNull();
+    expect(views(h)[0]!.getVisible()).toBe(false);
+    expect(contents.debugger.isAttached()).toBe(false);
+  });
+
   it('shows no ask for a page no tab holds, ignores an answer with no ask, and clears an ask when its call settles', async () => {
     const { tabId, contents } = await shown(h);
     expect(h.tabs.accessRequested({ id: 999 } as never, 'artifactaccess-2', { access: { kind: 'model' } })).toBe(false);
