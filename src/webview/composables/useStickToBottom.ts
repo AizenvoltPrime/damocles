@@ -44,6 +44,8 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
   const following = ref(startFollowing());
   let lastTop = 0;
   let lastMax = 0;
+  let lastHeight = 0;
+  let lastViewport = 0;
   let pointerHeld = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let detach: (() => void) | null = null;
@@ -51,6 +53,13 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
   function record(el: HTMLElement): void {
     lastTop = el.scrollTop;
     lastMax = maxScroll(el);
+    lastHeight = el.scrollHeight;
+    lastViewport = el.clientHeight;
+  }
+
+  /** The browser clamps a view that grew at the next layout, a frame before its resize is read (docs/invariants.md#streaming-views). */
+  function clampedByGrowth(el: HTMLElement, top: number): boolean {
+    return el.clientHeight > lastViewport && lastHeight - (top + el.clientHeight) <= AT_BOTTOM_PX;
   }
 
   function pinIfFollowing(el: HTMLElement): void {
@@ -67,7 +76,7 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
     const el = scrollRef.value;
     if (!el) return;
     const top = el.scrollTop;
-    const movedUp = top < lastTop;
+    const movedUp = top < lastTop && !clampedByGrowth(el, top);
     const shrank = maxScroll(el) < lastMax;
     const atBottom = isAtBottom(el);
     const held = isHeld();

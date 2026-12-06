@@ -54,6 +54,12 @@ function shrink(el: HTMLElement, geometry: Geometry, to: number): void {
   el.dispatchEvent(new Event('scroll'));
 }
 
+/** The view's box grows and a forced layout clamps it; its ResizeObserver and `scroll` event wait for the next frame. */
+function viewGrows(geometry: Geometry, by: number): void {
+  geometry.viewport += by;
+  geometry.top = Math.min(geometry.top, geometry.content - geometry.viewport);
+}
+
 /** The browser moves the view and fires `scroll`. */
 function scrollBy(el: HTMLElement, delta: number): void {
   el.scrollTop += delta;
@@ -186,6 +192,44 @@ describe('useStickToBottom reading the view position', () => {
 
     expect(view.isFollowing.value).toBe(true);
     expect(el.scrollTop).toBe(600);
+  });
+
+  it('keeps following when the view grows and clamps upward before its resize is read, and content grows meanwhile', async () => {
+    const { el, geometry } = fakeView(1000);
+    const view = await follow(el);
+
+    // The dock shrinks on a send; a forced layout clamps the view, and the message arrives before the next frame.
+    viewGrows(geometry, 32);
+    await grow(el, geometry, 134);
+
+    expect(view.isFollowing.value).toBe(true);
+    expect(el.scrollTop).toBe(1002);
+  });
+
+  it('keeps following from the reader\'s own submit when the view then grows before the message arrives', async () => {
+    const { el, geometry } = fakeView(1000);
+    const view = await follow(el);
+    wheelScroll(el, -300);
+    settle();
+
+    view.scrollToBottom();
+    viewGrows(geometry, 32);
+    await grow(el, geometry, 82);
+
+    expect(view.isFollowing.value).toBe(true);
+    expect(el.scrollTop).toBe(950);
+  });
+
+  it('stops following when a script moves the view up past what the view grew by', async () => {
+    const { el, geometry } = fakeView(1000);
+    const view = await follow(el);
+
+    viewGrows(geometry, 32);
+    el.scrollTop = 500;
+    await grow(el, geometry, 100);
+
+    expect(view.isFollowing.value).toBe(false);
+    expect(el.scrollTop).toBe(500);
   });
 
   it('follows again when content shrinks until the view is at the bottom', async () => {
