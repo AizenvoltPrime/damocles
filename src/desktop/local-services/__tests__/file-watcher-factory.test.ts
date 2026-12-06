@@ -55,7 +55,8 @@ import type { FileWatcher } from '../../../platform/file-watcher';
 import { createInProcessTreeHost, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
 import picomatch from 'picomatch';
 import { isShallowGlob, literalGlob, watchRoot } from '../../../core/watch-root';
-import { DesktopFileWatcherFactory, startInotifyTree } from '../file-watcher-factory';
+import type { SubscribeCallback } from '@parcel/watcher';
+import { DesktopFileWatcherFactory, PARCEL_ROOT_GONE_MS, startInotifyTree, startParcel } from '../file-watcher-factory';
 
 let dir: string;
 let factory: DesktopFileWatcherFactory;
@@ -518,5 +519,65 @@ describe('startInotifyTree', { timeout: 20_000 }, () => {
     tree.dispose();
     expect(await settledSoon(tree.ready)).toBe(true);
     open();
+  });
+});
+
+// The macOS backend, with a stand-in for @parcel/watcher whose batches the test delivers, so it runs everywhere.
+describe('startParcel', () => {
+  // root is not realpath'd, so on macOS the batches' real paths (/private/var) map back onto it.
+  async function parcelWatch(root: string): Promise<{ readonly deliver: SubscribeCallback; readonly emitted: string[]; readonly lost: () => void }> {
+    let deliver: SubscribeCallback | undefined;
+    const emitted: string[] = [];
+    // as watchWhileExists does
+    const lost = vi.fn(() => watch.dispose());
+    const parcel = () => Promise.resolve({
+      subscribe: (_dir: string, fn: SubscribeCallback) => {
+        deliver = fn;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    });
+    const watch = startParcel(root, (type, fsPath) => emitted.push(`${type} ${path.relative(root, fsPath)}`), lost, (line) => lines.push(line), (work) => work, parcel);
+    await watch.ready;
+    return { deliver: deliver!, emitted, lost };
+  }
+
+  function artifactFolder(): { readonly root: string; readonly real: string } {
+    const root = path.join(dir, 'artifact');
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, 'index.html'), '<p>x</p>');
+    fs.writeFileSync(path.join(root, 'meta.json'), '{}');
+    return { root, real: fs.realpathSync.native(root) };
+  }
+
+  it('reports every batch of a deleted root\'s removal and ends the watch at the root\'s own delete', async () => {
+    const { root, real } = artifactFolder();
+    const watch = await parcelWatch(root);
+    fs.rmSync(root, { recursive: true, force: true });
+
+    // parcel's debounce sends a burst's first event alone, after the whole removal is done
+    watch.deliver(null, [{ type: 'delete', path: path.join(real, 'meta.json') }]);
+    expect(watch.lost).not.toHaveBeenCalled();
+    watch.deliver(null, [{ type: 'delete', path: real }, { type: 'delete', path: path.join(real, 'index.html') }]);
+    expect(watch.emitted).toEqual(['delete meta.json', 'delete ', 'delete index.html']);
+    expect(watch.lost).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the watch of a root gone without its own delete once parcel\'s callbacks are quiet', async () => {
+    const { root, real } = artifactFolder();
+    const watch = await parcelWatch(root);
+    fs.rmSync(root, { recursive: true, force: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      watch.deliver(null, [{ type: 'delete', path: path.join(real, 'meta.json') }]);
+      vi.advanceTimersByTime(PARCEL_ROOT_GONE_MS - 1);
+      watch.deliver(null, [{ type: 'delete', path: path.join(real, 'index.html') }]);
+      vi.advanceTimersByTime(PARCEL_ROOT_GONE_MS - 1);
+      expect(watch.lost).not.toHaveBeenCalled();
+      expect(watch.emitted).toEqual(['delete meta.json', 'delete index.html']);
+      vi.advanceTimersByTime(1);
+      expect(watch.lost).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

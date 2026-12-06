@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { BackendType, Options, SubscribeCallback } from '@parcel/watcher';
+import type { BackendType, Options, subscribe, SubscribeCallback } from '@parcel/watcher';
 import picomatch from 'picomatch';
 import type { Disposable } from '../../platform/disposable';
 import type { FileRename, FileWatcher, FileWatcherFactory } from '../../platform/file-watcher';
@@ -42,6 +42,13 @@ const USE_FS_WATCH_TREE = process.platform === 'win32';
 
 // @parcel/watcher runs on macOS only, and otherwise probes for a watchman binary on every subscribe.
 const PARCEL_BACKEND: BackendType = 'fs-events';
+// Past parcel's longest debounce (MAX_WAIT_TIME, 500 ms in its Debounce.hh): this long after its last callback, a watch whose
+// root is gone ends even without the root's own delete, which parcel drops when a create of the root shares its batch.
+export const PARCEL_ROOT_GONE_MS = 1000;
+
+interface ParcelModule {
+  readonly subscribe: typeof subscribe;
+}
 
 function ignoredUnder(root: string, fsPath: string): boolean {
   return isRecursiveIgnored(toGlobPath(path.relative(root, fsPath)));
@@ -237,11 +244,14 @@ function startShallow(dir: string, base: string, emit: RawListener, lost: () => 
 
 // The OS watch covers the whole tree, but a directory moved in arrives as one create with nothing for what it holds, so it is listed.
 // Every subscribe and unsubscribe goes through track, so the factory's close() can wait for it.
-function startParcel(dir: string, emit: RawListener, lost: () => void, log: Log, track: TrackWork): StartedWatch {
+// A deleted root's removal arrives over several callbacks (parcel's debounce sends a burst's first event alone), and parcel
+// stops the stream after the root's own delete, its last event, so the watch ends there and drops no file's delete.
+export function startParcel(dir: string, emit: RawListener, lost: () => void, log: Log, track: TrackWork, parcel: () => Promise<ParcelModule> = () => import('@parcel/watcher')): StartedWatch {
   // FSEvents reports real paths, so a root under a symlink (/var is /private/var on macOS) is watched at its real path and events map back to dir.
   const real = fs.realpathSync.native(dir);
   const toCaller = (eventPath: string): string => (real === dir ? eventPath : path.join(dir, path.relative(real, eventPath)));
   let disposed = false;
+  let goneTimer: NodeJS.Timeout | undefined;
   const checkRoot = (): void => {
     if (!disposed && !fs.existsSync(dir)) lost();
   };
@@ -258,11 +268,16 @@ function startParcel(dir: string, emit: RawListener, lost: () => void, log: Log,
         emit(type, toCaller(fsPath));
       }, log, (fsPath) => ignoredUnder(real, fsPath));
     }
-    checkRoot();
+    if (events.some((event) => event.type === 'delete' && event.path === real)) {
+      lost();
+      return;
+    }
+    clearTimeout(goneTimer);
+    goneTimer = setTimeout(checkRoot, PARCEL_ROOT_GONE_MS);
   };
   const options: Options = { ignore: RECURSIVE_IGNORE, backend: PARCEL_BACKEND };
   // undefined when the subscribe failed, or was never made because the watch was disposed while the module loaded
-  const subscribed = track(import('@parcel/watcher').then((parcel) => (disposed ? undefined : parcel.subscribe(real, onEvents, options)))).catch((err: unknown) => {
+  const subscribed = track(parcel().then((loaded) => (disposed ? undefined : loaded.subscribe(real, onEvents, options)))).catch((err: unknown) => {
     log(`[watcher] could not watch ${dir}: ${errorText(err)}`);
     checkRoot();
     return undefined;
@@ -272,6 +287,7 @@ function startParcel(dir: string, emit: RawListener, lost: () => void, log: Log,
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      clearTimeout(goneTimer);
       // A subscribe still running is unsubscribed once it lands.
       track(subscribed.then((subscription) => subscription?.unsubscribe())).catch((err: unknown) => log(`[watcher] could not stop watching ${dir}: ${errorText(err)}`));
     },
