@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, type Component } from 'vue';
+import { computed, useTemplateRef, type Component, type ComponentPublicInstance } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
+  AppWindow,
   ArrowLeftRight,
   Brain,
   ChartLine,
@@ -42,10 +43,24 @@ const props = defineProps<{
   changes: { readonly added: number; readonly removed: number; readonly files: number } | null;
   /** D61's Hand off, folded in as the move it offers when the header is too narrow for its button; null otherwise. */
   handOff?: { readonly place: ChatPlace; readonly canHandOff: boolean } | null;
+  /** The Artifacts button's count, folded in when the header is too narrow for the button; null otherwise. */
+  artifacts?: string | null;
 }>();
 
-const emit = defineEmits<{ action: [action: HeaderAction]; handOff: [to: ChatPlace] }>();
+const emit = defineEmits<{ action: [action: HeaderAction]; handOff: [to: ChatPlace]; artifacts: [] }>();
 const { t } = useI18n();
+const triggerRef = useTemplateRef<ComponentPublicInstance>('trigger');
+defineExpose({ trigger: computed(() => (triggerRef.value?.$el as HTMLElement | undefined) ?? null) });
+
+// The menu gives focus back to its trigger a tick after it closes, which would land outside the panel and close it, so the
+// Artifacts panel opens only once the menu has closed, in place of that focus return.
+let artifactsChosen = false;
+function onCloseAutoFocus(event: Event): void {
+  if (!artifactsChosen) return;
+  artifactsChosen = false;
+  event.preventDefault();
+  emit('artifacts');
+}
 
 interface MoreItem {
   action: HeaderAction;
@@ -85,6 +100,7 @@ const always = computed<MoreItem[]>(() => [
 <template>
   <DropdownMenu>
     <DropdownMenuTrigger
+      ref="trigger"
       class="d-tool-btn w-7.5 px-0"
       :title="t('chatHeader.more')"
       :aria-label="t('chatHeader.more')"
@@ -100,6 +116,7 @@ const always = computed<MoreItem[]>(() => [
       :side-offset="remPx(0.375)"
       :class="['w-59', MENU_CONTENT]"
       data-testid="chat-header-more-menu"
+      @close-auto-focus="onCloseAutoFocus"
     >
       <template v-if="folded.length > 0">
         <DropdownMenuItem
@@ -119,6 +136,18 @@ const always = computed<MoreItem[]>(() => [
             v-if="item.hint"
             :class="MENU_HINT"
           >{{ item.hint }}</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          v-if="artifacts"
+          :class="MENU_ITEM"
+          aria-haspopup="dialog"
+          :aria-label="t('artifacts.gallery.button', { count: artifacts })"
+          data-action="artifacts"
+          @select="artifactsChosen = true"
+        >
+          <AppWindow aria-hidden="true" />
+          <span class="truncate">{{ t('artifacts.gallery.heading') }}</span>
+          <span :class="MENU_HINT">{{ artifacts }}</span>
         </DropdownMenuItem>
         <!-- A disabled item takes no pointer events, so its reason is text in the item, not a tooltip. Only its label and icon
              dim, so the reason keeps its token's contrast (palette-contrast.test.ts). -->

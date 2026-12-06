@@ -386,6 +386,32 @@ describe('the Artifacts button', () => {
     expect(byTestId('chat-header-artifacts')?.textContent?.trim()).toBe('1');
   });
 
+  it('folds into More below 15rem, where its item opens the same panel and Escape gives focus back to More', async () => {
+    artifacts(true);
+    await mountHeader(250);
+    expect(byTestId('chat-header-artifacts')).not.toBeNull();
+
+    await setWidth(230);
+    expect(byTestId('chat-header-artifacts')).toBeNull();
+    expect(await openMore()).toContain('artifacts');
+    const item = document.body.querySelector<HTMLElement>('[data-action="artifacts"]')!;
+    expect(item.getAttribute('aria-label')).toBe('Artifacts 1');
+    expect([...item.querySelectorAll('span')].map((span) => span.textContent?.trim())).toEqual(['Artifacts', '1']);
+    expect(item.getAttribute('aria-haspopup')).toBe('dialog');
+    item.click();
+    await flush();
+    await flush();
+
+    const panel = byTestId('artifact-gallery-panel')!;
+    expect(panel.getAttribute('role')).toBe('dialog');
+    expect(panel.getAttribute('aria-label')).toBe('Artifacts in acme-web');
+    expect(document.activeElement).toBe(byTestId('artifact-gallery-search'));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush();
+    expect(byTestId('artifact-gallery-panel')).toBeNull();
+    expect(document.activeElement).toBe(byTestId('chat-header-more'));
+  });
+
   it('asks core for the list when the setting turns on and on each chat switch, and never while off', async () => {
     const api = (globalThis as unknown as { acquireVsCodeApi: () => { postMessage: (message: unknown) => void } }).acquireVsCodeApi();
     const posted: { type: string }[] = [];

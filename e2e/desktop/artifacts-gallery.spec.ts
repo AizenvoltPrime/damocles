@@ -406,6 +406,45 @@ test('the panel\'s row menu attaches, deletes and opens; arrow keys move between
   }
 });
 
+test('below 15rem the Artifacts button folds into More, whose item opens the panel under More by click or keyboard and gives focus back to More', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    const gallery = await seedGallery(home, launch, stub, GALLERY, [GRAPH]);
+    const tab = await openChat(gallery, RELEASE);
+    // 15rem is 240px at the default 13px font
+    await setPageSize(tab, 230, 900);
+    await expect(tab.getByTestId('chat-header-artifacts')).toHaveCount(0);
+    const more = tab.getByTestId('chat-header-more');
+    const panel = tab.getByRole('dialog', { name: 'Artifacts in acme-web', exact: true });
+    const search = panel.getByLabel('Search artifacts', { exact: true });
+
+    await more.click();
+    await tab.getByRole('menuitem', { name: 'Artifacts 5', exact: true }).click();
+    await expect(panel).toBeVisible();
+    await expect(search).toBeFocused();
+    await panel.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+    const trigger = (await more.boundingBox())!;
+    const box = (await panel.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(230);
+    await search.fill('heat');
+    await expect(panel.getByRole('button', { name: /^More for / })).toHaveCount(1);
+    await search.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+
+    await more.press('Enter');
+    await tab.getByRole('menuitem', { name: 'Artifacts 5', exact: true }).press('Enter');
+    await expect(search).toBeFocused();
+    await panel.getByRole('button', { name: 'Open in editor tab', exact: true }).click();
+    await expect(panel).toBeHidden();
+    await expect(tab.getByText('Opened Artifacts · acme-web in the editor', { exact: true })).toBeVisible();
+  } finally {
+    await stub.close();
+  }
+});
+
 test('a project without artifacts shows the empty panel, whose suggestion fills the composer, and the empty gallery tab', async ({ foreground: _foreground, home, launch }) => {
   const stub = await startOpenAIStub();
   try {

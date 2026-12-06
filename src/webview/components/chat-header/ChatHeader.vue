@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { Brain, Folder, FolderX, GitBranch, Globe, MessageCircleQuestion, Settings, SquareTerminal } from 'lucide-vue-next';
@@ -16,6 +16,7 @@ import ChatChangesCounter from './ChatChangesCounter.vue';
 import HandOffMenu from './HandOffMenu.vue';
 import WorktreeHeaderChip from './WorktreeHeaderChip.vue';
 import ArtifactGalleryPanel from '@/components/artifacts/ArtifactGalleryPanel.vue';
+import { artifactCount } from '@/components/artifacts/artifact-count';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { chatOffline } from '@/composables/useChatHost';
 import type { ChatPlace } from '@shared/types/messages';
@@ -60,6 +61,9 @@ const roomy = computed(() => widthRem.value >= foldAt(ROOMY_REM));
 // fits the narrowest panel.
 const HAND_OFF_REM = 25;
 const fitsHandOff = computed(() => widthRem.value >= HAND_OFF_REM);
+// Artifacts keeps its button down to 15rem, where the title still has about 5rem beside the narrowest toolbar.
+const ARTIFACTS_REM = 15;
+const fitsArtifacts = computed(() => widthRem.value >= ARTIFACTS_REM);
 
 let observer: ResizeObserver | null = null;
 onMounted(() => {
@@ -114,6 +118,12 @@ watch([() => artifactsStore.enabled, selectedSessionId], ([enabled]) => {
   if (enabled && !transcript) postMessage({ type: 'requestArtifactList' });
 }, { immediate: true });
 const artifactList = computed(() => (artifactsStore.enabled && !transcript ? artifactsStore.list : null));
+const artifactsOpen = ref(false);
+// The panel unmounts with its list (another chat, the setting off) and comes back closed.
+watch(() => artifactList.value === null, (gone) => {
+  if (gone) artifactsOpen.value = false;
+});
+const moreMenu = useTemplateRef('moreMenu');
 const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHeader.toggleTerminalShortcut', { shortcut: toggleTerminalShortcut.value }) : t('chatHeader.toggleTerminal')));
 </script>
 
@@ -251,8 +261,11 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
       </button>
       <ArtifactGalleryPanel
         v-if="artifactList"
+        v-model:open="artifactsOpen"
         :list="artifactList"
         :compact="!roomy"
+        :folded="!fitsArtifacts"
+        :anchor="moreMenu?.trigger ?? null"
         @ask-for-dashboard="run('askForDashboard')"
       />
       <template v-if="roomy && !transcript">
@@ -337,6 +350,7 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
           <span v-if="wide">{{ t('chatHeader.terminal') }}</span>
         </Toggle>
         <HeaderMoreMenu
+          ref="moreMenu"
           :wide="wide"
           :roomy="roomy"
           :mcp-connected="mcpConnected"
@@ -347,8 +361,10 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
           :terminal-shortcut="toggleTerminalShortcut"
           :changes="changes"
           :hand-off="fitsHandOff ? null : handOff"
+          :artifacts="artifactList && !fitsArtifacts ? artifactCount(artifactList) : null"
           @action="run"
           @hand-off="moveChat"
+          @artifacts="artifactsOpen = true"
         />
         <button
           v-if="hostCapabilities.settingsInPanel"

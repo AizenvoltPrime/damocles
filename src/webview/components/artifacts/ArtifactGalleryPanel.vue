@@ -12,17 +12,24 @@ import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { remPx } from '@/composables/useRemPx';
 import { highlightFirstMatch } from '@/utils/highlightMatches';
 import { artifactAge } from './artifact-age';
+import { artifactCount } from './artifact-count';
 
 // The chat header's Artifacts button and its panel: this chat's artifacts, then the project's others, with search, row actions
 // and the way to the gallery tab.
-const props = defineProps<{ list: ArtifactList; compact: boolean }>();
+const props = defineProps<{
+  list: ArtifactList;
+  compact: boolean;
+  /** The header folded the button into its More menu: the panel opens under `anchor` and gives focus back to it. */
+  folded?: boolean;
+  anchor?: HTMLElement | null;
+}>();
 const emit = defineEmits<{ askForDashboard: [] }>();
 
 const { t, locale } = useI18n();
 const { postMessage } = usePlatformBridge();
 const ids = useId();
 
-const open = ref(false);
+const open = defineModel<boolean>('open', { default: false });
 const query = ref('');
 const buttonRef = useTemplateRef<HTMLButtonElement>('button');
 const searchRef = useTemplateRef<HTMLInputElement>('search');
@@ -36,8 +43,7 @@ const deleteOpen = ref(false);
 let focusAfterDelete: (() => void) | null = null;
 
 const project = computed(() => props.list.projectName);
-// a cut listing holds only the newest rows, so its count is a floor
-const count = computed(() => `${props.list.rows.length}${props.list.truncated ? '+' : ''}`);
+const count = computed(() => artifactCount(props.list));
 const needle = computed(() => query.value.trim().toLowerCase());
 
 function chatLabel(row: ArtifactListRow): string {
@@ -72,7 +78,7 @@ function onInteractOutside(event: Event): void {
 function onCloseAutoFocus(event: Event): void {
   event.preventDefault();
   const active = document.activeElement;
-  if (active === null || active === document.body || active.closest('[data-artifact-gallery]')) buttonRef.value?.focus();
+  if (active === null || active === document.body || active.closest('[data-artifact-gallery]')) (buttonRef.value ?? props.anchor)?.focus();
 }
 
 function onOpenAutoFocus(event: Event): void {
@@ -158,8 +164,12 @@ function onDeleteCloseAutoFocus(event: Event): void {
 
 <template>
   <Popover v-model:open="open">
-    <PopoverAnchor as-child>
+    <PopoverAnchor
+      as-child
+      v-bind="folded && anchor ? { reference: anchor } : {}"
+    >
       <button
+        v-if="!folded"
         ref="button"
         type="button"
         class="d-press d-tone-info flex h-7 shrink-0 items-center gap-1.5 rounded-7 ps-2 pe-1.25 text-12 font-medium transition-colors hover:bg-(--tone)/16 focus-visible:ring-1 focus-visible:ring-(--d-info-fill) focus-visible:outline-none aria-expanded:bg-(--tone)/24 aria-expanded:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tone)_40%,transparent)]"
