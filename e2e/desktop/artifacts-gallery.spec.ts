@@ -338,7 +338,7 @@ test('deleting a chat moves its nested design chat up to the top level', async (
   }
 });
 
-test('the panel\'s row menu attaches, deletes and opens; arrow keys move between rows and back to the search', async ({ home, launch }) => {
+test('the panel\'s row menu attaches, deletes and opens; arrow keys move between rows and back to the search', async ({ foreground: _foreground, home, launch }) => {
   const stub = await startOpenAIStub();
   try {
     const gallery = await seedGallery(home, launch, stub, GALLERY, [GRAPH]);
