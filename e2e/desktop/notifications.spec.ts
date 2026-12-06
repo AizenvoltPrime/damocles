@@ -31,7 +31,7 @@ import {
 import { chatInput, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho } from './support/ui';
 
 // String from src/core/chat-panel/message-router/handlers/workspace-handlers.ts.
-const NO_SESSION = 'No active session to view';
+const NO_SESSION = 'No active chat to view';
 // NOTICE_LIFE_MS.info in src/desktop/main/notification-center.ts.
 const INFO_LIFE_MS = 8_000;
 

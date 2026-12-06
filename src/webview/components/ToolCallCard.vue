@@ -13,7 +13,7 @@ import { buildFileDiff, fileChangeSource } from "@/utils/parseUnifiedDiff";
 import { usePermissionStore } from "@/stores/usePermissionStore";
 import {
   Ban, Bot, Brain, Check, CircleCheck, ClipboardList, Clock, Code, Compass, Eye, FilePen,
-  FilePlus, FileText, Folder, FolderSearch, Globe, ImagePlus, Layers, MessageSquare, Play, Plug,
+  FilePlus, FileText, Folder, FolderSearch, Globe, ImagePlus, Layers, MessageSquare, MousePointerClick, Play, Plug,
   RotateCcw, Search, Send, Signal, SquareTerminal, TriangleAlert, Users, Wrench, X, ChevronDown,
 } from "lucide-vue-next";
 import ToolCardFrame from "./ToolCardFrame.vue";
@@ -178,7 +178,7 @@ const showLiveOutput = computed(() =>
 const liveOutputText = computed(() => props.toolCall.liveOutput ?? "");
 
 const GROUP_ICONS: Record<NonNullable<ReturnType<typeof groupForTool>>, Component> = {
-  browser: Globe,
+  browser: MousePointerClick,
   compass: Compass,
   memory: Brain,
 };

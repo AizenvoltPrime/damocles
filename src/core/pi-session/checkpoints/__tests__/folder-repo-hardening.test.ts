@@ -14,6 +14,8 @@ const probe = vi.hoisted(() => ({
   calls: [] as ExecCall[],
   fail: null as ((argv: readonly string[], input: string | undefined) => boolean) | null,
   hold: null as { match: (argv: readonly string[]) => boolean; gate: Promise<void>; entered: () => void } | null,
+  // the exit code a chosen call reports once it ran to its end
+  exitAfter: null as ((argv: readonly string[]) => number | null) | null,
 }));
 
 // Records every git call, and fails or pauses a chosen one.
@@ -23,25 +25,31 @@ vi.mock('../exec', async (importOriginal) => {
     ...actual,
     exec: async (...args: Parameters<typeof actual.exec>) => {
       const argv = args[1];
-      probe.calls.push({ argv, input: args[5] });
-      if (probe.fail?.(argv, args[5])) throw new Error(`injected failure of git ${argv.filter((a) => !a.startsWith('-c') && !a.includes('=')).join(' ')}`);
+      const input = args[5]?.toString();
+      probe.calls.push({ argv, input });
+      if (probe.fail?.(argv, input)) throw new Error(`injected failure of git ${argv.filter((a) => !a.startsWith('-c') && !a.includes('=')).join(' ')}`);
       const hold = probe.hold;
       if (hold?.match(argv)) {
         hold.entered();
         await hold.gate;
       }
-      return actual.exec(...args);
+      const code = probe.exitAfter?.(argv) ?? null;
+      if (code === null) return actual.exec(...args);
+      await actual.exec(...args).catch(() => undefined);
+      throw new actual.ExecExitError(`git exited with code ${code}`, code);
     },
   };
 });
 
 import { AutoCheckpointProducer } from '../auto-checkpoint';
 import { copyCheckpointRefs, deleteSessionCheckpointRefs, folderIdsInSessionFile, readSkippedManifest } from '../folder-repo';
+import { withRepoLock } from '../lock';
 import { runCheckpointMaintenance } from '../maintenance';
 import { PACK_COUNT_LIMIT, RepoManager } from '../repo-manager';
 import { folderIdFor, getFolderRepoDir, getGitDir, getIndexPath, getRepoDir } from '../resolver';
 import { CHECKPOINT_EXCLUDE_SET } from '../types';
 import type { CheckpointEntryV2, CheckpointEntryV3, CheckpointRecord, PreRewindRecord, RestoreResult } from '../types';
+import { holdAgainstReading } from './fixtures/hold-file';
 
 const MB = 1024 * 1024;
 let root: string;
@@ -129,6 +137,7 @@ beforeEach(async () => {
   probe.calls.length = 0;
   probe.fail = null;
   probe.hold = null;
+  probe.exitAfter = null;
   cap = MB;
   root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cp-hard-'));
   cwd = path.join(root, 'work');
@@ -333,7 +342,7 @@ describe('files the project tracks', { timeout: 120_000 }, () => {
     write('data.bin', grown);
     write('dist/app.js', grown);
     const repo = new RepoManager(gitDir(), getIndexPath(repoDir()), cwd, { capturesTracked: true });
-    expect(await repo.protectedAmong(entry.beforeCommit, ['data.bin', 'dist/app.js', 'src/a.ts'], cap)).toEqual(new Set(['data.bin', 'dist/app.js']));
+    expect(await repo.protectedAmong(entry.beforeCommit, ['data.bin', 'dist/app.js', 'src/a.ts'], cap, [])).toEqual(new Set(['data.bin', 'dist/app.js']));
     restored(await p.restore(entry));
     expect(read('src/a.ts')).toBe('a1\n');
     expect(bytesOf('data.bin').equals(grown)).toBe(true);
@@ -363,7 +372,7 @@ describe('files the project tracks', { timeout: 120_000 }, () => {
     project(['add', '-f', 'dist/app.js']);
     project(['commit', '-qm', 'track dist']);
     const repo = new RepoManager(gitDir(), getIndexPath(repoDir()), cwd, { capturesTracked: true });
-    expect(await repo.protectedAmong(entry.beforeCommit, ['dist/app.js'], cap)).toEqual(new Set(['dist/app.js']));
+    expect(await repo.protectedAmong(entry.beforeCommit, ['dist/app.js'], cap, [])).toEqual(new Set(['dist/app.js']));
     restored(await p.restore(entry));
     expect(read('src/a.ts')).toBe('a1\n');
     expect(read('dist/app.js')).toBe('built, not tracked yet\n');
@@ -464,7 +473,7 @@ describe('unusual paths never fail the folder', { timeout: 60_000 }, () => {
     const entry = await turnOf(producer(), 'u1', () => write('a.txt', '2\n'));
     process.env['GIT_TRACE'] = '1';
     const repo = new RepoManager(gitDir(), getIndexPath(repoDir()), cwd, { capturesTracked: true });
-    expect(await repo.protectedAmong(entry.beforeCommit, ['a.txt'], cap)).toEqual(new Set());
+    expect(await repo.protectedAmong(entry.beforeCommit, ['a.txt'], cap, [])).toEqual(new Set());
   });
 
   it('attributes a skip only to the folder repo rules: a project .gitignore line is the project own ignore', async () => {
@@ -514,25 +523,167 @@ describe('restore semantics', { timeout: 60_000 }, () => {
     expect(entry.fileChanges).toEqual([{ path: 'a.txt', added: 1, removed: 1 }]);
   });
 
+  it('a snapshot lists the index once before git reads a file, takes what changed from git\'s diff, stages only that and reads back what git took', async () => {
+    for (let i = 0; i < 20; i++) write(`src/f${i}.txt`, `${i}\n`);
+    const p = producer();
+    await turnOf(p, 'u1');
+    write('src/f3.txt', 'changed\n');
+    probe.calls.length = 0;
+    expect(await p.turnStart({ userEntryId: 'u2', prompt: 'u2' })).toMatchObject({ ok: true });
+    expect(gitCalls('ls-files')).toHaveLength(2);
+    expect(gitCalls('diff-files')).toHaveLength(2);
+    expect(probe.calls.filter((c) => c.argv.includes('--stage'))).toEqual([]);
+    expect(gitCalls('update-index').filter((c) => c.argv.includes('--stdin') || c.argv.includes('--index-info'))).toEqual([]);
+    expect(gitCalls('add').map((c) => c.input)).toEqual(['src/f3.txt\0']);
+  });
+
+  it('gives git the paths in its own order, so the index appends each new entry', async () => {
+    for (const rel of ['z/a.txt', 'a/z.txt', 'm.txt', 'B.txt', 'a.txt', 'a/b/c.txt', 'a-b.txt']) write(rel, `${rel}\n`);
+    await turnOf(producer(), 'u1');
+    const entered = gitCalls('update-index').filter((c) => c.argv.includes('--index-info')).map((c) => c.input!.split('\0').filter(Boolean).map((line) => line.slice(line.indexOf('\t') + 1)));
+    const given = gitCalls('add').map((c) => c.input!.split('\0').filter(Boolean));
+    expect(entered).toHaveLength(1);
+    expect(given).toEqual(entered);
+    expect(given[0]).toEqual([...given[0]!].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))));
+  });
+
+  it('a new file gone before git reads it is no failure and no skip', async () => {
+    write('a.txt', '1\n');
+    write('gone.txt', 'short-lived\n');
+    let entered!: () => void;
+    const inAdd = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    probe.hold = { match: (argv) => argv.includes('add'), gate: new Promise<void>((r) => (release = r)), entered };
+    const p = producer();
+    const started = p.turnStart({ userEntryId: 'u1', prompt: 'u1' });
+    await inAdd;
+    probe.hold = null;
+    fs.rmSync(path.join(cwd, 'gone.txt'));
+    release();
+    expect(await started).toMatchObject({ ok: true });
+    const finalized = await p.finalizeRun();
+    const entry = asEntry(finalized.ok ? finalized.record : undefined);
+    expect(treePaths(entry.beforeCommit)).toEqual(['a.txt']);
+    expect(entry.skipped.totalCount).toBe(0);
+  });
+
+  it('a file whose name git refuses, gone before git reads it, is no failure and no skip', async () => {
+    write('a.txt', '1\n');
+    write('sub/git~1/x', 'refused\n');
+    let entered!: () => void;
+    const inAdd = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    probe.hold = { match: (argv) => argv.includes('add'), gate: new Promise<void>((r) => (release = r)), entered };
+    const p = producer();
+    const started = p.turnStart({ userEntryId: 'u1', prompt: 'u1' });
+    await inAdd;
+    probe.hold = null;
+    fs.rmSync(path.join(cwd, 'sub'), { recursive: true });
+    release();
+    expect(await started).toMatchObject({ ok: true });
+    const finalized = await p.finalizeRun();
+    const entry = asEntry(finalized.ok ? finalized.record : undefined);
+    expect(treePaths(entry.beforeCommit)).toEqual(['a.txt']);
+    expect(entry.skipped.totalCount).toBe(0);
+  });
+
+  it('fails a stage whose add exits 1 with every file it was given in the index as it is now', async () => {
+    write('a.txt', '1\n');
+    probe.exitAfter = (argv) => (argv.includes('add') ? 1 : null);
+    expect(await producer().turnStart({ userEntryId: 'u1', prompt: 'u1' })).toMatchObject({ ok: false });
+  });
+
+  it('fails a stage whose add exits with any code but 0 or 1, even with a file it could not read', async (ctx) => {
+    if (process.getuid?.() === 0) ctx.skip('root reads any file');
+    write('a.txt', '1\n');
+    write('held.txt', 'held\n');
+    probe.exitAfter = (argv) => (argv.includes('add') ? 2 : null);
+    const release = await holdAgainstReading(path.join(cwd, 'held.txt'));
+    try {
+      expect(await producer().turnStart({ userEntryId: 'u1', prompt: 'u1' })).toMatchObject({ ok: false });
+    } finally {
+      await release();
+    }
+  });
+
+  it('asks git for no status of the repositories nested in the folder', async () => {
+    write('a.txt', '1\n');
+    await turnOf(producer(), 'u1');
+    expect(gitCalls('diff-files').every((c) => c.argv.includes('--ignore-submodules=dirty'))).toBe(true);
+  });
+
+  it.runIf(process.platform === 'win32')('drops what git took through a folder replaced by a junction while it read', async () => {
+    write('a.txt', '1\n');
+    write('sub/s.txt', 'project\n');
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 's.txt'), 'outside the project\n');
+    let entered!: () => void;
+    const inUpdate = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    probe.hold = { match: (argv) => argv.includes('add'), gate: new Promise<void>((r) => (release = r)), entered };
+    const p = producer();
+    const started = p.turnStart({ userEntryId: 'u1', prompt: 'u1' });
+    await inUpdate;
+    probe.hold = null;
+    fs.rmSync(path.join(cwd, 'sub'), { recursive: true });
+    fs.symlinkSync(outside, path.join(cwd, 'sub'), 'junction');
+    release();
+    try {
+      expect(await started).toMatchObject({ ok: true });
+      const finalized = await p.finalizeRun();
+      const entry = asEntry(finalized.ok ? finalized.record : undefined);
+      expect(treePaths(entry.beforeCommit)).toEqual(['a.txt']);
+    } finally {
+      fs.rmdirSync(path.join(cwd, 'sub'));
+    }
+  });
+
   it('caps that alternate between hosts reuse the recorded sizes instead of rescanning every tracked file', async () => {
     for (let i = 0; i < 20; i++) write(`src/f${i}.txt`, `${i}\n`);
     write('mid.bin', Buffer.alloc(3 * MB, 7));
     const p = producer();
     cap = 10 * MB;
     await turnOf(p, 'u1');
-    probe.calls.length = 0;
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const read: string[] = [];
+    const spy = vi.spyOn(fs.promises, 'lstat').mockImplementation(((file: fs.PathLike, options?: fs.StatOptions) => {
+      read.push(path.relative(cwd, String(file)).split(path.sep).join('/'));
+      return lstat(file, options);
+    }) as typeof fs.promises.lstat);
     cap = 2 * MB;
     const small = await turnOf(p, 'u2');
     cap = 10 * MB;
     const large = await turnOf(p, 'u3');
     cap = 2 * MB;
     const again = await turnOf(p, 'u4');
-    const fullListings = probe.calls.filter((c) => c.argv.includes('ls-files') && c.argv.includes('--cached') && !c.argv.includes('--ignored'));
-    // Only `stage` lists the index; `prepareSnapshot` never rescans every tracked file.
-    expect(fullListings).toHaveLength(6);
+    spy.mockRestore();
+    // an unchanged file under the floor is never read again: only the recorded sizes are
+    expect(read.filter((rel) => rel.startsWith('src/f'))).toEqual([]);
+    expect(read).toContain('mid.bin');
     expect(small.skipped.byReason.size?.count).toBe(1);
     expect(large.skipped.totalCount).toBe(0);
     expect(again.skipped.byReason.size?.count).toBe(1);
+  });
+});
+
+describe('the rewind preview', { timeout: 60_000 }, () => {
+  it('holds the folder lock only while it stages, so a long chat keeps the next turn and a restore waiting no longer', async () => {
+    write('a.txt', '1\n');
+    const p = producer();
+    const entry = await turnOf(p, 'u1', () => write('a.txt', '2\n'));
+    let entered!: () => void;
+    const inDiff = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    probe.hold = { match: (argv) => argv.includes('diff') && argv.includes('-R'), gate: new Promise<void>((r) => (release = r)), entered };
+    const preview = new RepoManager(gitDir(), getIndexPath(repoDir()), cwd, { capturesTracked: true }).previewDiffs([entry.beforeCommit], cap);
+    await inDiff;
+    try {
+      expect(await withRepoLock(repoDir(), async () => 'free', { signal: AbortSignal.timeout(5_000) })).toBe('free');
+    } finally {
+      release();
+    }
+    expect((await preview)?.[0]?.map((change) => change.path)).toEqual(['a.txt']);
   });
 });
 

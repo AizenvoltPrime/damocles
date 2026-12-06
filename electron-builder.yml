@@ -148,6 +148,21 @@ protocols:
     schemes:
       - damocles
 
+# Bundle files: macOS takes them into Info.plist (CFBundleDocumentTypes), Linux into the .desktop file's MimeType and the
+# shared-mime-info file /usr/share/mime/packages/damocles.xml, and NSIS writes the Windows file association itself. Main checks
+# every opened path (bundle path rule in src/desktop/main/artifacts/artifact-transfer.ts); scripts/verify-desktop-package.ts reads these back.
+fileAssociations:
+  - ext: damocles-artifact
+    name: Damocles artifact bundle
+    description: Damocles artifact bundle
+    mimeType: application/x-damocles-artifact
+    role: Editor
+  - ext: damocles-design
+    name: Damocles design bundle
+    description: Damocles design bundle
+    mimeType: application/x-damocles-design
+    role: Editor
+
 publish:
   provider: github
   owner: AizenvoltPrime

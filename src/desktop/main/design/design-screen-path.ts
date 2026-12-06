@@ -1,22 +1,23 @@
 import type { PlatformPath } from 'node:path';
-import { isDesignId, isDesignScreenFile } from '../../../shared/design-paths';
+import { isDesignScreenFile } from '../../../shared/design-paths';
+import { pageFolderId } from '../../../shared/page-folder-id';
 import { authorityKeyOfProject, pathFor } from '../../../shared/project-location';
 
 // The remote server's wire feature for an editor tab's Open preview on a design's screen (design.previewScreen).
 export const DESIGN_PREVIEW_SCREEN_FEATURE = 'design.previewScreen';
 
 /**
- * Whether `filePath`, in `flavor`'s path rules, ends in `.damocles/designs/<designId>/screens/<name>.html`, the shape of a
+ * Whether `filePath`, in `flavor`'s path rules, ends in `.damocles/designs/<chat id>/<name>/screens/<screen>.html`, the shape of a
  * screen in a host's designs folder (core's DAMOCLES_DESIGNS_DIR). It only decides what the tab menu offers, so a home
  * reached through a link still matches; core checks the path against its own designs folder.
  */
 export function isDesignScreenPath(flavor: PlatformPath, filePath: string): boolean {
   const segments = flavor.normalize(filePath).split(flavor.sep);
-  if (segments.length < 6) return false;
-  const [dataFolder, designs, designId, screens, name] = segments.slice(-5) as [string, string, string, string, string];
+  if (segments.length < 7) return false;
+  const [dataFolder, designs, chatId, name, screens, screen] = segments.slice(-6) as [string, string, string, string, string, string];
   // Windows compares names in any case, as core's designs folder check does there
   const named = (segment: string, expected: string): boolean => (flavor.sep === '\\' ? segment.toLowerCase() === expected : segment === expected);
-  return named(dataFolder, '.damocles') && named(designs, 'designs') && isDesignId(designId) && isDesignScreenFile(`${screens}/${name}`);
+  return named(dataFolder, '.damocles') && named(designs, 'designs') && pageFolderId(chatId, name) !== undefined && isDesignScreenFile(`${screens}/${screen}`);
 }
 
 /** What main knows of an authority, the facts the Open preview offer reads. */

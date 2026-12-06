@@ -8,8 +8,8 @@ import { effortToPiThinking, resolvePiModel, PI_SMALL_FAST_ANTHROPIC, PI_SMALL_F
 import { CUSTOM_PROVIDER_DEFS } from './provider-defs';
 import { modelInfoFor } from './user-models';
 
-/** Every purpose that runs through `PiRuntime.runStructuredCompletion`; `/btw` runs as a chat turn instead. */
-export type StructuredSubCallPurpose = Exclude<SubCallPurpose, 'btw'>;
+/** Every purpose that runs through `PiRuntime.runStructuredCompletion`; `/btw` and a page's model call run as a chat turn instead. */
+export type StructuredSubCallPurpose = Exclude<SubCallPurpose, 'btw' | 'artifact-model'>;
 
 /** The thinking level each structured sub-call requests before pi's per-model clamp. */
 export const SUBCALL_THINKING: Record<StructuredSubCallPurpose, 'off' | 'low'> = {

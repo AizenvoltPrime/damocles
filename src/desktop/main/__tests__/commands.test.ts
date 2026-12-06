@@ -26,9 +26,9 @@ const actions = new Proxy({} as MenuActions, {
 });
 
 const PROJECTS = [{ fsPath: 'C:\\work\\alpha', name: 'alpha' }] as never;
-const CHAT: MenuState = { chat: true, liveChat: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const CHAT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 const EDITOR: MenuState = { ...CHAT, editor: true, focus: 'editor', editorKind: 'code', editorDocument: { writable: true, formattable: true } };
-const NONE: MenuState = { chat: false, liveChat: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const NONE: MenuState = { chat: false, liveChat: false, artifacts: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 const PLATFORMS = ['win32', 'linux', 'darwin'] as const;
 
 const en = createDesktopLocalizationService(process.cwd(), 'en', () => undefined);
@@ -70,6 +70,52 @@ describe('command registry', () => {
     expect(enabled(MENU_IDS.chooseClientCertificate, { ...CHAT, page: true })).toBe(false);
     expect(enabled(MENU_IDS.chooseClientCertificate, { ...CHAT, page: true, clientCertificateSite: true })).toBe(true);
     expect(enabled(MENU_IDS.checkForUpdates, NONE)).toBe(false);
+  });
+
+  it('lists Artifacts: Open Gallery only while artifacts are on and a live chat is selected, and runs it', () => {
+    const command = desktopCommands(PROJECTS, actions, 'win32').find((candidate) => candidate.id === MENU_IDS.openArtifactGallery)!;
+    expect(isEnabled(command, CHAT)).toBe(true);
+    expect(command.palette?.(CHAT)).toBe(true);
+    for (const context of [{ ...CHAT, artifacts: false }, { ...CHAT, liveChat: false }, NONE]) {
+      expect(isEnabled(command, context)).toBe(false);
+      expect(command.palette?.(context)).toBe(false);
+    }
+    expect(palette().list(CHAT).find((item) => item.id === MENU_IDS.openArtifactGallery)?.label).toBe('Artifacts: Open Gallery');
+    expect(palette(el).list(CHAT).find((item) => item.id === MENU_IDS.openArtifactGallery)?.label).toBe('Τεχνουργήματα: Άνοιγμα συλλογής');
+    command.run(CHAT, 'palette');
+    expect(calls).toEqual(['openArtifactGallery']);
+  });
+
+  it('lists Artifacts: Import Bundle… only while artifacts are on, with or without a selected chat, and runs it', () => {
+    const command = desktopCommands(PROJECTS, actions, 'win32').find((candidate) => candidate.id === MENU_IDS.importArtifactBundle)!;
+    for (const context of [CHAT, { ...NONE, artifacts: true }]) {
+      expect(isEnabled(command, context)).toBe(true);
+      expect(command.palette?.(context)).toBe(true);
+    }
+    for (const context of [{ ...CHAT, artifacts: false }, NONE]) {
+      expect(isEnabled(command, context)).toBe(false);
+      expect(command.palette?.(context)).toBe(false);
+    }
+    expect(palette().list(CHAT).find((item) => item.id === MENU_IDS.importArtifactBundle)?.label).toBe('Artifacts: Import Bundle…');
+    expect(palette(el).list(CHAT).find((item) => item.id === MENU_IDS.importArtifactBundle)?.label).toBe('Τεχνουργήματα: Εισαγωγή πακέτου…');
+    expect(palette().list({ ...CHAT, artifacts: false }).some((item) => item.id === MENU_IDS.importArtifactBundle)).toBe(false);
+    command.run(NONE, 'palette');
+    expect(calls).toEqual(['importArtifactBundle']);
+  });
+
+  it('lists Design: Export Design… only while the selected live chat is a design chat with a finished version, and runs it', () => {
+    const command = desktopCommands(PROJECTS, actions, 'win32').find((candidate) => candidate.id === MENU_IDS.exportDesign)!;
+    const finished: MenuState = { ...CHAT, finishedDesign: true };
+    expect(isEnabled(command, finished)).toBe(true);
+    expect(command.palette?.(finished)).toBe(true);
+    for (const context of [CHAT, { ...finished, liveChat: false }, NONE]) {
+      expect(isEnabled(command, context)).toBe(false);
+      expect(command.palette?.(context)).toBe(false);
+    }
+    expect(palette().list(CHAT).some((item) => item.id === MENU_IDS.exportDesign)).toBe(false);
+    expect(palette().list(finished).find((item) => item.id === MENU_IDS.exportDesign)?.label).toBe('Design: Export Design…');
+    command.run(finished, 'palette');
+    expect(calls).toEqual(['exportDesign']);
   });
 
   it("enables Save, Save As and Format Document from the active tab's document, in the menu and the palette, and Close Editor for any tab", () => {

@@ -8,7 +8,7 @@ import { takeOverDesignLink, updateDesignLink } from '../design-state';
 import { designContentHash, readManifest } from '../design-files';
 import { clearDesigns, designHarness, fakeSession, stampDesignVersion } from './design-harness';
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const STATE = designStateDirOf(DESIGN);
 const role = { id: 'role', type: 'custom', customType: 'damocles.design', data: { v: 1, designId: DESIGN, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' } };

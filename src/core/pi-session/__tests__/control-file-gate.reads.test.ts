@@ -178,4 +178,21 @@ describe('the control-file verdict on a call', () => {
     fs.linkSync(credential, linked);
     expect(await controlFileVerdict(TOOL_READ, { file_path: linked }, project, { mcpReadOnly: false })).toMatchObject({ block: { kind: 'credential' } });
   });
+
+  // pi's Read drops a leading `@` and decodes a file: URL, while a shell's program opens the word as a relative path
+  it('judges a shell word also as the relative path a program opens, the stricter reading winning', async () => {
+    write(path.join(PI_AGENT_DIR, 'auth.json'));
+    const at = path.join(project, '@keys');
+    fs.symlinkSync(PI_AGENT_DIR, at, 'junction');
+    try {
+      expect(await controlFileVerdict(TOOL_BASH, { command: 'cat @keys/auth.json' }, project, { mcpReadOnly: false })).toMatchObject({ block: { kind: 'credential' } });
+      if (process.platform === 'win32') return;
+      fs.mkdirSync(path.join(project, 'file:'));
+      fs.symlinkSync(PI_AGENT_DIR, path.join(project, 'file:', 'keys'));
+      expect(await controlFileVerdict(TOOL_BASH, { command: 'cat file:///keys/auth.json' }, project, { mcpReadOnly: false })).toMatchObject({ block: { kind: 'credential' } });
+    } finally {
+      fs.rmSync(at, { force: true });
+      fs.rmSync(path.join(project, 'file:'), { recursive: true, force: true });
+    }
+  });
 });

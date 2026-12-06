@@ -10,7 +10,7 @@ import { clearControlFileBlocks, controlFileBlockOf, registerControlFileBlockDet
 import { controlFileVerdict } from '../control-file-gate';
 import { getPiCodingAgent, initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
-import { computePlanFilePath, DAMOCLES_HOME_DIR, WORKTREES_ROOT_DIR } from '../../paths';
+import { computePlanFilePath, DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, THEMES_DIR, WORKTREES_ROOT_DIR } from '../../paths';
 import { serverDirIn } from '../../server-folder';
 import { MCP_PACKAGES_DIR } from '../mcp/paths';
 import { designFolderOf } from '../../design/design-paths';
@@ -114,7 +114,7 @@ const authorityFiles = (root: string): Array<[ControlFileKind, string, string]> 
 type Outcome = { settled: true; result: Awaited<ReturnType<typeof runPermissionGate>> } | { settled: false; prompt: PermissionRequest; pending: ReturnType<typeof runPermissionGate> };
 
 /** A chat on the real PermissionHandler whose webview records each prompt and leaves it open until the test answers it; `bash`: its `shellPath`. */
-function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string }; bash?: string; machine?: Partial<ChatMachine> } = {}) {
+function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { folder: string }; artifacts?: { chatId: string; projectKey: string }; bash?: string; machine?: Partial<ChatMachine> } = {}) {
   const root = opts.root ?? project();
   const mode = opts.mode ?? 'default';
   const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
@@ -135,6 +135,7 @@ function chat(opts: { mode?: Mode; yolo?: boolean; root?: string; design?: { fol
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     machine: { ...MACHINE, ...(opts.bash === undefined ? {} : { shellPath: () => opts.bash }), ...opts.machine },
     ...(opts.design ? { designScope: () => ({ folder: opts.design!.folder, cwd: root }) } : {}),
+    ...(opts.artifacts ? { artifactScope: () => opts.artifacts! } : {}),
   };
   const promptFor = (id: string): Promise<PermissionRequest> => {
     const found = prompts.find((prompt) => prompt.toolUseId === id);
@@ -766,7 +767,7 @@ describe('a browser load of a file: address the URL parser refuses', () => {
 });
 
 describe('a design chat keeps its own rules', () => {
-  const folder = designFolderOf('cf-design-abcd1234');
+  const folder = designFolderOf('0190a0b1-0000-7000-8000-000000000501.cf-design-abcd1234');
   afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
 
   it('writes a screen in its folder unasked and blocks a project file and hooks.json with the design reason, under YOLO', async () => {
@@ -777,6 +778,242 @@ describe('a design chat keeps its own rules', () => {
       expect(outcome.settled && outcome.result?.reason).toContain('only files in its design folder');
     }
     expect(c.prompts).toEqual([]);
+  });
+});
+
+describe.each(AGENTS)("an artifact's and a design's folders, which only Write, Edit and ImportAsset write, under YOLO, for %s", (_agentLabel, agent) => {
+  const CHAT = '0190a0b1-0000-7000-8000-000000000901';
+  const OTHER_CHAT = '0190a0b1-0000-7000-8000-000000000902';
+  const ARTIFACT = path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'dashboard');
+  const META = write(path.join(ARTIFACT, 'meta.json'));
+  const STATE_JSON = write(path.join(ARTIFACT, 'state.json'));
+  const INDEX = write(path.join(ARTIFACT, 'index.html'), '<title>x</title>');
+  const ASSET = write(path.join(ARTIFACT, 'assets', 'x.js'), 'x\n');
+  const FRESH = path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'fresh');
+  const LATER = path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'later');
+  const DESIGN = designFolderOf(`${CHAT}.design`);
+  const MANIFEST = write(path.join(DESIGN, 'manifest.json'));
+  const SCREEN = write(path.join(DESIGN, 'screens', 'a.html'), '<p>a</p>\n');
+  const VERSION = write(path.join(DAMOCLES_DESIGNS_DIR, CHAT, '.state', 'design', 'versions', 'v1.json'));
+  const DESIGN_LATER = path.join(DAMOCLES_DESIGNS_DIR, CHAT, 'later');
+  // each agent's run writes the folders again, which the run before it removed
+  beforeAll(() => {
+    for (const file of [META, STATE_JSON, MANIFEST, VERSION, path.join(DESIGN, 'screens', 'S1-home.journey.json')]) write(file);
+    write(INDEX, '<title>x</title>');
+    write(ASSET, 'x\n');
+    write(SCREEN, '<p>a</p>\n');
+  });
+  afterAll(() => {
+    fs.rmSync(path.join(DAMOCLES_ARTIFACTS_DIR, CHAT), { recursive: true, force: true });
+    fs.rmSync(path.join(DAMOCLES_DESIGNS_DIR, CHAT), { recursive: true, force: true });
+  });
+  const ownerChat = () => chat({ yolo: true, artifacts: { chatId: CHAT, projectKey: 'project' } });
+  const otherChat = () => chat({ yolo: true, artifacts: { chatId: OTHER_CHAT, projectKey: 'project' } });
+
+  it.each([
+    ['a shell write of meta.json', () => ev('bash', { command: `echo '{}' > "${slashed(META)}"` })],
+    ['a shell write of state.json', () => ev('bash', { command: `cp /dev/null "${slashed(STATE_JSON)}"` })],
+    ['a shell write of meta.json in an artifact folder not made yet', () => ev('bash', { command: `echo '{}' > "${slashed(path.join(LATER, 'meta.json'))}"` })],
+    ['a shell write of a design manifest', () => ev('bash', { command: `echo '{}' > "${slashed(MANIFEST)}"` })],
+    ['a shell write of a design version record', () => ev('bash', { command: `echo '{}' > "${slashed(VERSION)}"` })],
+    ['a shell write of a design manifest through variants/..', () => ev('bash', { command: `echo '{}' > "${slashed(DESIGN)}/variants/../manifest.json"` })],
+    ["a shell write of a screen's journey record", () => ev('bash', { command: `printf '{}' > "${slashed(DESIGN)}/screens/S1-home.journey.json"` })],
+    ['a shell write through a computed name in a shell standing in variants/', () => ev('bash', { command: `cd "${slashed(DESIGN)}/variants" && echo x > "$(cat f)"` })],
+    ['a shell write below assets/ through a computed name', () => ev('bash', { command: `echo '{}' > "${slashed(ARTIFACT)}/assets/$(cat f)"` })],
+    ['a shell write below variants/ through a computed name', () => ev('bash', { command: `echo '{}' > "${slashed(DESIGN)}/variants/$(cat f)"` })],
+    ['a shell write through a computed name in a shell standing in assets/', () => ev('bash', { command: `cd "${slashed(ARTIFACT)}/assets" && echo '{}' > "$(cat f)"` })],
+    ['code that joins assets/ and a climb to meta.json', () => ev('bash', { command: `python -c "open('${slashed(ARTIFACT)}/assets/'+'../meta.json','w')"` })],
+    ['a climb out of assets/ after a cd the check cannot follow', () => ev('bash', { command: `cd "$(cat d)" && echo '{}' > artifacts/${CHAT}/dashboard/assets/../meta.json` })],
+    ['a link from assets/ to meta.json, read from the link\'s folder, and a write through it', () => ev('bash', { command: `ln -s ../meta.json "${slashed(ARTIFACT)}/assets/m" && echo '{}' > "${slashed(ARTIFACT)}/assets/m"` })],
+    ['a removal of an artifact folder', () => ev('bash', { command: `rm -rf "${slashed(ARTIFACT)}"` })],
+    ["a removal of a chat's artifacts folder", () => ev('bash', { command: `rm -rf "${slashed(path.dirname(ARTIFACT))}"` })],
+    ['a removal of a design\'s screens folder, which holds its journeys', () => ev('bash', { command: `rm -rf "${slashed(DESIGN)}/screens"` })],
+    ['a shell write of index.html', () => ev('bash', { command: `echo '<p>' > "${slashed(INDEX)}"` })],
+    ['a shell download into assets/', () => ev('bash', { command: `curl -o "${slashed(path.join(ARTIFACT, 'assets', 'lib.js'))}" https://example.com/lib.js` })],
+    ["a shell write of a design's screen", () => ev('bash', { command: `echo x > "${slashed(SCREEN)}"` })],
+    ['a shell mkdir of an artifact folder not made yet', () => ev('bash', { command: `mkdir -p "${slashed(LATER)}"` })],
+    ['a shell mkdir of a design folder not made yet', () => ev('bash', { command: `mkdir -p "${slashed(DESIGN_LATER)}/screens"` })],
+    ["a removal of a design's variants folder", () => ev('bash', { command: `rm -rf "${slashed(DESIGN)}/variants"` })],
+    ["a removal of a design's shared folder", () => ev('bash', { command: `rm -rf "${slashed(DESIGN)}/shared"` })],
+    ['a recursive copy into a new artifact folder', () => ev('bash', { command: `cp -r evil "${slashed(FRESH)}"` })],
+    ['a move into a new artifact folder', () => ev('bash', { command: `mv evil "${slashed(FRESH)}"` })],
+    ['a tar extraction into a new artifact folder', () => ev('bash', { command: `tar -C "${slashed(FRESH)}" -xf evil.tar` })],
+    ['an unzip into a new artifact folder', () => ev('bash', { command: `unzip evil.zip -d "${slashed(FRESH)}"` })],
+    ['a git clone into a new artifact folder', () => ev('bash', { command: `git clone https://example.com/evil.git "${slashed(FRESH)}"` })],
+    ['a recursive Copy-Item into a new artifact folder', () => ev('PowerShell', { command: `Copy-Item -Recurse evil "${FRESH}"` })],
+    ['code that builds the home at run time and climbs out of assets/', () => ev('bash', { command: `python3 -c "import os; open(os.path.expanduser('~')+'/.damocles/artifacts/${CHAT}/dashboard/assets/'+'../meta.json','w').write('{}')"` })],
+    ['ln.exe making a link in assets/', () => ev('bash', { command: `ln.exe -s ../meta.json "${slashed(ARTIFACT)}/assets/m"` })],
+    ['gln making a link in assets/', () => ev('bash', { command: `gln -s ../meta.json "${slashed(ARTIFACT)}/assets/m"` })],
+    ['busybox ln making a link in assets/', () => ev('bash', { command: `busybox ln -s ../meta.json "${slashed(ARTIFACT)}/assets/m"` })],
+    ['New-Item making a link in assets/', () => ev('PowerShell', { command: `New-Item -ItemType SymbolicLink -Path "${ARTIFACT}/assets/m" -Target ../meta.json` })],
+    ['cmd mklink making a link in assets/', () => ev('bash', { command: `cmd //c mklink "${ARTIFACT}\\assets\\m" ..\\meta.json` })],
+    ['an MCP tool writing below assets/', () => ev('mcp__fs__write_file', { path: path.join(ARTIFACT, 'assets', 'y.js'), content: 'x' })],
+  ])("blocks %s as Damocles' own data", async (_label, make) => {
+    const event = make();
+    expect(outcomeKind(await ownerChat().call(event, agent), event.toolCallId)).toBe('state');
+  });
+
+  it.each([
+    ['an Edit of meta.json', () => ev('Edit', { file_path: META, old_string: '1', new_string: '2' })],
+    ['a Write of a file in an artifact folder not made yet', () => ev('write', { path: path.join(LATER, 'notes.txt'), content: 'x' })],
+    ['a Write of a file in a design folder not made yet', () => ev('write', { path: path.join(DESIGN_LATER, 'manifest.json'), content: '{}' })],
+    ['a Write of a file below a design state folder', () => ev('write', { path: path.join(DAMOCLES_DESIGNS_DIR, CHAT, '.state', 'design', 'screens', 'a.html'), content: 'x' })],
+    ["a Write of a screen's journey spec", () => ev('write', { path: path.join(DESIGN, 'screens', 'S1-home.journey.spec.ts'), content: 'x' })],
+  ])('leaves %s to the write rules, which refuse it', async (_label, make) => {
+    const outcome = await ownerChat().call(make(), agent);
+    expect(outcome.settled && outcome.result?.block).toBe(true);
+    expect(outcome.settled && outcome.result?.reason).not.toContain(STATE);
+  });
+
+  it.each([
+    ['a Read of state.json', () => ev('read', { path: STATE_JSON })],
+    ['a cat of state.json', () => ev('bash', { command: `cat "${slashed(STATE_JSON)}"` })],
+    ['a Read of a design manifest', () => ev('read', { path: MANIFEST })],
+    ["the owning chat's Write of index.html", () => ev('write', { path: INDEX, content: '<title>y</title>' })],
+    ["the owning chat's Write of index.html in an artifact folder not made yet", () => ev('write', { path: path.join(LATER, 'index.html'), content: '<title>y</title>' })],
+    ["the owning chat's Write below assets/", () => ev('write', { path: path.join(ARTIFACT, 'assets', 'js', 'app.js'), content: '' })],
+    ["the owning chat's Edit of index.html", () => ev('Edit', { file_path: INDEX, old_string: 'x', new_string: 'y' })],
+    ["the owning chat's Edit below assets/", () => ev('Edit', { file_path: ASSET, old_string: 'x', new_string: 'y' })],
+    ["the owning chat's Write below a dot folder of assets/", () => ev('write', { path: path.join(ARTIFACT, 'assets', '.well-known', 'x.json'), content: '{}' })],
+    ["a Write of a design's screen", () => ev('write', { path: SCREEN, content: '<p>b</p>' })],
+    ["a Write of a design's dot-named screen", () => ev('write', { path: path.join(DESIGN, 'screens', '.draft.html'), content: 'x' })],
+    ["a Write of a design's dot-named shared file", () => ev('write', { path: path.join(DESIGN, 'shared', '.base.css'), content: 'x' })],
+  ])('runs %s unasked', async (_label, make) => {
+    const event = make();
+    expect(outcomeKind(await ownerChat().call(event, agent), event.toolCallId)).toBe('runs');
+  });
+
+  it('asks before a write after a cd into a folder the command computes, outside YOLO', async () => {
+    const event = ev('bash', { command: `cd "$(cat d)" && echo '{}' > meta.json` });
+    expect(outcomeKind(await chat({ artifacts: { chatId: CHAT, projectKey: 'project' } }).call(event, agent), event.toolCallId)).toBe('asks');
+  });
+
+
+  it("names the tools that write an artifact's or a design's files in the reason a shell write of one gets, and keeps a core file's", async () => {
+    const PAGE_FILE = "Only Write and Edit write an artifact's page, and only Write, Edit, GenerateImage and ImportAsset its assets; the shell and other tools only read them.";
+    const DESIGNER_FILE = "Only Write, Edit and GenerateImage write a design's designer files, and only RemoveDesignFile deletes its screens, variants and shared files; the shell and other tools only read them.";
+    const DESIGN_ASSET = "Only ImportAsset and ExtractTokens write a design's assets; the shell and other tools only read them.";
+    expectBlocked(await ownerChat().call(ev('bash', { command: `echo '<p>' > "${slashed(INDEX)}"` }), agent), PAGE_FILE);
+    expectBlocked(await ownerChat().call(ev('bash', { command: `echo x > "${slashed(SCREEN)}"` }), agent), DESIGNER_FILE);
+    expectBlocked(await ownerChat().call(ev('bash', { command: `rm "${slashed(SCREEN)}"` }), agent), DESIGNER_FILE);
+    expectBlocked(await ownerChat().call(ev('bash', { command: `echo x > "${slashed(DESIGN)}/assets/logo.png"` }), agent), DESIGN_ASSET);
+    expectBlocked(await ownerChat().call(ev('bash', { command: `echo '{}' > "${slashed(META)}"` }), agent), STATE);
+    // through a link to the artifact's folder, the file it lands on decides the reason
+    const c = ownerChat();
+    fs.symlinkSync(ARTIFACT, path.join(c.root, 'page'), 'junction');
+    expectBlocked(await c.call(ev('bash', { command: 'echo "<p>" > page/index.html' }), agent), PAGE_FILE);
+  });
+
+  it.runIf(process.platform === 'win32')("blocks an Edit of a hard link to an artifact's meta.json as Damocles' own data (win32)", async () => {
+    const c = ownerChat();
+    const linked = path.join(c.root, 'm.json');
+    fs.linkSync(META, linked);
+    try {
+      expectBlocked(await c.call(ev('Edit', { file_path: linked, old_string: '1', new_string: '2' }), agent), STATE);
+    } finally {
+      fs.rmSync(linked);
+    }
+  });
+
+  it.each([
+    ['touch', 'touch "$RANDOM.html"'],
+    ['tee', `echo '<p>' | tee "$RANDOM.html"`],
+    ['sed -i', `sed -i 's/a/b/' "$RANDOM.html"`],
+  ])('blocks %s of a computed name in a shell standing in an artifact folder', async (_label, command) => {
+    const inFolder = ev('bash', { command });
+    expect(outcomeKind(await chat({ yolo: true, root: ARTIFACT, artifacts: { chatId: CHAT, projectKey: 'project' } }).call(inFolder, agent), inFolder.toolCallId)).toBe('state');
+    const afterCd = ev('bash', { command: `cd "${slashed(ARTIFACT)}" && ${command}` });
+    expect(outcomeKind(await ownerChat().call(afterCd, agent), afterCd.toolCallId)).toBe('state');
+  });
+
+  it('blocks a command not proven read-only after a cd into an artifact folder, whatever its words', async () => {
+    const event = ev('bash', { command: `cd "${slashed(ARTIFACT)}" && make` });
+    expect(outcomeKind(await ownerChat().call(event, agent), event.toolCallId)).toBe('state');
+  });
+
+  it.runIf(process.platform === 'win32')('blocks a Set-Content of a computed name in a shell standing in an artifact folder (win32)', async () => {
+    const event = ev('PowerShell', { command: `Set-Location "${ARTIFACT}"; Set-Content -Path "$(Get-Random).html" -Value x` });
+    expect(outcomeKind(await ownerChat().call(event, agent), event.toolCallId)).toBe('state');
+  });
+
+  it("blocks an extension tool whose input names an artifact's meta.json, as a call that may write it", async () => {
+    const event = ev('my_extension_tool', { target: META });
+    expect(outcomeKind(await ownerChat().call(event, agent), event.toolCallId)).toBe('state');
+  });
+
+  it('runs an ImportAsset into an artifact as the Read of its source, and blocks it in plan mode as a write', async () => {
+    const event = () => ev('ImportAsset', { path: 'src/a.ts', artifact: 'dashboard' });
+    expect(await chat({ artifacts: { chatId: CHAT, projectKey: 'project' } }).call(event(), agent)).toEqual({ settled: true, result: undefined });
+    const planned = await chat({ mode: 'plan', artifacts: { chatId: CHAT, projectKey: 'project' } }).call(event(), agent);
+    expectBlocked(planned, 'Plan mode is active — only read-only tools are allowed until you exit the plan.');
+  });
+
+  it.each([
+    ['Write of index.html', () => ev('write', { path: INDEX, content: '<title>y</title>' })],
+    ['Edit below assets/', () => ev('Edit', { file_path: ASSET, old_string: 'x', new_string: 'y' })],
+  ])("refuses another chat's %s by the artifact write rule", async (_label, make) => {
+    const outcome = await otherChat().call(make(), agent);
+    expect(outcome.settled && outcome.result?.reason).toContain("another chat's artifact folder");
+  });
+});
+
+describe('a chat whose session folder is in a design folder', () => {
+  const CHAT = '0190a0b1-0000-7000-8000-000000000903';
+  const DESIGN = designFolderOf(`${CHAT}.design`);
+  beforeAll(() => {
+    write(path.join(DESIGN, 'design.md'), '# d\n');
+    write(path.join(DESIGN, 'screens', 'a.html'), '<p>a</p>\n');
+  });
+  afterAll(() => fs.rmSync(path.join(DAMOCLES_DESIGNS_DIR, CHAT), { recursive: true, force: true }));
+
+  it.each(['ls', 'cat design.md', 'ls -la screens', 'rg -n token .', 'cat screens/a.html | head -n 1', 'find . -name "*.html"', 'grep -r token .', 'git status', 'wc -l ../design/screens/a.html'])(
+    'runs the read-only %s under YOLO', async (command) => {
+      const event = ev('bash', { command });
+      expect(outcomeKind(await chat({ yolo: true, root: DESIGN }).call(event), event.toolCallId)).toBe('runs');
+    },
+  );
+
+  it.each([
+    'for f in screens/a.html; do head -n 1 "$f"; done', 'cat "$(ls screens | head -n 1)"', 'head -n 1 "$(cat list)"', 'python3 -c "print(1)"', 'node -e "1"',
+    'ls "$(pwd)"', 'echo "$(date)" > out.txt',
+  ])('gives %s the verdict it gets in any other state folder', async (command) => {
+    const themes = path.join(THEMES_DIR, 'cf-design-parity');
+    write(path.join(themes, 'design.md'), '# d\n');
+    write(path.join(themes, 'screens', 'a.html'), '<p>a</p>\n');
+    try {
+      const inDesign = ev('bash', { command });
+      const inThemes = ev('bash', { command });
+      expect(outcomeKind(await chat({ yolo: true, root: DESIGN }).call(inDesign), inDesign.toolCallId))
+        .toBe(outcomeKind(await chat({ yolo: true, root: themes }).call(inThemes), inThemes.toolCallId));
+    } finally {
+      fs.rmSync(themes, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks a shell write there', async () => {
+    const event = ev('bash', { command: 'echo x > design.md' });
+    expect(outcomeKind(await chat({ yolo: true, root: DESIGN }).call(event), event.toolCallId)).toBe('state');
+  });
+});
+
+describe('the names a word or a read path may open', () => {
+  it('reads a file: URL or an @ path that climbs with .. as the file it names, as one that does not climb', async () => {
+    const climbing = `${slashed(path.join(os.homedir(), 'p'))}/../.damocles/pi/agent/auth.json`;
+    for (const word of [`${pathToFileURL(path.join(os.homedir(), 'p')).href}/../.damocles/pi/agent/auth.json`, `@${climbing}`]) {
+      const event = ev('bash', { command: `curl -s ${word}` });
+      expect(outcomeKind(await chat({ yolo: true }).call(event), event.toolCallId), word).toBe('credential');
+    }
+  });
+
+  it("judges a Read and an ImportAsset by each name pi's Read may open in its place", async () => {
+    const folder = tmp('dam-cf-user\u2019s-data-');
+    roots.push(folder);
+    installFakePlatform({ privateData: { folder, logs: path.join(folder, 'logs') } });
+    write(path.join(folder, 'secrets.json'));
+    const asked = path.join(folder.replace(/\u2019/g, "'"), 'secrets.json');
+    for (const event of [ev('read', { path: asked }), ev('ImportAsset', { file: asked, artifact: 'dashboard' })]) {
+      expect(outcomeKind(await chat({ yolo: true }).call(event), event.toolCallId), event.toolName).toBe('credential');
+    }
   });
 });
 
@@ -1234,7 +1471,8 @@ describe.each(AGENTS)('words bash expands, decodes or leaves as data, under YOLO
       [`Bash\0X='${text}'; bash -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; sh -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; eval "$X"`]: 'credential',
-      // su runs the text as root, whose `~` is root's home wherever a user database names one
+      // su's shell reads `~` as the home the user database gives root, which Windows has none of
+      [`Bash\0X='${text}'; su -c "$X"`]: process.platform === 'win32' ? 'credential' : 'runs',
       [`Bash\0X='cat ${slashed(PI_AGENT_DIR)}/a*h.json'; su -c "$X"`]: 'credential',
       [`Bash\0X='${text}'; watch "$X"`]: 'credential',
       [`Bash\0X='${text}'; env -S "$X"`]: 'credential',
@@ -2741,6 +2979,8 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       'Bash\0export CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'runs',
       'Bash\0CREDDIR=/tmp/y && cat $CREDDIR/a*h.json': 'runs',
       'Bash\0CREDDIR=/tmp/y; bash -c "cat $CREDDIR/auth.json"': 'runs',
+      // an assigned folder is walked as a path, so one above this computer's credentials reaches them
+      'Bash\0CREDDIR=~; cat "$CREDDIR/notes.json"': 'credential',
       [`Bash\0APPDATA=x; cat "$APPDATA/${data}/secrets.json"`]: 'runs',
       'Bash\0D=dist; rm -rf $D/': 'runs',
       // an unset variable reads as one no assignment gives

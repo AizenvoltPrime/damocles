@@ -65,6 +65,26 @@ import { MAX_JOURNEY_MESSAGE_CHARS, MAX_JOURNEY_OUTLINE_CHARS, MAX_JOURNEY_STEPS
 import { MAX_TWEAK_CONTROLS, MAX_TWEAK_STOPS, MIN_TWEAK_CONTROLS, MIN_TWEAK_STOPS, TWEAK_TOKEN_NAME } from '../../shared/design-tweaks';
 import { MAX_CHANGED_PATHS, MAX_CONSOLE_ERRORS, MAX_FULL_PAGE_FRAMES, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_LINE_CHARS, MAX_PROBE_PX, MAX_PROBE_WIDTHS, MAX_RENDER_IMAGE_SIDE, MAX_RENDER_SCALE, MAX_RENDER_SELECTOR_CHARS, MAX_RENDER_WIDTH, MIN_RENDER_WIDTH, RENDER_FRAME_HEIGHT } from '../../shared/design-render';
 import { MAX_DESIGN_ID_CHARS } from '../../shared/design-paths';
+import {
+  ARTIFACT_VERSION_SOURCES, isArtifactId, MAX_ARTIFACT_HISTORY_ROWS, MAX_ARTIFACT_LIST_ROWS, MAX_ARTIFACT_MODEL_REPLY_BYTES, MAX_ARTIFACT_THUMBNAIL_BYTES, MAX_ARTIFACT_TITLE_CHARS, MAX_SESSION_ARTIFACT_TITLES,
+  isArtifactToolName, MAX_ARTIFACT_TOOL_RESULT_BYTES,
+  type ArtifactModelAccess, type ArtifactModelAnswer, type ArtifactToolAccess, type ArtifactToolAnswer, type ArtifactToolAsk, type ArtifactOpenFileAnswer, type ArtifactSendAnswer, type ArtifactDeleteResult, type ArtifactHistory, type ArtifactInfo, type ArtifactList, type ArtifactPruneResult, type ArtifactRestoreResult, type SessionArtifactsSummary,
+} from '../../shared/types/artifacts';
+import {
+  isStateKey, MAX_ARTIFACT_MODEL_PROMPT_BYTES, MAX_ARTIFACT_MODEL_SYSTEM_BYTES, MAX_ARTIFACT_MODEL_TOKENS_ASKED, MAX_ARTIFACT_OPEN_LINE, MAX_ARTIFACT_OPEN_PATH_CHARS, MAX_ARTIFACT_SEND_BYTES,
+  MAX_ARTIFACT_PAGE_TOOL_NAME_CHARS, MAX_ARTIFACT_TOOL_INPUT_BYTES,
+  MAX_STATE_KEYS, STATE_QUOTA_BYTES, stateEntryBytes, utf8Bytes,
+} from '../../shared/artifact-page-api';
+import {
+  AXE_RULE_ID, KEPT_AXE_IMPACTS, MAX_AXE_HELP_CHARS, MAX_AXE_SELECTOR_CHARS, MAX_AXE_SELECTORS, MAX_AXE_VIOLATIONS, MAX_CONSOLE_LINE_CHARS,
+  type ArtifactCheckResult, type ArtifactFixAnswer, type ArtifactRender, type ArtifactRenderRequest, type ArtifactStateSnapshot,
+} from '../../shared/artifact-check';
+import { ARTIFACT_THEME_VARS } from '../../shared/artifact-theme-vars';
+import {
+  BUNDLE_CHUNK_BYTES, isTransferId, MAX_BUNDLE_BYTES, MAX_BUNDLE_FILE_NAME_CHARS, MAX_BUNDLE_TOOL_NAME_CHARS, MAX_BUNDLE_TOOLS, MAX_STANDALONE_HTML_BYTES,
+  MAX_DESIGN_BUNDLE_TITLE_CHARS, MAX_DESIGN_BUNDLE_VERSIONS,
+  type ArtifactExportFormat, type ArtifactExportLook, type ArtifactExportStart, type ArtifactImportCommit, type ArtifactImportSummary, type BundleImportStart, type DesignImportCommit, type DesignImportSummary, type DesignVersionList,
+} from '../../shared/types/bundles';
 import { MAX_MARKUP_JSON_CHARS } from '../../shared/design-markup';
 import { SETTINGS_ACCOUNT_IDS, SETTINGS_SECTION_IDS, type SettingsAccountId, type SettingsSectionId } from '../../shared/settings-sections';
 import { EDITOR_HARD_MAX_DOCUMENT_BYTES, WORKTREE_PHASES, type ChatPlace, type ChatReviewScope, type SettingsFileScope, type WorktreeFinishAction } from '../../shared/types/messages';
@@ -90,7 +110,7 @@ import { MAX_SHEETS } from '../../shared/themes/character-sheet';
 import { COUNTDOWN_OWNER, THEME_CAPTURE_REFUSALS, THEME_SHOW_END_REASONS, THEME_SHOW_REFUSALS, type CharacterSheetFacts, type ThemeCaptureRefusal, type ThemeShowEndReason, type ThemeShowRefusal } from '../../shared/themes/agent';
 import { CHARACTER_CHOICE_BY, CHARACTER_STATES, MAX_PINNED_PROJECTS, MAX_SPRITE_BYTES, MAX_SPRITE_FPS, MAX_SPRITE_SIDE, type CharacterChoiceBy, type CharacterStrip, type PinEdit, type SpriteImport } from '../../shared/themes/characters';
 import { checkProjectLook, MAX_PROJECT_KEY_CHARS, MAX_PROJECT_LOOKS, type ProjectLook } from '../../shared/themes/project-looks';
-import { OVERRIDABLE_TOKENS, type LookKind } from '../../shared/themes/tokens';
+import { isValidTokenValue, LOOK_KINDS, OVERRIDABLE_TOKENS, type LookKind, type TokenName } from '../../shared/themes/tokens';
 import { MAX_CERTIFICATE_FIELD_CHARS, type ClientCertificateFilter } from '../../shared/client-certificate';
 import { MAX_IMAGE_BASE64_LENGTH } from '../../shared/types/content';
 
@@ -116,6 +136,9 @@ export const MAX_RELAY_NONCES = 256;
 
 // The browser page messages main parses out of a core post to persist the page's state (views.ts).
 export const PAGE_STATE_TYPES: ReadonlySet<string> = new Set(['urlChanged', 'navigationState', 'pickingStateChanged']);
+
+// Core's refusal of a request naming a chat panel it does not hold; main matches its text.
+export const CHAT_NOT_LOADED = 'The chat is not loaded';
 
 // Stands in for the file name in a diff title template; main puts the file's current name in its place.
 export const DIFF_TITLE_NAME = '\u0000name\u0000';
@@ -362,6 +385,16 @@ export interface CoreRequests {
   'design.journey': Call<{ readonly designId: string; readonly relPath: string; readonly widths: readonly number[]; readonly state: string | null; readonly steps: readonly JourneyStep[]; readonly outline?: boolean }, DesignJourneyRun>;
   // the steps replayed in the live preview tab of relPath in design chat panelId, opened or shown; answers once the replay ended
   'design.replayJourney': Call<{ readonly panelId: string; readonly designId: string; readonly relPath: string; readonly state: string | null; readonly steps: readonly JourneyStep[]; readonly reducedMotion: boolean }, void>;
+  // the tab of artifact artifactId beside chat panelId, opened or shown; core checked the chat may open it (feature artifacts)
+  'artifacts.openTab': Call<{ readonly panelId: string; readonly artifactId: string }, void>;
+  // feature artifacts.gallery: the gallery tab of chat panelId's project, opened or shown; rejects when no client opened it
+  'artifacts.openGallery': Call<{ readonly panelId: string }, void>;
+  // feature artifacts.check: artifact artifactId of chat panelId loaded in the design renderer with its saved state read-only,
+  // settled, its console errors and serious or critical axe violations read and parsed as hostile, its thumbnail captured;
+  // feature artifacts.stateSnapshot: `state` is the saved state the page reads, without it main reads it through artifacts.state*
+  'artifacts.check': Call<{ readonly panelId: string; readonly artifactId: string; readonly state?: ArtifactStateSnapshot }, ArtifactCheckResult>;
+  // feature artifacts.check: the top frame of artifact artifactId at one width, as a JPEG sized for the model; `state` as for artifacts.check
+  'artifacts.render': Call<{ readonly panelId: string; readonly artifactId: string; readonly state?: ArtifactStateSnapshot } & ArtifactRenderRequest, ArtifactRender>;
   // runs the host's Locate flow for the listed project with this key, the core's own folderKey of its path
   'window.locateProjectFolder': Call<{ readonly folderKey: string }, void>;
   // this computer's core only, for the agent's theme tools (feature themes); a daemon's core builds none of them
@@ -521,7 +554,8 @@ export interface MainRequests {
   'catalog.search': Call<{ readonly projectKey: string; readonly query: string }, readonly unknown[]>;
   'catalog.rename': Call<{ readonly sessionId: string; readonly name: string }, CatalogResult>;
   'catalog.tag': Call<{ readonly sessionId: string; readonly tag: string | null }, CatalogResult>;
-  'catalog.delete': Call<{ readonly sessionId: string }, CatalogResult>;
+  // deleteArtifacts (feature artifacts.gallery): the chat's artifacts folder goes too, after the session file
+  'catalog.delete': Call<{ readonly sessionId: string; readonly deleteArtifacts?: true }, CatalogResult>;
   // a session file of this core's own store, which only this core writes (session-file-write.ts); path is native to its
   // machine; expectedSha256: the bytes the editor last read, null for a file it found missing; notOwned reaches only a client
   // whose attach lists files.sessionFileRefusal, any other reads outside (core-routes.ts)
@@ -562,6 +596,89 @@ export interface MainRequests {
   'scm.commitBlob': Call<{ readonly repoId: string; readonly commit: string; readonly path: string }, Uint8Array | 'tooLarge' | undefined>;
   // a file of a design a chat of this core holds (its role or own link), never another folder; nothing: not held, missing or outside
   'design.read': Call<{ readonly designId: string; readonly relPath: string }, DesignPreviewFile | 'tooLarge' | undefined>;
+  // feature artifacts: a file of an artifact chat panelId may open (its own chat folder, or meta.json names its project), only
+  // index.html or assets/<1 to 4 segments>; core resolves the folder itself; nothing: not openable, missing or outside
+  'artifacts.read': Call<{ readonly panelId: string; readonly artifactId: string; readonly relPath: string }, { readonly bytes: Uint8Array } | 'tooLarge' | undefined>;
+  // the artifact's title and index.html path, or nothing when it is removed or chat panelId may not open it
+  'artifacts.info': Call<{ readonly panelId: string; readonly artifactId: string }, ArtifactInfo | undefined>;
+  // the tab's capture after its first load; core checks the JPEG, stores thumbnail.jpg and posts it to panelId's webview
+  'artifacts.thumbnailPut': Call<{ readonly panelId: string; readonly artifactId: string; readonly jpeg: Uint8Array }, void>;
+  // true holds a watch lease for (panelId, artifactId), false lets it go; main sends true again for every open tab after a connect
+  'artifacts.watch': Call<{ readonly panelId: string; readonly artifactId: string; readonly lease: boolean }, void>;
+  // feature artifacts.check: the errors an open tab threw after its first load, for its host chat panelId; core decides from
+  // meta.json whether they go as the chat's own prompt or, for an imported page, into its composer
+  'artifacts.fixWithAgent': Call<{ readonly panelId: string; readonly artifactId: string; readonly lines: readonly string[] }, ArtifactFixAnswer>;
+  // feature artifacts.actions: a page's calls after a click main observed, for its tab's host chat panelId; each throws when the
+  // chat may not open the artifact. sendToChat: core decides from meta.json (sent as the chat's prompt, composer for an imported
+  // page, refused while no run may start); openFile: a path relative to the chat's folder, opened at `line` in its editor
+  'artifacts.sendToChat': Call<{ readonly panelId: string; readonly artifactId: string; readonly text: string }, ArtifactSendAnswer>;
+  'artifacts.openFile': Call<{ readonly panelId: string; readonly artifactId: string; readonly path: string; readonly line: number }, ArtifactOpenFileAnswer>;
+  // a page's model call: the grant or the access prompt (artifacts.accessRequest), then a tool-less run on the chat's model; the
+  // request's abort closes the prompt and ends the run
+  'artifacts.model': Call<{ readonly panelId: string; readonly artifactId: string; readonly prompt: string; readonly system?: string; readonly maxTokens?: number }, ArtifactModelAnswer>;
+  // the user's answer in the artifact tab; ignored once the prompt closed
+  'artifacts.accessAnswer': Call<{ readonly panelId: string; readonly promptId: string; readonly allowed: boolean }, void>;
+  // Reset access approvals: meta.json's grants emptied under the artifact's lock
+  'artifacts.accessReset': Call<{ readonly panelId: string; readonly artifactId: string }, void>;
+  // the access meta.json grants, which the tab's status line lists: model calls in `grants`, and with feature artifacts.liveData
+  // the tools in `tools`, which an older client's parser drops
+  'artifacts.access': Call<{ readonly panelId: string; readonly artifactId: string }, { readonly grants: readonly ArtifactModelAccess[]; readonly tools?: readonly ArtifactToolAccess[] }>;
+  // feature artifacts.liveData: a page's call of a read-only tool, `input` its JSON text; the settings rules, then the grant or
+  // the access prompt (artifacts.toolAccessRequest naming `callId`), then the tool; the request's abort closes the prompt and
+  // ends the call
+  'artifacts.toolCall': Call<{ readonly panelId: string; readonly artifactId: string; readonly callId: string; readonly name: string; readonly input: string }, ArtifactToolAnswer>;
+  // feature artifacts.state: the saved state of an artifact chat panelId may open (artifact-page-api.ts); `json` is a value's
+  // JSON text and `bytes` the state's size after the call; each throws when the chat may not open the artifact
+  'artifacts.stateGet': Call<{ readonly panelId: string; readonly artifactId: string; readonly key: string }, { readonly json: string } | undefined>;
+  // 'quotaExceeded': the state would pass its quota, and nothing changed
+  'artifacts.stateSet': Call<{ readonly panelId: string; readonly artifactId: string; readonly key: string; readonly json: string }, { readonly bytes: number } | 'quotaExceeded'>;
+  'artifacts.stateRemove': Call<{ readonly panelId: string; readonly artifactId: string; readonly key: string }, { readonly bytes: number }>;
+  'artifacts.stateKeys': Call<{ readonly panelId: string; readonly artifactId: string }, { readonly keys: readonly string[]; readonly bytes: number }>;
+  'artifacts.stateClear': Call<{ readonly panelId: string; readonly artifactId: string }, { readonly bytes: number }>;
+  // feature artifacts.gallery: chat panelId's project's artifacts, its "This chat" rows marked; none while it writes no artifacts
+  'artifacts.list': Call<{ readonly panelId: string }, ArtifactList>;
+  // thumbnail.jpg of an artifact chat panelId may open, a JPEG of at most 480 by 300 px; nothing while it has none
+  'artifacts.thumbnail': Call<{ readonly panelId: string; readonly artifactId: string }, { readonly jpeg: Uint8Array } | undefined>;
+  // deletes an artifact chat panelId may open, under its lock; refused: it may not, or a link is in its folder, and nothing changed
+  'artifacts.delete': Call<{ readonly panelId: string; readonly artifactId: string }, ArtifactDeleteResult>;
+  // adds an artifact chat panelId may open to that chat's composer; throws when it may not
+  'artifacts.attach': Call<{ readonly panelId: string; readonly artifactId: string }, void>;
+  // chat sessionId's own artifacts, which its delete may delete with it; none where the setting is off
+  'artifacts.ofSession': Call<{ readonly sessionId: string }, SessionArtifactsSummary>;
+  // feature artifacts.versions: the versions of an artifact chat panelId may open, newest first; nothing when it may not or it is gone
+  'artifacts.history': Call<{ readonly panelId: string; readonly artifactId: string }, ArtifactHistory | undefined>;
+  // puts a version back under the artifact's lock, saved state untouched, recording unrecorded changes first; missing: no such
+  // version, or a chat that may not open it
+  'artifacts.restore': Call<{ readonly panelId: string; readonly artifactId: string; readonly version: number }, ArtifactRestoreResult>;
+  // deletes the versions older than olderThan and the objects only they named
+  'artifacts.pruneVersions': Call<{ readonly panelId: string; readonly artifactId: string; readonly olderThan: number }, ArtifactPruneResult>;
+  // the user's editor saved path on this core's machine; core records the user's version of an artifact chat panelId may open
+  'artifacts.userSaved': Call<{ readonly panelId: string; readonly path: string }, void>;
+  // feature artifacts.bundles: an artifact chat panelId may open as a bundle (its saved state when includeState) or a standalone
+  // page in `look`, held for bundles.chunk; refused with the reason; nothing when the chat may not open it or it is gone
+  'artifacts.exportStart': Call<{ readonly panelId: string; readonly artifactId: string; readonly format: ArtifactExportFormat; readonly includeState: boolean; readonly look?: ArtifactExportLook }, ArtifactExportStart>;
+  // feature bundles: chunk `index` (BUNDLE_CHUNK_BYTES each) of a held export; nothing for an unknown, ended or dropped transfer
+  'bundles.chunk': Call<{ readonly transferId: string; readonly index: number }, { readonly bytes: Uint8Array } | undefined>;
+  'bundles.end': Call<{ readonly transferId: string }, void>;
+  // an import of `size` bytes, sent in order with bundles.importChunk; false drops the import
+  'bundles.importStart': Call<{ readonly size: number }, BundleImportStart>;
+  'bundles.importChunk': Call<{ readonly importId: string; readonly index: number; readonly bytes: Uint8Array }, boolean>;
+  // the received bundle read and checked for an import into chat panelId; nothing for an unknown, incomplete or taken import
+  'bundles.importPrepare': Call<{ readonly importId: string; readonly panelId: string; readonly fileName: string }, ArtifactImportSummary | undefined>;
+  // writes the prepared import as a new artifact of chat panelId, the one it was prepared for; the import is taken either way
+  'bundles.importCommit': Call<{ readonly importId: string; readonly panelId: string }, ArtifactImportCommit>;
+  'bundles.importCancel': Call<{ readonly importId: string }, void>;
+  // feature design.bundles: the versions of a design chat panelId may open (its own, or one it linked) as the export dialog offers
+  // them; nothing when the chat may not open it
+  'design.versions': Call<{ readonly panelId: string; readonly designId: string }, DesignVersionList | undefined>;
+  // feature design.bundles: version `version` of that design as a bundle (references and feedback when includeReferences), held
+  // for bundles.chunk; refused with the reason; nothing when the chat may not open it
+  'design.exportStart': Call<{ readonly panelId: string; readonly designId: string; readonly version: number; readonly includeReferences: boolean }, ArtifactExportStart>;
+  // feature design.bundles: a received .damocles-design read and checked for an import into chat panelId, as bundles.importPrepare
+  'design.importPrepare': Call<{ readonly importId: string; readonly panelId: string; readonly fileName: string }, DesignImportSummary | undefined>;
+  // feature design.bundles: writes the prepared design under chat panelId, the one it was prepared for, and opens its design
+  // chat nested under it with no run; the import is taken either way
+  'design.importCommit': Call<{ readonly importId: string; readonly panelId: string }, DesignImportCommit>;
   // this computer's core: the account picture of an avatar key the forge mirror lists; nothing: no such key, avatars off, or
   // not a PNG, JPEG, GIF or WebP image
   'forge.avatar': Call<{ readonly key: string }, { readonly bytes: Uint8Array; readonly mime: AvatarMime } | undefined>;
@@ -966,6 +1083,18 @@ export interface CoreEvents {
   'ports.urlSeen': { readonly host: 'localhost' | '127.0.0.1' | '0.0.0.0'; readonly port: number };
   // files of a held design a Write or Edit changed, debounced; '/' separated below the design folder
   'design.changed': { readonly designId: string; readonly paths: readonly string[] };
+  // feature artifacts: a file of a watched artifact changed, 150 ms after the last change; removed: its index.html or folder is gone
+  'artifacts.changed': { readonly artifactId: string; readonly removed?: true };
+  // feature artifacts.gallery: the artifacts of the project with this folderKey changed (created, retitled, copied, deleted)
+  'artifacts.listChanged': { readonly projectKey: string };
+  // feature artifacts.versions: the artifact's latest version after a version was recorded, restored or pruned
+  'artifacts.versionsChanged': { readonly artifactId: string; readonly version: number };
+  // feature artifacts.actions: a model call of chat panelId's page asks for access; only the main whose call is in flight shows it
+  'artifacts.accessRequest': { readonly panelId: string; readonly artifactId: string; readonly promptId: string; readonly access: ArtifactModelAccess };
+  // feature artifacts.liveData: tool call `callId` of chat panelId's page asks for access; only the main that made the call shows it
+  'artifacts.toolAccessRequest': { readonly panelId: string; readonly artifactId: string; readonly promptId: string; readonly callId: string } & ArtifactToolAsk;
+  // the prompt was answered, aborted or dropped
+  'artifacts.accessClosed': { readonly panelId: string; readonly artifactId: string; readonly promptId: string };
   // this computer's core: the Choose account dialog's rows while its access check runs, for the open forge.chooseAccount with that requestId
   'forge.chooseAccountRows': ChooseAccountRows;
   // this computer's core: a project binding or host default changed; chosen once, right after the Choose account dialog's answer was bound
@@ -1160,8 +1289,10 @@ export interface CoreInit {
     readonly remoteMirrors?: string;
     // this computer's core: <userData>/forge, holding the Git hosting servers, accounts and bindings; never a daemon's core
     readonly forge?: string;
-    // this computer's core: <userData> and <userData>/logs, which the permission gate keeps every tool out of but the logs; never a daemon's core
-    readonly privateData?: { readonly folder: string; readonly logs: string };
+    // this computer's core: AppPaths.privateData, which the permission gate keeps every tool out of but the logs; never a daemon's core
+    readonly privateData?: { readonly folder: string; readonly logs: string; readonly crashDumps?: string };
+    // this computer's core: AppPaths.appData, main's app.getPath('appData'); never a daemon's core
+    readonly appData?: string;
     // AppPaths.programFolders: the packaged app's install folder and its update download folder, or a server package's install folder
     readonly programFolders?: readonly string[];
     readonly askpass: AskpassPaths;
@@ -1407,7 +1538,7 @@ const chatEntry: Parser<ChatEntry> = obj({
   permissions: chatPermissions,
 });
 // A prompt id is a provider's tool call id, of no fixed length, so it takes a key's bound.
-const pendingKind = oneOf(['approval', 'question', 'plan', 'input', 'signIn', 'designVersion', 'designApproval', 'themeChange', 'themeScreenshot', 'themeInstall'] as const);
+const pendingKind = oneOf(['approval', 'question', 'plan', 'input', 'signIn', 'designVersion', 'designApproval', 'themeChange', 'themeScreenshot', 'themeInstall', 'artifactAccess'] as const);
 const promptOwner = either(
   obj({ kind: oneOf(['main'] as const) }),
   either(
@@ -1711,6 +1842,139 @@ const pageSpec: Parser<PageSpec> = either(
 
 const designWidth = int(1, 100_000);
 const designId = nonEmpty(MAX_DESIGN_ID_CHARS);
+const artifactId: Parser<string> = (raw) => (isArtifactId(raw) ? raw : INVALID);
+const artifactTime = int(0, Number.MAX_SAFE_INTEGER);
+const artifactList = obj({
+  projectName: str(MAX_PATH_CHARS),
+  rows: arr(obj({
+    artifactId,
+    title: str(MAX_ARTIFACT_TITLE_CHARS),
+    chatId: id,
+    chatTitle: opt(str(MAX_ARTIFACT_TITLE_CHARS)),
+    chatDeleted: opt(yes),
+    createdAt: artifactTime,
+    updatedAt: artifactTime,
+    imported: opt(yes),
+    thisChat: opt(yes),
+  }), MAX_ARTIFACT_LIST_ROWS),
+  truncated: opt(yes),
+}) as Parser<ArtifactList>;
+const stateKey: Parser<string> = (raw) => (isStateKey(raw) ? raw : INVALID);
+// a value's UTF-8 bytes are at most the quota, so its UTF-16 length is too
+const stateJson = str(STATE_QUOTA_BYTES);
+const stateSize = int(0, STATE_QUOTA_BYTES);
+// stateEntryBytes' scan is linear, and the running sum stops it once the quota is passed
+const stateSnapshot: Parser<ArtifactStateSnapshot> = (raw) => {
+  if (!Array.isArray(raw) || raw.length > MAX_STATE_KEYS) return INVALID;
+  const keys = new Set<string>();
+  const out: Array<readonly [string, string]> = [];
+  let total = 0;
+  for (const entry of raw as unknown[]) {
+    if (!Array.isArray(entry) || entry.length !== 2) return INVALID;
+    const key = stateKey(entry[0]);
+    const json = stateJson(entry[1]);
+    if (key === INVALID || json === INVALID || keys.has(key)) return INVALID;
+    total += stateEntryBytes(key, json);
+    if (total > STATE_QUOTA_BYTES) return INVALID;
+    keys.add(key);
+    out.push([key, json]);
+  }
+  return out;
+};
+// a string's UTF-8 bytes are at least its UTF-16 length, so the length bounds the count before it runs
+const utf8Text = (maxBytes: number): Parser<string> => (raw) => (typeof raw === 'string' && raw.length <= maxBytes && utf8Bytes(raw) <= maxBytes ? raw : INVALID);
+const artifactAccess = obj({ kind: oneOf(['model'] as const) }) as Parser<ArtifactModelAccess>;
+const artifactToolName: Parser<string> = (raw) => (isArtifactToolName(raw) ? raw : INVALID);
+const artifactToolAccess = obj({ kind: oneOf(['tool'] as const), name: artifactToolName, server: opt(artifactToolName) }) as Parser<ArtifactToolAccess>;
+const artifactToolAnswer = either(
+  obj({ text: utf8Text(MAX_ARTIFACT_TOOL_RESULT_BYTES), isError: opt(yes) }),
+  obj({ refused: localizedMessage }),
+) as Parser<ArtifactToolAnswer>;
+const artifactModelAnswer = either(
+  obj({ reply: utf8Text(MAX_ARTIFACT_MODEL_REPLY_BYTES) }),
+  obj({ refused: oneOf(['denied', 'refused', 'failed', 'timeout'] as const) }),
+) as Parser<ArtifactModelAnswer>;
+const stateBytes = obj({ bytes: stateSize });
+const artifactVersion = int(1, Number.MAX_SAFE_INTEGER);
+const artifactHistory = obj({
+  count: int(0, Number.MAX_SAFE_INTEGER),
+  oldest: int(0, Number.MAX_SAFE_INTEGER),
+  bytes: int(0, Number.MAX_SAFE_INTEGER),
+  rows: arr(obj({
+    version: artifactVersion,
+    createdAt: artifactTime,
+    source: oneOf(ARTIFACT_VERSION_SOURCES),
+    chatId: id,
+    chatTitle: str(MAX_ARTIFACT_TITLE_CHARS),
+    restoredFrom: opt(artifactVersion),
+  }), MAX_ARTIFACT_HISTORY_ROWS),
+}) as Parser<ArtifactHistory>;
+const transferId: Parser<string> = (raw) => (isTransferId(raw) ? raw : INVALID);
+const chunkIndex = int(0, Math.ceil(MAX_BUNDLE_BYTES / BUNDLE_CHUNK_BYTES) - 1);
+// each value reaches CSS text in the standalone page, so only its token's strict format passes
+const lookToken = (token: TokenName): Parser<string> => (raw) => (typeof raw === 'string' && isValidTokenValue(token, raw) ? raw : INVALID);
+const exportLook = obj({
+  kind: oneOf(LOOK_KINDS),
+  palette: obj(Object.fromEntries(ARTIFACT_THEME_VARS.map(([, token]) => [token, lookToken(token)])) as Record<TokenName, Parser<string>>),
+}) as Parser<ArtifactExportLook>;
+const refusedText = obj({ refused: localizedMessage });
+const bundleToolName = nonEmpty(MAX_BUNDLE_TOOL_NAME_CHARS);
+const bundleTool = either(obj({ kind: oneOf(['model'] as const) }), obj({ kind: oneOf(['tool'] as const), name: bundleToolName, server: opt(bundleToolName) }));
+const appVersion = nonEmpty(64);
+const unreadBundle = either(
+  obj({ kind: oneOf(['newer'] as const), schemaVersion: int(1, Number.MAX_SAFE_INTEGER), supported: int(1, Number.MAX_SAFE_INTEGER), appVersion: opt(appVersion) }),
+  obj({ kind: oneOf(['bad'] as const), cause: localizedMessage }),
+);
+const bundleSummary = either(
+  obj({
+    kind: oneOf(['artifact'] as const),
+    title: str(MAX_ARTIFACT_TITLE_CHARS),
+    versions: int(1, Number.MAX_SAFE_INTEGER),
+    size: int(1, MAX_BUNDLE_BYTES),
+    exportedAt: artifactTime,
+    appVersion,
+    includesState: bool,
+    tools: arr(bundleTool, MAX_BUNDLE_TOOLS),
+    chatId: id,
+    name: nonEmpty(64),
+    folder: filePath,
+  }),
+  unreadBundle,
+) as Parser<ArtifactImportSummary>;
+const designBundleSummary = either(
+  obj({
+    kind: oneOf(['design'] as const),
+    title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS),
+    version: artifactVersion,
+    versions: arr(obj({ version: artifactVersion, finishedAt: artifactTime }), MAX_DESIGN_BUNDLE_VERSIONS, 1),
+    decisions: int(0, Number.MAX_SAFE_INTEGER),
+    screens: int(0, Number.MAX_SAFE_INTEGER),
+    size: int(1, MAX_BUNDLE_BYTES),
+    exportedAt: artifactTime,
+    appVersion,
+    includesReferences: bool,
+    chatId: id,
+    name: nonEmpty(64),
+    folder: filePath,
+  }),
+  unreadBundle,
+) as Parser<DesignImportSummary>;
+const designVersionList = obj({
+  title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS),
+  versions: arr(either(
+    obj({
+      version: artifactVersion,
+      finishedAt: artifactTime,
+      size: int(0, Number.MAX_SAFE_INTEGER),
+      decisions: int(0, Number.MAX_SAFE_INTEGER),
+      screens: int(0, Number.MAX_SAFE_INTEGER),
+      referencesSize: int(0, Number.MAX_SAFE_INTEGER),
+      references: int(0, Number.MAX_SAFE_INTEGER),
+      feedback: int(0, Number.MAX_SAFE_INTEGER),
+    }),
+    obj({ version: artifactVersion, finishedAt: artifactTime, unavailable: localizedMessage }),
+  ), MAX_DESIGN_BUNDLE_VERSIONS),
+}) as Parser<DesignVersionList>;
 // a forge avatar key: SHA-256 hex (core/forge/avatars.ts avatarKey)
 const forgeServerOverride: Parser<ForgeServerOverride> = obj({
   webUrl: message,
@@ -1921,8 +2185,8 @@ const themeShotTaken: Parser<ThemeShotTaken> = either<ThemeShotTaken, ThemeShotT
 const notGranted: Parser<false> = (raw) => (raw === false ? false : INVALID);
 const themeShotCaptured: Parser<ThemeShotCaptured> = either<ThemeShotCaptured, ThemeShotCaptured>(obj({ kind: oneOf(['shot'] as const), shot: themeShot, granted: notGranted }), captureRefused);
 
-const relayedForgeShape = { toolCallId: id, folder: filePath, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), tool: label, input: forgeToolInput, expected: opt(forgeTarget) };
-const forgeToolRequest: Parser<ForgeToolRequest> = obj({ tool: label, input: forgeToolInput, authorityKey: label, projectKey: opt(filePath), project: label, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), expected: opt(forgeTarget) });
+const relayedForgeShape = { toolCallId: id, folder: filePath, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), tool: label, input: forgeToolInput, expected: opt(forgeTarget), page: opt(yes) };
+const forgeToolRequest: Parser<ForgeToolRequest> = obj({ tool: label, input: forgeToolInput, authorityKey: label, projectKey: opt(filePath), project: label, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), expected: opt(forgeTarget), forPage: opt(yes) });
 const forgeToolAnswer: Parser<ForgeToolAnswer> = obj({
   text: str(MAX_FORGE_TOOL_TEXT_CHARS),
   isError: opt(yes),
@@ -1960,7 +2224,7 @@ const forgeSuggestion: Parser<PermissionUpdate> = (raw) => {
   return parsed === INVALID ? INVALID : { ...parsed, rules: [...parsed.rules] };
 };
 const forgeDescribeAnswer: Parser<ForgeDescribeAnswer> = either(
-  obj({ ok: (raw): true | typeof INVALID => (raw === true ? true : INVALID), project: label, target: forgeTarget, detail: opt(permissionDetail), suggestion: opt(forgeSuggestion) }),
+  obj({ ok: (raw): true | typeof INVALID => (raw === true ? true : INVALID), project: label, forge: opt(oneOf(['github', 'gitlab'] as const)), target: forgeTarget, detail: opt(permissionDetail), suggestion: opt(forgeSuggestion) }),
   obj({ ok: (raw): false | typeof INVALID => (raw === false ? false : INVALID), answer: forgeToolAnswer }),
 );
 const repoAccountOption: Parser<RepoAccountOption> = obj({
@@ -2075,6 +2339,10 @@ const renderMedia = obj({
 });
 const renderRegion = either(oneOf(['fullPage'] as const), obj({ selector: nonEmpty(MAX_RENDER_SELECTOR_CHARS) }));
 const renderFrame = obj({ image: bytes(MAX_DATA_CHARS), mimeType: oneOf(['image/jpeg', 'image/png'] as const), cssWidth: int(1, MAX_RENDER_WIDTH), cssHeight: int(1, RENDER_FRAME_HEIGHT), top: int(0, MAX_PROBE_PX) });
+// main parsed the page's output as hostile already; these bound it again, so no answer ends core
+const consoleLines = arr(str(MAX_CONSOLE_LINE_CHARS), MAX_CONSOLE_ERRORS);
+const axeRuleId: Parser<string> = (raw) => (typeof raw === 'string' && AXE_RULE_ID.test(raw) ? raw : INVALID);
+const axeViolation = obj({ id: axeRuleId, impact: oneOf(KEPT_AXE_IMPACTS), help: str(MAX_AXE_HELP_CHARS), selectors: arr(str(MAX_AXE_SELECTOR_CHARS), MAX_AXE_SELECTORS) });
 const journeyStepResult = obj({ ok: bool, hiddenAt: opt(renderWidth), failure: opt(oneOf(JOURNEY_FAILURES)), message: opt(str(MAX_JOURNEY_MESSAGE_CHARS)) });
 const designJourneyRun: Parser<DesignJourneyRun> = obj({
   widths: arr(obj({ width: renderWidth, passed: bool, steps: arr(journeyStepResult, MAX_JOURNEY_STEPS), outline: opt(str(MAX_JOURNEY_OUTLINE_CHARS)) }), MAX_PROBE_WIDTHS),
@@ -2242,6 +2510,16 @@ const CORE_REQUESTS: Tables<CoreToMain>['requests'] = {
   'design.probe': method(obj({ designId, relPath: filePath, widths: arr(renderWidth, MAX_PROBE_WIDTHS, 1), state: nullable(id), sweepTo: opt(renderWidth) }), designProbeResult),
   'design.journey': method(obj({ designId, relPath: filePath, widths: arr(renderWidth, MAX_PROBE_WIDTHS, 1), state: nullable(id), steps: journeySteps, outline: opt(bool) }), designJourneyRun),
   'design.replayJourney': method(obj({ panelId: id, designId, relPath: filePath, state: nullable(id), steps: journeySteps, reducedMotion: bool }), done),
+  'artifacts.openTab': method(obj({ panelId: id, artifactId }), done),
+  'artifacts.openGallery': method(obj({ panelId: id }), done),
+  'artifacts.check': method(
+    obj({ panelId: id, artifactId, state: opt(stateSnapshot) }),
+    obj({ errors: consoleLines, violations: arr(axeViolation, MAX_AXE_VIOLATIONS), timedOut: opt(yes), thumbnail: opt(bytes(MAX_ARTIFACT_THUMBNAIL_BYTES)) }),
+  ),
+  'artifacts.render': method(
+    obj({ panelId: id, artifactId, width: renderWidth, media: renderMedia, maxSide: int(1, MAX_RENDER_IMAGE_SIDE), quality: int(1, 100), maxBytes: opt(int(1, MAX_DATA_CHARS)), state: opt(stateSnapshot) }),
+    obj({ image: bytes(MAX_DATA_CHARS), cssWidth: int(1, MAX_RENDER_WIDTH), cssHeight: int(1, RENDER_FRAME_HEIGHT), contentHeight: int(0, MAX_PROBE_PX) }),
+  ),
   'window.locateProjectFolder': method(obj({ folderKey: filePath }), done),
   'themes.render': method(
     obj({ theme: themeData, view: oneOf(THEME_PREVIEW_VIEWS), look: opt(lookKind), characters: opt(arr(setCharacter, MAX_SHEET_REFS, 1)) }),
@@ -2329,7 +2607,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'catalog.search': method(obj({ projectKey: filePath, query: label }), rows),
   'catalog.rename': method(obj({ sessionId: id, name: label }), catalogResult),
   'catalog.tag': method(obj({ sessionId: id, tag: either(label, nul) }), catalogResult),
-  'catalog.delete': method(obj({ sessionId: id }), catalogResult),
+  'catalog.delete': method(obj({ sessionId: id, deleteArtifacts: opt(yes) }), catalogResult),
   'sessionFiles.write': method(obj({ path: filePath, bytes: bytes(EDITOR_HARD_MAX_DOCUMENT_BYTES), expectedSha256: either(sha256Hex, nul) }), sessionFileWrite),
   'folders.setDefault': method(obj({ key: filePath }), done),
   'browser.newPage': method(obj({ chatViewId: id, url: opt(message) }), done),
@@ -2351,6 +2629,59 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'scm.ignoredIn': method(obj({ projectKey: filePath, relativeDir: str(MAX_PATH_CHARS), entries: arr(obj({ name: filePath, dir: bool }), MAX_ITEMS) }), arr(filePath, MAX_ITEMS)),
   'scm.commitBlob': method(obj({ repoId: id, commit: label, path: filePath }), maybe(either(oneOf(['tooLarge'] as const), bytes(MAX_DATA_CHARS)))),
   'design.read': method(obj({ designId, relPath: filePath }), maybe(either(oneOf(['tooLarge'] as const), obj({ bytes: bytes(MAX_DATA_CHARS), fidelity: nullable(oneOf(['static', 'interactive'] as const)) })))),
+  'artifacts.read': method(obj({ panelId: id, artifactId, relPath: filePath }), maybe(either(oneOf(['tooLarge'] as const), obj({ bytes: bytes(MAX_DATA_CHARS) })))),
+  'artifacts.info': method(obj({ panelId: id, artifactId }), maybe(obj({ title: str(MAX_ARTIFACT_TITLE_CHARS), path: filePath, imported: opt(yes) }))),
+  'artifacts.thumbnailPut': method(obj({ panelId: id, artifactId, jpeg: bytes(MAX_ARTIFACT_THUMBNAIL_BYTES) }), done),
+  'artifacts.watch': method(obj({ panelId: id, artifactId, lease: bool }), done),
+  'artifacts.fixWithAgent': method(
+    obj({ panelId: id, artifactId, lines: arr(str(MAX_CONSOLE_LINE_CHARS), MAX_CONSOLE_ERRORS, 1) }),
+    either(obj({ sent: oneOf(['prompt', 'composer'] as const) }), obj({ refused: localizedMessage })),
+  ),
+  'artifacts.sendToChat': method(obj({ panelId: id, artifactId, text: utf8Text(MAX_ARTIFACT_SEND_BYTES) }), oneOf(['sent', 'composer', 'refused'] as const)),
+  'artifacts.openFile': method(obj({ panelId: id, artifactId, path: nonEmpty(MAX_ARTIFACT_OPEN_PATH_CHARS), line: int(1, MAX_ARTIFACT_OPEN_LINE) }), oneOf(['opened', 'refused'] as const)),
+  'artifacts.model': method(
+    obj({ panelId: id, artifactId, prompt: utf8Text(MAX_ARTIFACT_MODEL_PROMPT_BYTES), system: opt(utf8Text(MAX_ARTIFACT_MODEL_SYSTEM_BYTES)), maxTokens: opt(int(1, MAX_ARTIFACT_MODEL_TOKENS_ASKED)) }),
+    artifactModelAnswer,
+  ),
+  'artifacts.accessAnswer': method(obj({ panelId: id, promptId: id, allowed: bool }), done),
+  'artifacts.accessReset': method(obj({ panelId: id, artifactId }), done),
+  'artifacts.access': method(obj({ panelId: id, artifactId }), obj({ grants: arr(artifactAccess, MAX_BUNDLE_TOOLS), tools: opt(arr(artifactToolAccess, MAX_BUNDLE_TOOLS)) })),
+  'artifacts.toolCall': method(
+    obj({ panelId: id, artifactId, callId: id, name: nonEmpty(MAX_ARTIFACT_PAGE_TOOL_NAME_CHARS), input: utf8Text(MAX_ARTIFACT_TOOL_INPUT_BYTES) }),
+    artifactToolAnswer,
+  ),
+  'artifacts.stateGet': method(obj({ panelId: id, artifactId, key: stateKey }), maybe(obj({ json: stateJson }))),
+  'artifacts.stateSet': method(obj({ panelId: id, artifactId, key: stateKey, json: stateJson }), either(oneOf(['quotaExceeded'] as const), stateBytes)),
+  'artifacts.stateRemove': method(obj({ panelId: id, artifactId, key: stateKey }), stateBytes),
+  'artifacts.stateKeys': method(obj({ panelId: id, artifactId }), obj({ keys: arr(stateKey, MAX_STATE_KEYS), bytes: stateSize })),
+  'artifacts.stateClear': method(obj({ panelId: id, artifactId }), stateBytes),
+  'artifacts.list': method(obj({ panelId: id }), artifactList),
+  'artifacts.thumbnail': method(obj({ panelId: id, artifactId }), maybe(obj({ jpeg: bytes(MAX_ARTIFACT_THUMBNAIL_BYTES) }))),
+  'artifacts.delete': method(obj({ panelId: id, artifactId }), oneOf(['deleted', 'missing', 'refused'] as const)),
+  'artifacts.attach': method(obj({ panelId: id, artifactId }), done),
+  'artifacts.history': method(obj({ panelId: id, artifactId }), maybe(artifactHistory)),
+  'artifacts.restore': method(obj({ panelId: id, artifactId, version: artifactVersion }), either(oneOf(['missing'] as const), obj({ version: artifactVersion, unrecorded: opt(artifactVersion) }))),
+  'artifacts.pruneVersions': method(obj({ panelId: id, artifactId, olderThan: artifactVersion }), either(oneOf(['missing'] as const), obj({ deleted: int(0, Number.MAX_SAFE_INTEGER), bytes: int(0, Number.MAX_SAFE_INTEGER) }))),
+  'artifacts.userSaved': method(obj({ panelId: id, path: filePath }), done),
+  'artifacts.exportStart': method(
+    obj({ panelId: id, artifactId, format: oneOf(['bundle', 'html'] as const), includeState: bool, look: opt(exportLook) }),
+    maybe(either(obj({ transferId, size: int(1, Math.max(MAX_BUNDLE_BYTES, MAX_STANDALONE_HTML_BYTES)), fileName: nonEmpty(MAX_BUNDLE_FILE_NAME_CHARS) }), refusedText)),
+  ),
+  'bundles.chunk': method(obj({ transferId, index: chunkIndex }), maybe(obj({ bytes: bytes(BUNDLE_CHUNK_BYTES) }))),
+  'bundles.end': method(obj({ transferId }), done),
+  'bundles.importStart': method(obj({ size: int(0, Number.MAX_SAFE_INTEGER) }), either(obj({ importId: transferId }), refusedText)),
+  'bundles.importChunk': method(obj({ importId: transferId, index: chunkIndex, bytes: bytes(BUNDLE_CHUNK_BYTES) }), bool),
+  'bundles.importPrepare': method(obj({ importId: transferId, panelId: id, fileName: str(MAX_PATH_CHARS) }), maybe(bundleSummary)),
+  'bundles.importCommit': method(obj({ importId: transferId, panelId: id }), maybe(either(obj({ artifactId, title: str(MAX_ARTIFACT_TITLE_CHARS) }), refusedText))),
+  'bundles.importCancel': method(obj({ importId: transferId }), done),
+  'design.versions': method(obj({ panelId: id, designId }), maybe(designVersionList)),
+  'design.exportStart': method(
+    obj({ panelId: id, designId, version: artifactVersion, includeReferences: bool }),
+    maybe(either(obj({ transferId, size: int(1, MAX_BUNDLE_BYTES), fileName: nonEmpty(MAX_BUNDLE_FILE_NAME_CHARS) }), refusedText)),
+  ),
+  'design.importPrepare': method(obj({ importId: transferId, panelId: id, fileName: str(MAX_PATH_CHARS) }), maybe(designBundleSummary)),
+  'design.importCommit': method(obj({ importId: transferId, panelId: id }), maybe(either(obj({ designId, title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS) }), refusedText))),
+  'artifacts.ofSession': method(obj({ sessionId: id }), obj({ count: int(0, MAX_ITEMS), titles: arr(str(MAX_ARTIFACT_TITLE_CHARS), MAX_SESSION_ARTIFACT_TITLES) })),
   'forge.avatar': method(obj({ key: avatarKeyParser }), maybe(obj({ bytes: bytes(FORGE_AVATAR_MAX_BYTES), mime: oneOf(['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const) }))),
   'forge.repoAccounts': method(obj({ projectKey: filePath, authorityKey: label, project: label, pushRemote: opt(label), endpoints: remoteEndpoints, recheck: opt(bool) }), maybe(repoAccountsView)),
   'forge.bindAccount': method(obj({ projectKey: filePath, serverId: label, accountId: forgeAccountId }), bool),
@@ -2620,6 +2951,15 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     'user.modelsChanged': nothing,
     'ports.urlSeen': obj({ host: oneOf(['localhost', '127.0.0.1', '0.0.0.0'] as const), port: int(1, 65535) }),
     'design.changed': obj({ designId, paths: arr(filePath, MAX_CHANGED_PATHS) }),
+    'artifacts.changed': obj({ artifactId, removed: opt(yes) }),
+    'artifacts.listChanged': obj({ projectKey: filePath }),
+    'artifacts.versionsChanged': obj({ artifactId, version: artifactVersion }),
+    'artifacts.accessRequest': obj({ panelId: id, artifactId, promptId: id, access: artifactAccess }),
+    'artifacts.toolAccessRequest': either(
+      obj({ panelId: id, artifactId, promptId: id, callId: id, access: obj({ kind: oneOf(['tool'] as const), name: artifactToolName, server: artifactToolName }), everyCall: opt(yes) }),
+      obj({ panelId: id, artifactId, promptId: id, callId: id, access: obj({ kind: oneOf(['tool'] as const), name: artifactToolName }), forge: oneOf(['github', 'gitlab'] as const), everyCall: opt(yes) }),
+    ),
+    'artifacts.accessClosed': obj({ panelId: id, artifactId, promptId: id }),
     'forge.chooseAccountRows': obj(chooseAccountRowsShape),
     'forge.bindingsChanged': obj({ projectKeys: opt(arr(filePath, MAX_ITEMS)), chosen: opt(chosenBinding) }),
     'forge.ci.changed': either<CiChangedEvent, CiChangedEvent>(obj({ id, status: nullable(ciStatus) }), obj({ id, log: ciLog })),
@@ -2702,7 +3042,8 @@ export const parseCoreInit: Parser<CoreInit> = obj({
     watchWorker: filePath,
     remoteMirrors: opt(filePath),
     forge: opt(filePath),
-    privateData: opt(obj({ folder: filePath, logs: filePath })),
+    privateData: opt(obj({ folder: filePath, logs: filePath, crashDumps: opt(filePath) })),
+    appData: opt(filePath),
     programFolders: opt(arr(filePath, MAX_ITEMS)),
     askpass: obj({ askpass: filePath, sshAskpass: filePath, node: filePath, main: filePath, credentialRelay: opt(obj({ helper: filePath, handle: filePath, nonce: credentialNonce, relayNonces: opt(arr(credentialNonce, MAX_RELAY_NONCES)) })) }),
   }),

@@ -75,4 +75,12 @@ export interface DamoclesBridge {
   // a chat page's modal layers changed; the shell's chat gutter, beside the page, takes no input while one is open and shows
   // one scrim for each the page paints
   setModalLayers(layers: ModalLayers): void;
+  // each dropped File's path on this computer, '' for one with none (made in the page, or from a web page); main checks them
+  pathsForFiles(files: ArrayLike<File>): string[];
+  // the gallery panel's Import (no path: the system Open dialog) or a bundle file dropped on the chat; it imports into this chat
+  importBundle(path?: string): void;
+  // a gallery panel row's Export…: the export dialog, then the system Save dialog
+  exportArtifact(artifactId: string): void;
+  // a design chat header's Export design…: the export dialog, then the system Save dialog
+  exportDesign(designId: string): void;
 }

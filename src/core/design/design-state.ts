@@ -3,21 +3,18 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import * as lockfile from 'proper-lockfile';
 import { isSafeAgentPathId } from '../../shared/agent-path-id';
+import { isDesignFolderId } from '../../shared/design-paths';
+import { MAX_BUNDLE_FILE_NAME_CHARS } from '../../shared/types/bundles';
 import type { DesignChange, DesignCheckIssue, DesignJourneyRecord, DesignResultDecision } from '../../shared/types/design';
-import { renameWithRetry } from '../config/json-config-write';
 import { log } from '../logger';
-
-// The stale and wait settings of memory-outbox.ts: a holder that stops refreshing for 20 s is gone; waits run past that.
-const LOCK_STALE_MS = 20_000;
-const LOCK_UPDATE_MS = 2_000;
-const LOCK_WAIT = { retries: 150, factor: 1.3, minTimeout: 5, maxTimeout: 250, randomize: true };
+import { contentStore, isSha256, MAX_SERVED_FILE_BYTES, withFolderLock, writeJsonAtomic, type ContentStore } from '../page-folders';
 
 const LINK_FILE = 'link.json';
 const VERSIONS_DIR = 'versions';
 const BRIEFS_DIR = 'briefs';
 const VERSION_FILE = /^v([1-9][0-9]{0,8})\.json$/;
+const OBJECTS_DIR = 'objects';
 
 /** `link.json`: which session is the current design chat; `designSessionId` null until a new chat claims it. */
 export interface DesignLinkFile {
@@ -28,6 +25,13 @@ export interface DesignLinkFile {
   readonly parentSessionId: string | null;
   readonly designSessionId: string | null;
   readonly superseded: readonly string[];
+  /** Set only by an import, from the bundle's file name and bundle.json's opaque design id; nothing clears it. */
+  readonly imported?: DesignImportedFrom;
+}
+
+export interface DesignImportedFrom {
+  readonly file: string;
+  readonly originalDesignId: string;
 }
 
 /** `versions/v<n>.json`, the outbox record of a finished version. */
@@ -58,6 +62,14 @@ export interface DesignVersionRecord {
   /** English, for a reader of the folder; a view's changes come from this record and the one before it (`changesFromPrevious`). */
   readonly changedSinceLast: readonly string[];
   readonly finishedAt: string;
+  /** Each file of the version by folder-relative path, its bytes in `versions/objects/`; absent from a record that predates it. */
+  readonly files?: Readonly<Record<string, DesignVersionFile>>;
+}
+
+/** A file of a version: the SHA-256 and the length of its raw bytes. */
+export interface DesignVersionFile {
+  readonly sha256: string;
+  readonly bytes: number;
 }
 
 /** Why a new design chat starts where it does: files an earlier chat left (PD-43), or a fork's inherited design (PD-37). */
@@ -94,65 +106,28 @@ async function readJson(file: string): Promise<unknown> {
   return JSON.parse(text) as unknown;
 }
 
-/** Writes `value` as JSON through a temporary file and a rename, so a reader never sees half a file. */
-export async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  try {
-    await renameWithRetry(temp, file);
-  } catch (err) {
-    await fs.rm(temp, { force: true });
-    throw err;
-  }
-}
-
-/** Writes `text` through a temporary file and a rename. */
-export async function writeTextAtomic(file: string, text: string | Uint8Array): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, text);
-  try {
-    await renameWithRetry(temp, file);
-  } catch (err) {
-    await fs.rm(temp, { force: true });
-    throw err;
-  }
-}
-
-/** Runs `body` holding the state folder's lock. */
-export async function withDesignStateLock<T>(stateDir: string, body: () => Promise<T>): Promise<T> {
-  await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
-  let compromised: Error | undefined;
-  const release = await lockfile.lock(stateDir, {
-    realpath: false,
-    stale: LOCK_STALE_MS,
-    update: LOCK_UPDATE_MS,
-    retries: LOCK_WAIT,
-    onCompromised: (err) => {
-      compromised = err;
-    },
-  });
-  try {
-    const result = await body();
-    if (compromised) throw new Error(`The lock on ${stateDir} was lost while it was held: ${compromised.message}`);
-    return result;
-  } finally {
-    if (!compromised) await release();
-  }
-}
-
 const isSessionId = (value: unknown): value is string => typeof value === 'string' && isSafeAgentPathId(value);
+const isFolderId = (value: unknown): value is string => typeof value === 'string' && isDesignFolderId(value);
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 function linkFileOf(value: unknown): DesignLinkFile | undefined {
   if (!isRecord(value) || value['schemaVersion'] !== 1) return undefined;
   const { designId, folder, title, parentSessionId, designSessionId, superseded } = value;
-  if (!isSessionId(designId) || typeof folder !== 'string' || typeof title !== 'string') return undefined;
+  if (!isFolderId(designId) || typeof folder !== 'string' || typeof title !== 'string') return undefined;
   if (parentSessionId !== null && !isSessionId(parentSessionId)) return undefined;
   if (designSessionId !== null && !isSessionId(designSessionId)) return undefined;
   if (!isStringList(superseded)) return undefined;
-  return { schemaVersion: 1, designId, folder, title, parentSessionId, designSessionId, superseded };
+  const imported = importedOf(value['imported']);
+  if (imported === null) return undefined;
+  return { schemaVersion: 1, designId, folder, title, parentSessionId, designSessionId, superseded, ...(imported ? { imported } : {}) };
+}
+
+// undefined: none; null: not an import record.
+function importedOf(value: unknown): DesignImportedFrom | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || typeof value['file'] !== 'string' || value['file'].length > MAX_BUNDLE_FILE_NAME_CHARS) return null;
+  if (typeof value['originalDesignId'] !== 'string' || !/^[0-9a-f]{32}$/.test(value['originalDesignId'])) return null;
+  return { file: value['file'], originalDesignId: value['originalDesignId'] };
 }
 
 /** The design's `link.json`; undefined when there is none. Throws for one that does not parse, which nothing overwrites. */
@@ -166,7 +141,7 @@ export async function readDesignLink(stateDir: string): Promise<DesignLinkFile |
 
 /** Replaces `link.json` with what `change` makes of it, under the lock. */
 export function updateDesignLink(stateDir: string, change: (current: DesignLinkFile | undefined) => DesignLinkFile): Promise<DesignLinkFile> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const next = change(await readDesignLink(stateDir));
     await writeJsonAtomic(path.join(stateDir, LINK_FILE), next);
     return next;
@@ -178,12 +153,12 @@ export function updateDesignLink(stateDir: string, change: (current: DesignLinkF
  * and the briefs no chat claimed yet become its own.
  */
 export function claimDesignLink(stateDir: string, sessionId: string, base: Omit<DesignLinkFile, 'designSessionId' | 'superseded' | 'schemaVersion'>): Promise<DesignLinkFile> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const current = await readDesignLink(stateDir);
     const previous = current?.designSessionId;
     const superseded = [...(current?.superseded ?? [])];
     if (previous && previous !== sessionId && !superseded.includes(previous)) superseded.push(previous);
-    const next: DesignLinkFile = { schemaVersion: 1, ...base, designSessionId: sessionId, superseded };
+    const next: DesignLinkFile = { schemaVersion: 1, ...base, designSessionId: sessionId, superseded, ...(current?.imported ? { imported: current.imported } : {}) };
     await writeJsonAtomic(path.join(stateDir, LINK_FILE), next);
     for (const brief of await readBriefRecords(stateDir)) {
       if (brief.designSessionId === null) await writeJsonAtomic(briefFile(stateDir, brief.briefId), { ...brief, designSessionId: sessionId });
@@ -199,7 +174,7 @@ export function claimDesignLink(stateDir: string, sessionId: string, base: Omit<
  * failure after it leaves `from` superseded and never two chats current.
  */
 export function takeOverDesignLink(stateDir: string, from: string, sessionId: string, deliveredToFrom: ReadonlySet<string>): Promise<DesignLinkFile> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const current = await readDesignLink(stateDir);
     if (!current || current.designSessionId !== from) throw new Error(`design chat ${from} no longer holds the design ${path.basename(stateDir)}`);
     const next: DesignLinkFile = { ...current, designSessionId: sessionId, superseded: current.superseded.includes(from) ? current.superseded : [...current.superseded, from] };
@@ -218,7 +193,7 @@ export function takeOverDesignLink(stateDir: string, from: string, sessionId: st
  * `from`, which must be its parent now. The caller writes it last, once the new chat's branched file holds its own link entry.
  */
 export function takeOverDesignParent(stateDir: string, from: string, sessionId: string): Promise<DesignLinkFile> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const current = await readDesignLink(stateDir);
     if (!current || current.parentSessionId !== from) throw new Error(`chat ${from} is no longer the main chat of the design ${path.basename(stateDir)}`);
     const next: DesignLinkFile = { ...current, parentSessionId: sessionId };
@@ -229,7 +204,7 @@ export function takeOverDesignParent(stateDir: string, from: string, sessionId: 
 
 /** A design fork's new state folder (PD-36): its link names fork `sessionId` and no parent. Refuses a design that has a link already. */
 export function createForkDesignLink(stateDir: string, sessionId: string, base: Pick<DesignLinkFile, 'designId' | 'folder' | 'title'>): Promise<DesignLinkFile> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     if (await readDesignLink(stateDir)) throw new Error(`the design ${base.designId} already has a link`);
     const link: DesignLinkFile = { schemaVersion: 1, ...base, parentSessionId: null, designSessionId: sessionId, superseded: [] };
     await writeJsonAtomic(path.join(stateDir, LINK_FILE), link);
@@ -274,7 +249,7 @@ async function writeNewBrief(stateDir: string, brief: NewBrief): Promise<DesignB
 
 /** Writes a brief's outbox record before anything delivers it. */
 export function writeBriefRecord(stateDir: string, brief: NewBrief): Promise<DesignBriefRecord> {
-  return withDesignStateLock(stateDir, () => writeNewBrief(stateDir, brief));
+  return withFolderLock(stateDir, () => writeNewBrief(stateDir, brief));
 }
 
 /**
@@ -282,7 +257,7 @@ export function writeBriefRecord(stateDir: string, brief: NewBrief): Promise<Des
  * never addressed to a chat a takeover just superseded (PD-36). Undefined, writing nothing, when no chat holds the link.
  */
 export function writeBriefToCurrentChat(stateDir: string, brief: Omit<NewBrief, 'designSessionId'>): Promise<DesignBriefRecord | undefined> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const designSessionId = (await readDesignLink(stateDir))?.designSessionId ?? null;
     if (designSessionId === null) return undefined;
     return writeNewBrief(stateDir, { ...brief, designSessionId });
@@ -320,29 +295,44 @@ function versionRecordOf(value: unknown): DesignVersionRecord | undefined {
   if (!isRecord(value) || value['schemaVersion'] !== 1) return undefined;
   const v = value as Record<string, unknown>;
   if (typeof v['version'] !== 'number' || !Number.isInteger(v['version']) || v['version'] < 1) return undefined;
-  if (!isSessionId(v['designId']) || typeof v['title'] !== 'string' || typeof v['sessionId'] !== 'string' || typeof v['toolCallId'] !== 'string') return undefined;
+  if (!isFolderId(v['designId']) || typeof v['title'] !== 'string' || typeof v['sessionId'] !== 'string' || typeof v['toolCallId'] !== 'string') return undefined;
   if (typeof v['contentHash'] !== 'string' || typeof v['summary'] !== 'string' || typeof v['finishedAt'] !== 'string') return undefined;
   if (!Array.isArray(v['decisions']) || !isStringList(v['screens']) || !Array.isArray(v['journeys']) || !isStringList(v['changedSinceLast'])) return undefined;
   const check = v['check'];
   if (!isRecord(check) || check['errors'] !== 0 || !Array.isArray(check['warnings'])) return undefined;
+  if (v['files'] !== undefined && !isFileMap(v['files'])) return undefined;
   return value as unknown as DesignVersionRecord;
 }
 
-/** The highest version number recorded, 0 when none is. */
-async function latestVersionNumber(stateDir: string): Promise<number> {
+/** A version file's record: a SHA-256 and a byte count a version may hold. */
+export const isVersionFile = (value: unknown): value is DesignVersionFile => isRecord(value) && isSha256(value['sha256'])
+  && typeof value['bytes'] === 'number' && Number.isSafeInteger(value['bytes']) && value['bytes'] >= 0 && value['bytes'] <= MAX_SERVED_FILE_BYTES;
+
+const isFileMap = (value: unknown): value is Record<string, DesignVersionFile> => isRecord(value) && !Array.isArray(value) && Object.values(value).every(isVersionFile);
+
+/** The content store of the design's versions, `versions/objects/`. */
+export function versionObjects(stateDir: string): ContentStore {
+  return contentStore(path.join(stateDir, VERSIONS_DIR, OBJECTS_DIR));
+}
+
+/** Every version number recorded, ascending. */
+export async function versionNumbers(stateDir: string): Promise<number[]> {
   let names: string[];
   try {
     names = await fs.readdir(path.join(stateDir, VERSIONS_DIR));
   } catch (err) {
-    if (missing(err)) return 0;
+    if (missing(err)) return [];
     throw err;
   }
-  let latest = 0;
-  for (const name of names) {
+  return names.flatMap((name) => {
     const match = VERSION_FILE.exec(name);
-    if (match) latest = Math.max(latest, Number(match[1]));
-  }
-  return latest;
+    return match ? [Number(match[1])] : [];
+  }).sort((a, b) => a - b);
+}
+
+/** The highest version number recorded, 0 when none is. */
+async function latestVersionNumber(stateDir: string): Promise<number> {
+  return (await versionNumbers(stateDir)).at(-1) ?? 0;
 }
 
 /** The version record `version`; throws for one that is missing or does not parse. */
@@ -455,7 +445,7 @@ export function probeDesignVersion(
   contentHash: string,
   decisions: readonly DesignResultDecision[],
 ): Promise<DesignVersionProbe> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const previous = await writableLatest(stateDir, chat);
     // whatever scheme its render hashes have, or none: DesignParity judges such a record by this same content hash
     if (previous && previous.contentHash === contentHash && sameDecisions(previous.decisions, decisions)) return { kind: 'reuse', record: previous };
@@ -463,22 +453,51 @@ export function probeDesignVersion(
   });
 }
 
+/** The folder as a version keeps it: its content hash, and each file once its bytes are in the version store. */
+export interface DesignVersionFiles {
+  readonly contentHash: string;
+  readonly files: Readonly<Record<string, DesignVersionFile>>;
+}
+
+/** Removes every object no version record names; removes none while a record does not read. The caller holds the lock. */
+async function sweepVersionObjects(stateDir: string): Promise<void> {
+  const keep = new Set<string>();
+  for (const version of await versionNumbers(stateDir)) {
+    let record: DesignVersionRecord;
+    try {
+      record = await readVersionRecord(stateDir, version);
+    } catch (err) {
+      log('[design-state] v%d of %s does not read, so no version object is removed: %s', version, stateDir, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    for (const file of Object.values(record.files ?? {})) keep.add(file.sha256);
+  }
+  await versionObjects(stateDir).sweep(keep);
+}
+
 /**
- * Stamps the new version `probe` found, numbered after it and written under the lock so two finishes never share one. Refuses,
- * writing nothing, when `chat` is no longer the design chat or when another version or `currentContentHash` moved since the probe.
+ * Stamps the new version `probe` found, numbered after it and written under the lock so two finishes never share one. `storeFiles`
+ * puts the folder's files into the version store before the record that names them is written. Refuses, writing no record, when
+ * `chat` is no longer the design chat or when another version or the folder's content moved since the probe; a refusal after
+ * the store removes the objects no record names.
  */
 export function commitDesignVersion(
   stateDir: string,
   chat: DesignWriter,
   probe: Extract<DesignVersionProbe, { kind: 'new' }>,
-  currentContentHash: () => Promise<string>,
+  storeFiles: (store: ContentStore) => Promise<DesignVersionFiles>,
   build: (version: number, previous: DesignVersionRecord | undefined) => DesignVersionRecord,
 ): Promise<DesignVersionRecord> {
-  return withDesignStateLock(stateDir, async () => {
+  return withFolderLock(stateDir, async () => {
     const latest = await writableLatest(stateDir, chat);
-    if (latest?.version !== probe.previous?.version || (await currentContentHash()) !== probe.contentHash) throw new Error(DESIGN_MOVED_FINISH);
-    if (!chat.stillCurrent()) throw new Error(DESIGN_SUPERSEDED_FINISH);
-    const record = build((latest?.version ?? 0) + 1, latest);
+    if (latest?.version !== probe.previous?.version) throw new Error(DESIGN_MOVED_FINISH);
+    const stored = await storeFiles(versionObjects(stateDir));
+    const refusal = stored.contentHash !== probe.contentHash ? DESIGN_MOVED_FINISH : chat.stillCurrent() ? undefined : DESIGN_SUPERSEDED_FINISH;
+    if (refusal !== undefined) {
+      await sweepVersionObjects(stateDir);
+      throw new Error(refusal);
+    }
+    const record: DesignVersionRecord = { ...build((latest?.version ?? 0) + 1, latest), files: stored.files };
     await writeJsonAtomic(path.join(stateDir, VERSIONS_DIR, `v${record.version}.json`), record);
     return record;
   });

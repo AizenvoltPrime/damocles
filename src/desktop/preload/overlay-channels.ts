@@ -37,6 +37,8 @@ import type { ProjectLook } from '../../shared/themes/project-looks';
 import type { ThemeExportFontBytes, ThemeExportPlan, ThemeInstallClashChoice, ThemeInstalled, ThemeInstallPreview, ThemeInstallProgress } from '../../shared/themes/install';
 import type { FlowStart, ForkDialog, ForkState, PublishDialog, PublishOwnersAnswer, PublishState, PublishVisibility } from '../../shared/forge/publish';
 import type { BranchNameCheck, ProtectedBranchDialog, ProtectedPushState } from '../../shared/forge/protected-push';
+import type { ArtifactHistory, ArtifactPruneResult, ArtifactRestoreResult } from '../../shared/types/artifacts';
+import type { ArtifactBundleSummary, DesignBundleSummary, NewerBundleSummary } from '../../shared/types/bundles';
 
 export const OVERLAY_CHANNELS = {
   // renderer → main, invoke
@@ -154,6 +156,13 @@ export const OVERLAY_CHANNELS = {
   // {} → readonly ChatsContinueWorktree[], every live chat worktree of the open newChatMenu request's project that a new chat
   // can continue in, most recently used first; empty when untrusted; answers closed unless one is open
   continueWorktrees: 'damocles:overlay:continue-worktrees',
+  // The version history popover of the open artifactHistory request; each answers closed unless one of the call's tabId is open
+  // { tabId } → ArtifactHistoryView | undefined (undefined: the tab's core cannot read the artifact)
+  artifactHistory: 'damocles:overlay:artifact:history',
+  // { tabId, version } → ArtifactRestoreResult
+  artifactRestore: 'damocles:overlay:artifact:restore',
+  // { tabId, olderThan } → ArtifactPruneResult
+  artifactPrune: 'damocles:overlay:artifact:prune',
   // {} → { message } | null from the Background model (D24) for the open mergeMessage dialog's worktree; answers closed unless
   // one is open, and null when no message came (main told the user why)
   worktreeGenerateMessage: 'damocles:overlay:worktree:generate-message',
@@ -900,6 +909,7 @@ export const MAX_PROMPT_ANSWER_LENGTH = 4096;
 
 // Lucide names a request may carry; main rejects a request naming any other icon.
 export const OVERLAY_ICONS = [
+  'app-window',
   'archive',
   'archive-restore',
   'arrow-down-to-line',
@@ -956,6 +966,7 @@ export const OVERLAY_ICONS = [
   'hash',
   'history',
   'key-round',
+  'layout-grid',
   'list',
   'list-filter',
   'list-tree',
@@ -966,6 +977,7 @@ export const OVERLAY_ICONS = [
   'palette',
   'panel-bottom',
   'panel-right',
+  'paperclip',
   'pencil',
   'pencil-line',
   'plus',
@@ -1118,6 +1130,16 @@ export interface OverlayRefPickerRef {
 // What the Graph shows: Auto, All, or 1 to MAX_SCM_HISTORY_REFS full refnames.
 export type OverlayRefChoice = 'auto' | 'all' | readonly string[];
 
+// uncheckedNote shows under the lines while the box is unchecked.
+export interface ConfirmOption {
+  readonly label: string;
+  readonly checkedConfirmLabel: string;
+  readonly lines: readonly string[];
+  readonly uncheckedNote: string;
+}
+// Lines one confirm option lists.
+export const MAX_CONFIRM_OPTION_LINES = 20;
+
 // Labels are localized by the sender.
 export type OverlayRequest =
   | {
@@ -1137,11 +1159,13 @@ export type OverlayRequest =
       readonly message: string;
       // running: the warning is about work in progress, marked with a spinner
       readonly warning?: { readonly text: string; readonly running: boolean };
-      // a labelled box under the message, e.g. "Session:" and the chat title
+      // a labelled box under the message, e.g. "Chat" and the chat title
       readonly detail?: { readonly label: string; readonly text: string };
       readonly confirmLabel: string;
       readonly cancelLabel: string;
       readonly danger: boolean;
+      // a checkbox, unchecked at first, over a list of lines; checked, the confirm button reads checkedConfirmLabel
+      readonly option?: ConfirmOption;
     }
   | {
       readonly kind: 'tagPicker';
@@ -1278,6 +1302,17 @@ export type OverlayRequest =
   // The CI chip's job list, end-aligned to the chip; it reads the repository's CI through FORGE_CHANNELS.ciStatus and
   // follows forgeCiChanged. It answers only dismissed.
   | { readonly kind: 'pipeline'; readonly repoId: string; readonly anchor: OverlayRect }
+  // An artifact tab's version history, hung from its version pill; it reads and acts through the artifact* channels with
+  // tabId, which main maps to the tab's chat and artifact. It answers only dismissed.
+  | { readonly kind: 'artifactHistory'; readonly tabId: string; readonly anchor: OverlayRect }
+  // An artifact's export dialog (only main asks it, main/artifacts/bundle-overlays.ts); stateBytes: the saved state's size,
+  // absent while main does not know it
+  | { readonly kind: 'artifactExport'; readonly title: string; readonly version?: number; readonly stateBytes?: number }
+  // A bundle file's import summary for the chat titled chatTitle (only main asks it); file: the file's absolute path, shown only
+  | { readonly kind: 'bundleImport'; readonly file: string; readonly chatTitle: string; readonly summary: BundleImportView }
+  // A design's export dialog (only main asks it, main/artifacts/bundle-overlays.ts): versions ascending, latest last, at least
+  // one exportable
+  | { readonly kind: 'designExport'; readonly title: string; readonly versions: readonly DesignExportVersion[] }
   // Clone from Your Repositories: one section per account through FORGE_CHANNELS.clone*, and a pasted address's row; the
   // overlay passes row keys and pasted text back and never sees a clone address. It answers only dismissed; recursive is the
   // Clone (Recursive) that opened it, which main keeps.
@@ -1610,8 +1645,15 @@ export type OverlayAnswer =
   | { readonly kind: 'dismissed' }
   // the clone picker's "Open Git hosting settings": main opens Settings › Models & accounts › Git hosting once the picker closed
   | { readonly kind: 'cloneFromAccount'; readonly openAccounts: true }
+  // includeState only with the bundle format; Cancel, Escape and the scrim answer dismissed
+  | { readonly kind: 'artifactExport'; readonly format: ArtifactExportDialogFormat; readonly includeState: boolean }
+  // import only for an artifact or design summary, chooseAnother only for a newer or bad bundle; Cancel, Escape and the scrim answer dismissed
+  | { readonly kind: 'bundleImport'; readonly choice: 'import' | 'chooseAnother' }
+  // version: one the request offered as exportable; Cancel, Escape and the scrim answer dismissed
+  | { readonly kind: 'designExport'; readonly version: number; readonly includeReferences: boolean }
   | { readonly kind: 'menu'; readonly itemId: string }
-  | { readonly kind: 'confirm'; readonly confirmed: boolean }
+  // checked: the option's box, present exactly when the request has an option
+  | { readonly kind: 'confirm'; readonly confirmed: boolean; readonly checked?: boolean }
   // null removes the tag
   | { readonly kind: 'tagPicker'; readonly tag: string | null }
   // the Graph's ref choice; an empty selection is 'auto'
@@ -1688,6 +1730,38 @@ export type WorktreeDialogAnswer =
  * still ask in, so main answers it as a value; malformed input and real failures still reject.
  */
 export type PopupAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: 'closed' };
+
+// An artifact tab's version history; host: the remote host's name, absent for this computer
+export type ArtifactHistoryView = ArtifactHistory & { readonly host?: string };
+
+// What the export dialog offers; PDF and PNG are main's renders, the others core's (ArtifactExportFormat in shared/types/bundles.ts).
+export const ARTIFACT_EXPORT_DIALOG_FORMATS = ['bundle', 'html', 'pdf', 'png'] as const;
+export type ArtifactExportDialogFormat = (typeof ARTIFACT_EXPORT_DIALOG_FORMATS)[number];
+
+// What the import summary shows: core's summary, a bad bundle's cause as main rendered it.
+export type BundleImportView = ArtifactBundleSummary | DesignBundleSummary | NewerBundleSummary | { readonly kind: 'bad'; readonly cause: string };
+
+// The most versions a design export dialog lists and a design import summary's history carries.
+export const MAX_DESIGN_EXPORT_VERSIONS = 4096;
+
+// A version in the design export dialog: an exportable one with its files' bytes and referencesSize, references and feedback,
+// what opting into its references and markup feedback adds; or one with the reason main rendered.
+export type DesignExportVersion =
+  | {
+      readonly version: number;
+      readonly finishedAt: number;
+      readonly size: number;
+      readonly decisions: number;
+      readonly screens: number;
+      readonly referencesSize: number;
+      readonly references: number;
+      readonly feedback: number;
+    }
+  | { readonly version: number; readonly finishedAt: number; readonly unavailable: string };
+
+// An artifact tab's id as main's ArtifactTabs makes it: `artifact-` and a randomUUID.
+const ARTIFACT_TAB_ID = /^artifact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const isArtifactTabId = (value: unknown): value is string => typeof value === 'string' && ARTIFACT_TAB_ID.test(value);
 
 export type QuickOpenMode = 'files' | 'commands';
 
@@ -2436,6 +2510,10 @@ export interface DamoclesOverlayApi {
   forgeOpenOnServer(repoId: string, target: CiTarget): Promise<PopupAnswer<string | null>>;
   // returns the unsubscribe
   onForgeCiChanged(listener: (changed: CiChanged) => void): () => void;
+  // the version history popover's artifact tab; each answers closed unless an artifactHistory request of tabId is open
+  artifactHistory(tabId: string): Promise<PopupAnswer<ArtifactHistoryView | undefined>>;
+  artifactRestore(tabId: string, version: number): Promise<PopupAnswer<ArtifactRestoreResult>>;
+  artifactPrune(tabId: string, olderThan: number): Promise<PopupAnswer<ArtifactPruneResult>>;
   // the clone picker (FORGE_CHANNELS.clone*); each answers closed unless it is open
   forgeCloneAccounts(): Promise<PopupAnswer<CloneAccountsView>>;
   // requestId: the overlay's own counter, echoed back so it drops an answer to an older query

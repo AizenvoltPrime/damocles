@@ -35,6 +35,8 @@ export interface OpenAIStub {
   readonly replies: StubReply[];
   /** Replies consumed in order by the sub-calls whose one output tool has the key's name; others get the echo. */
   readonly subCallReplies: Map<string, StubReply[]>;
+  /** Asked first for each agent turn's reply, with its request; undefined falls back to `replies`. Answers concurrent agents by content. */
+  route: ((request: RecordedRequest) => StubReply | undefined) | undefined;
   close(): Promise<void>;
 }
 
@@ -120,6 +122,7 @@ export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<
   const requests: RecordedRequest[] = [];
   const replies: StubReply[] = [];
   const subCallReplies = new Map<string, StubReply[]>();
+  let route: OpenAIStub['route'];
 
   const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const parts: Buffer[] = [];
@@ -135,7 +138,8 @@ export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<
           malformed = true;
         }
       }
-      requests.push({ method: req.method ?? '', url: req.url ?? '', host: req.headers.host, authorization: req.headers.authorization, body });
+      const recorded: RecordedRequest = { method: req.method ?? '', url: req.url ?? '', host: req.headers.host, authorization: req.headers.authorization, body };
+      requests.push(recorded);
       // A throw here is outside any test's reach and would crash the worker.
       if (malformed) {
         res.writeHead(400, { 'content-type': 'application/json' });
@@ -192,7 +196,7 @@ export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<
       // A sub-call (runStructuredCompletion: the title, memory extraction) offers only its output tool and fires on its own timers.
       const subCall = params.tools?.length === 1;
       const outputTool = subCall ? params.tools?.[0]?.function?.name : undefined;
-      const reply = (subCall ? (outputTool === undefined ? undefined : subCallReplies.get(outputTool)?.shift()) : replies.shift()) ?? { chunks: ['Echo: ', lastUserText(params.messages ?? [])] };
+      const reply = (subCall ? (outputTool === undefined ? undefined : subCallReplies.get(outputTool)?.shift()) : route?.(recorded) ?? replies.shift()) ?? { chunks: ['Echo: ', lastUserText(params.messages ?? [])] };
       streamReply(res, reply, params.stream_options?.include_usage === true).catch((err: unknown) => {
         res.destroy(err instanceof Error ? err : new Error(String(err)));
       });
@@ -210,6 +214,8 @@ export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<
     requests,
     replies,
     subCallReplies,
+    get route() { return route; },
+    set route(next) { route = next; },
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

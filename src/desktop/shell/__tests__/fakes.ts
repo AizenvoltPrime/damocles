@@ -15,10 +15,11 @@ import type { AuthorAvatars, ContainingChange, HistoryAuthor, HistoryForgeContex
 import type { FlowStart, ForkState, PublishOwnersAnswer, PublishState } from '../../../shared/forge/publish';
 import type { BranchNameCheck, ProtectedPushState } from '../../../shared/forge/protected-push';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
+import type { ArtifactDeleteResult, ArtifactList, ArtifactPruneResult, ArtifactRestoreResult, SessionArtifactsSummary } from '../../../shared/types/artifacts';
 import { BUILTIN_THEME } from '../../../shared/themes/builtin';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../../../shared/themes/install';
-import type { OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
+import type { ArtifactHistoryView, OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
 
 /** What a page root provides the components a test mounts without it: its characters, none shown. */
 export const PAGE_PROVIDE = { [PAGE_CHARACTERS as symbol]: createPageCharacters().characters };
@@ -524,6 +525,20 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     reportDesignPreviewBounds: vi.fn(),
     htmlPreviewAction: vi.fn(async () => {}),
     reportHtmlPreviewBounds: vi.fn(),
+    artifactAction: vi.fn(async () => {}),
+    reportArtifactBounds: vi.fn(),
+    artifactLastFrame: vi.fn(async (): Promise<string | null> => null),
+    artifactGalleryList: vi.fn(async (): Promise<ArtifactList | 'noChat' | 'updateServer'> => 'noChat'),
+    artifactGalleryThumbnail: vi.fn(async (): Promise<string | undefined> => undefined),
+    artifactGalleryOpen: vi.fn(async () => {}),
+    artifactGalleryAttach: vi.fn(async () => {}),
+    artifactGalleryDelete: vi.fn(async (): Promise<ArtifactDeleteResult> => 'deleted'),
+    artifactGalleryExport: vi.fn(async () => {}),
+    artifactGalleryImport: vi.fn(async () => {}),
+    artifactGalleryImportFile: vi.fn(async () => {}),
+    onArtifactGalleryChanged: vi.fn(() => () => {}),
+    chatArtifacts: vi.fn(async (): Promise<SessionArtifactsSummary | undefined> => undefined),
+    exportDesign: vi.fn(async () => {}),
     focusPage: vi.fn(async () => true),
     onDesignReplay: vi.fn(designReplay.listen),
     designFreeze: vi.fn(async () => { throw new Error('no freeze scripted'); }),
@@ -925,6 +940,10 @@ export function fakeOverlayApi(): FakeOverlayApi {
     forgeClonePaste: vi.fn(async () => opened<ClonePasteAnswer>({ row: null })),
     forgeCloneStart: vi.fn(async () => opened<CloneStartAnswer>({ kind: 'started' })),
     onForgeCiChanged: vi.fn(forgeCiChanged.listen),
+    // a test sets each answer with mockResolvedValue; absent, the artifact has no history
+    artifactHistory: vi.fn(async () => opened<ArtifactHistoryView | undefined>(undefined)),
+    artifactRestore: vi.fn(async () => opened<ArtifactRestoreResult>('missing')),
+    artifactPrune: vi.fn(async () => opened<ArtifactPruneResult>('missing')),
     pipelines,
     forgeCiChanged: forgeCiChanged.emit,
     forgePublishSubmit: vi.fn(async () => opened<FlowStart>('started')),

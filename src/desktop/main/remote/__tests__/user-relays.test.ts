@@ -172,6 +172,10 @@ describe('relayedUserSettingKeys', () => {
   it("relays the theme tools' switch, which a remote core reads as this computer's before it reaches the theme tools", () => {
     expect(relayedUserSettingKeys(contributed)).toContain('damocles.desktop.themes.agentTools');
   });
+
+  it('relays the artifacts switch, so a remote core refuses artifact writes while this computer has artifacts off', () => {
+    expect(relayedUserSettingKeys(contributed)).toContain('damocles.desktop.artifacts.enabled');
+  });
 });
 
 describe('UserRelays', () => {

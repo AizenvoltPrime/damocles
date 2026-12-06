@@ -13,13 +13,14 @@ import {
   deliveredBriefs,
   MAX_DECISION_FIELD_CHARS,
   MAX_DECISION_REFS,
+  isDecisionId,
   nextDecisionId,
   subagentAnswerEntryData,
   userAuthoredQuoted,
   type DesignDecisionRecord,
 } from './design-entries';
 import { rewriteDecisions } from './design-files';
-import { withDesignWrite } from './design-writes';
+import { withFolderWrite } from '../page-folders';
 import { log } from '../logger';
 import { markupSourceRefusal } from './markup';
 import { referenceSourceRefusal } from './references';
@@ -78,12 +79,14 @@ export async function recordDesignDecision(ledger: DecisionLedger, admit: Decisi
   let draft = await admit(seen, seen);
   for (;;) {
     const known = new Set(seen.map((decision) => decision.id));
-    const landed = await withDesignWrite(ledger.folder, async (): Promise<{ record: DesignDecisionRecord } | { all: DesignDecisionRecord[]; added: DesignDecisionRecord[] }> => {
+    const landed = await withFolderWrite(ledger.folder, async (): Promise<{ record: DesignDecisionRecord } | { all: DesignDecisionRecord[]; added: DesignDecisionRecord[] }> => {
       const all = decisionsOnBranch(ledger.branch());
       const added = all.filter((decision) => !known.has(decision.id));
       if (added.length > 0) return { all, added };
       await ledger.ensureCurrent();
-      const record: DesignDecisionRecord = { ...draft, id: nextDecisionId(all) };
+      const id = nextDecisionId(all);
+      if (!isDecisionId(id)) throw new DecisionRefusedError('This design has numbered its decisions up to D999999, so no decision id is left and nothing was recorded.');
+      const record: DesignDecisionRecord = { ...draft, id };
       ledger.append(DAMOCLES_DESIGN_DECISION, decisionEntryData(record));
       await rewriteOrReport(ledger);
       return { record };
@@ -105,7 +108,7 @@ async function rewriteOrReport(ledger: DecisionLedger): Promise<void> {
 
 /** Records FinishDesign's later check of decision `id` in the folder's write lane: checked now, with a question decision's flags. */
 export function recordDecisionCheck(ledger: DecisionLedger, id: string, conflicts: readonly DesignDecisionConflict[]): Promise<void> {
-  return withDesignWrite(ledger.folder, async () => {
+  return withFolderWrite(ledger.folder, async () => {
     await ledger.ensureCurrent();
     ledger.append(DAMOCLES_DESIGN_DECISION_CHECK, decisionCheckEntryData(id, conflicts));
     await rewriteOrReport(ledger);
@@ -114,7 +117,7 @@ export function recordDecisionCheck(ledger: DecisionLedger, id: string, conflict
 
 /** Records what the user typed answering a subagent's question on the design chat's branch, so RecordDecision can quote it. */
 function recordSubagentAnswer(ledger: DecisionLedger, data: Record<string, unknown>): Promise<void> {
-  return withDesignWrite(ledger.folder, async () => {
+  return withFolderWrite(ledger.folder, async () => {
     await ledger.ensureCurrent();
     ledger.append(DAMOCLES_DESIGN_SUBAGENT_ANSWER, data);
   });

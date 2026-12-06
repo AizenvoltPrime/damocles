@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import type { DamoclesShellApi, ShellChat, ShellChatList } from '../../preload/shell-channels';
+import type { OverlayAnswer } from '../../preload/overlay-channels';
 import ChatsSection from '../components/ChatsSection.vue';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, chat, fakeShellApi } from './fakes';
@@ -160,6 +161,57 @@ describe('a design chat in the sidebar', () => {
     expect(row.classes()).toContain('d-row-arrive');
     await row.trigger('animationend');
     expect(wrapper.get('[data-chat-id="design"]').classes()).not.toContain('d-row-arrive');
+  });
+
+  it('hangs its menu from an Actions button, which offers Export design… only once a version is finished', async () => {
+    const api = fakeShellApi([{ ...DESIGN, status: 'idle', design: { parentId: 'parent', finishedVersion: 4 } }, PARENT]);
+    const wrapper = mountChats(api);
+    await flushPromises();
+
+    const actions = wrapper.get('[data-chat-id="design"] [data-testid="chat-action-menu"]');
+    expect(actions.element.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(actions.attributes('aria-haspopup')).toBe('menu');
+    expect(actions.attributes('aria-expanded')).toBe('false');
+    expect(wrapper.find('[data-chat-id="parent"] [data-testid="chat-action-menu"]').exists()).toBe(false);
+
+    api.answerNext({ kind: 'menu', itemId: 'exportDesign' });
+    await actions.trigger('click');
+    const menu = api.overlayRequests.at(-1)!;
+    expect(menu.kind === 'menu' && menu.label).toBe('Actions for Design · Contacts');
+    const items = menu.kind === 'menu' ? menu.items.flatMap((item) => (item.kind === 'item' ? [item.label] : [])) : [];
+    expect(items).toContain('Export design…');
+    await flushPromises();
+    expect(api.exportDesign).toHaveBeenCalledExactlyOnceWith('design');
+  });
+
+  it('keeps its Actions button shown and expanded while the menu is open', async () => {
+    let close: (answer: OverlayAnswer) => void = () => undefined;
+    const api = fakeShellApi([{ ...DESIGN, status: 'idle', design: { parentId: 'parent', finishedVersion: 4 } }, PARENT], {
+      requestOverlay: vi.fn(() => new Promise<OverlayAnswer>((resolve) => { close = resolve; })),
+    });
+    const wrapper = mountChats(api);
+    await flushPromises();
+
+    await wrapper.get('[data-chat-id="design"] [data-testid="chat-action-menu"]').trigger('click');
+    const actions = wrapper.get('[data-chat-id="design"] [data-testid="chat-action-menu"]');
+    expect(actions.attributes('aria-expanded')).toBe('true');
+    expect(actions.element.parentElement!.classList).toContain('flex');
+    close({ kind: 'dismissed' });
+    await flushPromises();
+    expect(wrapper.get('[data-chat-id="design"] [data-testid="chat-action-menu"]').attributes('aria-expanded')).toBe('false');
+  });
+
+  it('offers no Export design… for a design chat with no finished version, nor for a plain chat', async () => {
+    const api = fakeShellApi([{ ...DESIGN, status: 'idle' }, PARENT]);
+    const wrapper = mountChats(api);
+    await flushPromises();
+
+    await wrapper.get('[data-chat-id="design"] [data-testid="chat-action-menu"]').trigger('click');
+    await wrapper.get('[data-chat-id="parent"]').trigger('contextmenu');
+    const labels = api.overlayRequests.map((request) => (request.kind === 'menu' ? request.items.flatMap((item) => (item.kind === 'item' ? [item.label] : [])) : []));
+    expect(labels).toHaveLength(2);
+    for (const items of labels) expect(items).not.toContain('Export design…');
+    expect(api.exportDesign).not.toHaveBeenCalled();
   });
 
   it('never slides in later a design chat that arrived while its row was not rendered', async () => {

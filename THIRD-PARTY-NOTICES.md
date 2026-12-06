@@ -211,6 +211,26 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## axe-core
+
+The desktop app's main bundle (`dist/desktop/main.js`) carries axe-core 4.14.0 unmodified, with its own copyright notice kept in place, and the design renderer process runs it in an isolated world of an artifact page to find accessibility problems after an agent's turn (`src/desktop/main/design/design-runner.ts`). Its Source Code Form is available from the source below and from the npm package `axe-core@4.14.0`.
+
+- **Source**: https://github.com/dequelabs/axe-core
+- **License**: MPL-2.0 (https://mozilla.org/MPL/2.0/)
+
+```
+axe v4.14.0
+Copyright (c) 2015 - 2026 Deque Systems, Inc.
+
+Your use of this Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+This entire copyright notice must appear in every copy of this file you
+distribute or in any file that contains substantial portions of this source
+code.
+```
+
 ## jsonc-parser
 
 Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) bundles jsonc-parser 3.3.1 to read VS Code color themes written as JSON with comments (`src/core/themes/vscode-import.ts`) and `models.json` (`src/core/pi-session/user-models/`). It reads no file itself.

@@ -17,6 +17,7 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { log } from '../../logger';
 import { runPermissionGate, gateErrorFallback, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
+import { ownDefinition, ownedByDamocles, registryOfSession } from '../tool-identity';
 import { mapPiToolName, normalizeToolInput } from '../tool-normalization';
 import {
   buildHookCommon,
@@ -228,7 +229,7 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
     if (ctx.deferrableToolNames.length > 0) {
       try {
         pi.registerTool(
-          createToolSearchTool(buildSubagentActivationPort(pi, ctx.deferrableToolNames, ctx.mcpDescriptions, ctx.directMcpGroups, () => ctx.designScope?.() !== undefined, ctx.deferredInert, ctx.deferredExcluded)),
+          ownDefinition(createToolSearchTool(buildSubagentActivationPort(pi, ctx.deferrableToolNames, ctx.mcpDescriptions, ctx.directMcpGroups, () => ctx.designScope?.() !== undefined, ctx.deferredInert, ctx.deferredExcluded))),
         );
       } catch (err) {
         log('[SubagentExtension] ToolSearch registration failed: %O', err);
@@ -240,8 +241,11 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
         ctx.hooks && ctx.hooks.config.hasEntries('tool_call')
           ? buildSubagentPreToolUseGate(ctx.hooks, hookCtx, preToolUseContextStash)
           : undefined;
+      // `ExtensionAPI` exposes no tool definitions, so they are read from the session `createSubagentSession` bound
+      const registry = registryOfSession(hookCtx.sessionManager);
+      const gate: SubagentGateContext = { ...ctx, ownTool: (name) => ownedByDamocles(registry, name) };
       try {
-        return await runPermissionGate(event, ctx, hookCtx.signal, ctx.parentToolUseId, preToolUse, { id: hookCtx.sessionManager.getSessionId(), recordsTerminated: true });
+        return await runPermissionGate(event, gate, hookCtx.signal, ctx.parentToolUseId, preToolUse, { id: hookCtx.sessionManager.getSessionId(), recordsTerminated: true });
       } catch (err) {
         log('[SubagentExtension] permission gate threw for %s: %O', event.toolName, err);
         return gateErrorFallback();

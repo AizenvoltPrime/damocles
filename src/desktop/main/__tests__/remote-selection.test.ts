@@ -9,6 +9,7 @@ interface FakeCore {
   isReady(): boolean;
   hasEnded(): boolean;
   dispose(): Promise<void>;
+  readonly reaped: Promise<void>;
   ended?: boolean;
 }
 
@@ -37,7 +38,7 @@ function desktop(opened?: Promise<void>, launching = false) {
   const shown: Array<readonly [string, boolean]> = [];
   const host: CoreHost<FakeCore> = new CoreHost<FakeCore>({
     start: () => {
-      const core: FakeCore = { authority: 'loopback', ready: Promise.resolve(), isReady: () => !core.ended, hasEnded: () => core.ended === true, dispose: async () => undefined };
+      const core: FakeCore = { authority: 'loopback', ready: Promise.resolve(), isReady: () => !core.ended, hasEnded: () => core.ended === true, dispose: async () => undefined, reaped: Promise.resolve() };
       return core;
     },
     openTabs: async () => {

@@ -11,9 +11,11 @@ import type { OpenFolder } from '../../platform/workspace-folders';
 import { createCoreEndpoint, processActor, type CoreEndpoint, type CoreTransport, type MainEndpoint } from '../core-protocol';
 import { MAX_ITEMS } from '../core-protocol/messages';
 import { CLIENT_FEATURE_MISSING, CLIENT_MODELS_FEATURE, CREDENTIAL_CLIENT_ABSENT } from '../../shared/remote-user';
-import { USER_FORGE_FEATURE } from '../../shared/forge/tools';
+import { USER_FORGE_FEATURE, USER_FORGE_PAGE_FEATURE } from '../../shared/forge/tools';
 import { THEMES_FEATURE } from '../../shared/themes/relay';
 import { WINDOWS_LINKS_FEATURE } from '../../shared/windows-links';
+import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_FEATURE, ARTIFACTS_GALLERY_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE, ARTIFACTS_VERSIONS_FEATURE } from '../../shared/types/artifacts';
+import { ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACTS_CHECK_FEATURE, ARTIFACTS_STATE_SNAPSHOT_FEATURE } from '../../shared/artifact-check';
 import type { PendingKind } from '../../core/pi-session/session-state';
 import { DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_RENDER_CLIENT_ABSENT, DESIGN_RENDER_PREDATES } from '../../shared/design-render';
 import { journeyNeedsScrollFeature } from '../../shared/design-journey';
@@ -54,10 +56,16 @@ export interface NoClientContext {
  * CLIENT_FEATURE_MISSING. A client-side route's needs may be read from the request, for params an older client's parser refuses.
  * A pinnedClient route's absent replaces CREDENTIAL_CLIENT_ABSENT as its refusal, and with waitsLost a request for a client
  * inside its reconnection grace waits until it resumes, attaches again or its connection closes, instead of refusing at once;
- * quiet logs nothing for a request that reaches the client, which a streamed reply sends hundreds of.
+ * quiet logs nothing for a request that reaches the client, which a streamed reply sends hundreds of. A client-side route's
+ * sent gives the params as the chosen client gets them, from the features its attach listed.
  */
 export type CoreRequestRoute<M extends keyof CoreRequests> =
-  | { readonly to: 'client' | 'workClient' | 'issuingClient' | 'viewClient' | 'chatClient'; readonly noClient: (params: Params<CoreRequests, M>, context: NoClientContext) => Result<CoreRequests, M> | Promise<Result<CoreRequests, M>>; readonly needs?: string | ((params: Params<CoreRequests, M>) => string | undefined) }
+  | {
+    readonly to: 'client' | 'workClient' | 'issuingClient' | 'viewClient' | 'chatClient';
+    readonly noClient: (params: Params<CoreRequests, M>, context: NoClientContext) => Result<CoreRequests, M> | Promise<Result<CoreRequests, M>>;
+    readonly needs?: string | ((params: Params<CoreRequests, M>) => string | undefined);
+    readonly sent?: (params: Params<CoreRequests, M>, lists: (feature: string) => boolean) => Params<CoreRequests, M>;
+  }
   | { readonly to: 'daemon' }
   | { readonly to: 'pinnedClient'; readonly needs?: string; readonly absent?: string; readonly waitsLost?: true; readonly quiet?: true }
   | { readonly to: 'refused' };
@@ -86,6 +94,16 @@ const noJourneyClient = (base: string) => (params: { readonly steps: readonly Jo
 function needsOf(route: { readonly needs?: string | ((params: never) => string | undefined) }, params: unknown): string | undefined {
   return typeof route.needs === 'function' ? route.needs(params as never) : route.needs;
 }
+// core reads a skipped check, or the screenshot tool's refusal, from the text
+const noArtifactClient = (): never => {
+  throw new Error(ARTIFACT_CHECK_CLIENT_ABSENT);
+};
+// an app before the feature reads the saved state itself, so the snapshot's megabytes stay off its link
+const stateSnapshotFor = <P extends { readonly state?: unknown }>(params: P, lists: (feature: string) => boolean): P => {
+  if (params.state === undefined || lists(ARTIFACTS_STATE_SNAPSHOT_FEATURE)) return params;
+  const { state: _state, ...rest } = params;
+  return rest as P;
+};
 const noPreviewClient = (): never => {
   throw new Error(DESIGN_PREVIEW_CLIENT_ABSENT);
 };
@@ -215,6 +233,13 @@ export const CORE_REQUEST_ROUTES: { readonly [M in keyof CoreRequests]: CoreRequ
   'design.journey': { to: 'workClient', noClient: noJourneyClient('design.journey'), needs: journeyNeeds('design.journey') },
   // a replay drives the chat's own preview tab, so only a client showing the chat runs it
   'design.replayJourney': { to: 'chatClient', noClient: noJourneyClient('design.replayJourney'), needs: journeyNeeds('design.replayJourney') },
+  // a client opens the tab in its own window beside a chat it shows; with none showing it, the tab opens from the card later
+  'artifacts.openTab': { to: 'chatClient', noClient: nothing, needs: ARTIFACTS_FEATURE },
+  // the gallery opens in a client's window showing the chat; with none, the chat is told it did not open
+  'artifacts.openGallery': { to: 'chatClient', noClient: noClientFor('the chat'), needs: ARTIFACTS_GALLERY_FEATURE },
+  // a page loads in the design renderer of an app showing its chat, whose main reads it through this core's artifacts.read
+  'artifacts.check': { to: 'chatClient', noClient: noArtifactClient, needs: ARTIFACTS_CHECK_FEATURE, sent: stateSnapshotFor },
+  'artifacts.render': { to: 'chatClient', noClient: noArtifactClient, needs: ARTIFACTS_CHECK_FEATURE, sent: stateSnapshotFor },
   // the Locate… click's device alone runs the folder picker; an app whose attach did not list the feature is never asked
   'window.locateProjectFolder': { to: 'client', noClient: nothing, needs: 'projects.relocate' },
   // a daemon's core builds no theme tools, so it never sends these
@@ -271,6 +296,13 @@ export const CORE_EVENT_ROUTES: Readonly<Record<keyof CoreEvents, CoreEventRoute
   'user.modelsChanged': 'dropped',
   'ports.urlSeen': 'registry',
   'design.changed': { to: 'allClients', needs: 'design.changed' },
+  'artifacts.changed': { to: 'allClients', needs: ARTIFACTS_FEATURE },
+  'artifacts.listChanged': { to: 'allClients', needs: ARTIFACTS_GALLERY_FEATURE },
+  'artifacts.versionsChanged': { to: 'allClients', needs: ARTIFACTS_VERSIONS_FEATURE },
+  // only the main whose model call is in flight shows the prompt; every other ignores it
+  'artifacts.accessRequest': { to: 'allClients', needs: ARTIFACTS_ACTIONS_FEATURE },
+  'artifacts.accessClosed': { to: 'allClients', needs: ARTIFACTS_ACTIONS_FEATURE },
+  'artifacts.toolAccessRequest': { to: 'allClients', needs: ARTIFACTS_LIVE_DATA_FEATURE },
   // only this computer's core keeps Git hosting accounts
   'forge.chooseAccountRows': 'dropped',
   'forge.bindingsChanged': 'dropped',
@@ -394,6 +426,52 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'design.tweak': 'core',
   // the remote core opens the preview in its own design chat, which the client shows
   'design.previewScreen': 'core',
+  // core resolves the artifact itself and checks the chat panelId names may open it; leases live in the core that watches
+  'artifacts.read': 'core',
+  'artifacts.info': 'core',
+  'artifacts.thumbnailPut': 'core',
+  'artifacts.watch': 'core',
+  // the saved state lives on the chat's machine, in its core's store; main sends these only to a daemon that lists artifacts.state
+  'artifacts.stateGet': 'core',
+  'artifacts.stateSet': 'core',
+  'artifacts.stateRemove': 'core',
+  'artifacts.stateKeys': 'core',
+  'artifacts.stateClear': 'core',
+  // the gallery's listing, thumbnails, deletes and attachments: core checks the chat panelId names may open each artifact
+  'artifacts.list': 'core',
+  'artifacts.thumbnail': 'core',
+  'artifacts.delete': 'core',
+  'artifacts.attach': 'core',
+  'artifacts.ofSession': 'core',
+  // versions live beside the artifact on the chat's machine; main sends these only to a daemon that lists artifacts.versions
+  'artifacts.history': 'core',
+  'artifacts.restore': 'core',
+  'artifacts.pruneVersions': 'core',
+  'artifacts.userSaved': 'core',
+  // core decides from meta.json whether the lines go as the chat's prompt or into its composer; main sends it only to a daemon that lists artifacts.check
+  'artifacts.fixWithAgent': 'core',
+  // a page's actions run on the chat's machine's core; main sends these only to a daemon that lists artifacts.actions
+  'artifacts.sendToChat': 'core',
+  'artifacts.openFile': 'core',
+  'artifacts.model': 'core',
+  'artifacts.accessAnswer': 'core',
+  'artifacts.accessReset': 'core',
+  'artifacts.access': 'core',
+  'artifacts.toolCall': 'core',
+  // bundles are built and read by the chat's machine's core; main sends these only to a daemon that lists artifacts.bundles and bundles
+  'artifacts.exportStart': 'core',
+  'bundles.chunk': 'core',
+  'bundles.end': 'core',
+  'bundles.importStart': 'core',
+  'bundles.importChunk': 'core',
+  'bundles.importPrepare': 'core',
+  'bundles.importCommit': 'core',
+  'bundles.importCancel': 'core',
+  // main sends these only to a daemon that lists design.bundles and bundles
+  'design.versions': 'core',
+  'design.exportStart': 'core',
+  'design.importPrepare': 'core',
+  'design.importCommit': 'core',
   'scm.generateMessage': 'core',
   'scm.repo': 'core',
   'worktrees.call': 'core',
@@ -619,10 +697,10 @@ export const MIRROR_TOPIC_ROUTES: Readonly<Record<keyof MirrorTopics, 'union' | 
 };
 
 // The names of FEATURES core reads of each client (clientFeatures): what the client's attach listed of these.
-export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE, WINDOWS_LINKS_FEATURE];
+export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE, WINDOWS_LINKS_FEATURE, USER_FORGE_PAGE_FEATURE];
 
 // A prompt kind an older client's parser refuses: chat.activity names it only to a client whose attach listed its feature.
-export const PENDING_KIND_NEEDS: Readonly<Partial<Record<PendingKind, string>>> = { themeChange: THEMES_FEATURE, themeScreenshot: THEMES_FEATURE, themeInstall: THEMES_FEATURE };
+export const PENDING_KIND_NEEDS: Readonly<Partial<Record<PendingKind, string>>> = { themeChange: THEMES_FEATURE, themeScreenshot: THEMES_FEATURE, themeInstall: THEMES_FEATURE, artifactAccess: ARTIFACTS_ACTIONS_FEATURE };
 
 // daemon: the daemon sends it itself, and a client's is dropped
 export const MAIN_PANEL_OP_ROUTES: Readonly<Record<keyof MainPanelOps, 'core' | 'panelRule' | 'daemon'>> = {
@@ -882,6 +960,8 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
   const liveViewers = (viewId: string): Viewer[] => [...(viewers.get(viewId)?.values() ?? [])].filter((viewer) => live(viewer.session));
   const viewerOf = (session: Session, viewId: string): Viewer | undefined => liveViewers(viewId).find((viewer) => viewer.session === session);
   const capable = (session: Session, needs: string | undefined): boolean => needs === undefined || session.client.features?.has(needs) === true;
+  const paramsFor = (route: { readonly sent?: (params: never, lists: (feature: string) => boolean) => unknown }) => (session: Session, params: unknown): unknown =>
+    (route.sent ? route.sent(params as never, (feature) => capable(session, feature)) : params);
   // the activity as a client may parse it: a prompt kind its attach did not list leaves, and a wait on only such prompts reads running
   const activityFor = (session: Session, payload: CoreEvents['chat.activity']): CoreEvents['chat.activity'] => {
     const shown = (kind: PendingKind): boolean => capable(session, PENDING_KIND_NEEDS[kind]);
@@ -1220,6 +1300,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       }) as never);
     } else if (route.to === 'viewClient' || route.to === 'chatClient') {
       const noClient = route.noClient as (params: unknown, context: NoClientContext) => unknown;
+      const sentTo = paramsFor(route);
       serveCore(method, ((params: { viewId?: string; panelId?: string }, signal: AbortSignal) => {
         const needs = needsOf(route, params);
         const viewId = route.to === 'viewClient' ? params.viewId : chats.get(params.panelId ?? '')?.viewId;
@@ -1234,13 +1315,14 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
           log(`[core-host] ${method} for ${route.to === 'viewClient' ? `view ${params.viewId}` : `chat ${params.panelId}`}, which ${asked}${needs === undefined ? '' : ` listing ${needs}`} shows`);
           return noClient(params, noClientContext(eligible.length > 0));
         }
-        const sent = route.to === 'viewClient' ? { ...params, viewId: viewer.viewId } : params;
+        const sent = sentTo(viewer.session, route.to === 'viewClient' ? { ...params, viewId: viewer.viewId } : params);
         return (viewer.session.endpoint.request as (name: string, value: unknown, abort: AbortSignal) => Promise<unknown>)(method, sent, signal);
       }) as never);
     } else {
       const noClient = route.noClient as (params: unknown, context: NoClientContext) => unknown;
+      const sentTo = paramsFor(route);
       const ask = (session: Session, params: unknown, signal: AbortSignal): Promise<unknown> =>
-        (session.endpoint.request as (name: string, value: unknown, abort: AbortSignal) => Promise<unknown>)(method, params, signal);
+        (session.endpoint.request as (name: string, value: unknown, abort: AbortSignal) => Promise<unknown>)(method, sentTo(session, params), signal);
       serveCore(method, (async (params: unknown, signal: AbortSignal) => {
         const needs = needsOf(route, params);
         const target = route.to === 'issuingClient' ? undefined : routeTarget();

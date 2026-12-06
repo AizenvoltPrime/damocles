@@ -147,6 +147,16 @@ describe('notification center: prompts', () => {
     expect(ran).toEqual([{ kind: 'attention', chat: CHAT, attention: 'approval' }]);
   });
 
+  it("raises an artifact page's access ask as an approval whose action only selects its host chat, where the tab's bar asks", async () => {
+    const notifications = center();
+    notifications.activity('host-1', activity(prompt('artifactaccess-1', 'artifactAccess')));
+    await settle();
+
+    expect(notifications.state().entries.map((entry) => entry.body.kind)).toEqual(['approval']);
+    notifications.resolveToast(shown[0]!.id, TOAST_OPEN_ACTION);
+    expect(ran).toEqual([{ kind: 'chat', chat: CHAT }]);
+  });
+
   it('gives a remote host\'s entries and showing toasts its new name and color once it was renamed or recolored', async () => {
     const remote: ChatRef = { ...CHAT, host: 'prod-1' };
     const notifications = center({ describeChat: async () => remote });

@@ -12,8 +12,7 @@ import { renderInputHashes } from './render-inputs';
 import { log } from '../logger';
 import { designStateDirOf } from './design-paths';
 import { checkedWidthsOf, designViewports } from './design-preview';
-import { writeJsonAtomic } from './design-state';
-import { withDesignWrite } from './design-writes';
+import { withFolderWrite, writeJsonAtomic } from '../page-folders';
 
 export const WIDTH_CHECKS_DIR = 'checks';
 const RECORD_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -123,7 +122,7 @@ const widthRecordOf = (value: Partial<WidthCheckRecord> | undefined): WidthCheck
 export function recordJourneyCheck(designId: string, screen: WidthCheckScreen, journey: JourneyCheckRecord): Promise<void> {
   const stateDir = designStateDirOf(designId);
   const file = recordFile(stateDir, screen.file);
-  return withDesignWrite(stateDir, async () => {
+  return withFolderWrite(stateDir, async () => {
     const held = await readRawRecord(file);
     await writeJsonAtomic(file, held?.file === screen.file ? { ...held, journey } : { schemaVersion: 1, screen: screen.id, file: screen.file, journey });
   });
@@ -132,7 +131,7 @@ export function recordJourneyCheck(designId: string, screen: WidthCheckScreen, j
 /** Removes screen file `file`'s `checks/<screen>.json`, if any, a cache the next check rebuilds. */
 export function removeCheckRecord(designId: string, file: string): Promise<void> {
   const stateDir = designStateDirOf(designId);
-  return withDesignWrite(stateDir, () => fs.rm(recordFile(stateDir, file), { force: true }));
+  return withFolderWrite(stateDir, () => fs.rm(recordFile(stateDir, file), { force: true }));
 }
 
 const sameWidths = (a: readonly CheckedWidth[], b: readonly CheckedWidth[]): boolean => a.length === b.length && a.every((width, index) => width.width === b[index]?.width);
@@ -179,7 +178,7 @@ export async function runWidthChecks(input: {
       checkedAt: new Date().toISOString(),
     };
     // a PreviewJourney that recorded while the probe ran keeps its journey
-    return withDesignWrite(stateDir, async () => {
+    return withFolderWrite(stateDir, async () => {
       const latest = await readRawRecord(file);
       const kept: WidthCheckRecord = { ...record, ...(latest?.file === screen.file && latest.journey ? { journey: latest.journey } : {}) };
       await writeJsonAtomic(file, kept);

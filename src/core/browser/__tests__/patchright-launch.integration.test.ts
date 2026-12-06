@@ -2018,6 +2018,7 @@ describe.runIf(RUN_IT)('Patchright launch smoke (env-gated)', () => {
     const { buildBrowserPiTools } = await import('../../pi-session/tools/browser-tools');
     const { ChatServedFiles } = await import('../served-files');
     const { LocalServedRoots } = await import('../../served-pages/local-served-roots');
+    const { readPreviewFile } = await import('../../design/design-preview');
     const { captureAppFrame } = await import('../../design/parity-capture');
     const platform = createFakePlatform();
     const profile = await fsp.mkdtemp(join(tmpdir(), 'damocles-it-grants-'));
@@ -2033,7 +2034,7 @@ describe.runIf(RUN_IT)('Patchright launch smoke (env-gated)', () => {
     await fsp.writeFile(join(project, 'popup.html'), '<!doctype html><html><head><title>A popup</title></head><body>popup</body></html>');
     await fsp.writeFile(join(project, 'sw.js'), "self.addEventListener('fetch', () => undefined);");
     await fsp.writeFile(join(design, 'screens', 'S1.html'), '<!doctype html><html><head><title>A design</title></head><body>S1</body></html>');
-    const roots = new LocalServedRoots({ isTrusted: () => true, refusalText: () => 'Open this preview from Damocles.', log: () => undefined });
+    const roots = new LocalServedRoots({ isTrusted: () => true, refusalText: () => 'Open this preview from Damocles.', log: () => undefined, readDesignFile: readPreviewFile });
     const service = new BrowserService(platform, { profileDir: profile });
     const [a, b] = [chatPanel(platform), chatPanel(platform)];
     // each chat's served files lent to the browser, as PiSession lends them

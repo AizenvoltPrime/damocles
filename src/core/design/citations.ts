@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { FileConfinement } from '../../platform/file-confinement';
+import { resolveToCwd } from '../pi-session/tools/search-tools';
 
 /** A cited source file is read up to this size. */
 export const MAX_CITED_FILE_BYTES: number = 2 * 1024 * 1024;
@@ -20,6 +21,23 @@ export function relativeProjectPath(file: string): string | undefined {
   const slashed = file.trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (slashed === '' || path.isAbsolute(slashed) || path.win32.isAbsolute(slashed) || slashed.startsWith('/')) return undefined;
   return slashed;
+}
+
+/** Why ImportAsset takes no `path` `importAssetProjectPath` refuses. */
+export const IMPORT_ASSET_PATH_REFUSAL = "ImportAsset's path names a project file relative to the working folder, written as it is named: no space around it, no leading @ or ~/, no URL, no drive and no :, and / between folders. Name a file outside the project with file.";
+
+/**
+ * The file ImportAsset's `path` names below working folder `cwd`, as the tool (which confines this path), the control-file gate
+ * and the Read rules (`resolveToCwd`) all open it; undefined for a text they would read as different files (a space around it, a
+ * leading `@` or `~/`, a file: URL, a Unicode space, a `\` off Windows, a `:`, which on Windows names a drive's folder or a file
+ * stream) or for an absolute one.
+ */
+export function importAssetProjectPath(written: string, cwd: string): string | undefined {
+  const relative = relativeProjectPath(written);
+  // `resolveToCwd` decodes a file: URL, which no project path is, and may refuse it
+  if (relative === undefined || written !== written.trim() || written.includes(':')) return undefined;
+  const opened = resolveToCwd(written, cwd);
+  return opened === path.resolve(cwd, relative) ? opened : undefined;
 }
 
 /** Reads cited project files once each, confined to the chat's working folder. */

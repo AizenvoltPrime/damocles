@@ -13,7 +13,7 @@ import { markHandOffs, precedesHandOff } from '../session-store/rewind';
 import type { WorktreeHostServices } from '../../worktrees/host';
 import { installWorktreeProjectLookup } from '../../worktrees/personal-config';
 import type { GitRunner } from '../../scm/git-runner';
-import { worktreeIsolationBlock, WORKTREE_ISOLATION_REASON } from '../worktree-isolation';
+import { worktreeWriteBlock, WORKTREE_ISOLATION_REASON } from '../worktree-isolation';
 import { DAMOCLES_ORIGINAL_INPUT_ENTRY } from '../session-store/constants';
 import { formatIdeContextBlock } from '../../../shared/ide-context';
 import { installRelocations, relocationsSnapshot } from '../../project-relocation/current';
@@ -142,7 +142,8 @@ describe('a session\'s worktree facts', () => {
     await registry.remove(record.id);
     const isolation = s.worktree.isolation();
     expect(isolation).toMatchObject({ workingFolder: record.workingFolder, projectPath: project, repositoryRoot: project });
-    expect(worktreeIsolationBlock('Edit', { file_path: path.join(project, 'a.ts') }, { ...isolation!, environment: {} })).toContain(WORKTREE_ISOLATION_REASON);
+    const file = path.join(project, 'a.ts');
+    expect(worktreeWriteBlock({ written: file, local: file }, { ...isolation!, environment: {} })).toContain(WORKTREE_ISOLATION_REASON);
     expect(s.worktree.readOnly()).toBe(true);
   });
 

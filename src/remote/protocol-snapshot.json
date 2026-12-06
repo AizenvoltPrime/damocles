@@ -85,7 +85,19 @@
   "userModels",
   "runs.modelRequests",
   "user.links",
-  "chats.sessionFileExists"
+  "chats.sessionFileExists",
+  "artifacts",
+  "artifacts.state",
+  "artifacts.gallery",
+  "artifacts.versions",
+  "bundles",
+  "artifacts.bundles",
+  "design.bundles",
+  "artifacts.check",
+  "artifacts.actions",
+  "artifacts.liveData",
+  "user.forge.page",
+  "artifacts.stateSnapshot"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -98,6 +110,269 @@
  "contracts": {
   "CoreRequests": {
    "object": {
+    "artifacts.check": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "state": {
+           "optional": true,
+           "type": {
+            "array": {
+             "tuple": [
+              "string",
+              "string"
+             ]
+            }
+           }
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "errors": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          },
+          "thumbnail": {
+           "optional": true,
+           "type": {
+            "named": "Uint8Array<ArrayBufferLike>"
+           }
+          },
+          "timedOut": {
+           "optional": true,
+           "type": "true"
+          },
+          "violations": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "help": {
+               "optional": false,
+               "type": "string"
+              },
+              "id": {
+               "optional": false,
+               "type": "string"
+              },
+              "impact": {
+               "optional": false,
+               "type": {
+                "union": [
+                 "\"critical\"",
+                 "\"serious\""
+                ]
+               }
+              },
+              "selectors": {
+               "optional": false,
+               "type": {
+                "array": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.openGallery": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.openTab": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.render": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "maxBytes": {
+           "optional": true,
+           "type": "number"
+          },
+          "maxSide": {
+           "optional": false,
+           "type": "number"
+          },
+          "media": {
+           "optional": false,
+           "type": {
+            "object": {
+             "colorScheme": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"dark\"",
+                "\"light\""
+               ]
+              }
+             },
+             "contrast": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"less\"",
+                "\"more\"",
+                "\"no-preference\""
+               ]
+              }
+             },
+             "forcedColors": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"active\"",
+                "\"none\""
+               ]
+              }
+             },
+             "reducedMotion": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"no-preference\"",
+                "\"reduce\""
+               ]
+              }
+             },
+             "reducedTransparency": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"no-preference\"",
+                "\"reduce\""
+               ]
+              }
+             }
+            }
+           }
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "quality": {
+           "optional": false,
+           "type": "number"
+          },
+          "state": {
+           "optional": true,
+           "type": {
+            "array": {
+             "tuple": [
+              "string",
+              "string"
+             ]
+            }
+           }
+          },
+          "width": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "contentHeight": {
+           "optional": false,
+           "type": "number"
+          },
+          "cssHeight": {
+           "optional": false,
+           "type": "number"
+          },
+          "cssWidth": {
+           "optional": false,
+           "type": "number"
+          },
+          "image": {
+           "optional": false,
+           "type": {
+            "named": "Uint8Array<ArrayBufferLike>"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
     "askpass.credential": {
      "optional": false,
      "type": {
@@ -6291,6 +6566,10 @@
             ]
            }
           },
+          "page": {
+           "optional": true,
+           "type": "true"
+          },
           "pushRemote": {
            "optional": true,
            "type": "string"
@@ -6688,6 +6967,15 @@
               }
              }
             },
+            "forge": {
+             "optional": true,
+             "type": {
+              "union": [
+               "\"github\"",
+               "\"gitlab\""
+              ]
+             }
+            },
             "ok": {
              "optional": false,
              "type": "true"
@@ -6973,6 +7261,10 @@
              }
             ]
            }
+          },
+          "page": {
+           "optional": true,
+           "type": "true"
           },
           "pushRemote": {
            "optional": true,
@@ -22366,6 +22658,1343 @@
   },
   "MainRequests": {
    "object": {
+    "artifacts.access": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "grants": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "kind": {
+               "optional": false,
+               "type": "\"model\""
+              }
+             }
+            }
+           }
+          },
+          "tools": {
+           "optional": true,
+           "type": {
+            "array": {
+             "object": {
+              "kind": {
+               "optional": false,
+               "type": "\"tool\""
+              },
+              "name": {
+               "optional": false,
+               "type": "string"
+              },
+              "server": {
+               "optional": true,
+               "type": "string"
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.accessAnswer": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "allowed": {
+           "optional": false,
+           "type": "boolean"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "promptId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.accessReset": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.attach": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.delete": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"deleted\"",
+          "\"missing\"",
+          "\"refused\""
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.exportStart": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "format": {
+           "optional": false,
+           "type": {
+            "union": [
+             "\"bundle\"",
+             "\"html\""
+            ]
+           }
+          },
+          "includeState": {
+           "optional": false,
+           "type": "boolean"
+          },
+          "look": {
+           "optional": true,
+           "type": {
+            "object": {
+             "kind": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"dark\"",
+                "\"light\""
+               ]
+              }
+             },
+             "palette": {
+              "optional": false,
+              "type": {
+               "object": {},
+               "index": [
+                {
+                 "key": "`--d-${string}`",
+                 "value": {
+                  "union": [
+                   "string",
+                   "undefined"
+                  ]
+                 }
+                },
+                {
+                 "key": "`--s-${string}`",
+                 "value": {
+                  "union": [
+                   "string",
+                   "undefined"
+                  ]
+                 }
+                }
+               ]
+              }
+             }
+            }
+           }
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "fileName": {
+             "optional": false,
+             "type": "string"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "transferId": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.fixWithAgent": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "lines": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "object": {
+            "sent": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"composer\"",
+               "\"prompt\""
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.history": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "bytes": {
+             "optional": false,
+             "type": "number"
+            },
+            "count": {
+             "optional": false,
+             "type": "number"
+            },
+            "oldest": {
+             "optional": false,
+             "type": "number"
+            },
+            "rows": {
+             "optional": false,
+             "type": {
+              "array": {
+               "object": {
+                "chatId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "chatTitle": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "createdAt": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "restoredFrom": {
+                 "optional": true,
+                 "type": "number"
+                },
+                "source": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"agent\"",
+                   "\"import\"",
+                   "\"restore\"",
+                   "\"unrecorded\"",
+                   "\"user\""
+                  ]
+                 }
+                },
+                "version": {
+                 "optional": false,
+                 "type": "number"
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.info": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "imported": {
+             "optional": true,
+             "type": "true"
+            },
+            "path": {
+             "optional": false,
+             "type": "string"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.list": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "projectName": {
+           "optional": false,
+           "type": "string"
+          },
+          "rows": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "artifactId": {
+               "optional": false,
+               "type": "string"
+              },
+              "chatDeleted": {
+               "optional": true,
+               "type": "true"
+              },
+              "chatId": {
+               "optional": false,
+               "type": "string"
+              },
+              "chatTitle": {
+               "optional": true,
+               "type": "string"
+              },
+              "createdAt": {
+               "optional": false,
+               "type": "number"
+              },
+              "imported": {
+               "optional": true,
+               "type": "true"
+              },
+              "thisChat": {
+               "optional": true,
+               "type": "true"
+              },
+              "title": {
+               "optional": false,
+               "type": "string"
+              },
+              "updatedAt": {
+               "optional": false,
+               "type": "number"
+              }
+             }
+            }
+           }
+          },
+          "truncated": {
+           "optional": true,
+           "type": "true"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.model": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "maxTokens": {
+           "optional": true,
+           "type": "number"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "prompt": {
+           "optional": false,
+           "type": "string"
+          },
+          "system": {
+           "optional": true,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"denied\"",
+               "\"failed\"",
+               "\"refused\"",
+               "\"timeout\""
+              ]
+             }
+            }
+           }
+          },
+          {
+           "object": {
+            "reply": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.ofSession": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "sessionId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "count": {
+           "optional": false,
+           "type": "number"
+          },
+          "titles": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.openFile": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "line": {
+           "optional": false,
+           "type": "number"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "path": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"opened\"",
+          "\"refused\""
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.pruneVersions": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "olderThan": {
+           "optional": false,
+           "type": "number"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"missing\"",
+          {
+           "object": {
+            "bytes": {
+             "optional": false,
+             "type": "number"
+            },
+            "deleted": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.read": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "relPath": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"tooLarge\"",
+          "undefined",
+          {
+           "object": {
+            "bytes": {
+             "optional": false,
+             "type": {
+              "named": "Uint8Array<ArrayBufferLike>"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.restore": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "version": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"missing\"",
+          {
+           "object": {
+            "unrecorded": {
+             "optional": true,
+             "type": "number"
+            },
+            "version": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.sendToChat": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "text": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"composer\"",
+          "\"refused\"",
+          "\"sent\""
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.stateClear": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "bytes": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.stateGet": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "key": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "json": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.stateKeys": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "bytes": {
+           "optional": false,
+           "type": "number"
+          },
+          "keys": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.stateRemove": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "key": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "bytes": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "artifacts.stateSet": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "json": {
+           "optional": false,
+           "type": "string"
+          },
+          "key": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"quotaExceeded\"",
+          {
+           "object": {
+            "bytes": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.thumbnail": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "jpeg": {
+             "optional": false,
+             "type": {
+              "named": "Uint8Array<ArrayBufferLike>"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.thumbnailPut": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "jpeg": {
+           "optional": false,
+           "type": {
+            "named": "Uint8Array<ArrayBufferLike>"
+           }
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.toolCall": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "callId": {
+           "optional": false,
+           "type": "string"
+          },
+          "input": {
+           "optional": false,
+           "type": "string"
+          },
+          "name": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "isError": {
+             "optional": true,
+             "type": "true"
+            },
+            "text": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "artifacts.userSaved": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "path": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "artifacts.watch": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "artifactId": {
+           "optional": false,
+           "type": "string"
+          },
+          "lease": {
+           "optional": false,
+           "type": "boolean"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
     "browser.newPage": {
      "optional": false,
      "type": {
@@ -22467,6 +24096,444 @@
       }
      }
     },
+    "bundles.chunk": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "index": {
+           "optional": false,
+           "type": "number"
+          },
+          "transferId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "bytes": {
+             "optional": false,
+             "type": {
+              "named": "Uint8Array<ArrayBufferLike>"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "bundles.end": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "transferId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "bundles.importCancel": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "importId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
+    "bundles.importChunk": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "bytes": {
+           "optional": false,
+           "type": {
+            "named": "Uint8Array<ArrayBufferLike>"
+           }
+          },
+          "importId": {
+           "optional": false,
+           "type": "string"
+          },
+          "index": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "boolean"
+       }
+      }
+     }
+    },
+    "bundles.importCommit": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "importId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "bundles.importPrepare": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "fileName": {
+           "optional": false,
+           "type": "string"
+          },
+          "importId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "appVersion": {
+             "optional": false,
+             "type": "string"
+            },
+            "chatId": {
+             "optional": false,
+             "type": "string"
+            },
+            "exportedAt": {
+             "optional": false,
+             "type": "number"
+            },
+            "folder": {
+             "optional": false,
+             "type": "string"
+            },
+            "includesState": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"artifact\""
+            },
+            "name": {
+             "optional": false,
+             "type": "string"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "tools": {
+             "optional": false,
+             "type": {
+              "array": {
+               "variants": "kind",
+               "of": {
+                "\"model\"": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": "\"model\""
+                  }
+                 }
+                },
+                "\"tool\"": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": "\"tool\""
+                  },
+                  "name": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "server": {
+                   "optional": true,
+                   "type": "string"
+                  }
+                 }
+                }
+               }
+              }
+             }
+            },
+            "versions": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          },
+          {
+           "object": {
+            "appVersion": {
+             "optional": true,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"newer\""
+            },
+            "schemaVersion": {
+             "optional": false,
+             "type": "number"
+            },
+            "supported": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          },
+          {
+           "object": {
+            "cause": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"bad\""
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "bundles.importStart": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "size": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "importId": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
     "catalog.delete": {
      "optional": false,
      "type": {
@@ -22475,6 +24542,10 @@
         "optional": false,
         "type": {
          "object": {
+          "deleteArtifacts": {
+           "optional": true,
+           "type": "true"
+          },
           "sessionId": {
            "optional": false,
            "type": "string"
@@ -23594,6 +25665,340 @@
       }
      }
     },
+    "design.exportStart": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "designId": {
+           "optional": false,
+           "type": "string"
+          },
+          "includeReferences": {
+           "optional": false,
+           "type": "boolean"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "version": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "fileName": {
+             "optional": false,
+             "type": "string"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "transferId": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "design.importCommit": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "importId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "designId": {
+             "optional": false,
+             "type": "string"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "design.importPrepare": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "fileName": {
+           "optional": false,
+           "type": "string"
+          },
+          "importId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "appVersion": {
+             "optional": false,
+             "type": "string"
+            },
+            "chatId": {
+             "optional": false,
+             "type": "string"
+            },
+            "decisions": {
+             "optional": false,
+             "type": "number"
+            },
+            "exportedAt": {
+             "optional": false,
+             "type": "number"
+            },
+            "folder": {
+             "optional": false,
+             "type": "string"
+            },
+            "includesReferences": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"design\""
+            },
+            "name": {
+             "optional": false,
+             "type": "string"
+            },
+            "screens": {
+             "optional": false,
+             "type": "number"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": false,
+             "type": "number"
+            },
+            "versions": {
+             "optional": false,
+             "type": {
+              "array": {
+               "object": {
+                "finishedAt": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "version": {
+                 "optional": false,
+                 "type": "number"
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "object": {
+            "appVersion": {
+             "optional": true,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"newer\""
+            },
+            "schemaVersion": {
+             "optional": false,
+             "type": "number"
+            },
+            "supported": {
+             "optional": false,
+             "type": "number"
+            }
+           }
+          },
+          {
+           "object": {
+            "cause": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"bad\""
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
     "design.info": {
      "optional": false,
      "type": {
@@ -24224,6 +26629,134 @@
                 "optional": false,
                 "type": "string"
                }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "design.versions": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "designId": {
+           "optional": false,
+           "type": "string"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "versions": {
+             "optional": false,
+             "type": {
+              "array": {
+               "union": [
+                {
+                 "object": {
+                  "decisions": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "feedback": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "finishedAt": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "references": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "referencesSize": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "screens": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "size": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "version": {
+                   "optional": false,
+                   "type": "number"
+                  }
+                 }
+                },
+                {
+                 "object": {
+                  "finishedAt": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "unavailable": {
+                   "optional": false,
+                   "type": {
+                    "object": {
+                     "args": {
+                      "optional": true,
+                      "type": {
+                       "array": {
+                        "union": [
+                         "number",
+                         "string",
+                         {
+                          "object": {
+                           "number": {
+                            "optional": false,
+                            "type": "number"
+                           }
+                          }
+                         },
+                         {
+                          "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                         }
+                        ]
+                       }
+                      }
+                     },
+                     "message": {
+                      "optional": false,
+                      "type": "string"
+                     }
+                    }
+                   }
+                  },
+                  "version": {
+                   "optional": false,
+                   "type": "number"
+                  }
+                 }
+                }
+               ]
               }
              }
             }
@@ -31811,6 +34344,7 @@
             "optional": false,
             "type": {
              "union": [
+              "\"artifacts\"",
               "\"checkpoints\"",
               "\"compass\"",
               "\"hostState\"",
@@ -55720,6 +58254,10 @@
                }
               }
              },
+             "forPage": {
+              "optional": true,
+              "type": "true"
+             },
              "input": {
               "optional": false,
               "type": {
@@ -56140,6 +58678,15 @@
               }
              }
             },
+            "forge": {
+             "optional": true,
+             "type": {
+              "union": [
+               "\"github\"",
+               "\"gitlab\""
+              ]
+             }
+            },
             "ok": {
              "optional": false,
              "type": "true"
@@ -56413,6 +58960,10 @@
                 }
                }
               }
+             },
+             "forPage": {
+              "optional": true,
+              "type": "true"
              },
              "input": {
               "optional": false,
@@ -60328,6 +62879,202 @@
   },
   "CoreEvents": {
    "object": {
+    "artifacts.accessClosed": {
+     "optional": false,
+     "type": {
+      "object": {
+       "artifactId": {
+        "optional": false,
+        "type": "string"
+       },
+       "panelId": {
+        "optional": false,
+        "type": "string"
+       },
+       "promptId": {
+        "optional": false,
+        "type": "string"
+       }
+      }
+     }
+    },
+    "artifacts.accessRequest": {
+     "optional": false,
+     "type": {
+      "object": {
+       "access": {
+        "optional": false,
+        "type": {
+         "object": {
+          "kind": {
+           "optional": false,
+           "type": "\"model\""
+          }
+         }
+        }
+       },
+       "artifactId": {
+        "optional": false,
+        "type": "string"
+       },
+       "panelId": {
+        "optional": false,
+        "type": "string"
+       },
+       "promptId": {
+        "optional": false,
+        "type": "string"
+       }
+      }
+     }
+    },
+    "artifacts.changed": {
+     "optional": false,
+     "type": {
+      "object": {
+       "artifactId": {
+        "optional": false,
+        "type": "string"
+       },
+       "removed": {
+        "optional": true,
+        "type": "true"
+       }
+      }
+     }
+    },
+    "artifacts.listChanged": {
+     "optional": false,
+     "type": {
+      "object": {
+       "projectKey": {
+        "optional": false,
+        "type": "string"
+       }
+      }
+     }
+    },
+    "artifacts.toolAccessRequest": {
+     "optional": false,
+     "type": {
+      "union": [
+       {
+        "object": {
+         "access": {
+          "optional": false,
+          "type": {
+           "object": {
+            "kind": {
+             "optional": false,
+             "type": "\"tool\""
+            },
+            "name": {
+             "optional": false,
+             "type": "string"
+            },
+            "server": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         },
+         "artifactId": {
+          "optional": false,
+          "type": "string"
+         },
+         "callId": {
+          "optional": false,
+          "type": "string"
+         },
+         "everyCall": {
+          "optional": true,
+          "type": "true"
+         },
+         "forge": {
+          "optional": true,
+          "type": "undefined"
+         },
+         "panelId": {
+          "optional": false,
+          "type": "string"
+         },
+         "promptId": {
+          "optional": false,
+          "type": "string"
+         }
+        }
+       },
+       {
+        "object": {
+         "access": {
+          "optional": false,
+          "type": {
+           "object": {
+            "kind": {
+             "optional": false,
+             "type": "\"tool\""
+            },
+            "name": {
+             "optional": false,
+             "type": "string"
+            },
+            "server": {
+             "optional": true,
+             "type": "undefined"
+            }
+           }
+          }
+         },
+         "artifactId": {
+          "optional": false,
+          "type": "string"
+         },
+         "callId": {
+          "optional": false,
+          "type": "string"
+         },
+         "everyCall": {
+          "optional": true,
+          "type": "true"
+         },
+         "forge": {
+          "optional": false,
+          "type": {
+           "union": [
+            "\"github\"",
+            "\"gitlab\""
+           ]
+          }
+         },
+         "panelId": {
+          "optional": false,
+          "type": "string"
+         },
+         "promptId": {
+          "optional": false,
+          "type": "string"
+         }
+        }
+       }
+      ]
+     }
+    },
+    "artifacts.versionsChanged": {
+     "optional": false,
+     "type": {
+      "object": {
+       "artifactId": {
+        "optional": false,
+        "type": "string"
+       },
+       "version": {
+        "optional": false,
+        "type": "number"
+       }
+      }
+     }
+    },
     "catalog.changed": {
      "optional": false,
      "type": {
@@ -60357,6 +63104,7 @@
             "array": {
              "union": [
               "\"approval\"",
+              "\"artifactAccess\"",
               "\"designApproval\"",
               "\"designVersion\"",
               "\"input\"",
@@ -60384,6 +63132,7 @@
                "type": {
                 "union": [
                  "\"approval\"",
+                 "\"artifactAccess\"",
                  "\"designApproval\"",
                  "\"designVersion\"",
                  "\"input\"",
@@ -64905,6 +67654,7 @@
             "optional": false,
             "type": {
              "union": [
+              "\"artifacts\"",
               "\"checkpoints\"",
               "\"compass\"",
               "\"hostState\"",
@@ -68383,6 +71133,10 @@
      "optional": false,
      "type": {
       "object": {
+       "appData": {
+        "optional": true,
+        "type": "string"
+       },
        "askpass": {
         "optional": false,
         "type": {
@@ -68439,6 +71193,10 @@
         "optional": true,
         "type": {
          "object": {
+          "crashDumps": {
+           "optional": true,
+           "type": "string"
+          },
           "folder": {
            "optional": false,
            "type": "string"
@@ -77301,6 +80059,259 @@
       }
      }
     },
+    "\"artifactAccess\"": {
+     "object": {
+      "entryId": {
+       "optional": false,
+       "type": "string"
+      },
+      "note": {
+       "optional": false,
+       "type": {
+        "object": {
+         "access": {
+          "optional": false,
+          "type": {
+           "variants": "kind",
+           "of": {
+            "\"model\"": {
+             "object": {
+              "kind": {
+               "optional": false,
+               "type": "\"model\""
+              }
+             }
+            },
+            "\"tool\"": {
+             "object": {
+              "kind": {
+               "optional": false,
+               "type": "\"tool\""
+              },
+              "name": {
+               "optional": false,
+               "type": "string"
+              },
+              "server": {
+               "optional": true,
+               "type": "string"
+              }
+             }
+            }
+           }
+          }
+         },
+         "allowed": {
+          "optional": false,
+          "type": "boolean"
+         },
+         "artifactId": {
+          "optional": false,
+          "type": "string"
+         },
+         "title": {
+          "optional": false,
+          "type": "string"
+         }
+        }
+       }
+      },
+      "replayed": {
+       "optional": true,
+       "type": "true"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"artifactAccess\""
+      }
+     }
+    },
+    "\"artifactCheck\"": {
+     "object": {
+      "entryId": {
+       "optional": false,
+       "type": "string"
+      },
+      "note": {
+       "optional": false,
+       "type": {
+        "object": {
+         "pages": {
+          "optional": false,
+          "type": {
+           "array": {
+            "object": {
+             "artifactId": {
+              "optional": false,
+              "type": "string"
+             },
+             "errors": {
+              "optional": false,
+              "type": {
+               "array": "string"
+              }
+             },
+             "timedOut": {
+              "optional": true,
+              "type": "true"
+             },
+             "title": {
+              "optional": false,
+              "type": "string"
+             },
+             "violations": {
+              "optional": false,
+              "type": {
+               "array": {
+                "object": {
+                 "help": {
+                  "optional": false,
+                  "type": "string"
+                 },
+                 "id": {
+                  "optional": false,
+                  "type": "string"
+                 },
+                 "impact": {
+                  "optional": false,
+                  "type": {
+                   "union": [
+                    "\"critical\"",
+                    "\"serious\""
+                   ]
+                  }
+                 },
+                 "selectors": {
+                  "optional": false,
+                  "type": {
+                   "array": "string"
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         "round": {
+          "optional": false,
+          "type": "number"
+         },
+         "rounds": {
+          "optional": false,
+          "type": "number"
+         },
+         "skipped": {
+          "optional": true,
+          "type": "\"noClient\""
+         }
+        }
+       }
+      },
+      "replayed": {
+       "optional": true,
+       "type": "true"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"artifactCheck\""
+      }
+     }
+    },
+    "\"artifactGalleryOpened\"": {
+     "object": {
+      "type": {
+       "optional": false,
+       "type": "\"artifactGalleryOpened\""
+      }
+     }
+    },
+    "\"artifactList\"": {
+     "object": {
+      "list": {
+       "optional": false,
+       "type": {
+        "object": {
+         "projectName": {
+          "optional": false,
+          "type": "string"
+         },
+         "rows": {
+          "optional": false,
+          "type": {
+           "array": {
+            "object": {
+             "artifactId": {
+              "optional": false,
+              "type": "string"
+             },
+             "chatDeleted": {
+              "optional": true,
+              "type": "true"
+             },
+             "chatId": {
+              "optional": false,
+              "type": "string"
+             },
+             "chatTitle": {
+              "optional": true,
+              "type": "string"
+             },
+             "createdAt": {
+              "optional": false,
+              "type": "number"
+             },
+             "imported": {
+              "optional": true,
+              "type": "true"
+             },
+             "thisChat": {
+              "optional": true,
+              "type": "true"
+             },
+             "title": {
+              "optional": false,
+              "type": "string"
+             },
+             "updatedAt": {
+              "optional": false,
+              "type": "number"
+             }
+            }
+           }
+          }
+         },
+         "truncated": {
+          "optional": true,
+          "type": "true"
+         }
+        }
+       }
+      },
+      "type": {
+       "optional": false,
+       "type": "\"artifactList\""
+      }
+     }
+    },
+    "\"artifactThumbnail\"": {
+     "object": {
+      "artifactId": {
+       "optional": false,
+       "type": "string"
+      },
+      "dataUrl": {
+       "optional": true,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"artifactThumbnail\""
+      }
+     }
+    },
     "\"assistant\"": {
      "object": {
       "data": {
@@ -77992,6 +81003,41 @@
            "optional": true,
            "type": {
             "object": {
+             "artifact": {
+              "optional": true,
+              "type": {
+               "object": {
+                "artifactId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "bytes": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "created": {
+                 "optional": false,
+                 "type": "boolean"
+                },
+                "imported": {
+                 "optional": true,
+                 "type": "true"
+                },
+                "relPath": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "title": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "version": {
+                 "optional": true,
+                 "type": "number"
+                }
+               }
+              }
+             },
              "damoclesControlFileBlock": {
               "optional": true,
               "type": {
@@ -82580,6 +85626,17 @@
           "optional": false,
           "type": "string"
          },
+         "imported": {
+          "optional": true,
+          "type": {
+           "object": {
+            "file": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         },
          "journeys": {
           "optional": false,
           "type": {
@@ -84600,6 +87657,10 @@
        "optional": false,
        "type": {
         "object": {
+         "artifacts": {
+          "optional": true,
+          "type": "boolean"
+         },
          "bypassPermissions": {
           "optional": false,
           "type": "boolean"
@@ -93629,6 +96690,102 @@
         }
        }
       },
+      "designLinks": {
+       "optional": true,
+       "type": {
+        "array": {
+         "object": {
+          "decisions": {
+           "optional": false,
+           "type": "number"
+          },
+          "designId": {
+           "optional": false,
+           "type": "string"
+          },
+          "folder": {
+           "optional": false,
+           "type": "string"
+          },
+          "journeysPassed": {
+           "optional": false,
+           "type": {
+            "union": [
+             "boolean",
+             "null"
+            ]
+           }
+          },
+          "screens": {
+           "optional": false,
+           "type": "number"
+          },
+          "title": {
+           "optional": false,
+           "type": "string"
+          },
+          "version": {
+           "optional": false,
+           "type": "number"
+          },
+          "warnings": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "breakpoint": {
+               "optional": true,
+               "type": "string"
+              },
+              "element": {
+               "optional": false,
+               "type": "string"
+              },
+              "hint": {
+               "optional": true,
+               "type": "string"
+              },
+              "message": {
+               "optional": false,
+               "type": "string"
+              },
+              "more": {
+               "optional": true,
+               "type": "number"
+              },
+              "rule": {
+               "optional": false,
+               "type": "string"
+              },
+              "screen": {
+               "optional": false,
+               "type": "string"
+              },
+              "severity": {
+               "optional": false,
+               "type": {
+                "union": [
+                 "\"error\"",
+                 "\"warning\""
+                ]
+               }
+              },
+              "skill": {
+               "optional": true,
+               "type": "string"
+              },
+              "width": {
+               "optional": true,
+               "type": "number"
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      },
       "owner": {
        "optional": false,
        "type": {
@@ -100753,7 +103910,9 @@
                "union": [
                 "\"baseline-failed\"",
                 "\"baseline-timeout\"",
-                "\"no-project\""
+                "\"home-folder\"",
+                "\"no-project\"",
+                "\"state-folder\""
                ]
               }
              }
@@ -100799,6 +103958,21 @@
                  }
                 },
                 "size": {
+                 "optional": true,
+                 "type": {
+                  "object": {
+                   "bytes": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "count": {
+                    "optional": false,
+                    "type": "number"
+                   }
+                  }
+                 }
+                },
+                "unreadable": {
                  "optional": true,
                  "type": {
                   "object": {
@@ -100962,6 +104136,21 @@
                  }
                 },
                 "size": {
+                 "optional": true,
+                 "type": {
+                  "object": {
+                   "bytes": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "count": {
+                    "optional": false,
+                    "type": "number"
+                   }
+                  }
+                 }
+                },
+                "unreadable": {
                  "optional": true,
                  "type": {
                   "object": {
@@ -102704,7 +105893,8 @@
               "union": [
                "\"category\"",
                "\"lfs\"",
-               "\"size\""
+               "\"size\"",
+               "\"unreadable\""
               ]
              }
             }
@@ -105808,6 +108998,30 @@
         "array": {
          "variants": "kind",
          "of": {
+          "\"artifact\"": {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"artifact\""
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": true,
+             "type": "number"
+            }
+           }
+          },
           "\"commit\"": {
            "object": {
             "author": {
@@ -108298,6 +111512,41 @@
        "optional": false,
        "type": {
         "object": {
+         "artifact": {
+          "optional": true,
+          "type": {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "bytes": {
+             "optional": false,
+             "type": "number"
+            },
+            "created": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "imported": {
+             "optional": true,
+             "type": "true"
+            },
+            "relPath": {
+             "optional": false,
+             "type": "string"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": true,
+             "type": "number"
+            }
+           }
+          }
+         },
          "damoclesControlFileBlock": {
           "optional": true,
           "type": {
@@ -108585,6 +111834,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"artifacts\"",
                 "\"browser\"",
                 "\"compass\"",
                 "\"core\"",
@@ -108638,6 +111888,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"artifacts\"",
                 "\"browser\"",
                 "\"compass\"",
                 "\"core\"",
@@ -110594,6 +113845,30 @@
         "array": {
          "variants": "kind",
          "of": {
+          "\"artifact\"": {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"artifact\""
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": true,
+             "type": "number"
+            }
+           }
+          },
           "\"commit\"": {
            "object": {
             "author": {
@@ -114040,6 +117315,30 @@
         "array": {
          "variants": "kind",
          "of": {
+          "\"artifact\"": {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"artifact\""
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": true,
+             "type": "number"
+            }
+           }
+          },
           "\"commit\"": {
            "object": {
             "author": {
@@ -115504,6 +118803,18 @@
       }
      }
     },
+    "\"attachArtifact\"": {
+     "object": {
+      "artifactId": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"attachArtifact\""
+      }
+     }
+    },
     "\"attachMcpResource\"": {
      "object": {
       "mimeType": {
@@ -116398,6 +119709,18 @@
        }
       }
      ]
+    },
+    "\"deleteArtifact\"": {
+     "object": {
+      "artifactId": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"deleteArtifact\""
+      }
+     }
     },
     "\"deleteMemory\"": {
      "object": {
@@ -117943,6 +121266,26 @@
       }
      }
     },
+    "\"openArtifactGallery\"": {
+     "object": {
+      "type": {
+       "optional": false,
+       "type": "\"openArtifactGallery\""
+      }
+     }
+    },
+    "\"openArtifactTab\"": {
+     "object": {
+      "artifactId": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"openArtifactTab\""
+      }
+     }
+    },
     "\"openBrowser\"": {
      "object": {
       "type": {
@@ -118589,6 +121932,26 @@
       "type": {
        "optional": false,
        "type": "\"replayDesignJourney\""
+      }
+     }
+    },
+    "\"requestArtifactList\"": {
+     "object": {
+      "type": {
+       "optional": false,
+       "type": "\"requestArtifactList\""
+      }
+     }
+    },
+    "\"requestArtifactThumbnail\"": {
+     "object": {
+      "artifactId": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"requestArtifactThumbnail\""
       }
      }
     },
@@ -121309,6 +124672,7 @@
        "optional": false,
        "type": {
         "union": [
+         "\"artifacts\"",
          "\"browser\"",
          "\"compass\"",
          "\"core\"",

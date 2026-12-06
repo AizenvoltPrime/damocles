@@ -1,6 +1,7 @@
 // The daemon lock's timing (singleton.ts), which the bridge (attach.ts) waits out for the daemon it starts, and
 // the bounds of a shutdown's steps. Main reads it too, so it imports nothing that starts processes.
 import { AUTH_TIMEOUT_MS } from '../../remote/handshake';
+import { END_TIMEOUT_MS } from '../../remote/stream-transport';
 
 // process-identity.ts: a tool (macOS ps) that has not answered by then failed the read
 export const IDENTITY_READ_TIMEOUT_MS = 5000;
@@ -10,9 +11,11 @@ export const KILL_GRACE_MS = 2000;
 // proper-lockfile refreshes the lock's mtime this often, and another start takes over a lock older than LOCK_STALE_MS
 export const LOCK_UPDATE_MS = 5_000;
 export const LOCK_STALE_MS = 20_000;
-// a daemon shutting down holds the lock until its last step; its core's close (3 s), the terminal hosts' end
-// (terminal-hosts.ts HOST_SHUTDOWN_TIMEOUT_MS, 3 s) and the connections' end (2 s) are the steps with a limit
-export const SHUTDOWN_MAX_MS = 10_000;
+// A daemon shutting down holds the lock until its last step. Its steps with a limit run one after another (serve.ts): the
+// connections' end, core's close (CLOSE_TIMEOUT_MS) and forced kill, the terminal hosts' end (HOST_SHUTDOWN_TIMEOUT_MS) and the
+// walk processes' (WALK_CLOSE_WAIT_MS); those modules start processes, so core-reap.test.ts holds the copies here equal. The
+// wait for core's exit after its forced kill has no bound (docs/invariants.md "A daemon's shutdown ends its client connections").
+export const SHUTDOWN_MAX_MS: number = END_TIMEOUT_MS + 3_000 + KILL_GRACE_MS + 3_000 + 2_000;
 // Only a removal's shutdown may pass SHUTDOWN_MAX_MS, since its run folder goes: after the hosts' 3 s, a host that ignored its
 // frozen shutdown is proved and then forced, as each unreachable one is meanwhile. Main's REMOVAL_CLOSE_WAIT_MS is at least this.
 export const REMOVAL_SHUTDOWN_MAX_MS: number = SHUTDOWN_MAX_MS + IDENTITY_READ_TIMEOUT_MS + KILL_GRACE_MS;

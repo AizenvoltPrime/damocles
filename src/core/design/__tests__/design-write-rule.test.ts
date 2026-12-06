@@ -4,12 +4,14 @@ import * as path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { designFilesWriteBlock, designWriteBlock, type DesignScope } from '../design-write-rule';
 import { designFolderOf } from '../design-paths';
+import { CASELESS } from '../../name-case';
 import { BROWSER_PI_TOOL_NAMES, DESIGN_BROWSER_TOOL_NAMES, designBrowserAllows } from '../../pi-session/tools/browser-tools';
 import { provenReadOnlyShell, type ChatMachine } from '../../pi-session/proven-shell';
+import { writeTargetOf, type WriteTarget } from '../../pi-session/write-target';
 
 const windows = process.platform === 'win32';
 const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'design-rule-project-')));
-const FOLDER = designFolderOf('contacts-abcd1234');
+const FOLDER = designFolderOf('parent-1.design');
 const scope: DesignScope = { folder: FOLDER, cwd: PROJECT };
 
 const write = (filePath: string): string | undefined => designWriteBlock('Write', { file_path: filePath, content: 'x' }, scope);
@@ -23,6 +25,8 @@ const machine: ChatMachine = {
 };
 const shell = async (tool: string, command: string, at: DesignScope = scope): Promise<string | undefined> =>
   designWriteBlock(tool, { command }, at, { shellVerdict: await provenReadOnlyShell(tool, { command }, machine, PROJECT) });
+const filesBlock = async (input: Record<string, unknown>, cwd: string): Promise<string | undefined> =>
+  designFilesWriteBlock((await writeTargetOf(input, cwd, false, machine.allowedNetworkHosts)) as WriteTarget);
 
 const canLink = (() => {
   const probe = path.join(PROJECT, 'link-probe');
@@ -56,8 +60,8 @@ describe('a design chat writes only its design folder (PD-4)', () => {
   it('blocks a project file, a relative path and a path that climbs out', () => {
     expect(write(path.join(PROJECT, 'src', 'app.ts'))).toMatch(/only files in its design folder/);
     expect(write('screens/S1.html')).toMatch(/only files in its design folder/);
-    expect(write(path.join(FOLDER, '..', 'other-12345678', 'design.md'))).toMatch(/outside it/);
-    expect(write(path.join(path.dirname(FOLDER), '.state', 'contacts-abcd1234', 'link.json'))).toMatch(/outside it/);
+    expect(write(path.join(FOLDER, '..', 'other', 'design.md'))).toMatch(/outside it/);
+    expect(write(path.join(path.dirname(FOLDER), '.state', 'design', 'link.json'))).toMatch(/outside it/);
     expect(designWriteBlock('Write', { content: 'x' }, scope)).toMatch(/names no file/);
   });
 
@@ -68,8 +72,8 @@ describe('a design chat writes only its design folder (PD-4)', () => {
     expect(designWriteBlock('GenerateImage', { file_path: path.join(FOLDER, 'hero.png'), prompt: 'x' }, scope)).toMatch(/writes only design\.md/);
   });
 
-  it('allows the designer files in any ASCII case, on every platform', () => {
-    for (const designer of ['Design.MD', 'SCREENS/S1.HTML', 'Variants/A/b.png']) expect(write(path.join(FOLDER, ...designer.split('/')))).toBeUndefined();
+  it('allows the designer files in any ASCII case only where the file system compares names without case', () => {
+    for (const designer of ['Design.MD', 'SCREENS/S1.HTML', 'Variants/A/b.png']) expect(write(path.join(FOLDER, ...designer.split('/'))) === undefined, designer).toBe(CASELESS);
     expect(designWriteBlock('GenerateImage', { file_path: path.join(FOLDER, 'variants', 'a', 'b.png'), prompt: 'x' }, scope)).toBeUndefined();
   });
 
@@ -191,19 +195,21 @@ describe('a design chat writes only its design folder (PD-4)', () => {
     }
   });
 
-  it('keeps every chat\'s write tools to the designer files of the designs folder, resolving a path as the tools do (D65)', () => {
-    const designs = path.dirname(FOLDER);
-    expect(designFilesWriteBlock({ file_path: path.join(FOLDER, 'design.md') }, PROJECT)).toBeUndefined();
-    expect(designFilesWriteBlock({ file_path: path.join(PROJECT, 'src', 'a.ts') }, PROJECT)).toBeUndefined();
-    expect(designFilesWriteBlock({ file_path: path.join('.state', 'contacts-abcd1234', 'link.json') }, designs)).toMatch(/is in the designs folder/);
-    expect(designFilesWriteBlock({ file_path: 'manifest.json' }, FOLDER)).toMatch(/StartDesign, Inventory, ExtractTokens/);
-    expect(designFilesWriteBlock({ file_path: `~/${path.relative(os.homedir(), path.join(FOLDER, 'tokens.css')).split(path.sep).join('/')}` }, PROJECT)).toMatch(/is in the designs folder/);
-    expect(designFilesWriteBlock({ file_path: path.join(FOLDER, 'tokenſ.css') }, PROJECT)).toMatch(/is in the designs folder/);
+  it('keeps every chat\'s write tools to the designer files of the designs folder, resolving a path as the tools do (D65)', async () => {
+    const chat = path.dirname(FOLDER);
+    expect(await filesBlock({ file_path: path.join(FOLDER, 'design.md') }, PROJECT)).toBeUndefined();
+    expect(await filesBlock({ file_path: path.join(PROJECT, 'src', 'a.ts') }, PROJECT)).toBeUndefined();
+    expect(await filesBlock({ file_path: path.join('.state', 'design', 'link.json') }, chat)).toMatch(/is in the designs folder/);
+    expect(await filesBlock({ file_path: 'design.md' }, chat)).toMatch(/is in the designs folder/);
+    expect(await filesBlock({ file_path: path.join('..', 'design.md') }, chat)).toMatch(/is in the designs folder/);
+    expect(await filesBlock({ file_path: path.join('design', 'screens', 'x.html') }, chat)).toBeUndefined();
+    expect(await filesBlock({ file_path: 'manifest.json' }, FOLDER)).toMatch(/StartDesign, Inventory, ExtractTokens.* of a design folder there, <chat id>\/<name>\/\.$/);
+    expect(await filesBlock({ file_path: `~/${path.relative(os.homedir(), path.join(FOLDER, 'tokens.css')).split(path.sep).join('/')}` }, PROJECT)).toMatch(/is in the designs folder/);
+    expect(await filesBlock({ file_path: path.join(FOLDER, 'tokenſ.css') }, PROJECT)).toMatch(/is in the designs folder/);
   });
 
-  it.runIf(canLink)('judges every chat\'s write through a link by each of its paths that lies in the designs folder', () => {
-    const designs = path.dirname(FOLDER);
-    const state = path.join(designs, '.state', 'contacts-abcd1234');
+  it.runIf(canLink)('judges every chat\'s write through a link by each of its paths that lies in the designs folder', async () => {
+    const state = path.join(path.dirname(FOLDER), '.state', 'design');
     fs.mkdirSync(state, { recursive: true });
     fs.mkdirSync(path.join(FOLDER, 'variants'), { recursive: true });
     const intoDesign = path.join(PROJECT, 'jn');
@@ -211,22 +217,22 @@ describe('a design chat writes only its design folder (PD-4)', () => {
     fs.symlinkSync(state, path.join(FOLDER, 'variants', 'st'), 'junction');
     fs.symlinkSync(PROJECT, path.join(FOLDER, 'variants', 'proj'), 'junction');
     try {
-      expect(designFilesWriteBlock({ file_path: path.join(intoDesign, 'manifest.json') }, PROJECT)).toMatch(/is in the designs folder/);
-      expect(designFilesWriteBlock({ file_path: path.join(intoDesign, 'design.md') }, PROJECT)).toBeUndefined();
-      expect(designFilesWriteBlock({ file_path: path.join(FOLDER, 'variants', 'st', 'link.json') }, PROJECT)).toMatch(/is in the designs folder/);
-      expect(designFilesWriteBlock({ file_path: path.join(FOLDER, 'variants', 'proj', 'a.ts') }, PROJECT)).toBeUndefined();
+      expect(await filesBlock({ file_path: path.join(intoDesign, 'manifest.json') }, PROJECT)).toMatch(/is in the designs folder/);
+      expect(await filesBlock({ file_path: path.join(intoDesign, 'design.md') }, PROJECT)).toBeUndefined();
+      expect(await filesBlock({ file_path: path.join(FOLDER, 'variants', 'st', 'link.json') }, PROJECT)).toMatch(/is in the designs folder/);
+      expect(await filesBlock({ file_path: path.join(FOLDER, 'variants', 'proj', 'a.ts') }, PROJECT)).toBeUndefined();
     } finally {
       fs.unlinkSync(intoDesign);
       fs.rmSync(state, { recursive: true, force: true });
     }
   });
 
-  it('refuses a designer file name that is a hard link, since it shares a file another name may own', () => {
+  it('refuses a designer file name that is a hard link, since it shares a file another name may own', async () => {
     const owned = path.join(FOLDER, 'manifest.json');
     fs.writeFileSync(owned, '{}');
     fs.mkdirSync(path.join(FOLDER, 'variants'), { recursive: true });
     fs.linkSync(owned, path.join(FOLDER, 'variants', 'm.json'));
-    expect(designFilesWriteBlock({ file_path: path.join(FOLDER, 'variants', 'm.json') }, PROJECT)).toMatch(/is in the designs folder/);
+    expect(await filesBlock({ file_path: path.join(FOLDER, 'variants', 'm.json') }, PROJECT)).toMatch(/is in the designs folder/);
   });
 
   it('blocks Bash when its shell is one the read-only check cannot read', async () => {

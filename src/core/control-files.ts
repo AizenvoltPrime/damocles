@@ -10,10 +10,11 @@ import type * as Paths from './paths';
 import type * as McpPaths from './pi-session/mcp/paths';
 import type * as CheckpointPaths from './pi-session/checkpoints/resolver';
 import type * as SessionLease from './pi-session/session-store/session-lease';
-import { DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, PROJECT_RELOCATIONS_PATH, SUBCALL_USAGE_LEDGER_PATH, THEMES_DIR, WORKTREES_ROOT_DIR, sshKeyFolderIn } from './paths';
-import { canonicalPath, loopbackShare, namespaceWalk, openedForms, physicalPath, spelledPath, thisComputer, type PathNamespace, type PathOpener, type PathQueries, type RememberedReads } from './canonical-path';
+import { DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, PROJECT_RELOCATIONS_PATH, SUBCALL_USAGE_LEDGER_PATH, THEMES_DIR, WORKTREES_ROOT_DIR, sshKeyFolderIn } from './paths';
+import { canonicalPath, namespaceWalk, openedForms, physicalPath, placementThroughDrives, rawVolumeRoot, spelledPath, type PathNamespace, type PathOpener, type PathQueries, type RememberedReads, type SharePlacement } from './canonical-path';
 import { placedReads } from './mapped-drives';
-import type { ShareFolder } from './net-shares';
+import { credentialLinkReads, credentialPlacer, followCredentialFolders, type CredentialFolder, type Place } from './link-index';
+import { identityOf } from './link-index/folder-identity';
 import { platform } from './platform-host';
 import { personalConfigRoot } from './worktrees/personal-config';
 import { REGISTRY_FILE } from './worktrees/registry';
@@ -45,6 +46,15 @@ import { piBinDir } from './pi-session/pi-bin-dir';
 import { DEFAULT_RUNTIME_DIR } from './voice/runtime-dir';
 import { daemonTokenFiles, serverDirIn } from './server-folder';
 import { npmConfigFiles } from './npm-config-files';
+import { DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME, desktopLogsIn, electronUserData, type UserDataPlace } from '../shared/desktop-user-data';
+import { VS_CODE_APP_NAMES, vsCodeAppDataFromEnv, vsCodeSecretStoresIn } from '../shared/vscode-user-data';
+import { TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET, TOOL_WRITE } from '../shared/tool-names';
+import { pageFolderId } from '../shared/page-folder-id';
+import { isAgentArtifactRelative } from './artifacts/artifact-paths';
+import { ASSETS_DIR, isDesignerRelative } from './design/design-paths';
+import { CASELESS } from './name-case';
+
+export { CASELESS } from './name-case';
 
 export type ControlClass = 'credential' | 'state' | 'authority';
 
@@ -57,8 +67,10 @@ export interface ControlEntry {
   readonly kind?: ControlFileKind;
   /** A model file: its blocked read shows the credential line, its blocked write the model line. */
   readonly model?: true;
-  /** Paths below a folder entry that another entry classifies instead (the desktop's logs folder). */
+  /** Paths below a folder entry, relative to it with `/` and as the gate compares names, that another entry classifies instead (the desktop's logs folder). */
   readonly except?: readonly string[];
+  /** The typed write tools whose target in this folder entry the artifact and design write rules judge instead of the entry. */
+  readonly writeRuleTools?: readonly string[];
 }
 
 export interface ControlMatch {
@@ -71,7 +83,19 @@ export interface ControlMatch {
   readonly model?: true;
   /** `target` is a command's text, which names the file in a folder the check could not resolve. */
   readonly written?: true;
+  /** `target` has another name on the device of a credential folder whose files are being read, so it counts as that credential. */
+  readonly indexing?: true;
+  /**
+   * Damocles cannot tell whether `target` reaches `folder`, which blocks it: a credential folder's files are not listed (`remote`,
+   * `oversized`, `HardLinkNames`), or where the entry lies could not be read on another computer's mount (`unplaced`).
+   */
+  readonly undecided?: { readonly folder: string; readonly cause: 'remote' | 'oversized' | 'unplaced' };
+  /** `target` is, in every spelling below a `writeRuleTools` entry, a file only typed writers write (`writerFileOf`). */
+  readonly writerFile?: WriterFile;
 }
+
+/** An artifact's page or asset, a design's designer file, or a file below a design's `assets/`. */
+export type WriterFile = 'artifactFile' | 'designerFile' | 'designAsset';
 
 const CLASS_STRENGTH: Readonly<Record<ControlClass, number>> = { authority: 1, state: 2, credential: 3 };
 
@@ -89,7 +113,8 @@ export const PATHS_EXPORT_MARKS: { readonly [K in keyof typeof Paths]: PathMark 
   DAMOCLES_HOME_DIR: 'ordinary',
   DAMOCLES_PLANS_DIR: 'ordinary',
   DAMOCLES_EXPLORES_DIR: 'ordinary',
-  DAMOCLES_DESIGNS_DIR: 'ordinary',
+  DAMOCLES_DESIGNS_DIR: 'state',
+  DAMOCLES_ARTIFACTS_DIR: 'state',
   DAMOCLES_USAGE_DIR: 'ordinary',
   SUBCALL_USAGE_LEDGER_PATH: 'state',
   USAGE_INDEX_DB_PATH: 'ordinary',
@@ -107,8 +132,6 @@ export const PATHS_EXPORT_MARKS: { readonly [K in keyof typeof Paths]: PathMark 
   planFileStem: 'ordinary',
   planFileIdSuffix: 'ordinary',
   findSessionPlanFiles: 'ordinary',
-  isPlanFilePath: 'ordinary',
-  isFileBelow: 'ordinary',
   hasOtherHardLink: 'ordinary',
   workspaceHash: 'ordinary',
   getExploreSessionDir: 'ordinary',
@@ -161,15 +184,25 @@ function entry(p: string, cls: ControlClass, extent: ControlEntry['extent'], ext
   return { path: path.resolve(p), class: cls, extent, ...extra };
 }
 
-/** Every control entry for a chat whose session folder is `cwd`, whatever the folder's trust: trusting it later makes its files count. */
-export async function controlEntries(cwd: string): Promise<ControlEntry[]> {
+// Every typed tool that writes into the artifacts or designs folder; ImportAsset names no target the gate reads, so its own run applies the rule.
+const WRITE_RULE_TOOLS: readonly string[] = [TOOL_WRITE, TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET];
+
+/**
+ * The control entries that do not depend on a chat's folder, read now, which the gate and the checkpoints read at each decision.
+ * Throws when pi cannot be loaded or a daemon's record cannot be read.
+ */
+export async function controlRegistry(): Promise<ControlEntry[]> {
   // a relayed call can reach the gate on a computer where no chat has loaded pi yet
   const pi = await initPiLoader();
   if (pi === null) throw new Error('pi could not be loaded, so the folder its shell tools put first on PATH is not known');
   const [daemonTokens, npmConfig] = await Promise.all([daemonTokenFiles(homedir()), npmConfigFiles()]);
-  const machine = machineEntries(pi, daemonTokens, npmConfig);
+  return machineEntries(pi, daemonTokens, npmConfig);
+}
+
+/** Every control entry for a chat whose session folder is `cwd`, whatever the folder's trust: trusting it later makes its files count. */
+export async function controlEntries(cwd: string): Promise<ControlEntry[]> {
   // a folder holding several authority files prompts with the first one's kind, in this order
-  return [...machine, ...folderEntries(cwd)].sort((a, b) => kindRank(a) - kindRank(b));
+  return [...(await controlRegistry()), ...folderEntries(cwd)].sort((a, b) => kindRank(a) - kindRank(b));
 }
 
 const KIND_ORDER: readonly ControlFileKind[] = ['permissionRules', 'hooks', 'mcp', 'piSettings', 'piExtensions'];
@@ -181,27 +214,10 @@ function kindRank(entry: ControlEntry): number {
 /** The entries that do not depend on the chat's folder; `daemonTokens` from `daemonTokenFiles`, `npmConfig` from `npmConfigFiles`. */
 function machineEntries(pi: PiCodingAgentModule, daemonTokens: readonly string[], npmConfig: readonly string[]): ControlEntry[] {
   const paths = platform().paths;
-  const privateData = paths.privateData;
   const home = homedir();
   return [
-    entry(authFilePath(PI_AGENT_DIR), 'credential', 'siblings'),
-    entry(piModelsPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
-    entry(piModelsAppliedPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
-    entry(piModelsAppliedRemotePathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
-    entry(piModelsSidecarPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
-    entry(sshKeyFolderIn(DAMOCLES_HOME_DIR), 'credential', 'folder'),
-    entry(MCP_OAUTH_DIR, 'credential', 'folder'),
-    entry(mcpOAuthFilesDir(), 'credential', 'folder'),
-    entry(localProfileDir(), 'credential', 'folder'),
-    entry(remoteProfilesDir(), 'credential', 'folder'),
-    ...(privateData === undefined ? [] : [
-      entry(privateData.folder, 'credential', 'folder', { except: [path.resolve(privateData.logs)] }),
-      entry(privateData.logs, 'state', 'folder'),
-    ]),
-    ...(paths.credentialStores ?? []).map((store) => entry(store, 'credential', 'siblings')),
+    ...credentialEntries(paths, home, npmConfig),
     ...daemonTokens.map((file) => entry(file, 'credential', 'file')),
-    // npm's config picks the registry the MCP installs come from and holds its tokens
-    ...npmConfig.map((file) => entry(file, 'credential', 'siblings')),
     entry(path.join(WORKTREES_ROOT_DIR, REGISTRY_FILE), 'state', 'siblings'),
     entry(PROJECT_RELOCATIONS_PATH, 'state', 'siblings'),
     entry(FOLDER_IDENTITIES_PATH, 'state', 'siblings'),
@@ -216,6 +232,9 @@ function machineEntries(pi: PiCodingAgentModule, daemonTokens: readonly string[]
     entry(sessionLeaseDirIn(DAMOCLES_HOME_DIR), 'state', 'folder'),
     entry(legacySubagentsDirIn(DAMOCLES_HOME_DIR), 'state', 'folder'),
     entry(MEMORY_OUTBOX_DIR, 'state', 'folder'),
+    // no text check sees every path a shell or another program builds, so only the typed writers reach these, under the write rules
+    entry(DAMOCLES_ARTIFACTS_DIR, 'state', 'folder', { writeRuleTools: WRITE_RULE_TOOLS }),
+    entry(DAMOCLES_DESIGNS_DIR, 'state', 'folder', { writeRuleTools: WRITE_RULE_TOOLS }),
     ...memoryDatabaseFiles().map((file) => entry(file, 'state', 'siblings')),
     entry(injectionDatabaseDir(), 'state', 'folder'),
     entry(compassIndexRoot(), 'state', 'folder'),
@@ -234,13 +253,100 @@ function machineEntries(pi: PiCodingAgentModule, daemonTokens: readonly string[]
   ];
 }
 
-/** The entries the readers find through a chat's folder; those below it are also matched by name in every other folder (`controlNames`). */
-function folderEntries(cwd: string): ControlEntry[] {
+/** Every credential entry but the daemons' tokens, with the desktop userData's logs, none of which needs pi; `npmConfig` from `npmConfigFiles`. */
+function credentialEntries(paths: AppPaths, home: string, npmConfig: readonly string[]): ControlEntry[] {
+  const vsCode = vsCodeStores(paths, home);
+  return [
+    entry(authFilePath(PI_AGENT_DIR), 'credential', 'siblings'),
+    entry(piModelsPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
+    entry(piModelsAppliedPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
+    entry(piModelsAppliedRemotePathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
+    entry(piModelsSidecarPathIn(PI_AGENT_DIR), 'credential', 'siblings', { model: true }),
+    ...privateFolderEntries(paths, home),
+    ...vsCode.stores.map((store) => entry(store, 'credential', 'siblings')),
+    ...vsCode.folders.map((folder) => entry(folder, 'credential', 'folder')),
+    // npm's config picks the registry the MCP installs come from and holds its tokens
+    ...npmConfig.map((file) => entry(file, 'credential', 'siblings')),
+  ];
+}
+
+/** Every credential folder entry of Damocles' own, with the desktop userData's logs. */
+function privateFolderEntries(paths: AppPaths, home: string): ControlEntry[] {
+  return [
+    entry(sshKeyFolderIn(DAMOCLES_HOME_DIR), 'credential', 'folder'),
+    entry(MCP_OAUTH_DIR, 'credential', 'folder'),
+    entry(mcpOAuthFilesDir(), 'credential', 'folder'),
+    entry(localProfileDir(), 'credential', 'folder'),
+    entry(remoteProfilesDir(), 'credential', 'folder'),
+    ...desktopUserData(paths, home).flatMap(({ folder, logs }) => {
+      const below = compareKey(path.relative(path.resolve(folder), path.resolve(logs)).split(path.sep).join('/'));
+      return [entry(folder, 'credential', 'folder', { except: [below] }), entry(logs, 'state', 'folder')];
+    }),
+    // minidumps hold the memory of every process, decrypted secrets included
+    ...(paths.privateData?.crashDumps === undefined ? [] : [entry(paths.privateData.crashDumps, 'credential', 'folder')]),
+  ];
+}
+
+/** The folders the link index tables for `entries`' credentials: a folder entry's whole, a `siblings` entry's kept to the names starting with its own. */
+const credentialTables = (entries: readonly ControlEntry[]): CredentialFolder[] => entries.flatMap((entry) => {
+  if (entry.class !== 'credential' || entry.extent === 'file') return [];
+  return [entry.extent === 'folder' ? { folder: entry.path } : { folder: path.dirname(entry.path), names: [path.basename(entry.path)] }];
+});
+
+/**
+ * Starts the link index's tables of the credential entries' folders (`followCredentialFolders`) as a host starts, without loading
+ * pi, so a decision rarely meets one still being read (docs/link-index.md "Credential folders").
+ */
+export async function followCredentialFoldersAtStart(): Promise<void> {
+  return followCredentialFolders(credentialTables(credentialEntries(platform().paths, homedir(), await npmConfigFiles())));
+}
+
+/**
+ * This host's own desktop userData, then each desktop build's default one on this computer it is not: Windows' DPAPI and the
+ * safeStorage keychain let any process of this user decrypt a build's secrets, whichever build runs here.
+ */
+function desktopUserData(paths: AppPaths, home: string): ReadonlyArray<{ readonly folder: string; readonly logs: string }> {
+  const place = userDataPlace(paths, home);
+  const defaults = [DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME].map((name) => {
+    const folder = electronUserData(name, place);
+    return { folder, logs: desktopLogsIn(folder) };
+  });
+  return uniqueFolders([...(paths.privateData === undefined ? [] : [paths.privateData]), ...defaults], (data) => data.folder);
+}
+
+/**
+ * This host's own VS Code secret stores (in VS Code, its window's user data, wherever `--user-data-dir` puts it), then those of each
+ * VS Code build's default user data on this computer: DPAPI and the keychain let any process of this user decrypt them.
+ */
+function vsCodeStores(paths: AppPaths, home: string): { readonly stores: readonly string[]; readonly folders: readonly string[] } {
+  const place = userDataPlace(paths, home);
+  const fromEnv = vsCodeAppDataFromEnv(place.env, place.platform);
+  const defaults = VS_CODE_APP_NAMES.flatMap((name) => [electronUserData(name, place), ...fromEnv.map((folder) => path.join(folder, name))].map((folder) => vsCodeSecretStoresIn(folder)));
+  return {
+    stores: uniqueFolders([...paths.credentialStores ?? [], ...defaults.flatMap(({ stores }) => stores)], (store) => store),
+    folders: uniqueFolders([...paths.credentialFolders ?? [], ...defaults.flatMap(({ folders }) => folders)], (folder) => folder),
+  };
+}
+
+/** Where Electron's default user data folders lie for this process: in main's app data folder where a desktop core runs, else by the platform rule. */
+const userDataPlace = ({ appData }: AppPaths, home: string): UserDataPlace => ({ platform: process.platform, env: process.env, home, ...(appData !== undefined ? { appData } : {}) });
+
+/** `all` without a later one whose folder is an earlier one's, as the file system compares names. */
+function uniqueFolders<T>(all: readonly T[], folderOf: (item: T) => string): T[] {
+  const key = (item: T): string => compareKey(path.resolve(folderOf(item)));
+  return all.filter((item, at) => all.findIndex((other) => key(other) === key(item)) === at);
+}
+
+/**
+ * The entries the readers find through a chat's folder; those below it are also matched by name in every other folder
+ * (`controlNames`). `hostFiles`: the host's own settings files for that folder.
+ */
+function folderEntries(cwd: string, hostFiles: readonly string[] = platform().paths.hostPermissionSettings?.(cwd) ?? []): ControlEntry[] {
   const projectPi = piProjectConfigDir(cwd);
   const personal = personalConfigRoot(cwd);
   return [
     ...permissionRuleSources({ path: cwd, personalFiles: true }).map((source) => entry(source.file, 'authority', 'siblings', { kind: 'permissionRules' })),
-    ...(platform().paths.hostPermissionSettings?.(cwd) ?? []).map((file) => entry(file, 'authority', 'folder', { kind: 'permissionRules' })),
+    ...hostFiles.map((file) => entry(file, 'authority', 'folder', { kind: 'permissionRules' })),
     ...[projectHooksPath(cwd), projectHooksPath(personal)].map((file) => entry(file, 'authority', 'siblings', { kind: 'hooks' })),
     ...[workspaceMcpConfigPath(cwd), piProjectMcpConfigPath(cwd), localMcpConfigPath(cwd)].map((file) => entry(file, 'authority', 'siblings', { kind: 'mcp' })),
     entry(piSettingsPathIn(projectPi), 'authority', 'siblings', { kind: 'piSettings' }),
@@ -268,25 +374,65 @@ export function controlNames(): readonly ControlName[] {
   const hostPaths = platform().paths;
   const known = namesByHost.get(hostPaths);
   if (known !== undefined) return known;
-  const names = new Map<string, ControlName>();
-  for (const found of folderEntries(NAME_PROBE)) {
-    const relative = path.relative(NAME_PROBE, found.path);
-    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) continue;
-    const segments = keySegments(relative);
-    names.set(`${found.kind}:${found.extent}:${segments.join('/')}`, { entry: { ...found, path: relative }, segments });
-  }
-  const found = [...names.values()];
+  const found = namesOf(folderEntries(NAME_PROBE), keySegments);
   namesByHost.set(hostPaths, found);
   return found;
 }
 
-// win32 and darwin's default volumes compare names without case
-const CASELESS = process.platform === 'win32' || process.platform === 'darwin';
+/** Each of `entries` below NAME_PROBE once, relative to it, its segments keyed by `segmentsOf`. */
+function namesOf(entries: readonly ControlEntry[], segmentsOf: (relative: string) => string[]): ControlName[] {
+  const names = new Map<string, ControlName>();
+  for (const found of entries) {
+    const relative = path.relative(NAME_PROBE, found.path);
+    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    const segments = segmentsOf(relative);
+    names.set(`${found.kind}:${found.extent}:${segments.join('/')}`, { entry: { ...found, path: relative }, segments });
+  }
+  return [...names.values()];
+}
+
+/**
+ * Whether a path below folder entry `entry`, relative to it, is or lies below one of its `except` paths, compared as the gate
+ * compares names. `text`: the path is a command's text, read as Win32 opens it (`keySegments`). A path that climbs with `..` is
+ * never left out, since it may leave the excepted folder.
+ */
+export function excepted(entry: ControlEntry, relative: string, { text = false }: { text?: boolean } = {}): boolean {
+  if (entry.except === undefined) return false;
+  const segments = text ? keySegments(relative) : relative.split(/[\\/]/).filter((segment) => segment !== '' && segment !== '.').map(compareKey);
+  const joined = segments.join('/');
+  return !segments.includes('..') && entry.except.some((below) => joined === below || joined.startsWith(`${below}/`));
+}
+
+// The folder file the VS Code host adds to a chat's permission rules (`vsCodePermissionSettings`), which a bundle carries on no host.
+const VS_CODE_FOLDER_SETTINGS: readonly string[] = ['.vscode', 'settings.json'];
+
+let bundleNames: readonly ControlName[] | undefined;
+
+/**
+ * One segment as a bundle's names compare on every host: as Windows opens it (no stream suffix, no trailing dots and spaces) and
+ * without case, the strictest of the hosts' readings.
+ */
+export function bundleSegmentKey(segment: string): string {
+  const plain = streamless(segment);
+  const stripped = segment === '.' || segment === '..' ? plain : plain.replace(/[. ]+$/, '');
+  return (stripped === '' ? plain : stripped).toLowerCase();
+}
+
+/**
+ * The project-level control file a bundle's relative path is or lies below, by name in any folder (`assets/.mcp.json`), the same
+ * on every host: every reader's names and the VS Code host's own, compared by `bundleSegmentKey`.
+ */
+export function controlNameIn(relative: string): ControlName | undefined {
+  const segmentsOf = (text: string): string[] => text.split(/[\\/]/).filter((segment) => segment !== '' && segment !== '.').map(bundleSegmentKey);
+  bundleNames ??= namesOf(folderEntries(NAME_PROBE, [path.join(NAME_PROBE, ...VS_CODE_FOLDER_SETTINGS)]), segmentsOf);
+  const segments = segmentsOf(relative);
+  return bundleNames.find((name) => nameEnd(name, segments) >= 0);
+}
 
 /** The file of a path on win32: an NTFS stream suffix (`auth.json::$DATA`) names a stream of that same file. Its Win32-rewritten form is another path (`ControlIndex.forms`). */
 function openedForm(written: string, queries: PathQueries): string {
   if (process.platform !== 'win32') return written;
-  const target = localDriveSpelling(written, queries);
+  const target = onLocalDrive(written, queries);
   const { root } = path.win32.parse(target);
   return path.win32.join(root, ...target.slice(root.length).split(/[\\/]/).map(streamless));
 }
@@ -333,20 +479,35 @@ function keySegments(text: string): string[] {
   return text.split(/[\\/]/).filter((segment) => segment !== '' && segment !== '.').map((segment) => compareKey(openedSegment(segment)));
 }
 
-const ADMIN_SHARE = /^\\\\(?:[?.]\\UNC\\)?([^\\]+)\\([A-Za-z])\$(\\.*)?$/i;
-const GLOBALROOT_VOLUME = /^\\\\[?.]\\GLOBALROOT(\\Device\\[^\\]+)(\\.*)?$/i;
+/**
+ * Where the classifier reads `target`: as the write rules place it (`placementThroughDrives`, a mapped drive followed to its
+ * share), a share of a host that may be this computer placed as this computer's, so the stricter reading wins; undefined for a
+ * path it does not place.
+ */
+function gatePlacement(target: string, queries: PathQueries): SharePlacement | undefined {
+  const placed = placementThroughDrives(target, queries);
+  return placed !== undefined && 'ifThisComputer' in placed ? placed.ifThisComputer : placed;
+}
 
-/** A local file `localDrivePath` leaves as a share or device path: loopback, 127/8 or FQDN admin shares, `\\?\GLOBALROOT\Device\HarddiskVolumeN`. */
-function localDriveSpelling(target: string, queries: PathQueries): string {
-  const share = ADMIN_SHARE.exec(target);
-  if (share !== null) return thisComputer(share[1]!) ? `${share[2]!.toUpperCase()}:${share[3] ?? '\\'}` : target;
-  const volume = GLOBALROOT_VOLUME.exec(target);
-  if (volume === null) return target;
-  for (let code = 'A'.charCodeAt(0); code <= 'Z'.charCodeAt(0); code++) {
-    const drive = `${String.fromCharCode(code)}:`;
-    if (queries.dosDevice(drive)?.toLowerCase() === volume[1]!.toLowerCase()) return `${drive}${volume[2] ?? '\\'}`;
-  }
-  return target;
+/** `canonicalPath` with each link the walk follows placed as `gatePlacement` places it. */
+function gateCanonical(p: string, queries: PathQueries): string {
+  return canonicalPath(p, queries, gatePlacement);
+}
+
+/** `target`, or the drive path it opens as `gatePlacement` places it. */
+function onLocalDrive(target: string, queries: PathQueries): string {
+  const placed = gatePlacement(target, queries);
+  return placed !== undefined && 'drivePath' in placed ? placed.drivePath : target;
+}
+
+/**
+ * The path below a share of this computer Windows cannot place, read as `gatePlacement` reads `target`, else undefined; an admin
+ * share only its name placed (`SharePlacement.unread`) is read at its drive's root and as such a share too.
+ */
+function unreadableShareBelow(target: string, queries: PathQueries): string | undefined {
+  const placed = gatePlacement(target, queries);
+  if (placed === undefined) return undefined;
+  return 'unplaced' in placed ? (placed.unplaced === 'unreadableShare' ? placed.below : undefined) : placed.unread;
 }
 
 function compareKey(p: string): string {
@@ -369,9 +530,18 @@ interface IndexedEntry {
   readonly keys: readonly string[];
   /** A `siblings` entry's folder key and name for each of its keys, and where a name below the folder starts. */
   readonly besides: ReadonlyArray<{ readonly folder: string; readonly name: string; readonly below: number }>;
-  readonly except: readonly string[];
   /** Device and inode of an existing file entry, which a hard link elsewhere shares. */
   readonly identity?: string;
+  /** Where it lies on another computer (`remoteEntries`), which nothing read while indexing it. */
+  readonly remote?: RemoteEntry;
+  /** Where it lies could not be read on another computer's mount on its way (`remoteEntries`), so any folder or other name may be it. */
+  readonly unplaced?: true;
+}
+
+/** An entry's place on another computer: the device of the mount holding it, and its path resolved as far as this computer's links lead. */
+interface RemoteEntry {
+  readonly device: bigint | undefined;
+  readonly at: string;
 }
 
 /** How `ControlIndex.load` reads. `targets` reads the paths a call names, which may be any server's; never read those with `entries`. */
@@ -397,7 +567,10 @@ interface RunMemo {
 
 /** The control entries of one decision, each in its spelled and canonical forms, read once. */
 export class ControlIndex {
+  /** The entries a path is classified against by its own spellings. */
   private readonly known: readonly IndexedEntry[];
+  /** Every entry, which another name of a file is classified against (`hardLinked`), whatever `leftTo` left out. */
+  private readonly all: readonly IndexedEntry[];
   /** The compare key of every folder an entry key lies strictly below. */
   private readonly holders: ReadonlySet<string>;
   private readonly names: readonly ControlName[] = controlNames();
@@ -405,8 +578,9 @@ export class ControlIndex {
   // only a run's index keeps what it worked out, since a settle runs the same reads as guesses first and as answers later
   private readonly memo: RunMemo | undefined;
 
-  private constructor(known: readonly IndexedEntry[], queries: PathQueries, holders?: ReadonlySet<string>, memo?: RunMemo) {
+  private constructor(known: readonly IndexedEntry[], queries: PathQueries, all: readonly IndexedEntry[] = known, holders?: ReadonlySet<string>, memo?: RunMemo) {
     this.known = known;
+    this.all = all;
     this.queries = queries;
     this.holders = holders ?? holdersOf(known);
     this.memo = memo;
@@ -414,27 +588,46 @@ export class ControlIndex {
 
   /** This index reading a call's paths, and Windows' placement of its shares, with `targets`, its entries kept; take one per run of the verdict, never across runs. */
   reading(targets: PathQueries): ControlIndex {
-    return new ControlIndex(this.known, targets, this.holders, { walked: new Map(), forms: { node: new Map(), win32: new Map() }, canonical: new Map(), spellings: new Map(), classified: new Map(), below: new Map() });
+    return new ControlIndex(this.known, targets, this.all, this.holders, { walked: new Map(), forms: { node: new Map(), win32: new Map() }, canonical: new Map(), spellings: new Map(), classified: new Map(), below: new Map() });
   }
 
-  /** The index of a chat whose session folder is `cwd`, its entries read through `reads.entries`' settle, so none on the host thread by default. */
+  /**
+   * This index for a call of `tool`, whose target's own path the write rules judge instead of the entries naming it in
+   * `ControlEntry.writeRuleTools`; a file sharing its content with one of their files through another name still counts.
+   */
+  leftTo(tool: string): ControlIndex {
+    const known = this.known.filter((indexed) => indexed.entry.writeRuleTools?.includes(tool) !== true);
+    if (known.length === this.known.length) return this;
+    const left = new ControlIndex(known, this.queries, this.all);
+    return this.memo === undefined ? left : left.reading(this.queries);
+  }
+
+  /**
+   * The index of a chat whose session folder is `cwd`, its entries read through `reads.entries`' settle, so none on the host thread
+   * by default, but those whose path passes another computer's mount, placed from the mount table and the link texts there alone (`remoteEntries`), and the link
+   * index's tables of its credential folders kept (`followCredentialFolders`) with the same placement.
+   */
   static async load(cwd: string, reads: ControlIndexReads = {}): Promise<ControlIndex> {
-    const entries = reads.entries ?? placedReads();
-    // `settle` makes one read per run, about twenty runs for each entry's walk from its root
-    const known = await entries.settleInWaves((await controlEntries(cwd)).map((entry) => (queries: PathQueries) => indexedEntry(entry, queries)));
+    const entries = reads.entries ?? placedReads(credentialLinkReads());
+    const listed = await controlEntries(cwd);
+    const place = credentialPlacer();
+    const indexed = async (): Promise<IndexedEntry[]> => {
+      const remote = await remoteEntries(listed, place);
+      // `settle` makes one read per run, about twenty runs for each entry's walk from its root
+      return entries.settleInWaves(listed.map((entry) => {
+        const there = remote.get(entry);
+        return there === undefined ? (queries: PathQueries) => indexedEntry(entry, queries) : () => indexedAs(entry, [...new Set([path.resolve(entry.path), ...(there.at === undefined ? [] : [there.at])])], there.known);
+      }));
+    };
+    const [known] = await Promise.all([indexed(), followCredentialFolders(credentialTables(listed), place)]);
     return new ControlIndex(known, reads.targets ?? entries.queries);
-  }
-
-  /** The folder share `share` of this computer holds, one answer per share for the whole decision (`PathQueries.shareFolder`). */
-  private shares(share: string): ShareFolder {
-    return this.queries.shareFolder(share.toLowerCase());
   }
 
   /** `p` resolved through its links with this index's reads, which never touch a path off this computer's drives that the caller kept them from. */
   canonical(p: string): string {
     const known = this.memo?.canonical.get(p);
     if (known !== undefined) return known;
-    const found = canonicalPath(p, this.queries);
+    const found = gateCanonical(p, this.queries);
     this.memo?.canonical.set(p, found);
     return found;
   }
@@ -449,7 +642,7 @@ export class ControlIndex {
     return this.known.filter((indexed) => indexed.entry.class === 'credential').flatMap((indexed) => indexed.spellings);
   }
 
-  /** `p` as spelled (8.3 names, stored case, no `\\?\`, a loopback share as its folder) and as it resolves through links. */
+  /** `p` as spelled (8.3 names, stored case, no `\\?\`, a share or device path of this computer on its drive) and as it resolves through links. */
   private spellings(p: string): string[] {
     const known = this.memo?.spellings.get(p);
     if (known !== undefined) return known;
@@ -458,11 +651,9 @@ export class ControlIndex {
     return found;
   }
 
-  /** `p`, or on a share of this computer that Windows places, the same file in the share's folder. */
+  /** `p`, or on a share or device path of this computer that Windows places, the same file on its drive (`gatePlacement`). */
   private placed(p: string): string {
-    const share = loopbackShare(p);
-    const folder = share === undefined ? undefined : this.shares(share.share);
-    return folder !== undefined && 'folder' in folder ? path.join(folder.folder, share!.below) : p;
+    return onLocalDrive(p, this.queries);
   }
 
   /**
@@ -531,19 +722,34 @@ export class ControlIndex {
   }
 
   private classifyUnremembered(resolved: string): ControlMatch | undefined {
-    // a share Windows cannot place may hold any folder, so a credential's trailing segments below it name that credential
-    const share = loopbackShare(resolved);
-    const unplaced = share !== undefined && 'failed' in this.shares(share.share) ? this.credentialTail(share.below, resolved) : undefined;
+    const found = this.pathMatch(resolved);
+    // a credential needs no further read
+    if (found?.class === 'credential') return found;
+    return stricterMatch(found, this.hardLinked(this.placed(resolved)));
+  }
+
+  /** The entry of `entries` `resolved` is or lies below by its path, as spelled and as it resolves, whatever other names it has. */
+  private pathMatch(resolved: string, entries: readonly IndexedEntry[] = this.known): ControlMatch | undefined {
     const spellings = this.spellings(resolved);
     const keys = [...new Set(spellings.map(compareKey))];
-    let found = unplaced;
-    for (const indexed of this.known) {
+    let found: ControlMatch | undefined;
+    // a share Windows cannot place may hold any folder, so a credential's trailing segments below it name that credential, as
+    // written or where a link leads (`canonicalPath` ends at such a link's target)
+    for (const spelling of new Set([resolved, ...spellings])) {
+      const below = unreadableShareBelow(spelling, this.queries);
+      if (below !== undefined) found = stricterMatch(found, this.credentialTail(below, resolved));
+    }
+    // a raw volume holds every file on it
+    const volume = rawVolumeRoot(resolved, this.queries);
+    const volumeKey = volume === undefined ? undefined : compareKey(volume);
+    for (const indexed of entries) {
+      if (volumeKey !== undefined && indexed.keys.some((key) => atOrBelow(key, volumeKey))) found = stricterMatch(found, matchOf(indexed.entry, resolved));
       if (!keys.some((key) => this.covers(indexed, key))) continue;
-      found = stricterMatch(found, matchOf(indexed.entry, resolved));
+      const writerFile = writerFileOf(indexed, keys);
+      found = stricterMatch(found, { ...matchOf(indexed.entry, resolved), ...(writerFile !== undefined ? { writerFile } : {}) });
     }
     for (const spelling of spellings) found = stricterMatch(found, this.byName(spelling, resolved));
-    const linked = this.hardLinked(this.placed(resolved));
-    return linked === undefined ? found : stricterMatch(found, linked);
+    return found;
   }
 
   /** The credential whose path ends in the leading segments of `below`, so `below` is it or lies below it. */
@@ -585,15 +791,19 @@ export class ControlIndex {
   }
 
   private covers(indexed: IndexedEntry, key: string): boolean {
-    if (indexed.except.some((except) => atOrBelow(key, except))) return false;
-    if (indexed.entry.extent === 'folder') return indexed.keys.some((entryKey) => atOrBelow(key, entryKey));
+    if (indexed.entry.extent === 'folder') return indexed.keys.some((entryKey) => atOrBelow(key, entryKey) && !excepted(indexed.entry, key.slice(entryKey.length)));
     if (indexed.entry.extent === 'file') return indexed.keys.includes(key);
     // the file itself, a name beside it that starts with its name, or anything below either; a name holds no separator, so the
     // first segment below the folder starts with it exactly when the rest does
     return indexed.besides.some(({ folder, name, below }) => strictlyBelow(key, folder) && key.startsWith(name, below));
   }
 
-  /** The entry an existing file with more than one hard link shares its content with; no path comparison sees that. */
+  /**
+   * The entry an existing file with more than one hard link shares its content with, which no path comparison sees: a file entry by
+   * its device and inode, and each other name of the file (`PathQueries.hardLinkNames`) by its path. A file on the device of a
+   * credential folder whose files are being read counts as that folder's, marked `indexing`. Every entry counts, those `leftTo`
+   * left out included, since no write rule judges a file by another of its names.
+   */
   private hardLinked(target: string): ControlMatch | undefined {
     const canonical = this.canonical(target);
     // the exact identity is read only for a file with another name, which few paths are
@@ -603,22 +813,75 @@ export class ControlIndex {
     if (stats === null || !stats.isFile() || stats.nlink <= 1n) return undefined;
     const identity = identityOf(stats);
     let found: ControlMatch | undefined;
-    for (const indexed of this.known) {
-      if (indexed.identity === identity) found = stricterMatch(found, matchOf(indexed.entry, target));
+    for (const indexed of this.all) {
+      if ((indexed.identity ?? this.remoteIdentity(indexed, stats.dev)) === identity) found = stricterMatch(found, matchOf(indexed.entry, target));
+    }
+    if (found?.class === 'credential') return found;
+    // any other name of the file may be an entry whose place could not be read; an entry a name matches outright wins over it
+    const unplaced = this.unplacedMatch(target);
+    const linked = this.queries.hardLinkNames(canonical);
+    if ('indexing' in linked) {
+      const folder = this.pathMatch(linked.indexing, this.all);
+      return stricterMatch(stricterMatch(found, folder === undefined ? undefined : { ...retargeted(folder, target), indexing: true }), unplaced);
+    }
+    // only a credential folder has a table, so one that cannot list its files leaves a credential undecided
+    if ('undecided' in linked) return stricterMatch(unplaced, { class: 'credential', entry: linked.undecided, target, undecided: { folder: linked.undecided, cause: linked.cause } });
+    const own = compareKey(canonical);
+    for (const name of linked.names) {
+      const match = this.nameMatch(name, own, target);
+      if (match !== undefined) found = stricterMatch(found, retargeted(match, target));
+    }
+    return stricterMatch(found, unplaced);
+  }
+
+  /** The strictest entry whose place could not be read (`IndexedEntry.unplaced`), of class `cls` if given, as an undecided match for `target`, which may reach it. */
+  private unplacedMatch(target: string, cls?: ControlClass): ControlMatch | undefined {
+    let found: ControlMatch | undefined;
+    for (const indexed of this.all) {
+      if (indexed.unplaced !== true || (cls !== undefined && indexed.entry.class !== cls)) continue;
+      found = stricterMatch(found, { ...matchOf(indexed.entry, target), undecided: { folder: indexed.entry.path, cause: 'unplaced' } });
     }
     return found;
   }
 
-  /** Device and inode of each existing credential file, which a hard link anywhere shares. */
-  credentialIdentities(): ReadonlySet<string> {
-    return new Set(this.known.flatMap((indexed) => (indexed.entry.class === 'credential' && indexed.identity !== undefined ? [indexed.identity] : [])));
+  /** For a search or an upload of folder `folder`, a credential whose place could not be read, which the folder may hold, as an undecided match. */
+  unplacedIn(folder: string): ControlMatch | undefined {
+    return this.isFolder(folder) ? this.unplacedMatch(folder, 'credential') : undefined;
   }
 
-  /** For a folder on a loopback share Windows cannot place, whether a path below it, relative to it, is a credential by its trailing segments (`classify`). */
+  /**
+   * The entry another name of `target` is or lies below, by its text alone: a hard-link reader lists physical paths in stored case,
+   * under every mount point of their volume, so no link or 8.3 name needs reading; `own` is the key of `target`'s canonical path.
+   */
+  private nameMatch(name: string, own: string, target: string): ControlMatch | undefined {
+    const placed = this.placed(name);
+    const key = compareKey(placed);
+    if (key === own) return undefined;
+    const below = unreadableShareBelow(name, this.queries);
+    let found = below === undefined ? undefined : this.credentialTail(below, target);
+    for (const indexed of this.all) if (this.covers(indexed, key)) found = stricterMatch(found, matchOf(indexed.entry, target));
+    return stricterMatch(found, this.byName(placed, target));
+  }
+
+  /**
+   * The identity of file entry `indexed` on another computer, read only for a file on the device of the mount holding it, which the
+   * call reads from that computer already.
+   */
+  private remoteIdentity(indexed: IndexedEntry, dev: bigint): string | undefined {
+    const remote = indexed.remote;
+    if (remote === undefined || indexed.entry.extent === 'folder' || (remote.device !== undefined && remote.device !== dev)) return undefined;
+    return fileIdentity(gateCanonical(remote.at, this.queries), this.queries).identity;
+  }
+
+  /** The entry regular file `p` (absolute) shares its content with through another name (`hardLinked`), read with this index's reads; undefined for any other path. */
+  linkedEntry(p: string): ControlMatch | undefined {
+    return this.hardLinked(this.placed(path.resolve(p)));
+  }
+
+  /** For a folder on a share of this computer Windows cannot place, whether a path below it, relative to it, is a credential by its trailing segments (`classify`). */
   unplacedCredentials(folder: string): ((relative: string) => boolean) | undefined {
-    const share = loopbackShare(folder);
-    if (share === undefined || !('failed' in this.shares(share.share))) return undefined;
-    return (relative) => this.credentialTail(path.join(share.below, relative), folder) !== undefined;
+    const below = unreadableShareBelow(folder, this.queries);
+    return below === undefined ? undefined : (relative) => this.credentialTail(path.join(below, relative), folder) !== undefined;
   }
 
   /** The entries strictly below `folder` (absolute) in each form `opener` may open, each as it lies under that form's spelling, for a search rooted there to leave out. */
@@ -688,13 +951,17 @@ function relativeBelow(root: string, target: string): string {
 }
 
 /** `p` as the file system spells it, without following links and following them. */
-function spellingsOf(p: string, queries: PathQueries, walked?: Map<string, string>, canonical = (opened: string) => canonicalPath(opened, queries)): string[] {
+function spellingsOf(p: string, queries: PathQueries, walked?: Map<string, string>, canonical = (opened: string) => gateCanonical(opened, queries)): string[] {
   const opened = openedForm(path.resolve(p), queries);
   return [...new Set([spelledPath(opened, queries, walked), canonical(opened)])];
 }
 
 function indexedEntry(entry: ControlEntry, queries: PathQueries): IndexedEntry {
-  const spellings = spellingsOf(entry.path, queries);
+  return indexedAs(entry, spellingsOf(entry.path, queries), entry.extent !== 'folder' ? fileIdentity(gateCanonical(entry.path, queries), queries) : {});
+}
+
+/** `entry` indexed under `spellings`, with what else is known of it. */
+function indexedAs(entry: ControlEntry, spellings: readonly string[], known: Pick<IndexedEntry, 'identity' | 'remote'>): IndexedEntry {
   const keys = spellings.map(compareKey);
   return {
     entry,
@@ -704,18 +971,36 @@ function indexedEntry(entry: ControlEntry, queries: PathQueries): IndexedEntry {
       const folder = path.dirname(key);
       return { folder, name: path.basename(key), below: folder.endsWith(path.sep) ? folder.length : folder.length + 1 };
     }),
-    except: (entry.except ?? []).flatMap((p) => spellingsOf(p, queries).map(compareKey)),
-    ...(entry.extent !== 'folder' ? fileIdentity(canonicalPath(entry.path, queries), queries) : {}),
+    ...known,
   };
+}
+
+/** An entry whose path passes another computer's mount, indexed from its placement alone: where it lies, and what else is known of it. */
+interface PlacedEntry {
+  readonly at: string | undefined;
+  readonly known: Pick<IndexedEntry, 'identity' | 'remote' | 'unplaced'>;
+}
+
+/**
+ * The entries whose path passes another computer's mount by the mount table (`place`, Linux), each placed without reading its path
+ * as written: on that computer, with the device of the mount holding it and its path as far as the links on the way lead; on this
+ * computer through links there, at its real path, a file entry with its identity; or unplaced. None elsewhere, where no mount table
+ * is read.
+ */
+async function remoteEntries(entries: readonly ControlEntry[], place: Place | undefined): Promise<Map<ControlEntry, PlacedEntry>> {
+  if (process.platform !== 'linux' || place === undefined) return new Map();
+  const placed = await Promise.all(entries.map(async (entry) => [entry, await place(entry.path)] as const));
+  return new Map(placed.flatMap(([entry, at]): Array<readonly [ControlEntry, PlacedEntry]> => {
+    if ('remote' in at) return [[entry, { at: at.at, known: { remote: { device: at.device, at: at.at } } }]];
+    if ('unplaced' in at) return [[entry, { at: undefined, known: { unplaced: true } }]];
+    if ('real' in at && at.through === true) return [[entry, { at: at.real, known: entry.extent !== 'folder' && at.stats.isFile() ? { identity: identityOf(at.stats) } : {} }]];
+    return 'missing' in at && at.at !== undefined ? [[entry, { at: at.at, known: {} }]] : [];
+  }));
 }
 
 function fileIdentity(canonical: string, queries: PathQueries): { identity?: string } {
   const stats = queries.lstatBigint(canonical);
   return stats?.isFile() ? { identity: identityOf(stats) } : {};
-}
-
-function identityOf(stats: { readonly dev: bigint; readonly ino: bigint }): string {
-  return `${stats.dev}:${stats.ino}`;
 }
 
 /** Whether entry key `key` ends in the first segments of `segments`, so the path they spell is the entry or lies below it. */
@@ -735,24 +1020,58 @@ function matchOf(entry: ControlEntry, target: string): ControlMatch {
   return { class: entry.class, entry: entry.path, target, ...(entry.kind ? { kind: entry.kind } : {}), ...(entry.model ? { model: true as const } : {}) };
 }
 
+/** `match` found through another name of its file, `target`, which no typed writer writes as that file. */
+function retargeted(match: ControlMatch, target: string): ControlMatch {
+  return { class: match.class, entry: match.entry, target, ...(match.kind ? { kind: match.kind } : {}), ...(match.model ? { model: true as const } : {}) };
+}
+
+/**
+ * The typed writer's file `keys` name below `writeRuleTools` entry `indexed`, compared in every spelling and the canonical form;
+ * undefined when one of them names any other file.
+ */
+function writerFileOf(indexed: IndexedEntry, keys: readonly string[]): WriterFile | undefined {
+  if (indexed.entry.writeRuleTools === undefined) return undefined;
+  const files = keys.flatMap((key) => indexed.keys.filter((entryKey) => strictlyBelow(key, entryKey)).map((entryKey) => writerFileBelow(indexed.entry.path, key.slice(entryKey.length).split(path.sep).filter((segment) => segment !== ''))));
+  return files.length > 0 && files.every((file) => file === files[0]) ? files[0] : undefined;
+}
+
+/** The typed writer's file `<chat id>/<name>/<rest>` below the artifacts or designs folder `root` is, by the write rules' own names. */
+function writerFileBelow(root: string, below: readonly string[]): WriterFile | undefined {
+  const [chatId, name, ...rest] = below;
+  if (chatId === undefined || name === undefined || rest.length === 0 || pageFolderId(chatId, name) === undefined) return undefined;
+  const relative = rest.join('/');
+  if (root === path.resolve(DAMOCLES_ARTIFACTS_DIR)) return isAgentArtifactRelative(relative) ? 'artifactFile' : undefined;
+  if (isDesignerRelative(relative)) return 'designerFile';
+  // keys hold the case the file system compares
+  return rest.length > 1 && rest[0] === compareKey(ASSETS_DIR) ? 'designAsset' : undefined;
+}
+
 /** What a search rooted at `root` leaves out: walk overrides naming each credential entry below it, and tests of a file the search found. */
 export interface CredentialExclusions {
   /** `!/<path>` overrides, relative to the root with `/`; they go after the search's own globs, since the last matching override wins. */
   readonly overrides: readonly string[];
   /** Whether a path the walk listed below the root, relative to it, is or lies below a credential entry in any form it opens as (`openedForms`); string work alone. */
   covers(relative: string): boolean;
-  /** Whether a file the search found, in any form it opens as, shares a credential file's content through a hard link; a file whose identity cannot be read counts. */
-  hardLinked(file: string): Promise<boolean>;
+  /**
+   * Whether a file the search found, in any form it opens as, shares a credential's content through another name
+   * (`ControlIndex.linkedEntry`): `credential`, `undecided` where Damocles cannot tell yet (a credential folder's files on its
+   * device are being read, lie on another computer, or its names cannot be read), or false, also for a file gone.
+   */
+  hardLinked(file: string): Promise<LinkedCredential>;
 }
+
+export type LinkedCredential = 'credential' | 'undecided' | false;
 
 /**
  * The credential entries below `root` as a search of a chat in `cwd` leaves them out, from one index read off the host thread. The walk
  * lists no link, so a listed path lies below the root as spelled.
  */
 export async function credentialExclusions(root: string, cwd: string): Promise<CredentialExclusions> {
-  const reads = placedReads();
+  const reads = placedReads(credentialLinkReads());
   const index = await ControlIndex.load(cwd, { entries: reads });
-  const { found, unplaced } = await reads.settle(() => ({ found: index.below(root, 'credential'), unplaced: index.unplacedCredentials(root) }));
+  const { found, unplaced, unknown } = await reads.settle(() => ({ found: index.below(root, 'credential'), unplaced: index.unplacedCredentials(root), unknown: index.unplacedIn(root) }));
+  // the gate blocks such a search first; this index may be newer than the gate's
+  if (unknown !== undefined) throw new Error(`Damocles could not read where ${unknown.entry} lies, so a search of ${root} cannot leave it out`);
   const below = found.map(({ entry, relative }) => ({ relative: relative.split(path.sep).join('/'), siblings: entry.extent === 'siblings' }));
   // anchored at the root: a glob with no `/` in it matches at any depth
   const overrides = below.flatMap(({ relative, siblings }) => {
@@ -771,19 +1090,21 @@ export async function credentialExclusions(root: string, cwd: string): Promise<C
     });
   };
   const covers = (listed: string): boolean => openedForms(listed).some(coversForm);
-  const identities = index.credentialIdentities();
-  const hardLinked = async (file: string): Promise<boolean> => {
-    if (identities.size === 0) return false;
-    const linked = await Promise.all(openedForms(file).map(async (form) => {
+  const hardLinked = async (file: string): Promise<LinkedCredential> => {
+    const linked = await Promise.all(openedForms(file).map(async (form): Promise<LinkedCredential> => {
       try {
         // through a link, as rg reads a file named on its command line; the walk lists none
         const stats = await stat(form, { bigint: true });
-        return stats.nlink > 1n && identities.has(identityOf(stats));
-      } catch {
-        return true;
+        if (stats.nlink <= 1n) return false;
+        const match = await reads.settle((queries) => index.reading(queries).linkedEntry(form));
+        if (match?.class !== 'credential') return false;
+        return match.indexing === true || match.undecided !== undefined ? 'undecided' : 'credential';
+      } catch (err) {
+        // a file gone since the walk listed it is no content rg can read
+        return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : 'undecided';
       }
     }));
-    return linked.includes(true);
+    return linked.includes('credential') ? 'credential' : linked.includes('undecided') ? 'undecided' : false;
   };
   return { overrides, covers, hardLinked };
 }
@@ -791,6 +1112,24 @@ export async function credentialExclusions(root: string, cwd: string): Promise<C
 /** A path as a glob that matches it alone: each glob character as a one-character class. A `!` past a line's start is literal, and `[!]` would open a negated class. */
 function escapeGlob(text: string): string {
   return text.replace(/[[\]*?{}\\]/g, (char) => `[${char}]`);
+}
+
+/** Which tools write a typed writer's file, for a blocked call of any other. */
+function writerFileReason(file: WriterFile): LocalizedText {
+  switch (file) {
+    case 'artifactFile': return l("Only Write and Edit write an artifact's page, and only Write, Edit, GenerateImage and ImportAsset its assets; the shell and other tools only read them.");
+    case 'designerFile': return l("Only Write, Edit and GenerateImage write a design's designer files, and only RemoveDesignFile deletes its screens, variants and shared files; the shell and other tools only read them.");
+    case 'designAsset': return l("Only ImportAsset and ExtractTokens write a design's assets; the shell and other tools only read them.");
+  }
+}
+
+/** Why Damocles cannot tell whether a call reaches `folder` (`ControlMatch.undecided`), naming it. */
+function undecidedReason({ folder, cause }: NonNullable<ControlMatch['undecided']>): LocalizedText {
+  switch (cause) {
+    case 'remote': return l('This file has another name, and Damocles cannot tell whether it is a file in {0}, which holds your sign-ins: that folder lies on another computer, where Damocles does not list its files.', folder);
+    case 'oversized': return l('This file has another name, and Damocles cannot tell whether it is a file in {0}, which holds your sign-ins: that folder holds more files than Damocles lists.', folder);
+    case 'unplaced': return l('Damocles could not find where {0} lies, since a link on its way, on another computer, could not be read. Until it can, Damocles cannot tell whether this call reaches it.', folder);
+  }
 }
 
 const CREDENTIAL_REASON = 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.';
@@ -802,12 +1141,15 @@ const STATE_REASON = "This is Damocles' own data, which only Damocles changes.";
  * `call`: a shell command or another tool that may read or write the file, which blocks state it may only read.
  */
 export function controlFileBlock(match: ControlMatch, access: 'read' | 'write' | 'command' | 'call'): ControlFileBlock {
+  if (match.undecided !== undefined) return { kind: match.class === 'state' ? 'state' : 'credential', reason: undecidedReason(match.undecided) };
+  if (match.class === 'state' && match.writerFile !== undefined) return { kind: 'state', reason: writerFileReason(match.writerFile) };
   if (match.class === 'state') {
     if (access === 'command') return { kind: 'state', reason: l("Damocles could not tell that this command only reads Damocles' own data, which only Damocles changes.") };
     if (access === 'call') return { kind: 'state', reason: l("Damocles could not tell that this call only reads Damocles' own data, which only Damocles changes.") };
     return { kind: 'state', reason: l(STATE_REASON) };
   }
   if (match.model && access !== 'read') return { kind: 'model', reason: l(MODEL_REASON) };
+  if (match.indexing) return { kind: 'credential', reason: l('Damocles is still reading the files of a folder that holds your sign-ins, and this file has another name on its drive, so it counts as one of them until Damocles has read them all. Try again in a moment.') };
   return { kind: 'credential', reason: l(CREDENTIAL_REASON) };
 }
 

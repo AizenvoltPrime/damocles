@@ -850,7 +850,7 @@ export class FileTransferService {
       case 'unreadable': return message !== undefined ? t('it could not be read ({0})', visibleText(message)) : t('it could not be copied');
       case 'notListed': return t('more items stayed where they were and are not listed: {0}', message ?? '');
       case 'failed': return message !== undefined ? visibleText(message) : t('it could not be copied');
-      case 'sessionFile': return t('chat session files are kept there, and only Damocles changes them');
+      case 'sessionFile': return t('chat files are kept there, and only Damocles changes them');
       case 'share': return t('a link on its path leads to a network share or WSL path');
       case 'oldDaemon': return t('a link on its path leads outside the project, which only an updated Damocles server follows');
     }

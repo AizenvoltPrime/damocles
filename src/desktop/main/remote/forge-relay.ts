@@ -59,6 +59,7 @@ async function prepare(deps: ForgeRelayDeps, call: RelayedCall): Promise<{ reado
       ...(call.pushRemote !== undefined ? { pushRemote: call.pushRemote } : {}),
       ...(call.branch !== undefined ? { branch: call.branch } : {}),
       ...(call.expected !== undefined ? { expected: call.expected } : {}),
+      ...(call.page === true ? { forPage: true as const } : {}),
     },
     ...(viewId !== undefined ? { viewId } : {}),
   };
@@ -107,6 +108,7 @@ export async function relayForgeDescribe(deps: ForgeRelayDeps, call: RelayedCall
   return {
     ok: true,
     project: answer.project,
+    ...(answer.forge !== undefined ? { forge: answer.forge } : {}),
     target: { serverId: target.serverId, repoPath: target.repoPath, accountId: target.accountId, ...(target.sourceBranch !== undefined ? { sourceBranch: target.sourceBranch } : {}), ...(target.targetBranch !== undefined ? { targetBranch: target.targetBranch } : {}) },
     ...(answer.detail !== undefined ? { detail: answer.detail } : {}),
     ...(answer.suggestion !== undefined ? { suggestion: answer.suggestion } : {}),

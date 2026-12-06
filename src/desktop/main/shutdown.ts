@@ -1,8 +1,12 @@
 export interface ShutdownSteps {
   // resolves once no window is left and every request its pages made has been answered
   readonly closeWindows: () => Promise<void>;
-  readonly disposeCore: () => Promise<void>;
-  // every store's writes, those the core's dispose queued included
+  // resolves once each core answered core.shutdown or its bound passed, was killed and its channel closed, so no write it
+  // asks of main after this is served
+  readonly stopCore: () => Promise<void>;
+  // resolves once each stopped core's process exited and the session leases it left were reported; the OS can take seconds
+  readonly reapCore: () => Promise<void>;
+  // every store's writes, those the core asked for before its shutdown answer included
   readonly flushStores: () => Promise<void>;
   readonly disposeTerminals: () => Promise<void>;
   // stops every file watch and settles once no native watcher work is running, which must not outlive the quit
@@ -65,12 +69,15 @@ export function createQuitJoins(): QuitJoins {
 /**
  * The quit's teardown once nothing can cancel it. The windows close first, so no page can call into a service being
  * disposed (VS Code's onWillShutdown fires only after the last window closed, lifecycleMainService.ts); then the core, the
- * terminals, the file watchers and the walk processes, and the stores last. Both the teardown and its wait for the windows
- * are bounded, so a hung step cannot block quitting and a request that never settles cannot skip the dispose and the flush.
+ * terminals, the file watchers and the walk processes, and the stores once the core stopped, alongside the wait for the
+ * core's exit. Both the teardown and its wait for the windows are bounded, so a hung step cannot block quitting and a
+ * request that never settles cannot skip the dispose and the flush.
  */
 export async function shutDown(steps: ShutdownSteps): Promise<void> {
   const closed = bounded(steps.closeWindows(), steps.closeTimeoutMs, () => steps.log(`[shutdown] the window's requests did not settle within ${steps.closeTimeoutMs} ms; disposing anyway`));
-  const disposed = closed.then(() => Promise.all([steps.disposeCore().finally(() => steps.flushStores()), steps.disposeTerminals(), steps.closeWatchers(), steps.closeWalks()]));
+  // the flush never waits for the core's exit, which a loaded OS can hold past the whole bound
+  const core = (): Promise<unknown> => steps.stopCore().finally(() => Promise.all([steps.flushStores(), steps.reapCore()]));
+  const disposed = closed.then(() => Promise.all([core(), steps.disposeTerminals(), steps.closeWatchers(), steps.closeWalks()]));
   await bounded(disposed, steps.timeoutMs, () => steps.log(`[shutdown] teardown did not finish within ${steps.timeoutMs} ms; quitting anyway`));
 }
 

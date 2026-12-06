@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DESKTOP_APP_NAME, electronUserData } from '../src/shared/desktop-user-data.ts';
 import { MANIFEST_PATH, OUT_DIR, type ManifestPackage, type ServerManifest } from './build-server.ts';
 import { isEntryPoint } from './entry-point.ts';
 import { npmCliPath } from './npm-cli.ts';
@@ -25,17 +26,11 @@ export interface UserDataOptions {
   uid?: number;
 }
 
-/** Electron's userData of a packaged app (src/desktop/main/index.ts APP_NAME), for this process's platform and user. */
+/** Electron's userData of a packaged app (`electronUserData`), for this process's platform and user. */
 export function packagedUserData({ platform = process.platform, env = process.env, home = homedir(), uid = process.getuid?.() }: UserDataOptions = {}): string {
-  if (platform === 'win32') {
-    if (!env.APPDATA) throw new Error('APPDATA is not set, so the packaged app\'s server cache cannot be found');
-    return join(env.APPDATA, 'damocles');
-  }
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'damocles');
-  if (env.SUDO_USER && uid === 0) throw new Error(`Run npm run dist:local as ${env.SUDO_USER}, not under sudo: the server cache is in the home of the user who runs the app`);
-  // Chromium ignores a relative XDG_CONFIG_HOME
-  const config = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, '.config');
-  return join(config, 'damocles');
+  if (platform === 'win32' && !env.APPDATA) throw new Error('APPDATA is not set, so the packaged app\'s server cache cannot be found');
+  if (platform !== 'win32' && platform !== 'darwin' && env.SUDO_USER && uid === 0) throw new Error(`Run npm run dist:local as ${env.SUDO_USER}, not under sudo: the server cache is in the home of the user who runs the app`);
+  return electronUserData(DESKTOP_APP_NAME, { platform, env, home });
 }
 
 /** Why a packaged app would refuse `manifest` for `version` (src/desktop/main/remote/server-manifest.ts), or undefined. */

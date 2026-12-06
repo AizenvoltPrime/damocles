@@ -16,6 +16,9 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
+    // migrate-design-folders.mjs is JavaScript with JSDoc types, since it runs on Node 18, which cannot strip types.
+    "allowJs": true,
+    "checkJs": true,
 
     "strict": true,
     "noUnusedLocals": true,
@@ -32,6 +35,6 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["**/*.ts", "../esbuild.config.ts"],
+  "include": ["**/*.ts", "migrate-design-folders.mjs", "../esbuild.config.ts"],
   "exclude": ["__tests__", "demo-video"]
 }

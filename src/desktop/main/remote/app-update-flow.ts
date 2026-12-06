@@ -72,7 +72,7 @@ export interface SwitchResult {
   readonly chosen?: true;
 }
 
-// the daemon's own shutdown bound (lock-timing.ts SHUTDOWN_MAX_MS); it ends its connections first, so the end comes well within
+// a daemon ends its connections first in its shutdown, within stream-transport.ts END_TIMEOUT_MS, so the end comes well within this
 export const DAEMON_END_WAIT_MS = 10_000;
 
 type EndingConnection = Pick<RemoteConnection, 'control' | 'onClose' | 'onLost'>;

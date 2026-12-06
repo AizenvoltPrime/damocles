@@ -24,6 +24,12 @@ import type { CoreEvents, MirrorHostOs, PushedCredential, SettingsViewRemoteChat
 import type { ClientModelVerdicts } from '../../shared/user-models';
 import type { EndpointAsker, EndpointRelayCalls, ExecuteEndpointTarget, ServeEndpointTarget } from '../../shared/endpoint-relay';
 import type { DesignPreviewAnswer, DesignPreviewFile } from '../../shared/types/design';
+import type {
+  ArtifactAccess, ArtifactModelAccess, ArtifactToolAnswer, ArtifactToolAsk, ArtifactDeleteResult, ArtifactHistory, ArtifactInfo, ArtifactList, ArtifactModelAnswer, ArtifactModelRequest, ArtifactOpenFileAnswer, ArtifactPruneResult, ArtifactRestoreResult,
+  ArtifactSendAnswer, SessionArtifactsSummary,
+} from '../../shared/types/artifacts';
+import type { ArtifactFixAnswer } from '../../shared/artifact-check';
+import type { ArtifactExportFormat, ArtifactExportLook, ArtifactExportStart, ArtifactImportCommit, ArtifactImportSummary, BundleImportStart, DesignImportCommit, DesignImportSummary, DesignVersionList } from '../../shared/types/bundles';
 import type { MarkupJsonInput } from '../../shared/design-markup';
 import type { LocalizedText } from '../../shared/localized-text';
 import type { ClientCertificateFilter } from '../../shared/client-certificate';
@@ -224,6 +230,34 @@ export class CoreClient implements Disposable {
     return this.endpoint.onEvent('design.changed', ({ designId, paths }) => listener(designId, paths));
   }
 
+  onArtifactsChanged(listener: (artifactId: string, removed: boolean) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.changed', ({ artifactId, removed }) => listener(artifactId, removed === true));
+  }
+
+  onArtifactVersionsChanged(listener: (artifactId: string, version: number) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.versionsChanged', ({ artifactId, version }) => listener(artifactId, version));
+  }
+
+  /** A page's model call asks the user for `access` (feature artifacts.actions); `panelId` is core's. */
+  onArtifactAccessRequest(listener: (panelId: string, artifactId: string, promptId: string, access: ArtifactModelAccess) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.accessRequest', ({ panelId, artifactId, promptId, access }) => listener(panelId, artifactId, promptId, access));
+  }
+
+  /** A page's tool call `callId` asks the user (feature artifacts.liveData); `panelId` is core's. */
+  onArtifactToolAccessRequest(listener: (panelId: string, artifactId: string, promptId: string, callId: string, ask: ArtifactToolAsk) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.toolAccessRequest', ({ panelId, artifactId, promptId, callId, ...ask }) => listener(panelId, artifactId, promptId, callId, ask));
+  }
+
+  /** The access prompt closed: answered, aborted or dropped. */
+  onArtifactAccessClosed(listener: (panelId: string, artifactId: string, promptId: string) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.accessClosed', ({ panelId, artifactId, promptId }) => listener(panelId, artifactId, promptId));
+  }
+
+  /** The artifacts of a project changed; its key as the shell names it. */
+  onArtifactListChanged(listener: (projectKey: string) => void): Disposable {
+    return this.endpoint.onEvent('artifacts.listChanged', ({ projectKey }) => listener(this.keys.toShell(projectKey)));
+  }
+
   onCatalogChanged(listener: (projectKey: string | undefined) => void): Disposable {
     return this.endpoint.onEvent('catalog.changed', ({ projectKey }) => listener(projectKey === undefined ? undefined : this.keys.toShell(projectKey)));
   }
@@ -382,8 +416,8 @@ export class CoreClient implements Disposable {
     return this.request('catalog.tag', { sessionId, tag });
   }
 
-  deleteSession(sessionId: string): Promise<CatalogResult> {
-    return this.request('catalog.delete', { sessionId });
+  deleteSession(sessionId: string, deleteArtifacts?: true): Promise<CatalogResult> {
+    return this.request('catalog.delete', { sessionId, ...(deleteArtifacts ? { deleteArtifacts } : {}) });
   }
 
   // ---- the session store's files, which only their core writes
@@ -522,6 +556,164 @@ export class CoreClient implements Disposable {
 
   scmCommitBlob(repoId: string, commit: string, path: string): Promise<Uint8Array | 'tooLarge' | undefined> {
     return this.request('scm.commitBlob', { repoId, commit, path });
+  }
+
+  artifactsRead(panelId: string, artifactId: string, relPath: string): Promise<{ readonly bytes: Uint8Array } | 'tooLarge' | undefined> {
+    return this.request('artifacts.read', { panelId, artifactId, relPath });
+  }
+
+  artifactsInfo(panelId: string, artifactId: string): Promise<ArtifactInfo | undefined> {
+    return this.request('artifacts.info', { panelId, artifactId });
+  }
+
+  artifactsThumbnailPut(panelId: string, artifactId: string, jpeg: Uint8Array): Promise<void> {
+    return this.request('artifacts.thumbnailPut', { panelId, artifactId, jpeg });
+  }
+
+  // feature artifacts.check: the errors an open tab threw, sent to its host chat panelId, whose core decides prompt or composer
+  artifactsFixWithAgent(panelId: string, artifactId: string, lines: readonly string[]): Promise<ArtifactFixAnswer> {
+    return this.request('artifacts.fixWithAgent', { panelId, artifactId, lines });
+  }
+
+  // feature artifacts.actions: a page's calls after a click, for its tab's host chat panelId, whose core decides and checks them
+  artifactsSendToChat(panelId: string, artifactId: string, text: string): Promise<ArtifactSendAnswer> {
+    return this.request('artifacts.sendToChat', { panelId, artifactId, text });
+  }
+
+  artifactsOpenFile(panelId: string, artifactId: string, path: string, line: number): Promise<ArtifactOpenFileAnswer> {
+    return this.request('artifacts.openFile', { panelId, artifactId, path, line });
+  }
+
+  /** `signal`'s abort closes the core's access prompt and ends the run; the call then rejects. */
+  artifactsModel(panelId: string, artifactId: string, request: ArtifactModelRequest, signal: AbortSignal): Promise<ArtifactModelAnswer> {
+    return this.endpoint.request('artifacts.model', { panelId, artifactId, ...request }, signal);
+  }
+
+  artifactsAccessAnswer(panelId: string, promptId: string, allowed: boolean): Promise<void> {
+    return this.request('artifacts.accessAnswer', { panelId, promptId, allowed });
+  }
+
+  artifactsAccessReset(panelId: string, artifactId: string): Promise<void> {
+    return this.request('artifacts.accessReset', { panelId, artifactId });
+  }
+
+  /** Every access meta.json grants: model calls, then the tools a core with artifacts.liveData lists apart. */
+  async artifactsAccess(panelId: string, artifactId: string): Promise<{ readonly grants: readonly ArtifactAccess[] }> {
+    const { grants, tools } = await this.request('artifacts.access', { panelId, artifactId });
+    return { grants: [...grants, ...(tools ?? [])] };
+  }
+
+  /** A page's tool call (feature artifacts.liveData); `signal`'s abort closes the core's access prompt and ends the call. */
+  artifactsToolCall(panelId: string, artifactId: string, callId: string, name: string, input: string, signal: AbortSignal): Promise<ArtifactToolAnswer> {
+    return this.endpoint.request('artifacts.toolCall', { panelId, artifactId, callId, name, input }, signal);
+  }
+
+  artifactsWatch(panelId: string, artifactId: string, lease: boolean): Promise<void> {
+    return this.request('artifacts.watch', { panelId, artifactId, lease });
+  }
+
+  artifactsStateGet(panelId: string, artifactId: string, key: string): Promise<{ readonly json: string } | undefined> {
+    return this.request('artifacts.stateGet', { panelId, artifactId, key });
+  }
+
+  artifactsStateSet(panelId: string, artifactId: string, key: string, json: string): Promise<{ readonly bytes: number } | 'quotaExceeded'> {
+    return this.request('artifacts.stateSet', { panelId, artifactId, key, json });
+  }
+
+  artifactsStateRemove(panelId: string, artifactId: string, key: string): Promise<{ readonly bytes: number }> {
+    return this.request('artifacts.stateRemove', { panelId, artifactId, key });
+  }
+
+  artifactsStateKeys(panelId: string, artifactId: string): Promise<{ readonly keys: readonly string[]; readonly bytes: number }> {
+    return this.request('artifacts.stateKeys', { panelId, artifactId });
+  }
+
+  artifactsStateClear(panelId: string, artifactId: string): Promise<{ readonly bytes: number }> {
+    return this.request('artifacts.stateClear', { panelId, artifactId });
+  }
+
+  artifactsList(panelId: string): Promise<ArtifactList> {
+    return this.request('artifacts.list', { panelId });
+  }
+
+  artifactsThumbnail(panelId: string, artifactId: string): Promise<{ readonly jpeg: Uint8Array } | undefined> {
+    return this.request('artifacts.thumbnail', { panelId, artifactId });
+  }
+
+  artifactsDelete(panelId: string, artifactId: string): Promise<ArtifactDeleteResult> {
+    return this.request('artifacts.delete', { panelId, artifactId });
+  }
+
+  artifactsAttach(panelId: string, artifactId: string): Promise<void> {
+    return this.request('artifacts.attach', { panelId, artifactId });
+  }
+
+  artifactsOfSession(sessionId: string): Promise<SessionArtifactsSummary> {
+    return this.request('artifacts.ofSession', { sessionId });
+  }
+
+  artifactsHistory(panelId: string, artifactId: string): Promise<ArtifactHistory | undefined> {
+    return this.request('artifacts.history', { panelId, artifactId });
+  }
+
+  artifactsRestore(panelId: string, artifactId: string, version: number): Promise<ArtifactRestoreResult> {
+    return this.request('artifacts.restore', { panelId, artifactId, version });
+  }
+
+  artifactsPruneVersions(panelId: string, artifactId: string, olderThan: number): Promise<ArtifactPruneResult> {
+    return this.request('artifacts.pruneVersions', { panelId, artifactId, olderThan });
+  }
+
+  artifactsUserSaved(panelId: string, savedPath: string): Promise<void> {
+    return this.request('artifacts.userSaved', { panelId, path: savedPath });
+  }
+
+  artifactsExportStart(panelId: string, artifactId: string, format: ArtifactExportFormat, includeState: boolean, look?: ArtifactExportLook): Promise<ArtifactExportStart> {
+    return this.request('artifacts.exportStart', { panelId, artifactId, format, includeState, ...(look ? { look } : {}) });
+  }
+
+  bundlesChunk(transferId: string, index: number): Promise<{ readonly bytes: Uint8Array } | undefined> {
+    return this.request('bundles.chunk', { transferId, index });
+  }
+
+  bundlesEnd(transferId: string): Promise<void> {
+    return this.request('bundles.end', { transferId });
+  }
+
+  bundlesImportStart(size: number): Promise<BundleImportStart> {
+    return this.request('bundles.importStart', { size });
+  }
+
+  bundlesImportChunk(importId: string, index: number, bytes: Uint8Array): Promise<boolean> {
+    return this.request('bundles.importChunk', { importId, index, bytes });
+  }
+
+  bundlesImportPrepare(importId: string, panelId: string, fileName: string): Promise<ArtifactImportSummary | undefined> {
+    return this.request('bundles.importPrepare', { importId, panelId, fileName });
+  }
+
+  bundlesImportCommit(importId: string, panelId: string): Promise<ArtifactImportCommit> {
+    return this.request('bundles.importCommit', { importId, panelId });
+  }
+
+  bundlesImportCancel(importId: string): Promise<void> {
+    return this.request('bundles.importCancel', { importId });
+  }
+
+  designVersions(panelId: string, designId: string): Promise<DesignVersionList | undefined> {
+    return this.request('design.versions', { panelId, designId });
+  }
+
+  designExportStart(panelId: string, designId: string, version: number, includeReferences: boolean): Promise<ArtifactExportStart> {
+    return this.request('design.exportStart', { panelId, designId, version, includeReferences });
+  }
+
+  designImportPrepare(importId: string, panelId: string, fileName: string): Promise<DesignImportSummary | undefined> {
+    return this.request('design.importPrepare', { importId, panelId, fileName });
+  }
+
+  designImportCommit(importId: string, panelId: string): Promise<DesignImportCommit> {
+    return this.request('design.importCommit', { importId, panelId });
   }
 
   designRead(designId: string, relPath: string): Promise<DesignPreviewFile | 'tooLarge' | undefined> {

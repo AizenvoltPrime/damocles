@@ -62,9 +62,9 @@ const MENU: OverlayRequest = {
   items: [
     { kind: 'item', id: 'open', label: 'Open', icon: 'message-square' },
     { kind: 'separator' },
-    { kind: 'item', id: 'rename', label: 'Rename session', icon: 'pencil' },
+    { kind: 'item', id: 'rename', label: 'Rename chat', icon: 'pencil' },
     { kind: 'item', id: 'remove', label: 'Remove tag', icon: 'x', disabled: true },
-    { kind: 'item', id: 'delete', label: 'Delete session', icon: 'trash-2', danger: true },
+    { kind: 'item', id: 'delete', label: 'Delete chat', icon: 'trash-2', danger: true },
   ],
 };
 
@@ -153,7 +153,7 @@ describe('overlay requests', () => {
     expect(api.shown).toHaveBeenCalledWith('r1');
     const menu = wrapper.get('[role="menu"]');
     expect(menu.attributes('aria-label')).toBe('Actions for Fix login');
-    expect(menu.findAll('[role="menuitem"]').map((item) => item.text())).toEqual(['Open', 'Rename session', 'Remove tag', 'Delete session']);
+    expect(menu.findAll('[role="menuitem"]').map((item) => item.text())).toEqual(['Open', 'Rename chat', 'Remove tag', 'Delete chat']);
     expect(menu.findAll('[role="separator"]')).toHaveLength(1);
     expect(document.activeElement?.getAttribute('data-item-id')).toBe('open');
 
@@ -256,9 +256,9 @@ describe('overlay requests', () => {
     await flushPromises();
     await open(wrapper, 'r1', {
       kind: 'confirm',
-      title: 'Delete Session',
-      message: 'Delete this session? This action cannot be undone.',
-      detail: { label: 'Session:', text: '<b>Fix login</b>' },
+      title: 'Delete chat?',
+      message: 'Its conversation and checkpoints are deleted. This cannot be undone.',
+      detail: { label: 'Chat', text: '<b>Fix login</b>' },
       warning: { text: 'This chat is still running. Deleting it stops the agent.', running: true },
       confirmLabel: 'Delete',
       cancelLabel: 'Cancel',
@@ -266,7 +266,7 @@ describe('overlay requests', () => {
     });
     const dialog = wrapper.get('[role="alertdialog"]');
     expect(dialog.attributes('aria-modal')).toBe('true');
-    expect(dialog.attributes('aria-labelledby')!.split(' ').map((id) => wrapper.get(`#${id}`).text()).join(' ')).toBe('Caution Delete Session');
+    expect(dialog.attributes('aria-labelledby')!.split(' ').map((id) => wrapper.get(`#${id}`).text()).join(' ')).toBe('Caution Delete chat?');
     expect(dialog.text()).toContain('<b>Fix login</b>');
     expect(dialog.find('b').exists()).toBe(false);
     expect(wrapper.get('[data-testid="overlay-confirm-warning"] svg').classes()).toContain('d-spinning');
@@ -324,13 +324,57 @@ describe('overlay requests', () => {
     await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('m1', { kind: 'message', action: null }));
   });
 
+  it('shows a confirm option unchecked with its lines and note, swaps the confirm label while checked, and answers the box', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    const request: OverlayRequest = {
+      kind: 'confirm',
+      title: 'Delete chat?',
+      message: 'Its conversation and checkpoints are deleted. This cannot be undone.',
+      confirmLabel: 'Delete',
+      cancelLabel: 'Cancel',
+      danger: true,
+      option: { label: 'Also delete its 3 artifacts', checkedConfirmLabel: 'Delete chat and 3 artifacts', lines: ['Release dashboard', 'Bundle size report', 'Release checklist'], uncheckedNote: 'They stay in the gallery as from a deleted chat.' },
+    };
+    await open(wrapper, 'r1', request);
+    const box = wrapper.get('[data-testid="overlay-confirm-checkbox"]');
+    const label = wrapper.get(`label[for="${box.attributes('id')}"]`);
+    expect(label.text()).toBe('Also delete its 3 artifacts');
+    expect(box.attributes('aria-checked')).toBe('false');
+    expect(wrapper.findAll('[data-testid="overlay-confirm-lines"] li').map((line) => line.text())).toEqual(['Release dashboard', 'Bundle size report', 'Release checklist']);
+    expect(wrapper.get('[data-testid="overlay-confirm-note"]').text()).toBe('They stay in the gallery as from a deleted chat.');
+    const accept = wrapper.get('[data-testid="overlay-confirm-accept"]');
+    expect(accept.text()).toBe('Delete');
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="overlay-confirm-cancel"]').element);
+
+    await box.trigger('click');
+    await flushPromises();
+    expect(box.attributes('aria-checked')).toBe('true');
+    expect(accept.text()).toBe('Delete chat and 3 artifacts');
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="overlay-confirm-note"]').exists()).toBe(false));
+    await box.trigger('click');
+    await flushPromises();
+    expect(accept.text()).toBe('Delete');
+    await box.trigger('click');
+    await accept.trigger('click');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', { kind: 'confirm', confirmed: true, checked: true }));
+
+    // Escape and the scrim cancel, with the box as it stood.
+    await open(wrapper, 'r2', request);
+    press('Escape');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r2', { kind: 'confirm', confirmed: false, checked: false }));
+    await open(wrapper, 'r3', request);
+    await wrapper.get('[data-overlay-id="r3"]').trigger('click');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r3', { kind: 'confirm', confirmed: false, checked: false }));
+  });
+
   it('marks only a warning about running work with a spinner', async () => {
     const wrapper = mountOverlay();
     await flushPromises();
     await open(wrapper, 'r1', {
       kind: 'confirm',
-      title: 'Delete Session',
-      message: 'Delete this session? This action cannot be undone.',
+      title: 'Delete chat?',
+      message: 'Its conversation and checkpoints are deleted. This cannot be undone.',
       warning: { text: 'This chat is waiting for you. Deleting it stops the agent.', running: false },
       confirmLabel: 'Delete',
       cancelLabel: 'Cancel',
@@ -367,6 +411,53 @@ describe('overlay requests', () => {
     await open(wrapper, 'r3', request);
     await wrapper.get('[data-testid="overlay-tag-remove"]').trigger('click');
     await vi.waitFor(() => expect(api.answer).toHaveBeenLastCalledWith('r3', { kind: 'tagPicker', tag: null }));
+  });
+});
+
+describe('artifact and bundle overlays', () => {
+  const ARTIFACT_TAB = 'artifact-0f8fad5b-d9cb-469f-a165-70867728950e';
+  const EXPORTED = Date.UTC(2026, 4, 12, 12);
+
+  it.each([
+    ['artifactExport', { kind: 'artifactExport', title: 'Release dashboard', version: 12, stateBytes: 0 }, 'artifact-export', 'artifact-export-go', { kind: 'artifactExport', format: 'bundle', includeState: false }],
+    ['bundleImport', {
+      kind: 'bundleImport', file: '/home/u/Downloads/ci-heatmap.damocles-artifact', chatTitle: 'Release planning',
+      summary: { kind: 'artifact', title: 'CI heatmap', versions: 3, size: 43_008, exportedAt: EXPORTED, appVersion: '0.42.0', includesState: false, tools: [], chatId: 'c1', name: 'ci-heatmap', folder: '/home/u/.damocles/artifacts/c1/ci-heatmap/' },
+    }, 'bundle-import-artifact', 'bundle-import-go', { kind: 'bundleImport', choice: 'import' }],
+    ['designExport', {
+      kind: 'designExport', title: 'Dashboard redesign',
+      versions: [{ version: 2, finishedAt: 2, size: 400 * 1024, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 }],
+    }, 'design-export', 'design-export-go', { kind: 'designExport', version: 2, includeReferences: false }],
+  ] as const)('routes a %s request to its dialog and answers its choice', async (_kind, request, dialogId, goId, answer) => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'r1', request as OverlayRequest);
+    expect(document.querySelector(`[data-testid="${dialogId}"]`)).not.toBeNull();
+    document.querySelector<HTMLElement>(`[data-testid="${goId}"]`)!.click();
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', answer));
+  });
+
+  it('routes an artifactHistory request to the popover, where Escape cancels an open confirmation and only then closes', async () => {
+    const rows = [3, 2, 1].map((version) => ({ version, createdAt: Date.now() - version * 60_000, source: 'agent' as const, chatId: 'c1', chatTitle: 'Release planning' }));
+    vi.mocked(api.artifactHistory).mockResolvedValue(opened({ count: 3, oldest: 1, bytes: 2048, rows }));
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'r1', { kind: 'artifactHistory', tabId: ARTIFACT_TAB, anchor: ANCHOR });
+    await flushPromises();
+    expect(api.artifactHistory).toHaveBeenCalledWith(ARTIFACT_TAB);
+    expect(wrapper.findAll('[data-testid="artifact-history-row"]')).toHaveLength(3);
+    await wrapper.get('[aria-label="Delete versions older than v2"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="artifact-history-confirm"]').exists()).toBe(true);
+
+    press('Escape');
+    // the strip plays its leave first
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="artifact-history-confirm"]').exists()).toBe(false));
+    expect(wrapper.find('[data-testid="artifact-history"]').exists()).toBe(true);
+    expect(api.answer).not.toHaveBeenCalled();
+
+    press('Escape');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', { kind: 'dismissed' }));
   });
 });
 

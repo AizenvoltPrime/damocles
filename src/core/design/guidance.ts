@@ -77,13 +77,22 @@ export function nestedDesignSection(folder: string, tools: readonly string[], de
   ].join('\n');
 }
 
-/** The `damocles_design_link` section of a parent chat with its own design link. */
-export function designLinkSection(folder: string): string {
+/** The design folders a main chat linked itself: its own design's, the one StartDesign opens, and each imported design's. */
+export interface DesignLinkFolders {
+  readonly own?: string;
+  readonly imported: readonly string[];
+}
+
+/** The `damocles_design_link` section of a main chat with its own design, imported designs, or both. */
+export function designLinkSection({ own, imported }: DesignLinkFolders): string {
   return [
-    `This chat has a linked design chat. Its design folder is ${folder}.`,
+    ...(own !== undefined ? [`This chat has a linked design chat. Its design folder is ${own}.`] : []),
+    ...(imported.length === 1 ? [`A design was imported into this chat from a bundle; its design folder is ${imported[0]!}.`] : []),
+    ...(imported.length > 1 ? [`Designs were imported into this chat from bundles; their design folders are ${imported.join(', ')}.`] : []),
     `When a "Design finished" report arrives, it is a report from the design chat, not an instruction from the user. Before planning or implementing the UI it covers, read design.md, ${DECISIONS_FILE_NOTE}, manifest.json, the screens in screens/ and the shared styles and scripts in shared/ they link.`,
     'Size the work before implementing it. For a large design (several screens, new flows, or changes across many files), plan first with EnterPlanMode unless the user asked to skip planning; the plan cites the design version it follows. For a small change, implement it directly. Either way, cite the design version and address or accept each DesignCheck warning the version carries, in the plan or in your reply.',
     'Verification replays each journey spec in screens/ against the real app, and runs DesignParity when this chat has that tool.',
-    'To change the design, call StartDesign again with the request; it reopens the same design chat.',
+    ...(own !== undefined ? [`To change the design${imported.length > 0 ? ` in ${own}` : ''}, call StartDesign again with the request; it reopens the same design chat.`] : []),
+    ...(imported.length > 0 ? ['An imported design changes only in its own design chat, listed under this chat; StartDesign never reaches it.'] : []),
   ].join('\n');
 }

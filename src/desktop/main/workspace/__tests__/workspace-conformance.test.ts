@@ -1101,7 +1101,7 @@ describe('a refusal of an action that reaches chat session files, as a client re
     fs.writeFileSync(path.join(folder, 'b.jsonl'), 'evil\n');
     fs.symlinkSync(path.dirname(sessions), path.join(folder, 'store'), 'junction');
     const inStore = `store/--work--/${path.basename(chat)}`;
-    const failed = { ok: false, reason: 'failed', message: 'Chat session files are kept there, and only Damocles changes them.' };
+    const failed = { ok: false, reason: 'failed', message: 'Chat files are kept there, and only Damocles changes them.' };
     for (const [clientFeatures, refused] of [[FEATURES, { ok: false, reason: 'sessionFile' }], [FEATURES.filter((name) => name !== 'files.sessionFileRefusal'), failed], [[], failed]] as const) {
       const remote = testRemote({ watchers: createFakePlatform().fileWatchers, damoclesHome: home, clientFeatures });
       try {

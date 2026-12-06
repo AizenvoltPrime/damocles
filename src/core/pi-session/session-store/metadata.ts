@@ -5,7 +5,7 @@ import { extractOriginalInputs } from './original-input';
 import { storedTypedText } from './prompt-context';
 import { extractTerminalAttachmentCounts } from './terminal-attachments';
 import { entryTimeOf, latestWorktreeEntry } from '../../worktrees/worktree-entry';
-import { designRoleOf, finishedDesignVersion } from '../../design/design-entries';
+import { designChatVersion, designRoleOf } from '../../design/design-entries';
 
 /** Fields computed from a single opened pi session, including the in-tree rename marker and tag. */
 export interface PiSessionFields {
@@ -217,7 +217,7 @@ export function sessionFileMeta(sm: SessionManagerView, mtimeMs: number): Sessio
   // The latest in file order, off the branch too: the entry that decides where the chat works (AD12).
   const worktree = latestWorktreeEntry(entries);
   const role = designRoleOf(branch);
-  const finished = role ? finishedDesignVersion(branch, role.designId) : undefined;
+  const finished = role ? designChatVersion(branch, role) : undefined;
   const stored = mapPiFieldsToStored(fields);
   // A session file is untrusted input, so a header without a string cwd yields no origin.
   const cwd: unknown = header.cwd;

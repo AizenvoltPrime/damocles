@@ -27,6 +27,10 @@ window.damoclesBridge = {
   allowYolo: async () => false,
   queueAction: () => undefined,
   setModalLayers: () => undefined,
+  pathsForFiles: () => [],
+  importBundle: () => undefined,
+  exportArtifact: () => undefined,
+  exportDesign: () => undefined,
 };
 
 describe('the rule destination picker on a remote chat', () => {

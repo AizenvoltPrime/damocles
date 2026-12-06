@@ -4,7 +4,8 @@ import { WEB_PI_TOOL_NAMES } from '../web-access/web-tool-specs';
 import { IMAGE_PI_TOOL_NAMES } from './image-tool-specs';
 import { FORGE_PI_TOOL_NAMES, FORGE_TOOL_GUIDANCE } from './forge-tool-specs';
 import { THEME_PI_TOOL_NAMES, THEME_TOOL_GUIDANCE } from './theme-tool-specs';
-import { MCP_RESOURCE_TOOL_NAMES } from '../../../shared/tool-names';
+import { ARTIFACT_GROUP_TOOL_NAMES } from '../../artifacts/tools/artifact-tool-specs';
+import { MCP_RESOURCE_TOOL_NAMES, TOOL_IMPORT_ASSET } from '../../../shared/tool-names';
 import { relayedToolNames, relayedToolOf, type RelayedTool } from '../mcp/relayed-tool-names';
 
 /**
@@ -19,14 +20,14 @@ import { relayedToolNames, relayedToolOf, type RelayedTool } from '../mcp/relaye
  * import is fine", retiring the guard for every group at once.
  */
 
-export type BuiltinDeferredGroup = 'browser' | 'compass' | 'web' | 'image' | 'forge' | 'theme' | 'mcp_resources';
+export type BuiltinDeferredGroup = 'browser' | 'compass' | 'web' | 'image' | 'forge' | 'theme' | 'artifacts' | 'mcp_resources';
 
 export const MCP_RESOURCES_GROUP: BuiltinDeferredGroup = 'mcp_resources';
 
 /**
  * The built-in deferrable groups, in the order the ToolSearch inventory lists them — what the model
  * reads, so it is pinned by test rather than left to import order. The pin encodes exactly one claim:
- * `web` comes after `browser`, `image` after `web`, `forge` after `image`, `theme` after `forge`, and `mcp_resources` comes last. It is NOT "mirrors
+ * `web` comes after `browser`, `image` after `web`, `forge` after `image`, `theme` after `forge`, `artifacts` after `theme`, and `mcp_resources` comes last. It is NOT "mirrors
  * `FULL_TOOL_CATALOG`", which runs compass → browser → web → image and so already disagrees. A new group
  * needs a deliberate position and a pin edit.
  */
@@ -38,6 +39,7 @@ export const BUILTIN_DEFERRED_GROUPS: readonly { group: BuiltinDeferredGroup; na
   // the group line is the tools' only guidance; no prompt names them
   { group: 'forge', names: FORGE_PI_TOOL_NAMES, guidance: FORGE_TOOL_GUIDANCE },
   { group: 'theme', names: THEME_PI_TOOL_NAMES, guidance: THEME_TOOL_GUIDANCE },
+  { group: 'artifacts', names: ARTIFACT_GROUP_TOOL_NAMES },
   { group: MCP_RESOURCES_GROUP, names: MCP_RESOURCE_TOOL_NAMES },
 ];
 
@@ -73,11 +75,17 @@ export interface ToolSearchResolution {
  * `damocles.tools.disabled`, or whose subsystem is off, is absent from `eligible` and therefore never
  * deferrable, so `ToolSearch` can never resurrect it.
  */
-export function deferredToolNames(eligible: Iterable<string>, mcpNames: Iterable<string>): string[] {
+export function deferredToolNames(eligible: Iterable<string>, mcpNames: Iterable<string>, design = false): string[] {
   // The resource tools take their exposure from the resource servers, so only `mcpNames` can defer them.
-  const builtin = BUILTIN_DEFERRED_GROUPS.filter((g) => g.group !== MCP_RESOURCES_GROUP).flatMap((g) => [...g.names]);
+  const builtin = BUILTIN_DEFERRED_GROUPS.filter((g) => g.group !== MCP_RESOURCES_GROUP).flatMap((g) => builtinGroupNames(g.group, design));
   const deferrable = new Set<string>([...builtin, ...mcpNames]);
   return [...new Set(eligible)].filter((name) => deferrable.has(name));
+}
+
+/** A built-in group's tools in a chat; `design`: a design chat, whose ImportAsset is its own design tool and never deferred. */
+export function builtinGroupNames(group: BuiltinDeferredGroup, design: boolean): string[] {
+  const names = BUILTIN_DEFERRED_GROUPS.find((g) => g.group === group)?.names ?? [];
+  return names.filter((name) => !(design && name === TOOL_IMPORT_ASSET));
 }
 
 /**

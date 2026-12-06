@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ protocol: {} }));
 
-import { servedCsp } from '../../../../core/design/serve-policy';
+import { servedCsp } from '../../../../core/page-folders/serve-policy';
 import { previewCsp } from '../../../../core/served-pages/serve-policy';
 import { MAX_SERVED_FOLDERS_PER_CHAT, SERVED_OPEN_PATH } from '../../../../shared/served-file-url';
 import type { DesignPreviewFile } from '../../../../shared/types/design';
@@ -344,7 +344,7 @@ describe('a design root', () => {
     const answer = await get(`${grant.origin}/screens/S2.html`, { cookie });
     expect(answer.status).toBe(200);
     expect(answer.body).toBe('<p>S2</p>');
-    expect(answer.headers['content-security-policy']).toBe(servedCsp('interactive'));
+    expect(answer.headers['content-security-policy']).toBe(servedCsp({ scripts: 'interactive' }));
     expect(h.designReads).toEqual([['ssh+box', 'd1', 'screens/S2.html']]);
     expect((await get(`${grant.origin}/screens/S3.html`, { cookie })).status).toBe(404);
     expect((await get(`${grant.origin}/manual.pdf`, { cookie })).status).toBe(404);

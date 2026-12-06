@@ -19,7 +19,7 @@ const MENU: OverlayRequest = {
   items: [
     { kind: 'item', id: 'open', label: 'Open', icon: 'message-square' },
     { kind: 'separator' },
-    { kind: 'item', id: 'delete', label: 'Delete session', icon: 'trash-2', danger: true },
+    { kind: 'item', id: 'delete', label: 'Delete chat', icon: 'trash-2', danger: true },
     { kind: 'item', id: 'off', label: 'Remove tag', disabled: true },
   ],
 };
@@ -275,7 +275,7 @@ describe('overlay requests', () => {
     loaded();
     const first = host.request(MENU, returnFocus as never);
     const firstId = lastRequestId();
-    const second = host.request({ kind: 'confirm', title: 'Delete Session', message: 'Sure?', confirmLabel: 'Delete', cancelLabel: 'Cancel', danger: true }, undefined);
+    const second = host.request({ kind: 'confirm', title: 'Delete chat?', message: 'Sure?', confirmLabel: 'Delete', cancelLabel: 'Cancel', danger: true }, undefined);
     await expect(first).resolves.toEqual({ kind: 'dismissed' });
     expect(view().webContents.send).toHaveBeenCalledWith(OVERLAY_CHANNELS.cancel, firstId);
     expect(returnFocus.focus).not.toHaveBeenCalled();

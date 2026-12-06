@@ -1,3 +1,4 @@
+import { isUtf8 } from 'buffer';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,24 +8,45 @@ import { windowsSystemTool } from '../../system-tools';
 import { folderKey } from '../../workspace-folders/folder-key';
 import { writeFileAtomic, writeFileAtomicIfChanged } from './atomic-write';
 import { exec, execSafe, ExecExitError, type TrackChild } from './exec';
-import { pidAlive, withRepoLock, type LockOptions } from './lock';
+import { LockWaitAbortedError, pidAlive, withRepoLock, type LockOptions } from './lock';
+import { CASELESS } from '../../control-files';
+import { nameKey } from '../../name-case';
+import { parseDiffStats } from './diff-parser';
 import {
   buildExcludeFile,
   buildSnapshotMessage,
   categoryPatternFor,
+  eachInTurns,
   excludeLineForPath,
+  filterInTurns,
   isCategoryPattern,
   isSecurityExcluded,
+  linkedOwnFiles,
+  linksOnTheWay,
   lstatFiles,
+  lstatKinds,
+  lstatStamps,
+  type OnTheWay,
+  ownByPlace,
+  ownFileExcludeLine,
+  ownFileMatcher,
+  ownFilesIn,
+  type OwnFile,
   readLfsPatterns,
+  sameFileAsOneOf,
   skipsFromCommitMessage,
   splitNul,
+  type Stamp,
+  stampKind,
+  statFiles,
+  type StatedFile,
   summarizeSkipped,
   type SizedPath,
   type SkipItem,
 } from './exclusions';
 import { CHECKPOINT_EXCLUDE_VERSION_KEY, FOLDER_CHECKPOINT_EXCLUDE_SET, isHexCommit } from './types';
-import type { CheckpointExcludeSet, ExecEnv, SafeCheckoutResult, SkippedFile, SkippedSummary } from './types';
+import type { CheckpointExcludeSet, ExecEnv, FileChange, LinkLeft, SafeCheckoutResult, SkippedFile, SkippedSummary } from './types';
+import { listWorkTree, type WorkTreeListing } from './work-tree-listing';
 
 /** Identity stamped on every checkpoint commit — purely cosmetic; these repos are never pushed. */
 const COMMITTER_EMAIL = 'checkpoints@damocles.local';
@@ -33,8 +55,9 @@ const COMMITTER_NAME = 'Damocles Checkpoints';
 /**
  * Config forced on every invocation against a checkpoint repo, and on the rewind preview. No line-ending
  * rewriting and no path quoting; executable bits are tracked except on win32, where the file system has
- * none. The user's global excludes, fsmonitor daemon and hooks never apply: snapshots and `clean -fd`
- * must not depend on the machine, and an `update-ref` must not run a `reference-transaction` hook.
+ * none, and a link a checkpoint holds is checked out as a link except on win32, where it is a file. The
+ * user's global excludes, fsmonitor daemon and hooks never apply: snapshots and restores must not depend
+ * on the machine, and an `update-ref` must not run a `reference-transaction` hook.
  */
 export const PORTABLE_CONFIG: readonly string[] = [
   '-c',
@@ -42,6 +65,8 @@ export const PORTABLE_CONFIG: readonly string[] = [
   '-c',
   'core.safecrlf=false',
   ...(process.platform === 'win32' ? ['-c', 'core.filemode=false'] : []),
+  '-c',
+  `core.symlinks=${process.platform === 'win32' ? 'false' : 'true'}`,
   '-c',
   'core.quotepath=false',
   '-c',
@@ -67,9 +92,6 @@ export const BULK_ADD_CONFIG: readonly string[] = ['-c', 'core.bigFileThreshold=
  * restore, so both are byte-exact. `diff` is left alone so numstat still counts lines.
  */
 export const FOLDER_REPO_ATTRIBUTES = '* -text -eol -ident -filter -working-tree-encoding\n';
-
-/** Pathspecs handed to git by this module are file paths, never globs or magic. */
-const LITERAL_PATHSPECS = '--literal-pathspecs';
 
 /** The size state records every file over this many bytes, the smallest cap `maxFileSizeMB` allows. */
 const SIZE_FLOOR_BYTES = 1024 * 1024;
@@ -99,20 +121,159 @@ interface SizeState {
   readonly floorBytes: number;
   readonly files: ReadonlyMap<string, number>;
   readonly embedded: readonly string[];
+  // `attributesStamp` as the last stage of the shared index read it
+  readonly attributes: string | undefined;
 }
 
-/** What `prepareSnapshot` decided for the snapshot about to be staged. */
-export interface PreparedSnapshot {
+/** What `stageSnapshot` staged into the shared index and what it left out. */
+export interface StagedSnapshot {
   readonly sizeSkips: readonly SizedPath[];
   readonly lfsPatterns: readonly string[];
-  readonly capBytes: number;
-  readonly tracked: TrackedView;
+  readonly files: number;
+  // the project's tracked files the stage left out
+  readonly trackedSkips: readonly SkipItem[];
+  // what the listing's ignore rules left out, each folder with a '/' after it
+  readonly ignored: readonly string[];
+  // what could not be read or checked: files, names that are not valid text, folders that could not be listed (with a '/')
+  readonly unreadable: readonly SkipItem[];
+  // the files sharing a credential or state file's content, or that could not be read or checked
+  readonly leftOut: readonly OwnFile[];
+  // of `leftOut`, the files that could not be read or checked
+  readonly unchecked: readonly string[];
 }
 
-/** What `stage` added beyond `add -A`: tracked files it captured, and the tracked files it left out. */
-export interface StagedSnapshot {
-  readonly files: number;
+/** What `stageTree` staged into an index, read from one listing of the work tree. */
+interface StagedTree {
+  readonly listing: WorkTreeListing;
+  // the index's paths once staged
+  readonly indexed: ReadonlySet<string>;
+  // the files and links read during the stage: new to the index, changed in it, tracked by the project, or asked for
+  readonly stated: ReadonlyMap<string, StatedFile>;
+  // listed files over the cap, which the index never holds
+  readonly overCap: readonly SizedPath[];
+  // files sharing a credential or state file's content (`linkedOwnFiles`), or that could not be read or checked, git's add included
+  readonly leftOut: readonly OwnFile[];
+  // of `leftOut`, those that could not be read or checked
+  readonly unchecked: readonly string[];
+  // the project's tracked files the listing left out and the index holds all the same
+  readonly tracked: ReadonlySet<string>;
   readonly trackedSkips: readonly SkipItem[];
+  // repositories in the tree with no commit, which no index can hold
+  readonly embedded: readonly string[];
+  // `attributesStamp` as this stage read it
+  readonly attributes: string;
+}
+
+/** Off Windows git stores a link as a link; Git for Windows takes a junction for a folder, so there no link is staged. */
+const STAGES_LINKS = process.platform !== 'win32';
+
+/** Matches the `core.ignorecase` a folder repo is created with, and the gate's case rule its own-file rule follows. */
+const IGNORE_CASE = CASELESS;
+
+/** A path as a key the spellings the volume opens as it share (`nameKey`). */
+const key = (rel: string): string => nameKey(rel, IGNORE_CASE);
+
+const parentOf = (rel: string): string => rel.slice(0, Math.max(0, rel.lastIndexOf('/')));
+
+/** Whether a path is, or lies below, one of `folders`, names compared by `key`. */
+function within(folders: Iterable<string>): (rel: string) => boolean {
+  const keys = new Set([...folders].map(key));
+  return (rel) => {
+    if (keys.size === 0) return false;
+    for (let at = key(rel); at !== ''; at = parentOf(at)) if (keys.has(at)) return true;
+    return false;
+  };
+}
+
+/** Whether a path is, or lies below, a folder `listing` left out whole: an ignored folder, a repository, one it could not list. */
+function leftWhole(listing: WorkTreeListing): (rel: string) => boolean {
+  return within([...listing.ignored.filter((p) => p.endsWith('/')).map((p) => p.slice(0, -1)), ...listing.repositories, ...listing.unreadable]);
+}
+
+// One `ls-files -s -z` entry: `<mode> <oid> <stage>\t<path>`.
+interface IndexEntry {
+  readonly mode: string;
+  readonly oid: string;
+  readonly line: string;
+}
+
+function indexEntries(lines: readonly string[]): Map<string, IndexEntry> {
+  const entries = new Map<string, IndexEntry>();
+  for (const line of lines) {
+    const tab = line.indexOf('\t');
+    const [mode, oid] = line.slice(0, tab).split(' ');
+    entries.set(line.slice(tab + 1), { mode: mode!, oid: oid!, line });
+  }
+  return entries;
+}
+
+/**
+ * Git output split at `separator` into its records that are valid UTF-8, decoded, and the others as git wrote them. An older
+ * `add -A` snapshot stored names that are not valid text, which decode to U+FFFD and so match no path; only their bytes name them.
+ */
+function textRecords(bytes: Buffer, separator: number): { readonly records: string[]; readonly invalid: Buffer[] } {
+  const records: string[] = [];
+  const invalid: Buffer[] = [];
+  for (let start = 0; start < bytes.length; ) {
+    const end = bytes.indexOf(separator, start);
+    const record = bytes.subarray(start, end < 0 ? bytes.length : end);
+    start = end < 0 ? bytes.length : end + 1;
+    if (record.length === 0) continue;
+    if (isUtf8(record)) records.push(record.toString('utf8'));
+    else invalid.push(record);
+  }
+  return { records, invalid };
+}
+
+const nulBytes = (names: readonly Buffer[]): Buffer => Buffer.concat(names.flatMap((name) => [name, Buffer.from([0])]));
+
+const LINK_MODE = '120000';
+
+/** What `checkIgnore` puts before each path it gives git, and git echoes back. */
+const CHECKED_PREFIX = './';
+const echoedPath = (echoed: string): string => echoed.slice(CHECKED_PREFIX.length);
+
+/** The empty blob's id, which an index entry entered by name before git reads its file holds (`addByName`). */
+const EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+
+/** Whether git holds `entry` as a link, so a link at its path is the entry itself rather than a way out of the tree. */
+const heldAsLink = (entry: { readonly mode: string } | undefined): boolean => STAGES_LINKS && entry?.mode === LINK_MODE;
+
+interface Blob {
+  readonly mode: string;
+  readonly oid: string;
+}
+
+/** A path an index and a tree differ at: its entry in the tree (`target`) and in the index, either absent. */
+interface IndexChange {
+  readonly target: Blob | undefined;
+  readonly index: Blob | undefined;
+}
+
+// `diff-index -z --cached <tree>` raw records: `:<tree mode> <index mode> <tree oid> <index oid> <status>`, then the path.
+function indexChanges(stdout: string): Map<string, IndexChange> {
+  const entry = (mode: string, oid: string): Blob | undefined => (/^0+$/.test(mode) ? undefined : { mode, oid });
+  const changes = new Map<string, IndexChange>();
+  const fields = stdout.split('\0');
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [targetMode, indexMode, targetOid, indexOid] = fields[at]!.slice(1).split(' ');
+    changes.set(fields[at + 1]!, { target: entry(targetMode!, targetOid!), index: entry(indexMode!, indexOid!) });
+  }
+  return changes;
+}
+
+// win32 writes a link as a file holding its target (`core.symlinks=false`) and tracks no executable bit, so there the oid alone tells
+const sameBlob = (a: Blob, b: Blob): boolean => a.oid === b.oid && (process.platform === 'win32' || a.mode === b.mode);
+
+/**
+ * Of `rels`, each naming one file with another spelling in `pool` that shares its key (`sameFileAsOneOf`), since a key match alone
+ * does not; none where names compare with case, since a key is then its path.
+ */
+async function sameAsSpelling(workTree: string, rels: readonly string[], pool: Iterable<string>): Promise<Set<string>> {
+  if (!IGNORE_CASE || rels.length === 0) return new Set();
+  const spellings = new Map(rels.map((rel) => [key(rel), [] as string[]]));
+  await eachInTurns(pool, (p) => spellings.get(key(p))?.push(p));
+  return sameFileAsOneOf(workTree, rels.map((rel) => [rel, spellings.get(key(rel))!] as const).filter(([, others]) => others.length > 0));
 }
 
 export interface SnapshotResult {
@@ -121,10 +282,22 @@ export interface SnapshotResult {
   readonly skipped: SkippedSummary;
 }
 
-/** The project's own tracked files, and whether LFS classification applies to them. */
+/**
+ * What one operation captures by: the project's own tracked files, whether LFS classification applies to them, and Damocles'
+ * own files in the work tree (`ownFilesIn`) as the operation read them at its start, so an entry the registry gains later
+ * reaches the next operation and never changes one halfway.
+ */
 interface TrackedView {
   readonly paths: ReadonlySet<string>;
   readonly lfsActive: boolean;
+  readonly ownFiles: readonly OwnFile[];
+  // whether no snapshot ever captures a path, even one the project tracks: a security exclude or one of `ownFiles`
+  readonly neverCaptured: (rel: string) => boolean;
+}
+
+function neverCapturedBy(ownFiles: readonly OwnFile[]): (rel: string) => boolean {
+  const own = ownFileMatcher(ownFiles, IGNORE_CASE);
+  return (rel) => isSecurityExcluded(rel, IGNORE_CASE) || own(rel);
 }
 
 /** Set the committer identity on a freshly created bare repo. */
@@ -140,9 +313,6 @@ function nulList(paths: Iterable<string>): string {
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
-
-/** Matches the `core.ignorecase` a folder repo is created with. */
-const IGNORE_CASE = process.platform === 'win32' || process.platform === 'darwin';
 
 /**
  * The index file of the git repository containing `workTree`, found the way git discovers it: the
@@ -250,20 +420,22 @@ export class RepoManager {
   private holdsLock = false;
   /** Folder repos capture the project's tracked files; a legacy repo is never widened, so it captures none. */
   private readonly capturesTracked: boolean;
-
-  constructor(gitDir: string, indexFile: string, workTree: string, options?: { capturesTracked?: boolean }) {
+  /** A legacy per-session repo, which is never migrated: no size state is written into it. */
+  private readonly legacy: boolean;
+  constructor(gitDir: string, indexFile: string, workTree: string, options?: { capturesTracked?: boolean; legacy?: boolean }) {
     this.gitDir = gitDir;
     this.workTree = workTree;
     this.repoDir = path.dirname(gitDir);
     this.env = { GIT_DIR: gitDir, GIT_WORK_TREE: workTree, GIT_INDEX_FILE: indexFile };
     this.capturesTracked = options?.capturesTracked ?? false;
+    this.legacy = options?.legacy ?? false;
   }
 
-  /** Run a git subcommand against this repo with the portable config and pinned environment. */
+  /** Run a git subcommand against this repo with the portable config and pinned environment; `dropStdout` keeps none of its output. */
   private git(
     args: string[],
-    options?: { input?: string; env?: ExecEnv; config?: readonly string[]; cwd?: string },
-  ): Promise<{ stdout: string; stderr: string }> {
+    options?: { input?: string | Buffer; env?: ExecEnv; config?: readonly string[]; cwd?: string; dropStdout?: boolean },
+  ): Promise<{ stdout: string; bytes: Buffer; stderr: string }> {
     return exec(
       gitExecutable,
       [...PORTABLE_CONFIG, ...(options?.config ?? []), ...args],
@@ -272,6 +444,8 @@ export class RepoManager {
       undefined,
       options?.input,
       this.holdsLock ? this.trackChild : undefined,
+      undefined,
+      options?.dropStdout,
     );
   }
 
@@ -584,7 +758,7 @@ export class RepoManager {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
-    let parsed: { floorBytes?: unknown; files?: unknown; embedded?: unknown };
+    let parsed: { floorBytes?: unknown; files?: unknown; embedded?: unknown; attributes?: unknown };
     try {
       parsed = JSON.parse(text) as typeof parsed;
     } catch (err) {
@@ -598,17 +772,210 @@ export class RepoManager {
       !Array.isArray(files) ||
       !files.every((f) => Array.isArray(f) && f.length === 2 && typeof f[0] === 'string' && typeof f[1] === 'number') ||
       !Array.isArray(embedded) ||
-      !embedded.every((p) => typeof p === 'string')
+      !embedded.every((p) => typeof p === 'string') ||
+      (parsed.attributes !== undefined && typeof parsed.attributes !== 'string')
     ) {
       log('[Checkpoints] %s is malformed, so every tracked file is rescanned', this.sizeStatePath());
       return null;
     }
-    return { floorBytes: parsed.floorBytes, files: new Map(files as Array<[string, number]>), embedded: embedded as string[] };
+    return { floorBytes: parsed.floorBytes, files: new Map(files as Array<[string, number]>), embedded: embedded as string[], attributes: parsed.attributes };
   }
 
-  /** The project's tracked files (none for a legacy repo), and whether LFS classification applies to them. */
-  private async trackedView(lfsPatterns: readonly string[]): Promise<TrackedView> {
-    return { paths: this.capturesTracked ? await projectTrackedFiles(this.workTree) : new Set(), lfsActive: lfsPatterns.length > 0 };
+  /** The project's tracked files, none for a legacy repo. */
+  private async projectTracked(): Promise<ReadonlySet<string>> {
+    return this.capturesTracked ? projectTrackedFiles(this.workTree) : new Set();
+  }
+
+  /** The project's tracked files (none for a legacy repo), whether LFS classification applies to them, and `ownFiles`. */
+  private async trackedView(lfsPatterns: readonly string[], ownFiles: readonly OwnFile[]): Promise<TrackedView> {
+    return { paths: await this.projectTracked(), lfsActive: lfsPatterns.length > 0, ownFiles, neverCaptured: neverCapturedBy(ownFiles) };
+  }
+
+  /**
+   * What every stage reads the size of, whatever its state (`stageTree`'s `known`): the files the size state recorded, or every
+   * listed file without a readable state or below a lower cap than the state's floor.
+   */
+  private async sizesToRead(capBytes: number): Promise<{ readonly previous: SizeState | null; readonly floorBytes: number; readonly known: Iterable<string> | 'all' }> {
+    const previous = await this.readSizeState();
+    const known = previous === null || capBytes < previous.floorBytes ? 'all' : previous.files.keys();
+    return { previous, floorBytes: Math.min(SIZE_FLOOR_BYTES, capBytes), known };
+  }
+
+  /**
+   * Record every file of `sizes` over `floorBytes`, the repositories with no commit and `attributes` as the size state; a legacy repo,
+   * which is never widened, records none.
+   */
+  private async writeSizeState(floorBytes: number, sizes: Iterable<readonly [string, number]>, embedded: readonly string[], attributes: string | undefined): Promise<Map<string, number>> {
+    const files = new Map([...sizes].filter(([, bytes]) => bytes > floorBytes));
+    if (!this.legacy) await writeFileAtomic(this.sizeStatePath(), `${JSON.stringify({ floorBytes, files: [...files], embedded: [...embedded].sort(), attributes })}\n`);
+    return files;
+  }
+
+  /** The lines of this repo's `info/exclude` as its last snapshot wrote them, none when it has none. */
+  private async excludeLines(): Promise<string[]> {
+    try {
+      return (await fs.promises.readFile(path.join(this.gitDir, 'info', 'exclude'), 'utf8')).split('\n');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  /**
+   * Stage the work tree into the index `env` names (the shared index without one) from one listing of it by the walk process, git
+   * given each file by name (docs/invariants.md "Checkpoints"). `known`: the paths whose size is read whatever their state, or 'all'
+   * for every one; `attributes`: the stamp the last stage recorded (`attributesStamp`).
+   */
+  private async stageTree(o: {
+    readonly excludes: readonly string[];
+    readonly view: TrackedView;
+    readonly capBytes: number;
+    readonly known: Iterable<string> | 'all';
+    readonly attributes: string | undefined;
+    readonly protect?: ReadonlySet<string>;
+    readonly env?: ExecEnv;
+  }): Promise<StagedTree> {
+    const options = o.env ? { env: o.env } : {};
+    const never = o.view.neverCaptured;
+    const listing = await listWorkTree(this.workTree, o.excludes, o.view.ownFiles, IGNORE_CASE);
+    const listed = await filterInTurns([...listing.files, ...(STAGES_LINKS ? listing.links : [])], (p) => !never(p));
+    const listedSet = new Set(listed);
+    const repositories = listing.repositories.filter((p) => !never(p));
+    const inRepository = within(repositories);
+    const shadowed = within(listing.unreadable);
+    // the project may spell a listed file in another case than the disk
+    const unlisted = await filterInTurns(o.view.paths, (p) => !listedSet.has(p));
+    const listedAlias = await sameAsSpelling(this.workTree, unlisted, listed);
+    const tracked = await filterInTurns(unlisted, (p) => !listedAlias.has(p) && !inRepository(p) && !shadowed(p) && !never(p) && !o.protect?.has(p));
+    const trackedThroughLink = await linksOnTheWay(this.workTree, tracked);
+    const named = tracked.filter((p) => !trackedThroughLink.has(p));
+    const index = textRecords((await this.git(['ls-files', '-z', '--cached'], options)).bytes, 0);
+    await this.removeFromIndex(index.invalid, o.env);
+    const initial = index.records;
+    const keep = new Set([...listed, ...named, ...repositories]);
+    const stale = await filterInTurns(initial, (p) => !keep.has(p) && !shadowed(p));
+    // before git reads a file's state, so it never reads one the listing left out
+    await this.removeFromIndex(stale, o.env);
+    const indexed = new Set(await filterInTurns(initial, (p) => keep.has(p) || shadowed(p)));
+    // a file whose stat changed and content did not gets its stat back, so neither the next stage nor a `read-tree -u` reads it again
+    await this.refreshIndex(options);
+    const changed = await filterInTurns(splitNul((await this.git(['diff-files', '-z', '--name-only', '--no-renames', '--ignore-submodules=dirty'], options)).stdout), (p) => !shadowed(p));
+    const fresh = await filterInTurns(keep, (p) => !indexed.has(p));
+    // a tracked file the index holds unchanged keeps the rules it was staged under, unless the attributes that decide LFS changed
+    const attributes = await this.attributesStamp(named);
+    const changedSet = new Set(changed);
+    const namedRead = o.known === 'all' || attributes !== o.attributes ? named : await filterInTurns(named, (p) => !indexed.has(p) || changedSet.has(p));
+    const namedSet = new Set(named);
+    const known = o.known === 'all' ? [...listed, ...named] : await filterInTurns(o.known, (p) => listedSet.has(p) || namedSet.has(p));
+    const stated = await statFiles(this.workTree, [...fresh, ...changed, ...namedRead, ...known]);
+    const linked = await linkedOwnFiles(this.workTree, stated);
+    const left = new Set(linked.own.map((own) => own.path));
+    // Git for Windows takes a junction for a folder, so there no link is staged, whichever way it entered the stage
+    const windowsLinks = new Set<string>();
+    if (!STAGES_LINKS) {
+      await eachInTurns(stated.files, ([p, file]) => {
+        if (file.link) windowsLinks.add(p);
+      });
+    }
+    const repositorySet = new Set(repositories);
+    const embedded: string[] = [];
+    for (const dir of new Set([...fresh, ...changed].filter((p) => repositorySet.has(p)))) {
+      if (!(await this.embeddedHasCommit(dir))) embedded.push(dir);
+    }
+    const skipped = new Set([...left, ...embedded, ...windowsLinks]);
+    const overCap = (await filterInTurns(stated.files, ([p, file]) => listedSet.has(p) && !left.has(p) && file.bytes > o.capBytes)).map(([p, file]) => ({ path: p, bytes: file.bytes }));
+    for (const file of overCap) skipped.add(file.path);
+    const trackedSkips: SkipItem[] = [];
+    const present = named.filter((p) => stated.files.has(p) && !left.has(p) && !windowsLinks.has(p));
+    const lfs = await this.projectLfsPaths(o.view, present.filter((p) => categoryPatternFor(p, IGNORE_CASE) === null));
+    for (const p of present) {
+      const bytes = stated.files.get(p)!.bytes;
+      const pattern = categoryPatternFor(p, IGNORE_CASE);
+      const skip: SkipItem | undefined = pattern !== null ? { path: p, bytes, reason: 'category', pattern } : lfs.has(p) ? { path: p, bytes, reason: 'lfs', pattern: null } : bytes > o.capBytes ? { path: p, bytes, reason: 'size', pattern: null } : undefined;
+      if (skip === undefined) continue;
+      trackedSkips.push(skip);
+      skipped.add(p);
+    }
+    // a path gone is recorded as deleted where the index holds it; one that became a folder and no repository is dropped
+    const staging = await filterInTurns(new Set([...fresh, ...changed]), (p) => !skipped.has(p) && (stated.files.has(p) || repositorySet.has(p) || (stated.missing.has(p) && indexed.has(p))));
+    const stagingSet = new Set(staging);
+    const throughLink = await linksOnTheWay(this.workTree, staging);
+    const dropped = [...new Set([...skipped, ...throughLink.keys(), ...changed.filter((p) => !stagingSet.has(p))])].filter((p) => indexed.has(p));
+    await this.removeFromIndex(dropped, o.env);
+    for (const p of dropped) indexed.delete(p);
+    // in git's byte order (UTF-16 order differs only past U+FFFF, which costs speed alone), so the index appends each new entry
+    const adds = (await filterInTurns(staging, (p) => !throughLink.has(p))).sort();
+    let passed = new Map<string, OnTheWay>();
+    let added: { readonly indexed: Set<string>; readonly unread: readonly string[] } = { indexed, unread: [] };
+    if (adds.length > 0) {
+      added = await this.addByName(adds, indexed, o.env);
+      // a folder replaced by a link while git read below it: what git took there goes again
+      passed = await linksOnTheWay(this.workTree, adds);
+      await this.removeFromIndex([...passed.keys()], o.env);
+      for (const p of passed.keys()) added.indexed.delete(p);
+    }
+    for (const link of new Set([...trackedThroughLink.values(), ...throughLink.values(), ...passed.values()].map((found) => found.at))) {
+      log('[Checkpoints] %s is a link or junction, or could not be read, so nothing below it is staged', link);
+    }
+    for (const rel of added.unread) log('[Checkpoints] git could not read %s, so no checkpoint captures, restores or deletes it', rel);
+    const final = added.indexed;
+    return {
+      listing,
+      indexed: final,
+      stated: stated.files,
+      overCap,
+      leftOut: [...linked.own, ...added.unread.map((p): OwnFile => ({ path: p, siblings: false }))],
+      unchecked: [...linked.unchecked, ...added.unread].sort(),
+      tracked: new Set(named.filter((p) => final.has(p))),
+      trackedSkips,
+      embedded,
+      attributes,
+    };
+  }
+
+  /** The stamp of each `.gitattributes` on the way to `paths`, the root's included, which decide whether git takes one for LFS. */
+  private async attributesStamp(paths: readonly string[]): Promise<string> {
+    const files = new Set(['.gitattributes']);
+    await eachInTurns(paths, (p) => {
+      for (let at = parentOf(p); at !== '' && !files.has(`${at}/.gitattributes`); at = parentOf(at)) files.add(`${at}/.gitattributes`);
+    });
+    return JSON.stringify([...(await lstatStamps(this.workTree, files))].sort());
+  }
+
+  /**
+   * Give git `adds` by name through its error-tolerant add, so a file it cannot read is left out and the rest are taken. Each path
+   * `indexed` lacks is entered first without its content, so every name matches an entry and git hashes it, or drops it once it is
+   * gone. Returns the index as git leaves it, without each path git could not read or refused (`unread`), which still exists.
+   */
+  private async addByName(adds: readonly string[], indexed: ReadonlySet<string>, env?: ExecEnv): Promise<{ readonly indexed: Set<string>; readonly unread: readonly string[] }> {
+    const options = env ? { env } : {};
+    const fresh = adds.filter((p) => !indexed.has(p));
+    let given = adds;
+    if (fresh.length > 0) {
+      await this.git(['update-index', '-z', '--index-info'], { input: nulList(fresh.map((p) => `100644 ${EMPTY_BLOB}\t${p}`)), ...options });
+      // git enters no name it refuses, and such a name would fail the add once its file is gone
+      const entered = new Set(splitNul((await this.git(['ls-files', '-z', '--cached'], options)).stdout));
+      given = adds.filter((p) => entered.has(p));
+    }
+    let failed = false;
+    try {
+      // names compare as written, so git never files a file under another entry's spelling
+      if (given.length > 0) await this.git(['--literal-pathspecs', 'add', '-u', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: nulList(given), config: [...BULK_ADD_CONFIG, '-c', 'core.ignorecase=false'], ...options });
+    } catch (err) {
+      // exit 1: git could not add some file, which the index read back must name
+      if (!(err instanceof ExecExitError && err.exitCode === 1)) throw err;
+      failed = true;
+    }
+    const held = new Set(splitNul((await this.git(['ls-files', '-z', '--cached'], options)).stdout));
+    const stale = new Set(splitNul((await this.git(['diff-files', '-z', '--name-only', '--no-renames', '--ignore-submodules=dirty'], options)).stdout));
+    const absent = await lstatKinds(this.workTree, adds.filter((p) => !held.has(p)));
+    // an entry still stale holds no content git read now; a name the index lacks that still names a file git refused
+    const unread = adds.filter((p) => (held.has(p) ? stale.has(p) : absent.has(p) && absent.get(p) !== 'folder'));
+    if (failed && unread.length === 0) throw new Error('git could not add a file to the checkpoint, yet the index holds every file it was given as it is now');
+    const out = unread.filter((p) => held.has(p));
+    await this.removeFromIndex(out, env);
+    for (const p of out) held.delete(p);
+    return { indexed: held, unread };
   }
 
   /** Of `paths`, those an LFS filter covers by the project's own attributes (`check-attr`, read-only). */
@@ -633,70 +1000,27 @@ export class RepoManager {
   /**
    * Of `paths` (index entries the repo's exclude rules ignore), those a snapshot captures anyway: the
    * project tracks them, no security, category, LFS or `protectedPaths` rule covers them, and the file
-   * is a file or symlink not over `capBytes` now, or absent. `capBytes` null skips the lstat, for a caller
-   * whose `protectedPaths` already name every file over the cap and whose index holds only files.
+   * is a file or symlink not over `capBytes` now, or absent.
    */
-  private async capturableAmong(view: TrackedView, paths: readonly string[], protectedPaths: ReadonlySet<string>, capBytes: number | null): Promise<Set<string>> {
+  private async capturableAmong(view: TrackedView, paths: readonly string[], protectedPaths: ReadonlySet<string>, capBytes: number): Promise<Set<string>> {
     const tracked = paths.filter(
-      (p) => view.paths.has(p) && !protectedPaths.has(p) && !isSecurityExcluded(p, IGNORE_CASE) && categoryPatternFor(p, IGNORE_CASE) === null,
+      (p) => view.paths.has(p) && !protectedPaths.has(p) && !view.neverCaptured(p) && categoryPatternFor(p, IGNORE_CASE) === null,
     );
     const excluded = new Set<string>();
-    if (capBytes !== null) {
-      const files = await lstatFiles(this.workTree, tracked);
-      for (const f of files) if (f.bytes > capBytes) excluded.add(f.path);
-      // A directory now stands where the entry is; what it holds is not the tracked file.
-      const fileSet = new Set(files.map((f) => f.path));
-      for (const p of await this.existing(tracked)) if (!fileSet.has(p)) excluded.add(p);
-    }
+    const files = await lstatFiles(this.workTree, tracked);
+    for (const f of files) if (f.bytes > capBytes) excluded.add(f.path);
+    // A directory now stands where the entry is; what it holds is not the tracked file.
+    const fileSet = new Set(files.map((f) => f.path));
+    for (const p of await this.existing(tracked)) if (!fileSet.has(p)) excluded.add(p);
     const lfs = await this.projectLfsPaths(view, tracked);
     return new Set(tracked.filter((p) => !lfs.has(p) && !excluded.has(p)));
   }
 
-  /**
-   * After `add -A`: stage every tracked file the index lacks that no security, category, LFS, size or
-   * `protectedPaths` rule covers, and return what those rules left out. `update-index` keeps the stat
-   * cache, and with `-text` attributes and `BULK_ADD_CONFIG` it writes one pack.
-   */
-  private async stageTracked(
-    view: TrackedView,
-    capBytes: number,
-    protectedPaths: ReadonlySet<string>,
-    env?: ExecEnv,
-  ): Promise<{ files: number; skips: SkipItem[] }> {
-    const indexed = new Set(splitNul((await this.git(['ls-files', '-z', '--cached'], { ...(env ? { env } : {}) })).stdout));
-    const missing = [...view.paths].filter((p) => !indexed.has(p) && !protectedPaths.has(p) && !isSecurityExcluded(p, IGNORE_CASE));
-    if (missing.length === 0) return { files: indexed.size, skips: [] };
-    const sizes = new Map((await lstatFiles(this.workTree, missing)).map((f) => [f.path, f.bytes]));
-    const present = missing.filter((p) => sizes.has(p));
-    const skips: SkipItem[] = [];
-    const rest: string[] = [];
-    for (const p of present) {
-      const pattern = categoryPatternFor(p, IGNORE_CASE);
-      if (pattern !== null) skips.push({ path: p, bytes: sizes.get(p)!, reason: 'category', pattern });
-      else rest.push(p);
-    }
-    const lfs = await this.projectLfsPaths(view, rest);
-    const capture: string[] = [];
-    for (const p of rest) {
-      const bytes = sizes.get(p)!;
-      if (lfs.has(p)) skips.push({ path: p, bytes, reason: 'lfs', pattern: null });
-      else if (bytes > capBytes) skips.push({ path: p, bytes, reason: 'size', pattern: null });
-      else capture.push(p);
-    }
-    if (capture.length > 0) {
-      await this.git([LITERAL_PATHSPECS, 'update-index', '--add', '-z', '--stdin'], {
-        input: nulList(capture),
-        config: BULK_ADD_CONFIG,
-        ...(env ? { env } : {}),
-      });
-    }
-    return { files: indexed.size + capture.length, skips };
-  }
-
-  /** Whether the git repository at `rel` (an embedded one) has a commit checked out. */
+  /** Whether the git repository at `rel` (an embedded one) has a commit checked out; git looks for none above it. */
   private async embeddedHasCommit(rel: string): Promise<boolean> {
+    const dir = path.join(this.workTree, rel);
     try {
-      await exec(gitExecutable, ['-C', path.join(this.workTree, rel), '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+      await exec(gitExecutable, ['-C', dir, '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', '-q', 'HEAD^{commit}'], { GIT_CEILING_DIRECTORIES: path.dirname(dir) });
       return true;
     } catch (err) {
       if (err instanceof ExecExitError) return false;
@@ -705,86 +1029,78 @@ export class RepoManager {
   }
 
   /**
-   * Folder repo, under the lock, before staging: regenerate `info/exclude` (static set, the project's
-   * `filter=lfs` patterns, every file over `capBytes`, and embedded repositories with no commit, which
-   * `add -A` cannot stage) and drop from the index every tracked file that is now ignored and not
-   * captured anyway (`capturableAmong`), since excludes never stop `add -A` from restaging a tracked file.
+   * Folder repo, under the lock: stage the work tree into the shared index (`stageTree`), the listing read under the static set,
+   * Damocles' own files and the project's `filter=lfs` patterns, then regenerate `info/exclude` with the size and embedded
+   * repository sections, which the later git reads of the snapshot, a restore and the preview take.
    *
-   * Size candidates are the untracked and modified files (an unmodified tracked file still has the size
-   * it was staged at) and every file the size state recorded; a missing state rescans every tracked
-   * file. The state records sizes above a floor, so a different cap needs no rescan. Only lstat is
-   * used; no file is read.
+   * Sizes are read for the files new to the index or changed in it (an unchanged one still has the size it was staged at) and for
+   * every file the size state recorded; a missing state reads every listed file. The state records sizes above a floor, so a
+   * different cap needs no rescan. Only lstat is used; no file is read.
    */
-  async prepareSnapshot(staticPatterns: readonly string[], capBytes: number): Promise<PreparedSnapshot> {
+  async stageSnapshot(folderPatterns: readonly string[], capBytes: number): Promise<StagedSnapshot> {
+    const own = await ownFilesIn(this.workTree);
     const lfsPatterns = await readLfsPatterns(this.workTree);
-    const previous = await this.readSizeState();
-    const floorBytes = Math.min(SIZE_FLOOR_BYTES, capBytes);
-    const known = previous ?? { floorBytes, files: new Map<string, number>(), embedded: [] };
-    const overCap = (files: ReadonlyMap<string, number>): string[] => [...files].filter(([, bytes]) => bytes > capBytes).map(([p]) => p).sort();
-    await this.writeExcludeFile(buildExcludeFile(staticPatterns, lfsPatterns, overCap(known.files), known.embedded));
+    const sizes = await this.sizesToRead(capBytes);
+    const staticPatterns = [...folderPatterns, ...own.map(ownFileExcludeLine)];
+    const view = await this.trackedView(lfsPatterns, own);
+    const staged = await this.stageTree({ excludes: buildExcludeFile(staticPatterns, lfsPatterns, [], []).split('\n'), view, capBytes, known: sizes.known, attributes: sizes.previous?.attributes });
+    const embedded = [...staged.embedded].sort();
+    for (const dir of embedded) if (!sizes.previous?.embedded.includes(dir)) log('[Checkpoints] %s is a git repository with no commit, so snapshots leave it out', dir);
+    const files = await this.writeSizeState(sizes.floorBytes, [...staged.stated].map(([p, file]) => [p, file.bytes] as const), embedded, staged.attributes);
+    const sizePaths = [...files].filter(([, bytes]) => bytes > capBytes).map(([p]) => p).sort();
+    await this.writeExcludeFile(buildExcludeFile([...folderPatterns, ...[...own, ...staged.leftOut].map(ownFileExcludeLine)], lfsPatterns, sizePaths, embedded));
+    return {
+      sizeSkips: staged.overCap,
+      lfsPatterns,
+      files: staged.indexed.size,
+      trackedSkips: staged.trackedSkips,
+      ignored: staged.listing.ignored,
+      unreadable: RepoManager.unreadableSkips(staged),
+      leftOut: staged.leftOut,
+      unchecked: staged.unchecked,
+    };
+  }
 
-    const listed = splitNul((await this.git(['ls-files', '-z', '--others', '--modified', '--exclude-standard'])).stdout);
-    const candidates = new Set(listed.filter((p) => !p.endsWith('/')));
-    for (const p of known.files.keys()) candidates.add(p);
-    if (previous === null || capBytes < previous.floorBytes) {
-      for (const p of splitNul((await this.git(['ls-files', '-z', '--cached'])).stdout)) candidates.add(p);
-    }
-    const embedded: string[] = [];
-    for (const dir of new Set([...listed.filter((p) => p.endsWith('/')).map((p) => p.slice(0, -1)), ...known.embedded])) {
-      if (!fs.existsSync(path.join(this.workTree, dir, '.git')) || (await this.embeddedHasCommit(dir))) continue;
-      if (!known.embedded.includes(dir)) log('[Checkpoints] %s is a git repository with no commit, so snapshots leave it out', dir);
-      embedded.push(dir);
-    }
-    const sizes = await lstatFiles(this.workTree, candidates);
-    const files = new Map(sizes.filter((f) => f.bytes > floorBytes).map((f) => [f.path, f.bytes]));
-    const sizeSkips = sizes.filter((f) => f.bytes > capBytes);
-    const sizePaths = overCap(files);
-    embedded.sort();
-    await this.writeExcludeFile(buildExcludeFile(staticPatterns, lfsPatterns, sizePaths, embedded));
-    await writeFileAtomic(this.sizeStatePath(), `${JSON.stringify({ floorBytes, files: [...files], embedded })}\n`);
-
-    const tracked = await this.trackedView(lfsPatterns);
-    const trackedIgnored = splitNul((await this.git(['ls-files', '-z', '--cached', '--ignored', '--exclude-standard'])).stdout);
-    // The size section names every file over the cap, including a tracked one modified since it was staged.
-    const kept = await this.capturableAmong(tracked, trackedIgnored, new Set(sizePaths), null);
-    await this.removeFromIndex(trackedIgnored.filter((p) => !kept.has(p)));
-    return { sizeSkips, lfsPatterns, capBytes, tracked };
+  /** What a stage could not read or check, as skips: files and names, then folders it could not list. */
+  private static unreadableSkips(staged: StagedTree): SkipItem[] {
+    const { listing, stated } = staged;
+    return [
+      ...staged.unchecked.map((p): SkipItem => ({ path: p, bytes: stated.get(p)?.bytes ?? null, reason: 'unreadable', pattern: null })),
+      ...listing.unnamed.map((p): SkipItem => ({ path: p, bytes: null, reason: 'unreadable', pattern: null })),
+      ...listing.unreadable.map((p): SkipItem => ({ path: `${p}/`, bytes: null, reason: 'unreadable', pattern: null })),
+    ];
   }
 
   /**
    * Drop the given paths from an index; the work tree is never touched. `update-index --force-remove`
    * rather than `rm --cached`, which refuses a path whose staged content differs from the file.
    */
-  private async removeFromIndex(paths: readonly string[], env?: ExecEnv): Promise<void> {
+  private async removeFromIndex(paths: ReadonlyArray<string | Buffer>, env?: ExecEnv): Promise<void> {
     if (paths.length === 0) return;
-    await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: nulList(paths), ...(env ? { env } : {}) });
-  }
-
-  /** Stage the work tree after `prepareSnapshot`: `add -A`, then the project's tracked files the excludes drop. */
-  async stage(prepared: PreparedSnapshot): Promise<StagedSnapshot> {
-    await this.git(['add', '-A'], { config: BULK_ADD_CONFIG });
-    const staged = await this.stageTracked(prepared.tracked, prepared.capBytes, new Set());
-    return { files: staged.files, trackedSkips: staged.skips };
-  }
-
-  /** Every path a snapshot recorded as over the cap, from `prepareSnapshot` and from the tracked capture. */
-  private static sizeSkipPaths(prepared: PreparedSnapshot, staged: StagedSnapshot): string[] {
-    return [...prepared.sizeSkips.map((f) => f.path), ...staged.trackedSkips.filter((s) => s.reason === 'size').map((s) => s.path)];
+    await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: nulBytes(paths.map((p) => (typeof p === 'string' ? Buffer.from(p) : p))), ...(env ? { env } : {}) });
   }
 
   /**
-   * Stage the work tree and write a parentless commit without touching HEAD, plus the manifest blob of
-   * everything the snapshot left out. Only refs the caller writes keep either alive.
+   * Every file a snapshot left out that a restore to it keeps as it is, recorded in its commit (`targetSkips`): over the cap, listed or
+   * tracked, or one that could not be read or checked, which a later stage may read and the index then hold.
    */
-  async snapshot(subject: string, prepared: PreparedSnapshot): Promise<SnapshotResult> {
-    const staged = await this.stage(prepared);
+  private static skipPaths(staged: StagedSnapshot): string[] {
+    return [...staged.sizeSkips.map((f) => f.path), ...staged.trackedSkips.filter((s) => s.reason === 'size').map((s) => s.path), ...staged.unchecked];
+  }
+
+  /**
+   * Write the index `stageSnapshot` staged as a parentless commit without touching HEAD, plus the manifest blob of everything the
+   * snapshot left out. Only refs the caller writes keep either alive.
+   */
+  async snapshot(subject: string, staged: StagedSnapshot): Promise<SnapshotResult> {
     const tree = (await this.git(['write-tree'])).stdout.trim();
-    const message = buildSnapshotMessage(subject, RepoManager.sizeSkipPaths(prepared, staged), prepared.lfsPatterns);
+    const message = buildSnapshotMessage(subject, RepoManager.skipPaths(staged), staged.lfsPatterns);
     const commit = (await this.git(['commit-tree', tree, '-F', '-'], { input: message })).stdout.trim();
     const items: SkipItem[] = [
-      ...[...prepared.sizeSkips].sort((a, b) => b.bytes - a.bytes).map((f): SkipItem => ({ path: f.path, bytes: f.bytes, reason: 'size', pattern: null })),
-      ...(await this.listIgnored(prepared.lfsPatterns)),
+      ...[...staged.sizeSkips].sort((a, b) => b.bytes - a.bytes).map((f): SkipItem => ({ path: f.path, bytes: f.bytes, reason: 'size', pattern: null })),
+      ...(await this.listIgnored(staged.lfsPatterns, staged.ignored)),
       ...staged.trackedSkips,
+      ...staged.unreadable,
     ];
     const { summary, files } = summarizeSkipped(items);
     const manifest = files.length > 0 ? await this.writeManifest(files) : null;
@@ -811,79 +1127,67 @@ export class RepoManager {
       return (
         typeof row['path'] === 'string' &&
         (row['bytes'] === null || (typeof row['bytes'] === 'number' && Number.isFinite(row['bytes']))) &&
-        (row['reason'] === 'size' || row['reason'] === 'category' || row['reason'] === 'lfs')
+        (row['reason'] === 'size' || row['reason'] === 'category' || row['reason'] === 'lfs' || row['reason'] === 'unreadable')
       );
     };
     if (parsed.v !== 1 || !Array.isArray(files) || !files.every(isRow)) throw new Error(`manifest ${manifest} has an unexpected shape`);
     return files;
   }
 
-  /**
-   * Commit the current index (after `prepareSnapshot` + `stage`) with `parent`; used for a turn's
-   * after-state.
-   */
-  async commitIndex(subject: string, prepared: PreparedSnapshot, staged: StagedSnapshot, parent: string): Promise<string> {
+  /** Commit the index `stageSnapshot` staged with `parent`; used for a turn's after-state. */
+  async commitIndex(subject: string, staged: StagedSnapshot, parent: string): Promise<string> {
     const tree = (await this.git(['write-tree'])).stdout.trim();
-    const message = buildSnapshotMessage(subject, RepoManager.sizeSkipPaths(prepared, staged), prepared.lfsPatterns);
+    const message = buildSnapshotMessage(subject, RepoManager.skipPaths(staged), staged.lfsPatterns);
     return (await this.git(['commit-tree', tree, '-p', parent, '-F', '-'], { input: message })).stdout.trim();
   }
 
-  /** The paths a snapshot's staging left out for size; a change list must not report them as deleted. */
-  static sizeSkipped(prepared: PreparedSnapshot, staged: StagedSnapshot): Set<string> {
-    return new Set(RepoManager.sizeSkipPaths(prepared, staged));
+  /** Every path a snapshot's staging left out, whatever the reason; a change list must not report one as deleted. */
+  static leftOutPaths(staged: StagedSnapshot): Set<string> {
+    return new Set([...RepoManager.skipPaths(staged), ...staged.trackedSkips.map((s) => s.path), ...staged.unreadable.map((s) => s.path), ...staged.leftOut.map((own) => own.path)]);
   }
 
   /**
-   * Every category or LFS skip among the ignored paths, with the pattern that matched it. Only a match
-   * whose source is this repo's `info/exclude` counts, so a project `.gitignore` line such as `*.mp4` is
-   * the project's own ignore, not a skip. A directory a pattern matches is listed once (trailing `/`,
-   * `bytes` null) instead of descended; a directory git collapsed only because all its contents are
-   * ignored is descended, so `out/clip.mp4` is attributed to `*.mp4`. A directory that vanished or
-   * cannot be read is logged and left out.
+   * Every category or LFS skip among the paths the listing's ignore rules left out (`ignored`, each folder with a '/' after it),
+   * with the pattern that matched it. Only a match whose source is this repo's `info/exclude` counts, so a project `.gitignore` line
+   * such as `*.mp4` is the project's own ignore, not a skip. A folder a pattern matches is listed once (`bytes` null).
    */
-  private async listIgnored(lfsPatterns: readonly string[]): Promise<SkipItem[]> {
+  private async listIgnored(lfsPatterns: readonly string[], ignored: readonly string[]): Promise<SkipItem[]> {
     const lfs = new Set(lfsPatterns);
-    let pending = splitNul(
-      (await this.git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).stdout,
-    );
     const matched: Array<{ path: string; pattern: string; reason: 'category' | 'lfs' }> = [];
-    // `ls-files --directory` can list a collapsed directory and its contents both.
-    const seen = new Set<string>();
-    while (pending.length > 0) {
-      const fields = (await this.checkIgnore(['-v', '--non-matching'], pending)).split('\0');
-      const next: string[] = [];
-      for (let i = 0; i + 3 < fields.length; i += 4) {
-        const source = fields[i]!.replace(/\\/g, '/');
-        const pattern = fields[i + 2]!;
-        const rel = fields[i + 3]!;
-        if (seen.has(rel)) continue;
-        seen.add(rel);
-        if (pattern && !pattern.startsWith('!')) {
-          const reason = !source.endsWith('/info/exclude') ? null : isCategoryPattern(pattern) ? 'category' : lfs.has(pattern) ? 'lfs' : null;
-          if (reason) matched.push({ pattern, path: rel, reason });
-        } else if (!pattern && rel.endsWith('/')) {
-          let children: fs.Dirent[];
-          try {
-            children = await fs.promises.readdir(path.join(this.workTree, rel), { withFileTypes: true });
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'EPERM') throw err;
-            log('[Checkpoints] cannot list %s (%s); its skipped files are not reported', rel, code);
-            continue;
-          }
-          for (const child of children) next.push(`${rel}${child.name}${child.isDirectory() ? '/' : ''}`);
-        }
-      }
-      pending = next;
+    const fields = ignored.length === 0 ? [] : (await this.checkIgnore(['-v', '--non-matching'], ignored)).split('\0');
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const source = fields[i]!.replace(/\\/g, '/');
+      const pattern = fields[i + 2]!;
+      if (!pattern || pattern.startsWith('!') || !source.endsWith('/info/exclude')) continue;
+      const reason = isCategoryPattern(pattern) ? 'category' : lfs.has(pattern) ? 'lfs' : null;
+      if (reason) matched.push({ pattern, path: echoedPath(fields[i + 3]!), reason });
     }
     const sizes = new Map((await lstatFiles(this.workTree, matched.filter((m) => !m.path.endsWith('/')).map((m) => m.path))).map((f) => [f.path, f.bytes]));
     return matched.map((m) => ({ path: m.path, reason: m.reason, pattern: m.pattern, bytes: m.path.endsWith('/') ? null : (sizes.get(m.path) ?? 0) }));
   }
 
-  /** `check-ignore -z --no-index --stdin` output for `paths`; exit 1 means none matched, which is an answer. */
-  private async checkIgnore(flags: readonly string[], paths: readonly string[], config?: readonly string[]): Promise<string> {
+  /**
+   * `update-index --refresh`, which writes the refreshed index and exits 1 when some file's content changed, which is an answer.
+   * Never `-q`: under it a held `index.lock` exits 128 with no message. Its stdout names each changed file and is kept nowhere.
+   */
+  private async refreshIndex(options: { env?: ExecEnv }): Promise<void> {
     try {
-      return (await this.git(['check-ignore', '-z', ...flags, '--no-index', '--stdin'], { input: nulList(paths), ...(config ? { config } : {}) })).stdout;
+      await this.git(['update-index', '--refresh'], { ...options, dropStdout: true });
+    } catch (err) {
+      if (!(err instanceof ExecExitError && err.exitCode === 1)) throw err;
+    }
+  }
+
+  /**
+   * `check-ignore -z --no-index --stdin` output for `paths`, each echoed with a leading `./` (`CHECKED_PREFIX`); exit 1 means none
+   * matched, which is an answer. `excludesOf`: a git dir whose `info/exclude` is read instead of this repo's.
+   */
+  private async checkIgnore(flags: readonly string[], paths: readonly string[], config?: readonly string[], excludesOf?: string): Promise<string> {
+    const env = excludesOf === undefined ? {} : { env: { ...this.env, GIT_DIR: excludesOf } };
+    const caseConfig = excludesOf === undefined ? [] : ['-c', `core.ignorecase=${IGNORE_CASE}`];
+    try {
+      // check-ignore reads each line as a pathspec, so `:memo` would be `memo` and `:!x` a magic it dies on; `./` makes it a name
+      return (await this.git(['check-ignore', '-z', ...flags, '--no-index', '--stdin'], { input: nulList(paths.map((p) => `${CHECKED_PREFIX}${p}`)), config: [...caseConfig, ...(config ?? [])], ...env })).stdout;
     } catch (err) {
       if (err instanceof ExecExitError && err.exitCode === 1) return '';
       throw err;
@@ -1021,56 +1325,126 @@ export class RepoManager {
 
   /** Paths of `paths` that exist in the work tree now, as any file type. */
   private async existing(paths: readonly string[]): Promise<string[]> {
-    const out: string[] = [];
-    for (const rel of paths) {
-      try {
-        await fs.promises.lstat(path.join(this.workTree, rel));
-        out.push(rel);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
-      }
-    }
-    return out;
+    return [...(await lstatKinds(this.workTree, paths)).keys()];
   }
 
   /**
-   * The first path of `targetTree` that the index lacks and that an untracked file or directory stands
-   * in the way of: a directory at the path, or a file where the path needs a directory. Every untracked
-   * path is protected by now (all others were just staged), and `read-tree -u` deletes ignored files in
-   * its way, so such a restore must not run.
+   * The first path of `targetTree` (whose entries' modes `targetModes` holds by `key`) that `read-tree -u` would clear something
+   * the stage left out of the index to write: a path the index lacks where a folder holding any of it stands (`staged.listing`,
+   * `kept`, a repository however the index holds it), or a file where the path needs a folder; or a path at or above a repository
+   * the index holds as a gitlink, unless the target holds a gitlink there too, since git removes the whole repository in its way.
+   * A link, or a folder that cannot be read, on the way is left to the check of links on the way, which keeps what lies past it.
    */
-  private async blockedByUntracked(targetTree: string): Promise<string | null> {
-    const missing = splitNul((await this.git(['diff-index', '-z', '--cached', '--name-only', '--no-renames', '--diff-filter=D', targetTree])).stdout);
-    const kinds = new Map<string, 'dir' | 'file' | 'none'>();
-    const kindOf = async (rel: string): Promise<'dir' | 'file' | 'none'> => {
-      let kind = kinds.get(rel);
-      if (kind === undefined) {
-        try {
-          kind = (await fs.promises.lstat(path.join(this.workTree, rel))).isDirectory() ? 'dir' : 'file';
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
-          kind = 'none';
-        }
-        kinds.set(rel, kind);
-      }
-      return kind;
-    };
-    for (const rel of missing) {
-      const parts = rel.split('/');
-      for (let i = 1; i < parts.length; i++) {
-        const prefix = parts.slice(0, i).join('/');
-        if ((await kindOf(prefix)) !== 'file') continue;
-        const tracked = (await this.git([LITERAL_PATHSPECS, 'ls-files', '-z', '--cached', '--', prefix])).stdout;
-        if (tracked.length === 0) return rel;
-      }
-      if ((await kindOf(rel)) === 'dir') {
-        const inside = (await this.git([LITERAL_PATHSPECS, 'ls-files', '-z', '--others', '--directory', '--', `${rel}/`])).stdout;
-        if (inside.length > 0) return rel;
+  private async blockedByUntracked(targetTree: string, staged: StagedTree, kept: readonly OwnFile[], targetModes: ReadonlyMap<string, string>): Promise<string | null> {
+    const { listing, indexed } = staged;
+    for (const gitlink of listing.repositories.filter((p) => indexed.has(p))) {
+      for (let at = gitlink; at !== ''; at = parentOf(at)) {
+        const mode = targetModes.get(key(at));
+        if (mode !== undefined && !(at === gitlink && mode === '160000')) return at;
       }
     }
+    const missing = splitNul((await this.git(['diff-index', '-z', '--cached', '--name-only', '--no-renames', '--diff-filter=D', targetTree])).stdout);
+    if (missing.length === 0) return null;
+    const repositories = new Set(listing.repositories);
+    // each path the index lacks, and every folder above one
+    const held = new Set<string>();
+    await eachInTurns([...listing.files, ...listing.links, ...listing.ignored, ...listing.repositories, ...listing.unreadable, ...listing.unnamed, ...listing.others, ...kept.map((own) => own.path)], (entry) => {
+      if (indexed.has(entry) && !repositories.has(entry)) return;
+      for (let at = key(entry.endsWith('/') ? entry.slice(0, -1) : entry); at !== '' && !held.has(at); at = parentOf(at)) held.add(at);
+    });
+    const ways = new Set<string>();
+    for (const rel of missing) {
+      ways.add(rel);
+      for (let cut = rel.indexOf('/'); cut > 0; cut = rel.indexOf('/', cut + 1)) ways.add(rel.slice(0, cut));
+    }
+    const kinds = await lstatKinds(this.workTree, ways);
+    const whole = leftWhole(listing);
+    const isKept = ownFileMatcher(kept, IGNORE_CASE);
+    for (const rel of missing) {
+      for (let cut = rel.indexOf('/'); cut > 0; cut = rel.indexOf('/', cut + 1)) {
+        const kind = kinds.get(rel.slice(0, cut));
+        if (kind === 'link' || kind === 'unreadable') break;
+        if (kind !== undefined && kind !== 'folder' && !indexed.has(rel.slice(0, cut))) return rel;
+      }
+      // a folder the listing never entered may hold anything
+      if (kinds.get(rel) === 'folder' && (held.has(key(rel)) || whole(rel) || isKept(rel))) return rel;
+    }
     return null;
+  }
+
+  /**
+   * Make the index `env` names hold at each of `paths` what the shared index holds there, or nothing where it holds nothing, so an
+   * apply of it leaves each as it is.
+   */
+  private async keepAsIndexed(paths: ReadonlySet<string>, env: ExecEnv): Promise<void> {
+    if (paths.size === 0) return;
+    await this.removeFromIndex([...paths], env);
+    const lines = [...indexEntries(splitNul((await this.git(['ls-files', '-s', '-z'])).stdout))].filter(([p]) => paths.has(p)).map(([, entry]) => entry.line);
+    if (lines.length > 0) await this.git(['update-index', '-z', '--index-info'], { input: nulList(lines), env });
+  }
+
+  /** Where the shared index and `tree` differ (`indexChanges`). */
+  private async indexChangesTo(tree: string): Promise<Map<string, IndexChange>> {
+    return indexChanges((await this.git(['diff-index', '--cached', '-z', '--no-renames', tree])).stdout);
+  }
+
+  /**
+   * After a failed apply, which leaves the shared index as the stage made it, put back each path of `changes` the apply wrote, and
+   * only those: one whose file now holds its entry in target', or one where `before` found a file or link and nothing or a folder
+   * stands now. A path at or past a link (but one git holds as a link at its own path), or a path the index lacks that names one file
+   * with a spelling of `indexed`, is left as it is, and so is every other path, so an edit made meanwhile is never overwritten.
+   * Returns the paths left that are past a link or hold neither the content the index nor the one target' has for them.
+   */
+  private async rollBack(changes: ReadonlyMap<string, IndexChange>, before: ReadonlyMap<string, Stamp>, indexed: ReadonlySet<string>, tmpDir: string): Promise<string[]> {
+    const paths = [...changes.keys()];
+    const change = (p: string): IndexChange => changes.get(p)!;
+    const passed = [...await linksOnTheWay(this.workTree, paths, { paths: true })].filter(([p, found]) => !(found.at === p && (heldAsLink(change(p).index) || heldAsLink(change(p).target)))).map(([p]) => p);
+    const aliases = await sameAsSpelling(this.workTree, paths.filter((p) => change(p).index === undefined), indexed);
+    const skipped = new Set([...passed, ...aliases]);
+    const open = paths.filter((p) => !skipped.has(p));
+    const after = await lstatStamps(this.workTree, open);
+    const left = [...passed];
+    const reset = new Set<string>();
+    const read: string[] = [];
+    for (const p of open) {
+      const was = before.get(p);
+      const now = after.get(p);
+      if (now === was) continue;
+      const kind = now === undefined ? 'gone' : stampKind(now);
+      const wasKind = was === undefined ? 'gone' : stampKind(was);
+      if (kind === 'file' || kind === 'link') read.push(p);
+      else if (kind !== 'gone' && kind !== 'folder') left.push(p);
+      else if ((wasKind === 'file' || wasKind === 'link') && change(p).index !== undefined) reset.add(p);
+    }
+    // what the apply left at each path, hashed from the work tree as git reads it
+    const appliedEnv: ExecEnv = { ...this.env, GIT_INDEX_FILE: path.join(tmpDir, 'applied-index') };
+    if (read.length > 0) {
+      await this.git(['update-index', '--add', '--remove', '--replace', '-z', '--stdin'], { input: nulList(read), env: appliedEnv });
+      const found = indexEntries(splitNul((await this.git(['ls-files', '-s', '-z'], { env: appliedEnv })).stdout));
+      const unwritten: string[] = [];
+      for (const p of read) {
+        const entry = found.get(p);
+        const { target, index } = change(p);
+        if (entry !== undefined && target !== undefined && sameBlob(entry, target)) {
+          reset.add(p);
+          continue;
+        }
+        unwritten.push(p);
+        if (entry === undefined || index === undefined || !sameBlob(entry, index)) left.push(p);
+      }
+      await this.removeFromIndex(unwritten, appliedEnv);
+    }
+    if (reset.size === 0) return left;
+    const backEnv: ExecEnv = { ...this.env, GIT_INDEX_FILE: path.join(tmpDir, 'rollback-index') };
+    const lines = [...reset].flatMap((p) => {
+      const entry = change(p).index;
+      return entry === undefined ? [] : [`${entry.mode} ${entry.oid}\t${p}`];
+    });
+    if (lines.length > 0) await this.git(['update-index', '-z', '--index-info'], { input: nulList(lines), env: backEnv });
+    const back = (await this.git(['write-tree'], { env: backEnv })).stdout.trim();
+    // one-way and never `--reset`, which would also rewrite every entry whose stat changed and clear any untracked file in its way
+    await this.git(['read-tree', '-u', '-m', back], { env: appliedEnv });
+    return left;
   }
 
   /**
@@ -1090,22 +1464,8 @@ export class RepoManager {
   }
 
   /**
-   * Restore the work tree to `targetCommit`, unconditionally (no dirty guard), without ever modifying,
-   * deleting or restoring a protected file: one that is ignored now and not a tracked file a snapshot
-   * captures anyway, over `capBytes` now, or recorded as skipped by the target snapshot. A path absent
-   * now changes no existing bytes when it is recreated, so only protected paths that exist now are kept
-   * out of the target. The caller holds the lock:
-   *  1. Stage the current state with the protected paths ignored, drop tracked protected paths from the
-   *     index, and write that tree as the rollback point.
-   *  2. Build the target tree minus every protected path that exists now, in a throwaway index, and
-   *     drop from the index every captured tracked file the target lacks, so it stays as it is.
-   *  3. Refuse, touching nothing, when an untracked path stands where target' needs a file or directory
-   *     (`blockedByUntracked`).
-   *  4. `read-tree -u -m` onto target', then `clean -fd`: protected paths are in neither tree, and clean
-   *     (never `-x`) leaves them alone because they are ignored for this operation.
-   *  5. On failure, `read-tree -u --reset` onto the rollback tree (its paths all existed alongside the
-   *     protected ones, so none is in its way) and `clean -fd`, with the same protection.
-   * HEAD is never moved.
+   * Restore the work tree to `targetCommit` without ever modifying, deleting or restoring a protected file (docs/invariants.md
+   * "Checkpoints"). The caller holds the lock; HEAD is never moved.
    */
   async safeCheckoutLocked(targetCommit: string, options: { maxFileSizeBytes: number }): Promise<SafeCheckoutResult> {
     if (!isHexCommit(targetCommit)) {
@@ -1114,109 +1474,194 @@ export class RepoManager {
     const capBytes = options.maxFileSizeBytes;
     const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'damocles-restore-'));
     try {
-      const protectFile = path.join(tmpDir, 'protect').replace(/\\/g, '/');
-      let config: string[];
-      let view: TrackedView;
-      let protectedPaths: Set<string>;
-      try {
-        const present = splitNul((await this.git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'])).stdout);
-        const overCap = (await lstatFiles(this.workTree, present)).filter((f) => f.bytes > capBytes).map((f) => f.path);
-        const target = await this.targetSkips(targetCommit);
-        await fs.promises.writeFile(protectFile, [...overCap.map(excludeLineForPath), ...target.lines].join('\n') + '\n', 'utf8');
-        config = ['-c', `core.excludesFile=${protectFile}`];
-        view = await this.trackedView(await readLfsPatterns(this.workTree));
-        protectedPaths = new Set([...overCap, ...target.paths]);
-      } catch (err) {
-        return { ok: false, reason: 'checkout-failed', error: errorText(err) };
-      }
-      const ignoredInIndex = async (env?: ExecEnv): Promise<string[]> => {
-        const ignored = splitNul((await this.git(['ls-files', '-z', '--cached', '--ignored', '--exclude-standard'], { config, ...(env ? { env } : {}) })).stdout);
-        const captured = await this.capturableAmong(view, ignored, protectedPaths, capBytes);
-        return ignored.filter((p) => !captured.has(p));
-      };
-
-      let rollbackTree: string;
       let targetTree: string;
-      let cleanConfig: string[];
+      let linksLeft: LinkLeft[];
+      let changes: Map<string, IndexChange>;
+      let before: Map<string, Stamp>;
+      let indexed: ReadonlySet<string>;
       try {
-        // Before staging, so a tracked file over the cap is never hashed.
-        await this.removeFromIndex(await ignoredInIndex());
-        await this.git(['add', '-A'], { config: [...config, ...BULK_ADD_CONFIG] });
-        await this.stageTracked(view, capBytes, protectedPaths);
-        rollbackTree = (await this.git(['write-tree'])).stdout.trim();
+        const own = await ownFilesIn(this.workTree);
+        const target = await this.targetSkips(targetCommit);
+        const view = await this.trackedView(await readLfsPatterns(this.workTree), own);
+        const sizes = await this.sizesToRead(capBytes);
+        const staged = await this.stageTree({ excludes: [...(await this.excludeLines()), ...target.lines], view, capBytes, known: sizes.known, attributes: sizes.previous?.attributes, protect: new Set(target.paths) });
 
         const tmpEnv: ExecEnv = { ...this.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') };
         await this.git(['read-tree', targetCommit], { env: tmpEnv });
-        await this.removeFromIndex(await this.existing(await ignoredInIndex(tmpEnv)), tmpEnv);
+        const listedTarget = textRecords((await this.git(['ls-files', '-s', '-z'], { env: tmpEnv })).bytes, 0);
+        // no name that is not valid text is written, as the stage left none in the index to delete
+        await this.removeFromIndex(listedTarget.invalid.map((record) => record.subarray(record.indexOf(0x09) + 1)), tmpEnv);
+        const entries = indexEntries(listedTarget.records);
+        const targetPaths = [...entries.keys()];
+        const targetSet = new Set(targetPaths);
+        // an own file or a security exclude is kept out of the target, ignored or not and even when absent now, so a restore never recreates one
+        const kept = [...own, ...staged.leftOut];
+        const spelled = new Set(await filterInTurns(targetPaths, neverCapturedBy(kept)));
+        const placed = await ownByPlace(this.workTree, targetPaths.filter((p) => !spelled.has(p) && !staged.indexed.has(p)), kept, IGNORE_CASE);
+        const writes = targetPaths.filter((p) => !spelled.has(p) && !placed.has(p));
+        // a file the stage left out, or a folder in what it left out whole, keeps what it holds; any other folder there blocks below.
+        // A path the index holds in another spelling is that file only when both name one file.
+        const unindexed = await filterInTurns(writes, (p) => !staged.indexed.has(p));
+        const indexedAlias = await sameAsSpelling(this.workTree, unindexed, staged.indexed);
+        const whole = leftWhole(staged.listing);
+        const outside = [...await lstatKinds(this.workTree, unindexed.filter((p) => !indexedAlias.has(p)))].filter(([p, kind]) => kind !== 'folder' || whole(p)).map(([p]) => p);
+        const removed = new Set([...spelled, ...placed, ...outside]);
+        await this.removeFromIndex([...removed], tmpEnv);
+        // git neither writes nor deletes below a folder the listing could not list
+        const shadowed = within(staged.listing.unreadable);
+        const unlisted = new Set(await filterInTurns([...targetPaths, ...staged.indexed], shadowed));
+        await this.keepAsIndexed(unlisted, tmpEnv);
         targetTree = (await this.git(['write-tree'], { env: tmpEnv })).stdout.trim();
         // A tracked file the exclude rules drop and the target lacks may simply not have been tracked, or
         // not been readable, when the target was taken, so the restore leaves it where it is.
-        const targetPaths = new Set(splitNul((await this.git(['ls-files', '-z', '--cached'], { env: tmpEnv })).stdout));
-        const capturedNow = splitNul((await this.git(['ls-files', '-z', '--cached', '--ignored', '--exclude-standard'], { config })).stdout);
-        await this.removeFromIndex(capturedNow.filter((p) => !targetPaths.has(p)));
-        // `clean -fd` runs after `read-tree` may have removed or replaced a .gitignore, so it names every
-        // path ignored now exactly. Only clean reads these lines: a directory line would also match a
-        // target file entry at that path and hide it from `blockedByUntracked`.
-        const ignoredNow = splitNul((await this.git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { config })).stdout);
-        const cleanFile = path.join(tmpDir, 'clean-protect').replace(/\\/g, '/');
-        await fs.promises.writeFile(cleanFile, (await fs.promises.readFile(protectFile, 'utf8')) + ignoredNow.map(excludeLineForPath).join('\n') + '\n', 'utf8');
-        cleanConfig = ['-c', `core.excludesFile=${cleanFile}`];
-        const blocked = await this.blockedByUntracked(targetTree);
+        await this.removeFromIndex([...staged.tracked].filter((p) => !targetSet.has(p)));
+        const targetModes = new Map([...entries].filter(([p]) => !removed.has(p) && !unlisted.has(p)).map(([p, entry]) => [key(p), entry.mode]));
+        const blocked = await this.blockedByUntracked(targetTree, staged, kept, targetModes);
         if (blocked !== null) {
           return { ok: false, reason: 'checkout-failed', error: `cannot restore ${blocked}: files this checkpoint does not restore are in its way` };
         }
+        changes = await this.indexChangesTo(targetTree);
+        const touched = [...changes.keys()];
+        // a file the restore writes is sized again by the next stage, whatever its stat says then
+        const written = await this.blobSizes(touched.flatMap((p) => (targetSet.has(p) && !removed.has(p) ? [[p, entries.get(p)!] as const] : [])));
+        await this.writeSizeState(sizes.floorBytes, [...[...staged.stated].map(([p, file]) => [p, file.bytes] as const), ...written], staged.embedded, staged.attributes);
+        // the paths kept out of target' as found past a link are checked too, so the report names every link a path was left at
+        const onTheWay = [...await linksOnTheWay(this.workTree, [...touched, ...placed, ...outside], { paths: true })].filter(([p, found]) => !(found.at === p && heldAsLink(changes.get(p)?.index)));
+        linksLeft = [...new Map(onTheWay.map(([, found]) => [found.at, found.unchecked ? { link: found.at, unchecked: true as const } : { link: found.at }])).values()].sort((a, b) => (a.link < b.link ? -1 : 1));
+        if (onTheWay.length > 0) {
+          await this.keepAsIndexed(new Set(onTheWay.map(([p]) => p)), tmpEnv);
+          targetTree = (await this.git(['write-tree'], { env: tmpEnv })).stdout.trim();
+          changes = await this.indexChangesTo(targetTree);
+          for (const left of linksLeft) log('[Checkpoints] the restore to %s leaves what lies past %s as it is: it is a link or junction, or could not be read', targetCommit, left.link);
+        }
+        before = await lstatStamps(this.workTree, changes.keys());
+        indexed = staged.indexed;
       } catch (err) {
         return { ok: false, reason: 'checkout-failed', error: errorText(err) };
       }
 
       try {
-        // read-tree overwrites or deletes ignored files in its way; only the filtered targetTree and
-        // blockedByUntracked keep it off protected paths.
         await this.git(['read-tree', '-u', '-m', targetTree]);
-        await this.git(['clean', '-fd'], { config: cleanConfig });
-        return { ok: true };
       } catch (err) {
         const error = errorText(err);
         try {
-          await this.git(['read-tree', '-u', '--reset', rollbackTree]);
-          await this.git(['clean', '-fd'], { config: cleanConfig });
-          return { ok: false, reason: 'checkout-failed', error };
+          const left = await this.rollBack(changes, before, indexed, tmpDir);
+          if (left.length === 0) return { ok: false, reason: 'checkout-failed', error };
+          return { ok: false, reason: 'checkout-failed', error, rollbackError: `the rollback left ${left.sort().join(', ')} as they are: a link or junction stands on the way, or the file changed while the restore ran` };
         } catch (rollbackErr) {
           return { ok: false, reason: 'checkout-failed', error, rollbackError: errorText(rollbackErr) };
         }
       }
+      const notDeleted = await this.notDeleted(changes);
+      for (const rel of notDeleted) log('[Checkpoints] the restore to %s could not delete %s', targetCommit, rel);
+      return { ok: true, ...(linksLeft.length > 0 ? { linksLeft } : {}), ...(notDeleted.length > 0 ? { notDeleted } : {}) };
     } finally {
       await fs.promises.rm(tmpDir, { recursive: true, force: true });
     }
   }
 
   /**
-   * For the rewind preview: stage the tracked files the excludes drop into the preview's throwaway index,
-   * as a snapshot would. Runs without the lock.
+   * Of the paths an applied restore was to delete (`changes` holds them in the index, not in target'), each a file or link still
+   * stands at that is no spelling of a file target' wrote (`sameFileAsOneOf`): git only warns when it cannot delete a file.
    */
-  async stageTrackedForPreview(env: ExecEnv, capBytes: number): Promise<void> {
-    await this.stageTracked(await this.trackedView(await readLfsPatterns(this.workTree)), capBytes, new Set(), env);
+  private async notDeleted(changes: ReadonlyMap<string, IndexChange>): Promise<string[]> {
+    const deletes = [...changes].filter(([, change]) => change.target === undefined).map(([p]) => p);
+    const standing = [...await lstatKinds(this.workTree, deletes)].filter(([, kind]) => kind !== 'folder').map(([p]) => p);
+    const renamed = await sameAsSpelling(this.workTree, standing, [...changes].filter(([, change]) => change.target !== undefined).map(([p]) => p));
+    return standing.filter((p) => !renamed.has(p)).sort();
+  }
+
+  /** The size of each blob `entries` names, read from git; a gitlink has none. */
+  private async blobSizes(entries: ReadonlyArray<readonly [string, IndexEntry]>): Promise<Array<readonly [string, number]>> {
+    const blobs = entries.filter(([, entry]) => entry.mode !== '160000');
+    if (blobs.length === 0) return [];
+    const sizes = (await this.git(['cat-file', '--batch-check=%(objectsize)'], { input: blobs.map(([, entry]) => `${entry.oid}\n`).join('') })).stdout.split('\n');
+    return blobs.map(([p], k) => [p, Number(sizes[k])] as const);
   }
 
   /**
-   * For the rewind preview: of `paths` (each changed between the work tree and `targetCommit`), the ones
-   * a rewind to it leaves alone. Read-only; runs without the lock.
+   * The rewind preview (docs/invariants.md "Checkpoints"): for each of `commits` the files a rewind to it changes, none for a commit
+   * the repo lacks. Null when `signal` ended the wait for the folder lock, which only its stage holds.
    */
-  async protectedAmong(targetCommit: string, paths: readonly string[], capBytes: number): Promise<Set<string>> {
-    const present = await this.existing(paths);
-    if (present.length === 0) return new Set();
+  async previewDiffs(commits: readonly string[], capBytes: number, signal?: AbortSignal): Promise<FileChange[][] | null> {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'damocles-rewind-'));
+    try {
+      const env: ExecEnv = { ...this.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') };
+      let held: { readonly kept: OwnFile[]; readonly excludes: string[] };
+      try {
+        held = await this.withLock(async () => {
+          try {
+            await fs.promises.copyFile(this.env.GIT_INDEX_FILE, env.GIT_INDEX_FILE);
+          } catch (err) {
+            // no shared index yet: the stage reads every file
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          }
+          const own = await ownFilesIn(this.workTree);
+          const view = await this.trackedView(await readLfsPatterns(this.workTree), own);
+          const sizes = await this.sizesToRead(capBytes);
+          const lines = await this.excludeLines();
+          const attributes = sizes.previous?.attributes;
+          const staged = await this.stageTree({ excludes: lines, view, capBytes, known: sizes.known, attributes, env });
+          // the stamp stays the shared index's, which this stage did not touch
+          await this.writeSizeState(sizes.floorBytes, [...staged.stated].map(([p, file]) => [p, file.bytes] as const), staged.embedded, attributes);
+          return { kept: [...own, ...staged.leftOut], excludes: lines };
+        }, signal ? { signal } : undefined);
+      } catch (err) {
+        if (err instanceof LockWaitAbortedError) return null;
+        throw err;
+      }
+      const { kept, excludes } = held;
+      // a repository holding nothing but the excludes the stage read, which no later snapshot rewrites
+      const excludesOf = path.join(tmpDir, 'excludes.git');
+      await exec(gitExecutable, ['init', '--bare', '--quiet', '--template=', excludesOf]);
+      await fs.promises.mkdir(path.join(excludesOf, 'info'), { recursive: true });
+      await fs.promises.writeFile(path.join(excludesOf, 'info', 'exclude'), excludes.join('\n'), 'utf8');
+      const diffs: FileChange[][] = [];
+      for (const commit of commits) {
+        if (!isHexCommit(commit) || !(await this.commitExists(commit))) {
+          diffs.push([]);
+          continue;
+        }
+        // a name that is not valid text matches no path, and the restore drops it from target'
+        const changes = parseDiffStats(textRecords((await this.git(['diff', '-R', '--no-renames', '--numstat', '--cached', commit], { env })).bytes, 0x0a).records.join('\n'));
+        const left = await this.protectedAmong(commit, changes.map((c) => c.path), capBytes, kept, excludesOf, env);
+        diffs.push(changes.filter((c) => !left.has(c.path)));
+      }
+      return diffs;
+    } finally {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * For the rewind preview: of `paths` (each changed between the work tree and `targetCommit`), the ones a rewind to it leaves
+   * alone, `ownFiles` being the preview's own and left-out files, spelled or placed (`ownByPlace`). Read-only. `excludesOf`: a git
+   * dir whose `info/exclude` stands for this repo's; `env`: the index the preview staged.
+   */
+  async protectedAmong(targetCommit: string, paths: readonly string[], capBytes: number, ownFiles: readonly OwnFile[], excludesOf?: string, env?: ExecEnv): Promise<Set<string>> {
+    // as `safeCheckoutLocked` leaves them, before git reads any path below a link
+    const onTheWay = [...await linksOnTheWay(this.workTree, paths, { paths: true })];
+    const linkAtPath = STAGES_LINKS && onTheWay.some(([p, found]) => found.at === p);
+    const entries = linkAtPath ? indexEntries(splitNul((await this.git(['ls-files', '-s', '-z'], { env: env ?? this.env })).stdout)) : new Map<string, IndexEntry>();
+    const passed = new Set(onTheWay.filter(([p, found]) => !(found.at === p && heldAsLink(entries.get(p)))).map(([p]) => p));
+    const open = paths.filter((p) => !passed.has(p));
+    const never = neverCapturedBy(ownFiles);
+    const spelled = open.filter(never);
+    const ownAmong = [...passed, ...spelled, ...await ownByPlace(this.workTree, open.filter((p) => !never(p)), ownFiles, IGNORE_CASE)];
+    const present = await this.existing(open);
+    if (present.length === 0) return new Set(ownAmong);
     const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'damocles-preview-'));
     try {
       const overCap = (await lstatFiles(this.workTree, present)).filter((f) => f.bytes > capBytes).map((f) => f.path);
       const target = await this.targetSkips(targetCommit);
       const protectFile = path.join(tmpDir, 'protect').replace(/\\/g, '/');
       await fs.promises.writeFile(protectFile, target.lines.join('\n') + '\n', 'utf8');
-      const ignored = splitNul(await this.checkIgnore([], present, ['-c', `core.excludesFile=${protectFile}`]));
-      const view = await this.trackedView(await readLfsPatterns(this.workTree));
+      const ignored = splitNul(await this.checkIgnore([], present, ['-c', `core.excludesFile=${protectFile}`], excludesOf)).map(echoedPath);
+      const view = await this.trackedView(await readLfsPatterns(this.workTree), ownFiles);
       const captured = await this.capturableAmong(view, ignored, new Set([...overCap, ...target.paths]), capBytes);
       // As in `safeCheckoutLocked`: a captured tracked file the target lacks is left where it is.
       const inTarget = captured.size === 0 ? new Set<string>() : new Set(splitNul((await this.git(['ls-tree', '-r', '-z', '--name-only', targetCommit])).stdout));
-      return new Set([...overCap, ...ignored.filter((p) => !captured.has(p) || !inTarget.has(p))]);
+      return new Set([...overCap, ...ownAmong, ...ignored.filter((p) => !captured.has(p) || !inTarget.has(p))]);
     } finally {
       await fs.promises.rm(tmpDir, { recursive: true, force: true });
     }

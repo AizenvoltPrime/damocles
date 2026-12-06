@@ -21,7 +21,7 @@ export const record = (id: string, title: string, chosen: string, extra: Partial
 export function memoryLedger(folder: string, entries: Record<string, unknown>[] = []): DecisionLedger & { readonly entries: Record<string, unknown>[]; changes: number; failures: unknown[]; refuse: Error | undefined } {
   const ledger = {
     folder,
-    designId: 'contacts-abcd1234',
+    designId: 'contacts-abcd1234.design',
     entries,
     changes: 0,
     failures: [] as unknown[],

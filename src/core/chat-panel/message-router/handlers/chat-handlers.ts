@@ -340,7 +340,7 @@ export function createChatHandlers(deps: HandlerDependencies): Partial<HandlerRe
         const built = await attachmentContent(attached, contentBlocks?.filter((block) => block.type === "image").length ?? 0, async () => ({
           port: ctx.session.mcpUserResources(),
           filter: await ctx.permissionHandler.mcpResourceRuleFilter(READ_MCP_RESOURCE),
-        }), ticket.signal);
+        }), (artifactId) => ctx.session.artifacts.attachmentRead(artifactId), ticket.signal);
         // The Stop, New chat or disposal already returned the message.
         if (ticket.signal.aborted || "stopped" in built) return;
         if (!built.ok) {

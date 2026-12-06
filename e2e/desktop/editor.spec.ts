@@ -247,7 +247,7 @@ test('the shell channel refuses a path outside every project', async ({ home, la
   expect((await editorState(app)).tabs.length).toBe(before);
 });
 
-test('a local chat\'s link to a file outside every project opens it editable and a save writes it, and Open session log opens the conversation\'s .jsonl editable', async ({ foreground: _foreground, home, launch }) => {
+test('a local chat\'s link to a file outside every project opens it editable and a save writes it, and Open chat log opens the conversation\'s .jsonl editable', async ({ foreground: _foreground, home, launch }) => {
   await withStub(home, async (stub) => {
     const outside = path.join(home.root, 'm2', 'mutate.sh');
     fs.mkdirSync(path.dirname(outside), { recursive: true });

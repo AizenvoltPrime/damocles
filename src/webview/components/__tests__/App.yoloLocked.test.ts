@@ -31,6 +31,10 @@ window.damoclesBridge = {
   allowYolo,
   queueAction: () => undefined,
   setModalLayers: () => undefined,
+  pathsForFiles: () => [],
+  importBundle: () => undefined,
+  exportArtifact: () => undefined,
+  exportDesign: () => undefined,
 };
 
 let app: VueWrapper | null = null;

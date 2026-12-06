@@ -6,7 +6,7 @@ export interface Coded {
   readonly params?: Readonly<Record<string, string | number>>;
 }
 
-export const RELOCATION_STEPS = ['checkpoints', 'sessions', 'worktrees', 'repair', 'memory', 'compass', 'hostState'] as const;
+export const RELOCATION_STEPS = ['checkpoints', 'sessions', 'artifacts', 'worktrees', 'repair', 'memory', 'compass', 'hostState'] as const;
 export type RelocationStepName = (typeof RELOCATION_STEPS)[number];
 
 export type RelocationRequester = 'desktop' | 'vscode' | 'daemon';

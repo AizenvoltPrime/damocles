@@ -10,11 +10,11 @@ import {
   parseDesignCheckSummary,
   parseDesignScreenshotDetails,
   parseExtractTokensDetails,
+  parseImportAssetDetails,
   parseInventoryDetails,
   type DeclareTweaksDetails,
   type DesignDecisionView,
   type DesignInventoryCategoryKey,
-  type ImportAssetDetails,
   type LoadDesignSkillDetails,
   type MapReferenceDetails,
 } from '@shared/types/design';
@@ -84,10 +84,7 @@ const inventory = computed(() => {
 const tokens = computed(() => (props.toolCall.name === TOOL_EXTRACT_TOKENS ? parseExtractTokensDetails(details.value) : undefined));
 const breakpoints = computed(() => Object.entries(tokens.value?.breakpoints.values ?? {}).sort((a, b) => a[1] - b[1]));
 
-const asset = computed(() => {
-  const value = details.value as ImportAssetDetails | undefined;
-  return props.toolCall.name === TOOL_IMPORT_ASSET && typeof value?.asset === 'string' ? value : undefined;
-});
+const asset = computed(() => (props.toolCall.name === TOOL_IMPORT_ASSET ? parseImportAssetDetails(details.value) : undefined));
 
 const check = computed(() => (props.toolCall.name === TOOL_DESIGN_CHECK ? parseDesignCheckSummary(details.value) : undefined));
 const checkErrors = computed(() => (check.value ? issueCount(check.value.errors) : 0));
@@ -268,17 +265,47 @@ const arg = computed(() => {
       </p>
     </div>
 
-    <p
+    <div
       v-else-if="asset"
-      class="flex items-center gap-2 border-t border-(--d-border) px-3 py-2 text-xs"
+      class="flex flex-col gap-1 border-t border-(--d-border) px-3 py-2 text-xs"
       data-testid="design-asset"
     >
-      <span
-        class="min-w-0 flex-1 truncate font-mono text-11.5 text-(--d-text)"
-        dir="ltr"
-      >{{ asset.asset }}</span>
-      <span class="flex-none text-11 text-(--d-faint)">{{ formatBytes(asset.bytes, locale) }}</span>
-    </p>
+      <p class="flex items-center gap-2">
+        <span
+          class="min-w-0 flex-1 truncate font-mono text-11.5 text-(--d-text)"
+          dir="ltr"
+        >{{ asset.asset }}</span>
+        <span class="flex-none text-11 text-(--d-faint)">{{ formatBytes(asset.bytes, locale) }}</span>
+      </p>
+      <!-- An artifact's import records where its bytes came from and their hash, so a library's copy can be checked. -->
+      <dl
+        v-if="asset.sha256 && asset.source"
+        class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-11"
+        data-testid="design-asset-integrity"
+      >
+        <dt class="text-(--d-faint)">
+          {{ t('design.tools.assetSource') }}
+        </dt>
+        <dd
+          class="truncate font-mono text-(--d-muted)"
+          :title="asset.source"
+          dir="ltr"
+        >
+          {{ asset.source }}
+        </dd>
+        <dt class="text-(--d-faint)">
+          {{ t('design.tools.assetSha256') }}
+        </dt>
+        <dd
+          class="truncate font-mono text-(--d-muted)"
+          :title="asset.sha256"
+          dir="ltr"
+          data-testid="design-asset-sha256"
+        >
+          {{ asset.sha256.slice(0, 12) }}…
+        </dd>
+      </dl>
+    </div>
 
     <DesignCheckReport
       v-else-if="check"

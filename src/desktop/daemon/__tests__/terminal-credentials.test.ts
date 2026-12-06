@@ -141,6 +141,7 @@ describe('a daemon terminal as its terminal host starts it', { timeout: 60_000 }
       onMessage: (listener) => { receive = listener; },
       onExit: (listener) => { exit = listener; },
       kill: () => exit({ code: 0, signal: null, error: null }),
+      forceKill: () => undefined,
     };
   };
 

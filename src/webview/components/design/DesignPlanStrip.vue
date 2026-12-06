@@ -40,7 +40,7 @@ function openDesignMd(): void {
 <template>
   <section
     class="@container overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--d-design-fill)_40%,var(--d-border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--d-design-fill)_8%,var(--d-card)),var(--d-card))]"
-    :aria-label="t('design.planStrip.label')"
+    :aria-label="t('design.planStrip.labelNamed', { title: link.title })"
     data-testid="design-plan-strip"
     :data-design-id="link.designId"
     :data-version="link.version"

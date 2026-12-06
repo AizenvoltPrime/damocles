@@ -27,10 +27,11 @@ function showFileBadge(item: RewindHistoryItem): boolean {
   return (item.kind !== 'compaction' || isCheckpointBacked(item)) && item.filesAffected > 0 && item.crossesHandOff !== true;
 }
 
-/** Whether a list row shows the "Not rewindable" badge. A chat with no project folder restores files
- *  on no row, and the selected row's notes already say why, so its rows carry no badge. */
+/** Whether a list row shows the "Not rewindable" badge. A chat that takes no file checkpoints (`CheckpointsOffReason`)
+ *  restores files on no row, and the selected row's notes already say why, so its rows carry no badge. */
 function showNotRewindableBadge(item: RewindHistoryItem): boolean {
-  return item.notRewindable !== undefined && item.notRewindable.reason !== 'no-project';
+  const reason = item.notRewindable?.reason;
+  return reason !== undefined && reason !== 'no-project' && reason !== 'home-folder' && reason !== 'state-folder';
 }
 
 const props = defineProps<{

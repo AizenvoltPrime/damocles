@@ -76,22 +76,27 @@ test.describe('renderer security at runtime', () => {
     // calls into main are postMessage, setState, the init read, and hostAction and queueAction, which main takes only from a
     // remote chat, allowYolo, which main takes only from a remote chat page on a user gesture, connectHost, which main takes
     // only from a chat page on a user gesture and for a host one of this computer's models is located on, and answers with how
-    // the attempt ended, and setModalLayers, whether a layer is open and how many scrims show, which main takes only from a
-    // chat page's own frame (views.ts); the getters and
-    // on* listeners only read what main's init and pushes name
+    // the attempt ended, setModalLayers, whether a layer is open and how many scrims show, which main takes only from a chat
+    // page's own frame, and importBundle, exportArtifact and exportDesign, which main takes only from a chat page with an exact
+    // payload and core checks against the chat (views.ts); pathsForFiles calls no main and names only files the user dropped or
+    // picked; the getters and on* listeners only read what main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
       'connectHost',
+      'exportArtifact',
+      'exportDesign',
       'getConnection',
       'getHost',
       'getHostNames',
       'getOffline',
       'getState',
       'hostAction',
+      'importBundle',
       'onConnection',
       'onHost',
       'onHostNames',
       'onMessage',
+      'pathsForFiles',
       'postMessage',
       'queueAction',
       'setModalLayers',

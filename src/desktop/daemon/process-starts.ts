@@ -66,7 +66,10 @@ export interface ForkedChild {
   onMessage(listener: (message: unknown) => void): void;
   // code: the exit code, or 1 for a signal; error: the tail of its stderr
   onExit(listener: (exit: { readonly code: number; readonly signal: string | null; readonly error: string | null }) => void): void;
+  // SIGTERM on POSIX, which a listener the child installed may hold off; TerminateProcess on Windows
   kill(): void;
+  // SIGKILL on POSIX, TerminateProcess on Windows; through the child's own handle, so never another process that took its pid
+  forceKill(): void;
 }
 
 /** Forks a Node child of the daemon's main thread with advanced serialization, so a Uint8Array crosses whole. */
@@ -116,6 +119,9 @@ export function forkChild(entry: string, args: readonly string[], env: Readonly<
     },
     kill: () => {
       child.kill();
+    },
+    forceKill: () => {
+      child.kill('SIGKILL');
     },
   };
 }

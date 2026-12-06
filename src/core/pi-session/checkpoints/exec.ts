@@ -40,12 +40,18 @@ const REPOSITORY_LOCAL_GIT_VARS = new Set([
   'GIT_INTERNAL_SUPER_PREFIX',
 ]);
 
-/** The process environment minus repository-local git variables, with `env` laid on top. */
-export function childEnv(env?: ExecEnv): NodeJS.ProcessEnv {
+// check-ignore dies under GIT_LITERAL_PATHSPECS=1, and the others change how git reads every pathspec a call writes.
+const PATHSPEC_GIT_VARS = new Set(['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']);
+
+/** Variables laid on a git child's environment: a repository's, or another git setting such as `GIT_CEILING_DIRECTORIES`. */
+export type GitChildEnv = ExecEnv | Readonly<Record<string, string>>;
+
+/** The process environment minus repository-local and pathspec git variables, and `env` laid on top. */
+export function childEnv(env?: GitChildEnv): NodeJS.ProcessEnv {
   const inherited: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     const upper = key.toUpperCase();
-    if (REPOSITORY_LOCAL_GIT_VARS.has(upper) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(upper)) continue;
+    if (REPOSITORY_LOCAL_GIT_VARS.has(upper) || PATHSPEC_GIT_VARS.has(upper) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(upper)) continue;
     inherited[key] = value;
   }
   return { ...inherited, ...env };
@@ -79,17 +85,19 @@ export type TrackChild = (pid: number) => () => void;
  * The process starts on the launcher (`process-launcher/`). `track` sees the child's pid once the launcher reports the start
  * and is released once the child has closed (exited with every output closed) or failed.
  *
- * With `maxStdoutBytes`, a process that writes more stdout is killed and the promise rejects with ExecOutputTooLargeError.
+ * With `maxStdoutBytes`, a process that writes more stdout is killed and the promise rejects with ExecOutputTooLargeError. With
+ * `dropStdout` the stdout is read and kept nowhere, so it is empty in the result and absent from an error.
  */
 export function exec(
   command: ExecCommand,
   args: string[],
-  env?: ExecEnv,
+  env?: GitChildEnv,
   cwd?: string,
   timeoutMs?: number,
-  input?: string,
+  input?: string | Buffer,
   track?: TrackChild,
   maxStdoutBytes?: number,
+  dropStdout?: boolean,
 ): Promise<ProcessOutput> {
   return new Promise<ProcessOutput>((resolve, reject) => {
     const file = typeof command === 'string' ? command : command();
@@ -126,7 +134,7 @@ export function exec(
     }, timeoutMs);
 
     child.onData('stdout', (chunk) => {
-      if (overflowed) return;
+      if (overflowed || dropStdout) return;
       stdoutBytes += chunk.length;
       if (maxStdoutBytes !== undefined && stdoutBytes > maxStdoutBytes) {
         overflowed = true;

@@ -38,10 +38,11 @@ const GRAMMAR_SAMPLES: Record<string, string> = {
   'Probe.vue': '<script setup lang="ts">\nfunction probe_vue(): number { return 1; }\n</script>\n',
 };
 
-// The overlay's preload and page, the desktop fonts with their OFL texts, and the Material file icons with their licence,
-// which ship only in the desktop build.
+// The overlay's preload and page, the artifact page preload, the desktop fonts with their OFL texts, and the Material file
+// icons with their licence, which ship only in the desktop build.
 const SHELL_FILES = [
   'dist/desktop/preload-overlay.js',
+  'dist/desktop/preload-artifact.js',
   'dist/desktop-shell/assets/overlay.js',
   'dist/desktop-shell/assets/overlay.css',
   ...[...DESKTOP_FONT_FILES, ...DESKTOP_FONT_LICENSES].map((file) => `dist/desktop-shell/fonts/${file.output}`),
@@ -147,7 +148,7 @@ test('bundled assets resolve: first window, overlay, fonts, pi chat, shell, ripg
     // The popup window loads the same bundle on its own route: a notice for the chat, which has no conversation yet.
     await postFromWebview(tab, { type: 'openSessionLog' });
     const popup = await popupPage(app);
-    await expect(popupToasts(popup).filter({ hasText: 'No active session to view' })).toBeVisible();
+    await expect(popupToasts(popup).filter({ hasText: 'No active chat to view' })).toBeVisible();
     await expect(popup.getByTestId('overlay-toasts')).toHaveCSS('position', 'fixed');
 
     // pi against the stub, the shell tool (koffi job objects on Windows, the ELECTRON_RUN_AS_NODE sentinel elsewhere) and a write that git checkpoints.

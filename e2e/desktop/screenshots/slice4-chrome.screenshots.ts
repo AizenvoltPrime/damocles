@@ -54,7 +54,7 @@ async function capture(tab: Page, testInfo: TestInfo, theme: Theme): Promise<voi
   await capturePopup(tab, testInfo, `chrome-status-strip-menu-${theme}`, () => tab.getByTestId('composer-context').click(), 'composer-context-menu');
 
   await chatInput(tab).fill('@');
-  await expect(tab.getByRole('listbox', { name: 'Files and agents to mention' }).getByRole('option').first()).toBeVisible();
+  await expect(tab.getByRole('listbox', { name: 'Mention suggestions' }).getByRole('option').first()).toBeVisible();
   await settled(tab);
   await saveScreenshot(tab, testInfo, `chrome-autocomplete-${theme}`);
   await chatInput(tab).fill('');

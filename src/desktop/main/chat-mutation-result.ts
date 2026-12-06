@@ -19,6 +19,6 @@ export function chatMutationResult(result: CatalogResult, failure: string, deps:
   deps.log(`[chats] ${failure} ${result.reason}: ${englishText(result.message)}`);
   // An invalid request's message is the user's to read; a failure's is error detail.
   const message = deps.render(result.message);
-  deps.error(result.reason === 'invalid' ? message : deps.t('Damocles could not change the session: {0}', message));
+  deps.error(result.reason === 'invalid' ? message : deps.t('Damocles could not change the chat: {0}', message));
   return { ok: false, reason: 'failed' };
 }

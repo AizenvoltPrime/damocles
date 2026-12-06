@@ -16,6 +16,8 @@ export interface McpToolCallOptions {
   elicitationUi?: ElicitationUI;
   /** The call fails as a vanished tool or server when the live one under this name has another `serverId`. */
   expectedServerId?: string;
+  /** The call fails as a vanished tool unless the live one, read after connecting, is read-only. */
+  requireReadOnly?: true;
   /** The servers with resources the caller reaches, which a resource error names; the source's own list when omitted. */
   reachableResourceServers?: () => McpResourceServer[];
 }

@@ -303,7 +303,8 @@ function recordOf(raw: unknown): RelocationRecord | undefined {
   if (!isObject(steps) || Object.keys(steps).some((name) => !(RELOCATION_STEPS as readonly string[]).includes(name))) return undefined;
   const parsedSteps = {} as Record<RelocationStepName, RelocationStepState>;
   for (const name of RELOCATION_STEPS) {
-    const step = stepOf(steps[name]);
+    // a record written before the artifacts step existed runs it unless core finished the move: an artifact keyed by its old path now is a later one
+    const step = name === 'artifacts' && steps[name] === undefined ? { state: state === 'coreDone' ? 'done' as const : 'pending' as const } : stepOf(steps[name]);
     if (!step) return undefined;
     parsedSteps[name] = step;
   }

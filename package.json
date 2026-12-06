@@ -393,7 +393,7 @@
           "default": 2000,
           "minimum": 500,
           "maximum": 8000,
-          "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, session, preference and profile budgets)"
+          "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, chat, preference and profile budgets)"
         },
         "damocles.memory.rerank.enabled": {
           "type": "boolean",
@@ -1279,7 +1279,7 @@
     "pretest": "npm run fetch:assets",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint --max-warnings 0 \"src/**/*.{ts,vue}\" \"scripts/**/*.ts\" esbuild.config.ts && stylelint --max-warnings 0 \"src/webview/**/*.{css,vue}\" \"src/desktop/shell/**/*.{css,vue}\"",
+    "lint": "eslint --max-warnings 0 \"src/**/*.{ts,vue}\" \"scripts/**/*.ts\" scripts/migrate-design-folders.mjs esbuild.config.ts && stylelint --max-warnings 0 \"src/webview/**/*.{css,vue}\" \"src/desktop/shell/**/*.{css,vue}\"",
     "smoke:pi": "node scripts/pi-smoke.ts",
     "generate:file-icons": "node scripts/generate-file-icons.ts",
     "generate:icons": "node scripts/generate-icons.ts",
@@ -1360,6 +1360,7 @@
     "@xterm/headless": "6.0.0",
     "@xterm/xterm": "6.0.0",
     "ajv": "^8.20.0",
+    "axe-core": "4.14.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "concurrently": "^9.1.0",

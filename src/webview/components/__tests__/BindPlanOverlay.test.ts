@@ -88,7 +88,7 @@ describe('BindPlanOverlay', () => {
     await nextTick();
 
     expect(wrapper.get('[data-testid="bind-plan-overwrite"]').text()).toBe(
-      'The session already has a plan file. Binding overwrites it in place.',
+      'The chat already has a plan file. Binding overwrites it in place.',
     );
     wrapper.unmount();
   });

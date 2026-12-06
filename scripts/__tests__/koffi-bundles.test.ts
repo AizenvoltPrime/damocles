@@ -67,7 +67,12 @@ describe('koffi stays out of every bundle that does not keep it external', () =>
     expect(await koffiChains(entry)).toEqual([]);
   }, 60_000);
 
-  it('finds the chain to a koffi loader', async () => {
-    expect(await koffiChains('src/core/mapped-drives.ts')).toEqual(['src/core/mapped-drives.ts -> src/core/dos-devices.ts', 'src/core/mapped-drives.ts -> src/core/net-shares.ts']);
+  it('finds the chain to each koffi loader of the placement, all through mapped-drives.ts', async () => {
+    expect(await koffiChains('src/core/mapped-drives.ts')).toEqual([
+      'src/core/mapped-drives.ts -> src/core/dos-devices.ts',
+      'src/core/mapped-drives.ts -> src/core/hard-link-names.ts',
+      'src/core/mapped-drives.ts -> src/core/net-shares.ts',
+      'src/core/mapped-drives.ts -> src/core/this-computer.ts',
+    ]);
   }, 60_000);
 });

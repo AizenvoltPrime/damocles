@@ -163,9 +163,9 @@ test('the overlay dialogs: the trust question in Dark and Light, a folder switch
     await expect.poll(async () => (await shellState(app)).selected.chatId).toBeDefined();
     const answered = shell.evaluate(() => window.damoclesShell!.requestOverlay({
       kind: 'confirm',
-      title: 'Delete Session',
-      message: 'Delete this session? This action cannot be undone.',
-      detail: { label: 'Session:', text: 'work in alpha' },
+      title: 'Delete chat?',
+      message: 'Its conversation and checkpoints are deleted. This cannot be undone.',
+      detail: { label: 'Chat', text: 'work in alpha' },
       warning: { text: 'This chat is still running. Deleting it stops the agent.', running: true },
       confirmLabel: 'Delete',
       cancelLabel: 'Cancel',

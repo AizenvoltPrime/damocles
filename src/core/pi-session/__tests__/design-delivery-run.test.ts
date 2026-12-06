@@ -21,7 +21,7 @@ import { panelSession, seatPiRuntime } from './real-pi-fixtures';
  * publishes that run's `agent_settled`, so a delivery offered while pi settles a stopped run waits for that settle, as a send does.
  */
 
-const DESIGN = 'contacts-5e5e5e5e';
+const DESIGN = 'contacts-5e5e5e5e.design';
 const CARD = 'damocles-design-result';
 const RUN_FAILED = { type: 'error', message: { message: 'The design message arrived, but the agent could not start: {0}', args: [{ message: '{0}', args: ['preparation failed'] }] } };
 

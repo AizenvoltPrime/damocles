@@ -19,6 +19,9 @@ import ImagePreview from './ImagePreview.vue';
 import BrowserTab from './BrowserTab.vue';
 import DesignPreviewTab from './DesignPreviewTab.vue';
 import HtmlPreviewTab from './HtmlPreviewTab.vue';
+import ArtifactTab from './ArtifactTab.vue';
+import ArtifactGalleryTab from './ArtifactGalleryTab.vue';
+import { chatTitleText } from '../components/chat-title';
 import SearchEditorTab from './SearchEditorTab.vue';
 import ScmChangesTab from './ScmChangesTab.vue';
 import PatchChangesTab from './PatchChangesTab.vue';
@@ -83,12 +86,14 @@ const patchTab = computed(() => (tab.value?.patch ? (tab.value as ShellEditorTab
 const browserTab = computed(() => (tab.value?.browser ? (tab.value as ShellEditorTab & { browser: NonNullable<ShellEditorTab['browser']> }) : undefined));
 const designPreviewTab = computed(() => (tab.value?.designPreview ? (tab.value as ShellEditorTab & { designPreview: NonNullable<ShellEditorTab['designPreview']> }) : undefined));
 const htmlPreviewTab = computed(() => (tab.value?.htmlPreview ? (tab.value as ShellEditorTab & { htmlPreview: NonNullable<ShellEditorTab['htmlPreview']> }) : undefined));
+const artifactTab = computed(() => (tab.value?.artifact ? (tab.value as ShellEditorTab & { artifact: NonNullable<ShellEditorTab['artifact']> }) : undefined));
+const artifactGalleryTab = computed(() => (tab.value?.artifactGallery ? (tab.value as ShellEditorTab & { artifactGallery: NonNullable<ShellEditorTab['artifactGallery']> }) : undefined));
 const reviewTab = computed(() => (tab.value?.review ? (tab.value as ShellEditorTab & { review: NonNullable<ShellEditorTab['review']> }) : undefined));
 const timelineTab = computed(() => (tab.value?.timeline && tab.value.kind === 'timeline' ? (tab.value as ShellEditorTab & { timeline: NonNullable<ShellEditorTab['timeline']> }) : undefined));
 const jobLogTab = computed(() => (tab.value?.jobLog && tab.value.kind === 'jobLog' ? (tab.value as ShellEditorTab & { jobLog: NonNullable<ShellEditorTab['jobLog']> }) : undefined));
 const mergeTab = computed(() => (tab.value?.merge ? (tab.value as ShellEditorTab & { merge: NonNullable<ShellEditorTab['merge']> }) : undefined));
 // Tabs that are no file of their own: no mention and no breadcrumbs; each names what it shows in its own header or tab.
-const OWN_HEADER_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['changes', 'review', 'timeline', 'merge', 'terminal', 'jobLog']);
+const OWN_HEADER_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['changes', 'review', 'timeline', 'merge', 'terminal', 'jobLog', 'artifact', 'artifactGallery']);
 
 // One host per terminal tab, kept while the tab is open, so the terminal's teleported view never loses its parent when
 // another tab shows; the terminal pane renders the view itself (TerminalPanes.vue).
@@ -440,6 +445,21 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
           :key="htmlPreviewTab.id"
           :api="api"
           :tab="htmlPreviewTab"
+        />
+        <!-- Keyed, so switching between two artifacts reports the old one's page area gone before the new one's. -->
+        <ArtifactTab
+          v-else-if="artifactTab"
+          :key="artifactTab.id"
+          :api="api"
+          :tab="artifactTab"
+          :host-title="chatTitleText(state.selectedChat, t)"
+        />
+        <ArtifactGalleryTab
+          v-else-if="artifactGalleryTab"
+          :key="artifactGalleryTab.id"
+          :api="api"
+          :tab="artifactGalleryTab"
+          :host-name="tabHostName({ host: artifactGalleryTab.artifactGallery.authority }, state.projects, state.hosts)"
         />
         <NotDisplayedNotice
           v-else-if="!openedAnyway && tab.kind !== 'terminal'"

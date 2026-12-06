@@ -1,3 +1,5 @@
+import type { ArtifactListRow } from './artifacts';
+
 export interface SlashCommandInfo {
   name: string;
   description: string;
@@ -90,7 +92,8 @@ export interface WorkspaceFileInfo {
 export type AtMentionItem =
   | { type: "file"; data: WorkspaceFileInfo }
   | { type: "builtin-agent"; data: AgentConfig }
-  | { type: "custom-agent"; data: CustomAgentInfo };
+  | { type: "custom-agent"; data: CustomAgentInfo }
+  | { type: "artifact"; data: ArtifactListRow };
 
 export const AVAILABLE_AGENTS: AgentConfig[] = [
   { id: "general-purpose", name: "General Purpose", description: "General-purpose coding assistant", icon: "🤖" },

@@ -216,12 +216,11 @@ export class AutoCheckpointProducer {
     return record ? { ok: true, record } : { ok: false };
   }
 
-  /** Under the folder lock: create the repo if needed, then prepare, stage and commit the work tree. */
+  /** Under the folder lock: create the repo if needed, then stage and commit the work tree. */
   private async snapshotLocked(subject: string): Promise<SnapshotResult> {
     const { repo } = this.folder;
     const staticPatterns = await repo.ensureFolderRepo(this.options.cwd);
-    const prepared = await repo.prepareSnapshot(staticPatterns, this.options.maxFileSizeBytes());
-    return repo.snapshot(subject, prepared);
+    return repo.snapshot(subject, await repo.stageSnapshot(staticPatterns, this.options.maxFileSizeBytes()));
   }
 
   /** The ref updates keeping a snapshot alive: its commit under `ref`, and its manifest under `skippedRef`. */
@@ -328,7 +327,7 @@ export class AutoCheckpointProducer {
         if (!fs.existsSync(getGitDir(repoDir))) {
           return { ok: false, reason: 'unavailable', error: `the checkpoint repo of this conversation is gone (${repoDir})`, preRewind: null };
         }
-        legacy = new RepoManager(getGitDir(repoDir), getIndexPath(repoDir), this.options.cwd);
+        legacy = new RepoManager(getGitDir(repoDir), getIndexPath(repoDir), this.options.cwd, { legacy: true });
       }
       type Held = { refused: RestoreResult } | { preRewind: PreRewindRecord; checkout: SafeCheckoutResult | null };
       let held: Held;
@@ -358,7 +357,7 @@ export class AutoCheckpointProducer {
       const result: SafeCheckoutResult =
         held.checkout ??
         (await (other ?? legacy)!.safeCheckout(targetCommit, { maxFileSizeBytes: cap }).catch((err: unknown): SafeCheckoutResult => ({ ok: false, reason: 'checkout-failed', error: errorText(err) })));
-      if (result.ok) return { ok: true, preRewind };
+      if (result.ok) return { ...result, preRewind };
       if (result.rollbackError !== undefined) {
         log('[Checkpoints] restore and its rollback both failed; the pre-rewind state is kept as %s: %s / %s', preRewind.commit, result.error, result.rollbackError);
       }
@@ -492,7 +491,7 @@ export class AutoCheckpointProducer {
 
   /**
    * Stage the after-state and diff it against the baseline; commit it only when something changed. A
-   * file that grew past the cap is a skip, not a deletion, so it is left out of the change list. If
+   * file the after-state left out (`leftOutPaths`) is a skip, not a deletion, so it is left out of the change list. If
    * that fails the turn keeps its baseline, which is all a rewind needs, with an empty change list.
    */
   private async takeAfterState(turn: PendingTurn, beforeCommit: string, skipped: SkippedSummary, createdAt: string): Promise<CheckpointEntryV3 | null> {
@@ -501,12 +500,11 @@ export class AutoCheckpointProducer {
     try {
       const entry = await repo.withLock(async () => {
         const staticPatterns = await repo.ensureFolderRepo(this.options.cwd);
-        const prepared = await repo.prepareSnapshot(staticPatterns, this.options.maxFileSizeBytes());
-        const staged = await repo.stage(prepared);
-        const grown = RepoManager.sizeSkipped(prepared, staged);
-        const fileChanges = parseDiffStats(await repo.diffAgainst(beforeCommit)).filter((c) => !grown.has(c.path));
+        const staged = await repo.stageSnapshot(staticPatterns, this.options.maxFileSizeBytes());
+        const leftOut = RepoManager.leftOutPaths(staged);
+        const fileChanges = parseDiffStats(await repo.diffAgainst(beforeCommit)).filter((c) => !leftOut.has(c.path));
         if (fileChanges.length === 0) return entryFor(beforeCommit, fileChanges);
-        const afterCommit = await repo.commitIndex(`checkpoint ${this.options.sessionId} ${turn.userEntryId} after`, prepared, staged, beforeCommit);
+        const afterCommit = await repo.commitIndex(`checkpoint ${this.options.sessionId} ${turn.userEntryId} after`, staged, beforeCommit);
         if (this.disposed) return null;
         await repo.updateRefs([{ ref: checkpointRefName(this.options.sessionId, turn.userEntryId, 'after'), commit: afterCommit }]);
         return entryFor(afterCommit, fileChanges);

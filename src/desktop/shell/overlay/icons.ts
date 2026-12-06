@@ -1,5 +1,6 @@
 import type { Component } from 'vue';
 import {
+  AppWindow,
   Archive,
   ArchiveRestore,
   ArrowDownToLine,
@@ -54,6 +55,7 @@ import {
   Hash,
   History,
   KeyRound,
+  LayoutGrid,
   List,
   ListFilter,
   ListTree,
@@ -64,6 +66,7 @@ import {
   Palette,
   PanelBottom,
   PanelRight,
+  Paperclip,
   Pencil,
   PencilLine,
   Plus,
@@ -98,6 +101,7 @@ import GitlabMark from '@/components/icons/GitlabMark.vue';
 import type { OverlayIcon, OverlayQuickPickIcon } from '../../preload/overlay-channels';
 
 export const OVERLAY_ICON_COMPONENTS: Readonly<Record<OverlayIcon, Component>> = {
+  'app-window': AppWindow,
   archive: Archive,
   'archive-restore': ArchiveRestore,
   'arrow-down-to-line': ArrowDownToLine,
@@ -154,6 +158,7 @@ export const OVERLAY_ICON_COMPONENTS: Readonly<Record<OverlayIcon, Component>> =
   hash: Hash,
   history: History,
   'key-round': KeyRound,
+  'layout-grid': LayoutGrid,
   list: List,
   'list-filter': ListFilter,
   'list-tree': ListTree,
@@ -164,6 +169,7 @@ export const OVERLAY_ICON_COMPONENTS: Readonly<Record<OverlayIcon, Component>> =
   palette: Palette,
   'panel-bottom': PanelBottom,
   'panel-right': PanelRight,
+  paperclip: Paperclip,
   pencil: Pencil,
   'pencil-line': PencilLine,
   plus: Plus,

@@ -4,6 +4,7 @@ import type { ToolsSnapshot } from '../shared/types/tools';
 import type { LocalizedText } from '../shared/localized-text';
 import type { ImageBlock, UserContentBlock } from '../shared/types/content';
 import type { DesignReferenceNote } from '../shared/types/design';
+import type { CheckpointsOffReason } from '../shared/types/session';
 import type { DesignMarkupNote } from '../shared/design-markup';
 import type { TweakKept } from './design/tweaks';
 import type { PermissionMode, ModelInfo } from '../shared/types/settings';
@@ -16,8 +17,12 @@ import type { ChatReviewSnapshot, CommentPlace, DraftComment, ReviewFileDiff, Re
 import type { ChatScope } from './pi-session/chat-changes';
 import type { SessionWorktree } from './pi-session/session-worktree';
 import type { SessionDesign } from './design/session-design';
+import type { SessionArtifacts } from './artifacts/session-artifacts';
 import type { McpUserResourcePort } from './pi-session/mcp/tool-source';
 import type { ChatAttachmentInfo } from '../shared/types/chat-attachment';
+import type { ArtifactFixAnswer } from '../shared/artifact-check';
+import type { ArtifactModelAnswer, ArtifactModelRequest, ArtifactToolAnswer } from '../shared/types/artifacts';
+import type { ArtifactAccessAnnounce } from './permission-handler';
 import type { AgentSession, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { LiveSnapshot } from './pi-session/pi-stream-adapter';
 import type { AgentsLiveSnapshot } from './pi-session/subagents/agent-manager';
@@ -132,6 +137,8 @@ export interface ChatSession extends ActivitySource {
   readonly worktree: SessionWorktree;
   /** The chat's design role or its own design link (PD-23), read from its branch. */
   readonly design: SessionDesign;
+  /** The chat's artifacts: which it may write and open, and what its turns did to them. */
+  readonly artifacts: SessionArtifacts;
   /**
    * Whether the panel's conversation is a design chat, its session started or not: the live branch has a role entry, a design
    * seed is pending, or the stored conversation the panel will open (a resume or fork target) has one in its file, read only.
@@ -176,6 +183,14 @@ export interface ChatSession extends ActivitySource {
   sendDesignMarkup(png: unknown, json: unknown): Promise<{ readonly feedbackId: string } | { readonly refused: LocalizedText }>;
   /** A tweak the user kept in the preview (PD-13), as its own user prompt of this design chat; a busy chat holds it until it settles. */
   keepDesignTweak(tweakId: string, value: string): Promise<{ readonly kept: true } | { readonly refused: LocalizedText }>;
+  /** Fix with agent's lines of an artifact tab: its own prompt for a page that was not imported, the composer's text (`composer`) for an imported one. */
+  fixArtifactWithAgent(artifactId: string, lines: readonly string[]): Promise<ArtifactFixAnswer | { readonly composer: string }>;
+  /** The framed text of a page that was not imported, as its own user prompt through the busy-chat path; false when no run may start. */
+  queuePagePrompt(title: string, text: string): Promise<boolean>;
+  /** A page's model call behind the access prompt `announce` tells main of; rejects once `signal` aborted. */
+  artifactModelCall(artifactId: string, request: ArtifactModelRequest, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<ArtifactModelAnswer>;
+  /** A page's call of a read-only tool behind the settings rules and the access prompt `announce` tells main of; rejects once `signal` aborted. */
+  artifactToolCall(artifactId: string, callId: string, name: string, input: string, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<ArtifactToolAnswer>;
   initializeEarly(): Promise<void>;
   /** The webview (re)started with an empty dialog queue, so nothing on screen can answer what this
    *  side is still awaiting. Called from the `ready` handler. */
@@ -297,10 +312,14 @@ export interface ChatSession extends ActivitySource {
   rewindFiles(userMessageId: string, option?: RewindOption, promptContent?: string): Promise<void>;
   undoRewind(preRewindId: string): Promise<void>;
   seedCheckpoints(userMessageIds: Iterable<string>): void;
-  /** False for a chat with no project folder: its files are never checkpointed, so only its conversation can be rewound. */
+  /** False when `checkpointsOff` names a reason: its files are never checkpointed, so only its conversation can be rewound. */
   readonly fileCheckpoints: boolean;
+  /** Why this chat takes no file checkpoints; undefined when it does. */
+  readonly checkpointsOff: CheckpointsOffReason | undefined;
   /** The folder this chat's checkpoints capture: its design folder in a design chat, else its working folder. */
   checkpointFolder(): string;
+  /** Aborted once this panel's session is disposed, ending the waits it started for its own views. */
+  readonly lifetime: AbortSignal;
   getAccumulatedCost(): number;
 
   /**

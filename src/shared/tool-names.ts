@@ -55,9 +55,14 @@ export const TOOL_FORGE_COMMENT = "ForgeComment";
 export const TOOL_THEME_READ = "ThemeRead";
 export const TOOL_THEME_SET = "ThemeSet";
 export const TOOL_THEME_SCHEDULE = "ThemeSchedule";
+export const TOOL_ARTIFACT_SCREENSHOT = "ArtifactScreenshot";
+export const TOOL_OPEN_ARTIFACT = "OpenArtifact";
 
 /** The desktop app's theme tools, run only by this computer's desktop core for a main chat. */
 export const THEME_TOOLS: ReadonlySet<string> = new Set([TOOL_THEME_READ, TOOL_THEME_SET, TOOL_THEME_SCHEDULE]);
+
+/** The artifact tools, which the main chat of a host that shows artifacts runs. */
+export const ARTIFACT_TOOLS: ReadonlySet<string> = new Set([TOOL_ARTIFACT_SCREENSHOT, TOOL_OPEN_ARTIFACT]);
 
 /** The GitHub and GitLab tools that only read the server. */
 export const FORGE_READ_TOOLS: ReadonlySet<string> = new Set([TOOL_FORGE_PIPELINES, TOOL_FORGE_JOBS, TOOL_FORGE_JOB_LOG, TOOL_FORGE_MERGE_REQUEST, TOOL_FORGE_MERGE_REQUESTS, TOOL_FORGE_ISSUE, TOOL_FORGE_ISSUES]);

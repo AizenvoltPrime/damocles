@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 // the design renderer's module reads the app only when it runs
 vi.mock('electron', () => ({ app: {} }));
 
-import { isSafeThemeLaunch, operandArgs, optionArgs, parseCliPathAction, parseCrashReporterDirectory, parseUserDataDir, registersLinkScheme, relaunchArgs } from '../cli';
+import { isSafeThemeLaunch, openedFileArgs, operandArgs, optionArgs, parseCliPathAction, parseCrashReporterDirectory, parseUserDataDir, registersLinkScheme, relaunchArgs } from '../cli';
 import { isDesignRendererLaunch } from '../design/design-renderer';
 import { DESIGN_RENDERER_SWITCH } from '../design/design-renderer-protocol';
 import { parseCommandLine } from '../../cli/cli-protocol';
@@ -78,6 +78,34 @@ describe('relaunchArgs', () => {
     expect(relaunchArgs(['/opt/Damocles/damocles', LINK, '--no-sandbox'])).toEqual(['--no-sandbox']);
     expect(relaunchArgs(['/opt/Damocles/damocles', 'DAMOCLES://theme/install?url=x'])).toEqual([]);
     expect(relaunchArgs([EXE, '--damocles-cli=e30', '--damocles-safe-theme', '--lang=el'])).toEqual(['--lang=el']);
+  });
+
+  it('drops a bundle file the OS opened, as a path or a file: URL, so a relaunch never imports it twice', () => {
+    expect(relaunchArgs([EXE, '--lang=el', 'C:\\Users\\me\\Downloads\\release.damocles-artifact'])).toEqual(['--lang=el']);
+    expect(relaunchArgs(['/opt/Damocles/damocles', 'file:///home/me/release.DAMOCLES-ARTIFACT', '--no-sandbox'])).toEqual(['--no-sandbox']);
+    expect(relaunchArgs([EXE, '--lang=el', 'C:\\Users\\me\\Downloads\\dashboard-v4.damocles-design', 'file:///home/me/a.Damocles-Design'])).toEqual(['--lang=el']);
+  });
+
+  it('keeps a flag and the value of a flag that takes one, though either ends in a bundle extension', () => {
+    expect(relaunchArgs([EXE, '--user-data-dir=/x/a.damocles-design', '--crash-reporter-directory', '/x/dumps.damocles-artifact', 'C:\\a.damocles-artifact'])).toEqual(['--user-data-dir=/x/a.damocles-design', '--crash-reporter-directory', '/x/dumps.damocles-artifact']);
+    expect(relaunchArgs([EXE, '--user-data-dir', '/x/a.damocles-design', '--lang=el'])).toEqual(['--user-data-dir', '/x/a.damocles-design', '--lang=el']);
+  });
+});
+
+describe('openedFileArgs', () => {
+  it('takes every argument after the executable whose name has a bundle extension, either side of --, as a candidate', () => {
+    expect(openedFileArgs([EXE, 'C:\\a\\x.damocles-artifact'])).toEqual(['C:\\a\\x.damocles-artifact']);
+    expect(openedFileArgs([EXE, '--', 'C:\\a\\x.damocles-artifact'])).toEqual(['C:\\a\\x.damocles-artifact']);
+    const [url, file] = process.platform === 'win32' ? ['file:///C:/me/a%20b.damocles-artifact', 'C:\\me\\a b.damocles-artifact'] : ['file:///home/me/a%20b.damocles-artifact', '/home/me/a b.damocles-artifact'];
+    expect(openedFileArgs(['/opt/Damocles/damocles', url])).toEqual([file]);
+    // the path rule (artifact-transfer.test.ts) refuses a relative path or a flag later; this only finds candidates
+    expect(openedFileArgs(['electron', 'dist/desktop/main.js', '--lang=el', 'notes.txt', LINK])).toEqual([]);
+    expect(openedFileArgs(['x.damocles-artifact'])).toEqual([]);
+    expect(openedFileArgs([EXE, 'C:\\a\\dashboard-v4.damocles-design', '--', 'C:\\a\\X.DAMOCLES-DESIGN'])).toEqual(['C:\\a\\dashboard-v4.damocles-design', 'C:\\a\\X.DAMOCLES-DESIGN']);
+  });
+
+  it('names no file for a file: URL of another host', () => {
+    expect(openedFileArgs(['/opt/Damocles/damocles', 'file://server/share/a.damocles-artifact'])).toEqual(process.platform === 'win32' ? ['\\\\server\\share\\a.damocles-artifact'] : []);
   });
 });
 

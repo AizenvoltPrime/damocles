@@ -15,12 +15,12 @@ describe('the error page of a panel whose restore failed', () => {
     const pages: string[] = [];
     const host = Object.assign(makeFakeHost(), {
       setHtml: (html: string) => { pages.push(html); },
-      errorPageStrings: () => ({ title: 'Η επαναφορά της συνεδρίας απέτυχε', detail: 'Κλείστε αυτή την καρτέλα.' }),
+      errorPageStrings: () => ({ title: 'Η επαναφορά της συνομιλίας απέτυχε', detail: 'Κλείστε αυτή την καρτέλα.' }),
     });
 
     await harness.manager.restorePanel(host, undefined);
 
-    expect(pages.at(-1)).toContain('<h2>Η επαναφορά της συνεδρίας απέτυχε</h2>');
+    expect(pages.at(-1)).toContain('<h2>Η επαναφορά της συνομιλίας απέτυχε</h2>');
     expect(pages.at(-1)).toContain('<p>Κλείστε αυτή την καρτέλα.</p>');
   });
 });

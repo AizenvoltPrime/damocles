@@ -20,5 +20,6 @@ export function mcpResourceAttachmentLabel(attachment: McpResourceAttachmentInfo
 
 export function chatAttachmentLabel(attachment: ChatAttachmentInfo, t: Translate): string {
   if (attachment.kind === "mcpResource") return mcpResourceAttachmentLabel(attachment, t);
+  if (attachment.kind === "artifact") return attachment.title;
   return attachment.kind === "commit" ? commitAttachmentLabel(attachment, t) : terminalAttachmentLabel(attachment, t);
 }

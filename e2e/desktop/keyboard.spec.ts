@@ -358,7 +358,7 @@ test('menu accelerators work while focus is in the chat view: New Chat, Next and
 
 // Text of the crash notice in src/desktop/main/index.ts and of the notice src/core/chat-panel/message-router/handlers/workspace-handlers.ts shows.
 const GAVE_UP = 'A chat stopped working because its page kept crashing.';
-const NO_SESSION = 'No active session to view';
+const NO_SESSION = 'No active chat to view';
 
 /** Whether the popup window is the active window and its page holds keyboard focus. */
 async function popupFocused(app: ElectronApplication): Promise<boolean> {

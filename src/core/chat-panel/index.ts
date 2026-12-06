@@ -55,6 +55,9 @@ import { allJsonConfigWritesSettled } from "../config/json-config-write";
 import { installWorktreeProjectLookup } from "../worktrees/personal-config";
 import { openAppSettingsFor } from "./open-app-settings";
 import { openTranscriptView } from "./transcript-view";
+import { artifactChats } from "./artifact-chats";
+import { publishArtifactList } from "./artifact-list-publisher";
+import { chatDeletedArtifacts, onArtifactListChanged } from "../artifacts";
 import { asClient, clientPrefersApiKey, currentPin } from "../client-snapshots";
 import { deviceHost, forEachDevice, hostForChange } from "./device-hosts";
 import { relayedServerDescriptors, remoteAvailableNames, runRelayedMcpRequest, type RelayedMcpExposure, type RelayedMcpRequest } from "../pi-session/mcp/relayed-mcp";
@@ -234,7 +237,9 @@ export class ChatPanelProvider {
       getPanels: () => this.panelManager.getPanels(),
       notifications: platform.notifications,
       memoryService: this.memoryService,
+      ...(platform.artifactPages ? { artifacts: { chatDeleted: chatDeletedArtifacts } } : {}),
     });
+    this.subscriptions.push(onArtifactListChanged((projectKey) => this.artifactListChanged(projectKey)));
     const stopJudgeUpdates = PiRuntime.onMemoryJudgeChange((clientId) => this.broadcastMemoryJudge(clientId));
     this.subscriptions.push({ dispose: stopJudgeUpdates });
     // A sign-in or sign-out in another app or the pi CLI lands only in auth.json, which the account rows read themselves.
@@ -843,6 +848,23 @@ export class ChatPanelProvider {
     return false;
   }
 
+  /** What an artifact listing shows of each artifact's chat, from the stored chats' list. */
+  artifactChats(): ReturnType<typeof artifactChats> {
+    return artifactChats(this.storageManager);
+  }
+
+  /** A project's artifacts changed: each open chat of that project gets its listing again. */
+  private artifactListChanged(projectKey: string): void {
+    const chats = this.artifactChats();
+    for (const [panelId, instance] of this.panelManager.getPanels()) {
+      const scope = instance.session.artifacts.scope();
+      if ("refused" in scope || scope.projectKey !== projectKey) continue;
+      void publishArtifactList(instance.host, () => instance.session.artifacts.list(chats), (host, message) => this.panelManager.postMessage(host, message)).catch(
+        (err: unknown) => log("[ChatPanelProvider] listing the artifacts of panel %s failed: %O", panelId, err),
+      );
+    }
+  }
+
   /**
    * A tool switch setting changed: every panel re-applies its active tools and gets one `toolStatus`, and the image
    * settings too for an image key. PiRuntime's own listener on the image section re-applies the tools for those.
@@ -1043,8 +1065,8 @@ export class ChatPanelProvider {
   }
 
   /**
-   * A remote chat's GitHub or GitLab call on this computer's accounts (user.forge.*, after main checked its folder). A refusal
-   * is recorded under the chat's view, whose notice's actions reach this core as foreign view messages.
+   * A remote chat's GitHub or GitLab call on this computer's accounts (user.forge.*, after main checked its folder). An agent
+   * call's refusal is recorded under the chat's view, whose notice's actions reach this core as foreign view messages; a page's is not.
    */
   async relayedForgeTool(params: { readonly request: ForgeToolRequest; readonly viewId?: string; readonly toolCallId: string }, signal: AbortSignal): Promise<ForgeToolAnswer> {
     const forge = this.requireForge();
@@ -1076,7 +1098,7 @@ export class ChatPanelProvider {
 
   private recordForeignRefusal(forge: ForgeService, params: { readonly request: ForgeToolRequest; readonly viewId?: string; readonly toolCallId: string }, answer: ForgeToolAnswer): void {
     const refusal = answer.refusal;
-    if (!refusal || params.viewId === undefined) return;
+    if (!refusal || params.viewId === undefined || params.request.forPage) return;
     const live = new Set([...this.panelManager.getPanels().keys(), ...[...this.foreignViews.keys()].map(foreignRefusalKey)]);
     forge.recordRefusal(foreignRefusalKey(params.viewId), params.toolCallId, {
       serverId: refusal.serverId,

@@ -262,6 +262,18 @@ describe('a walker that follows links below the folder it walks', () => {
     }
   });
 
+  // pwsh's FileSystem provider takes `\` as a separator on Linux too (docs/permissions.md "Control files")
+  it('reads a PowerShell path\'s backslash as a separator through the links it passes, on every platform', async () => {
+    const root = project();
+    for (const command of ['Get-Content linkdir\\auth.json', 'Set-Location linkdir\\; Get-Content auth.json', 'Copy-Item a.txt linkdir\\auth.json']) {
+      expect({ command, kind: blockKind(await shell(command, root, TOOL_POWERSHELL)) }).toEqual({ command, kind: 'credential' });
+    }
+    // a PowerShell variable is a part the check cannot read, so the credential it may name blocks without a card
+    const computed = '$d = "linkdir"; Get-Content "$d\\auth.json"';
+    expect({ command: computed, kind: blockKind(await shell(computed, root, TOOL_POWERSHELL)) }).toEqual({ command: computed, kind: 'undecided' });
+    expect(await shell('Get-Content sub\\a.txt', root, TOOL_POWERSHELL)).toBeUndefined();
+  });
+
   it('judges the links a pattern or a computed folder may name, and those below them a walker that follows links reaches', async () => {
     const root = tmp('dam-cfl-pattern-');
     write(path.join(root, 'src', 'a.txt'), 'plain\n');

@@ -204,6 +204,10 @@ export interface HostServicesDeps {
   readonly showSession: (sessionId: string) => Promise<void>;
   // design.openPreview: the preview tab of a design file in design chat corePanelId (PD-33); it never opens a browser
   readonly openDesignPreview: (corePanelId: string, designId: string, relPath: string) => void;
+  // artifacts.openTab: the artifact's tab in chat corePanelId, its host chat; core checked the chat may open it
+  readonly openArtifactTab: (corePanelId: string, artifactId: string) => void;
+  // artifacts.openGallery: the gallery tab of chat corePanelId's project; throws when it did not open
+  readonly openArtifactGallery: (corePanelId: string) => void;
   // design.capture, design.render, design.probe and design.journey of this core's design, run in main's design runner (PD-41)
   readonly designRender: {
     capture(params: Params<CoreRequests, 'design.capture'>, signal: AbortSignal): Promise<DesignCapture>;
@@ -212,6 +216,9 @@ export interface HostServicesDeps {
     journey(params: Params<CoreRequests, 'design.journey'>, signal: AbortSignal): Promise<DesignJourneyRun>;
     // design.replayJourney: the live preview tab of the screen in design chat panelId, this core's own (PD-33)
     replay(params: Params<CoreRequests, 'design.replayJourney'>, signal: AbortSignal): Promise<void>;
+    // artifacts.check and artifacts.render: an artifact of this core's chat panelId, read through its artifacts.read
+    artifactCheck(params: Params<CoreRequests, 'artifacts.check'>, signal: AbortSignal): Promise<Result<CoreRequests, 'artifacts.check'>>;
+    artifactRender(params: Params<CoreRequests, 'artifacts.render'>, signal: AbortSignal): Promise<Result<CoreRequests, 'artifacts.render'>>;
   };
   // this computer's core only: the agent's theme tools (themes.render, themes.screenshot*, themes.applied, Show in window)
   readonly themes?: ThemeHostServices;
@@ -498,11 +505,15 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
     endpoint.serve('chats.showSession', ({ sessionId }) => deps.showSession(sessionId));
     endpoint.serve('window.locateProjectFolder', ({ folderKey }) => platform.window.locateProjectFolder?.(folderKey));
     endpoint.serve('design.openPreview', ({ panelId, designId, relPath }) => deps.openDesignPreview(panelId, designId, relPath));
+    endpoint.serve('artifacts.openTab', ({ panelId, artifactId }) => deps.openArtifactTab(panelId, artifactId));
+    endpoint.serve('artifacts.openGallery', ({ panelId }) => deps.openArtifactGallery(panelId));
     endpoint.serve('design.capture', (params, signal) => deps.designRender.capture(params, signal));
     endpoint.serve('design.render', (params, signal) => deps.designRender.render(params, signal));
     endpoint.serve('design.probe', (params, signal) => deps.designRender.probe(params, signal));
     endpoint.serve('design.journey', (params, signal) => deps.designRender.journey(params, signal));
     endpoint.serve('design.replayJourney', (params, signal) => deps.designRender.replay(params, signal));
+    endpoint.serve('artifacts.check', (params, signal) => deps.designRender.artifactCheck(params, signal));
+    endpoint.serve('artifacts.render', (params, signal) => deps.designRender.artifactRender(params, signal));
     const { themes } = deps;
     if (themes) {
       endpoint.serve('themes.render', (params, signal) => themes['themes.render'](params, signal));

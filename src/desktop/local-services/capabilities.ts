@@ -22,6 +22,7 @@ export function desktopHostCapabilities(platform: NodeJS.Platform): HostCapabili
     bypassPermissions: true,
     globalMemoryOnServer: false,
     designPreview: true,
+    artifacts: true,
   };
 }
 

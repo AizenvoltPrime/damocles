@@ -83,6 +83,10 @@ async function chatPage(host: 'vscode' | 'desktop') {
       allowYolo: async () => false,
       queueAction: () => undefined,
       setModalLayers: () => undefined,
+      pathsForFiles: () => [],
+      importBundle: () => undefined,
+      exportArtifact: () => undefined,
+      exportDesign: () => undefined,
     } satisfies NonNullable<typeof window.damoclesBridge>;
     deliver = (message) => {
       for (const listener of [...listeners]) listener(message);

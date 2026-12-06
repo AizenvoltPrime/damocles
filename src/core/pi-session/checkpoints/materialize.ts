@@ -26,7 +26,7 @@ export async function materializeCheckpoint(handle: FolderRepoHandle, commit: st
   if (await pathExists(targetDir)) throw new Error(`${targetDir} already exists`);
   const parent = path.dirname(targetDir);
   await fs.promises.mkdir(parent, { recursive: true });
-  // A leading dot keeps the staging folder from ever reading as a design id (`isSafeAgentPathId`).
+  // A leading dot keeps the staging folder from ever reading as a design folder (PAGE_NAME).
   const staging = path.join(parent, `.materialize-${randomUUID()}`);
   const indexDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'damocles-materialize-'));
   try {

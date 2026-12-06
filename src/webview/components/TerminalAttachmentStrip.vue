@@ -6,8 +6,9 @@ import { chatAttachmentLabel } from "@/utils/chat-attachment-label";
 import CommitAttachmentChip from "./CommitAttachmentChip.vue";
 import McpResourceAttachmentChip from "./McpResourceAttachmentChip.vue";
 import TerminalAttachmentChip from "./TerminalAttachmentChip.vue";
+import ArtifactAttachmentChip from "./artifacts/ArtifactAttachmentChip.vue";
 
-// The composer's pending attachments, terminal output, commits and MCP resources; each chip pops in when the host adds it
+// The composer's pending attachments, terminal output, commits, MCP resources and artifacts; each chip pops in when the host adds it
 // and shrinks out when it leaves.
 const props = defineProps<{ attachments: readonly ChatAttachmentInfo[] }>();
 const emit = defineEmits<{ remove: [id: string]; focusComposer: [] }>();
@@ -17,6 +18,7 @@ const ADDED_KEYS: Record<ChatAttachmentInfo["kind"], string> = {
   terminal: "terminalAttachment.added",
   commit: "commitAttachment.added",
   mcpResource: "mcp.resourceChip.added",
+  artifact: "artifacts.chip.added",
 };
 
 const list = ref<HTMLElement | null>(null);
@@ -44,7 +46,8 @@ watch(() => props.attachments, (next, before) => {
   refocus = null;
   const target = next[Math.min(pending.index, next.length - 1)];
   void nextTick(() => {
-    if (target) chipItem(target.id)?.querySelector<HTMLElement>('[data-testid$="-attachment-preview-button"]')?.focus();
+    // An artifact chip has no preview, so its remove button takes focus.
+    if (target) chipItem(target.id)?.querySelector<HTMLElement>('[data-testid$="-attachment-preview-button"], [data-testid="artifact-attachment-remove"]')?.focus();
     else emit("focusComposer");
   });
 });
@@ -85,6 +88,12 @@ function pinLeaving(element: Element): void {
         />
         <McpResourceAttachmentChip
           v-else-if="attachment.kind === 'mcpResource'"
+          :attachment="attachment"
+          removable
+          @remove="onRemove"
+        />
+        <ArtifactAttachmentChip
+          v-else-if="attachment.kind === 'artifact'"
           :attachment="attachment"
           removable
           @remove="onRemove"

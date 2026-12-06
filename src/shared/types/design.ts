@@ -322,16 +322,15 @@ export interface DesignResultView {
   versionPause?: { fromVersion: number };
   /** Decisions the user approved while their conflict check could not run; absent when there were none. */
   uncheckedDecisions?: string[];
+  /** Only on an imported version's card (D119): the bundle file it came from, whose author made its decisions and ran its check. */
+  imported?: { file: string };
 }
 
 /** Where `ExitPlanMode`'s result `details` record the design version its plan was approved against (PD-16), on every outcome. */
 export const DESIGN_VERSION_DETAIL_KEY = 'designVersion';
 
-/** `details[DESIGN_VERSION_DETAIL_KEY]`: the latest version of the parent's own design delivered on its branch, or null for none. */
-export interface DesignVersionStamp {
-  designId: string;
-  version: number;
-}
+/** `details[DESIGN_VERSION_DETAIL_KEY]`: each design id mapped to its latest version delivered on the chat's branch, or null for none. */
+export type DesignVersionStamp = Readonly<Record<string, number | null>>;
 
 /** The plan approval's linked design: the version the approval records, as its card on the branch describes it. */
 export interface PlanApprovalDesignLink {
@@ -415,6 +414,17 @@ export function parseExtractTokensDetails(value: unknown): ExtractTokensDetails 
   return value as unknown as ExtractTokensDetails;
 }
 
+export function parseImportAssetDetails(value: unknown): ImportAssetDetails | undefined {
+  if (!isObject(value) || typeof value['asset'] !== 'string' || !isFiniteNumber(value['bytes'])) return undefined;
+  const { source, sha256 } = value;
+  if ((source !== undefined && typeof source !== 'string') || (sha256 !== undefined && typeof sha256 !== 'string')) return undefined;
+  return {
+    asset: value['asset'], bytes: value['bytes'],
+    ...(source !== undefined ? { source } : {}),
+    ...(sha256 !== undefined ? { sha256 } : {}),
+  };
+}
+
 const isCheckIssue = (value: unknown): value is DesignCheckIssue => isObject(value)
   && typeof value['rule'] === 'string' && typeof value['screen'] === 'string' && typeof value['element'] === 'string' && typeof value['message'] === 'string'
   && (value['width'] === undefined || isFiniteNumber(value['width'])) && (value['more'] === undefined || isFiniteNumber(value['more']));
@@ -453,6 +463,8 @@ export interface ImportAssetDetails {
   bytes: number;
   /** The project path, absolute file path or URL the asset was copied from; absent from a result that predates it. */
   source?: string;
+  /** The hex SHA-256 of the copied bytes; only an import into an artifact records it. */
+  sha256?: string;
 }
 
 export interface RemoveDesignFileDetails {

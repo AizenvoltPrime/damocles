@@ -1,6 +1,7 @@
 // The design chat's tools (PD-42): Inventory, ExtractTokens, ImportAsset, RecordDecision, DesignCheck and LoadDesignSkill.
 // Each but LoadDesignSkill writes only core-owned files of the chat's own design folder, and the gate makes it wait for the
-// turn's checkpoint baseline first; LoadDesignSkill writes nothing.
+// turn's checkpoint baseline first; LoadDesignSkill writes nothing. Outside a design chat ImportAsset copies into an artifact.
+import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Type } from 'typebox';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -20,8 +21,9 @@ import type { DesignPreviewHost } from '../../../platform/design-preview';
 import { DESIGN_DECISIONS_DETAIL_KEY, issueCount, type DesignCheckSummary, type FinishDesignDelivery, type LoadDesignSkillDetails } from '../../../shared/types/design';
 import { l } from '../../l10n';
 import { LocalizedError } from '../../../shared/localized-text';
-import { AssetRefusedError, importAsset, importAssetFile, importAssetUrl } from '../assets';
-import { ProjectFiles } from '../citations';
+import { AssetRefusedError, fileAsset, projectAsset, storeDesignAsset, urlAsset, type AssetBytes } from '../assets';
+import type { ImportAssetDetails } from '../../../shared/types/design';
+import { IMPORT_ASSET_PATH_REFUSAL, importAssetProjectPath, ProjectFiles } from '../citations';
 import { DecisionConflictError, DecisionRefusedError, recordChosenDecision, uncheckedText, type DecisionLedger, type RecordedDecision } from '../decisions';
 import type { DecisionConflictJudge } from '../decision-conflicts';
 import { runDesignCheck } from '../design-check';
@@ -80,6 +82,8 @@ export interface DesignChatToolDeps {
   webToolsEnabled(): boolean;
   /** Whether a deny or ask WebFetch rule covers a URL's host, which ImportAsset's URL fetch then never redirects to (D101). */
   webHostFilter(): Promise<(url: string) => boolean>;
+  /** ImportAsset outside a design chat: copies what `read` gives into the named artifact's assets/ under the artifact write rule (`SessionArtifacts.importAsset`). */
+  importArtifactAsset(request: { readonly artifact: string; readonly sessionId: string; readonly toolCallId: string }, read: () => Promise<AssetBytes>): Promise<Required<ImportAssetDetails>>;
 }
 
 /** The role of an active design chat, or the reason this tool does not run. */
@@ -226,9 +230,10 @@ const extractSchema = Type.Object({
 }, { additionalProperties: false });
 
 const assetSchema = Type.Object({
-  path: Type.Optional(Type.String({ description: 'A font or image of the project, relative to the working folder.' })),
-  file: Type.Optional(Type.String({ description: 'A font or image on this chat\'s machine, outside the project, named as Read takes it: an absolute path, ~/ or file://.' })),
-  url: Type.Optional(Type.String({ maxLength: 2048, description: 'The https URL of a font or image.' })),
+  path: Type.Optional(Type.String({ description: 'A font or image of the project (for an artifact also a library), relative to the working folder.' })),
+  file: Type.Optional(Type.String({ description: 'A font or image on this chat\'s machine (for an artifact also a library), outside the project, named as Read takes it: an absolute path, ~/ or file://.' })),
+  url: Type.Optional(Type.String({ maxLength: 2048, description: 'The https URL of a font or image (for an artifact also a library).' })),
+  artifact: Type.Optional(Type.String({ maxLength: 200, description: 'Outside a design chat: the artifact to copy into, by its name in this chat\'s artifacts folder or its id <chat id>.<name>. The file lands in its assets/.' })),
 }, { additionalProperties: false });
 
 const decisionIds = (description: string) => Type.Optional(Type.Array(Type.String({ pattern: '^D[1-9][0-9]{0,5}$' }), { maxItems: MAX_DECISION_REFS, description }));
@@ -344,21 +349,32 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
       label: 'ImportAsset',
       // pi then runs the whole batch one call at a time, so two sources with one name never both take the same assets/ file.
       executionMode: 'sequential',
-      description: 'Copy a font or image (woff, woff2, ttf, otf, png, jpg, jpeg, webp, avif, gif, svg, ico; at most 5 MiB) into the design\'s assets/, where screens load it from ../assets/. Name exactly one source: path, a project file relative to the working folder; file, a path on this chat\'s machine as Read takes it (absolute, ~/ or file://); or url, an https URL. A file runs under the chat\'s Read permission rules and a URL under its WebFetch rules. The bytes of a file or URL must be the type its name says; a name with no extension takes the type of its bytes. A JPEG is saved as .jpg. The result names the saved file and the source, so record its licence in design.md.',
+      description: 'Copy a font or image (woff, woff2, ttf, otf, png, jpg, jpeg, webp, avif, gif, svg, ico; at most 5 MiB) into assets/: in a design chat the design\'s, where screens load it from ../assets/; in any other chat the artifact you name with artifact, whose page loads it from assets/. Into an artifact it also copies a library byte for byte: a script, stylesheet or JSON file (js, mjs, css, json), named with its extension; import it from a URL that pins its version. This is how a binary file or a library reaches an artifact, and a binary file a design: the shell and other tools cannot write their folders. Name exactly one source: path, a project file relative to the working folder; file, a path on this chat\'s machine as Read takes it (absolute, ~/ or file://); or url, an https URL. A file runs under the chat\'s Read permission rules and a URL under its WebFetch rules. The bytes of a file or URL must be the type its name says; a name with no extension takes the type of its bytes. A JPEG is saved as .jpg. The result names the saved file and the source, and for an artifact the sha256 of the bytes, so record its licence in design.md or the page.',
       parameters: assetSchema,
-      execute: async (_toolCallId, params, signal) => {
-        const role = activeRole(deps, TOOL_IMPORT_ASSET);
+      execute: async (toolCallId, params, signal) => {
+        const role = deps.role() === undefined ? undefined : activeRole(deps, TOOL_IMPORT_ASSET);
         const sources = [params.path, params.file, params.url].filter((source) => source !== undefined);
         if (sources.length !== 1) throw new Error('ImportAsset takes exactly one of path, file and url.');
+        if (role !== undefined && params.artifact !== undefined) throw new Error('A design chat imports into its own design, never into an artifact. Leave out artifact.');
+        if (role === undefined && params.artifact === undefined) throw new Error('Outside a design chat ImportAsset copies into an artifact: name it with artifact.');
         if (params.url !== undefined && !deps.webToolsEnabled()) {
           throw new LocalizedError(l('ImportAsset downloads a URL only while Web search is on, since this chat could not fetch it otherwise. Turn on Web search in Settings, or import the file from a path.'));
         }
+        // the gate and the Read rules judged the file `importAssetProjectPath` names, which is the one confined and read here
+        const project = params.path === undefined ? undefined : importAssetProjectPath(params.path, deps.cwd);
+        const target = role === undefined ? 'artifact' : 'design';
+        const read = async (): Promise<AssetBytes> => params.url !== undefined
+          ? urlAsset(params.url, signal ?? new AbortController().signal, await deps.webHostFilter(), target)
+          : params.file !== undefined ? fileAsset(params.file, deps.cwd, target) : projectAsset(files(), path.relative(deps.cwd, project!).split(path.sep).join('/'), target);
         try {
-          const details = params.url !== undefined
-            ? await importAssetUrl(params.url, role.folder, signal ?? new AbortController().signal, await deps.webHostFilter())
-            : params.file !== undefined ? await importAssetFile(params.file, deps.cwd, role.folder) : await importAsset(files(), params.path!, role.folder);
-          previewFilesChanged(deps, role, [details.asset]);
-          return { content: text(`Copied ${details.source} to ${details.asset} (${details.bytes} bytes). Screens load it as ../${details.asset}.`), details };
+          if (params.path !== undefined && project === undefined) throw new AssetRefusedError(IMPORT_ASSET_PATH_REFUSAL);
+          if (role === undefined) {
+            const details = await deps.importArtifactAsset({ artifact: params.artifact!, sessionId: deps.sessionId(), toolCallId }, read);
+            return { content: text(`Copied ${details.source} to ${details.asset} of the artifact (${details.bytes} bytes, sha256 ${details.sha256}). Its page loads it as ${details.asset}.`), details };
+          }
+          const { asset, bytes, source } = await storeDesignAsset(role.folder, await read());
+          previewFilesChanged(deps, role, [asset]);
+          return { content: text(`Copied ${source} to ${asset} (${bytes} bytes). Screens load it as ../${asset}.`), details: { asset, bytes, source } };
         } catch (err) {
           if (err instanceof AssetRefusedError) throw new Error(`ImportAsset copied nothing: ${err.message}`);
           throw err;

@@ -1,5 +1,5 @@
 import type { ExtensionToWebviewMessage } from "../../shared/types/messages";
-import type { RestorePoint, RewindHistoryItem, SkippedFile, SkippedFilesTarget } from "../../shared/types/session";
+import type { CheckpointsOffReason, RestorePoint, RewindHistoryItem, SkippedFile, SkippedFilesTarget } from "../../shared/types/session";
 import type { Result } from "../pi-session/checkpoints";
 import type { ChatSession, LiveConversation } from "../chat-session";
 import type { PanelHost } from "../../platform/window-service";
@@ -129,8 +129,8 @@ export class HistoryManager {
     return replaySessionFileReadOnly(filePath, sessionId, post, signal, this.modelReasons?.());
   }
 
-  async extractRewindHistory(cwd: string, sessionId: string, fileCheckpoints: boolean, checkpointFolder: string): Promise<{ items: RewindHistoryItem[]; restorePoints: RestorePoint[] }> {
-    return getPiRewindHistory(cwd, sessionId, this.maxCheckpointFileSizeBytes(), fileCheckpoints, checkpointFolder);
+  async extractRewindHistory(cwd: string, sessionId: string, checkpointsOff: CheckpointsOffReason | undefined, checkpointFolder: string, stop: AbortSignal): Promise<{ items: RewindHistoryItem[]; restorePoints: RestorePoint[] }> {
+    return getPiRewindHistory(cwd, sessionId, this.maxCheckpointFileSizeBytes(), checkpointsOff, checkpointFolder, stop);
   }
 
   /** The full list of files a checkpoint or restore point left out, read from its manifest without the folder lock. */

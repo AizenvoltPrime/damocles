@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { AppWindow } from 'lucide-vue-next';
 import { IconFile, IconFolder, IconLoader, IconRobot } from '@/components/icons';
 import type { AtMentionItem } from '@shared/types/commands';
 import { highlightFirstMatch } from '@/utils/highlightMatches';
+import { artifactAge } from '@/components/artifacts/artifact-age';
+import { mentionGroupOf, mentionItemKey, type MentionGroup } from '@/composables/useAtMentionAutocomplete';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const listLabel = computed(() => t('composer.mentionList'));
 
 const props = defineProps<{
@@ -76,15 +79,22 @@ onUnmounted(() => {
   window.removeEventListener('resize', updatePosition);
 });
 
-function getItemKey(item: AtMentionItem): string {
-  switch (item.type) {
-    case 'file':
-      return `file:${item.data.relativePath}`;
-    case 'builtin-agent':
-      return `builtin-agent:${item.data.id}`;
-    case 'custom-agent':
-      return `custom-agent:${item.data.name}`;
-  }
+// The items arrive grouped and in group order; headers show only when more than one group has matches.
+const groups = computed(() => {
+  const runs: { group: MentionGroup; entries: { item: AtMentionItem; index: number }[] }[] = [];
+  props.items.forEach((item, index) => {
+    const group = mentionGroupOf(item);
+    const last = runs.at(-1);
+    if (last?.group === group) last.entries.push({ item, index });
+    else runs.push({ group, entries: [{ item, index }] });
+  });
+  return runs;
+});
+const showHeaders = computed(() => groups.value.length > 1);
+
+function artifactSub(item: Extract<AtMentionItem, { type: 'artifact' }>): string {
+  const chat = item.data.chatDeleted ? t('artifacts.deletedChat') : item.data.chatTitle ?? t('artifacts.untitledChat');
+  return t('atMention.artifactSub', { chat, age: artifactAge(item.data.updatedAt, locale.value) });
 }
 
 function getFileName(path: string): string {
@@ -144,91 +154,141 @@ function highlightMatch(text: string): string {
 
             <!-- Item List -->
             <div
-              v-for="(item, index) in items"
+              v-for="run in groups"
               v-else
-              :id="`${listId}-${index}`"
-              :key="getItemKey(item)"
-              :ref="el => itemRefs[index] = el as HTMLDivElement"
-              class="flex min-h-8.5 cursor-pointer items-center gap-2.25 rounded-lg px-2.25 py-1.25 text-12.5 transition-colors duration-75"
-              :class="index === selectedIndex ? 'bg-(--d-accent-soft)' : ''"
-              role="option"
-              :aria-selected="index === selectedIndex"
-              @click="emit('select', item)"
-              @mouseenter="$emit('update:selectedIndex', index)"
+              :key="run.group"
+              :role="showHeaders ? 'group' : undefined"
+              :aria-labelledby="showHeaders ? `${listId}-group-${run.group}` : undefined"
             >
-              <!-- File Item -->
-              <template v-if="item.type === 'file'">
-                <IconFolder
-                  v-if="item.data.isDirectory"
-                  class="size-4 shrink-0 text-(--d-accent)"
-                />
-                <IconFile
-                  v-else
-                  class="size-4 shrink-0 text-(--d-muted)"
-                />
-                <div class="flex-1 min-w-0 flex items-center gap-2">
-                  <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
+              <div
+                v-if="showHeaders"
+                :id="`${listId}-group-${run.group}`"
+                role="presentation"
+                class="px-2.25 pt-2 pb-1 text-10 font-semibold tracking-[.06em] text-(--d-faint-text) uppercase first:pt-1"
+                data-testid="at-mention-group"
+              >
+                {{ t(`atMention.group.${run.group}`) }}
+              </div>
+              <div
+                v-for="{ item, index } in run.entries"
+                :id="`${listId}-${index}`"
+                :key="mentionItemKey(item)"
+                :ref="el => itemRefs[index] = el as HTMLDivElement"
+                class="flex min-h-8.5 cursor-pointer items-center gap-2.25 rounded-lg px-2.25 py-1.25 text-12.5 transition-colors duration-75"
+                :class="index === selectedIndex ? 'bg-(--d-accent-soft)' : ''"
+                role="option"
+                :aria-selected="index === selectedIndex"
+                :aria-labelledby="item.type === 'artifact' ? `${listId}-${index}-title ${listId}-${index}-sub ${listId}-${index}-kind` : undefined"
+                @click="emit('select', item)"
+                @mouseenter="$emit('update:selectedIndex', index)"
+              >
+                <!-- Artifact Item -->
+                <template v-if="item.type === 'artifact'">
                   <span
-                    class="font-medium truncate"
-                    v-html="highlightMatch(getFileName(item.data.relativePath))"
-                  />
-                  <!-- eslint-enable vue/no-v-html -->
-                  <span
-                    v-if="getFolderPath(item.data.relativePath)"
-                    class="text-xs truncate flex-1 text-right"
-                    :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
-                    style="direction: rtl; text-align: right;"
+                    class="d-tone-info flex size-5.5 shrink-0 items-center justify-center rounded-md bg-(--tone)/16"
+                    aria-hidden="true"
                   >
-                    {{ getFolderPath(item.data.relativePath) }}
+                    <AppWindow class="size-3.5" />
                   </span>
-                </div>
-              </template>
+                  <div class="flex min-w-0 flex-1 items-center gap-2">
+                    <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
+                    <span
+                      :id="`${listId}-${index}-title`"
+                      class="truncate font-medium"
+                      v-html="highlightMatch(item.data.title)"
+                    />
+                    <!-- eslint-enable vue/no-v-html -->
+                    <!-- The spaces keep the visible words apart, as the name's parts are; flex lays out no blank text. -->
+                    {{ ' ' }}<span
+                      :id="`${listId}-${index}-sub`"
+                      class="flex-1 truncate text-xs"
+                      :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
+                    >
+                      {{ artifactSub(item) }}
+                    </span>
+                  </div>
+                  {{ ' ' }}<span
+                    :id="`${listId}-${index}-kind`"
+                    class="shrink-0 rounded-5 border border-(--d-info-fill)/30 bg-(--d-hover) px-1.5 text-10.5/4.25 text-(--d-muted)"
+                  >
+                    {{ t('atMention.artifact') }}
+                  </span>
+                </template>
 
-              <!-- Built-in Agent Item -->
-              <template v-else-if="item.type === 'builtin-agent'">
-                <span class="shrink-0 text-base leading-none">{{ item.data.icon }}</span>
-                <div class="flex-1 min-w-0 flex items-center gap-2">
-                  <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
-                  <span
-                    class="font-medium truncate"
-                    v-html="highlightMatch(`agent-${item.data.id}`)"
+                <!-- File Item -->
+                <template v-else-if="item.type === 'file'">
+                  <IconFolder
+                    v-if="item.data.isDirectory"
+                    class="size-4 shrink-0 text-(--d-accent)"
                   />
-                  <!-- eslint-enable vue/no-v-html -->
-                  <span
-                    class="text-xs truncate flex-1"
-                    :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
-                  >
-                    {{ item.data.description }}
-                  </span>
-                </div>
-                <span class="shrink-0 rounded-5 border border-(--d-border) bg-(--d-hover) px-1.5 text-10.5/4.25 text-(--d-muted)">
-                  {{ t('atMention.builtin') }}
-                </span>
-              </template>
+                  <IconFile
+                    v-else
+                    class="size-4 shrink-0 text-(--d-muted)"
+                  />
+                  <div class="flex-1 min-w-0 flex items-center gap-2">
+                    <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
+                    <span
+                      class="font-medium truncate"
+                      v-html="highlightMatch(getFileName(item.data.relativePath))"
+                    />
+                    <!-- eslint-enable vue/no-v-html -->
+                    <span
+                      v-if="getFolderPath(item.data.relativePath)"
+                      class="text-xs truncate flex-1 text-right"
+                      :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
+                      style="direction: rtl; text-align: right;"
+                    >
+                      {{ getFolderPath(item.data.relativePath) }}
+                    </span>
+                  </div>
+                </template>
 
-              <!-- Custom Agent Item -->
-              <template v-else-if="item.type === 'custom-agent'">
-                <IconRobot
-                  class="size-4 shrink-0 text-(--d-accent)"
-                />
-                <div class="flex-1 min-w-0 flex items-center gap-2">
-                  <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
-                  <span
-                    class="font-medium truncate"
-                    v-html="highlightMatch(`agent-${item.data.name}`)"
-                  />
-                  <!-- eslint-enable vue/no-v-html -->
-                  <span
-                    class="text-xs truncate flex-1"
-                    :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
-                  >
-                    {{ item.data.description }}
+                <!-- Built-in Agent Item -->
+                <template v-else-if="item.type === 'builtin-agent'">
+                  <span class="shrink-0 text-base leading-none">{{ item.data.icon }}</span>
+                  <div class="flex-1 min-w-0 flex items-center gap-2">
+                    <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
+                    <span
+                      class="font-medium truncate"
+                      v-html="highlightMatch(`agent-${item.data.id}`)"
+                    />
+                    <!-- eslint-enable vue/no-v-html -->
+                    <span
+                      class="text-xs truncate flex-1"
+                      :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
+                    >
+                      {{ item.data.description }}
+                    </span>
+                  </div>
+                  <span class="shrink-0 rounded-5 border border-(--d-border) bg-(--d-hover) px-1.5 text-10.5/4.25 text-(--d-muted)">
+                    {{ t('atMention.builtin') }}
                   </span>
-                </div>
-                <span class="shrink-0 rounded-5 border border-(--d-border) bg-(--d-hover) px-1.5 text-10.5/4.25 text-(--d-muted)">
-                  {{ item.data.source }}
-                </span>
-              </template>
+                </template>
+
+                <!-- Custom Agent Item -->
+                <template v-else-if="item.type === 'custom-agent'">
+                  <IconRobot
+                    class="size-4 shrink-0 text-(--d-accent)"
+                  />
+                  <div class="flex-1 min-w-0 flex items-center gap-2">
+                    <!-- eslint-disable vue/no-v-html -- highlightMatch escapes the text with escapeHtml -->
+                    <span
+                      class="font-medium truncate"
+                      v-html="highlightMatch(`agent-${item.data.name}`)"
+                    />
+                    <!-- eslint-enable vue/no-v-html -->
+                    <span
+                      class="text-xs truncate flex-1"
+                      :class="index === selectedIndex ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
+                    >
+                      {{ item.data.description }}
+                    </span>
+                  </div>
+                  <span class="shrink-0 rounded-5 border border-(--d-border) bg-(--d-hover) px-1.5 text-10.5/4.25 text-(--d-muted)">
+                    {{ item.data.source }}
+                  </span>
+                </template>
+              </div>
             </div>
           </div>
         </div>

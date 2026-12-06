@@ -573,9 +573,12 @@ jobs:
 
       # Windows builds only the unpacked app here; sign-windows signs it and builds the installer from it (docs/desktop-signing.md).
       # The nsis target is required here: only it makes electron-builder write resources/app-update.yml, and --dir or --prepackaged never do.
-      # The unsigned installer this also writes is never uploaded.
+      # The unsigned installer this also writes is never uploaded. The debug log writes dist-desktop/builder-debug.yml, the installer's
+      # NSIS script, from which verify-desktop-package.ts reads the bundle file association.
       - name: Build unpacked Windows app
         if: matrix.os == 'win32'
+        env:
+          DEBUG: electron-builder
         run: npx electron-builder --win ${{ matrix.targets }} --${{ matrix.arch }} --publish never -c.publish.channel=${{ matrix.channel }}
 
       - name: Build macOS and Linux installers
@@ -779,22 +782,23 @@ jobs:
             done
           fi
 
-      # Signing must leave the fuse wire, the asar integrity hash, the tree and resources/app-update.yml as package-desktop checked them.
-      - name: Verify the signed apps
-        run: |
-          node scripts/verify-desktop-package.ts --platform win32 --arch x64 --app signed/x64
-          node scripts/verify-desktop-package.ts --platform win32 --arch arm64 --app signed/arm64
-
       - name: Check the executables are signed
         if: env.SIGN_WINDOWS == 'true'
         shell: pwsh
         run: ./scripts/check-authenticode.ps1 -Path signed/x64/Damocles.exe, signed/arm64/Damocles.exe, signed/x64/resources/app.asar.unpacked/dist/askpass/ssh-askpass.exe, signed/arm64/resources/app.asar.unpacked/dist/askpass/ssh-askpass.exe -RequireTrusted:($env:SIGNPATH_SIGNING_POLICY_SLUG -eq 'release-signing')
 
       # No certificate is in the environment, so electron-builder signs nothing, and signAndEditExecutable=false keeps it from editing the signed binaries.
-      - name: Build both installers from the signed apps
+      # Signing must leave the fuse wire, the asar integrity hash, the tree and resources/app-update.yml as package-desktop checked them.
+      # Each build's debug log writes dist-desktop/builder-debug.yml, the installer's NSIS script the file association check reads,
+      # and the next build replaces it, so each app is verified right after its own installer.
+      - name: Build both installers from the signed apps and verify the apps
+        env:
+          DEBUG: electron-builder
         run: |
           npx electron-builder --win nsis --x64 --prepackaged signed/x64 --publish never -c.publish.channel=latest-x64 -c.win.signAndEditExecutable=false
+          node scripts/verify-desktop-package.ts --platform win32 --arch x64 --app signed/x64 --installer-dir dist-desktop
           npx electron-builder --win nsis --arm64 --prepackaged signed/arm64 --publish never -c.publish.channel=latest-arm64 -c.win.signAndEditExecutable=false
+          node scripts/verify-desktop-package.ts --platform win32 --arch arm64 --app signed/arm64 --installer-dir dist-desktop
 
       - name: Verify the unsigned installers' names
         run: node scripts/release-targets.ts --check-desktop-artifacts win-x64,win-arm64 dist-desktop
@@ -1562,6 +1566,13 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-migration
+          path: scripts/migrate-design-folders.mjs
+          retention-days: 7
+          if-no-files-found: error
+
   # Build provenance for every file the release attaches. The OIDC token this job can mint signs attestations, so the job
   # holds no secret and installs and runs no package. Its subject-path list must equal the asset list in "Create GitHub Release".
   attest:
@@ -1591,6 +1602,11 @@ jobs:
           pattern: server-*
           merge-multiple: true
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: design-migration
+          path: dist-artifacts
+
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -1603,6 +1619,7 @@ jobs:
             dist-artifacts/*.rpm
             dist-artifacts/*.blockmap
             dist-artifacts/latest*.yml
+            dist-artifacts/migrate-design-folders.mjs
 
   release:
     needs: [package, package-server, package-desktop, sign-windows, e2e-desktop, remote-e2e, reference-e2e, verify-desktop-install, verify-desktop-install-windows, desktop-update-test, desktop-update-test-windows, release-notes, attest]
@@ -1645,6 +1662,11 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: design-migration
+          path: dist-artifacts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: release-notes
           path: ${{ runner.temp }}/release-notes
 
@@ -1663,6 +1685,7 @@ jobs:
             dist-artifacts/*.rpm
             dist-artifacts/*.blockmap
             dist-artifacts/latest*.yml
+            dist-artifacts/migrate-design-folders.mjs
           )
           (cd dist-artifacts && sha256sum -- "${assets[@]#dist-artifacts/}") > dist-artifacts/SHA256SUMS
           gh release create "$GITHUB_REF_NAME" \

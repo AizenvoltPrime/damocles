@@ -1094,7 +1094,7 @@ describe('the mid-run queue against pi', () => {
     function asDesignChat(panel: PiSession): string {
       const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dam-steered-markup-'));
       onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }));
-      vi.spyOn(panel.design, 'role').mockReturnValue({ designId: 'contacts-1a2b3c4d', folder, parentSessionId: 'parent', ruleSet: 'full', title: 'Contacts' });
+      vi.spyOn(panel.design, 'role').mockReturnValue({ designId: 'contacts-1a2b3c4d.design', folder, parentSessionId: 'parent', ruleSet: 'full', title: 'Contacts' });
       vi.spyOn(panel.design, 'ruleSet').mockReturnValue({ preview: true } as never);
       vi.spyOn(panel.design, 'readLink').mockResolvedValue({ kind: 'current' });
       vi.spyOn(panel.design, 'sendRefusal').mockReturnValue(undefined);

@@ -8,7 +8,7 @@ export const ARRIVAL_MS = 600;
 const ARRIVING_TYPES: ReadonlySet<VirtualItem['type']> = new Set([
   'user-message', 'tool-call', 'thinking-block', 'streaming-text', 'error-message', 'refusal-message',
   'background-label', 'compact-marker', 'cache-miss-notice', 'compaction-aborted-notice', 'thinking-dropped-notice',
-  'design-result', 'design-brief',
+  'design-result', 'design-brief', 'artifact-check', 'artifact-access',
 ]);
 
 /**

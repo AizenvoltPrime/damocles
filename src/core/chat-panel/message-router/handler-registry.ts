@@ -26,6 +26,7 @@ import { createRemoteChatSettingHandlers } from "./handlers/remote-chat-setting-
 import { createUserMemoryViewHandlers } from "./handlers/user-memory-view-handlers";
 import { createDesignHandlers } from "./handlers/design-handlers";
 import { createUserModelHandlers } from "./handlers/user-model-handlers";
+import { createArtifactHandlers } from "./handlers/artifact-handlers";
 import { log } from "../../logger";
 
 /**
@@ -83,6 +84,7 @@ export function createHandlerRegistry(deps: HandlerDependencies): { readonly han
     ...settingsFiles.handlers,
     ...createDesignHandlers(deps),
     ...userModels.handlers,
+    ...createArtifactHandlers(deps),
   };
   return { handlers, foreignHandlers: { ...voice.viewHandlers, ...voiceStream.viewHandlers, ...createRemoteChatSettingHandlers(deps), ...usage.viewHandlers, ...createUserMemoryViewHandlers(deps), ...createForgeRefusedViewHandlers(deps) } };
 }

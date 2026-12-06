@@ -40,6 +40,10 @@ window.damoclesBridge = {
   allowYolo: async () => false,
   queueAction: () => undefined,
   setModalLayers: () => undefined,
+  pathsForFiles: () => [],
+  importBundle: () => undefined,
+  exportArtifact: () => undefined,
+  exportDesign: () => undefined,
 };
 
 const { default: StatsBreakdown } = await import('../StatsBreakdown.vue');

@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useEventListener, useResizeObserver } from '@vueuse/core';
-import { AppWindow, CloudOff, CloudUpload, FileDiff, GitCompare, GitMerge, Globe, History, LoaderCircle, MessageSquareDiff, Monitor, ScrollText, Search, Settings2, X } from 'lucide-vue-next';
+import { AppWindow, CloudOff, CloudUpload, FileDiff, GitCompare, GitMerge, Globe, History, LayoutGrid, LoaderCircle, MessageSquareDiff, Monitor, ScrollText, Search, Settings2, X } from 'lucide-vue-next';
 import type { Component } from 'vue';
 import type { DamoclesShellApi, FileRef, ShellEditorTab, ShellHost, ShellProject } from '../../preload/shell-channels';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
@@ -90,6 +90,8 @@ const KIND_ICONS: Partial<Record<ShellEditorTab['kind'], { icon: Component; colo
   browser: { icon: Globe, color: 'var(--d-info)' },
   designPreview: { icon: Monitor, color: 'var(--d-design)' },
   htmlPreview: { icon: AppWindow, color: 'var(--d-accent)' },
+  artifact: { icon: AppWindow, color: 'var(--d-info)' },
+  artifactGallery: { icon: LayoutGrid, color: 'var(--d-info)' },
   diff: { icon: GitCompare, color: 'var(--d-warning)' },
   changes: { icon: FileDiff, color: 'var(--d-warning)' },
   settings: { icon: Settings2, color: 'var(--d-muted)' },
@@ -250,7 +252,7 @@ function onKeydown(event: KeyboardEvent, index: number, tab: ShellEditorTab): vo
 }
 
 // Tabs that are no file: no path to copy.
-const NO_PATH_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog']);
+const NO_PATH_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog', 'artifactGallery']);
 
 async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number; width: number; height: number }): Promise<void> {
   const item = (id: string, label: string, icon: Extract<OverlayMenuItem, { kind: 'item' }>['icon'], extra: Partial<Extract<OverlayMenuItem, { kind: 'item' }>> = {}): OverlayMenuItem =>
@@ -280,6 +282,12 @@ async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number
     item('mention', t('editor.menu.mention'), 'at-sign', { disabled: !tab.designPreview.info }),
     separator,
     item('copyPath', t('editor.menu.copyPath'), 'copy', { disabled: !tab.designPreview.info }),
+  ] : tab.artifact ? [
+    ...closing,
+    item('reloadArtifact', t('editor.artifact.reload'), 'rotate-cw'),
+    item('focusOverlay', t('editor.menu.focusOverlay'), 'maximize-2'),
+    separator,
+    item('copyArtifactPath', t('editor.artifact.copyPath'), 'copy', { disabled: tab.artifact.path === undefined }),
   ] : tab.htmlPreview ? [
     ...closing,
     item('reloadPreview', t('editor.htmlPreview.reload'), 'rotate-cw'),
@@ -328,6 +336,10 @@ async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number
   else if (id === 'openTimeline' && tab.git) await props.api.scm.run({ op: 'openTimeline', repoId: tab.git.repoId, path: tab.git.path });
   else if (id === 'revealInFiles' && file) emit('revealInFiles', file);
   // Main toasts a failure the user should see.
+  else if (tab.artifact && (id === 'reloadArtifact' || id === 'copyArtifactPath')) {
+    const action = id === 'reloadArtifact' ? 'reload' : 'copyPath';
+    await props.api.artifactAction({ tabId: tab.id, action }).catch((error: unknown) => console.error(`[artifact] main refused ${action}`, error));
+  }
   else if (tab.htmlPreview && (id === 'reloadPreview' || id === 'openInBrowser')) {
     const action = id === 'reloadPreview' ? 'reload' : 'openInBrowser';
     await props.api.htmlPreviewAction({ tabId: tab.id, action }).catch((error: unknown) => console.error(`[html preview] main refused ${action}`, error));

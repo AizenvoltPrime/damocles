@@ -1,14 +1,14 @@
 // The design folder files core writes (PD-26): manifest.json and decisions.md, and the folder's content hash and listing.
 import { createHash } from 'node:crypto';
-import { createReadStream, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { DesignCheckIssue, DesignFidelity, DesignFileInfo, DesignStatus } from '../../shared/types/design';
 import { currentDecisions, replacedBy, type DesignDecisionRecord } from './design-entries';
 import type { ScreenJourney } from './journey';
 import { SCREEN_FILE } from '../../shared/design-paths';
 import { DECISIONS_FILE, isDesignerRelative, MANIFEST_FILE, MAX_DESIGN_FILES, SCREENS_DIR, SHARED_DIR } from './design-paths';
-import { writeJsonAtomic, writeTextAtomic, type DesignVersionRecord } from './design-state';
-import { withDesignWrite } from './design-writes';
+import type { DesignVersionFile, DesignVersionFiles, DesignVersionRecord } from './design-state';
+import { folderContentHash, listFolderFiles, MAX_SERVED_FILE_BYTES, readFolderFile, sha256Of, withFolderWrite, writeJsonAtomic, writeTextAtomic, type ContentStore } from '../page-folders';
 
 export interface ManifestScreen {
   readonly id: string;
@@ -38,31 +38,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/**
- * Every regular file below `folder`, relative with forward slashes and sorted; links are skipped, as no design file is one.
- * Throws past `MAX_DESIGN_FILES`.
- */
-export async function listDesignFiles(folder: string): Promise<DesignFileInfo[]> {
-  const files: DesignFileInfo[] = [];
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries: import('node:fs').Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT' && prefix === '') return;
-      throw err;
-    }
-    for (const entry of entries) {
-      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
-      if (entry.isDirectory()) await walk(path.join(dir, entry.name), relative);
-      else if (entry.isFile() && !entry.name.endsWith('.tmp')) {
-        if (files.length >= MAX_DESIGN_FILES) throw new Error(`The design folder holds more than ${MAX_DESIGN_FILES} files`);
-        files.push({ path: relative, bytes: (await fs.stat(path.join(dir, entry.name))).size });
-      }
-    }
-  };
-  await walk(folder, '');
-  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+/** Every regular file below design folder `folder` (`listFolderFiles`); throws past `MAX_DESIGN_FILES`. */
+export function listDesignFiles(folder: string): Promise<DesignFileInfo[]> {
+  return listFolderFiles(folder, MAX_DESIGN_FILES);
 }
 
 /** Every screen file, `screens/<name>.html` as the folder spells it, sorted; a screen argument names one of these exactly. */
@@ -114,32 +92,68 @@ export async function listSharedFiles(folder: string): Promise<string[]> {
   }
 }
 
-/** The SHA-256 of one file's bytes, streamed, so no file is held whole. */
-export async function fileHash(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
+const outsideContent = (relPath: string): boolean => relPath === MANIFEST_FILE || relPath === DECISIONS_FILE;
 
 /** The folder's content: every file but manifest.json and decisions.md, which status and decisions rebuild (PD-24). */
-export async function designContentHash(folder: string): Promise<string> {
+export function designContentHash(folder: string): Promise<string> {
+  return folderContentHash(folder, MAX_DESIGN_FILES, outsideContent);
+}
+
+/** `designContentHash` of the files `files` names, as the folder lists them. */
+export function contentHashOf(files: Readonly<Record<string, DesignVersionFile>>): string {
   const hash = createHash('sha256');
-  for (const file of await listDesignFiles(folder)) {
-    if (file.path === MANIFEST_FILE || file.path === DECISIONS_FILE) continue;
-    hash.update(`${file.path}\0${await fileHash(path.join(folder, ...file.path.split('/')))}\n`);
-  }
+  for (const relPath of Object.keys(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) hash.update(`${relPath}\0${files[relPath]!.sha256}\n`);
   return hash.digest('hex');
 }
 
+/** `bytes` as a version names it. */
+export const versionFileOf = (bytes: Uint8Array): DesignVersionFile => ({ sha256: sha256Of(bytes), bytes: bytes.length });
+
+/**
+ * Puts every file of the folder's content into `store` through the confined read and answers each one's hash and size and their
+ * content hash, `designContentHash`'s formula; stores nothing when the content hash is no longer `expectedHash`. Throws for a
+ * file the read refuses (a link, another hard link, past 16 MiB).
+ */
+export async function storeDesignFiles(folder: string, store: ContentStore, expectedHash: string): Promise<DesignVersionFiles> {
+  const read = await readContentFiles(folder);
+  // a folder that moved since the probe stores nothing
+  if (contentHashOf(read) !== expectedHash) return { contentHash: contentHashOf(read), files: read };
+  const files: Record<string, DesignVersionFile> = {};
+  for await (const file of designContentFiles(folder)) files[file.path] = { sha256: await store.put(file.bytes), bytes: file.bytes.length };
+  return { contentHash: contentHashOf(files), files };
+}
+
+/** `designContentHash` through the confined read a version stores its files with, so a file it cannot keep fails here first. */
+export async function versionContentHash(folder: string): Promise<string> {
+  return contentHashOf(await readContentFiles(folder));
+}
+
+async function readContentFiles(folder: string): Promise<Record<string, DesignVersionFile>> {
+  const files: Record<string, DesignVersionFile> = {};
+  for await (const file of designContentFiles(folder)) files[file.path] = versionFileOf(file.bytes);
+  return files;
+}
+
+/** Each file of the folder's content, `designContentHash`'s, read one at a time through the confined read; throws for one it refuses. */
+export async function* designContentFiles(folder: string): AsyncGenerator<{ readonly path: string; readonly bytes: Buffer }> {
+  for (const file of await listDesignFiles(folder)) {
+    if (outsideContent(file.path)) continue;
+    const read = await readFolderFile(folder, file.path, MAX_SERVED_FILE_BYTES);
+    if (read.kind !== 'file') throw new Error(`The design file ${path.join(folder, file.path)} cannot be read as part of a version (${read.kind})`);
+    yield { path: file.path, bytes: read.bytes };
+  }
+}
+
+// The design id is the folder's, never the stored copy, which a checkpoint restore can bring back from another id.
 function manifestOf(value: unknown, designId: string): DesignManifest | undefined {
-  if (!isRecord(value) || value['schemaVersion'] !== 1 || value['designId'] !== designId) return undefined;
+  if (!isRecord(value) || value['schemaVersion'] !== 1) return undefined;
   const { plan, fidelity, status, version, screens, updatedAt } = value;
   if (plan !== null && typeof plan !== 'string') return undefined;
   if (fidelity !== null && fidelity !== 'static' && fidelity !== 'interactive') return undefined;
   if (status !== 'draft' && status !== 'finished') return undefined;
   if (version !== null && typeof version !== 'number') return undefined;
   if (!Array.isArray(screens) || typeof updatedAt !== 'string') return undefined;
-  return value as unknown as DesignManifest;
+  return { ...(value as unknown as DesignManifest), designId };
 }
 
 /** The folder's manifest, or a new draft one when there is none yet. Throws for a manifest that does not parse. */
@@ -153,7 +167,7 @@ export async function readManifest(folder: string, designId: string): Promise<De
     return { schemaVersion: 1, designId, plan: null, fidelity: null, status: 'draft', version: null, screens: [], updatedAt: new Date().toISOString() };
   }
   const manifest = manifestOf(JSON.parse(text) as unknown, designId);
-  if (!manifest) throw new Error(`${file} is not this design's manifest`);
+  if (!manifest) throw new Error(`${file} is not a design manifest`);
   return manifest;
 }
 
@@ -171,7 +185,7 @@ export async function dropManifestScreen(folder: string, designId: string, file:
 
 /** Replaces manifest.json with what `change` makes of it, in the folder's write lane, so each update reads what the last wrote. */
 export function updateManifest(folder: string, designId: string, change: (current: DesignManifest) => Omit<DesignManifest, 'updatedAt'>): Promise<DesignManifest> {
-  return withDesignWrite(folder, () => changeManifest(folder, designId, change));
+  return withFolderWrite(folder, () => changeManifest(folder, designId, change));
 }
 
 /**
@@ -256,5 +270,5 @@ export async function rewriteDecisions(folder: string, designId: string, decisio
 
 /** Rebuilds decisions.md and the manifest's fidelity in the folder's write lane, from the decisions `decisions` reads there (PD-15). */
 export function writeDecisions(folder: string, designId: string, decisions: readonly DesignDecisionRecord[] | (() => readonly DesignDecisionRecord[])): Promise<void> {
-  return withDesignWrite(folder, () => rewriteDecisions(folder, designId, typeof decisions === 'function' ? decisions() : decisions));
+  return withFolderWrite(folder, () => rewriteDecisions(folder, designId, typeof decisions === 'function' ? decisions() : decisions));
 }

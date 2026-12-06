@@ -76,7 +76,7 @@
   },
   "src/core/pi-session/checkpoints/repo-manager.ts": {
     "damocles/no-sync": {
-      "count": 11
+      "count": 10
     }
   },
   "src/core/pi-session/context-files.ts": {

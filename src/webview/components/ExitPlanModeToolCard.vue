@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '@shared/types/session';
 import { DESIGN_VERSION_DETAIL_KEY } from '@shared/types/design';
+import { isDesignFolderId } from '@shared/design-paths';
 import { Ban, CheckCheck, ChevronRight, ClipboardList, Eye, MessageSquare, Palette, Pencil } from 'lucide-vue-next';
 import { useToolCardStatus } from '@/composables/useToolCardStatus';
 import { recordedPlanVersion, usePlanSummary } from '@/composables/usePlanSummary';
@@ -30,12 +31,15 @@ const isEnded = computed(() => isAbandoned.value || props.toolCall.status === 'c
 const planSummary = usePlanSummary(() => props.toolCall.id, () => recordedPlanVersion(props.toolCall.metadata));
 const subtitle = computed(() => [t('exitPlanMode.plan'), ...planSummary.value].join(' · '));
 
-// Core stamps the design version on every outcome but counts only an approval of a shown plan, one with a plan version (`approvedDesignVersion`).
+// Core stamps the design versions on every outcome but counts only an approval of a shown plan, one with a plan version (`approvedDesignVersion`).
 const designVersion = computed(() => {
   const stamp = props.toolCall.metadata?.[DESIGN_VERSION_DETAIL_KEY];
-  if (recordedPlanVersion(props.toolCall.metadata) === undefined || typeof stamp !== 'object' || stamp === null || !('version' in stamp)) return undefined;
-  const { version } = stamp;
-  return typeof version === 'number' && Number.isInteger(version) && version > 0 ? version : undefined;
+  if (recordedPlanVersion(props.toolCall.metadata) === undefined || typeof stamp !== 'object' || stamp === null) return undefined;
+  const versions = Object.entries(stamp)
+    .filter(([designId, version]) => isDesignFolderId(designId) && typeof version === 'number' && Number.isInteger(version) && version > 0)
+    .map(([, version]) => version as number);
+  // The chip names one design's version, so a stamp of several designs shows none.
+  return versions.length === 1 ? versions[0] : undefined;
 });
 
 const { statusIcon, statusMotion, cardClass } = useToolCardStatus(() => props.toolCall.status);

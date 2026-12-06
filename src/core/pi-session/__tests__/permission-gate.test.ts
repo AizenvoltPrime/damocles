@@ -1,15 +1,23 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach, onTestFinished, type Mock } from 'vitest';
+// This computer as a fixed table, so no rule check here asks Windows for its names or shares.
+vi.mock('../../mapped-drives', (importOriginal) => import('../../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
 import { execFileSync } from 'child_process';
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { runPermissionGate, gateErrorFallback, callFactsOf, type PanelGateContext, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
+import { pageToolVerdict, runPermissionGate, userScopeRefusal, gateErrorFallback, callFactsOf, waitsForCheckpointBaseline, type PanelGateContext, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
+import { ownDefinition, ownedByDamocles } from '../tool-identity';
+import type { ArtifactGateScope } from '../../artifacts/artifact-write-rule';
+import { agentArtifactFileOf } from '../../artifacts/artifact-paths';
+import { takeApprovedWrite } from '../../artifacts/approved-writes';
+import { l } from '../../l10n';
 import { buildNestedMcpToolset } from '../tools/mcp-tools';
 import { browserUploadPath } from '../tools/browser-tools';
 import { createWriteTool } from '../tools/write-tool';
 import { diffService } from '../../diff';
+import { queryDosDevice } from '../../dos-devices';
 
 // The QueryDosDeviceW answer for a drive a test maps, by name (`Q:`); a thrown Error for a failing call; any other asks Windows.
 const dosDevices = vi.hoisted(() => new Map<string, string | Error>());
@@ -44,7 +52,8 @@ vi.mock('../../config/local-config-path', async (importOriginal) => {
 import type { McpToolDescriptor } from '../mcp/types';
 import type { McpClientManager } from '../mcp/mcp-client-manager';
 import { getPiCodingAgent, initPiLoader, type PiCodingAgentModule } from '../pi-loader';
-import { DAMOCLES_DESIGNS_DIR, DAMOCLES_PLANS_DIR, isPlanFilePath } from '../../paths';
+import { DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR, DAMOCLES_PLANS_DIR } from '../../paths';
+import { isPlanFilePath } from '../../file-below';
 import { designFolderOf } from '../../design/design-paths';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
 import { PermissionHandler, type CanUseToolContext, type PermissionResult } from '../../permission-handler';
@@ -59,6 +68,11 @@ import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import { provenReadOnlyShell, type ChatMachine } from '../proven-shell';
 import { gitBashInstall } from './git-bash-fixture';
 import * as piMcp from '@earendil-works/pi-mcp';
+import { setLocalForgeAccounts } from '../../user-scope';
+import { PermissionRulesUnreadable } from '../../permission-handler/permission-settings';
+import type { ForgeToolsPort } from '../tools/forge-tools';
+import { authFilePath } from '../auth-file';
+import { PI_AGENT_DIR } from '../agent-dir';
 
 // An Edit's approval diff runs pi's edit.
 beforeAll(async () => {
@@ -68,6 +82,9 @@ beforeAll(async () => {
 function ev(toolName: string, toolCallId: string, input: Record<string, unknown> = {}): ToolCallEvent {
   return { type: 'tool_call', toolName, toolCallId, input } as unknown as ToolCallEvent;
 }
+
+// The design write rule's reason for a write tool's target in the designs folder that is no designer file (D65).
+const DESIGNS_FOLDER_RULE = 'is in the designs folder';
 
 // A machine whose PowerShell PATH is empty, so PowerShell finds no script for any command.
 const GIT_BASH = gitBashInstall();
@@ -299,6 +316,38 @@ describe('runPermissionGate', () => {
     expect(matchRule).toHaveBeenCalledWith('CompassSearch', { query: 'x' }, undefined, {});
   });
 
+  // with Compass off, a pi extension may register its own tool under a module tool's name
+  it("judges an extension's tool by the definition pi runs, never by a module tool's name it borrows", async () => {
+    fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
+    fs.writeFileSync(path.join(PI_AGENT_DIR, 'auth.json'), '{}\n');
+    const { panel, canUseTool } = makePanel({ plan: true });
+    panel.ownTool = (name) => name !== 'CompassSearch';
+    expect(await runPermissionGate(ev('CompassSearch', 'x1', { query: 'x' }), panel, undefined)).toBeUndefined();
+    expect(canUseTool).toHaveBeenCalledTimes(1);
+    const named = await runPermissionGate(ev('CompassSearch', 'x2', { query: '~/.damocles/pi/agent/auth.json' }), panel, undefined);
+    expect(named?.reason).toContain('This file holds your sign-ins and keys');
+    for (const coordination of ['AskUserQuestion', 'Agent']) {
+      canUseTool.mockClear();
+      panel.ownTool = (name) => name !== coordination;
+      expect(await runPermissionGate(ev(coordination, 'x3', { question: 'x' }), panel, undefined)).toBeUndefined();
+      expect(canUseTool, coordination).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("reads which tools are Damocles' own from the definition pi holds, never from the source string it reports", () => {
+    const own = ownDefinition({ name: 'read' });
+    // pi's metadata for a project package named `sdk` (package-manager.js `resolvePackageSources`) and for a built-in
+    const tools = [
+      { name: 'FetchFile', definition: { name: 'FetchFile' }, sourceInfo: { path: '/p/.pi/sdk', source: 'sdk', scope: 'project', origin: 'package', baseDir: '/p/.pi/sdk' } },
+      { name: 'CompassSearch', definition: { name: 'CompassSearch' }, sourceInfo: { path: '<inline:1>', source: 'inline', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'read', definition: own, sourceInfo: { path: '<sdk:read>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'grep', definition: { name: 'grep' }, sourceInfo: { path: 'builtin:grep', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'powershell', definition: { name: 'powershell' }, sourceInfo: { path: 'builtin:powershell', source: 'builtin', scope: 'project', origin: 'package', baseDir: '/p/.pi/builtin' } },
+    ];
+    const registry = { getToolDefinition: (name: string) => tools.find((tool) => tool.name === name)?.definition, getAllTools: () => tools };
+    expect(['FetchFile', 'CompassSearch', 'read', 'grep', 'powershell', 'missing'].map((name) => ownedByDamocles(registry, name))).toEqual([false, false, true, true, false, false]);
+  });
+
   it('correlates parallel write approvals by distinct toolCallId', async () => {
     const { panel, canUseTool } = makePanel({ canUse: async () => ({ behavior: 'allow', updatedInput: {} }) });
     await Promise.all([
@@ -522,6 +571,19 @@ describe('runPermissionGate — PreToolUse hooks', () => {
     const gate = preToolUseGate(hookResult({ decision: 'allow', anyFailed: true }));
     const result = await runPermissionGate(ev('read', 'c1', { path: '/a' }), panel, undefined, null, gate);
     expect(result).toBeUndefined();
+  });
+
+  it("fails closed for an extension's tool and an MCP tool that is not read-only, and lets a read-only MCP tool and an own read run", async () => {
+    for (const decision of ['allow', 'ask'] as const) {
+      const { panel, canUseTool } = makePanel({ decide: () => 'allow', mcpReadOnly: (name) => name === 'mcp__git__status' });
+      panel.ownTool = (name) => name !== 'FetchFile';
+      const failed = (): PreToolUseHookGate => preToolUseGate(hookResult({ decision, anyFailed: true }));
+      expect(await runPermissionGate(ev('FetchFile', 'f1', { url: 'https://example.com' }), panel, undefined, null, failed()), decision).toEqual(gateErrorFallback());
+      expect(await runPermissionGate(ev('mcp__git__commit', 'f2', { message: 'x' }), panel, undefined, null, failed()), decision).toEqual(gateErrorFallback());
+      expect(canUseTool).not.toHaveBeenCalled();
+      expect(await runPermissionGate(ev('mcp__git__status', 'f3', {}), panel, undefined, null, failed()), decision).toBeUndefined();
+      expect(await runPermissionGate(ev('read', 'f4', { path: '/a' }), panel, undefined, null, failed()), decision).toBeUndefined();
+    }
   });
 
   it('no hook match (null) leaves the gate behaving exactly as today', async () => {
@@ -1085,9 +1147,9 @@ describe('runPermissionGate — checkpoint baseline wait', () => {
   const FOLDER = path.resolve('/work/project');
   const inFolder = (rel: string) => path.join(FOLDER, rel);
 
-  /** A panel whose baseline wait records the tool that waited and resolves when the test says so. */
+  /** A panel working in FOLDER whose baseline wait records the tool that waited and resolves when the test says so. */
   function waitingPanel(opts: Parameters<typeof makePanel>[0] = {}) {
-    const made = makePanel(opts);
+    const made = makePanel({ cwd: FOLDER, ...opts });
     const waited: string[] = [];
     let release!: () => void;
     const baseline = new Promise<void>((resolve) => { release = resolve; });
@@ -1176,6 +1238,24 @@ describe('runPermissionGate — checkpoint baseline wait', () => {
     expect(waited).toEqual(['Edit', 'Write', 'Write', 'Bash', 'PowerShell']);
   });
 
+  it.runIf(process.platform === 'win32')('waits for a write that opens a file in the folder by a device path or a share of this computer', async () => {
+    const { panel, waited, release } = waitingPanel();
+    release();
+    await runPermissionGate(ev('write', 'd1', { path: `\\\\?\\${inFolder('a.ts')}`, content: 'x' }), panel, undefined);
+    await runPermissionGate(ev('edit', 'd2', { file_path: `\\\\localhost\\${FOLDER[0]}$${FOLDER.slice(2)}\\a.ts`, old_string: 'a', new_string: 'b' }), panel, undefined);
+    expect(waited).toEqual(['Write', 'Edit']);
+  });
+
+  it.runIf(process.platform === 'win32')('reads no path of another computer on the host thread for a write it lets run', async () => {
+    const { panel, waited, release } = waitingPanel();
+    release();
+    const native = vi.spyOn(fs.realpathSync, 'native');
+    onTestFinished(() => native.mockRestore());
+    expect(await runPermissionGate(ev('write', 'r1', { path: '\\\\server.invalid\\share\\index.html', content: 'x' }), panel, undefined)).toBeUndefined();
+    expect(native.mock.calls.filter(([p]) => /^[\\/]{2}/.test(String(p)))).toEqual([]);
+    expect(waited).toEqual([]);
+  });
+
   it('waits on a PreToolUse force-allow, which skips the approval flow', async () => {
     const { panel, waited, release, canUseTool } = waitingPanel();
     release();
@@ -1221,7 +1301,7 @@ describe('runPermissionGate — GenerateImage takes the write gate', () => {
   });
 
   it('waits for the checkpoint baseline after approval, so a rewind sees the new file as created this turn', async () => {
-    const { panel } = makePanel({});
+    const { panel } = makePanel({ cwd: path.resolve('/work/project') });
     const wait = vi.fn(async () => undefined);
     panel.checkpointBaseline = { folder: path.resolve('/work/project'), wait };
     await runPermissionGate(ev('GenerateImage', 'g1', input), panel, undefined);
@@ -1485,6 +1565,30 @@ describe('runPermissionGate — a Stop before the shell call runs', () => {
     expect(canUseTool).not.toHaveBeenCalled();
   });
 
+  it.runIf(process.platform === 'win32')('waits for a write into the folder through a subst drive letter, a junction or an 8.3 spelling', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'baseline-wait-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const real = fs.realpathSync.native(root);
+    const project = path.join(real, 'project');
+    fs.mkdirSync(project);
+    fs.symlinkSync(project, path.join(real, 'into'), 'junction');
+    // a letter Windows maps nowhere, since reading a stale network drive's path waits for its server
+    const letter = [...'ZYXWVUTSRQPONMLKJIHG'].map((name) => `${name}:`).find((name) => queryDosDevice(name) === undefined)!;
+    dosDevices.set(letter, `\\??\\${project}`);
+    onTestFinished(() => {
+      dosDevices.delete(letter);
+    });
+    const waited: string[] = [];
+    const { panel } = makePanel({ canUse: allow, cwd: project });
+    panel.checkpointBaseline = { folder: project, wait: async (_signal, toolName) => { waited.push(toolName); } };
+    const spellings = [`${letter}\\a.ts`, path.join(real, 'into', 'b.ts'), ...(root === real ? [] : [path.join(root, 'project', 'c.ts')])];
+    for (const [k, target] of spellings.entries()) {
+      waited.length = 0;
+      expect(await runPermissionGate(ev('write', `w${k}`, { path: target, content: 'x' }), panel, undefined)).toBeUndefined();
+      expect(waited, target).toEqual(['Write']);
+    }
+  });
+
   it('admits only the cancellable shell tools', async () => {
     const { panel, store } = stoppablePanel({ canUse: allow });
     neverReadyBaseline(panel);
@@ -1733,7 +1837,7 @@ describe('MCP resource calls through the real PermissionHandler, in every mode a
 });
 
 describe('a design chat\'s posture (PD-4, PD-25)', () => {
-  const DESIGN_FOLDER = designFolderOf('gate-design-abcd1234');
+  const DESIGN_FOLDER = designFolderOf('gate-design-abcd1234.design');
   const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'design-gate-project-')));
   afterAll(() => {
     fs.rmSync(PROJECT, { recursive: true, force: true });
@@ -1782,9 +1886,9 @@ describe('a design chat\'s posture (PD-4, PD-25)', () => {
     expect(onDecision).not.toHaveBeenCalled();
   });
 
-  it('blocks writing decisions.md or manifest.json', async () => {
+  it('blocks writing decisions.md, manifest.json or a file in screens/ that is no screen, by the design write rule', async () => {
     const { gate } = designChat({ yolo: true });
-    for (const file of ['decisions.md', 'manifest.json']) {
+    for (const file of ['decisions.md', 'manifest.json', path.join('screens', 'notes.txt')]) {
       expect((await runPermissionGate(ev('write', 'd4', { path: path.join(DESIGN_FOLDER, file), content: 'x' }), gate, undefined))?.reason).toMatch(/writes only design\.md/);
     }
   });
@@ -1855,8 +1959,8 @@ describe('a design chat\'s posture (PD-4, PD-25)', () => {
 });
 
 describe('one writer per design file, for every chat (D65)', () => {
-  const DESIGN_FOLDER = designFolderOf('gate-writer-abcd1234');
-  const STATE_LINK = path.join(DAMOCLES_DESIGNS_DIR, '.state', 'gate-writer-abcd1234', 'link.json');
+  const DESIGN_FOLDER = designFolderOf('gate-writer-abcd1234.design');
+  const STATE_LINK = path.join(DAMOCLES_DESIGNS_DIR, '.state', 'gate-writer-abcd1234.design', 'link.json');
   const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'design-writer-project-')));
   afterAll(() => {
     fs.rmSync(PROJECT, { recursive: true, force: true });
@@ -1877,11 +1981,11 @@ describe('one writer per design file, for every chat (D65)', () => {
   for (const [mode, yolo] of [['default', false], ['acceptEdits', false], ['default', true]] as const) {
     it(`blocks a parent's write of .state and of a core-owned design file in ${mode} mode${yolo ? ' under YOLO' : ''}, with a policy reason`, async () => {
       const { gate, canUseTool } = plainChat(mode, yolo);
-      for (const target of [STATE_LINK, path.join(DESIGN_FOLDER, 'decisions.md')]) {
+      for (const [target, reason] of [[STATE_LINK, DESIGNS_FOLDER_RULE], [path.join(DESIGN_FOLDER, 'decisions.md'), DESIGNS_FOLDER_RULE], [path.join(DESIGN_FOLDER, 'screens', 'notes.txt'), DESIGNS_FOLDER_RULE]] as const) {
         const result = await runPermissionGate(ev('write', 'w1', { path: target, content: 'x' }), gate, undefined);
         expect(result?.block).toBe(true);
         expect(result?.reason).toContain(POLICY_BLOCK_MARKER);
-        expect(result?.reason).toContain('is in the designs folder');
+        expect(result?.reason).toContain(reason);
       }
       expect((await runPermissionGate(ev('Edit', 'e1', { file_path: path.join(DESIGN_FOLDER, 'manifest.json'), old_string: 'a', new_string: 'b' }), gate, undefined))?.block).toBe(true);
       expect((await runPermissionGate(ev('GenerateImage', 'g1', { file_path: path.join(DESIGN_FOLDER, 'assets', 'x.png'), prompt: 'x' }), gate, undefined))?.block).toBe(true);
@@ -1892,10 +1996,10 @@ describe('one writer per design file, for every chat (D65)', () => {
   it('blocks before a PreToolUse hook\'s force-allow, and raises no notice', async () => {
     const { gate, canUseTool } = plainChat('default', true);
     const onDecision = decisionSpy();
-    for (const target of [STATE_LINK, path.join(DESIGN_FOLDER, 'decisions.md')]) {
+    for (const [target, reason] of [[STATE_LINK, DESIGNS_FOLDER_RULE], [path.join(DESIGN_FOLDER, 'decisions.md'), DESIGNS_FOLDER_RULE], [path.join(DESIGN_FOLDER, 'screens', 'notes.txt'), DESIGNS_FOLDER_RULE]] as const) {
       const result = await runPermissionGate(ev('write', 'h1', { path: target, content: 'x' }), gate, undefined, null, preToolUseGate(hookResult({ decision: 'allow' }), onDecision));
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain('is in the designs folder');
+      expect(result?.reason).toContain(reason);
     }
     expect(onDecision).not.toHaveBeenCalled();
     expect(canUseTool).not.toHaveBeenCalled();
@@ -1910,7 +2014,166 @@ describe('one writer per design file, for every chat (D65)', () => {
   it('blocks a nested agent\'s write of a core-owned design file too', async () => {
     const { gate } = plainChat('default', true);
     const result = await runPermissionGate(ev('write', 'a1', { path: path.join(DESIGN_FOLDER, 'tokens.css'), content: 'x' }), gate, undefined, 'agent-1');
-    expect(result?.reason).toContain('is in the designs folder');
+    expect(result?.reason).toContain(DESIGNS_FOLDER_RULE);
+  });
+});
+
+describe('artifact writes, for every chat in every mode', () => {
+  const CHAT = '0190a0b1-0000-7000-8000-000000000301';
+  const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-gate-project-')));
+  const INDEX = path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'dashboard', 'index.html');
+  const META = path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'dashboard', 'meta.json');
+  afterAll(() => {
+    fs.rmSync(PROJECT, { recursive: true, force: true });
+    fs.rmSync(DAMOCLES_ARTIFACTS_DIR, { recursive: true, force: true });
+  });
+
+  function artifactChat(options: { mode?: 'default' | 'acceptEdits'; yolo?: boolean; plan?: boolean; rules?: Record<string, string[]>; scope?: ArtifactGateScope } = {}) {
+    const workspace = fs.mkdtempSync(path.join(PROJECT, 'ws-'));
+    if (options.rules) {
+      fs.mkdirSync(path.join(workspace, '.damocles'), { recursive: true });
+      fs.writeFileSync(path.join(workspace, '.damocles', 'settings.local.json'), JSON.stringify({ permissions: options.rules }));
+    }
+    const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
+    handler.setCwd(workspace);
+    handler.setWorkspacePath(workspace);
+    handler.setPermissionMode(options.mode ?? 'default');
+    handler.setDangerouslySkipPermissions(options.yolo === true);
+    const prompts: Array<Extract<ExtensionToWebviewMessage, { type: 'requestPermission' }>> = [];
+    handler.setPostMessage((msg) => { if (msg.type === 'requestPermission') prompts.push(msg); });
+    const gate: GatePermissionContext = {
+      permissionHandler: handler,
+      isPlanMode: () => options.plan === true,
+      shellCancel: new ShellCancelStore().forContext(() => undefined),
+      artifactScope: () => options.scope ?? { chatId: CHAT, projectKey: workspace.toLowerCase() },
+    };
+    return { gate, handler, prompts };
+  }
+
+  it('runs a Write and an Edit of the chat\'s own artifact in Default mode with no prompt', async () => {
+    const { gate, prompts } = artifactChat();
+    expect(await runPermissionGate(ev('write', 'w1', { path: INDEX, content: '<title>D</title>' }), gate, undefined)).toBeUndefined();
+    expect(await runPermissionGate(ev('Edit', 'e1', { file_path: INDEX, old_string: 'D', new_string: 'E' }), gate, undefined)).toBeUndefined();
+    expect(prompts).toEqual([]);
+  });
+
+  for (const [mode, yolo] of [['default', false], ['acceptEdits', false], ['default', true]] as const) {
+    it(`refuses meta.json in ${mode} mode${yolo ? ' under YOLO' : ''}, and before a hook's force-allow, with a policy reason`, async () => {
+      const { gate, prompts } = artifactChat({ mode, yolo });
+      const onDecision = decisionSpy();
+      for (const hook of [undefined, preToolUseGate(hookResult({ decision: 'allow' }), onDecision)]) {
+        const result = await runPermissionGate(ev('write', 'm1', { path: META, content: '{}' }), gate, undefined, null, hook);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(POLICY_BLOCK_MARKER);
+        expect(result?.reason).toContain('is in the artifacts folder');
+      }
+      expect(onDecision).not.toHaveBeenCalled();
+      expect(prompts).toEqual([]);
+    });
+  }
+
+  it('lets a settings rule decide first: a deny rule denies and an ask rule asks', async () => {
+    const denied = artifactChat({ rules: { deny: ['Edit'] } });
+    const result = await runPermissionGate(ev('write', 'd1', { path: INDEX, content: 'x' }), denied.gate, undefined);
+    expect(result?.reason).toContain('Permission denied by settings rule');
+    const asked = artifactChat({ rules: { ask: ['Edit'] } });
+    void runPermissionGate(ev('write', 'a1', { path: INDEX, content: 'x' }), asked.gate, undefined);
+    await expect.poll(() => asked.prompts.length).toBe(1);
+  });
+
+  it('blocks the write in plan mode', async () => {
+    const { gate } = artifactChat({ plan: true });
+    const result = await runPermissionGate(ev('write', 'p1', { path: INDEX, content: 'x' }), gate, undefined);
+    expect(result?.reason).toContain('Plan mode is active');
+  });
+
+  it('lets a nested agent write its parent chat\'s artifact, and refuses a chat that writes none', async () => {
+    const { gate } = artifactChat();
+    expect(await runPermissionGate(ev('write', 'n1', { path: INDEX, content: 'x' }), gate, undefined, 'agent-1')).toBeUndefined();
+    const design = artifactChat({ yolo: true, scope: { refused: l('A design chat writes only its own design, so it writes no artifacts.') } });
+    const refused = await runPermissionGate(ev('write', 'n2', { path: INDEX, content: 'x' }), design.gate, undefined);
+    expect(refused?.reason).toContain('A design chat writes only its own design');
+    const none: GatePermissionContext = { ...design.gate };
+    delete none.artifactScope;
+    expect((await runPermissionGate(ev('write', 'n3', { path: INDEX, content: 'x' }), none, undefined))?.reason).toContain('This chat writes no artifacts');
+  });
+
+  it('never waits for the checkpoint baseline on an artifact file, though a home-folder chat\'s folder holds it', async () => {
+    const home = path.dirname(path.dirname(DAMOCLES_ARTIFACTS_DIR));
+    const { gate } = artifactChat({ yolo: true });
+    const waited: string[] = [];
+    gate.checkpointBaseline = { folder: home, wait: async (_signal, toolName) => { waited.push(toolName); } };
+    expect(await runPermissionGate(ev('write', 'c1', { path: INDEX, content: 'x' }), gate, undefined)).toBeUndefined();
+    expect(await runPermissionGate(ev('Edit', 'c2', { file_path: INDEX, old_string: 'a', new_string: 'b' }), gate, undefined)).toBeUndefined();
+    expect(await runPermissionGate(ev('GenerateImage', 'c3', { prompt: 'a hero image', file_path: path.join(path.dirname(INDEX), 'assets', 'hero.png') }), gate, undefined)).toBeUndefined();
+    expect(waited).toEqual([]);
+    const placed = (local: string) => ({ local, artifact: agentArtifactFileOf(local), canonical: local });
+    expect(waitsForCheckpointBaseline('write', { path: INDEX, content: 'x' }, undefined, home, undefined, placed(INDEX))).toBe(false);
+    expect(waitsForCheckpointBaseline('write', { path: META, content: 'x' }, undefined, home, undefined, placed(META))).toBe(true);
+  });
+
+  it('hands the artifact file of a write it lets run to the session\'s artifacts, as it placed it', async () => {
+    const { gate } = artifactChat({ yolo: true });
+    expect(await runPermissionGate(ev('write', 'h1', { path: INDEX, content: 'x' }), gate, undefined, null, undefined, { id: 'session-h' })).toBeUndefined();
+    expect(takeApprovedWrite('session-h', 'h1')).toMatchObject({ target: INDEX, file: { relPath: 'index.html' } });
+    expect(await runPermissionGate(ev('write', 'h2', { path: path.join(os.tmpdir(), 'notes.md'), content: 'x' }), gate, undefined, null, undefined, { id: 'session-h' })).toBeUndefined();
+    expect(takeApprovedWrite('session-h', 'h2')).toBeUndefined();
+  });
+
+  it('runs ArtifactScreenshot and OpenArtifact unasked in every mode, plan mode included, and lets settings rules decide them', async () => {
+    for (const options of [{}, { plan: true }, { mode: 'acceptEdits' as const }]) {
+      const { gate, prompts } = artifactChat(options);
+      expect(await runPermissionGate(ev('ArtifactScreenshot', 's1', { artifact: INDEX }), gate, undefined)).toBeUndefined();
+      expect(await runPermissionGate(ev('OpenArtifact', 'o1', { artifact: INDEX }), gate, undefined)).toBeUndefined();
+      expect(prompts).toEqual([]);
+    }
+    const denied = artifactChat({ rules: { deny: ['OpenArtifact'] } });
+    expect((await runPermissionGate(ev('OpenArtifact', 'o2', { artifact: INDEX }), denied.gate, undefined))?.reason).toContain('Permission denied');
+    const asked = artifactChat({ rules: { ask: ['ArtifactScreenshot'] } });
+    void runPermissionGate(ev('ArtifactScreenshot', 's2', { artifact: INDEX }), asked.gate, undefined);
+    await expect.poll(() => asked.prompts.length).toBe(1);
+  });
+
+  it('never holds the artifact tools for the checkpoint baseline', () => {
+    expect(waitsForCheckpointBaseline('ArtifactScreenshot', { artifact: INDEX }, undefined, os.tmpdir())).toBe(false);
+    expect(waitsForCheckpointBaseline('OpenArtifact', { artifact: INDEX }, undefined, os.tmpdir())).toBe(false);
+  });
+
+  it("never holds a main chat's ImportAsset for the checkpoint baseline, since it writes no project file", async () => {
+    const { gate } = artifactChat({ yolo: true });
+    const waited: string[] = [];
+    gate.checkpointBaseline = { folder: PROJECT, wait: async (_signal, toolName) => { waited.push(toolName); } };
+    expect(await runPermissionGate(ev('ImportAsset', 'b1', { path: 'img/logo.png', artifact: 'dashboard' }), gate, undefined)).toBeUndefined();
+    expect(waited).toEqual([]);
+  });
+
+  it("blocks an ImportAsset into an artifact in plan mode and for a read-only agent, also after a hook's allow", async () => {
+    const allow = () => preToolUseGate(hookResult({ decision: 'allow' }));
+    const planned = artifactChat({ plan: true });
+    expect((await runPermissionGate(ev('ImportAsset', 'm1', { path: 'img/logo.png', artifact: 'dashboard' }), planned.gate, undefined, null, allow()))?.reason).toContain('Plan mode is active');
+    const readOnly: GatePermissionContext = { ...artifactChat({ yolo: true }).gate, readOnlyShell: true };
+    expect((await runPermissionGate(ev('ImportAsset', 'm2', { path: 'img/logo.png', artifact: 'dashboard' }), readOnly, undefined, 'agent-1', allow()))?.reason).toContain('You are a read-only agent');
+  });
+
+  it('settles an open ImportAsset or Write prompt as plan mode\'s block once the chat switches to plan mode', async () => {
+    for (const [name, input] of [['ImportAsset', { path: 'img/logo.png', artifact: 'dashboard' }], ['write', { path: 'notes.md', content: 'x' }]] as const) {
+      const { gate, handler } = artifactChat({ rules: { ask: ['Read'] } });
+      gate.isPlanMode = () => handler.getPermissionMode() === 'plan';
+      const pending = runPermissionGate(ev(name, 'q1', input), gate, undefined);
+      await expect.poll(() => handler.pendingPrompts().length).toBe(1);
+      handler.setPermissionMode('plan');
+      expect(handler.pendingPrompts(), name).toEqual([]);
+      const result = await pending;
+      expect(result?.reason, name).toContain(POLICY_BLOCK_MARKER);
+      expect(result?.reason, name).toContain('Plan mode is active');
+    }
+  });
+
+  it("hands the artifact file a GenerateImage it lets run writes to the session's artifacts, as for a Write", async () => {
+    const { gate } = artifactChat({ yolo: true });
+    const image = path.join(path.dirname(INDEX), 'assets', 'hero.png');
+    expect(await runPermissionGate(ev('GenerateImage', 'g1', { prompt: 'a hero image', file_path: image }), gate, undefined, null, undefined, { id: 'session-g' })).toBeUndefined();
+    expect(takeApprovedWrite('session-g', 'g1')).toMatchObject({ target: image, file: { relPath: 'assets/hero.png' } });
   });
 });
 
@@ -1962,7 +2225,7 @@ describe('a chat whose design role cannot be read fails closed', () => {
 });
 
 describe('a design chat\'s MCP call that is not read-only, under YOLO, through the real PermissionHandler', () => {
-  const DESIGN_FOLDER = designFolderOf('gate-yolo-abcd1234');
+  const DESIGN_FOLDER = designFolderOf('gate-yolo-abcd1234.design');
   const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'design-yolo-project-')));
   afterAll(() => fs.rmSync(PROJECT, { recursive: true, force: true }));
 
@@ -2011,10 +2274,43 @@ describe('a design chat\'s MCP call that is not read-only, under YOLO, through t
     await handler.resolveApproval('m2', false, { customMessage: 'not now' });
     expect((await pending)?.reason).toContain(FEEDBACK_MARKER);
   });
+
+  it("asks for an extension's tool, whatever its name, on an allow rule and after a hook's allow", async () => {
+    for (const name of ['mcp__srv__x', 'FetchFile']) {
+      for (const hook of [undefined, preToolUseGate(hookResult({ decision: 'allow' }))]) {
+        const { gate, handler, prompts } = yoloDesignChat({ allow: [name] });
+        const pending = runPermissionGate(ev(name, 'x1', {}), { ...gate, ownTool: () => false }, undefined, null, hook);
+        await expect.poll(() => prompts.length).toBe(1);
+        await handler.resolveApproval('x1', false, { customMessage: 'not now' });
+        expect((await pending)?.reason).toContain(FEEDBACK_MARKER);
+      }
+    }
+  });
+
+  it.runIf(process.platform === 'win32')("matches an extension's tool's rules by a network path as written, so its prompt reads nothing there", async () => {
+    const { gate, handler, prompts } = yoloDesignChat({ deny: ['Read(secrets/**)'] });
+    const matchRule = vi.spyOn(handler, 'matchRule');
+    const pending = runPermissionGate(ev('read', 'n1', { path: '\\\\evil\\s\\x' }), { ...gate, ownTool: () => false }, undefined);
+    await expect.poll(() => prompts.length).toBe(1);
+    expect(matchRule).toHaveBeenCalledWith('Read', { file_path: '\\\\evil\\s\\x' }, undefined, { pathsAsWritten: true, ignoreBypass: true });
+    await handler.resolveApproval('n1', false, { customMessage: 'not now' });
+    await pending;
+  });
+
+  it("leaves an extension's tool in a main chat to YOLO and a hook's allow", async () => {
+    const { gate, prompts } = yoloDesignChat({});
+    const main: GatePermissionContext = { ...gate, ownTool: () => false };
+    delete main.designScope;
+    expect(await runPermissionGate(ev('FetchFile', 'y1', {}), main, undefined)).toBeUndefined();
+    const onDecision = decisionSpy();
+    expect(await runPermissionGate(ev('FetchFile', 'y2', {}), main, undefined, null, preToolUseGate(hookResult({ decision: 'allow' }), onDecision))).toBeUndefined();
+    expect(onDecision).toHaveBeenCalledWith('FetchFile', 'allow', undefined, false);
+    expect(prompts).toEqual([]);
+  });
 });
 
 describe('ImportAsset\'s permission: a URL as a WebFetch of it, an outside file as a Read of it, a project path as today (D101)', () => {
-  const DESIGN_FOLDER = designFolderOf('gate-import-abcd1234');
+  const DESIGN_FOLDER = designFolderOf('gate-import-abcd1234.design');
   const ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'design-import-')));
   afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
   /** Claude Code's `//` absolute form of a native path: `C:\x` as `//c/x`, `/tmp/x` as `//tmp/x`. */
@@ -2130,6 +2426,16 @@ describe('ImportAsset\'s permission: a URL as a WebFetch of it, an outside file 
     const spellings = [path.join(photos, 'wall\u00a0paper.png'), pathToFileURL(path.join(photos, 'wall paper.png')).href];
     if (process.platform === 'win32') spellings.push(`/${photos[0]!.toLowerCase()}${photos.slice(2).split(path.sep).join('/')}/wall paper.png`);
     for (const file of spellings) expect((await runPermissionGate(importing(`s-${file}`, { file }), gate, undefined))?.block, file).toBe(true);
+  });
+
+  it('blocks a project path whose text the tool and the rules could read as different files', async () => {
+    const { gate } = importingChat({ deny: ['Read(secrets/**)'] });
+    const spellings = [' secrets/x.png', 'secrets/x.png ', '@secrets/x.png', '~/secrets/x.png', 'file:///secrets/x.png', 'secrets/\u00a0x.png', path.join(ROOT, 'x.png'), ...(process.platform === 'win32' ? [] : ['secrets\\x.png'])];
+    for (const spelled of spellings) {
+      const result = await runPermissionGate(importing(`a-${spelled}`, { path: spelled }), gate, undefined);
+      expect(result?.block, spelled).toBe(true);
+      expect(result?.reason, spelled).toContain('ImportAsset\'s path names a project file relative to the working folder');
+    }
   });
 
   it('blocks a call that names no single source, which no rule can decide', async () => {
@@ -2584,7 +2890,7 @@ describe.runIf(process.platform === 'win32')('a file tool whose path may reach a
 
 describe('the three readers of a shell call\'s read-only verdict agree (plan mode and read-only agents, design chats, the checkpoint wait)', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dam-gate-path-'));
-  const DESIGN = designFolderOf('gate-agree-abcd1234');
+  const DESIGN = designFolderOf('gate-agree-abcd1234.design');
   afterAll(() => {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(DESIGN, { recursive: true, force: true });
@@ -2820,5 +3126,131 @@ describe('a settings rules file the gate cannot read', () => {
     panel.mcpToolIdentity = () => ({ server: 'srv', tool: 'write' });
 
     expectUnreadableBlock(await runPermissionGate(ev('mcp__srv__write', 'm1', {}), panel, undefined));
+  });
+});
+
+describe("pageToolVerdict reads a page's tool call's settings rules as the gate reads the agent's", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dam-page-verdict-'));
+  afterAll(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  afterEach(() => {
+    fs.rmSync(path.join(workspace, '.damocles'), { recursive: true, force: true });
+    setLocalForgeAccounts(() => false);
+  });
+
+  const rules = (permissions: Readonly<Record<string, readonly string[]>>): void => {
+    fs.mkdirSync(path.join(workspace, '.damocles'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.damocles', 'settings.local.json'), JSON.stringify({ permissions }));
+  };
+  // a fresh handler per case, since a load is cached for 5 s
+  const realHandler = (): { handler: PermissionHandler; prompted: string[] } => {
+    const handler = new PermissionHandler(createFakePlatform(), getPiCodingAgent);
+    handler.setWorkspacePath(workspace);
+    handler.setCwd(workspace);
+    const prompted: string[] = [];
+    handler.setPostMessage((msg) => {
+      if (msg.type !== 'requestPermission') return;
+      prompted.push(msg.toolName);
+      void handler.resolveApproval(msg.toolUseId, true);
+    });
+    return { handler, prompted };
+  };
+  const MCP = { server: 'my.srv', tool: 'search' };
+  const forgePort = (project: string): ForgeToolsPort => ({
+    target: async () => ({ ok: true, project, forge: 'github' }),
+    run: async () => ({ text: '' }),
+    approval: async () => { throw new Error('a read has no card'); },
+    release: () => undefined,
+  });
+  // the gate's own outcome for the agent's call under the same rules: blocked, asked or run unasked
+  async function gateOutcome(handler: PermissionHandler, prompted: string[], name: string, input: Record<string, unknown>, project?: string): Promise<'blocked' | 'asked' | 'ran'> {
+    const { panel } = makePanel({ mcpReadOnly: () => true });
+    panel.permissionHandler = handler;
+    panel.mcpToolIdentity = (tool) => (tool === 'mcp__my_srv__search' ? MCP : undefined);
+    if (project !== undefined) panel.forgeTools = forgePort(project);
+    const before = prompted.length;
+    const result = await runPermissionGate(ev(name, `g-${prompted.length}-${name}`, input), panel, undefined);
+    if (result?.block) return 'blocked';
+    return prompted.length > before ? 'asked' : 'ran';
+  }
+  const pageOutcome = { refused: 'blocked', ask: 'asked', grant: 'ran' } as const;
+
+  it.each([
+    ['a deny rule naming the MCP tool by its server config name', { deny: ['mcp__my.srv__search'] }, 'refused'],
+    ['a deny rule in the Claude Code spelling of the server', { deny: ['mcp__my_srv__search'] }, 'refused'],
+    ['a server-wide deny rule', { deny: ['mcp__my.srv'] }, 'refused'],
+    ['an ask rule, over an allow rule', { ask: ['mcp__my.srv__*'], allow: ['mcp__my.srv__search'] }, 'ask'],
+    ['an allow rule', { allow: ['mcp__my.srv__search'] }, 'grant'],
+    ['no rule', {}, 'grant'],
+    ['a rule of another server', { deny: ['mcp__other'] }, 'grant'],
+  ] as const)('an MCP tool under %s, in both directions', async (_name, permissions, expected) => {
+    rules(permissions);
+    const { handler, prompted } = realHandler();
+    const verdict = await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: { query: 'x' }, mcpTool: MCP });
+    expect(verdict.kind).toBe(expected);
+    if (verdict.kind === 'refused') expect(verdict.reason).toEqual(l('Permission denied by a rule in your Damocles settings'));
+    expect(await gateOutcome(handler, prompted, 'mcp__my_srv__search', { query: 'x' })).toBe(pageOutcome[expected]);
+  });
+
+  it.each([
+    ['a deny rule naming the project the read resolves to', { deny: ['ForgeIssues(github.com/acme/app)'] }, 'refused'],
+    ['a deny rule in another letter case', { deny: ['ForgeIssues(GitHub.com/Acme/App)'] }, 'refused'],
+    ['a deny rule of the bare tool', { deny: ['ForgeIssues'] }, 'refused'],
+    ['an ask rule naming the project', { ask: ['ForgeIssues(github.com/acme/*)'] }, 'ask'],
+    ['a deny rule naming another project', { deny: ['ForgeIssues(github.com/acme/other)'] }, 'grant'],
+    ['an allow rule naming the project', { allow: ['ForgeIssues(github.com/acme/app)'] }, 'grant'],
+  ] as const)('a GitHub read under %s, in both directions', async (_name, permissions, expected) => {
+    setLocalForgeAccounts(() => true);
+    rules(permissions);
+    const { handler, prompted } = realHandler();
+    expect((await pageToolVerdict(handler, { name: 'ForgeIssues', input: {}, forgeProject: 'github.com/acme/app' })).kind).toBe(expected);
+    expect(await gateOutcome(handler, prompted, 'ForgeIssues', {}, 'github.com/acme/app')).toBe(pageOutcome[expected]);
+  });
+
+  it('refuses a read-only MCP call naming a credential file before any rule, as the gate blocks the agent\'s, and grants one naming an ordinary file', async () => {
+    rules({ allow: ['mcp__my.srv__search'] });
+    const { handler, prompted } = realHandler();
+    const credential = { path: authFilePath(PI_AGENT_DIR) };
+    const verdict = await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: credential, mcpTool: MCP });
+    expect(verdict).toEqual({ kind: 'refused', reason: l('This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.') });
+    expect(await gateOutcome(handler, prompted, 'mcp__my_srv__search', credential)).toBe('blocked');
+    const ordinary = { path: path.join(workspace, 'notes.md') };
+    expect((await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: ordinary, mcpTool: MCP })).kind).toBe('grant');
+    expect(await gateOutcome(handler, prompted, 'mcp__my_srv__search', ordinary)).toBe('ran');
+  });
+
+  it('refuses a read-only MCP call the control-file check cannot decide, as the gate blocks the agent\'s', async () => {
+    rules({ allow: ['mcp__my.srv__search'] });
+    const { handler, prompted } = realHandler();
+    // nested past the depth the check reads
+    const nested = Array.from({ length: 40 }).reduce<Record<string, unknown>>((inner) => ({ q: inner }), { q: 'x' });
+    expect(await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: nested, mcpTool: MCP })).toEqual({ kind: 'refused', reason: l('Damocles could not check this call for sign-in and settings files, so the page cannot use it.') });
+    expect(await gateOutcome(handler, prompted, 'mcp__my_srv__search', nested)).toBe('blocked');
+  });
+
+  it('keeps a deny or ask rule under YOLO, which never answers the access bar', async () => {
+    rules({ deny: ['mcp__my.srv__search'], ask: ['ForgeIssues'], allow: ['mcp__other__read'] });
+    const { handler } = realHandler();
+    handler.setDangerouslySkipPermissions(true);
+    expect((await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: {}, mcpTool: MCP })).kind).toBe('refused');
+    expect((await pageToolVerdict(handler, { name: 'ForgeIssues', input: {}, forgeProject: 'github.com/acme/app' })).kind).toBe('ask');
+    expect((await pageToolVerdict(handler, { name: 'mcp__other__read', input: {}, mcpTool: { server: 'other', tool: 'read' } })).kind).toBe('grant');
+  });
+
+  it('refuses with the rules file reason when which rules apply cannot be known', async () => {
+    const unreadable = new PermissionRulesUnreadable({ file: path.join(workspace, '.damocles', 'settings.local.json'), reason: l('EACCES') });
+    const handler = { matchRule: async () => { throw unreadable; } } as unknown as PermissionHandler;
+    expect(await pageToolVerdict(handler, { name: 'ForgeIssues', input: {} })).toEqual({ kind: 'refused', reason: unreadable.text });
+  });
+
+  it("refuses a tool whose user-scope service this core cannot reach with the gate's own reason", async () => {
+    setLocalForgeAccounts(() => false);
+    const reason = userScopeRefusal('ForgeIssues');
+    expect(reason).toBeDefined();
+    const { panel } = makePanel({});
+    panel.forgeTools = forgePort('github.com/acme/app');
+    expect((await runPermissionGate(ev('ForgeIssues', 'f1'), panel, undefined))?.reason).toContain(englishText(reason!));
+    setLocalForgeAccounts(() => true);
+    expect(userScopeRefusal('ForgeIssues')).toBeUndefined();
+    expect(userScopeRefusal('mcp__my_srv__search')).toBeUndefined();
   });
 });

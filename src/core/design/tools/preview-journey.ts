@@ -9,7 +9,7 @@ import { visibleLines, visibleText } from '../../../shared/visible-text';
 import type { DesignJourneyRun, JourneyFile, JourneyStep, JourneyStepResult, JourneyWidthResult, PreviewJourneyDetails } from '../../../shared/types/design';
 import { SCREEN_FILE } from '../../../shared/design-paths';
 import { listScreenFiles, updateManifest } from '../design-files';
-import { readDesignFile } from '../design-file-read';
+import { readFolderFile } from '../../page-folders';
 import { MAX_SCREEN_BYTES } from '../design-paths';
 import { designPreviewInfo, designViewports, journeyViewportsOf } from '../design-preview';
 import { journeyFilesOf, prepareJourneyArguments, previewJourneySchema, screenContentHash, writeJourneyFiles } from '../journey';
@@ -122,7 +122,7 @@ export function createPreviewJourneyTool(pi: PiCodingAgentModule, deps: DesignCh
       const render = deps.render();
       if (!render) throw new DesignRenderUnavailableError();
       const screenBytes = async (): Promise<Buffer> => {
-        const read = await readDesignFile(role.folder, relPath, MAX_SCREEN_BYTES);
+        const read = await readFolderFile(role.folder, relPath, MAX_SCREEN_BYTES);
         if (read.kind !== 'file') throw new Error(`${relPath} is not a readable screen of this design.`);
         return read.bytes;
       };

@@ -58,7 +58,7 @@ export interface HookDecision {
   sessionTitle?: string;
   /** A human-facing system message (response `system_message`), surfaced as a notification. */
   systemMessage?: string;
-  /** Infra failure (spawn error / timeout): fail-soft everywhere except tool_call write/shell. */
+  /** Infra failure (spawn error / timeout): fail-soft everywhere except tool_call write/shell, extension and non-read-only MCP tools. */
   failed: boolean;
 }
 

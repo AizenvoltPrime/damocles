@@ -12,6 +12,7 @@ import { checkProjectLook } from '../../shared/themes/project-looks';
 import {
   MAX_OVERLAY_COORDINATE,
   MAX_COMMAND_ID_LENGTH,
+  MAX_CONFIRM_OPTION_LINES,
   MAX_CONNECT_QUERY_LENGTH,
   MAX_OVERLAY_ID_LENGTH,
   MAX_OVERLAY_ITEMS,
@@ -34,6 +35,7 @@ import {
   fitsQuickPick,
   type OverlayQuickPickIcon,
   type OverlayQuickPickItem,
+  type ConfirmOption,
   type MessageCheckbox,
   type OverlayAnswer,
   type OverlayClipboardAction,
@@ -103,7 +105,11 @@ import {
   type DevcontainerTrustRequest,
   type DevcontainerTrustValue,
   type ClientCertificateRow,
+  type ArtifactHistoryView,
+  isArtifactTabId,
 } from '../preload/overlay-channels';
+import type { ArtifactPruneResult, ArtifactRestoreResult } from '../../shared/types/artifacts';
+import { parseArtifactExportAnswer, parseBundleImportAnswer, parseDesignExportAnswer } from './artifacts/bundle-overlays';
 import { isWslDistroName } from './remote/wsl/distro-name';
 import { CONTAINER_KEY } from './remote/containers/container-key';
 import { isContainerEngine } from '../daemon/container-values';
@@ -115,7 +121,7 @@ import { isTerminalId } from '../pty-host/protocol';
 import { DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, MAX_EDITOR_LINE, MAX_TAG_LENGTH, PROJECT_CONNECTIONS, type GridPane, type GridSlot, type ProjectConnection, type ShellLocale, type ShellPlatform } from '../preload/shell-channels';
 import { isRelativeFilePath } from '../../shared/relative-path';
 import { isWorktreeId } from '../../shared/worktree-id';
-import { visibleText } from '../../shared/visible-text';
+import { boundedVisible, visibleText } from '../../shared/visible-text';
 import { PERMANENT_FAILURE_CODES, type HostLatency, type HostReconnect, type HostRemoved, type PermanentFailureCode } from '../../shared/host-connection';
 import { PERMISSION_MODES, type PermissionMode } from '../../shared/types/settings';
 import { PROVIDER_ID_PATTERN } from '../../shared/types/messages';
@@ -187,6 +193,13 @@ function shownLabel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   if (value.length <= MAX_OVERLAY_LABEL_LENGTH) return value;
   return `…${value.slice(value.length - MAX_OVERLAY_LABEL_LENGTH + 1).replace(/^[\uDC00-\uDFFF]/, '')}`;
+}
+
+// A confirmation's title or option line, which embeds artifact and chat titles: past MAX_OVERLAY_LABEL_LENGTH it keeps its
+// head before '…', cut never inside a surrogate pair or a visibleText escape. Undefined unless a string.
+function headLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.length <= MAX_OVERLAY_LABEL_LENGTH ? value : `${boundedVisible(value, MAX_OVERLAY_LABEL_LENGTH - 1)}…`;
 }
 
 function isCoordinate(value: unknown): value is number {
@@ -343,7 +356,7 @@ function parseMenu(raw: Record<string, unknown>): OverlayRequest | undefined {
 }
 
 function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined {
-  const title = field(raw, 'title');
+  const title = headLabel(field(raw, 'title'));
   const message = field(raw, 'message');
   const warning = field(raw, 'warning');
   const detail = field(raw, 'detail');
@@ -369,6 +382,9 @@ function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined 
     if (!isText(label, MAX_OVERLAY_LABEL_LENGTH) || !isText(text, MAX_OVERLAY_TEXT_LENGTH)) return undefined;
     parsedDetail = { label, text };
   }
+  const option = field(raw, 'option');
+  const parsedOption = option === undefined ? undefined : parseConfirmOption(option);
+  if (option !== undefined && !parsedOption) return undefined;
   return {
     kind: 'confirm',
     title,
@@ -378,7 +394,22 @@ function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined 
     confirmLabel,
     cancelLabel,
     danger,
+    ...(parsedOption ? { option: parsedOption } : {}),
   };
+}
+
+function parseConfirmOption(raw: unknown): ConfirmOption | undefined {
+  if (!isRecord(raw)) return undefined;
+  const label = field(raw, 'label');
+  const checkedConfirmLabel = field(raw, 'checkedConfirmLabel');
+  const lines = field(raw, 'lines');
+  const uncheckedNote = field(raw, 'uncheckedNote');
+  if (!isNonEmptyText(label, MAX_OVERLAY_LABEL_LENGTH) || !isNonEmptyText(checkedConfirmLabel, MAX_OVERLAY_LABEL_LENGTH)) return undefined;
+  if (!isText(uncheckedNote, MAX_OVERLAY_TEXT_LENGTH)) return undefined;
+  if (!Array.isArray(lines) || lines.length > MAX_CONFIRM_OPTION_LINES) return undefined;
+  const shownLines = (lines as unknown[]).map(headLabel);
+  if (!shownLines.every((line): line is string => line !== undefined)) return undefined;
+  return { label, checkedConfirmLabel, lines: shownLines, uncheckedNote };
 }
 
 function isTag(value: unknown): value is string {
@@ -461,8 +492,16 @@ export function parseOverlayRequest(raw: unknown): OverlayRequest | undefined {
     case 'notifications': return parseNotifications(raw);
     case 'dropZones': return parseDropZones(raw);
     case 'newChatMenu': return parseNewChatMenu(raw);
+    case 'artifactHistory': return parseArtifactHistory(raw);
     default: return undefined;
   }
+}
+
+function parseArtifactHistory(raw: Record<string, unknown>): OverlayRequest | undefined {
+  if (Object.keys(raw).length !== 3) return undefined;
+  const tabId = field(raw, 'tabId');
+  const anchor = parseRect(field(raw, 'anchor'));
+  return anchor && isArtifactTabId(tabId) ? { kind: 'artifactHistory', tabId, anchor } : undefined;
 }
 
 function parseNewChatMenu(raw: Record<string, unknown>): OverlayRequest | undefined {
@@ -1457,8 +1496,13 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
   }
   if (request.kind === 'confirm') {
     const confirmed = field(raw, 'confirmed');
-    return typeof confirmed === 'boolean' ? { kind: 'confirm', confirmed } : undefined;
+    const checked = field(raw, 'checked');
+    if (typeof confirmed !== 'boolean' || (request.option ? typeof checked !== 'boolean' : checked !== undefined)) return undefined;
+    return { kind: 'confirm', confirmed, ...(typeof checked === 'boolean' ? { checked } : {}) };
   }
+  if (request.kind === 'artifactExport') return parseArtifactExportAnswer(raw, request);
+  if (request.kind === 'bundleImport') return parseBundleImportAnswer(raw, request);
+  if (request.kind === 'designExport') return parseDesignExportAnswer(raw, request);
   if (request.kind === 'settings') return field(raw, 'closed') === true ? { kind: 'settings', closed: true } : undefined;
   if (request.kind === 'cloneFromAccount') return field(raw, 'openAccounts') === true && Object.keys(raw).length === 2 ? { kind: 'cloneFromAccount', openAccounts: true } : undefined;
   if (request.kind === 'message') {
@@ -2430,4 +2474,42 @@ export class OverlayHost {
     this.view.webContents.ipc.on(channel, guarded);
     this.sendHandlers.push([channel, guarded]);
   }
+}
+
+export interface ArtifactHistoryOverlay {
+  handleWhileOpen<T>(channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
+  openRequestOf(kind: 'artifactHistory'): Extract<OverlayRequest, { kind: 'artifactHistory' }> | undefined;
+}
+
+// Main's artifact tabs, which map a tab to its chat and artifact, so the overlay never names a chat or a folder.
+export interface ArtifactHistoryActions {
+  historyOf(tabId: string): Promise<ArtifactHistoryView | undefined>;
+  restoreVersion(tabId: string, version: number): Promise<ArtifactRestoreResult>;
+  pruneVersions(tabId: string, olderThan: number): Promise<ArtifactPruneResult>;
+}
+
+const isVersionNumber = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+/**
+ * The version history popover's channels, each answering closed unless a popover is open. A call carries exactly its own
+ * fields, the tab id of the popover that is open and a version number from 1; anything else rejects.
+ */
+export function registerArtifactHistoryChannels(overlay: ArtifactHistoryOverlay, actions: ArtifactHistoryActions): void {
+  const open = (): boolean => overlay.openRequestOf('artifactHistory') !== undefined;
+  const shownTab = (raw: unknown, keys: readonly string[], channel: string): Record<string, unknown> & { tabId: string } => {
+    const call = isRecord(raw) && Object.keys(raw).length === keys.length && keys.every((key) => Object.hasOwn(raw, key)) ? raw : undefined;
+    const tabId = call?.['tabId'];
+    if (!call || !isArtifactTabId(tabId) || !keys.slice(1).every((key) => isVersionNumber(call[key]))) throw new Error(`Malformed ${channel} request from the overlay`);
+    if (overlay.openRequestOf('artifactHistory')?.tabId !== tabId) throw new Error(`${channel} names an artifact tab the history popover does not show`);
+    return { ...call, tabId };
+  };
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.artifactHistory, open, (raw) => actions.historyOf(shownTab(raw, ['tabId'], 'artifact.history').tabId));
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.artifactRestore, open, (raw) => {
+    const call = shownTab(raw, ['tabId', 'version'], 'artifact.restore');
+    return actions.restoreVersion(call.tabId, call['version'] as number);
+  });
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.artifactPrune, open, (raw) => {
+    const call = shownTab(raw, ['tabId', 'olderThan'], 'artifact.prune');
+    return actions.pruneVersions(call.tabId, call['olderThan'] as number);
+  });
 }

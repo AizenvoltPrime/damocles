@@ -47,7 +47,7 @@ describe('SessionHistoryDropdown', () => {
   it('is a named button that opens the conversation list with its search', async () => {
     await openHistory();
 
-    expect(byTestId('chat-header-history')?.getAttribute('aria-label')).toBe('Session history');
+    expect(byTestId('chat-header-history')?.getAttribute('aria-label')).toBe('Chat history');
     expect(byTestId<HTMLInputElement>('history-search')?.placeholder).toBe('Search conversations');
     expect(document.body.querySelector('[data-session-id="s-login"] [aria-current="true"]')).not.toBeNull();
   });

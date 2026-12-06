@@ -214,15 +214,21 @@ export const DESIGN_SCHEME = 'damocles-design';
 // (html-preview/preview-session.ts).
 export const PREVIEW_SCHEME = 'damocles-preview';
 
+// The artifact page's scheme, damocles-artifact://<viewToken>/<path>: served only in the artifact-preview partition
+// (artifacts/artifact-session.ts).
+export const ARTIFACT_SCHEME = 'damocles-artifact';
+
 // Must run before app `ready`, once: Electron keeps only the last call's schemes. The app scheme gets stream, without which a
-// media element expects the whole body at once and a video wallpaper cannot seek or loop. The design scheme gets no fetch, CORS,
-// service worker or CSP bypass privilege; the preview scheme gets fetch and CORS, so fetch() and module scripts load
-// same-origin, and no service worker, code cache, stream or CSP bypass.
+// media element expects the whole body at once and a video wallpaper cannot seek or loop. The design and artifact schemes get
+// no fetch, CORS, service worker or CSP bypass privilege (same-origin module scripts load without CORS, measured on Electron
+// 45); the preview scheme gets fetch and CORS, so fetch() and module
+// scripts load same-origin, and no service worker, code cache, stream or CSP bypass.
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, stream: true } },
     { scheme: DESIGN_SCHEME, privileges: { standard: true, secure: true } },
     { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+    { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true } },
   ]);
 }
 

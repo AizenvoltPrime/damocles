@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import * as fs from "fs";
 import * as path from "path";
+import type { CheckpointsOffReason } from "../../shared/types/session";
 import type { AgentSession, AgentSessionRuntime, BuildSystemPromptOptions, CreateAgentSessionRuntimeFactory, ToolDefinition, AgentBeforeSettleEvent, CustomMessageEntryDraft, SessionEntry, InputEventResult } from "@earendil-works/pi-coding-agent";
 import type { Model, Api, ImageContent } from "@earendil-works/pi-ai";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -35,11 +36,12 @@ import {
   migrateLegacyEffortValue,
   parseEffortLevel,
 } from "../../shared/types/constants";
-import { PLAN_MODE_TOOLS, TEAM_CREATE_TOOL, TOOL_GENERATE_IMAGE, WRITE_TOOLS } from "../../shared/tool-names";
+import { ARTIFACT_TOOLS, PLAN_MODE_TOOLS, TEAM_CREATE_TOOL, TOOL_GENERATE_IMAGE, WRITE_TOOLS } from "../../shared/tool-names";
 import { modelLabel } from "../../shared/model-vendor";
 import { ChatReview, type ChatChangeTotals, type ChatReviewSnapshot, type CommentPlace, type DraftComment, type ReviewSubmitOutcome } from "./chat-review";
 import { SessionWorktree } from "./session-worktree";
 import { SessionDesign, DESIGN_ENABLED_SETTING, type DesignPreviewOpening, type ReconcileTrigger } from "../design/session-design";
+import { ARTIFACT_ACCESS_ENTRY, artifactAccessEntryData, pageModelCall, pageToolCall, pageSystemPrompt, type PageModelCall, ARTIFACT_ATTACHED_ENTRY, ARTIFACT_CHECK_ENTRY, ARTIFACT_TURN_ENTRY, ARTIFACTS_FORKED_ENTRY, artifactCheckDraft, fixPromptText, importedFixText, SessionArtifacts, type ArtifactAttachedData, type ArtifactCheckDeps, type ArtifactsForkedData, type ArtifactTurnData } from "../artifacts";
 import { DESIGN_PI_TOOL_NAMES, type DesignRuleSet } from "../design/rule-set";
 import { recordQuestionDecisions } from "../design/decisions";
 import type { DecisionConflictJudge } from "../design/decision-conflicts";
@@ -59,6 +61,8 @@ import { markupEntryData, MarkupInvalidError, markupPromptText, nextFeedbackId, 
 import { MAX_REFERENCES, MAX_REFERENCES_PER_MESSAGE, nextReferenceNumber, planReferences, referencesEntryData, referencesPromptNote, writeReference, type PlannedReference } from "../design/references";
 import { keepPromptText, keepTweak, tweakKeptEntryData, type TweakKept } from "../design/tweaks";
 import { designMarkupView, type MarkupJsonInput } from "../../shared/design-markup";
+import { MAX_CONSOLE_ERRORS, MAX_CONSOLE_LINE_CHARS, type ArtifactCheckNote, type ArtifactFixAnswer } from "../../shared/artifact-check";
+import { boundedVisible } from "../../shared/visible-text";
 import { WORKTREE_ENTRY, worktreeGitOf } from "../worktrees/hand-off";
 import { ChatServedFiles } from "../browser/served-files";
 import type { ServedFile } from "../../shared/served-file-url";
@@ -208,7 +212,7 @@ import type { TerminalAttachmentsData } from "./session-store/terminal-attachmen
 import { acquireSessionLease, refreshSessionLeaseOwners, releaseSessionLease, sessionLeasesOf, type SessionLeaseHolder } from "./session-store/session-lease";
 import { computePlanFilePath, findSessionPlanFiles } from "../paths";
 import { CheckpointService, RESTORE_WAIT_MS, checkpointBaselineWaitMs, checkpointMaxFileSizeBytes, type ServiceRestoreResult } from "./checkpoint-service";
-import type { CheckpointEntry, CheckpointRecord, NotRewindableRecord, PreRewindRecord, StoredCheckpointRecord } from "./checkpoints";
+import type { CheckpointEntry, CheckpointRecord, LinkLeft, NotRewindableRecord, PreRewindRecord, StoredCheckpointRecord } from "./checkpoints";
 import {
   folderIdFor,
   folderRepoById,
@@ -232,10 +236,13 @@ import type { McpToolSource, McpUserResourcePort } from "./mcp/tool-source";
 import { isMcpToolName, isNestedMcpName } from "./mcp/naming";
 import { buildNestedMcpToolset, type NestedMcpToolset } from "./tools/mcp-tools";
 import { READ_MCP_RESOURCE, disabledResourceMatcher } from "../permission-handler/mcp-resource-rule";
+import type { ArtifactAccessAnnounce, ArtifactAccessAsk } from "../permission-handler";
+import { sameAccess, type ArtifactAccess, type ArtifactAccessNote, type ArtifactModelAnswer, type ArtifactModelRequest, type ArtifactToolAccess, type ArtifactToolAnswer } from "../../shared/types/artifacts";
 import { NO_RESOURCE_READ, type ResourceReadReach } from "./mcp/content";
 import { isWebSearchEnabled } from "./web-access";
 import { WebviewExtensionUIContext, type AgentUiAttribution } from "./extension-ui-context";
-import type { CheckpointBaselineGate, PanelGateContext, SystemPromptEnv } from "./permission-gate";
+import { pageToolVerdict, userScopeRefusal, type CheckpointBaselineGate, type PanelGateContext, type SystemPromptEnv } from "./permission-gate";
+import { ownDefinitions, ownedByDamocles } from "./tool-identity";
 import { TOOL_GROUP_SETTINGS, type ToolsSnapshot } from "../../shared/types/tools";
 import {
   extractText,
@@ -333,9 +340,16 @@ function parseSteerImages(images: unknown): ImageBlock[] | null {
   return parsed;
 }
 
-/** The user's text for a file rewind or undo in a chat with no project folder. */
-function noProjectRewindMessage(): LocalizedText {
-  return l("This chat has no project folder, so its files have no checkpoints to restore.");
+/** The user's text for a file rewind or undo in a chat that takes no file checkpoints. */
+function checkpointsOffRewindMessage(reason: CheckpointsOffReason): LocalizedText {
+  switch (reason) {
+    case "home-folder":
+      return l("This project folder is your home folder, contains it, or is the root of a drive, so its files have no checkpoints to restore.");
+    case "state-folder":
+      return l("This project folder is inside a folder where Damocles keeps its own data, so its files have no checkpoints to restore.");
+    case "no-project":
+      return l("This chat has no project folder, so its files have no checkpoints to restore.");
+  }
 }
 
 /** The user's text for a rewind of a turn that has no usable checkpoint. */
@@ -343,6 +357,16 @@ function notRewindableMessage(record: NotRewindableRecord): LocalizedText {
   return record.reason === "baseline-timeout"
     ? l("This turn cannot be rewound: a file-changing tool ran before its checkpoint was ready.")
     : l("This turn cannot be rewound: its checkpoint could not be taken.");
+}
+
+/** The user's text for a restore or undo that left the paths past each of `linksLeft` as they were. */
+function linksLeftMessage(linksLeft: readonly LinkLeft[]): LocalizedText {
+  return l("The rewind left what lies past {0} as it was: a restore never writes through a link or junction, or into a folder Damocles could not check.", linksLeft.map((left) => left.link).join(", "));
+}
+
+/** The user's text for a restore or undo that could not delete each of `notDeleted`, which git only warns of. */
+function notDeletedMessage(notDeleted: readonly string[]): LocalizedText {
+  return l("The rewind could not delete these files, which are still there: {0}. Another program may have them open.", notDeleted.join(", "));
 }
 
 /** The user's text for a restore or undo that did not complete. */
@@ -432,8 +456,18 @@ interface PendingTweakKeep {
   queuedId?: string;
 }
 
-/** A prompt core composed for a design chat, sent as its own prompt and never merged or prefixed (PD-12, PD-13). */
-type HeldDesignPrompt = PendingMarkup | PendingTweakKeep;
+/** A prompt from a page that was not imported (Fix with agent's, or the page's send), from its acceptance until it commits or is dropped unsent. */
+interface PendingPagePrompt {
+  readonly kind: "page";
+  readonly action: "fix" | "send";
+  readonly title: string;
+  readonly text: string;
+  readonly target: string;
+  queuedId?: string;
+}
+
+/** A prompt core composed from a page, sent as its own prompt and never merged or prefixed (PD-12, PD-13, D94). */
+type HeldDesignPrompt = PendingMarkup | PendingTweakKeep | PendingPagePrompt;
 
 /** What the user is told of a cancel note a refused run never delivers. */
 function noteRefusedText(refusal: RunStartRefusal): LocalizedText {
@@ -444,6 +478,11 @@ function noteRefusedText(refusal: RunStartRefusal): LocalizedText {
 
 /** What the user is told when `pending` was refused or consumed before it reached the model. */
 function designNotSent(pending: HeldDesignPrompt): LocalizedText {
+  if (pending.kind === "page") {
+    return pending.action === "fix"
+      ? l("The errors of the artifact \"{0}\" were not sent to the agent.", pending.title)
+      : l("The message from the artifact \"{0}\" was not sent to the agent.", pending.title);
+  }
   return pending.kind === "markup"
     ? l("The markup {0} was not sent, and its files were not saved.", pending.feedbackId)
     : l("\"{0}\" was not sent, so the tweak was not kept.", pending.text);
@@ -451,6 +490,11 @@ function designNotSent(pending: HeldDesignPrompt): LocalizedText {
 
 /** What the user is told when a Stop, a new chat or a switch dropped `pending` before it reached the model. */
 function designStopped(pending: HeldDesignPrompt): LocalizedText {
+  if (pending.kind === "page") {
+    return pending.action === "fix"
+      ? l("The errors of the artifact \"{0}\" were not sent: the chat stopped before it could run.", pending.title)
+      : l("The message from the artifact \"{0}\" was not sent: the chat stopped before it could run.", pending.title);
+  }
   return pending.kind === "markup"
     ? l("The markup {0} was not sent: the chat stopped before it could run.", pending.feedbackId)
     : l("\"{0}\" was not sent: the chat stopped before it could run.", pending.text);
@@ -652,6 +696,8 @@ function localThemeHost(host: ThemeToolsHost | undefined): ThemeAgentHost | unde
 export class PiSession implements ChatSession {
   private readonly options: SessionOptions;
   private readonly cwd: string;
+  // why the project folder takes no checkpoints, decided once for the folder the chat runs in (docs/invariants.md "Checkpoints")
+  private readonly projectCheckpointsOff: "home-folder" | "state-folder" | undefined;
   private readonly adapter: PiStreamAdapter;
   /** Each live event's number, so a joining view drops the ones its snapshot already holds. */
   private readonly liveEventSeqs = new WeakMap<object, number>();
@@ -708,6 +754,10 @@ export class PiSession implements ChatSession {
   readonly worktree: SessionWorktree;
   /** The chat's design role or its own design link (PD-23); the one source of `designState`. */
   readonly design: SessionDesign;
+  readonly artifacts: SessionArtifacts;
+  private readonly artifactCheck: ArtifactCheckDeps;
+  // each live subagent and team session's artifact write watch, let go of with the session
+  private readonly nestedArtifactTracks = new Map<AgentSession, () => void>();
   private servedFiles: ChatServedFiles | undefined;
   private readonly servedPagesBinding: { dispose(): void } | undefined;
   private readonly designSettingSubscription: { dispose(): void };
@@ -782,6 +832,8 @@ export class PiSession implements ChatSession {
   private _budgetStopRequested = false;
   /** Set once dispose() begins, so a late hook callback draining during teardown emits nothing. */
   private _disposed = false;
+  private readonly lifetimeController = new AbortController();
+  readonly lifetime: AbortSignal = this.lifetimeController.signal;
   /** Set while `retireAgents` stops the turn of a session about to be replaced, so nothing extends that turn. */
   private retiringAgents = false;
   /** Set whenever an agent may have stopped unfinished since the last check, so the next prompt first
@@ -921,6 +973,8 @@ export class PiSession implements ChatSession {
   private readonly shellCancel = new ShellCancelStore();
   /** A desktop chat's GitHub and GitLab tools, for it and every agent it starts. */
   private readonly forgeTools: ForgeToolsPort | undefined;
+  // the access prompt each artifact waits on, so its tab shows one bar at a time
+  private readonly accessTurns = new Map<string, Promise<void>>();
   private readonly themeDraftSessions = new Set<string>();
   // the credential registrations of shell calls that left a job running, ended with the session job that kills those jobs
   private readonly backgroundShellCredentials = new Set<CredentialRegistration>();
@@ -939,6 +993,7 @@ export class PiSession implements ChatSession {
   constructor(options: SessionOptions) {
     this.options = options;
     this.cwd = options.cwd;
+    this.projectCheckpointsOff = options.projectScope ? options.projectCheckpointsOff : undefined;
     this.forgeTools = options.forgeTools?.(() => this.cwd);
     this.mcpScope = options.mcpScope;
     this.modelValue = options.model ?? DEFAULT_FALLBACK_MODEL;
@@ -962,7 +1017,11 @@ export class PiSession implements ChatSession {
       platform: options.platform,
       seed: options.design,
       session: () => this.runtime?.session,
-      emit: (message) => this.emit(message),
+      emit: (message) => {
+        this.emit(message);
+        // the Tools panel's groups follow the chat's design role, which each new design state may change
+        if (message.type === 'designState') this.emit({ type: 'toolStatus', data: this.getToolStatus() });
+      },
       deliveryState: (session, trigger) => this.designDeliveryState(session, trigger),
       deliver: (session, messages, run) => this.deliverDesignMessages(session, messages, run),
       sessionExists: async (sessionId) => (await resolvePiSessionFile(this.cwd, sessionId)) !== null,
@@ -972,6 +1031,25 @@ export class PiSession implements ChatSession {
       activatePlanMode: () => options.permissionHandler.activatePlanMode(),
       panelId: () => options.panelId,
     });
+    this.artifacts = new SessionArtifacts({
+      platform: options.platform,
+      cwd: () => this.cwd,
+      // the stored or forked session a restored panel opens counts before start() binds it, since main restores its tabs first
+      chatId: () => this.currentSessionId ?? undefined,
+      isDesignChat: () => this.design.isDesignChat(),
+      panelId: () => options.panelId,
+      emit: (message) => this.emit(message),
+      branch: () => this.runtime?.session.sessionManager.getBranch() ?? [],
+      chatTitle: () => this.runtime?.session.sessionManager.getSessionName(),
+      appendTurn: (sessionId, data) => this.persistArtifactTurn(sessionId, data),
+    });
+    this.artifactCheck = {
+      artifacts: this.artifacts,
+      host: () => options.platform.artifactPages,
+      panelId: () => options.panelId,
+      appendNote: (sessionId, note) => this.persistArtifactCheck(sessionId, note),
+      emit: (message) => this.emit(message),
+    };
     // ChatPanelProvider's tool-settings listener refreshes the tools; turning design mode on delivers what is still owed.
     this.designSettingSubscription = options.platform.settings.onDidChange(DESIGN_ENABLED_SETTING, () => {
       this.publishDesignState();
@@ -1181,6 +1259,15 @@ export class PiSession implements ChatSession {
         ...(this.options.platform.remote ? { browserRelay: this.options.platform.remote } : {}),
         browserServedFiles: this.browserServedFiles(),
         ...(this.forgeTools ? { forgeTools: this.forgeTools } : {}),
+        ...(this.options.platform.artifactPages ? {
+          artifactTools: {
+            artifacts: this.artifacts,
+            cwd: () => this.cwd,
+            host: () => this.options.platform.artifactPages,
+            panelId: () => this.options.panelId,
+            model: () => bound.session?.model,
+          },
+        } : {}),
         ...(this.options.themeTools ? {
           themeTools: {
             backend: this.themeBackend(this.options.themeTools),
@@ -1230,7 +1317,7 @@ export class PiSession implements ChatSession {
         sessionManager,
         model,
         excludeTools: [...PI_EXCLUDED_TOOLS],
-        customTools,
+        customTools: ownDefinitions(customTools),
         thinkingLevel: built ? this.resolveThinkingLevel(built.value, built.thinkingLevel) : this.resolveThinkingLevel(),
       });
       this.applyToolsAtRunStarts(result.session);
@@ -1384,10 +1471,12 @@ export class PiSession implements ChatSession {
     this.unpersistedImages.track(session);
     const run = trackRunLifecycle(session);
     this.runLifecycle = run;
+    const artifactsUnsubscribe = this.artifacts.track(session, run);
     this.watchWindDown(run);
     this.unsubscribe = () => {
       adapterUnsubscribe();
       designUnsubscribe();
+      artifactsUnsubscribe();
       storedUnsubscribe();
       this.unpersistedImages.untrack(session);
       this.endWindDownWatch();
@@ -1514,6 +1603,7 @@ export class PiSession implements ChatSession {
         const descriptor = this.mcpClientManager()?.getToolDescriptor(name);
         return descriptor ? { server: descriptor.serverName, tool: descriptor.rawToolName } : undefined;
       },
+      ownTool: (name) => ownedByDamocles(session, name),
       deferrableTools: () => this.deferrableToolsSnapshot(),
       startingRunSignal: () => this.startingSendSignal(),
       mcpResourceReach: (server) => this.mcpResourceReach(server),
@@ -1522,10 +1612,12 @@ export class PiSession implements ChatSession {
       shellCancel: this.shellCancel.forContext(this.noteDeliveryForMain(() => session)),
       worktreeIsolation: () => this.worktreeIsolation(),
       designScope: () => this.design.scope(),
+      artifactScope: () => this.artifacts.scope(),
       machine: this.chatMachine(),
       browserFiles: this.browserServedFiles(),
       ...(this.forgeTools ? { forgeTools: this.forgeTools } : {}),
       designPrompt: () => this.design.promptInputs(),
+      artifactsPrompt: (branch) => this.artifacts.promptInputs(branch),
       ...(described && subagents ? { agentTypes: () => ({ described, live: subagents.getSpawnableAgents() }) } : {}),
       themeSourceRefusal: (source) => themeSourceRefusal(source, this.themeSourceReach()),
     };
@@ -1585,8 +1677,8 @@ export class PiSession implements ChatSession {
 
     // Registered before the first turn's message_start. A rebind onto the same session keeps its driver,
     // whose pending turn and queued records belong to that session. `hydrate` re-surfaces the checkpoints
-    // already in a resumed/forked tree so they are immediately rewindable. A chat with no project folder
-    // has no service: its baseline would snapshot the whole home folder (docs/invariants.md, "Checkpoints").
+    // already in a resumed/forked tree so they are immediately rewindable. A chat with no project folder, a
+    // home-wide one or one in a state folder has no service (`checkpointsOff`, docs/invariants.md "Checkpoints").
     if (this.fileCheckpoints) {
       let checkpointService = this.checkpointService;
       if (checkpointService?.sessionId !== sessionId) {
@@ -2110,7 +2202,7 @@ export class PiSession implements ChatSession {
     if (this.design.role()) await this.design.readLink();
     const session = this.runtime?.session;
     if (!session) {
-      this.emit({ type: "error", message: l("Failed to initialize pi session") });
+      this.emit({ type: "error", message: l("Failed to initialize the chat") });
       return "unsent";
     }
     if (this.sendOvertaken(outgoing, session)) return "withdrawn";
@@ -3574,7 +3666,7 @@ export class PiSession implements ChatSession {
       if (this.design.role()) await this.design.readLink();
       const session = this.runtime?.session;
       if (!session) {
-        this.emit({ type: "error", message: l("Failed to initialize pi session") });
+        this.emit({ type: "error", message: l("Failed to initialize the chat") });
         return;
       }
       if (!this.sendsTo(session, target)) {
@@ -4003,6 +4095,7 @@ export class PiSession implements ChatSession {
     this.returnQueue(this.runtime?.session, true);
     this.stopSends(true);
     this._disposed = true;
+    this.lifetimeController.abort();
     // Before any await, so no queued switch binds a session on the runtime this tears down.
     for (const queued of this.queuedSwitches) queued.cancelled = true;
     this.stopUnwantedStartRead();
@@ -5168,6 +5261,11 @@ export class PiSession implements ChatSession {
       const data: TerminalAttachmentsData = { userEntryId: entry.id, count, ...(images > 0 ? { images } : {}) };
       record("terminal attachments", () => session.sessionManager.appendCustomEntry(DAMOCLES_TERMINAL_ATTACHMENTS_ENTRY, data));
     }
+    const artifactIds = (broadcast.terminalAttachments ?? []).flatMap((info) => (info.kind === "artifact" ? [info.artifactId] : []));
+    if (artifactIds.length > 0) {
+      const data: ArtifactAttachedData = { userEntryId: entry.id, artifactIds };
+      record("attached artifacts", () => session.sessionManager.appendCustomEntry(ARTIFACT_ATTACHED_ENTRY, data));
+    }
     if (typed && storedTypedText(entry.text, 0).trim() !== typed) {
       record("original input", () => session.sessionManager.appendCustomEntry(DAMOCLES_ORIGINAL_INPUT_ENTRY, { userEntryId: entry.id, original: typed }));
     }
@@ -5280,7 +5378,7 @@ export class PiSession implements ChatSession {
   /** The eligible tools ToolSearch may load right now. */
   private deferrableNow(): Set<string> {
     const deps = this.toolStatusDeps();
-    return new Set(loadableToolNames(deferredToolNames(fullActiveToolNamesFrom(deps), mcpDeferrableNames(deps)), userScopeReach(), deps.designRole));
+    return new Set(loadableToolNames(deferredToolNames(fullActiveToolNamesFrom(deps), mcpDeferrableNames(deps), deps.designRole), userScopeReach(), deps.designRole));
   }
 
   /** A newly bound conversation starts from the loadout its transcript recorded, the record pi restores a resumed session from. */
@@ -5316,6 +5414,8 @@ export class PiSession implements ChatSession {
       disabled: this.disabledToolSet(),
       ...(this.options.platform.remote ? { hostSettings: this.options.platform.settings } : {}),
       designEnabled: this.design.enabled(),
+      artifactsAvailable: this.options.platform.artifactPages !== undefined,
+      artifactsEnabled: this.artifacts.enabled(),
       designRole: this.design.isDesignChat(),
       ruleSet: this.design.ruleSet(),
     };
@@ -5363,7 +5463,7 @@ export class PiSession implements ChatSession {
     const deps = this.toolStatusDeps();
     const eligible = fullActiveToolNamesFrom(deps);
     // a tool whose user-scope service this core cannot reach stays eligible and deferred, but off the menu
-    const names = loadableToolNames(deferredToolNames(eligible, mcpDeferrableNames(deps)), userScopeReach(), deps.designRole);
+    const names = loadableToolNames(deferredToolNames(eligible, mcpDeferrableNames(deps), deps.designRole), userScopeReach(), deps.designRole);
     const pendingMcpServers = (this.mcpClientManager()?.getServerStatuses() ?? [])
       .filter((status) => status.enabled && status.status !== 'connected')
       .map((status) => status.name);
@@ -5668,7 +5768,7 @@ export class PiSession implements ChatSession {
     const served = this.options.platform.browserServedFiles;
     this.servedFiles ??= new ChatServedFiles({
       roots: () => {
-        const designs = [this.design.role(), this.design.ownLink()].flatMap((own) => (own ? [{ designId: own.designId, folder: own.folder }] : []));
+        const designs = [this.design.role(), ...this.design.ownLinks()].flatMap((own) => (own ? [{ designId: own.designId, folder: own.folder }] : []));
         return { ...(this.options.projectScope ? { project: this.cwd } : {}), designs };
       },
       ...(chat && served ? { serve: (file: ServedFile, root: string) => served.url(chat, file, root) } : {}),
@@ -5729,10 +5829,13 @@ export class PiSession implements ChatSession {
       createSession: async (opts) => {
         const session = this.pinRunStarts(await folder.createSubagentSession(opts));
         this.unpersistedImages.track(session);
+        this.nestedArtifactTracks.set(session, this.artifacts.trackNested(session));
         return session;
       },
       forgetSession: (session) => {
         this.unpersistedImages.untrack(session);
+        this.nestedArtifactTracks.get(session)?.();
+        this.nestedArtifactTracks.delete(session);
         folder.forgetSubagentSession(session);
       },
     };
@@ -5751,6 +5854,7 @@ export class PiSession implements ChatSession {
       ...this.checkpointBaselineField(),
       worktreeIsolation: () => this.worktreeIsolation(),
       designScope: () => this.design.scope(),
+      artifactScope: () => this.artifacts.scope(),
       machine: this.chatMachine(),
       browserFiles: this.browserServedFiles(),
       nestedDesign: () => this.nestedDesignGrant(),
@@ -5835,8 +5939,8 @@ export class PiSession implements ChatSession {
       this.emit({
         type: "notification",
         message: data.kind === "team"
-          ? l("Could not record a team in the session file; its card will not be restored after a reload.")
-          : l("Could not record a subagent in the session file. After a reload its card will not be restored, and the model will not receive a result it has not received by then."),
+          ? l("Could not record a team in the chat file; its card will not be restored after a reload.")
+          : l("Could not record a subagent in the chat file. After a reload its card will not be restored, and the model will not receive a result it has not received by then."),
         notificationType: "warning",
       });
     }
@@ -5844,17 +5948,30 @@ export class PiSession implements ChatSession {
 
   /**
    * Pre-settlement coordinator: the "keep the run going" mechanisms compose here, at most one draft per boundary. The
-   * background keep-alive runs first, then the design draft (an owed result or brief, PD-27), then the plan-mode hold; pi
-   * re-enters this boundary after each continuation round, where the earlier ones have nothing left and the next gets its
-   * chance. A version pause owed (PD-29) adds no plan-mode hold, so the run settles and its card and prompt land after.
-   * Returns the entry to append, or undefined to let the run settle.
+   * background keep-alive runs first, then the design draft (an owed result or brief, PD-27), then the plan-mode hold, then the
+   * artifact check; pi re-enters this boundary after each continuation round, where the earlier ones have nothing left and the
+   * next gets its chance. A version pause owed (PD-29) adds no plan-mode hold and no check, so the run settles and its card and
+   * prompt land after. Returns the entry to append, or undefined to let the run settle.
    */
   private async onBeforeSettle(event: AgentBeforeSettleEvent): Promise<CustomMessageEntryDraft | undefined> {
     if (!this.runtime?.session || this.stopRequested()) return undefined;
     const draft = (await this.tryBackgroundKeepAlive()) ?? (await this.designSettleDraft());
     // A version pause lets the run settle: its prompt decides how the next run starts (PD-29).
     const session = this.runtime?.session;
-    return draft ?? (session && this.design.pauseOwed(session) ? undefined : this.tryPlanModeHold(event));
+    if (draft || (session && this.design.pauseOwed(session))) return draft;
+    return this.tryPlanModeHold(event) ?? (session ? await this.tryArtifactCheck(event, session) : undefined);
+  }
+
+  /**
+   * The end-of-turn check of the artifact pages this run changed (docs/artifacts.md), only at a boundary no earlier draft took:
+   * a failed check is the boundary's draft, a clean or skipped one a hidden entry, and pages left over wait for the next boundary.
+   */
+  private async tryArtifactCheck(event: AgentBeforeSettleEvent, session: AgentSession): Promise<CustomMessageEntryDraft | undefined> {
+    if (event.outcome !== "completed" || this.stopRequested()) return undefined;
+    // The user's queued message continues the run, and the check waits for the boundary after it.
+    if (session.agent.peekQueuedMessages().length > 0) return undefined;
+    const draft = await artifactCheckDraft(this.artifactCheck, session.sessionId, this.pinStop.signal);
+    return draft && !this.stopRequested() && this.runtime?.session === session ? draft : undefined;
   }
 
   /**
@@ -6228,6 +6345,21 @@ export class PiSession implements ChatSession {
     }
   }
 
+  /** A run's artifact entry, recorded after the run's versions; same liveness rule as `persistCheckpointRecord`. */
+  private persistArtifactTurn(sessionId: string, data: ArtifactTurnData): boolean {
+    const session = this.runtime?.session;
+    if (!session || session.sessionId !== sessionId || this.lostLeases.has(sessionId)) return false;
+    session.sessionManager.appendCustomEntry(ARTIFACT_TURN_ENTRY, data);
+    return true;
+  }
+
+  /** A clean or skipped artifact check's hidden entry, under `persistArtifactTurn`'s rule; its id, else undefined. */
+  private persistArtifactCheck(sessionId: string, note: ArtifactCheckNote): string | undefined {
+    const session = this.runtime?.session;
+    if (!session || session.sessionId !== sessionId || this.lostLeases.has(sessionId)) return undefined;
+    return session.sessionManager.appendCustomEntry(ARTIFACT_CHECK_ENTRY, note);
+  }
+
   /**
    * Append a checkpoint record minted in the background. Only while this panel still holds `sessionId` as
    * its live session: a delete, switch, lost lease or dispose first moves the runtime off it, so a late
@@ -6254,9 +6386,15 @@ export class PiSession implements ChatSession {
     };
   }
 
-  /** A design chat checkpoints its design folder only, never the project, under a home-target parent too (PD-39). */
   get fileCheckpoints(): boolean {
-    return this.options.projectScope || this.design.role() !== undefined;
+    return this.checkpointsOff === undefined;
+  }
+
+  /** A design chat checkpoints its design folder only, never the project, under a home-target parent too (PD-39). */
+  get checkpointsOff(): CheckpointsOffReason | undefined {
+    if (this.design.role() !== undefined) return undefined;
+    if (!this.options.projectScope) return "no-project";
+    return this.projectCheckpointsOff;
   }
 
   /** The folder this chat's checkpoints capture: its design folder in a design chat, else its working folder. */
@@ -6327,8 +6465,9 @@ export class PiSession implements ChatSession {
 
       let preRewind: PreRewindRecord | null = null;
       if (needsFileRewind) {
-        if (!this.fileCheckpoints) {
-          this.emit({ type: "rewindError", message: noProjectRewindMessage() });
+        const off = this.checkpointsOff;
+        if (off !== undefined) {
+          this.emit({ type: "rewindError", message: checkpointsOffRewindMessage(off) });
           return;
         }
         if (!entry) {
@@ -6356,6 +6495,8 @@ export class PiSession implements ChatSession {
           return;
         }
         preRewind = result.preRewind;
+        if (result.linksLeft) this.emit({ type: "notification", message: linksLeftMessage(result.linksLeft), notificationType: "warning" });
+        if (result.notDeleted) this.emit({ type: "notification", message: notDeletedMessage(result.notDeleted), notificationType: "warning" });
         // decisions.md is core's, from the branch, which a files-only rewind keeps.
         if (role && option === "code-only") this.design.refresh({ filesRestored: true });
         if (role) this.design.previewFilesRestored();
@@ -6369,7 +6510,7 @@ export class PiSession implements ChatSession {
         // `forkAtUuid: null` (fresh panel, no branched file). A compaction entry always has a parent, so
         // it never hits the root case anyway.
         if (!sm.getEntry(userMessageId)) {
-          this.emit({ type: "rewindError", message: l("This rewind point can't be resolved. The session may have changed.") });
+          this.emit({ type: "rewindError", message: l("This rewind point can't be resolved. The chat may have changed.") });
           return;
         }
         // A main chat's rewind carries its design to the new chat (D70); its plain fork makes its own (PD-37).
@@ -6404,8 +6545,9 @@ export class PiSession implements ChatSession {
     const session = await this.sessionForRewind();
     if (!session) return;
     try {
-      if (!this.fileCheckpoints) {
-        this.emit({ type: "rewindError", message: noProjectRewindMessage() });
+      const off = this.checkpointsOff;
+      if (off !== undefined) {
+        this.emit({ type: "rewindError", message: checkpointsOffRewindMessage(off) });
         return;
       }
       const sm = session.sessionManager;
@@ -6419,6 +6561,8 @@ export class PiSession implements ChatSession {
         ? await this.design.restoring(() => service.restorePreRewind(record, sm, AbortSignal.timeout(RESTORE_WAIT_MS)))
         : { ok: false, reason: "service-unavailable", preRewind: null };
       this.emit(result.ok ? { type: "rewindUndone" } : { type: "rewindError", message: restoreErrorMessage(result) });
+      if (result.ok && result.linksLeft) this.emit({ type: "notification", message: linksLeftMessage(result.linksLeft), notificationType: "warning" });
+      if (result.ok && result.notDeleted) this.emit({ type: "notification", message: notDeletedMessage(result.notDeleted), notificationType: "warning" });
       // decisions.md is core's, from the branch, which an undo keeps.
       if (result.ok && this.design.role()) {
         this.design.refresh({ filesRestored: true });
@@ -6439,13 +6583,13 @@ export class PiSession implements ChatSession {
     try {
       await this.ensureStarted();
     } catch (err) {
-      this.emit({ type: "rewindError", message: l("Failed to start the session: {0}", errorTextOf(err)) });
+      this.emit({ type: "rewindError", message: l("Failed to start the chat: {0}", errorTextOf(err)) });
       return null;
     }
     if (this.design.role()) await this.design.readLink();
     const session = this.runtime?.session ?? null;
     if (!session) {
-      this.emit({ type: "rewindError", message: l("No active session to rewind.") });
+      this.emit({ type: "rewindError", message: l("No active chat to rewind.") });
       return null;
     }
     const readOnly = this.readOnlyRefusal();
@@ -6507,6 +6651,28 @@ export class PiSession implements ChatSession {
       message: l("Some subagent or team history could not be copied into the fork; those cards may be incomplete and cannot be resumed there."),
       notificationType: "warning",
     });
+  }
+
+  /**
+   * Copy the chat's own artifacts the fork's branch knows into the fork's folder and record the copies in its branched file, so the
+   * fork's entries name its copies. Never throws; a copy that failed is told.
+   */
+  private async copyArtifactsToFork(pi: PiCodingAgentModule, sourceSm: AgentSession["sessionManager"], forkLeafId: string, branchedPath: string, forkSessionId: string): Promise<void> {
+    let complete: boolean;
+    try {
+      const copies = await this.artifacts.copyToFork(sourceSm.getBranch(forkLeafId), forkSessionId);
+      complete = copies.failed.length === 0;
+      if (copies.copied.length > 0) {
+        const data: ArtifactsForkedData = { fromChatId: copies.fromChatId, names: copies.copied };
+        const childSm = await pi.SessionManager.openAsync(branchedPath, path.dirname(branchedPath), this.cwd);
+        childSm.appendCustomEntry(ARTIFACTS_FORKED_ENTRY, data);
+      }
+    } catch (err) {
+      log("[PiSession] copying artifacts into the fork %s failed: %O", forkSessionId, err);
+      complete = false;
+    }
+    if (complete) return;
+    this.emit({ type: "notification", message: l("Some artifacts could not be copied into the fork, so it does not have them."), notificationType: "warning" });
   }
 
   /**
@@ -6592,6 +6758,7 @@ export class PiSession implements ChatSession {
             }
           }
           await this.copyAgentDataToFork(pi, liveSm, parentId, piBranchedSessionId, path.dirname(branchedPath));
+          await this.copyArtifactsToFork(pi, liveSm, parentId, branchedPath, piBranchedSessionId);
           try {
             await this.options.memoryService?.copySessionInjections(
               liveSm.getSessionId(),
@@ -6845,6 +7012,7 @@ export class PiSession implements ChatSession {
         skillFileReadTool,
         earlierModels: earlierModelRuns(session.sessionManager.getBranch(), env.model),
         ...this.design.promptInputs(),
+        ...await this.artifacts.promptInputs(session.sessionManager.getBranch()).then((artifacts) => (artifacts ? { artifacts } : {})),
       });
     } catch (err) {
       log("[PiSession] buildEffectiveSystemPrompt failed: %O", err);
@@ -7099,6 +7267,7 @@ export class PiSession implements ChatSession {
         shellCancel: this.shellCancel.forContext(this.noteDeliveryForTeamAgent(agent)),
         worktreeIsolation: () => this.worktreeIsolation(),
         designScope: () => this.design.scope(),
+        artifactScope: () => this.artifacts.scope(),
         machine: this.chatMachine(),
         browserFiles: this.browserServedFiles(),
         ...(this.forgeTools ? { forgeTools: this.forgeTools } : {}),
@@ -7167,6 +7336,7 @@ export class PiSession implements ChatSession {
       ...IMAGE_PI_TOOL_NAMES,
       ...DESIGN_PI_TOOL_NAMES,
       ...THEME_PI_TOOL_NAMES,
+      ...ARTIFACT_TOOLS,
     ]);
     return this.fullActiveToolNames().filter((name) => !exclude.has(name) && !isNestedMcpName(name));
   }
@@ -7603,7 +7773,6 @@ export class PiSession implements ChatSession {
       enabled: () => this.design.enabled(),
       designChat: () => this.design.role() !== undefined,
       sessionId: () => session()?.sessionId ?? "",
-      firstMessage: () => this.firstMessageForPlan(),
       branch: () => chat.branch(),
       ruleSet: () => this.design.hostRuleSet().id,
       appendLink: (link) => {
@@ -7675,6 +7844,7 @@ export class PiSession implements ChatSession {
       openPreview: (designId, relPath) => this.design.openPreview(designId, relPath),
       webToolsEnabled: () => isWebSearchEnabled(),
       webHostFilter: () => this.options.permissionHandler.webHostFilter(),
+      importArtifactAsset: (request, read) => this.artifacts.importAsset(request, read),
     };
     const questionDecisions: QuestionDecisions = {
       record: async (questions, answers, signal, annotations) => {
@@ -7899,6 +8069,176 @@ export class PiSession implements ChatSession {
   }
 
   /**
+   * Fix with agent from a tab of this chat (docs/artifacts.md "Fix with agent"): the lines bounded and made visible again, the
+   * artifact resolved and checked; a page that was not imported sends them as its own user prompt through the busy-chat path
+   * (D94), never steer-prefixed, and an imported page's go to the composer, under their first line, for the user to send.
+   */
+  async fixArtifactWithAgent(artifactId: string, lines: readonly string[]): Promise<ArtifactFixAnswer | { readonly composer: string }> {
+    const shown = lines.slice(0, MAX_CONSOLE_ERRORS).map((line) => boundedVisible(line, MAX_CONSOLE_LINE_CHARS));
+    const page = await this.artifacts.fixTarget(artifactId);
+    if (!page) return { refused: l("This chat cannot open that artifact.") };
+    if (page.composerOnly) return { composer: importedFixText(page.title, shown) };
+    await this.ensureStarted();
+    const session = this.runtime?.session;
+    if (!session) return { refused: l("This chat is not running, so the errors were not sent.") };
+    log("[PiSession] Fix with agent sends %d lines of artifact %s", shown.length, artifactId);
+    this.queueDesignPrompt(session, { kind: "page", action: "fix", title: page.title, text: fixPromptText(artifactId, page.title, shown), target: session.sessionId });
+    return { sent: "prompt" };
+  }
+
+  /**
+   * A page's send to chat for a page that was not imported (docs/artifacts.md "Page actions"): `text`, framed by core with
+   * its artifact, goes as its own user prompt through the busy-chat path, never steer-prefixed or merged. False, queueing nothing,
+   * when no run may start on the chat (`runStartRefusal`).
+   */
+  async queuePagePrompt(title: string, text: string): Promise<boolean> {
+    await this.ensureStarted();
+    const session = this.runtime?.session;
+    if (!session || this.runStartRefusal(true, "send") !== undefined) return false;
+    this.queueDesignPrompt(session, { kind: "page", action: "send", title, text, target: session.sessionId });
+    return true;
+  }
+
+  /**
+   * A page's model call (docs/artifacts.md "Page actions"): refused while no run may start, then meta.json's grant or the user's
+   * answer to the access prompt main shows in the tab, then a tool-less run on the chat's model that the chat's budget and the
+   * ledger count. Throws for an artifact the chat may not open, and rejects once `signal` aborted.
+   */
+  async artifactModelCall(artifactId: string, request: ArtifactModelRequest, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<ArtifactModelAnswer> {
+    const page = await this.artifacts.fixTarget(artifactId);
+    if (!page) throw new Error(`The chat may not open artifact ${artifactId}`);
+    await this.ensureStarted();
+    const access: ArtifactAccess = { kind: "model" };
+    return pageModelCall({
+      refused: () => this.runStartRefusal(true, "send") !== undefined,
+      granted: async () => (await this.artifacts.access(artifactId)).grants.some((grant) => sameAccess(grant, access)),
+      ask: (askSignal) => this.inAccessTurn(artifactId, () => this.askArtifactAccess({ artifactId, title: page.title, access }, announce, askSignal)),
+      run: (call, runSignal) => this.runPageModel(call, runSignal),
+    }, artifactId, request, signal);
+  }
+
+  /**
+   * A page's call of a read-only tool (docs/artifacts.md "Live data"): the tool qualifies, its input fits its schema, the settings
+   * rules as the gate reads them, then meta.json's grant or the user's answer, then the chat's own forge port or MCP client. No
+   * hook runs. Throws for an artifact the chat may not open, and rejects once `signal` aborted.
+   */
+  async artifactToolCall(artifactId: string, callId: string, name: string, input: string, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<ArtifactToolAnswer> {
+    const page = await this.artifacts.fixTarget(artifactId);
+    if (!page) throw new Error(`The chat may not open artifact ${artifactId}`);
+    await this.ensureStarted();
+    const granted = async (access: ArtifactToolAccess): Promise<boolean> => (await this.artifacts.access(artifactId)).grants.some((grant) => sameAccess(grant, access));
+    return pageToolCall({
+      eligible: (tool) => this.fullActiveToolNames().includes(tool),
+      designChat: () => this.design.isDesignChat(),
+      forge: this.forgeTools,
+      mcp: this.mcpClientManager(),
+      unreachable: (tool) => userScopeRefusal(tool),
+      verdict: (call) => pageToolVerdict(this.options.permissionHandler, call),
+      // read again in the turn, since the ask before it may have stored the grant
+      access: (ask, askSignal) => this.inAccessTurn(artifactId, async () =>
+        (ask.everyCall !== true && (await granted(ask.access))) || this.askArtifactAccess({ artifactId, title: page.title, ...ask }, announce, askSignal)),
+    }, { artifactId, callId, name, input }, signal);
+  }
+
+  /** One access prompt per artifact at a time, since its tab shows one bar: `work` runs after the asks before it settled. */
+  private inAccessTurn<T>(artifactId: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.accessTurns.get(artifactId) ?? Promise.resolve()).then(work);
+    const settled = run.then(() => undefined, () => undefined);
+    this.accessTurns.set(artifactId, settled);
+    void settled.then(() => {
+      if (this.accessTurns.get(artifactId) === settled) this.accessTurns.delete(artifactId);
+    });
+    return run;
+  }
+
+  /**
+   * The access prompt's answer: an Allow stored in meta.json first (none under a settings ask rule, `everyCall`), then the answer
+   * noted in the chat, and only then main told the prompt closed, since main reads the grants when told; a failed write still
+   * closes it. Rejects when no answer came.
+   */
+  private async askArtifactAccess(ask: ArtifactAccessAsk, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<boolean> {
+    const answer = await this.options.permissionHandler.requestArtifactAccess(ask, announce, signal);
+    if (answer === undefined) {
+      signal.throwIfAborted();
+      throw new Error("The chat closed the access prompt before the user answered");
+    }
+    try {
+      signal.throwIfAborted();
+      if (answer.allowed && ask.everyCall !== true) await this.artifacts.grantAccess(ask.artifactId, ask.access);
+      this.recordArtifactAccess({ artifactId: ask.artifactId, title: ask.title, access: ask.access, allowed: answer.allowed });
+    } finally {
+      answer.closed();
+    }
+    return answer.allowed;
+  }
+
+  /** The answer's hidden entry in the chat's live session, under `persistArtifactTurn`'s rule, and its note in the transcript. */
+  private recordArtifactAccess(note: ArtifactAccessNote): void {
+    const session = this.runtime?.session;
+    if (!session || this.lostLeases.has(session.sessionId)) {
+      log("[PiSession] the access answer for artifact %s was not noted: the chat holds no live session", note.artifactId);
+      return;
+    }
+    const entryId = session.sessionManager.appendCustomEntry(ARTIFACT_ACCESS_ENTRY, artifactAccessEntryData(note));
+    this.emit({ type: "artifactAccess", entryId, note });
+  }
+
+  /**
+   * A page's call on an in-memory, tool-less pi session on the chat's model, as `/btw` runs, with none of the conversation: the
+   * page's system text, its prompt taken as written (no command or template), output capped by the model's `maxTokens`. Each
+   * reply bills once: a ledger line and the chat's external cost. Undefined when the model could not run or failed.
+   */
+  private async runPageModel(call: PageModelCall, signal: AbortSignal): Promise<string | undefined> {
+    const piRuntime = PiRuntime.get();
+    const modelRuntime = piRuntime.modelLookup;
+    const folder = this.folder;
+    if (!modelRuntime || !folder) return undefined;
+    const resolution = resolvePiModel(this.modelValue, modelRuntime, piRuntime.getOpenAIAuthStatus(), this.preferOpenAIApiKey());
+    if (!resolution.model || !resolution.authed) return undefined;
+    // pi asks a provider for `maxTokens` (thinking included) from the model it runs, never more
+    const model = { ...resolution.model, maxTokens: resolution.model.maxTokens > 0 ? Math.min(resolution.model.maxTokens, call.maxTokens) : call.maxTokens };
+    const systemPrompt = pageSystemPrompt(call.system);
+    const session = this.pinRunStarts(await folder.createSubagentSession({
+      cwd: this.cwd,
+      systemPrompt,
+      model,
+      thinkingLevel: "off",
+      tools: [],
+      customTools: [],
+      excludeTools: [],
+      // a forced prompt has no sections, so neither pi's preamble nor the chat's folder (its cwd section) reaches the page's call
+      extensionFactory: (pi) => { pi.on("before_agent_start", () => ({ systemPrompt })); },
+      store: { kind: "memory" },
+    }));
+    const sessionId = this.runtime?.session.sessionId;
+    const attribution = { cwd: this.cwd, ...(sessionId !== undefined ? { sessionId } : {}) };
+    // pi's getLastAssistantText trims, and the page gets its reply whole
+    let reply: string | undefined;
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type !== "message_end" || event.message.role !== "assistant") return;
+      const credentialSource = credentialSourceOf(this.options.platform.remote, event.message.provider);
+      appendSubCallUsage(event.message, "artifact-model", credentialSource ? { ...attribution, credentialSource } : attribution);
+      this.adapter.addExternalCost(event.message.usage.cost.total);
+      const failed = event.message.stopReason === "error" || event.message.stopReason === "aborted";
+      reply = failed ? undefined : event.message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+    });
+    const abort = (): void => {
+      session.abort().catch((err: unknown) => log("[PiSession] aborting a page's model call failed: %O", err));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      if (signal.aborted) return undefined;
+      // pi's abort reaches only a started run, so a cancel during the prompt's preparation refuses the run as it starts
+      await this.pinned(() => session.prompt(call.prompt, { expandPromptTemplates: false, source: "extension", preflightResult: (disposition) => { if (disposition === "started") signal.throwIfAborted(); } }));
+      return reply;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      unsubscribe();
+      folder.forgetSubagentSession(session);
+    }
+  }
+
+  /**
    * A tweak the user kept in the preview (PD-13): checked against the chat's latest DeclareTweaks and sent as its own user prompt,
    * "Keep: <label> → <token>", delivered like a markup while the chat is busy. Its `damocles-design-tweak-kept` entry is appended
    * when the prompt commits and its control is still unlocked; only the designer's RecordDecision makes it a decision.
@@ -8077,6 +8417,8 @@ export class PiSession implements ChatSession {
 
   /** The entry of design prompt `pending` committed as `userEntryId`: a markup's files, or a Keep's kept entry while its control is unlocked. */
   private designPromptCommitted(session: AgentSession, userEntryId: string, pending: HeldDesignPrompt): void {
+    // a page's prompt records nothing beyond its user message
+    if (pending.kind === "page") return;
     try {
       if (pending.kind === "markup") this.markupCommitted(session, userEntryId, pending.feedbackId);
       else this.tweakKeptCommitted(session, userEntryId, pending.kept);
@@ -8123,7 +8465,7 @@ export class PiSession implements ChatSession {
     const correlationId = `corr-${randomUUID()}`;
     const broadcast: UserBroadcast = pending.kind === "markup"
       ? { content: pending.text, contentBlocks: pending.content, designMarkup: { feedbackId: pending.feedbackId, markup: designMarkupView(pending.markup) } }
-      : { content: pending.text, designTweakKept: pending.kept };
+      : pending.kind === "tweak" ? { content: pending.text, designTweakKept: pending.kept } : { content: pending.text };
     const ticket = this.beginSend(correlationId, broadcast, () => undefined);
     if (!ticket) return false;
     if (pending.queuedId !== undefined) this.emit({ type: "queueCancelled", messageId: pending.queuedId, sentAs: correlationId });

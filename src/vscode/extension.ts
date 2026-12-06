@@ -8,6 +8,7 @@ import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from "..
 import { createWalkHost, installWalkHost, startWalkChild, type WalkHost } from "../core/search-walk";
 import { createThreadDiffService, installDiffService } from "../core/diff";
 import { disposeLinkIndex } from "../core/link-index";
+import { followCredentialFoldersAtStart } from "../core/control-files";
 import { createVsCodePlatform } from "./platform";
 import { wrapBrowserPanel, wrapChatPanel } from "./panels/webview-hosts";
 import { CompassViews } from "./compass/compass-views";
@@ -81,6 +82,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   installLogSink(outputChannel);
   context.subscriptions.push(outputChannel);
   log("Damocles extension activating...");
+  void followCredentialFoldersAtStart().catch((err: unknown) => log(`[link-index] the credential folders' tables could not start: ${err instanceof Error ? err.message : String(err)}`));
   if (platform.settings.get<boolean>("damocles.debug")) {
     showLog(true);
   }

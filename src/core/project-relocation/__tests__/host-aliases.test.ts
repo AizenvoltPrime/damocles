@@ -68,7 +68,7 @@ describe('host aliases in the relocation journal', () => {
 
   it('keeps the host aliases through a relocation record write', async () => {
     await store.addHostAlias({ hostId: 'h', from: '/a', to: '/b' });
-    await store.add((seq) => ({ id: 'r1', seq, requestedBy: 'desktop', mode: 'locate', folders: [{ kind: 'project', from: path.join(dir, 'old'), to: path.join(dir, 'new') }], chats: 0, state: 'coreDone', steps: { checkpoints: { state: 'done' }, sessions: { state: 'done' }, worktrees: { state: 'done' }, repair: { state: 'done' }, memory: { state: 'done' }, compass: { state: 'done' }, hostState: { state: 'done' } }, startedAt: 1, finishedAt: 2 }));
+    await store.add((seq) => ({ id: 'r1', seq, requestedBy: 'desktop', mode: 'locate', folders: [{ kind: 'project', from: path.join(dir, 'old'), to: path.join(dir, 'new') }], chats: 0, state: 'coreDone', steps: { checkpoints: { state: 'done' }, sessions: { state: 'done' }, artifacts: { state: 'done' }, worktrees: { state: 'done' }, repair: { state: 'done' }, memory: { state: 'done' }, compass: { state: 'done' }, hostState: { state: 'done' } }, startedAt: 1, finishedAt: 2 }));
     expect(written().hostAliases).toEqual([{ hostId: 'h', from: '/a', to: '/b', seq: 1 }]);
     expect(written().relocations).toHaveLength(1);
   });

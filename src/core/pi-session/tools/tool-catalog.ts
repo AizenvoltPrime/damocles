@@ -24,6 +24,7 @@ import { TEAM_TOOL_CATALOG, TEAM_MAIN_PI_TOOL_NAMES, TEAM_AGENT_PI_TOOL_NAMES } 
 import { IMAGE_TOOL_CATALOG } from './image-tool-specs';
 import { FORGE_TOOL_CATALOG } from './forge-tool-specs';
 import { THEME_TOOL_CATALOG } from './theme-tool-specs';
+import { ARTIFACT_TOOL_CATALOG } from '../../artifacts/tools/artifact-tool-specs';
 import { DESIGN_TOOL_CATALOG } from '../../design/tools/design-tool-specs';
 
 /**
@@ -57,7 +58,7 @@ const SUBAGENT_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: TOOL_STEER_SUBAGENT, label: 'SteerSubagent', description: 'Steer a running background subagent.', group: 'subagents', toggleable: true },
 ];
 
-/** The full ordered catalog: Core, Design, then the three module subsystems, then Web, Image, GitHub and GitLab, Theme, Subagents, and Team. */
+/** The full ordered catalog: Core, Design, then the three module subsystems, then Web, Image, GitHub and GitLab, Theme, Artifacts, Subagents, and Team. */
 export const FULL_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   ...CORE_TOOL_CATALOG,
   ...DESIGN_TOOL_CATALOG,
@@ -68,6 +69,7 @@ export const FULL_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   ...IMAGE_TOOL_CATALOG,
   ...FORGE_TOOL_CATALOG,
   ...THEME_TOOL_CATALOG,
+  ...ARTIFACT_TOOL_CATALOG,
   ...SUBAGENT_TOOL_CATALOG,
   ...TEAM_TOOL_CATALOG,
 ];

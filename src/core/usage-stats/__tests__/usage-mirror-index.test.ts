@@ -149,6 +149,23 @@ describe('the session mirror in the usage index', () => {
     expect(result.topSessions).toEqual([expect.objectContaining({ sessionId: 'remote-1', hostId: 'prod-1', missing: true })]);
   });
 
+  // scripts/migrate-design-folders.mjs deletes a mirror file naming an old design; the next connection copies the host's rewritten file in full.
+  for (const scanBetween of [true, false]) {
+    it(`counts a mirrored session once after its file is deleted and copied again in full, rewritten${scanBetween ? ', with a scan between' : ''}`, async () => {
+      const file = mirrorFile('prod-1', '2025_remote-1.jsonl');
+      const designLink = (designId: string): Line => ({ type: 'custom', customType: 'damocles.design-link', id: 'd1', parentId: null, timestamp: at(1), data: { designId } });
+      write(file, [header('remote-1', TARGET_CWD), designLink('old-design-1a2b3c4d'), assistant('r1', 2, 1.5), assistant('r2', 3, 0.25)]);
+      await scan();
+      const before = report().totals;
+      fs.rmSync(file);
+      if (scanBetween) await scan();
+      write(file, [header('remote-1', TARGET_CWD), designLink('remote-1.design'), assistant('r1', 2, 1.5), assistant('r2', 3, 0.25)]);
+      await scan();
+      expect(report().totals).toEqual(before);
+      expect(before).toMatchObject({ requests: 2, sessions: 1 });
+    });
+  }
+
   it('attributes a run on the host\'s own credential to that host, one row per host', async () => {
     write(mirrorFile('prod-1', '2025_s1.jsonl'), [header('s1', TARGET_CWD), credentialSource('c1', []), assistant('a1', 1, 3)]);
     write(mirrorFile('staging', '2025_s2.jsonl'), [header('s2', TARGET_CWD), credentialSource('c2', ['anthropic']), assistant('a2', 1, 1)]);

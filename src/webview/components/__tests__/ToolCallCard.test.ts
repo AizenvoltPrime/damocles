@@ -45,6 +45,13 @@ function headerPaths(wrapper: VueWrapper): string[] {
 
 beforeEach(() => setActivePinia(createPinia()));
 
+describe('a tool group\'s glyph', () => {
+  it('draws a Browser tool with the Tools panel\'s Browser glyph, apart from Web\'s globe', () => {
+    expect(headerPaths(card({ id: 't-b', name: 'BrowserClick', input: {}, status: 'completed' }))).toContain('mouse-pointer-click');
+    expect(headerPaths(card({ id: 't-w', name: 'WebFetch', input: {}, status: 'completed' }))).toContain('globe');
+  });
+});
+
 describe('a cancelled tool call', () => {
   const cancelled: ToolCall = {
     id: 't-1',

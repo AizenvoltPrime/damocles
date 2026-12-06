@@ -73,6 +73,7 @@ const {
   filteredItems: atMentionItems,
   isLoading: atMentionLoading,
   checkAndUpdateMention,
+  startMention,
   handleKeyDown: handleAtMentionKeyDown,
   selectItem: selectAtMentionItem,
   close: closeAtMention,
@@ -900,6 +901,19 @@ onUnmounted(() => {
           >{{ ideContextLabel }}</span>
         </button>
 
+        <button
+          type="button"
+          class="d-tool-btn size-7 min-w-7 rounded-full px-0"
+          :title="t('composer.mention')"
+          :aria-label="t('composer.mention')"
+          data-testid="composer-mention"
+          @click="startMention"
+        >
+          <AtSign
+            class="size-3.5"
+            aria-hidden="true"
+          />
+        </button>
         <button
           type="button"
           class="d-tool-btn size-7 min-w-7 rounded-full px-0"

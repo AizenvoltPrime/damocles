@@ -59,6 +59,8 @@ function deps(overrides: Partial<ToolStatusDeps>): ToolStatusDeps {
     mcpResourceExposure: null,
     disabled: new Set<string>(),
     designEnabled: false,
+    artifactsAvailable: false,
+    artifactsEnabled: true,
     designRole: false,
     ruleSet: designRuleSet({ designPreview: true }),
     ...overrides,
@@ -326,9 +328,9 @@ describe('buildToolStatus: switches the host\'s own settings file holds', () => 
   });
 
   it.each(Object.keys(TOOL_GROUP_SETTINGS) as SwitchableToolGroup[])('marks %s setOnHost exactly when its key reports a machineValue', (name) => {
-    const held = buildToolStatus(deps({ designEnabled: true, forgeAvailable: true, themeAvailable: true, hostSettings: hostFile({ [TOOL_GROUP_SETTINGS[name]]: true }) }));
+    const held = buildToolStatus(deps({ designEnabled: true, forgeAvailable: true, themeAvailable: true, artifactsAvailable: true, hostSettings: hostFile({ [TOOL_GROUP_SETTINGS[name]]: true }) }));
     expect(group(held, name).setOnHost).toBe(true);
-    expect(group(buildToolStatus(deps({ designEnabled: true, forgeAvailable: true, themeAvailable: true, hostSettings: hostFile({}) })), name)).not.toHaveProperty('setOnHost');
+    expect(group(buildToolStatus(deps({ designEnabled: true, forgeAvailable: true, themeAvailable: true, artifactsAvailable: true, hostSettings: hostFile({}) })), name)).not.toHaveProperty('setOnHost');
   });
 
   it('shows the GitHub and GitLab group only for a desktop chat, unavailable without an account, and makes its tools eligible only while switched on', () => {
@@ -445,6 +447,28 @@ describe('design tools in the active set (PD-15, PD-25)', () => {
       expect(names.filter((n) => DESIGN_PI_TOOL_NAMES.has(n))).toEqual(['Inventory', 'ExtractTokens', 'ImportAsset', 'RecordDecision', 'DesignCheck', 'FinishDesign', 'LoadDesignSkill', 'MapReference', 'RemoveDesignFile', ...own]);
       for (const gone of ['EnterPlanMode', 'ExitPlanMode', 'StartDesign', 'DesignParity', ...TEAM_MAIN_PI_TOOL_NAMES]) expect(names).not.toContain(gone);
     }
+  });
+
+  it('defers ImportAsset in a main chat with artifacts, in the artifacts group, and keeps it a design chat\'s own active tool', () => {
+    const main = deps({ artifactsAvailable: true });
+    expect(fullActiveToolNames(main)).toContain('ImportAsset');
+    expect(activeToolNamesWithDeferral(main, new Set())).not.toContain('ImportAsset');
+    expect(activeToolNamesWithDeferral(main, new Set(['ImportAsset']))).toContain('ImportAsset');
+    expect(fullActiveToolNames(deps({ artifactsAvailable: true, artifactsEnabled: false }))).not.toContain('ImportAsset');
+    const design = deps({ designEnabled: true, designRole: true, artifactsAvailable: true });
+    expect(activeToolNamesWithDeferral(design, new Set())).toContain('ImportAsset');
+    expect(loadableToolNames(deferredToolNames(fullActiveToolNames(design), [], true), { browser: true, forge: true, theme: true, relayedTool: () => true }, true)).not.toContain('ImportAsset');
+    expect(group(buildToolStatus(design), 'artifacts')).toEqual({ group: 'artifacts', enabled: true, available: false });
+    expect(group(buildToolStatus(main), 'artifacts')).toEqual({ group: 'artifacts', enabled: true, available: true });
+  });
+
+  it('lists ImportAsset in a main chat\'s Artifacts group, switched by artifacts, and in a design chat\'s Design group', () => {
+    const rows = (overrides: Partial<ToolStatusDeps>) => buildToolStatus(deps(overrides)).tools.filter((tool) => tool.name === 'ImportAsset');
+    expect(rows({ artifactsAvailable: true })).toEqual([expect.objectContaining({ group: 'artifacts', toggleable: true, enabled: true, description: expect.stringContaining('artifact') })]);
+    expect(rows({ artifactsAvailable: true, artifactsEnabled: false, designEnabled: true })).toEqual([expect.objectContaining({ group: 'artifacts', enabled: false })]);
+    expect(rows({ artifactsAvailable: true, disabled: new Set(['ImportAsset']) })).toEqual([expect.objectContaining({ group: 'artifacts', enabled: false })]);
+    expect(rows({ artifactsAvailable: false, designEnabled: true })).toEqual([]);
+    expect(rows({ designEnabled: true, designRole: true, artifactsAvailable: true, artifactsEnabled: false })).toEqual([expect.objectContaining({ group: 'design', enabled: true, description: expect.stringContaining('design') })]);
   });
 
   it('keeps a design chat\'s memory reads and drops its memory writes, which reach outside its folder', () => {

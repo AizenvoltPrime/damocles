@@ -449,7 +449,7 @@ describe('StorageManager: one list load at a time', () => {
   it("announces a design chat's newly finished version", async () => {
     vi.useFakeTimers();
     try {
-      const design = { designId: 'contacts-1a2b3c4d', parentSessionId: 'a-0' };
+      const design = { designId: 'contacts-1a2b3c4d.design', parentSessionId: 'a-0' };
       H.store.set(A.fsPath, [session('a-1', 100, { design })]);
       const { manager } = harness([A]);
       await manager.getStoredSessions();
@@ -471,7 +471,7 @@ describe('StorageManager: one list load at a time', () => {
 
   // A rewind takeover changes only link.json, so the old chat's row is read again by its panel (onSessionPersisted).
   it("marks a design chat superseded while its design's link.json names another chat, and announces the change", async () => {
-    const design = { designId: 'contacts-1a2b3c4d', parentSessionId: 'a-0' };
+    const design = { designId: 'contacts-1a2b3c4d.design', parentSessionId: 'a-0' };
     const stateDir = designStateDirOf(design.designId);
     const linkTo = (designSessionId: string, superseded: string[]) =>
       updateDesignLink(stateDir, () => ({ schemaVersion: 1, designId: design.designId, folder: '/d', title: 'Contacts', parentSessionId: 'a-0', designSessionId, superseded }));

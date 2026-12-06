@@ -27,7 +27,7 @@ Generated files are committed; rerun the generator after changing its input: `ge
 
 - `src/core` is host-neutral and never imports `vscode` or `electron`. `src/platform` holds the host interfaces, `src/vscode` the extension, `src/desktop` the Electron app (the only place `electron` may be imported, never in its renderers), `src/webview` the Vue UI, `src/shared` the contracts, `src/remote` the wire (Node built-ins only). Lint enforces the boundaries.
 - On desktop the engine runs in the "Damocles Core" utility process (`src/desktop/core-host`). Main reaches it only through `CoreClient` (`main/core-client.ts`); main's value imports from `src/core` and `src/desktop/workspace` are limited to `MAIN_CORE_IMPORTS` and `MAIN_WORKSPACE_IMPORTS` in `eslint.config.mjs`. The remote daemon (`src/desktop/daemon`), its terminal host (`src/desktop/terminal-host`) and the `damocles` CLI (`src/desktop/cli`) are electron-free.
-- `PiSession` (`src/core/chat-session.ts`) is the only producer of session messages (`ExtensionToWebviewMessage`, `src/shared/types/messages.ts`). Map pi events onto existing shapes in `pi-stream-adapter.ts`; add a message type only for a capability no shape can carry.
+- `PiSession` (`src/core/pi-session/pi-session.ts`) is the only producer of session messages (`ExtensionToWebviewMessage`, `src/shared/types/messages.ts`). Map pi events onto existing shapes in `pi-stream-adapter.ts`; add a message type only for a capability no shape can carry.
 - The repo is ESM; every esbuild bundle is CommonJS. `scripts/` run as type-stripped TypeScript: erasable syntax only, relative imports name the `.ts` file, no path aliases, also in any `src` module they import.
 - Desktop menus, shortcuts and palette entries all come from `src/desktop/main/commands.ts`.
 - Each module has an `index.ts` facade; managers get deps through the constructor. Messages route through `message-router/handlers/` (core) and `message-handler/handlers/` (webview).
@@ -43,7 +43,7 @@ Engine and sessions:
 - Read pi's run state only through the session's `RunLifecycle`, never `isStreaming`, `isIdle` or `waitForIdle` ("pi's run lifecycle").
 - Each published state has one publisher (`publishAccountInfo`, `publishSessionState`, `publishModel`, `publishDesignState`, `SessionWorktree.publish` and the rest); the webview never infers or pre-shows it.
 - The pi extension is process-global: no instance-wide session state, route on `ctx.sessionManager.getSessionId()`.
-- The system prompt is built only in `agent-start.ts`; returning `systemPrompt` drops every section.
+- The system prompt is built only in `agent-start.ts`, except a page model call's tool-less prompt (`runPageModel`, D122); returning `systemPrompt` drops every section.
 - `agent_before_settle` returns `{ entries: [...event.entries, draft] }` and holds a turn with `continue: true`, never `session.prompt()`. Register turn deciders with `installTurnDecider`, never by assigning `agent.finishTurn`.
 - A conversation is live in one panel of one process (`claimStoredSession` plus a lease); a write without a live session uses `writeUnderSessionLease`; nothing appends to a deleted session file. Every run start passes `PiSession.runStartRefusal` ("Session store").
 - Internal model calls use `PiRuntime.runStructuredCompletion` or `runClassification`. Never mutate `process.env` for per-session config.
@@ -57,7 +57,7 @@ Engine and sessions:
 Tools and permissions:
 - Every tool call goes through `permission-gate.ts`. Runtime blocks use `formatPolicyBlockReason`; only a real user rejection uses `formatDenyReason`. A check that cannot decide blocks ("Permissions and plan mode").
 - `Write` is the only text-file creation path; `Edit` cannot create.
-- Deferred tool groups (Browser, Compass, Web, Image, forge, theme, MCP) load only through `ToolSearch`: never name one in a prompt without a `ToolSearch` step, and pass every deferral site `deferrableToolNames()` ("Deferred tools / ToolSearch").
+- Deferred tool groups (Browser, Compass, Web, Image, forge, theme, Artifacts, MCP) load only through `ToolSearch`: never name one in a prompt without a `ToolSearch` step, and pass every deferral site `deferrableToolNames()` ("Deferred tools / ToolSearch").
 - A custom tool named like a pi built-in (`bash`, `grep`, `find`, `write`, `ls`, `read`) replaces it: keep the exact lowercase name and add no `excludeTools` entry.
 - The shell process-lifetime path has no timer or process-table read; `createShellJob` stays the first statement after `spawn` ("Shell cancellation and process lifetime").
 - The MCP client is `@earendil-works/pi-mcp`; never load pi's built-in MCP extension. Nested agents get MCP as `customTools` frozen at spawn.
@@ -88,17 +88,29 @@ UI:
 - Theme files are written only by this computer's desktop core. Custom theme CSS reaches only scope roots, only through `sanitizeThemeCss`. An agent's theme change reaches the window only through its card or the keep-changes banner, or, for a screenshot the user allowed once or for the chat, a transient paint of its draft that ends with the capture ("Desktop themes", "Theme CSS and trusted regions").
 
 Design mode ("Design mode"):
-- A design chat writes only `design.md`, `screens/`, `shared/` and `variants/` of its own folder; core alone writes the rest, through `withDesignWrite`.
+- A design chat writes only `design.md`, `screens/`, `shared/` and `variants/` of its own folder; core alone writes the rest, through `withFolderWrite`.
 - A design result reaches a branch exactly once, through the outbox. No design version exists without the user's approval, in every mode.
+- A design bundle is checked whole before an import writes a new design, and carries nothing of its source chat (D119, "Artifacts").
+
+Artifacts ("Artifacts", `docs/artifacts.md`):
+- Only Write, Edit, GenerateImage and ImportAsset (`assets/<name>`) write an artifact folder, and only its `index.html` and `assets/**`, of its chat's own folder or its project's (`meta.json`'s key); core alone writes `meta.json` and the rest, under the artifact's lock. Every other tool, the shell and a pi extension's tools included, only reads the artifacts and designs folders (`writeRuleTools`, never a carve-out of paths), and on Windows another hard link of a file there is Damocles' data for every tool. The rule runs in every mode, YOLO included, before any hook's force-allow.
+- Main names a chat and an artifact id, never a folder; core resolves the folder and checks the chat may open it at every call.
+- A page's saved state changes only through `artifact-state.ts`, under the artifact's lock held until the write; the preload, main and core each check page calls with `src/shared/artifact-page-api.ts` (D109).
+- An artifact delete or fork copy touches only the folder it names, under the artifact's lock, and never follows a link (D111, D112).
+- Artifact versions are recorded when a run ends, through `RunLifecycle`; every number, manifest, object, restore and prune runs under the artifact's lock, and a restore never touches `state.json` (D113).
+- Code shared with designs lives in `src/core/page-folders/` (confined reads, write lanes, locks, listing, serve policy, loopback server, CSS scan, page references); never copy it. Zips are read and written only through `src/core/bundles/`.
+- A bundle is checked whole before an import writes a new folder; only an import sets `imported`, nothing clears it, and no grant travels (D114). A standalone page's CSP meta comes first in its head (D115).
+- A run's pages are checked at most twice, only at a boundary no earlier draft took; page output reaches the model only quoted and framed as page output, never steer-prefixed, and an imported page's Fix with agent only fills the composer (D120).
+- A page acts only after a click main observed; core alone decides from `meta.json` what its text becomes, and an imported page's send only fills the composer (D121). A page's model or tool call needs the user's own Allow, which no mode, YOLO, rule or hook gives. A model call runs tool-less and bills once through the ledger and the chat's budget (D122); a tool call reaches only GitHub and GitLab reads and read-only MCP tools, after the control files and the deny and ask rules read through `pageToolVerdict` (D123).
 
 ## Permission modes
 
 | Mode | Behavior |
 | --- | --- |
 | `plan` | Proven read-only shell (`proven-shell.ts`) runs, other shell prompts; writes outside the plan file blocked |
-| `default` | Diff card for Edit/Write; prompts shell, GenerateImage and forge writes |
+| `default` | Diff card for Edit/Write (none for an artifact's `index.html` and `assets/**`); prompts shell, GenerateImage and forge writes |
 | `acceptEdits` | Auto-approves Edit/Write/GenerateImage except on control files; prompts shell and forge writes |
-| YOLO | Approves all except control files (an authority write still prompts and reads rules), D62/D64/D65, a design chat's non-read-only MCP, FinishDesign approval and theme cards |
+| YOLO | Approves all except control files (an authority write still prompts and reads rules), D62/D64/D65, a design chat's extension tools and non-read-only MCP, FinishDesign approval, theme cards and artifact access prompts (user-only, D122, D123) |
 
 Rules combine deny > ask > allow across settings files; an ask rule prompts in every mode. Detail: `docs/permissions.md` and "Permissions and plan mode".
 

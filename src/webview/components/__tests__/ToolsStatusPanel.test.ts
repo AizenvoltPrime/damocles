@@ -152,6 +152,16 @@ describe('ToolsStatusPanel', () => {
     expect(wrapper.text()).not.toContain(i18n.global.t('tools.group.design'));
   });
 
+  it('draws the Browser and Artifacts groups with icons of their own', async () => {
+    const wrapper = mountPanel({
+      groups: [{ group: 'browser', enabled: true, available: true }, { group: 'artifacts', enabled: true, available: true }],
+      tools: [tool('BrowserClick', 'browser', true), tool('OpenArtifact', 'artifacts', true)],
+    });
+    await nextTick();
+    const icon = (name: string) => group(wrapper, name).get('[data-testid="tools-group-header"] svg:not(.lucide-chevron-right)').classes().find((c) => c.startsWith('lucide-') && !c.endsWith('-icon'));
+    expect([icon('browser'), icon('artifacts')]).toEqual(['lucide-mouse-pointer-click', 'lucide-app-window']);
+  });
+
   it('filters tools by name, label or description, opening each matching group', async () => {
     const wrapper = mountPanel(SNAPSHOT);
     await wrapper.get('[data-testid="tools-filter"]').setValue('rec');

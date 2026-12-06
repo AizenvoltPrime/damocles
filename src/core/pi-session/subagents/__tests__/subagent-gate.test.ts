@@ -5,11 +5,22 @@ import { runPermissionGate, buildCanUseToolContext, type GatePermissionContext }
 import { POLICY_BLOCK_MARKER } from '../../../../shared/types/constants';
 import type { PermissionHandler, PermissionResult } from '../../../permission-handler';
 import { createSubagentExtensionFactory } from '../subagent-extension-factory';
-import { isPlanFilePath } from '../../../paths';
+import { isPlanFilePath } from '../../../file-below';
 import { ShellCancelStore } from '../../tools/shell-cancel-registry';
 import { takeTerminatedCalls } from '../../terminated-calls';
 import type { PreToolUseHookGate } from '../../permission-gate';
 import { initPiLoader } from '../../pi-loader';
+import { bindSessionRegistry, ownDefinition } from '../../tool-identity';
+
+// A nested session's tool-call context, its registry bound as `createSubagentSession` binds it: pi's built-ins with the metadata
+// pi gives them, and a definition Damocles handed pi.
+function nestedHookCtx() {
+  const sessionManager = { getSessionId: () => 'nested' };
+  const builtin = (name: string) => ({ name, definition: { name }, sourceInfo: { path: `builtin:${name}`, source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } });
+  const tools = [builtin('read'), builtin('bash'), { name: 'Edit', definition: ownDefinition({ name: 'Edit' }), sourceInfo: { path: '<sdk:Edit>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } }];
+  bindSessionRegistry({ sessionManager, getToolDefinition: (name) => tools.find((tool) => tool.name === name)?.definition, getAllTools: () => tools });
+  return { signal: undefined, sessionManager };
+}
 
 // the gate's control-file check reads pi's bin folder from pi
 beforeAll(async () => {
@@ -81,7 +92,7 @@ describe('nested agents and the parent turn checkpoint', () => {
         },
       },
     })({ on: (event: string, handler: (e: unknown, c: unknown) => Promise<unknown>) => { handlers[event] = handler; } } as never);
-    const hookCtx = { signal: undefined, sessionManager: { getSessionId: () => 'nested' } };
+    const hookCtx = nestedHookCtx();
 
     await handlers['tool_call']!(ev('read', 'r1', { path: '/a.ts' }), hookCtx);
     let settled = false;
@@ -104,7 +115,7 @@ describe('nested shell cancel entries', () => {
     createSubagentExtensionFactory({ ...makeGate(false).ctx, shellCancel, parentToolUseId: 'agent-parent-1', stopSignal: new AbortController().signal, deferrableToolNames: [] })(
       { on: (event: string, handler: (e: unknown, c: unknown) => unknown) => { handlers[event] = handler; } } as never,
     );
-    const hookCtx = { signal: undefined, sessionManager: { getSessionId: () => 'nested' } };
+    const hookCtx = nestedHookCtx();
 
     expect(await handlers['tool_call']!(ev('bash', 'b1', { command: 'make' }), hookCtx)).toBeUndefined();
     expect(admit).toHaveLastReturnedWith(expect.any(AbortSignal));

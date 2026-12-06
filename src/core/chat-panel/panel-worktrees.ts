@@ -384,7 +384,7 @@ export class PanelWorktrees implements Disposable {
         await this.discardUnused(record);
         return undefined;
       }
-      if (!moved || moved.folder.key !== folderKey(record.workingFolder)) throw new LocalizedError(l('Damocles could not start a session in the worktree'));
+      if (!moved || moved.folder.key !== folderKey(record.workingFolder)) throw new LocalizedError(l('Damocles could not start a chat in the worktree'));
     } catch (err) {
       log('[PanelWorktrees] creating the worktree of %s failed: %O', panelId, err);
       // A worktree the chat never landed in goes with the failure, so a Retry never leaves one behind.

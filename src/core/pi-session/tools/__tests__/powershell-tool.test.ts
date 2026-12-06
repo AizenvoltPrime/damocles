@@ -10,7 +10,8 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { PiCodingAgentModule } from '../../pi-loader';
 import { createPowerShellTool, createTrackedPowerShellOperations, powerShellSearch } from '../powershell-tool';
 import { createShellJob, killProcessTree } from '../process-tree';
-import { findPwsh, windowsPowerShell, windowsSystemDirectory } from '../../../system-tools';
+import { findPwsh, windowsPowerShell } from '../../../system-tools';
+import { windowsSystemDirectory } from '../../../executable-path';
 import { resolveGitExecutable } from '../../../git-executable';
 import type { ShellCredentialLease } from '../shell-credentials';
 

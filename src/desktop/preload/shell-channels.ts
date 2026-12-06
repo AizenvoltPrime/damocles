@@ -25,6 +25,7 @@ import type { ShownCharacters } from '../../shared/themes/characters';
 import type { RelocationStepName } from '../../core/project-relocation/types';
 import type { LinkRefusal } from '../../platform/file-confinement';
 import type { LocalizedText } from '../../shared/localized-text';
+import type { ArtifactAccess, ArtifactAsk, ArtifactDeleteResult, ArtifactList, SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { MAX_ROOT_KEY_LENGTH, type FolderRoot } from './folder-root';
 import type { PROJECTS_VIEWS, SEARCH_ACTIONS_POSITIONS, SEARCH_COLLAPSE_RESULTS, SEARCH_DEFAULT_VIEW_MODES, SEARCH_EDITOR_DOUBLE_CLICK, SEARCH_MODES } from '../local-services/desktop-configuration';
 
@@ -254,6 +255,39 @@ export const SHELL_CHANNELS = {
   designReplay: 'damocles:shell:design:replay',
   // DesignPreviewClosed: a design tab closed for good (its close, its chat's close, the window's), never a chat switch
   designClosed: 'damocles:shell:design:closed',
+
+  // Artifact tabs: the selected chat's artifact pages, renderer → main, invoke
+  // ArtifactActionRequest: a user's click on the toolbar, the More menu or a status card
+  artifactAction: 'damocles:shell:artifact:action',
+  // tabId → string | null: a reconnecting tab's last frame (ShellArtifact.lastFrameId names it), kept out of every publish
+  artifactLastFrame: 'damocles:shell:artifact:lastFrame',
+  // Artifact tabs, renderer → main, send
+  // ArtifactArea | null: the active artifact tab's page area, which main covers with the page's view
+  artifactBounds: 'damocles:shell:artifact:bounds',
+  // Gallery tabs: a project's artifacts, renderer → main, invoke; each call goes through the tab's host chat
+  // tabId → ArtifactList | 'noChat' | 'updateServer'
+  artifactGalleryList: 'damocles:shell:artifact:galleryList',
+  // ArtifactGalleryRequest → string | undefined: thumbnail.jpg as a data: URL, the only image URL the shell CSP allows besides the app's
+  artifactGalleryThumbnail: 'damocles:shell:artifact:galleryThumbnail',
+  // ArtifactGalleryRequest: opens the artifact's tab beside the tab's host chat, which it shows
+  artifactGalleryOpen: 'damocles:shell:artifact:galleryOpen',
+  // ArtifactGalleryRequest: adds the artifact to the composer of the tab's host chat, which it shows
+  artifactGalleryAttach: 'damocles:shell:artifact:galleryAttach',
+  // ArtifactGalleryRequest → ArtifactDeleteResult, sent only after the user confirmed
+  artifactGalleryDelete: 'damocles:shell:artifact:galleryDelete',
+  // ArtifactGalleryRequest: the row's Export…, the export dialog then the Save dialog
+  artifactGalleryExport: 'damocles:shell:artifact:galleryExport',
+  // { tabId }: Import and "Import a bundle", the Open dialog then the import summary for the tab's host chat
+  artifactGalleryImport: 'damocles:shell:artifact:galleryImport',
+  // ArtifactGalleryImportFile: a bundle file dropped on the tab, whose path main checks again
+  artifactGalleryImportFile: 'damocles:shell:artifact:galleryImportFile',
+  // chatId → SessionArtifactsSummary | undefined: the chat's own artifacts, asked before its delete confirmation
+  chatArtifacts: 'damocles:shell:artifact:chatArtifacts',
+  // chatId of a design chat row with a finished version: its design's export dialog, then the Save dialog
+  designExport: 'damocles:shell:design:export',
+  // Gallery tabs, main → renderer
+  // tabId whose project's artifacts changed; the shell refetches
+  artifactGalleryChanged: 'damocles:shell:artifact:galleryChanged',
 
   // HTML preview tabs: a project's .html file in a view of its own, renderer → main, invoke
   // HtmlPreviewActionRequest: a user's click on the toolbar, the banner or the tab menu
@@ -846,7 +880,7 @@ export type ShellFocusPart = 'sidebar' | 'editor' | 'terminal' | 'keepChanges';
 export const SHELL_FOCUS_PARTS: readonly ShellFocusPart[] = ['sidebar', 'editor', 'terminal', 'keepChanges'];
 
 // Editor pane (main's editor-pane.ts relay). Ids are issued by main; the shell passes them back verbatim.
-export type EditorTabKind = 'code' | 'diff' | 'markdownPreview' | 'image' | 'untitled' | 'settings' | 'log' | 'notDisplayed' | 'browser' | 'searchEditor' | 'changes' | 'review' | 'timeline' | 'merge' | 'designPreview' | 'terminal' | 'htmlPreview' | 'jobLog';
+export type EditorTabKind = 'code' | 'diff' | 'markdownPreview' | 'image' | 'untitled' | 'settings' | 'log' | 'notDisplayed' | 'browser' | 'searchEditor' | 'changes' | 'review' | 'timeline' | 'merge' | 'designPreview' | 'terminal' | 'htmlPreview' | 'jobLog' | 'artifact' | 'artifactGallery';
 export type EditorReadOnlyReason = 'encoding' | 'log' | 'snapshot' | 'tooLarge';
 
 // A browser page of the selected chat (D14), as main observed it from the host messages core posts to the page.
@@ -919,6 +953,87 @@ export interface ShellDesignPreview {
 }
 export const MAX_DESIGN_LAST_FRAME_CHARS: number = 512 * 1024;
 
+// loading: the page has not finished loading; reconnecting: the chat's host dropped, lastFrameId names what the view showed;
+// updateServer: the host's daemon lacks the artifacts feature; removed: the artifact's page is gone; stopped: the page hung,
+// crashed or failed to load, and Reload builds it again
+export type ArtifactTabStatus = 'loading' | 'ready' | 'reconnecting' | 'updateServer' | 'removed' | 'stopped';
+
+// An artifact tab of the selected chat, its host chat (ShellState.selectedChat): the tab's title is the page's title from
+// meta.json. Main shows the view over the page area only while status is ready.
+export interface ShellArtifact {
+  readonly artifactId: string;
+  // index.html's absolute path on the chat's machine (Copy path); absent until main read the artifact's facts
+  readonly path?: string;
+  // the chat's remote host as this computer names it; absent for this computer
+  readonly hostName?: string;
+  readonly status: ArtifactTabStatus;
+  // reconnecting, or while accessAsk is set: the id of the view's last frame, which artifactLastFrame answers (a JPEG data:
+  // URL of at most MAX_DESIGN_LAST_FRAME_CHARS); a new id is a new frame
+  readonly lastFrameId?: number;
+  // the page's model or tool call waits for the user's Allow or Deny: the view hides, so the page takes no input, and the shell
+  // dims its last frame under the approval bar; a new id is a new ask. A tool's ask names the host a GitHub or GitLab read reads
+  // (`forge`) and whether a settings ask rule asks on every call, so its Allow stores no grant (`everyCall`)
+  readonly accessAsk?: { readonly id: number } & ArtifactAsk;
+  // the access the page holds (meta.json's grants); absent until its core answered, and while the host's daemon lacks
+  // artifacts.actions
+  readonly grants?: readonly ArtifactAccess[];
+  // an imported artifact's notice bar, until the user's Got it; main keeps the dismissal per artifact, so it shows once
+  readonly importedNotice?: true;
+  // the artifact's saved state size (UTF-8 bytes of keys and values' JSON text); absent until its core answered, and while
+  // the host's daemon lacks artifacts.state
+  readonly stateBytes?: number;
+  // the host's daemon serves artifacts but not artifacts.state, so the page keeps nothing: the status line offers its update
+  readonly stateUpdateServer?: true;
+  // the artifact's latest version; absent until its core answered, before its first version, and while the host's daemon
+  // lacks artifacts.versions
+  readonly version?: number;
+  // the artifact came from a bundle (meta.json's imported); absent until its core answered
+  readonly imported?: true;
+  // what the page threw after its first load (console errors, uncaught exceptions, a missing asset), each line through
+  // visibleText, at most MAX_CONSOLE_ERRORS of MAX_CONSOLE_LINE_CHARS; absent once dismissed or sent; a new id is new lines
+  readonly pageErrors?: { readonly id: number; readonly lines: readonly string[] };
+}
+
+// An Allow on the access bar counts only this long after the bar showed; Deny counts at once.
+export const ARTIFACT_ALLOW_PROTECTION_MS = 500;
+
+// A chat holds and persists at most this many artifact tabs.
+export const MAX_ARTIFACT_TABS = 64;
+
+// reload: the page loads again (also a stopped page's Reload); focusHost: keyboard focus to the host chat; copyPath: index.html's
+// absolute path to the clipboard; updateServer: the host's server update, from the update-server card or the status line; clearState: the
+// artifact's saved state is cleared and its open pages reload, sent only after the user confirmed; showGallery: the project's
+// gallery tab opens; attach: the artifact goes into the host chat's composer; delete: the artifact is deleted, sent only after
+// the user confirmed; editSource: index.html opens in a code tab; export: the export dialog, then the Save dialog;
+// openInBrowser: the standalone page from main's loopback server in the user's browser; fixWithAgent: the page's errors go to
+// the host chat's core (artifacts.fixWithAgent) and clear; dismissErrors: they clear, and later errors show again;
+// allowAccess, denyAccess: the user's answer to the accessAsk its askId names; resetAccess: the artifact's grants are emptied
+// (More > Reset access approvals); dismissImportedNotice: Got it on the imported notice bar
+export const ARTIFACT_ACTIONS = ['reload', 'focusHost', 'copyPath', 'updateServer', 'clearState', 'showGallery', 'attach', 'delete', 'editSource', 'export', 'openInBrowser', 'fixWithAgent', 'dismissErrors', 'allowAccess', 'denyAccess', 'resetAccess', 'dismissImportedNotice'] as const;
+// A project's gallery tab, one per project. authority: the project's authority key ('local' for this computer).
+export interface ShellArtifactGallery {
+  readonly projectKey: string;
+  readonly projectName: string;
+  readonly authority: string;
+}
+
+// A gallery call's target: the tab and an artifact of its project.
+export interface ArtifactGalleryRequest {
+  readonly tabId: string;
+  readonly artifactId: string;
+}
+
+// A file dropped on a gallery tab: its path as webUtils.getPathForFile named it.
+export interface ArtifactGalleryImportFile {
+  readonly tabId: string;
+  readonly path: string;
+}
+
+// askId: the accessAsk.id whose bar the answer came from; main answers no other ask
+export type ArtifactActionRequest =
+  | { readonly tabId: string; readonly action: Exclude<(typeof ARTIFACT_ACTIONS)[number], 'allowAccess' | 'denyAccess'> }
+  | { readonly tabId: string; readonly action: 'allowAccess' | 'denyAccess'; readonly askId: number };
+
 export interface ShellEditorTab {
   readonly id: string;
   readonly kind: EditorTabKind;
@@ -940,10 +1055,14 @@ export interface ShellEditorTab {
   readonly browser?: ShellBrowserPage;
   // designPreview tabs only, titled "S1 · Contacts" (the screen's data-ds-screen and <title>, else its file name)
   readonly designPreview?: ShellDesignPreview;
+  // artifact tabs only, titled with the page's title
+  readonly artifact?: ShellArtifact;
   // terminal tabs only
   readonly terminal?: { readonly id: string };
   // htmlPreview tabs only, titled "Preview <name>"; they carry projectKey and relativePath, and no documentId
   readonly htmlPreview?: ShellHtmlPreview;
+  // artifactGallery tabs only, titled "Artifacts · <project>"; they carry projectKey and no documentId
+  readonly artifactGallery?: ShellArtifactGallery;
   // a browser tab's is the page's own title, which the shell shows without bidi controls
   readonly title: string;
   // absent for files outside every project, untitled and core-generated documents; the root key (folder-root.ts)
@@ -1420,6 +1539,11 @@ export interface HtmlPreviewActionRequest {
 
 // The active HTML preview tab's page card; main covers it with the tab's view.
 export interface HtmlPreviewArea extends BrowserPageArea {
+  readonly tabId: string;
+}
+
+// The active artifact tab's page area; main covers it with the page's view at the shell's zoom.
+export interface ArtifactArea extends BrowserPageArea {
   readonly tabId: string;
 }
 
@@ -2010,8 +2134,12 @@ export interface DamoclesShellApi {
   renameChat(chatId: string, name: string): Promise<ChatMutationResult>;
   // null removes the tag
   tagChat(chatId: string, tag: string | null): Promise<ChatMutationResult>;
-  // the shell has already asked the user to confirm
-  deleteChat(chatId: string): Promise<ChatMutationResult>;
+  // the shell has already asked the user to confirm; deleteArtifacts: the chat's own artifacts go too, after its session file
+  deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult>;
+  // the chat's own artifacts; undefined when its core lacks artifacts.gallery or the setting is off, and no checkbox shows
+  chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
+  // a design chat row's Export design…; main resolves the row's design and runs the export
+  exportDesign(chatId: string): Promise<void>;
   // shows a menu or dialog in the overlay and resolves with the user's answer
   requestOverlay(request: OverlayRequest): Promise<OverlayAnswer>;
   // pops the application menu up at a point in CSS px
@@ -2156,6 +2284,23 @@ export interface DamoclesShellApi {
   designTweakKeep(request: DesignTweakKeepRequest): Promise<void>;
   designLastFrame(tabId: string): Promise<string | null>;
   onDesignPreviewClosed(listener: (tabId: string) => void): () => void;
+  // Artifact tabs; a failure main reports is a toast. Close is editorTab's close.
+  artifactAction(request: ArtifactActionRequest): Promise<void>;
+  // the active artifact tab's page area, null while none shows one; sent per frame, never debounced
+  reportArtifactBounds(area: ArtifactArea | null): void;
+  artifactLastFrame(tabId: string): Promise<string | null>;
+  // Gallery tabs: noChat, no loaded chat of the tab's project to ask; updateServer, its host's daemon lacks artifacts.gallery
+  artifactGalleryList(tabId: string): Promise<ArtifactList | 'noChat' | 'updateServer'>;
+  artifactGalleryThumbnail(tabId: string, artifactId: string): Promise<string | undefined>;
+  artifactGalleryOpen(tabId: string, artifactId: string): Promise<void>;
+  artifactGalleryAttach(tabId: string, artifactId: string): Promise<void>;
+  // sent only after the user confirmed
+  artifactGalleryDelete(tabId: string, artifactId: string): Promise<ArtifactDeleteResult>;
+  // Export…, Import and a dropped bundle, through the tab's host chat; main reports every failure as a toast
+  artifactGalleryExport(tabId: string, artifactId: string): Promise<void>;
+  artifactGalleryImport(tabId: string): Promise<void>;
+  artifactGalleryImportFile(tabId: string, path: string): Promise<void>;
+  onArtifactGalleryChanged(listener: (tabId: string) => void): () => void;
   // Files
   listFiles(request: FilesListRequest): Promise<FilesListResult>;
   filesCollapsed(folder: FileRef): void;

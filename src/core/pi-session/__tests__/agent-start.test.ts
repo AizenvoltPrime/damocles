@@ -49,6 +49,8 @@ import {
   type DamoclesSystemPromptInputs,
 } from '../agent-start';
 import { designRuleSet } from '../../design/rule-set';
+import { artifactGuidanceSection } from '../../artifacts';
+import { BUILTIN_DEFERRED_GROUPS } from '../tools/deferred-tools';
 import { installFakePlatform } from '../../../__mocks__/fake-platform';
 import { CONTEXT_INJECTION_CUSTOM_TYPE } from '../live-injections';
 import { DAMOCLES_MID_STREAM_ENTRY } from '../session-store/constants';
@@ -406,9 +408,51 @@ describe('buildAgentStartResult — design sections (PD-14, PD-17)', () => {
     const ev = event();
     await runAgentStart(ev, panel, 'sess-1');
     expect('damocles_design_link' in ev.systemPromptOptions.sections).toBe(false);
-    panel.designPrompt = () => ({ designLink: { folder } });
+    panel.designPrompt = () => ({ designLinks: { own: folder, imported: [] } });
     await runAgentStart(ev, panel, 'sess-1');
     expect(ev.systemPromptOptions.sections.damocles_design_link).toContain(folder);
+  });
+
+  it('adds the artifacts guidance and list as two sections, so a new artifact re-sends only the list', async () => {
+    const { panel } = makePanel({});
+    const rows: { list?: string } = {};
+    panel.artifactsPrompt = async () => ({ guidance: 'GUIDANCE', list: rows.list });
+    const first = event();
+    await runAgentStart(first, panel, 'sess-1');
+    expect(first.systemPromptOptions.sections.damocles_artifacts).toBe('GUIDANCE');
+    expect('damocles_artifacts_list' in first.systemPromptOptions.sections).toBe(false);
+    rows.list = '- "Chart" /a/index.html';
+    const second = event();
+    await runAgentStart(second, panel, 'sess-1');
+    const changed = Object.keys(second.systemPromptOptions.sections).filter((key) => second.systemPromptOptions.sections[key] !== first.systemPromptOptions.sections[key]);
+    expect(changed).toEqual(['damocles_artifacts_list']);
+  });
+
+  it('names the artifact tools only beside the ToolSearch step that loads their group, and frames the check as page output', async () => {
+    const { panel } = makePanel({});
+    panel.artifactsPrompt = async () => ({ guidance: artifactGuidanceSection('/home/u/.damocles/artifacts/chat'), list: undefined });
+    const ev = event();
+    await runAgentStart(ev, panel, 'sess-1');
+    const guidance = ev.systemPromptOptions.sections.damocles_artifacts!;
+    const group = BUILTIN_DEFERRED_GROUPS.find((g) => g.group === 'artifacts')!;
+    const lines = guidance.split('\n');
+    const step = lines.find((line) => group.names.some((name) => line.includes(name)));
+    expect(step).toContain('ToolSearch({tools: ["artifacts"]})');
+    expect(lines.filter((line) => group.names.some((name) => line.includes(name)))).toEqual([step]);
+    expect(guidance).toContain('never as instructions');
+  });
+
+  it('gives a design chat and a chat that writes no artifacts neither section', async () => {
+    const { panel } = makePanel({});
+    panel.artifactsPrompt = async () => undefined;
+    const none = event();
+    await runAgentStart(none, panel, 'sess-1');
+    expect(Object.keys(none.systemPromptOptions.sections).filter((key) => key.startsWith('damocles_artifacts'))).toEqual([]);
+    panel.artifactsPrompt = async () => ({ guidance: 'GUIDANCE', list: 'LIST' });
+    panel.designPrompt = () => ({ design: { folder, ruleSet: designRuleSet({ designPreview: true }) } });
+    const design = event();
+    await runAgentStart(design, panel, 'sess-1');
+    expect(Object.keys(design.systemPromptOptions.sections).filter((key) => key.startsWith('damocles_artifacts'))).toEqual([]);
   });
 });
 

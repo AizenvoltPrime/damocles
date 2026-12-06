@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   commitDesignVersion,
   DESIGN_MOVED_FINISH,
+  DESIGN_SUPERSEDED_FINISH,
   probeDesignVersion,
   claimDesignLink,
   createForkDesignLink,
@@ -14,11 +15,11 @@ import {
   writeBriefToCurrentChat,
   readLatestVersion,
   updateDesignLink,
-  withDesignStateLock,
   writeBriefRecord,
   type DesignVersionProbe,
   type DesignVersionRecord,
 } from '../design-state';
+import { sha256Of } from '../../page-folders/content-store';
 import { stampDesignVersion } from './design-harness';
 
 type NewProbe = Extract<DesignVersionProbe, { kind: 'new' }>;
@@ -28,7 +29,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 function stateDir(): string {
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'design-state-')), 'contacts-abcd1234');
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'design-state-')), 'contacts-abcd1234.design');
   dirs.push(path.dirname(dir));
   return dir;
 }
@@ -36,7 +37,7 @@ function stateDir(): string {
 const record = (version: number, contentHash: string, renderHashes: Record<string, string> | null = { 'screens/S1.html': 'render-hash' }): DesignVersionRecord => ({
   schemaVersion: 1,
   version,
-  designId: 'contacts-abcd1234',
+  designId: 'contacts-abcd1234.design',
   title: 'Contacts',
   sessionId: 'design-1',
   toolCallId: `call-${version}`,
@@ -83,7 +84,7 @@ describe('the design state folder', () => {
   it('never hands two finishes one number under contention, and numbers each new version after the latest', async () => {
     const dir = stateDir();
     const probes = await Promise.all(Array.from({ length: 8 }, (_, i) => probeDesignVersion(dir, CHAT, `hash-${i}`, [])));
-    const commits = await Promise.allSettled(probes.map((probe, i) => commitDesignVersion(dir, CHAT, probe as NewProbe, async () => `hash-${i}`, (v) => record(v, `hash-${i}`))));
+    const commits = await Promise.allSettled(probes.map((probe, i) => commitDesignVersion(dir, CHAT, probe as NewProbe, async () => ({ contentHash: `hash-${i}`, files: {} }), (v) => record(v, `hash-${i}`))));
     expect(commits.filter((c) => c.status === 'fulfilled').map((c) => c.value.version)).toEqual([1]);
     expect(commits.filter((c) => c.status === 'rejected').map((c) => String(c.reason))).toEqual(Array.from({ length: 7 }, () => `Error: ${DESIGN_MOVED_FINISH}`));
     for (let i = 2; i <= 4; i++) await stampDesignVersion(dir, CHAT, `next-${i}`, [], (v) => record(v, `next-${i}`));
@@ -96,40 +97,87 @@ describe('the design state folder', () => {
     const probe = await probeDesignVersion(dir, CHAT, 'hash-a', decisions);
     expect(probe).toEqual({ kind: 'new', previous: undefined, contentHash: 'hash-a' });
     expect(fs.existsSync(path.join(dir, 'versions'))).toBe(false);
-    await expect(commitDesignVersion(dir, CHAT, probe as NewProbe, async () => 'hash-edited', (v) => record(v, 'hash-a'))).rejects.toThrow(DESIGN_MOVED_FINISH);
+    await expect(commitDesignVersion(dir, CHAT, probe as NewProbe, async () => ({ contentHash: 'hash-edited', files: {} }), (v) => record(v, 'hash-a'))).rejects.toThrow(DESIGN_MOVED_FINISH);
     expect(fs.existsSync(path.join(dir, 'versions'))).toBe(false);
     await stampDesignVersion(dir, CHAT, 'hash-other', decisions, (v) => record(v, 'hash-other'));
-    await expect(commitDesignVersion(dir, CHAT, probe as NewProbe, async () => 'hash-a', (v) => record(v, 'hash-a'))).rejects.toThrow(DESIGN_MOVED_FINISH);
+    await expect(commitDesignVersion(dir, CHAT, probe as NewProbe, async () => ({ contentHash: 'hash-a', files: {} }), (v) => record(v, 'hash-a'))).rejects.toThrow(DESIGN_MOVED_FINISH);
     expect(fs.readdirSync(path.join(dir, 'versions'))).toEqual(['v1.json']);
     const next = await probeDesignVersion(dir, CHAT, 'hash-a', decisions);
     expect(next).toMatchObject({ kind: 'new', previous: { version: 1, contentHash: 'hash-other' } });
-    expect((await commitDesignVersion(dir, CHAT, next as NewProbe, async () => 'hash-a', (v, previous) => ({ ...record(v, 'hash-a'), changedSinceLast: previous ? [`after v${previous.version}`] : [] }))))
+    expect((await commitDesignVersion(dir, CHAT, next as NewProbe, async () => ({ contentHash: 'hash-a', files: {} }), (v, previous) => ({ ...record(v, 'hash-a'), changedSinceLast: previous ? [`after v${previous.version}`] : [] }))))
       .toMatchObject({ version: 2, changedSinceLast: ['after v1'] });
   });
 
-  it('serializes the lock: a body runs only after the one before it released', async () => {
+  it('stores the version\'s files before its record names them, and refuses a folder that changed since the probe', async () => {
     const dir = stateDir();
-    const order: string[] = [];
-    let release!: () => void;
-    const held = withDesignStateLock(dir, async () => {
-      order.push('first in');
-      await new Promise<void>((resolve) => { release = resolve; });
-      order.push('first out');
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const second = withDesignStateLock(dir, async () => { order.push('second'); });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    release();
-    await Promise.all([held, second]);
-    expect(order).toEqual(['first in', 'first out', 'second']);
+    const probe = await probeDesignVersion(dir, CHAT, 'hash-a', []) as NewProbe;
+    const stored = await commitDesignVersion(dir, CHAT, probe, async (store) => ({ contentHash: 'hash-a', files: { 'screens/S1.html': { sha256: await store.put(Buffer.from('<p>1</p>')), bytes: 8 } } }), (v) => record(v, 'hash-a'));
+    expect(stored.files).toEqual({ 'screens/S1.html': { sha256: sha256Of(Buffer.from('<p>1</p>')), bytes: 8 } });
+    expect((await readLatestVersion(dir))?.files).toEqual(stored.files);
+    expect(fs.readdirSync(path.join(dir, 'versions', 'objects'))).toEqual([sha256Of(Buffer.from('<p>1</p>'))]);
+    const next = await probeDesignVersion(dir, CHAT, 'hash-b', []) as NewProbe;
+    await expect(commitDesignVersion(dir, CHAT, next, async () => ({ contentHash: 'hash-edited', files: {} }), (v) => record(v, 'hash-b'))).rejects.toThrow(DESIGN_MOVED_FINISH);
+    expect(fs.readdirSync(path.join(dir, 'versions')).sort()).toEqual(['objects', 'v1.json']);
+  });
+
+  it('removes the objects a refused commit stored, keeping every version\'s, and every object while a record does not read', async () => {
+    const dir = stateDir();
+    const objects = path.join(dir, 'versions', 'objects');
+    const kept = Buffer.from('<p>1</p>');
+    const orphan = Buffer.from('<p>2</p>');
+    const storing = (contentHash: string, then: () => void = () => undefined) => async (store: Parameters<Parameters<typeof commitDesignVersion>[3]>[0]) => {
+      const sha256 = await store.put(orphan);
+      then();
+      return { contentHash, files: { 'screens/S1.html': { sha256, bytes: orphan.length } } };
+    };
+    const first = await probeDesignVersion(dir, CHAT, 'hash-a', []) as NewProbe;
+    await commitDesignVersion(dir, CHAT, first, async (store) => ({ contentHash: 'hash-a', files: { 'screens/S1.html': { sha256: await store.put(kept), bytes: kept.length } } }), (v) => record(v, 'hash-a'));
+    const moved = await probeDesignVersion(dir, CHAT, 'hash-b', []) as NewProbe;
+    await expect(commitDesignVersion(dir, CHAT, moved, storing('hash-edited'), (v) => record(v, 'hash-b'))).rejects.toThrow(DESIGN_MOVED_FINISH);
+    expect(fs.readdirSync(objects)).toEqual([sha256Of(kept)]);
+    let current = true;
+    const handingOver = { sessionId: CHAT.sessionId, stillCurrent: () => current };
+    const superseded = await probeDesignVersion(dir, handingOver, 'hash-b', []) as NewProbe;
+    await expect(commitDesignVersion(dir, handingOver, superseded, storing('hash-b', () => { current = false; }), (v) => record(v, 'hash-b'))).rejects.toThrow(DESIGN_SUPERSEDED_FINISH);
+    expect(fs.readdirSync(objects)).toEqual([sha256Of(kept)]);
+    await stampDesignVersion(dir, CHAT, 'hash-c', [], (v) => record(v, 'hash-c'));
+    fs.writeFileSync(path.join(dir, 'versions', 'v1.json'), '{');
+    const unreadable = await probeDesignVersion(dir, CHAT, 'hash-d', []) as NewProbe;
+    await expect(commitDesignVersion(dir, CHAT, unreadable, storing('hash-edited'), (v) => record(v, 'hash-d'))).rejects.toThrow(DESIGN_MOVED_FINISH);
+    expect(fs.readdirSync(objects).sort()).toEqual([sha256Of(kept), sha256Of(orphan)].sort());
+  });
+
+  it('reads a record written before version files had them, and none whose files are not hashes and sizes', async () => {
+    const dir = stateDir();
+    fs.mkdirSync(path.join(dir, 'versions'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'versions', 'v1.json'), JSON.stringify(record(1, 'hash-a')));
+    expect((await readLatestVersion(dir))?.files).toBeUndefined();
+    const sha256 = sha256Of(Buffer.from('x'));
+    for (const file of ['not-a-hash', sha256, { sha256: 'not-a-hash', bytes: 1 }, { sha256 }, { sha256, bytes: -1 }, { sha256, bytes: 1.5 }, { sha256, bytes: 17 * 1024 * 1024 }]) {
+      fs.writeFileSync(path.join(dir, 'versions', 'v2.json'), JSON.stringify({ ...record(2, 'hash-b'), files: { 'design.md': file } }));
+      await expect(readLatestVersion(dir), JSON.stringify(file)).rejects.toThrow(/not a design version record/);
+    }
+    fs.writeFileSync(path.join(dir, 'versions', 'v2.json'), JSON.stringify({ ...record(2, 'hash-b'), files: { 'design.md': { sha256, bytes: 1 } } }));
+    expect((await readLatestVersion(dir))?.files).toEqual({ 'design.md': { sha256, bytes: 1 } });
+  });
+
+  it('keeps an import\'s imported field when a design chat claims the link, and reads no link whose imported field is malformed', async () => {
+    const dir = stateDir();
+    const imported = { file: 'dashboard-v4.damocles-design', originalDesignId: '0123456789abcdef0123456789abcdef' };
+    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: null, superseded: [], imported }));
+    const link = await claimDesignLink(dir, 'design-1', { designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1' });
+    expect([link.designSessionId, link.imported]).toEqual(['design-1', imported]);
+    expect((await readDesignLink(dir))?.imported).toEqual(imported);
+    fs.writeFileSync(path.join(dir, 'link.json'), JSON.stringify({ ...link, imported: { file: 1 } }));
+    await expect(readDesignLink(dir)).rejects.toThrow(/not a design link/);
   });
 
   it('lets a new design chat claim the link, superseding the old one and taking the unclaimed briefs', async () => {
     const dir = stateDir();
-    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'old-chat', superseded: [] }));
+    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'old-chat', superseded: [] }));
     const forOld = await writeBriefRecord(dir, { parentSessionId: 'parent-1', designSessionId: 'old-chat', text: 'first', reopened: false });
     const pending = await writeBriefRecord(dir, { parentSessionId: 'parent-1', designSessionId: null, text: 'second', reopened: false, context: { kind: 'takeover' } });
-    const link = await claimDesignLink(dir, 'new-chat', { designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1' });
+    const link = await claimDesignLink(dir, 'new-chat', { designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1' });
     expect([link.designSessionId, link.superseded]).toEqual(['new-chat', ['old-chat']]);
     expect(await readDesignLink(dir)).toEqual(link);
     const briefs = await readBriefRecords(dir);
@@ -139,7 +187,7 @@ describe('the design state folder', () => {
 
   it('reads briefs in write order when they share a timestamp', async () => {
     const dir = stateDir();
-    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'design-1', superseded: [] }));
+    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'design-1', superseded: [] }));
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-07T20:00:00.000Z') });
     try {
       const written = [];
@@ -158,7 +206,7 @@ describe('the design state folder', () => {
     const good = await writeBriefRecord(dir, { parentSessionId: 'parent-1', designSessionId: null, text: 'first', reopened: false });
     fs.writeFileSync(path.join(dir, 'briefs', 'b-broken.json'), '{"schemaVersion":1,');
     expect((await readBriefRecords(dir)).map((b) => b.briefId)).toEqual([good.briefId]);
-    const link = await claimDesignLink(dir, 'new-chat', { designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1' });
+    const link = await claimDesignLink(dir, 'new-chat', { designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1' });
     expect(link.designSessionId).toBe('new-chat');
     expect((await readBriefRecords(dir)).map((b) => b.designSessionId)).toEqual(['new-chat']);
   });
@@ -173,11 +221,11 @@ describe('the design state folder', () => {
     const handingOver = { sessionId: 'design-1', stillCurrent: () => current };
     const probe = await probeDesignVersion(dir, handingOver, 'hash-b', decisions);
     current = false;
-    await expect(commitDesignVersion(dir, handingOver, probe as NewProbe, async () => 'hash-b', (v) => record(v, 'hash-b'))).rejects.toThrow(/continues in another design chat/);
+    await expect(commitDesignVersion(dir, handingOver, probe as NewProbe, async () => ({ contentHash: 'hash-b', files: {} }), (v) => record(v, 'hash-b'))).rejects.toThrow(/continues in another design chat/);
     const beforeTakeover = await probeDesignVersion(dir, CHAT, 'hash-b', decisions);
-    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'design-2', superseded: ['design-1'] }));
+    await updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234.design', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'design-2', superseded: ['design-1'] }));
     await expect(probeDesignVersion(dir, CHAT, 'hash-a', decisions)).rejects.toThrow(/continues in another design chat/);
-    await expect(commitDesignVersion(dir, CHAT, beforeTakeover as NewProbe, async () => 'hash-b', (v) => record(v, 'hash-b'))).rejects.toThrow(/continues in another design chat/);
+    await expect(commitDesignVersion(dir, CHAT, beforeTakeover as NewProbe, async () => ({ contentHash: 'hash-b', files: {} }), (v) => record(v, 'hash-b'))).rejects.toThrow(/continues in another design chat/);
     expect((await readLatestVersion(dir))?.version).toBe(1);
   });
 
@@ -188,11 +236,20 @@ describe('the design state folder', () => {
     await expect(readDesignLink(dir)).rejects.toThrow(/not a design link/);
     await expect(updateDesignLink(dir, (current) => current!)).rejects.toThrow(/not a design link/);
   });
+
+  it('reads neither a link nor a version record whose design id names no <chat id>.<name> folder', async () => {
+    const dir = stateDir();
+    fs.mkdirSync(path.join(dir, 'versions'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'link.json'), JSON.stringify({ schemaVersion: 1, designId: 'contacts-abcd1234', folder: '/f', title: 'Contacts', parentSessionId: 'parent-1', designSessionId: null, superseded: [] }));
+    fs.writeFileSync(path.join(dir, 'versions', 'v1.json'), JSON.stringify({ ...record(1, 'hash'), designId: 'contacts-abcd1234' }));
+    await expect(readDesignLink(dir)).rejects.toThrow(/not a design link/);
+    await expect(readLatestVersion(dir)).rejects.toThrow(/not a design version record/);
+  });
 });
 
 describe('rewind takeover and design fork links (PD-36)', () => {
   const linked = (dir: string, designSessionId: string, superseded: string[] = []) =>
-    updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234', folder: '/d', title: 'Contacts', parentSessionId: 'parent-1', designSessionId, superseded }));
+    updateDesignLink(dir, () => ({ schemaVersion: 1, designId: 'contacts-abcd1234.design', folder: '/d', title: 'Contacts', parentSessionId: 'parent-1', designSessionId, superseded }));
 
   it('names the new chat, supersedes the old one, and hands over only the briefs the old branch never delivered', async () => {
     const dir = stateDir();
@@ -217,10 +274,10 @@ describe('rewind takeover and design fork links (PD-36)', () => {
 
   it('gives a fork a link with no parent, and never replaces one that exists', async () => {
     const dir = stateDir();
-    expect(await createForkDesignLink(dir, 'fork-1', { designId: 'contacts-abcd1234-f0badf00', folder: '/f', title: 'Contacts' })).toEqual({
-      schemaVersion: 1, designId: 'contacts-abcd1234-f0badf00', folder: '/f', title: 'Contacts', parentSessionId: null, designSessionId: 'fork-1', superseded: [],
+    expect(await createForkDesignLink(dir, 'fork-1', { designId: 'fork-1.design', folder: '/f', title: 'Contacts' })).toEqual({
+      schemaVersion: 1, designId: 'fork-1.design', folder: '/f', title: 'Contacts', parentSessionId: null, designSessionId: 'fork-1', superseded: [],
     });
-    await expect(createForkDesignLink(dir, 'fork-2', { designId: 'contacts-abcd1234-f0badf00', folder: '/f', title: 'Contacts' })).rejects.toThrow(/already has a link/);
+    await expect(createForkDesignLink(dir, 'fork-2', { designId: 'fork-1.design', folder: '/f', title: 'Contacts' })).rejects.toThrow(/already has a link/);
     expect((await readDesignLink(dir))?.designSessionId).toBe('fork-1');
   });
 

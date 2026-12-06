@@ -2,7 +2,7 @@
 // hostile, and killed when it stops answering, when a page it holds will not close, when the main window closes and at quit.
 import type { Disposable } from '../../../platform/disposable';
 import { restartDecision, RESTART_LIMIT } from '../../local-services/restart-policy';
-import { MAX_SCREENSHOT_BYTES, parseRendererMessage, type MainToRenderer, type PageOp, type RendererToMain } from './design-renderer-protocol';
+import { MAX_PDF_BYTES, MAX_SCREENSHOT_BYTES, parseRendererMessage, type MainToRenderer, type PageKind, type PageOp, type RendererToMain } from './design-renderer-protocol';
 import type { RunnerPage, RunnerPageEvents } from './design-runner';
 
 /** The started process, as main drives it. */
@@ -63,6 +63,11 @@ const png = (value: unknown): Uint8Array => {
   if (!(value instanceof Uint8Array) || value.byteLength > MAX_SCREENSHOT_BYTES) throw new Error('The design renderer answered a capture that is not bounded bytes');
   return value;
 };
+const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d];
+const pdf = (value: unknown): Uint8Array => {
+  if (!(value instanceof Uint8Array) || value.byteLength > MAX_PDF_BYTES || !PDF_MAGIC.every((byte, index) => value[index] === byte)) throw new Error('The design renderer answered a PDF that is not bounded PDF bytes');
+  return value;
+};
 const ANSWERS: Readonly<Record<PageOp, (value: unknown) => unknown>> = {
   load: none,
   resize: none,
@@ -70,8 +75,11 @@ const ANSWERS: Readonly<Record<PageOp, (value: unknown) => unknown>> = {
   // the runner parses every evaluated answer as hostile (parseMeasure, parseProbeOutput)
   evaluate: (value) => value,
   screenshot: png,
+  pdf,
   // the journey parses every CDP answer as hostile (design-journey.ts)
   cdp: (value) => value,
+  // the check parses the scan's answer as hostile (artifact-check-parse.ts)
+  axe: (value) => value,
   close: none,
 };
 
@@ -95,7 +103,7 @@ export class DesignRendererHost {
   }
 
   /** A page in the renderer process, started on the first need; the runner sees it as any RunnerPage. */
-  openPage(origin: string, width: number, events: RunnerPageEvents): RunnerPage {
+  openPage(origin: string, width: number, events: RunnerPageEvents, kind: PageKind, state: readonly (readonly [string, string])[] | undefined): RunnerPage {
     const page = ++this.nextPage;
     let running: Running | undefined;
     const opened = (async () => {
@@ -103,7 +111,7 @@ export class DesignRendererHost {
       await running.ready;
       running.pages.set(page, events);
       this.watch(running);
-      await this.request(running, { t: 'open', id: 0, page, origin, width }, none);
+      await this.request(running, { t: 'open', id: 0, page, kind, origin, width, ...(state !== undefined ? { state } : {}) }, none);
       return running;
     })();
     const call = async <T>(op: PageOp, args: readonly unknown[]): Promise<T> => {
@@ -117,7 +125,9 @@ export class DesignRendererHost {
       insertCss: (css) => call('insertCss', [css]),
       evaluate: (code) => call('evaluate', [code]),
       screenshot: (w, h, scale, options) => call('screenshot', options === undefined ? [w, h, scale] : [w, h, scale, options]),
+      pdf: () => call('pdf', []),
       cdp: (method, params) => call('cdp', [method, params]),
+      axe: () => call('axe', []),
       // a page that will not close within ANSWER_MS takes the process with it (a hung print dialog, a busy renderer)
       close: () => {
         opened.then((holder) => {

@@ -73,6 +73,10 @@ const NOTICE_BORDER_PX = 2;
 // DesignResultCard with two decision rows and its action row; DesignBriefNote with a two-line brief.
 const DESIGN_RESULT_REM = 11;
 const DESIGN_BRIEF_REM = 4.5;
+// One collapsed ArtifactCheckNotice line (min-h-7.5, its border, the gap-1.5 after it); a note shows at most one per page.
+const ARTIFACT_CHECK_ROW_REM = 1.875 + 0.125 + 0.375;
+// ArtifactAccessNote: one text-11 line.
+const ARTIFACT_ACCESS_ROW_REM = 0.6875 * 1.5;
 
 function estimateErrorHeight(item: VirtualItem): number {
   const failure = item.message.authFailure;
@@ -93,6 +97,8 @@ function estimateHeight(item: VirtualItem, containerWidth: number): number {
   if (item.type === 'background-label') return 32;
   if (item.type === 'design-result') return remPx(DESIGN_RESULT_REM);
   if (item.type === 'design-brief') return remPx(DESIGN_BRIEF_REM);
+  if (item.type === 'artifact-check') return remPx(ARTIFACT_CHECK_ROW_REM * Math.max(1, item.message.artifactCheck?.pages.length ?? 1));
+  if (item.type === 'artifact-access') return remPx(ARTIFACT_ACCESS_ROW_REM);
 
   if (!isReady()) {
     if (item.type === 'user-message') return 80;

@@ -202,7 +202,7 @@ describe('partitionCheckpointRows', () => {
 });
 
 describe('withDesignDecisionsAfter (PD-15)', () => {
-  const role = { id: 'role', type: 'custom', customType: 'damocles.design', data: { v: 1, designId: 'contacts-abcd1234', parentSessionId: null, ruleSet: 'full' } };
+  const role = { id: 'role', type: 'custom', customType: 'damocles.design', data: { v: 1, designId: 'contacts-abcd1234.design', parentSessionId: null, ruleSet: 'full' } };
   const decided = (id: string, decisionId: string) => ({
     id,
     type: 'message',
@@ -235,9 +235,9 @@ describe('rewindableUserIdsOnBranch in a design fork (D71)', () => {
   });
 
   it('lists only the turns checkpointed in the fork\'s own design folder, never the records it inherited from the original', () => {
-    const original = folderIdFor(designFolderOf('contacts-abcd1234'));
-    const fork = folderIdFor(designFolderOf('contacts-abcd1234-f0badf00'));
-    const branch = [role('contacts-abcd1234'), userMsg('u1'), record('u1', original), role('contacts-abcd1234-f0badf00'), userMsg('u2'), record('u2', fork)];
+    const original = folderIdFor(designFolderOf('contacts-abcd1234.design'));
+    const fork = folderIdFor(designFolderOf('fork-1.design'));
+    const branch = [role('contacts-abcd1234.design'), userMsg('u1'), record('u1', original), role('fork-1.design'), userMsg('u2'), record('u2', fork)];
     expect(rewindableUserIdsOnBranch(branch)).toEqual(['u2']);
   });
 

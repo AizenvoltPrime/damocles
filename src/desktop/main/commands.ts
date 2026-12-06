@@ -110,6 +110,9 @@ export const MENU_IDS = {
   forgeChooseAccount: 'damocles.forge.chooseAccount',
   forgeShowPipeline: 'damocles.forge.showPipeline',
   forgeOpenAccounts: 'damocles.forge.openAccounts',
+  openArtifactGallery: 'damocles.artifacts.openGallery',
+  importArtifactBundle: 'damocles.artifacts.importBundle',
+  exportDesign: 'damocles.design.exportDesign',
   // a git command listed in the File menu with the Git hosting accounts, so its key is not git-prefixed (GIT_COMMAND_IDS)
   forgeCloneFromAccount: 'damocles.git.cloneFromAccount',
   about: 'damocles.about',
@@ -418,8 +421,8 @@ const CHAT_FEATURES: ReadonlyArray<{ readonly id: string; readonly command: Chat
   { id: MENU_IDS.chatMemory, command: 'memory', title: t('Memory') },
   { id: MENU_IDS.chatRewind, command: 'rewind', title: t('Rewind') },
   { id: MENU_IDS.chatSideQuestion, command: 'sideQuestion', title: t('Side question') },
-  { id: MENU_IDS.chatOpenSessionLog, command: 'openSessionLog', title: t('Open session log') },
-  { id: MENU_IDS.chatViewSessionPlan, command: 'viewSessionPlan', title: t('View session plan') },
+  { id: MENU_IDS.chatOpenSessionLog, command: 'openSessionLog', title: t('Open chat log') },
+  { id: MENU_IDS.chatViewSessionPlan, command: 'viewSessionPlan', title: t('View chat plan') },
 ];
 
 export const CHAT_FEATURE_IDS: readonly string[] = CHAT_FEATURES.map((feature) => feature.id);
@@ -768,6 +771,32 @@ export function desktopCommands(projects: readonly OpenFolder[], actions: MenuAc
       run: () => actions.forgeShowPipeline(),
     },
     { id: MENU_IDS.forgeOpenAccounts, title: t('Git Hosting Accounts'), category: t('Settings'), run: () => actions.forgeOpenAccounts() },
+    {
+      id: MENU_IDS.openArtifactGallery,
+      title: t('Open Gallery'),
+      category: t('Artifacts'),
+      enabled: (context) => context.artifacts && context.liveChat,
+      palette: (context) => context.artifacts && context.liveChat,
+      run: () => actions.openArtifactGallery(),
+    },
+    // the Open dialog, then the summary for the selected chat, or the chat picker when none is selected
+    {
+      id: MENU_IDS.importArtifactBundle,
+      title: t('Import Bundle…'),
+      category: t('Artifacts'),
+      enabled: (context) => context.artifacts,
+      palette: (context) => context.artifacts,
+      run: () => actions.importArtifactBundle(),
+    },
+    // the export dialog of the selected design chat's design, once it has a finished version
+    {
+      id: MENU_IDS.exportDesign,
+      title: t('Export Design…'),
+      category: t('Design'),
+      enabled: (context) => context.liveChat && context.finishedDesign,
+      palette: (context) => context.liveChat && context.finishedDesign,
+      run: () => actions.exportDesign(),
+    },
     { id: MENU_IDS.closeEditor, title: t('Close Editor'), category: file, accelerator: CLOSE_EDITOR_ACCELERATOR, enabled: hasEditor, keyWhen: editorFocus, run: () => actions.closeEditor() },
     { id: MENU_IDS.formatDocument, title: t('Format Document'), category: edit, accelerator: FORMAT_DOCUMENT_ACCELERATOR, enabled: hasFormattableDocument, keyWhen: editorFocus, run: () => actions.formatDocument() },
     { id: MENU_IDS.findInFiles, title: t('Find in Files'), category: search, accelerator: FIND_IN_FILES_ACCELERATOR, run: () => actions.searchInFiles(false) },

@@ -191,7 +191,7 @@ describe('the error page words of a VS Code chat host', () => {
 
   it('are in Greek for a panel and for the sidebar view', () => {
     vscode.__setL10nBundle(GREEK);
-    const greek = { title: 'Η επαναφορά της συνεδρίας απέτυχε', detail: 'Κλείστε αυτή την καρτέλα και ανοίξτε νέο πάνελ του Damocles.' };
+    const greek = { title: 'Η επαναφορά της συνομιλίας απέτυχε', detail: 'Κλείστε αυτή την καρτέλα και ανοίξτε νέο πάνελ του Damocles.' };
     expect(wrapChatPanel(asPanel(makePanel())).errorPageStrings?.()).toEqual(greek);
     const panel = makePanel();
     const view = { webview: panel.webview, visible: true, onDidDispose: panel.onDidDispose, onDidChangeVisibility: () => ({ dispose: () => undefined }), show: vi.fn() };

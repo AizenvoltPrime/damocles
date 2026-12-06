@@ -18,11 +18,12 @@ import { createClientMirrors, createCoreRouter, type ClientLink, type CoreRouter
 import type { DaemonState } from './daemon-state';
 import type { ForkedChild } from './process-starts';
 import type { RunRegistry } from './run-registry';
+import { KILL_GRACE_MS } from './lock-timing';
 import type { RunPaths } from './token';
 import { SERVER_PACKAGE } from './server-package';
 
 // main's CLOSE_TIMEOUT_MS: how long core.shutdown may take before core is killed
-const CLOSE_TIMEOUT_MS = 3_000;
+export const CLOSE_TIMEOUT_MS = 3_000;
 // detached clients whose last language is kept, the most recently detached; a hello names any client id
 export const MAX_DETACHED_LANGUAGES = 64;
 
@@ -78,8 +79,10 @@ export interface RemoteCoreHost {
   // clientId: the hello's, which core names the client by
   connect(connectionId: string, clientId: string, channel: CoreTransport, close: (reason: string) => void, link: ClientLink): CoreConnection;
   restart(): CoreState;
-  // core.shutdown, then the process ends; nothing restarts it
+  // settles once core answered core.shutdown or CLOSE_TIMEOUT_MS passed, was killed and its channel closed; nothing restarts it
   shutdown(): Promise<void>;
+  // settles once every core this host stopped exited, each forced KILL_GRACE_MS after its kill
+  reaped(): Promise<void>;
   // kills core without core.shutdown and settles once it exited; nothing restarts it
   kill(): Promise<void>;
   // the client core acts for now, and an attached client's policy, as the router keeps them
@@ -103,6 +106,14 @@ interface Running {
   stopping: boolean;
   // core.shutdown answered, so it holds no session lease
   shutDown: boolean;
+  // settles once core answered core.shutdown or its limit passed, was killed and its channel closed
+  stopped: Promise<void> | undefined;
+  // the router and the endpoint are closed, so nothing core sends is read or served
+  tornDown: boolean;
+  // the process exited
+  gone: boolean;
+  // settles at the exit of a core killed and armed with the forced kill
+  reaped: Promise<void> | undefined;
 }
 
 interface Connection {
@@ -136,6 +147,8 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
   let crashes: readonly number[] = [];
   let reloads: readonly number[] = [];
   let running: Running | undefined;
+  // settles once every core this host stopped has exited; undefined while none is left to exit
+  let reaping: Promise<void> | undefined;
   let state: CoreState = { epoch: null, phase: 'halted', restarts: 0, pid: null, ppid: null };
   let closed = false;
 
@@ -167,8 +180,8 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     connection.listeners.clear();
     connection.served = undefined;
     const payload = connection.payload;
-    // a core being replaced serves no new attach: the client attaches again on the new epoch
-    if (!running || running.stopping || !payload) return;
+    // a core being replaced or killed serves no new attach: the client attaches again on the new epoch
+    if (!running || running.stopping || running.tornDown || !payload) return;
     connection.served = running.router.attach({
       id: connection.id,
       clientId: connection.clientId,
@@ -236,7 +249,7 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     };
   };
 
-  // overlapping restarts and reloads each start one once the old core exited; only the first finds no core running
+  // overlapping restarts and reloads each start one once every stopped core exited; only the first finds no core running
   const start = (): void => {
     if (!first || closed || (running && !running.stopping)) return;
     const epoch = randomBytes(16).toString('hex');
@@ -257,7 +270,10 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     // the actor stamps every request and panel message forwarded for a client with that client's id
     const endpoint = createMainEndpoint(transport, log, (error) => {
       log(`[core-host] protocol violation by core (${error.message}); killing it`);
+      // nothing it sends after the violation is read or served; it stays the running core until its exit takes the crash path
+      close(current);
       child.kill();
+      reap(current);
     }, processActor);
     child.postMessage(init(first));
     let exit!: () => void;
@@ -268,6 +284,10 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
       exited: new Promise<void>((resolve) => { exit = resolve; }),
       stopping: false,
       shutDown: false,
+      stopped: undefined,
+      tornDown: false,
+      gone: false,
+      reaped: undefined,
     };
     running = current;
     endpoint.onMirror('worktrees', ({ records }) => {
@@ -278,6 +298,7 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
       if (running === current) setState({ phase: 'running' });
     });
     child.onExit(({ code, error }) => {
+      current.gone = true;
       exit();
       ended(current, code, error);
     });
@@ -286,21 +307,28 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     setState({ epoch, phase: 'starting', pid: child.pid ?? null, ppid: process.pid });
   };
 
-  const teardown = (current: Running): void => {
+  const close = (current: Running): void => {
+    if (current.tornDown) return;
+    current.tornDown = true;
     current.router.dispose();
     current.endpoint.close('Damocles Core stopped');
-    if (running === current) running = undefined;
     for (const connection of connections.values()) {
       connection.served = undefined;
       connection.listeners.clear();
     }
   };
 
+  const teardown = (current: Running): void => {
+    close(current);
+    if (running === current) running = undefined;
+  };
+
   function ended(current: Running, code: number, error: string | null): void {
     teardown(current);
-    if (current.stopping) return;
     const pid = current.child.pid;
+    // after the exit only: a killed process holds its lease locks until it is gone
     if (!current.shutDown && pid !== undefined) endedCores.push({ pid, endedAt: now() });
+    if (current.stopping) return;
     const decision = restartDecision(crashes, now());
     crashes = decision.crashes;
     if (decision.restart) {
@@ -313,25 +341,56 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     setState({ phase: 'halted', pid: null, restarts: decision.crashes.length - 1 });
   }
 
-  const stop = async (current: Running): Promise<void> => {
-    current.stopping = true;
-    const timer = new Promise<void>((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS));
-    await Promise.race([
-      current.endpoint.request('core.shutdown', {}).then(() => { current.shutDown = true; }, (err: unknown) => log(`[core-host] core.shutdown failed: ${err instanceof Error ? err.message : String(err)}`)),
-      timer,
-    ]);
-    current.child.kill();
-    await current.exited;
+  // A killed core can hold off SIGTERM (signal-exit's listener runs only on a free event loop), so it is forced after the grace.
+  // Called right after the kill, once per core; reaping settles only once every core reaped this way exited.
+  const reap = (current: Running): void => {
+    if (current.reaped || current.gone) return;
+    const timer = setTimeout(() => {
+      log(`[core-host] Damocles Core (pid ${current.child.pid ?? 'unknown'}) did not exit within ${KILL_GRACE_MS} ms of its kill; forcing it`);
+      current.child.forceKill();
+    }, KILL_GRACE_MS);
+    current.reaped = current.exited.then(() => clearTimeout(timer));
+    const all: Promise<void> = Promise.all([reaping, current.reaped]).then(() => {
+      if (reaping === all) reaping = undefined;
+    });
+    reaping = all;
   };
 
+  // core.shutdown (ask) within CLOSE_TIMEOUT_MS, then the kill and the channel's close; its reap joins reaping
+  const stop = (current: Running, ask: boolean): Promise<void> => {
+    if (current.stopped) return current.stopped;
+    current.stopping = true;
+    current.stopped = (async () => {
+      try {
+        // a core whose channel closed at a violation is asked nothing
+        if (ask && !current.tornDown) {
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            current.endpoint.request('core.shutdown', {}).then(() => { current.shutDown = true; }, (err: unknown) => log(`[core-host] core.shutdown failed: ${err instanceof Error ? err.message : String(err)}`)),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); }),
+          ]);
+          clearTimeout(timer);
+        }
+      } finally {
+        if (!current.gone) current.child.kill();
+        reap(current);
+        // the channel is ordered, so all core sent before its answer was served; nothing it sends after is read
+        teardown(current);
+      }
+    })();
+    return current.stopped;
+  };
+
+  // the next core starts only once every stopped one exited: a killed core holds its session leases until then
   const replace = (): void => {
     const current = running;
     setState({ phase: 'restarting', pid: null });
-    if (!current) {
+    if (!current && !reaping) {
       start();
       return;
     }
-    void stop(current).then(() => start(), (err: unknown) => log(`[core-host] stopping core for a restart failed: ${err instanceof Error ? err.message : String(err)}`));
+    const stopped = current ? stop(current, true).catch((err: unknown) => log(`[core-host] stopping core for a restart failed: ${err instanceof Error ? err.message : String(err)}`)) : Promise.resolve();
+    void stopped.then(() => reaping).then(() => start());
   };
 
   // lifecycle.reload, bounded like a crash so a core cannot fork cores without end
@@ -429,24 +488,23 @@ export function createRemoteCoreHost(deps: RemoteCoreHostDeps): RemoteCoreHost {
     shutdown: async () => {
       closed = true;
       const current = running;
-      if (current) await stop(current);
+      if (current) await stop(current, true);
     },
+    reaped: () => reaping ?? Promise.resolve(),
     actingClient: () => mirrors.actingClient.clientId,
     clientPolicy: (clientId) => mirrors.clientPolicy.get(clientId),
     clientForges: (clientId) => mirrors.clientForges.get(clientId),
     clientLanguage: (clientId) => mirrors.clientLanguage.get(clientId)?.language ?? lastLanguage.get(clientId),
     socketsMoved: () => {
-      if (!running || running.stopping) return;
+      if (!running || running.stopping || running.tornDown) return;
       const relayHandle = deps.credentialRelay?.().handle;
       running.endpoint.publish('hostSockets', { ...agentFolderOf(deps.agentFolder()), ...(relayHandle !== undefined ? { relayHandle, relayNonces: relayNonces() } : {}) });
     },
     kill: async () => {
       closed = true;
       const current = running;
-      if (!current) return;
-      current.stopping = true;
-      current.child.kill();
-      await current.exited;
+      if (current) await stop(current, false);
+      await reaping;
     },
   };
 }

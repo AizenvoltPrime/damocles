@@ -1,27 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { join } from 'node:path';
 import { manifestProblem, matchesPackage, outputDirectory, packagedUserData } from '../dist-local.ts';
 import { sha256 } from '../server-archive.ts';
 
 describe('the packaged app\'s userData', () => {
   it('is under APPDATA on Windows, and refuses before any build when APPDATA is unset', () => {
-    expect(packagedUserData({ platform: 'win32', env: { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, home: 'C:\\Users\\a' })).toBe(join('C:\\Users\\a\\AppData\\Roaming', 'damocles'));
+    expect(packagedUserData({ platform: 'win32', env: { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, home: 'C:\\Users\\a' })).toBe('C:\\Users\\a\\AppData\\Roaming\\damocles');
     expect(() => packagedUserData({ platform: 'win32', env: {}, home: 'C:\\Users\\a' })).toThrow('APPDATA is not set');
   });
 
   it('is under Application Support on macOS', () => {
-    expect(packagedUserData({ platform: 'darwin', env: {}, home: '/Users/a', uid: 501 })).toBe(join('/Users/a', 'Library', 'Application Support', 'damocles'));
+    expect(packagedUserData({ platform: 'darwin', env: {}, home: '/Users/a', uid: 501 })).toBe('/Users/a/Library/Application Support/damocles');
   });
 
-  it('follows an absolute XDG_CONFIG_HOME on Linux and, as Chromium does, ignores a relative one', () => {
-    expect(packagedUserData({ platform: 'linux', env: { XDG_CONFIG_HOME: '/srv/config' }, home: '/home/a', uid: 1000 })).toBe(join('/srv/config', 'damocles'));
-    expect(packagedUserData({ platform: 'linux', env: { XDG_CONFIG_HOME: 'config' }, home: '/home/a', uid: 1000 })).toBe(join('/home/a', '.config', 'damocles'));
-    expect(packagedUserData({ platform: 'linux', env: {}, home: '/home/a', uid: 1000 })).toBe(join('/home/a', '.config', 'damocles'));
+  it('follows an absolute XDG_CONFIG_HOME on Linux and, as the XDG spec says, ignores a relative one', () => {
+    expect(packagedUserData({ platform: 'linux', env: { XDG_CONFIG_HOME: '/srv/config' }, home: '/home/a', uid: 1000 })).toBe('/srv/config/damocles');
+    expect(packagedUserData({ platform: 'linux', env: { XDG_CONFIG_HOME: 'config' }, home: '/home/a', uid: 1000 })).toBe('/home/a/.config/damocles');
+    expect(packagedUserData({ platform: 'linux', env: {}, home: '/home/a', uid: 1000 })).toBe('/home/a/.config/damocles');
   });
 
   it('refuses sudo on Linux, whose home is root\'s, but not a user who merely has SUDO_USER set', () => {
     expect(() => packagedUserData({ platform: 'linux', env: { SUDO_USER: 'a' }, home: '/root', uid: 0 })).toThrow('Run npm run dist:local as a, not under sudo');
-    expect(packagedUserData({ platform: 'linux', env: { SUDO_USER: 'a' }, home: '/home/a', uid: 1000 })).toBe(join('/home/a', '.config', 'damocles'));
+    expect(packagedUserData({ platform: 'linux', env: { SUDO_USER: 'a' }, home: '/home/a', uid: 1000 })).toBe('/home/a/.config/damocles');
   });
 });
 

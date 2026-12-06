@@ -16,7 +16,7 @@ vi.mock('../../logger', () => ({ log: vi.fn() }));
 
 type Message = Parameters<SessionManager['appendMessage']>[0];
 const CWD = path.resolve('/design-conversation-cwd');
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const seed: DesignSeed = { designId: DESIGN, title: 'Contacts', parentSessionId: 'parent-1', ruleSet: 'full' };
 
 const panels: PiSession[] = [];

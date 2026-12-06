@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
 import ChatInput from '../ChatInput.vue';
 import { applyLocale, i18n } from '@/i18n';
@@ -193,6 +193,49 @@ describe('the composer with an autocomplete list open', () => {
     expect(active?.getAttribute('aria-selected')).toBe('true');
     expect(active?.textContent).toContain('/compact');
     wrapper.unmount();
+  });
+});
+
+describe('the composer\'s Mention button', () => {
+  async function mention(text: string, caret: number): Promise<{ wrapper: VueWrapper; textarea: HTMLTextAreaElement }> {
+    const wrapper = composer();
+    const textarea = await type(wrapper, text);
+    textarea.selectionStart = textarea.selectionEnd = caret;
+    const button = wrapper.get('[data-testid="composer-mention"]');
+    expect(button.attributes('aria-label')).toBe('Mention');
+    await button.trigger('click');
+    await flushPromises();
+    return { wrapper, textarea };
+  }
+
+  it('puts an @ at the caret after a space when a word ends there, focuses the box after it and opens the @ picker', async () => {
+    const { wrapper, textarea } = await mention('Compare', 7);
+    expect(textarea.value).toBe('Compare @');
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe(9);
+    expect(wrapper.findComponent({ name: 'AtMentionPopup' }).props('isOpen')).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('adds no space at the start of the box, after whitespace, or before the word at the caret', async () => {
+    for (const [text, caret, value] of [['', 0, '@'], ['Compare ', 8, 'Compare @'], ['Compare release', 8, 'Compare @release']] as const) {
+      const { wrapper, textarea } = await mention(text, caret);
+      expect(textarea.value).toBe(value);
+      expect(textarea.selectionStart).toBe(caret + 1);
+      wrapper.unmount();
+    }
+  });
+
+  it('names itself Mention in Greek too', async () => {
+    const wrapper = composer();
+    try {
+      await applyLocale('el');
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get('[data-testid="composer-mention"]').attributes('aria-label')).toBe('Αναφορά');
+    } finally {
+      await applyLocale('en');
+      wrapper.unmount();
+    }
   });
 });
 

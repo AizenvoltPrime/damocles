@@ -8,6 +8,7 @@ import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from '..
 import { createWalkHost, installWalkHost, startWalkChild } from '../../core/search-walk';
 import { createThreadDiffService, installDiffService } from '../../core/diff';
 import { disposeLinkIndex } from '../../core/link-index';
+import { followCredentialFoldersAtStart } from '../../core/control-files';
 import { heldRepoLocksReleased } from '../../core/pi-session/checkpoints';
 import { tempFoldersSettled } from '../../core/worktrees/create';
 import type { Disposable } from '../../platform/disposable';
@@ -96,6 +97,7 @@ async function start(port: ParentChannel): Promise<void> {
   owned.push(installProxyDispatcher({ resolveProxy: (url) => platform.resolveProxy(url), onResume: (listener) => endpoint.onEvent('power.resume', listener) }, idleTimeoutMs, (line) => log(line)));
   installPlatform(platform);
   owned.push({ dispose: () => disposeLinkIndex(platform) });
+  void followCredentialFoldersAtStart().catch((err: unknown) => log(`[link-index] the credential folders' tables could not start: ${err instanceof Error ? err.message : String(err)}`));
   // Source control's Git log (D36); every git call of the app runs here, so this process is its one writer.
   const gitLog = logSinks.create('Git');
   const scm = startCoreScm(platform, gitLog, (line) => log(line));

@@ -3,6 +3,7 @@ import type { Platform } from '../../platform/platform';
 import { nodeTreeWatchers } from '../../core/link-index/node-tree-watch';
 import { log } from '../../core/logger';
 import { LocalServedRoots } from '../../core/served-pages/local-served-roots';
+import { readPreviewFile } from '../../core/design/design-preview';
 import { VSCODE_HOST_CAPABILITIES } from '../../shared/types/messages';
 import { createVsCodeAppInfo } from './app-info';
 import { createVsCodeAppPaths } from './app-paths';
@@ -31,7 +32,7 @@ export function createVsCodePlatform(context: vscode.ExtensionContext): Platform
   const design = createVsCodeDesignHost(shell);
   context.subscriptions.push(design);
   const trust = createVsCodeTrustService();
-  const browserServedFiles = new LocalServedRoots({ isTrusted: (root) => trust.isTrusted(root), refusalText: () => vscode.l10n.t('Open this preview from Damocles.'), log });
+  const browserServedFiles = new LocalServedRoots({ isTrusted: (root) => trust.isTrusted(root), refusalText: () => vscode.l10n.t('Open this preview from Damocles.'), log, readDesignFile: readPreviewFile });
   context.subscriptions.push(browserServedFiles);
   const settings = new VsCodeSettingsStore();
   return {

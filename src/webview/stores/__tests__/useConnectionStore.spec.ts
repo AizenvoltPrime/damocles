@@ -32,6 +32,10 @@ beforeEach(() => {
     },
     allowYolo: async () => false,
     setModalLayers: () => undefined,
+    pathsForFiles: () => [],
+    importBundle: () => undefined,
+    exportArtifact: () => undefined,
+    exportDesign: () => undefined,
     queueAction: (action) => void actions.push(action),
   };
 });

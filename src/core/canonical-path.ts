@@ -1,16 +1,34 @@
 import { constants, existsSync, lstatSync, readlinkSync, realpathSync, type BigIntStats, type Stats } from 'node:fs';
 import { access, lstat, open, readlink, realpath } from 'node:fs/promises';
-import { isIPv6 } from 'node:net';
-import { hostname, networkInterfaces } from 'node:os';
+import { isIP, isIPv4, isIPv6 } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import * as path from 'node:path';
 import { isReservedWindowsName } from '../shared/relative-path';
 import { TOOL_EDIT, TOOL_GLOB, TOOL_LS, TOOL_READ, TOOL_WRITE } from '../shared/tool-names';
 import type { ShareFolder } from './net-shares';
+import { dosDeviceTargetPath } from './network-fs';
 
-/** How many links a walk without realpath follows (`canonicalPath`'s dangling links, worktree isolation's link walk), as the OS bounds a link chain. */
+/** How many links a walk without realpath follows (`canonicalPath`'s dangling links, worktree isolation's link walk, the credential folders' placement), as the OS bounds a link chain. */
 export const MAX_LINK_HOPS = 40;
 
-/** The reads the path functions take: the file system's, where a failed read is null, never a throw, and Windows' placement of drives and shares. */
+/** Whether a UNC host is this computer: proven so, possibly so (Windows may connect the name to another computer), or not. */
+export type HostIdentity = 'this' | 'ambiguous' | 'other';
+
+/**
+ * The other names of a regular file that a hard-link reader knows: on Windows all of them, elsewhere those in the credential entries'
+ * folders (docs/link-index.md "Credential folders"); `indexing`: a credential entry whose folder's files on the file's device are being read;
+ * `undecided`: a credential folder whose files on the file's device are not listed, as it lies on another computer (`remote`) or
+ * holds more than a table keeps (`oversized`).
+ */
+export type HardLinkNames = { readonly names: readonly string[] } | { readonly indexing: string } | { readonly undecided: string; readonly cause: 'remote' | 'oversized' };
+
+/** Where `PathQueries.hardLinkNames` comes from, on the calling thread and off it. */
+export interface HardLinkReads {
+  names(p: string): HardLinkNames;
+  namesLater(p: string): Promise<HardLinkNames>;
+}
+
+/** The reads the path functions take: the file system's, where a failed read is null, never a throw, and Windows' placement of hosts, drives and shares. */
 export interface PathQueries {
   realpath(p: string): string | null;
   lstat(p: string): Stats | null;
@@ -21,29 +39,68 @@ export interface PathQueries {
   readText(p: string): string | null;
   /** Whether `p` exists as `fs.access` finds it, which is how pi's Read picks among the names it tries (`resolveReadPath`). */
   exists(p: string): boolean;
+  /** The names of regular file `p` (absolute, as it resolves) a hard-link reader knows (`HardLinkReads`); throws when they cannot be read, or no reader was given. */
+  hardLinkNames(p: string): HardLinkNames;
+  /** Whether UNC host `host` is this computer (`PathPlacement`); throws when Windows cannot be asked, or for a name when no placement was given. */
+  hostIdentity(host: string): HostIdentity;
   /** The object-manager target of DOS device `name` (`Z:`, `PathPlacement`), null when no device has that name; throws when Windows cannot be asked or no placement was given. */
   dosDevice(name: string): string | null;
   /** The folder this computer's share `name` holds (`PathPlacement`); throws when no placement was given. */
   shareFolder(name: string): ShareFolder;
 }
 
-/** The `PathQueries` that read the file system; the others ask Windows where a drive or a share leads. */
-const FILE_READS: ReadonlySet<keyof PathQueries> = new Set(['realpath', 'lstat', 'lstatBigint', 'readlink', 'readText', 'exists']);
+/** The `PathQueries` that read the file system; the others ask Windows what a host is and where a drive or a share leads. */
+const FILE_READS: ReadonlySet<keyof PathQueries> = new Set(['realpath', 'lstat', 'lstatBigint', 'readlink', 'readText', 'exists', 'hardLinkNames']);
 
-/** Windows' placement of drives and shares, on the calling thread and off it; `WINDOWS_PLACEMENT` in `mapped-drives.ts` asks Windows. */
+/** Windows' placement of hosts, drives and shares, on the calling thread and off it; `WINDOWS_PLACEMENT` in `mapped-drives.ts` asks Windows. */
 export interface PathPlacement {
+  hostIdentity(host: string): HostIdentity;
+  hostIdentityLater(host: string): Promise<HostIdentity>;
   dosDevice(name: string): string | null;
   dosDeviceLater(name: string): Promise<string | null>;
   shareFolder(name: string): ShareFolder;
   shareFolderLater(name: string): Promise<ShareFolder>;
 }
 
+/** What Windows says of this computer that a host name is checked against. */
+export interface ComputerFacts {
+  /** Every name GetComputerNameExW gives it. */
+  readonly names: readonly string[];
+  /** Its hosts file's text, undefined when Windows reads none. */
+  readonly hostsFile: string | undefined;
+}
+
+/**
+ * A placement's `hostIdentity` and `hostIdentityLater`, reading `facts` only for a host its spelling does not decide: an address
+ * literal or localhost is decided from loopback and the interface addresses alone, with no native call.
+ */
+export function hostIdentities(facts: () => ComputerFacts, factsLater: () => Promise<ComputerFacts>): Pick<PathPlacement, 'hostIdentity' | 'hostIdentityLater'> {
+  return {
+    hostIdentity: (host) => literalHostIdentity(host) ?? namedHostIdentity(host, facts()),
+    hostIdentityLater: async (host) => literalHostIdentity(host) ?? namedHostIdentity(host, await factsLater()),
+  };
+}
+
 const unplaced = (): never => {
-  throw new Error('These path reads were given no placement of drives and shares');
+  throw new Error('These path reads were given no placement of hosts, drives and shares');
 };
 
 // koffi stays out of this module, which the workers import (docs/invariants.md "koffi is required lazily"), so placement is given.
-const UNPLACED: PathPlacement = { dosDevice: unplaced, dosDeviceLater: async () => unplaced(), shareFolder: unplaced, shareFolderLater: async () => unplaced() };
+const UNPLACED: PathPlacement = {
+  ...hostIdentities(unplaced, async () => unplaced()),
+  dosDevice: unplaced,
+  dosDeviceLater: async () => unplaced(),
+  shareFolder: unplaced,
+  shareFolderLater: async () => unplaced(),
+};
+
+const unlinked = (): never => {
+  throw new Error('These path reads were given no reader of hard links');
+};
+
+const UNLINKED: HardLinkReads = { names: unlinked, namesLater: async () => unlinked() };
+
+const NO_NAMES: HardLinkNames = { names: [] };
 
 // A text read is a configuration or user database file; past this it is no such file.
 const MAX_TEXT_BYTES = 1 << 20;
@@ -68,6 +125,8 @@ const fileSystem: PathQueries = {
   },
   // eslint-disable-next-line damocles/no-sync -- as the reads above, for callers with no settle (worktree isolation, a prompt's synchronous re-check)
   exists: (p) => existsSync(p),
+  hardLinkNames: UNLINKED.names,
+  hostIdentity: UNPLACED.hostIdentity,
   dosDevice: UNPLACED.dosDevice,
   shareFolder: UNPLACED.shareFolder,
 };
@@ -108,6 +167,8 @@ const fileSystemLater: AsyncPathQueries = {
     }
   }),
   exists: (p) => access(p).then(() => true, () => false),
+  hardLinkNames: UNLINKED.namesLater,
+  hostIdentity: UNPLACED.hostIdentityLater,
   dosDevice: UNPLACED.dosDeviceLater,
   shareFolder: UNPLACED.shareFolderLater,
 };
@@ -121,9 +182,10 @@ export interface RememberedReads {
   /**
    * `settle` of each of `computes`, their reads made in waves: each read a run lacks answers as a path that exists as written with
    * no link, or as missing where lstat already answered it missing, and all of them are made at once before the runs that lacked
-   * one run again. A drive whose placement a run lacks is guessed to lead to a network server it cannot name, so a guessed run reads
-   * nothing on it, and a wave that guessed one takes none of the waves file reads take. Only a run that lacked no read gives a
-   * result, since a guess may be wrong. A read that failed off the host thread throws in every run that makes it.
+   * one run again. A host a run lacks is guessed another computer, and a drive to lead to a network server it cannot name, so a
+   * guessed run behind `onChatHosts` reads no path its answered run would not, and a wave that guessed a placement takes none of
+   * the waves file reads take. Only a run that lacked no read gives a result, since a guess may be wrong. A read that failed off
+   * the host thread throws in every run that makes it.
    */
   settleInWaves<T>(computes: ReadonlyArray<(queries: PathQueries) => T>): Promise<T[]>;
   /** Makes read `name` of `p` off the host thread now, for a settle that will make it; never rejects, since what the read throws is thrown only by a run that makes it. */
@@ -134,14 +196,12 @@ const UNANSWERED = Symbol('unanswered');
 
 interface Attempt {
   lacking?: { readonly name: keyof PathQueries; readonly path: string };
-  /** Set by `settleInWaves`: each read the run lacked, answered by `GUESSES`; `placing`: one of them is a drive's or a share's placement. */
+  /** Set by `settleInWaves`: each read the run lacked, answered by `GUESSES`; `placing`: one of them is a host's, a drive's or a share's placement. */
   guessed?: Array<{ readonly name: keyof PathQueries; readonly path: string }>;
   placing?: boolean;
 }
 
-// `settleInWaves`' answers for a read it lacks: an existing folder, spelled as written, that is no link; a drive Windows sends to a
-// network redirector whose server it cannot name, so no guessed run reads, for real, a path on it that may be another computer's;
-// and a share of this computer that holds no folder, so its paths are read as the loopback paths they are.
+// A lacked read's guess: a folder as written, and a host, drive or share off this computer's drives, which `onChatHosts` never reads.
 const GUESSED_FOLDER = { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true } as Stats;
 const GUESSES: PathQueries = {
   realpath: (p) => p,
@@ -150,6 +210,8 @@ const GUESSES: PathQueries = {
   readlink: () => null,
   readText: () => null,
   exists: () => true,
+  hardLinkNames: () => NO_NAMES,
+  hostIdentity: () => 'other',
   dosDevice: () => '\\Device\\Mup\\',
   shareFolder: () => ({ missing: true }),
 };
@@ -160,18 +222,21 @@ const MAX_WAVES = 4;
 type Answer = { readonly value: unknown } | { readonly error: unknown };
 
 /**
- * The file system's reads, with `placement` answering where a drive or a share leads (none by default: each such read throws);
- * `source` replaces both, for a test's reads.
+ * The file system's reads, with `placement` answering what a host is and where a drive or a share leads (none by default: an
+ * address literal and localhost are still decided, and every other such read throws) and `hardLinks` a file's other names (none
+ * by default: every such read throws); `source` replaces them all, for a test's reads.
  */
-export function rememberedReads({ source, placement = UNPLACED }: { readonly source?: PathQueries; readonly placement?: PathPlacement } = {}): RememberedReads {
-  const now: PathQueries = source ?? { ...fileSystem, dosDevice: placement.dosDevice, shareFolder: placement.shareFolder };
-  const later: AsyncPathQueries = source === undefined ? { ...fileSystemLater, dosDevice: placement.dosDeviceLater, shareFolder: placement.shareFolderLater } : {
+export function rememberedReads({ source, placement = UNPLACED, hardLinks = UNLINKED }: { readonly source?: PathQueries; readonly placement?: PathPlacement; readonly hardLinks?: HardLinkReads } = {}): RememberedReads {
+  const now: PathQueries = source ?? { ...fileSystem, hardLinkNames: hardLinks.names, hostIdentity: placement.hostIdentity, dosDevice: placement.dosDevice, shareFolder: placement.shareFolder };
+  const later: AsyncPathQueries = source === undefined ? { ...fileSystemLater, hardLinkNames: hardLinks.namesLater, hostIdentity: placement.hostIdentityLater, dosDevice: placement.dosDeviceLater, shareFolder: placement.shareFolderLater } : {
     realpath: async (p) => source.realpath(p),
     lstat: async (p) => source.lstat(p),
     lstatBigint: async (p) => source.lstatBigint(p),
     readlink: async (p) => source.readlink(p),
     readText: async (p) => source.readText(p),
     exists: async (p) => source.exists(p),
+    hardLinkNames: async (p) => source.hardLinkNames(p),
+    hostIdentity: async (host) => source.hostIdentity(host),
     dosDevice: async (name) => source.dosDevice(name),
     shareFolder: async (name) => source.shareFolder(name),
   };
@@ -195,7 +260,7 @@ export function rememberedReads({ source, placement = UNPLACED }: { readonly sou
     if (attempt?.guessed !== undefined) {
       attempt.guessed.push({ name, path: p });
       if (!FILE_READS.has(name)) attempt.placing = true;
-      else if (missing(p)) return (name === 'exists' ? false : null) as ReturnType<PathQueries[K]>;
+      else if (missing(p)) return (name === 'exists' ? false : name === 'hardLinkNames' ? NO_NAMES : null) as ReturnType<PathQueries[K]>;
       return GUESSES[name](p) as ReturnType<PathQueries[K]>;
     }
     if (attempt !== undefined) {
@@ -213,6 +278,8 @@ export function rememberedReads({ source, placement = UNPLACED }: { readonly sou
     readlink: query('readlink'),
     readText: query('readText'),
     exists: query('exists'),
+    hardLinkNames: query('hardLinkNames'),
+    hostIdentity: query('hostIdentity'),
     dosDevice: query('dosDevice'),
     shareFolder: query('shareFolder'),
   };
@@ -281,43 +348,73 @@ export function rememberedReads({ source, placement = UNPLACED }: { readonly sou
   };
 }
 
-/** `rememberedReads().queries`: every read on the calling thread, with no placement of drives and shares. */
-export function rememberedPathQueries(): PathQueries {
-  return rememberedReads().queries;
+/**
+ * A UNC host as one comparable name. Windows spells an IPv6 address in a UNC host as
+ * `0--1.ipv6-literal.net`, `-` for `:` and `s` before a zone id, and `0::1` and `::1` are one address. An IPv4-mapped
+ * address (`::ffff:127.0.0.1`, `::ffff:7f00:1`) is the IPv4 address it maps, and so is an IPv4 address in any form Windows'
+ * resolver reads as one (`127.1`, `2130706433`, `0x7f000001`, `0177.0.0.1`), which the WHATWG host parser reads alike. A DNS
+ * name's one trailing dot roots it in the DNS tree and names the same host (`localhost.`, `<host>.`).
+ */
+export function hostKey(host: string): string {
+  const rooted = host.replace(/(?<=[^.])\.$/, '');
+  const literal = /^(.+)\.ipv6-literal\.net$/i.exec(rooted);
+  const name = literal ? literal[1]!.replace(/-/g, ':').replace(/s.*$/i, '') : rooted.replace(/^\[(.*)\]$/, '$1');
+  if (!isIPv6(name)) {
+    const lower = name.toLowerCase();
+    const parsed = /^[0-9a-fx.]+$/.test(lower) && URL.canParse(`http://${lower}`) ? new URL(`http://${lower}`).hostname : '';
+    return isIPv4(parsed) ? parsed : lower;
+  }
+  // a zone id (`fe80::1%12`) names an interface, not another address, and the URL parser refuses it
+  const address = new URL(`http://[${name.replace(/%.*$/, '')}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(address);
+  if (!mapped) return address;
+  const [high, low] = [parseInt(mapped[1]!, 16), parseInt(mapped[2]!, 16)];
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/** Whether `key` (`hostKey`) is an address of this computer: loopback or one of its interface addresses (`interfaceAddresses`). */
+function isOwnAddress(key: string, addresses: readonly string[]): boolean {
+  if (key === '::1' || (isIPv4(key) && key.startsWith('127.'))) return true;
+  return isIP(key) !== 0 && addresses.includes(key);
+}
+
+/** This computer's interface addresses as `hostKey` gives them, read at every call (about 5 ms). */
+function interfaceAddresses(): string[] {
+  return Object.values(networkInterfaces()).flatMap((entries) => (entries ?? []).map((entry) => hostKey(entry.address)));
+}
+
+/** `host`'s identity when its spelling decides it with no native call: an address literal, which Windows never reads as a name, or localhost. */
+function literalHostIdentity(host: string): HostIdentity | undefined {
+  const key = hostKey(host);
+  if (key === 'localhost') return 'this';
+  if (isIP(key) === 0) return undefined;
+  return isOwnAddress(key, interfaceAddresses()) ? 'this' : 'other';
 }
 
 /**
- * A UNC host as one comparable name. Windows spells an IPv6 address in a UNC host as
- * `0--1.ipv6-literal.net`, `-` for `:` and `s` before a zone id, and `0::1` and `::1` are one address.
+ * A host name's identity from `facts`. `this`: one of this computer's names, or a hosts-file name all of whose addresses are this
+ * computer's. `ambiguous`: a hosts-file name with addresses both this computer's and another's, or one of this computer's names
+ * under a domain the hosts file does not name (`<name>.<suffix>`), each of which Windows may connect to another computer. Else
+ * `other`.
  */
-function hostKey(host: string): string {
-  const literal = /^(.+)\.ipv6-literal\.net$/i.exec(host);
-  const name = literal ? literal[1]!.replace(/-/g, ':').replace(/s.*$/i, '') : host.replace(/^\[(.*)\]$/, '$1');
-  return isIPv6(name) ? new URL(`http://[${name}]`).hostname.slice(1, -1) : name.toLowerCase();
+function namedHostIdentity(host: string, facts: ComputerFacts): HostIdentity {
+  const key = hostKey(host);
+  const names = facts.names.map((name) => name.toLowerCase());
+  if (names.includes(key)) return 'this';
+  const listed = facts.hostsFile === undefined ? [] : hostsFileAddresses(facts.hostsFile, key);
+  if (listed.length === 0) return names.some((name) => key.startsWith(`${name}.`)) ? 'ambiguous' : 'other';
+  const addresses = interfaceAddresses();
+  const own = listed.map((address) => isOwnAddress(address, addresses));
+  if (!own.includes(true)) return 'other';
+  return own.includes(false) ? 'ambiguous' : 'this';
 }
 
-/** The names a UNC path can reach this machine by: localhost, its host name and every interface address. */
-function localHostNames(): Set<string> {
-  const names = new Set(['localhost', hostname().toLowerCase()]);
-  for (const entries of Object.values(networkInterfaces())) {
-    for (const entry of entries ?? []) names.add(hostKey(entry.address));
-  }
-  return names;
-}
-
-/** Whether a UNC host names this machine: a name `localHostNames` holds, any 127/8 address, or its host name with a domain. */
-export function thisComputer(host: string): boolean {
-  const name = host.toLowerCase();
-  return localHostNames().has(hostKey(host)) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name) || name.startsWith(`${hostname().toLowerCase()}.`);
-}
-
-/** On win32, a UNC path to a share of this machine other than a drive's admin share: the share's name and the path below it. */
-export function loopbackShare(target: string): { readonly share: string; readonly below: string } | undefined {
-  if (process.platform !== 'win32') return undefined;
-  const match = /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i.exec(target);
-  if (!match) return undefined;
-  const [, host = '', share = '', below] = match;
-  return /^[A-Za-z]\$$/.test(share) || !thisComputer(host) ? undefined : { share, below: below ?? '\\' };
+/** The addresses `key` (`hostKey`) has in the hosts file `text`: each line is an address, then names, then an optional `#` comment. */
+function hostsFileAddresses(text: string, key: string): string[] {
+  return text.split(/\r?\n/).flatMap((line) => {
+    const [address, ...names] = line.replace(/^\uFEFF/, '').replace(/#.*$/, '').trim().split(/\s+/);
+    return address !== undefined && names.some((name) => hostKey(name) === key) ? [hostKey(address)] : [];
+  });
 }
 
 /**
@@ -381,42 +478,182 @@ function sameFolder(a: string, b: string): boolean {
 }
 
 /**
- * On win32, a drive's admin share on this machine (`\\localhost\C$\x`, `\\127.0.0.1\c$\x`,
- * `\\?\UNC\<host>\C$\x`) as the drive path `C:\x`, which realpath leaves as a network path.
+ * Where a share of this computer opens: its drive path, or why no drive path places it, with the path below the share as
+ * written: no disk share of that name (`missingShare`), or a share table Windows did not answer for a share that is no admin
+ * share, or a folder on no drive (`unreadableShare`). `unread`: the drive path is an admin share's root, assumed from its name
+ * where the share table did not answer, which a share a user made of that name with admin shares off would send elsewhere; the
+ * path below the share as written.
  */
-export function localDrivePath(target: string): string {
-  if (process.platform !== 'win32') return target;
-  const match = /^\\\\(?:[?.]\\UNC\\)?([^\\]+)\\([A-Za-z])\$(\\.*)?$/i.exec(target);
-  if (!match) return target;
-  const [, host = '', drive = '', rest] = match;
-  return localHostNames().has(hostKey(host)) ? `${drive.toUpperCase()}:${rest ?? '\\'}` : target;
+export type SharePlacement = { readonly drivePath: string; readonly unread?: string } | { readonly unplaced: 'missingShare' | 'unreadableShare'; readonly below: string };
+
+/**
+ * Where a Win32 path naming a drive of this computer under another name opens (`drivePlacement`). A share of a host that may be
+ * this computer or another (`ambiguousHost`, the host as written) is unplaced, with where it opens if it is this computer
+ * (`ifThisComputer`).
+ */
+export type DrivePlacement = SharePlacement | { readonly unplaced: 'ambiguousHost'; readonly host: string; readonly ifThisComputer: SharePlacement };
+
+/** How a caller places a share or device path of this computer: `drivePlacement`, or a stricter reading of it (the control-file gate's). */
+export type PlacePath = (target: string, queries: PathQueries) => DrivePlacement | undefined;
+
+// a `\\?\` or `\\.\` path names a drive as `C:`, a volume through GLOBALROOT, and a host only through `UNC\`; without a separator
+// after the drive or the device, Windows opens the raw volume, never its root folder
+const DRIVE_DEVICE_PATH = /^[\\/]{2}([?.])[\\/]([A-Za-z]):([\\/].*)$/;
+const VOLUME_DEVICE_PATH = /^[\\/]{2}([?.])[\\/]GLOBALROOT(\\Device\\[^\\/]+)([\\/].*)$/i;
+const RAW_DRIVE_DEVICE = /^[\\/]{2}[?.][\\/]([A-Za-z]):$/;
+const RAW_VOLUME_DEVICE = /^[\\/]{2}[?.][\\/]GLOBALROOT(\\Device\\[^\\/]+)$/i;
+const SHARE_PATH = /^[\\/]{2}(?:([?.])[\\/]UNC[\\/]|(?![?.][\\/]))([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i;
+const DRIVE_LETTERS = Array.from({ length: 26 }, (_, k) => `${String.fromCharCode(0x41 + k)}:`);
+const DRIVE_PREFIX = /^([A-Za-z]:)(?:[\\/]|$)/;
+// an admin share is its drive's root by definition, so it places with no share table
+const ADMIN_SHARE = /^([A-Za-z])\$$/;
+
+/**
+ * On win32, where `target` opens when it names a drive of this computer under another name, else undefined: a drive's device
+ * path (`\\?\C:\x`, `\\.\C:\x`) as that drive's path; a volume's GLOBALROOT path (`\\?\GLOBALROOT\Device\HarddiskVolume3\x`) as
+ * the path of the drive letter Windows maps to that volume (`queries.dosDevice`); and a share of this computer (`\\<host>\<share>\x`,
+ * `\\?\UNC\...`, `\\.\UNC\...`, `queries.hostIdentity`) as the folder its share table gives (`queries.shareFolder`), any share
+ * alike (`C$`, `ADMIN$`, one a user made), and an admin share (`C$`) at its drive's root when the table cannot be read. Another
+ * host's path is undefined, and nothing of it is read. Win32 rewrites a device path as it opens it unless its prefix is exactly `\\?\`.
+ * A device path with no separator after the drive or the device opens the raw volume (`rawVolumeRoot`) and is undefined here.
+ */
+export function drivePlacement(target: string, queries: PathQueries): DrivePlacement | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const device = DRIVE_DEVICE_PATH.exec(target);
+  if (device) return { drivePath: opened(target, `${device[2]!.toUpperCase()}:${device[3]!}`) };
+  const volume = VOLUME_DEVICE_PATH.exec(target);
+  if (volume) {
+    const drive = volumeDrive(volume[2]!, queries);
+    return drive === undefined ? undefined : { drivePath: opened(target, `${drive}${volume[3]!}`) };
+  }
+  const unc = SHARE_PATH.exec(target);
+  const host = unc === null ? 'other' : queries.hostIdentity(unc[2]!);
+  if (unc === null || host === 'other') return undefined;
+  const [, prefix, , share = '', below = '\\'] = unc;
+  const shared = queries.shareFolder(share.toLowerCase());
+  const admin = ADMIN_SHARE.exec(share);
+  const folder = 'folder' in shared ? shared.folder : 'failed' in shared && admin !== null ? `${admin[1]!}:\\` : undefined;
+  const placed: SharePlacement = 'missing' in shared ? { unplaced: 'missingShare', below }
+    : folder === undefined || !/^[A-Za-z]:\\/.test(folder) ? { unplaced: 'unreadableShare', below }
+      : { drivePath: prefix === undefined ? sharedPath(folder, unc[4]) : opened(target, sharedPath(folder, unc[4])), ...('failed' in shared ? { unread: below } : {}) };
+  return host === 'ambiguous' ? { unplaced: 'ambiguousHost', host: unc[2]!, ifThisComputer: placed } : placed;
+}
+
+/** The drive letter Windows maps to volume device `device` (`\Device\HarddiskVolume3`), as `C:`; undefined where no letter shows it. */
+function volumeDrive(device: string, queries: PathQueries): string | undefined {
+  return DRIVE_LETTERS.find((letter) => queries.dosDevice(letter)?.toLowerCase() === device.toLowerCase());
 }
 
 /**
- * The native realpath of the deepest ancestor that resolves plus the segments below it, so a link,
- * junction, 8.3 name or loopback admin share resolves even for a file that does not exist yet.
+ * On win32, the root of the drive whose whole volume `target` opens as a raw device (`\\.\C:`, `\\?\GLOBALROOT\Device\HarddiskVolume3`,
+ * with no separator after), which reads every file on it; undefined for any other path and for a volume no drive letter shows.
  */
-export function canonicalPath(target: string, queries: PathQueries = fileSystem): string {
-  const local = localDrivePath(target);
+export function rawVolumeRoot(target: string, queries: PathQueries): string | undefined {
+  if (process.platform !== 'win32') return undefined;
+  // Win32 drops a last segment's trailing dots and spaces unless the prefix is exactly `\\?\`
+  const opened = VERBATIM_PREFIX.test(target) ? target : target.replace(/[. ]+$/, '');
+  const drive = RAW_DRIVE_DEVICE.exec(opened);
+  if (drive) return `${drive[1]!.toUpperCase()}:\\`;
+  const volume = RAW_VOLUME_DEVICE.exec(opened);
+  const letter = volume === null ? undefined : volumeDrive(volume[1]!, queries);
+  return letter === undefined ? undefined : `${letter}\\`;
+}
+
+/**
+ * `drivePlacement` of where `target` opens once each drive letter it starts with leads on to where Windows sends that drive
+ * (`queries.dosDevice`: a mapped drive's share, a subst drive's target), so a drive mapped onto a share of this computer, or a
+ * subst drive onto such a share or onto a drive letter that leads to one, places as the folder the share holds, and a subst drive
+ * onto a local folder as that folder's path; a drive's device path (`\\?\Y:\x`) leads on as its drive path does. A path on no such
+ * letter that `drivePlacement` leaves, any local drive path, is undefined: the caller judges it as written. The write rules and the
+ * control-file gate both place a path through it.
+ */
+export function placementThroughDrives(target: string, queries: PathQueries): DrivePlacement | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const device = DRIVE_DEVICE_PATH.test(target) ? drivePlacement(target, queries) : undefined;
+  const start = device !== undefined && 'drivePath' in device ? device.drivePath : target;
+  let current = start;
+  // each hop leads to another drive, so past one per letter the drives loop, which Windows cannot open
+  for (let hops = 0; hops < DRIVE_LETTERS.length; hops++) {
+    const drive = DRIVE_PREFIX.exec(current)?.[1];
+    const dosDevice = drive === undefined ? null : queries.dosDevice(drive.toUpperCase());
+    const mapped = dosDevice === null ? null : dosDeviceTargetPath(dosDevice);
+    if (mapped === null) return drivePlacement(current, queries) ?? (hops > 0 && drive !== undefined ? { drivePath: current } : start !== target ? { drivePath: start } : undefined);
+    current = path.join(mapped, current.slice(2));
+  }
+  return undefined;
+}
+
+/** `below` (as written, with its leading separator) in the drive folder a share holds, a drive's root keeping its separator. */
+function sharedPath(folder: string, below: string | undefined): string {
+  const trimmed = folder.replace(/\\+$/, '');
+  return `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}${below ?? (trimmed.length === 2 ? '\\' : '')}`;
+}
+
+/** `local`, the drive path of device path `target`, as `target` opens it: Win32 rewrites it unless the prefix is exactly `\\?\`. */
+function opened(target: string, local: string): string {
+  return VERBATIM_PREFIX.test(target) ? local : win32Rewritten(local);
+}
+
+/** `target` as the drive path it opens when `drivePlacement` places it there, else as it is (an unplaced share of this computer included). */
+export function localDrivePath(target: string, queries: PathQueries): string {
+  const placed = drivePlacement(target, queries);
+  return placed !== undefined && 'drivePath' in placed ? placed.drivePath : target;
+}
+
+/**
+ * The native realpath of the deepest ancestor that resolves plus the segments below it, so a link, junction, 8.3 name or share
+ * of this computer (as `place` places it) resolves even for a file that does not exist yet. Where realpath leads, a link it
+ * followed onto a share included, is placed the same way and resolved again, at most MAX_LINK_HOPS times. A walk a link led onto
+ * a share `place` leaves unplaced ends at the link's target, so the caller can read its place below the share; the walk still
+ * reads that target with `queries`, so a caller whose share may be another computer's passes reads that answer nothing there
+ * (the gate's `onChatHosts`). On darwin a path below `/System/Volumes/Data` is given as its firmlinked spelling (`dataVolumeFree`).
+ */
+export function canonicalPath(target: string, queries: PathQueries, place: PlacePath = drivePlacement): string {
+  const placedAt = (p: string): { readonly at: string; readonly unplaced: boolean } => {
+    const placed = place(p, queries);
+    return placed === undefined ? { at: p, unplaced: false } : 'drivePath' in placed ? { at: placed.drivePath, unplaced: false } : { at: p, unplaced: true };
+  };
+  const local = placedAt(target).at;
   const missing: string[] = [];
   let current = local;
+  let unplacedHop = false;
   for (let hops = 0; ; ) {
     const real = queries.realpath(current);
-    if (real !== null) return path.join(real, ...missing);
+    if (real !== null) {
+      const led = hops < MAX_LINK_HOPS ? placedAt(real) : undefined;
+      if (led === undefined || led.unplaced || led.at === real) return path.join(dataVolumeFree(real, queries), ...missing);
+      hops++;
+      current = led.at;
+      continue;
+    }
     // A dangling link still leads somewhere: writing through it creates its target.
     const dangling = hops < MAX_LINK_HOPS ? linkTarget(current, queries) : null;
     if (dangling !== null) {
       hops++;
-      current = localDrivePath(dangling);
+      ({ at: current, unplaced: unplacedHop } = placedAt(dangling));
       continue;
     }
     // Missing, unreadable or looping: a tool opening the path stops at the same segment, and a throw
     // here would block the call through the gate's error fallback instead of applying the rules.
     const parent = path.dirname(current);
-    if (parent === current) return local;
+    if (parent === current) return unplacedHop ? path.join(current, ...missing) : local;
     missing.unshift(path.basename(current));
     current = parent;
   }
+}
+
+// macOS shows each firmlinked folder of the Data volume (`/usr/share/firmlinks`) also below this, a spelling realpath keeps
+const DATA_VOLUME = '/System/Volumes/Data';
+
+/**
+ * Real path `real` without the `/System/Volumes/Data` prefix on darwin, where the path without it is the same file (same device
+ * and inode), so a firmlink's two spellings resolve alike; else `real`. docs/link-index.md "Not covered".
+ */
+function dataVolumeFree(real: string, queries: PathQueries): string {
+  if (process.platform !== 'darwin' || !real.startsWith(`${DATA_VOLUME}/`)) return real;
+  const firmlinked = real.slice(DATA_VOLUME.length);
+  const [data, linked] = [queries.lstatBigint(real), queries.lstatBigint(firmlinked)];
+  return data !== null && linked !== null && data.dev === linked.dev && data.ino === linked.ino ? firmlinked : real;
 }
 
 /**
@@ -470,13 +707,13 @@ export function opensElsewhere(target: string): boolean {
 }
 
 /**
- * `target` as the file system spells it (8.3 names expanded, stored case, no `\\?\` prefix, a loopback
- * admin share as its drive) without following any link: the walk keeps every segment from the first
- * link, or the first segment that does not resolve, as written. `walked` keeps each prefix spelled out for later calls with
- * the same `queries`, whose answers must not change meanwhile.
+ * `target` as the file system spells it (8.3 names expanded, stored case, no `\\?\` prefix, a share of this computer as its
+ * folder, `localDrivePath`) without following any link: the walk keeps every segment from the first link, or the first segment
+ * that does not resolve, as written. `walked` keeps each prefix spelled out for later calls with the same `queries`, whose
+ * answers must not change meanwhile.
  */
-export function spelledPath(target: string, queries: PathQueries = fileSystem, walked?: Map<string, string>): string {
-  const local = localDrivePath(path.resolve(target));
+export function spelledPath(target: string, queries: PathQueries, walked?: Map<string, string>): string {
+  const local = localDrivePath(path.resolve(target), queries);
   const { root } = path.parse(local);
   const segments = local.slice(root.length).split(path.sep).filter(Boolean);
   // `ends[k]`: where the first k segments end in `local`, whose prefix there keys `walked`

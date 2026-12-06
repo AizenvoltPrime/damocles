@@ -7,6 +7,7 @@ interface FakeCore {
   isReady(): boolean;
   hasEnded(): boolean;
   dispose(): Promise<void>;
+  readonly reaped: Promise<void>;
   ended?: boolean;
 }
 
@@ -24,7 +25,7 @@ async function outcome<T>(promise: Promise<T>): Promise<{ value: T } | { error: 
   return settled;
 }
 
-function host(opts: { dispose?: (core: FakeCore) => Promise<void>; start?: (id: number) => void; openTabs?: () => Promise<void>; drainTimeoutMs?: number } = {}) {
+function host(opts: { dispose?: (core: FakeCore) => Promise<void>; reaped?: (id: number) => Promise<void>; start?: (id: number) => void; openTabs?: () => Promise<void>; drainTimeoutMs?: number } = {}) {
   const started: FakeCore[] = [];
   const retained: boolean[] = [];
   const lines: string[] = [];
@@ -39,6 +40,7 @@ function host(opts: { dispose?: (core: FakeCore) => Promise<void>; start?: (id: 
         isReady: () => !core.ended,
         hasEnded: () => core.ended === true,
         dispose: () => (opts.dispose ? opts.dispose(core) : Promise.resolve()),
+        reaped: opts.reaped ? opts.reaped(started.length + 1) : Promise.resolve(),
       };
       started.push(core);
       return core;
@@ -257,6 +259,77 @@ describe('CoreHost', () => {
     await coreHost.dispose();
 
     await expect(coreHost.ready()).rejects.toThrow('Core services are stopped for the quit');
+  });
+});
+
+describe('CoreHost and the exit of a core it stopped', () => {
+  it('starts a reload\'s core only once the old core\'s process was reaped', async () => {
+    const reap = deferred();
+    const { coreHost, started } = host({ reaped: (id) => (id === 1 ? reap.promise : Promise.resolve()) });
+    coreHost.start();
+
+    const reload = coreHost.reload();
+    expect(await outcome(reload)).toBe('pending');
+    expect(started).toHaveLength(1);
+    reap.resolve();
+    await reload;
+    expect(started).toHaveLength(2);
+  });
+
+  it('starts the core replacing a crashed one only once the crashed core was reaped', async () => {
+    const reap = deferred();
+    const { coreHost, started } = host({ reaped: (id) => (id === 1 ? reap.promise : Promise.resolve()) });
+    coreHost.start();
+    started[0]!.ended = true;
+
+    const restart = coreHost.restart(started[0]!);
+    expect(await outcome(restart)).toBe('pending');
+    expect(started).toHaveLength(1);
+    reap.resolve();
+    await restart;
+    expect(started).toHaveLength(2);
+  });
+
+  it('starts the core of a reload after a halt only once the halted core was reaped', async () => {
+    const reap = deferred();
+    const { coreHost, started } = host({ reaped: (id) => (id === 1 ? reap.promise : Promise.resolve()) });
+    coreHost.start();
+    await coreHost.halt();
+
+    const reload = coreHost.reload();
+    expect(await outcome(reload)).toBe('pending');
+    expect(started).toHaveLength(1);
+    reap.resolve();
+    await reload;
+    expect(started).toHaveLength(2);
+  });
+
+  it('settles the quit\'s dispose once the core stopped, and reaped() once its process exited', async () => {
+    const reap = deferred();
+    const { coreHost } = host({ reaped: () => reap.promise });
+    coreHost.start();
+
+    await coreHost.dispose();
+    const reaped = coreHost.reaped();
+    expect(await outcome(reaped)).toBe('pending');
+    reap.resolve();
+    await reaped;
+  });
+
+  it('settles the quit\'s dispose during a reload waiting on the old core\'s exit, which reaped() still covers', async () => {
+    const reap = deferred();
+    const { coreHost, started } = host({ reaped: (id) => (id === 1 ? reap.promise : Promise.resolve()) });
+    coreHost.start();
+    const reload = coreHost.reload();
+    expect(await outcome(reload)).toBe('pending');
+
+    await coreHost.dispose();
+    await reload;
+    expect(started).toHaveLength(1);
+    const reaped = coreHost.reaped();
+    expect(await outcome(reaped)).toBe('pending');
+    reap.resolve();
+    await reaped;
   });
 });
 
@@ -484,7 +557,7 @@ describe('CoreHost after a crash', () => {
     const ready = deferred();
     let isReady = false;
     const coreHost = new CoreHost<FakeCore>({
-      start: () => ({ id: 1, ready: ready.promise.then(() => { isReady = true; }), isReady: () => isReady, hasEnded: () => false, dispose: () => Promise.resolve() }),
+      start: () => ({ id: 1, ready: ready.promise.then(() => { isReady = true; }), isReady: () => isReady, hasEnded: () => false, dispose: () => Promise.resolve(), reaped: Promise.resolve() }),
       openTabs: async () => undefined,
       retainTabStates: () => undefined,
       log: () => undefined,
@@ -527,6 +600,7 @@ function startingHost() {
         isReady: () => isReady && core.ended !== true,
         hasEnded: () => core.ended === true,
         dispose: async () => void disposed.push(core.id),
+        reaped: Promise.resolve(),
         becomeReady: () => {
           isReady = true;
           resolve();

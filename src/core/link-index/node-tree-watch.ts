@@ -1,9 +1,8 @@
 // Recursive tree watches on Node's fs.watch, for the hosts' TreeWatcherFactory (docs/link-index.md "Watching").
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { TreeChanges, TreeWatch, TreeWatcherFactory } from '../../platform/tree-watcher';
-import { mountRows } from '../mountinfo';
-import { NETWORK_FS } from './link-index';
+import type { TreeChanges, TreeWatch, TreeWatcherFactory, WatchPool } from '../../platform/tree-watcher';
+import { mountRows, NETWORK_FS } from '../mountinfo';
 
 type Log = (line: string) => void;
 
@@ -16,12 +15,17 @@ const codeOf = (err: unknown): string | undefined => (err as NodeJS.ErrnoExcepti
 
 /** `fs.watch` with `recursive`, which Windows (ReadDirectoryChangesW) and macOS (FSEvents) give natively and which follows no link. */
 export function watchRecursive(root: string, changes: TreeChanges, log: Log): TreeWatch {
+  return watchNative(root, changes, log, true);
+}
+
+/** One `fs.watch` of `root`, of every folder below it with `recursive`, opened again after a failure. */
+function watchNative(root: string, changes: TreeChanges, log: Log, recursive: boolean): TreeWatch {
   let watcher: fs.FSWatcher | undefined;
   let timer: NodeJS.Timeout | undefined;
   let failures = 0;
   let disposed = false;
   const open = (): void => {
-    const handle = fs.watch(root, { recursive: true }, (eventType, filename: string | null | undefined) => {
+    const handle = fs.watch(root, { recursive }, (eventType, filename: string | null | undefined) => {
       if (disposed || handle !== watcher) return;
       // libuv reports an overflowed change buffer as a change with no name, never as an error
       if (typeof filename !== 'string' || filename === '') {
@@ -83,6 +87,66 @@ export function watchRecursive(root: string, changes: TreeChanges, log: Log): Tr
   };
 }
 
+// a folder gone or closed to this user holds nothing a walker reads, and its parent's watch reports it
+const NOTHING_TO_WATCH: ReadonlySet<string | undefined> = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
+
+/**
+ * `root`'s own entries through a watch of it alone, and each folder the consumer enters directly in `root` through a recursive
+ * watch of it (Windows and macOS). A folder renamed or removed in `root`, or whose watch fails or overflows, loses its watch and is
+ * reported, so the consumer's walk of it enters it anew.
+ */
+function watchEntries(root: string, changes: TreeChanges, log: Log): TreeWatch {
+  const below = new Map<string, fs.FSWatcher>();
+  let disposed = false;
+  const closeBelow = (folder: string): void => {
+    below.get(folder)?.close();
+    below.delete(folder);
+  };
+  const own = watchNative(root, {
+    ...changes,
+    changed: (fsPath, structural) => {
+      if (structural) closeBelow(fsPath);
+      changes.changed(fsPath, structural);
+    },
+  }, log, false);
+  const lost = (folder: string): void => {
+    closeBelow(folder);
+    changes.changed(folder, true);
+  };
+  const dispose = (): void => {
+    disposed = true;
+    own.dispose();
+    for (const folder of [...below.keys()]) closeBelow(folder);
+  };
+  const enter = (folder: string): void => {
+    if (disposed || below.has(folder) || path.dirname(folder) !== root) return;
+    let watcher: fs.FSWatcher;
+    try {
+      watcher = fs.watch(folder, { recursive: true }, (eventType, filename: string | null | undefined) => {
+        if (disposed || below.get(folder) !== watcher) return;
+        // no name is an overflow, an absolute one the folder itself removed
+        if (typeof filename !== 'string' || filename === '' || path.isAbsolute(filename)) {
+          lost(folder);
+          return;
+        }
+        changes.changed(path.join(folder, filename), eventType === 'rename');
+      });
+    } catch (err) {
+      if (NOTHING_TO_WATCH.has(codeOf(err))) return;
+      log(`[link-index] watching ${folder} failed: ${errorText(err)}`);
+      dispose();
+      changes.unwatchable();
+      return;
+    }
+    watcher.on('error', () => {
+      if (below.get(folder) === watcher) lost(folder);
+    });
+    watcher.unref();
+    below.set(folder, watcher);
+  };
+  return { ready: Promise.resolve(), enter, dispose };
+}
+
 /**
  * Why inotify misses changes below `root`, or undefined where it sees them all: WSL 1, or a mount at or below it of a Windows drive
  * (9p, drvfs, virtiofs) or of a file system served from elsewhere, whose changes made there no watch here sees.
@@ -113,13 +177,14 @@ async function inotifyWatchLimit(): Promise<number | undefined> {
   return Number.isFinite(limit) && limit > 0 ? limit : undefined;
 }
 
-// One tree takes at most this share of the user's inotify watches, and all trees together twice it, leaving the rest to the
-// user's other watchers (VS Code's own among them); past it the tree is validated at each use.
+// The share of the user's inotify watches one tree takes at most, and each pool's trees together: half in all per process, each
+// process that runs an index holding its own; a tree past either is validated at each use.
 const TREE_WATCH_SHARE = 0.25;
-let inotifyWatches = 0;
+const POOL_SHARES: Readonly<Record<WatchPool, number>> = { trees: 0.375, credentials: 0.125 };
+const inotifyWatches: Record<WatchPool, number> = { trees: 0, credentials: 0 };
 
 /** One inotify watch per folder (Linux), set as the consumer enters the folder, before it lists it, as inotify(7) prescribes for a subtree. */
-export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): TreeWatch {
+export function watchInotifyTree(root: string, changes: TreeChanges, log: Log, pool: WatchPool = 'trees'): TreeWatch {
   // each folder's watcher with the watched folders directly in it, so a removed folder's watches close without a pass over all
   const watched = new Map<string, { readonly watcher: fs.FSWatcher; readonly children: Set<string> }>();
   let disposed = false;
@@ -133,7 +198,7 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): 
   });
   const closeAll = (): void => {
     for (const { watcher } of watched.values()) watcher.close();
-    inotifyWatches -= watched.size;
+    inotifyWatches[pool] -= watched.size;
     watched.clear();
   };
   const stop = (err: unknown): void => {
@@ -148,14 +213,14 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): 
     const node = watched.get(folder);
     if (node === undefined) return;
     watched.delete(folder);
-    inotifyWatches--;
+    inotifyWatches[pool]--;
     node.watcher.close();
     watched.get(path.dirname(folder))?.children.delete(folder);
     for (const child of node.children) unwatchBelow(child);
   };
   const enter = (folder: string): void => {
     if (stopped || disposed || watched.has(folder)) return;
-    if (watched.size >= allowed || inotifyWatches >= processAllowed) {
+    if (watched.size >= allowed || inotifyWatches[pool] >= processAllowed) {
       stop(new Error('watching each folder would take too many of the user\'s inotify watches'));
       return;
     }
@@ -190,7 +255,7 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): 
     });
     watcher.unref();
     watched.set(folder, { watcher, children: new Set() });
-    inotifyWatches++;
+    inotifyWatches[pool]++;
     watched.get(path.dirname(folder))?.children.add(folder);
   };
   void Promise.all([inotifyBlindness(root), inotifyWatchLimit()]).then(([blind, limit]) => {
@@ -200,8 +265,8 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): 
       return;
     }
     if (limit !== undefined) {
-      allowed = Math.floor(limit * TREE_WATCH_SHARE);
-      processAllowed = Math.floor(limit * TREE_WATCH_SHARE * 2);
+      allowed = Math.floor(limit * Math.min(TREE_WATCH_SHARE, POOL_SHARES[pool]));
+      processAllowed = Math.floor(limit * POOL_SHARES[pool]);
     }
     enter(root);
     markReady();
@@ -217,9 +282,15 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log): 
   };
 }
 
-/** Tree watches on this process's event loop; `log` takes one line per watch that fails or cannot see every change. */
-export function nodeTreeWatchers(log: Log): TreeWatcherFactory {
+/**
+ * Tree watches on this process's event loop for `platform`; `log` takes one line per watch that fails or cannot see every change.
+ * inotify watches each folder entered, a shallow tree's included; elsewhere a shallow tree watches its root's own entries.
+ */
+export function nodeTreeWatchers(log: Log, platform: NodeJS.Platform = process.platform): TreeWatcherFactory {
   return {
-    watchTree: (root, changes) => (process.platform === 'linux' ? watchInotifyTree(root, changes, log) : watchRecursive(root, changes, log)),
+    watchTree: (root, changes, pool, shallow) => {
+      if (platform === 'linux') return watchInotifyTree(root, changes, log, pool);
+      return shallow === true ? watchEntries(root, changes, log) : watchRecursive(root, changes, log);
+    },
   };
 }

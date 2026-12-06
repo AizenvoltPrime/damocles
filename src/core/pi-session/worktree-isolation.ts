@@ -5,10 +5,10 @@ import * as path from 'node:path';
 import { canonicalPath, MAX_LINK_HOPS, openedForms, spelledPath, type PathQueries } from '../canonical-path';
 import { dosDeviceTargetPath, leavesLocalDrives, networkPathHost } from '../network-fs';
 import { driveDeviceName, placedReads } from '../mapped-drives';
-import { TOOL_BASH, TOOL_POWERSHELL, WRITE_TOOLS } from '../../shared/tool-names';
+import { TOOL_BASH, TOOL_POWERSHELL } from '../../shared/tool-names';
 import { folderContains } from '../worktrees/records';
 import { COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, MAX_COMMAND_LENGTH, parseShellStructure, replaceString, wrapperAdjustment, wrapperValueOperand, WRAPPERS, type ShellLoop, type ShellPart, type ShellSegment, type ShellStructure, type WrapperOption } from './readonly-shell';
-import { resolveToCwd } from './tools/search-tools';
+import type { WriteTarget } from './write-target';
 import { pathCombine, posixBasename, posixDirname, psJoinPath, psSplitPath } from './path-functions';
 import { CMD_DELIMITER, CMD_SPACE, cmdCommands, cmdSegments, cmdSwitches, cmdTokens, parseCmdLine, type CmdBlocked, type CmdCommand, type CmdLine, type CmdSegment, type CmdStart, type CmdVariable } from './cmd-structure';
 import { allRead, type LoopRange, PS_ALIAS, PS_ASSIGNMENT_OPERATOR, PS_COMBINE, PS_COMMAND_DRIVE, PS_CREATE_CALL, PS_DASHES, PS_DEFAULT_PARAMETERS, PS_ENV_MENTION, PS_FRESH_ENVIRONMENT, PS_IEX_PARAMETERS, PS_IMPORT_MODULE, PS_INVOKE_METHOD, PS_ITEM_PARAMETERS, PS_ITEM_TRANSFER, PS_ITEM_WRITE, PS_JOB_PARAMETERS, PS_JOIN_PARAMETERS, PS_JUMPS, PS_LINK_CALL, PS_LOCATION, PS_LOCATION_PARAMETERS, PS_NATIVE_PASSING, PS_NEW_DRIVE, PS_NEW_ITEM_PARAMETERS, PS_PROCESS_CLASS, PS_QUOTED_TOKEN, PS_REDIRECTION, PS_RUNS_TEXT, PS_SESSION_LOCATION, PS_SET_ENVIRONMENT, PS_SET_ENVIRONMENT_NAME, PS_SPLAT, PS_SPLIT_PARAMETERS, PS_START_JOB, PS_START_PARAMETERS, PS_START_PROCESS, PS_TEE, PS_TRAP, PS_VARIABLE_CMDLETS, PS_VARIABLE_TOKEN, PS_WILDCARD, psBind, type PsBound, psCommandLines, psCommandTokens, psExpression, type PsFunction, psLinkKinds, psOperand, psOutVariable, type PsParameterKind, type PsPart, type PsRange, psReference, type PsSegment, psSiteKey, type PsText, psTextScan, psUnescape, psValue, psVariable, scanPowershell, siteKey, type TextScan, worded, type Worded } from './ps-structure';
@@ -92,15 +92,14 @@ function pointed(subject: string, target: string | undefined, area: string): str
   return worded(target, (word) => `${subject} is pointed at ${word}, in ${area}.`, `${subject} is pointed at ${area}.`);
 }
 
-/** The block reason for a call of the chat, its subagents or team, or undefined when isolation lets it through. */
+/** The block reason for a write tool's target (`writeTargetOf`) of the chat, its subagents or team, or undefined. */
+export function worktreeWriteBlock(target: WriteTarget, iso: WorktreeIsolation): string | undefined {
+  const area = new IsolationRun(iso).landsEdit(target.local);
+  return area === undefined ? undefined : reason(iso, `${target.written} is in ${area}.`);
+}
+
+/** The block reason for a shell call of the chat, its subagents or team, or undefined when isolation lets it through. */
 export function worktreeIsolationBlock(toolName: string, input: Record<string, unknown>, iso: WorktreeIsolation): string | undefined {
-  if (WRITE_TOOLS.has(toolName)) {
-    const target = input['file_path'] ?? input['path'];
-    if (typeof target !== 'string' || target === '') return undefined;
-    // Resolved as the tools resolve it: `@`, `~`, `file://` and Git Bash drive forms included.
-    const area = new IsolationRun(iso).landsEdit(resolveToCwd(target, iso.workingFolder));
-    return area === undefined ? undefined : reason(iso, `${target} is in ${area}.`);
-  }
   if (toolName !== TOOL_BASH && toolName !== TOOL_POWERSHELL) return undefined;
   const command = typeof input['command'] === 'string' ? input['command'] : undefined;
   if (command === undefined) return undefined;
@@ -991,7 +990,9 @@ export function onChatHosts(queries: PathQueries, folders: readonly string[]): P
     readlink: local(queries.readlink, false),
     readText: local(queries.readText, true),
     exists: (p) => !leadsOffOnce(p, true) && queries.exists(placed(p)),
-    // Windows answers these from this computer's tables, reading no path
+    hardLinkNames: (p) => (leadsOffOnce(p, true) ? { names: [] } : queries.hardLinkNames(placed(p))),
+    // these read this computer's own names, hosts file and tables, never a path the call names
+    hostIdentity: queries.hostIdentity,
     dosDevice: queries.dosDevice,
     shareFolder: queries.shareFolder,
   };

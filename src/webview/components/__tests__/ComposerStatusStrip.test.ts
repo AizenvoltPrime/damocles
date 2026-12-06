@@ -99,8 +99,8 @@ describe('ComposerStatusStrip', () => {
   });
 
   it('breaks the prompt tokens down in the tooltip', () => {
-    const title = mountStrip(stats()).findAll('span').map((s) => s.attributes('title')).find((t) => t?.startsWith('Session tokens'));
-    expect(title).toBe('Session tokens\nUncached input: 30\nCache read: 9,000\nCache write: 970\nOutput: 1,500');
+    const title = mountStrip(stats()).findAll('span').map((s) => s.attributes('title')).find((t) => t?.startsWith('Chat tokens'));
+    expect(title).toBe('Chat tokens\nUncached input: 30\nCache read: 9,000\nCache write: 970\nOutput: 1,500');
   });
 
   it('marks a subscription session an estimate', () => {

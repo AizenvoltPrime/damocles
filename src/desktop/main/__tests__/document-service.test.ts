@@ -1290,10 +1290,10 @@ describe('files outside every project', () => {
     });
 
     it.each([
-      ['a chat, a run or another write of its engine holds it', () => writeAnswer(() => ({ kind: 'refused', reason: 'held' })), 'A chat, an agent run, or a rename, tag or delete of its conversation is using this session file. Wait for it to finish or close the chat, then save again.'],
-      ['another process holds its lease', () => writeAnswer(() => ({ kind: 'refused', reason: 'otherProcess' })), 'Another Damocles window is using this session file. Close the chat there, then save again.'],
+      ['a chat, a run or another write of its engine holds it', () => writeAnswer(() => ({ kind: 'refused', reason: 'held' })), 'A chat, an agent run, or a rename, tag or delete of its conversation is using this chat file. Wait for it to finish or close the chat, then save again.'],
+      ['another process holds its lease', () => writeAnswer(() => ({ kind: 'refused', reason: 'otherProcess' })), 'Another Damocles window is using this chat file. Close the chat there, then save again.'],
       ['its path leads elsewhere now', () => writeAnswer(() => ({ kind: 'outside' })), 'Its path now leads outside the file the editor opened.'],
-      ['its engine owns no session file there', () => writeAnswer(() => ({ kind: 'notOwned' })), 'It is a Damocles session file, which only the Damocles engine that owns it saves.'],
+      ['its engine owns no session file there', () => writeAnswer(() => ({ kind: 'notOwned' })), 'It is a Damocles chat file, which only the Damocles engine that owns it saves.'],
       ['this computer\'s engine is stopped', () => {
         engineWrite = () => Promise.reject(new EngineUnavailableError('local', 'stopped'));
       }, 'Saving this file needs this computer\'s Damocles engine, which is not running. Restart the engine, then save again.'],
@@ -1333,7 +1333,7 @@ describe('files outside every project', () => {
       saveAsPath = session;
       const document = (await documents.openNamedPath('local', file)) as TextDocument;
 
-      expect(await documents.saveAs(document.id, document.version, 'replaced\n')).toEqual({ ok: false, reason: 'failed', message: `Failed to save '${NAME}': It is a Damocles session file, which only the Damocles engine that owns it saves.` });
+      expect(await documents.saveAs(document.id, document.version, 'replaced\n')).toEqual({ ok: false, reason: 'failed', message: `Failed to save '${NAME}': It is a Damocles chat file, which only the Damocles engine that owns it saves.` });
       expect(isDocumentDirty(document)).toBe(true);
       expect(written).toEqual([]);
       expect(fs.readFileSync(session, 'utf8')).toBe(ORIGINAL);

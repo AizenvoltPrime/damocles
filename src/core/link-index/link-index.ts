@@ -1,12 +1,15 @@
 // The links below each open project and chat folder and the folders their links lead into, for the control-file check of walkers that follow links (docs/link-index.md).
-import type { BigIntStats, Dirent } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Disposable } from '../../platform/disposable';
 import type { TreeWatch, TreeWatcherFactory } from '../../platform/tree-watcher';
 import type { WorkspaceFolders } from '../../platform/workspace-folders';
 import { mappedDrivePathLater } from '../mapped-drives';
-import { mountRows, windowsDriveMount, type MountRow } from '../mountinfo';
+import { holdingMount, mountRows, networkMount, windowsDriveMount } from '../mountinfo';
+import { CredentialFiles } from './credential-files';
+import { folderIdentity, isSameFolder, type FolderIdentity } from './folder-identity';
+import { inSlot, WALK_CONCURRENCY } from './walk-slots';
 
 /** A symbolic link, junction or other name-surrogate reparse point, as found below a folder. */
 export interface IndexedLink {
@@ -26,8 +29,6 @@ type Log = (line: string) => void;
 export const MAX_WALKED_ENTRIES = 200_000;
 // A kept folder's walk stops at this many entries and the folder is not kept, so a link to a whole drive holds no check for long.
 export const MAX_KEPT_ENTRIES = 1_000_000;
-// Listings and link reads in flight at once across every walk of the process: half of libuv's default pool of four, so the checks' own reads still get threads.
-const WALK_CONCURRENCY = 2;
 // A walk gives the event loop a turn after this many entries of one listing.
 const ENTRIES_PER_TURN = 1024;
 // A folder this user may not open holds nothing a walker of this user reads; a removed one holds nothing.
@@ -40,8 +41,6 @@ const SWEEP_DELAY_MS = 10_000;
 export const NAMED_IDLE_MS = 300_000;
 // A folder modified this close before its listing may change again within its time stamp's precision, so its validation lists it again.
 const RACY_MS = 2_000;
-// Linux file systems served from outside this system, whose changes made there inotify never sees.
-export const NETWORK_FS: RegExp = /^(?:nfs4?|cifs|smb3?|smbfs|ncpfs|afs|ceph|glusterfs|9p|virtiofs|davfs|fuse\.(?:sshfs|rclone|s3fs|davfs|glusterfs))$/;
 
 const CASELESS = process.platform === 'win32' || process.platform === 'darwin';
 
@@ -81,32 +80,34 @@ export function climbsPastName(text: string, platform: NodeJS.Platform = process
   return false;
 }
 
-/** Why `real` lies on another computer, as a share, a mapped or substituted drive, or a Linux network mount; undefined when local. */
-export async function remoteReason(real: string): Promise<string | undefined> {
+/**
+ * Why `real` lies on another computer, as a share, a mapped or substituted drive, or a Linux network mount; undefined when local.
+ * A system with no readable mount table (no procfs, or one it refuses) lists no network mount, as `readMountInfo` reads it.
+ */
+export async function remoteReason(real: string, mountinfo: () => Promise<string> = readMountinfo): Promise<string | undefined> {
   if (process.platform === 'win32') {
     if (/^[\\/]{2}/.test(real)) return 'a network path';
     if (!/^[A-Za-z]:/.test(real)) return 'not on a drive';
     return (await mappedDrivePathLater(real.slice(0, 3))) === null ? undefined : 'on a mapped drive';
   }
   if (process.platform !== 'linux') return undefined;
-  const held = holdingMount(real, await fs.readFile('/proc/self/mountinfo', 'utf8'));
-  return held !== undefined && NETWORK_FS.test(held.type) ? `on a ${held.type} mount` : undefined;
+  let table: string;
+  try {
+    table = await mountinfo();
+  } catch (err) {
+    if (!UNREAD_MOUNT_TABLE.has(codeOf(err))) throw err;
+    return undefined;
+  }
+  return networkMount(holdingMount(real, mountRows(table)));
 }
 
-/** The deepest mount holding Linux path `real`; a later row over the same mount point hides the earlier one. */
-function holdingMount(real: string, mountinfo: string): MountRow | undefined {
-  let held: MountRow | undefined;
-  for (const row of mountRows(mountinfo)) {
-    const holds = row.mountPoint === '/' || real === row.mountPoint || real.startsWith(`${row.mountPoint}/`);
-    if (holds && (held === undefined || row.mountPoint.length >= held.mountPoint.length)) held = row;
-  }
-  return held;
-}
+// the codes `readMountInfo` takes for a system with no readable mount table
+const UNREAD_MOUNT_TABLE: ReadonlySet<string> = new Set(['ENOENT', 'EACCES', 'EPERM']);
 
 /** Whether names below `real` compare without case: this platform's, or on Linux a Windows drive WSL mounts, which finds a name in any case and keeps the spelling asked. */
 async function foldsCase(real: string, mountinfo: () => Promise<string>): Promise<boolean> {
   if (CASELESS) return true;
-  const held = holdingMount(real, await mountinfo().catch(() => ''));
+  const held = holdingMount(real, mountRows(await mountinfo().catch(() => '')));
   return held !== undefined && windowsDriveMount(held) !== undefined;
 }
 
@@ -195,60 +196,7 @@ async function stampOf(p: string): Promise<Stamp | undefined> {
   return stats === undefined ? undefined : { ino: stats.ino, mtimeNs: stats.mtimeNs, ctimeNs: stats.ctimeNs, folder: stats.isDirectory() };
 }
 
-/**
- * A folder's device, inode (on Windows the file ID) and birth time. ext4 gives a folder made where one was removed the freed
- * inode again, so only the birth time tells the two apart there.
- */
-interface FolderIdentity {
-  readonly dev: bigint;
-  readonly ino: bigint;
-  readonly birthtimeNs: bigint;
-}
-
-const isFolder = (identity: FolderIdentity | undefined, stats: BigIntStats): boolean =>
-  identity !== undefined && stats.dev === identity.dev && stats.ino === identity.ino && stats.birthtimeNs === identity.birthtimeNs;
-
 const sameStamp = (a: Stamp, b: Stamp | undefined): boolean => b !== undefined && a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.folder === b.folder;
-
-// Slots a background index (another computer's folders, `LinkIndexOptions.background`) holds at most, so this computer's checks keep one.
-const BACKGROUND_SLOTS = 1;
-let freeSlots = WALK_CONCURRENCY;
-let backgroundBusy = 0;
-const slotWaiters: Array<() => void> = [];
-const backgroundWaiters: Array<() => void> = [];
-
-/** Hands free slots to the waiting reads, this computer's first. */
-function grantSlots(): void {
-  while (freeSlots > 0) {
-    const next = slotWaiters.shift();
-    if (next !== undefined) {
-      freeSlots--;
-      next();
-      continue;
-    }
-    if (backgroundBusy >= BACKGROUND_SLOTS) return;
-    const background = backgroundWaiters.shift();
-    if (background === undefined) return;
-    freeSlots--;
-    backgroundBusy++;
-    background();
-  }
-}
-
-/** Runs `read` in one of the process's WALK_CONCURRENCY slots, first come first served, a `background` read only once no other waits. */
-async function inSlot<T>(read: () => Promise<T>, background = false): Promise<T> {
-  await new Promise<void>((resolve) => {
-    (background ? backgroundWaiters : slotWaiters).push(resolve);
-    grantSlots();
-  });
-  try {
-    return await read();
-  } finally {
-    freeSlots++;
-    if (background) backgroundBusy--;
-    grantSlots();
-  }
-}
 
 interface Stamped {
   readonly path: string;
@@ -538,7 +486,7 @@ interface Root {
   resolved: Promise<void>;
   real?: string;
   key?: string | undefined;
-  /** The identity of the folder watched (`FolderIdentity`), which a watch does not see deleted, replaced or renamed everywhere. */
+  /** The folder watched, which a watch does not see deleted, replaced or renamed everywhere. */
   identity?: FolderIdentity;
   /** When a check last found the folder watched still at `real` (`performance.now()`). */
   checkedAt: number;
@@ -660,10 +608,13 @@ export class LinkIndex {
   private readonly folderTracks = new Map<string, Disposable>();
   private readonly folderSubscription: Disposable | undefined;
   private disposed = false;
+  /** The files of the credential folders, by device and inode, on the same watches (docs/link-index.md "Credential folders"). */
+  readonly credentialFiles: CredentialFiles;
 
   constructor({ watchers, folders, log, keptEntries = MAX_KEPT_ENTRIES, trackedEntries, trackedLinks, remote, remoteRetryMs = REMOTE_RETRY_MS, mountinfo = readMountinfo, trackRefusal, background = false }: LinkIndexOptions) {
     this.watchers = watchers;
     this.log = log;
+    this.credentialFiles = new CredentialFiles({ watchers, log, mountinfo });
     this.keptEntries = keptEntries;
     this.trackedEntries = trackedEntries;
     this.trackedLinks = trackedLinks;
@@ -718,6 +669,7 @@ export class LinkIndex {
     this.disposed = true;
     clearTimeout(this.sweepTimer);
     clearTimeout(this.idleTimer);
+    this.credentialFiles.dispose();
     this.folderSubscription?.dispose();
     this.folderTracks.clear();
     for (const root of this.roots.values()) {
@@ -833,7 +785,7 @@ export class LinkIndex {
     const real = root.real;
     const stats = real === undefined ? undefined : await fs.lstat(real, { bigint: true }).catch(() => undefined);
     if (root.disposed || root.real !== real) return;
-    if (stats?.isDirectory() === true && isFolder(root.identity, stats)) {
+    if (isSameFolder(root.identity, stats)) {
       root.checkedAt = Math.max(root.checkedAt, started);
       return;
     }
@@ -988,7 +940,7 @@ export class LinkIndex {
       if (folded.length === 0) continue;
       const stats = await fs.lstat(at, { bigint: true }).catch(() => undefined);
       if (stats?.isDirectory() !== true) continue;
-      const same = folded.find((root) => isFolder(root.identity, stats));
+      const same = folded.find((root) => isSameFolder(root.identity, stats));
       if (same !== undefined && answers(same)) return same;
     }
     return undefined;
@@ -1199,7 +1151,7 @@ export class LinkIndex {
         return undefined;
       });
       root.real = real;
-      root.identity = { dev: stats.dev, ino: stats.ino, birthtimeNs: stats.birthtimeNs };
+      root.identity = folderIdentity(stats);
       root.checkedAt = checked;
       if (root.caseless !== caseless) {
         root.caseless = caseless;

@@ -6,6 +6,7 @@ import { DesignRendererHost, type RendererChild } from '../design/design-rendere
 import { MAX_METHOD_CHARS, MAX_URL_CHARS, parseRendererMessage, readRequest, type MainToRenderer } from '../design/design-renderer-protocol';
 import { DesignRunner } from '../design/design-runner';
 import type { JourneyStep } from '../../../shared/types/design';
+import { DEFAULT_RENDER_MEDIA } from '../../../shared/design-render';
 import { contactsPage, type FakeJourneyPage } from './fake-journey-page';
 import contacts from '../../../../e2e/fixtures/design-app/static/contacts.preview-journey.json' with { type: 'json' };
 
@@ -109,7 +110,7 @@ function setUp(answer?: (message: MainToRenderer, child: FakeChild) => void, opt
     log: (line) => logged.push(line),
     ...timing,
   });
-  const runner = new DesignRunner({ openPage: (origin, width, events) => host.openPage(origin, width, events), log: () => undefined });
+  const runner = new DesignRunner({ openPage: (origin, width, events, kind, state) => host.openPage(origin, width, events, kind, state), log: () => undefined, checkSettleMs: 0 });
   return { host, runner, children, logged, read };
 }
 
@@ -240,6 +241,61 @@ describe('the design renderer process', () => {
     }
   });
 
+  it("opens an artifact page as the artifact kind and takes its PDF only as bounded bytes that start as a PDF", async () => {
+    const artifact = { authority: 'local', panelId: 'chat-1', artifactId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard' };
+    const request = { width: 1280, css: '', media: DEFAULT_RENDER_MEDIA };
+    const pdf = new TextEncoder().encode('%PDF-1.7 body');
+    const good = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'pdf') {
+        child.emit({ t: 'done', id: message.id, ok: true, value: pdf });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    expect(await good.runner.artifactPdf(artifact, request, new AbortController().signal)).toEqual(pdf);
+    expect(good.children[0]!.sent.find((sent) => sent.t === 'open')).toMatchObject({ kind: 'artifact' });
+    for (const value of ['%PDF-', new TextEncoder().encode('<html>'), new Uint8Array(64 * 1024 * 1024 + 1).fill(0x25)]) {
+      const { runner, children } = setUp((message, child) => {
+        if (message.t === 'page' && message.op === 'pdf') {
+          child.emit({ t: 'done', id: message.id, ok: true, value });
+          return;
+        }
+        defaultAnswer(message, child);
+      });
+      await expect(runner.artifactPdf(artifact, request, new AbortController().signal)).rejects.toThrow();
+      expect(children[0]!.killed).toBe(1);
+    }
+    const refused = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'pdf') {
+        child.emit({ t: 'done', id: message.id, ok: false, error: 'The PDF is larger than 64 MiB' });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    await expect(refused.runner.artifactPdf(artifact, request, new AbortController().signal)).rejects.toThrow('The PDF is larger than 64 MiB');
+    expect(refused.children[0]!.killed).toBe(0);
+  });
+
+  it("checks an artifact page in the renderer: its open carries the snapshot, and the scan's answer reaches the check unread", async () => {
+    const artifact = { authority: 'local', panelId: 'chat-1', artifactId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard' };
+    const scan = [{ id: 'button-name', impact: 'critical', help: 'Buttons must have discernible text', selectors: ['#save'] }, 'junk the parse drops'];
+    const { runner, children } = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'load') child.emit({ t: 'console', page: message.page, text: 'Uncaught Error: boom' });
+      if (message.t === 'page' && message.op === 'axe') {
+        child.emit({ t: 'done', id: message.id, ok: true, value: scan });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    const state = [['filter', '"open"']] as const;
+    const run = await runner.artifactCheck(artifact, { css: '', media: DEFAULT_RENDER_MEDIA, state }, new AbortController().signal);
+    expect(run).toEqual({ lines: ['Uncaught Error: boom'], violations: scan, frame: PNG });
+    expect(children[0]!.sent.find((sent) => sent.t === 'open')).toMatchObject({ kind: 'artifact', width: 1280, state });
+    // an export's page opens with no snapshot
+    await runner.artifactPng(artifact, { width: 1280, css: '', media: DEFAULT_RENDER_MEDIA }, new AbortController().signal);
+    expect(children[0]!.sent.filter((sent) => sent.t === 'open').at(-1)).not.toHaveProperty('state');
+  });
+
   it('kills a renderer that never says it is ready, and one whose start lands after main stopped it', async () => {
     const silent: FakeChild[] = [];
     const host = new DesignRendererHost({
@@ -254,12 +310,12 @@ describe('the design renderer process', () => {
       log: () => undefined,
       startMs: 30,
     });
-    const runner = new DesignRunner({ openPage: (origin, width, events) => host.openPage(origin, width, events), log: () => undefined });
+    const runner = new DesignRunner({ openPage: (origin, width, events, kind, state) => host.openPage(origin, width, events, kind, state), log: () => undefined, checkSettleMs: 0 });
     await expect(runner.capture(target, capture, new AbortController().signal)).rejects.toThrow(/did not start/);
     expect(silent[0]!.killed).toBe(1);
     let release!: (child: FakeChild) => void;
     const late = new DesignRendererHost({ start: () => new Promise<FakeChild>((resolve) => (release = resolve)), read: async () => new Response(''), log: () => undefined });
-    const page = late.openPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined });
+    const page = late.openPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design', undefined);
     const loading = page.load('damocles-design://abc/screens/S1.html');
     late.stop('Damocles is quitting');
     const child = fakeChild();

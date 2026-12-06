@@ -77,6 +77,10 @@ beforeEach(() => {
     allowYolo: async () => false,
     queueAction: (action) => void queueActions.push(action),
     setModalLayers: () => undefined,
+    pathsForFiles: () => [],
+    importBundle: () => undefined,
+    exportArtifact: () => undefined,
+    exportDesign: () => undefined,
   };
 });
 

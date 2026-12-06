@@ -1,5 +1,6 @@
 import * as path from 'path';
 import type { AppPaths, WorkerName } from '../../platform/app-paths';
+import { vsCodeSecretStoresIn } from '../../shared/vscode-user-data';
 
 const WORKER_BUNDLES: Readonly<Record<WorkerName, string>> = {
   compass: 'compass-worker.js',
@@ -30,7 +31,7 @@ export function createVsCodeAppPaths(extensionPath: string, settings?: VsCodeSet
     workerEntry: (name) => path.join(extensionPath, 'dist', WORKER_BUNDLES[name]),
     ...(settings === undefined ? {} : {
       hostPermissionSettings: (folder: string) => vsCodePermissionSettings(settings, folder),
-      credentialStores: vsCodeSecretStores(settings),
+      ...vsCodeSecretStores(settings),
     }),
     ...(installed ? { programFolders: [extensionPath] } : {}),
   };
@@ -50,19 +51,17 @@ function vsCodePermissionSettings(settings: VsCodeSettingsLocations, folder: str
     path.join(userFolder, 'profiles'),
     path.join(path.dirname(userFolder), 'Machine', 'settings.json'),
     path.join(path.dirname(userFolder), 'Workspaces'),
+    // keep equal to VS_CODE_FOLDER_SETTINGS in core/control-files.ts, which a bundle never carries on any host
     path.join(folder, '.vscode', 'settings.json'),
     ...(workspaceFile !== undefined ? [workspaceFile] : []),
   ];
 }
 
-/**
- * SecretStorage's database (`User/globalStorage/state.vscdb`) and a profile's own, every folder's workspace state, and
- * `<user data>/Local State`, which holds the key the secrets are encrypted with.
- */
-function vsCodeSecretStores(settings: VsCodeSettingsLocations): string[] {
+/** The secret stores of this window's user data folder (`vsCodeSecretStoresIn`), with a profile's own state database. */
+function vsCodeSecretStores(settings: VsCodeSettingsLocations): { readonly credentialStores: readonly string[]; readonly credentialFolders: readonly string[] } {
   const userFolder = userFolderOf(settings.globalStorage);
-  const databases = [path.join(userFolder, 'globalStorage', 'state.vscdb'), path.join(path.dirname(settings.globalStorage), 'state.vscdb')];
-  return [...new Set(databases), path.join(userFolder, 'workspaceStorage'), path.join(path.dirname(userFolder), 'Local State')];
+  const { stores, folders } = vsCodeSecretStoresIn(path.dirname(userFolder), userFolder);
+  return { credentialStores: [...new Set([...stores, path.join(path.dirname(settings.globalStorage), 'state.vscdb')])], credentialFolders: folders };
 }
 
 /** The `User` folder above `globalStorage`; its grandparent when no folder of that name is above it. */

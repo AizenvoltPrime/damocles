@@ -209,20 +209,22 @@ describe("turning YOLO on", () => {
     await handler.dispose();
   });
 
-  it("in plan mode leaves open the plan approval and an Edit raised before plan mode, which plan mode blocks", async () => {
+  it("in plan mode settles an Edit raised before plan mode as plan mode's block, and leaves open the plan approval", async () => {
     const { handler, send, raise, ask, open, approvedUnasked } = chat();
-    void raise(editEvent("e1", file(path.join(workspace, "before-plan.ts"))));
+    const edit = raise(editEvent("e1", file(path.join(workspace, "before-plan.ts"))));
     await expect.poll(open).toEqual(["e1"]);
     await send({ type: "setPermissionMode", mode: "plan" });
+    expect((await edit)?.reason).toContain(POLICY_BLOCK_MARKER);
+    expect((await edit)?.reason).toContain("Plan mode is active");
     const shell = raise(bashEvent("b1"));
     void ask(TOOL_EXIT_PLAN_MODE, {}, "p1");
-    await expect.poll(open).toEqual(["b1", "e1", "p1"]);
+    await expect.poll(open).toEqual(["b1", "p1"]);
 
     await send({ type: "setDangerouslySkipPermissions", enabled: true });
 
     expect(await shell).toBeUndefined();
-    expect(open()).toEqual(["e1", "p1"]);
-    expect(approvedUnasked().map((msg) => msg.toolUseId)).toEqual(["b1"]);
+    expect(open()).toEqual(["p1"]);
+    expect(approvedUnasked().map((msg) => [msg.toolUseId, msg.approvedBy])).toEqual([["e1", undefined], ["b1", "yolo"]]);
     await handler.dispose();
   });
 });

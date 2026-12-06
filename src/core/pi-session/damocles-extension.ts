@@ -23,6 +23,7 @@ import { clearControlFileBlocks, registerControlFileBlockDetails } from './contr
 import { registerIdentityPromptFold } from './identity-prompt-fold';
 import { registerKnownSecretMasking } from './known-secret-masking';
 import { createToolSearchTool } from './tools/tool-search-tool';
+import { ownDefinition } from './tool-identity';
 
 /**
  * The configured-hooks wiring threaded from `FolderRuntime` (US-004/005/006). Optional — the factory works
@@ -127,7 +128,7 @@ export function createDamoclesExtensionFactory(
     // The always-active ToolSearch tool: the sole path that activates this session's deferred tools
     // (browser, compass, web, MCP). Registered here rather than in `buildCustomTools` because
     // `setActiveTools`/`getActiveTools` exist only on `ExtensionAPI`.
-    const toolSearch = createToolSearchTool({
+    const toolSearch = ownDefinition(createToolSearchTool({
       deferrable: (sessionId) => registry.get(sessionId)?.deferrableTools?.() ?? null,
       activate: (sessionId, names) => registry.get(sessionId)?.activateDeferredTools?.(names),
       // The description getter carries no session id: every panel registered here shares one folder, and
@@ -149,7 +150,7 @@ export function createDamoclesExtensionFactory(
         }
         return null;
       },
-    });
+    }));
     // `registerTool` is the ONLY public re-wrap trigger, and a re-wrap is what re-materializes the
     // description. pi's `wrapToolDefinition` copies `description` as a plain property, so the getter is
     // evaluated ONCE per wrap and the model sees a frozen string until the next one — a subsystem

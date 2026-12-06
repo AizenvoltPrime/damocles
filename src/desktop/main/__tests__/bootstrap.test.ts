@@ -15,6 +15,8 @@ interface FakeCore {
   readonly raw: { post(message: unknown): void; readonly held: unknown[]; listen(listener: (raw: unknown) => void): void };
   exit(code: number): void;
   readonly killed: () => boolean;
+  // set: a kill leaves the process in the process table until exit is called, as a loaded OS can for seconds
+  exitOnKill: boolean;
 }
 
 const H = vi.hoisted(() => ({ cores: [] as unknown[] }));
@@ -50,7 +52,7 @@ function fakeCore(): FakeCore {
       return { dispose: () => { toMain.delete(listener); } };
     },
   };
-  return {
+  const fake: FakeCore = {
     process: {
       pid: 4242,
       spawned: Promise.resolve(),
@@ -63,7 +65,7 @@ function fakeCore(): FakeCore {
       ended,
       kill: () => {
         killed = true;
-        setImmediate(() => exit(1));
+        if (fake.exitOnKill) setImmediate(() => exit(1));
       },
     },
     raw: {
@@ -81,7 +83,9 @@ function fakeCore(): FakeCore {
     },
     exit,
     killed: () => killed,
+    exitOnKill: true,
   };
+  return fake;
 }
 
 vi.mock('../core-process', () => ({
@@ -233,6 +237,7 @@ describe('a Damocles Core main forked', () => {
     publishTargets(endpoint);
     await desktop.ready;
     await desktop.dispose();
+    await desktop.reaped;
     expect(shutdown).toHaveBeenCalledTimes(1);
     expect(core.killed()).toBe(true);
     expect(crashed).not.toHaveBeenCalled();
@@ -252,6 +257,7 @@ describe('a Damocles Core main forked', () => {
     await desktop.dispose();
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(core.killed()).toBe(true);
+    await desktop.reaped;
     expect(crashed).not.toHaveBeenCalled();
     expect(leftLeases).toHaveBeenCalledWith(4242);
   });
@@ -264,7 +270,67 @@ describe('a Damocles Core main forked', () => {
     publishTargets(endpoint);
     await desktop.ready;
     await desktop.dispose();
+    await desktop.reaped;
     expect(leftLeases).toHaveBeenCalledWith(4242);
+  });
+
+  it('reads nothing core sends after it answered the shutdown', async () => {
+    const desktop = startDesktopCore(deps(), { endedCores: [], worktreeRecords: [], crashed: vi.fn(), leftLeases: vi.fn() });
+    const core = H.cores[0] as FakeCore;
+    const endpoint = await coreSide(core);
+    publishTargets(endpoint);
+    await desktop.ready;
+    const closedAfter = vi.fn();
+    desktop.client.onAllChatsClosed(closedAfter);
+    core.raw.listen((raw) => {
+      const message = raw as { kind?: unknown; method?: unknown; id?: unknown };
+      if (message.kind !== 'request' || message.method !== 'core.shutdown') return;
+      core.raw.post({ kind: 'response', id: message.id, ok: true });
+      core.raw.post({ kind: 'event', name: 'chat.allClosed', payload: {} });
+    });
+    await desktop.dispose();
+    await desktop.reaped;
+    expect(core.killed()).toBe(true);
+    expect(closedAfter).not.toHaveBeenCalled();
+  });
+
+  it('stops without waiting for the exit, and reports the leases of a core that never answered only once it exited', async () => {
+    const crashed = vi.fn();
+    const leftLeases = vi.fn();
+    const desktop = startDesktopCore(deps(50), { endedCores: [], worktreeRecords: [], crashed, leftLeases });
+    const core = H.cores[0] as FakeCore;
+    core.exitOnKill = false;
+    const endpoint = await coreSide(core);
+    endpoint.serve('core.shutdown', () => new Promise<void>(() => undefined));
+    publishTargets(endpoint);
+    await desktop.ready;
+    await desktop.dispose();
+    expect(core.killed()).toBe(true);
+    await expect(desktop.client.projectBusy('/p')).rejects.toThrow();
+    let reaped = false;
+    void desktop.reaped.then(() => (reaped = true));
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+    expect(reaped).toBe(false);
+    expect(leftLeases).not.toHaveBeenCalled();
+    core.exit(1);
+    await desktop.reaped;
+    expect(leftLeases).toHaveBeenCalledWith(4242);
+    expect(crashed).not.toHaveBeenCalled();
+  });
+
+  it('reaps a core that answered without reporting its leases', async () => {
+    const leftLeases = vi.fn();
+    const desktop = startDesktopCore(deps(), { endedCores: [], worktreeRecords: [], crashed: vi.fn(), leftLeases });
+    const core = H.cores[0] as FakeCore;
+    core.exitOnKill = false;
+    const endpoint = await coreSide(core);
+    endpoint.serve('core.shutdown', async () => undefined);
+    publishTargets(endpoint);
+    await desktop.ready;
+    await desktop.dispose();
+    core.exit(1);
+    await desktop.reaped;
+    expect(leftLeases).not.toHaveBeenCalled();
   });
 
   it('kills a core not ready within the deadline and takes the crash path', async () => {

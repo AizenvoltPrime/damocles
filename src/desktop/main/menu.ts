@@ -73,6 +73,8 @@ export interface MenuState {
   readonly chat: boolean;
   // the selected chat runs in a core; false for an offline transcript, whose core view refuses every request
   readonly liveChat: boolean;
+  // damocles.desktop.artifacts.enabled
+  readonly artifacts: boolean;
   // the editor pane has an active tab
   readonly editor: boolean;
   readonly browser: boolean;
@@ -106,6 +108,8 @@ export interface MenuState {
   readonly editorGit: 'file' | 'workingTreeDiff' | 'indexDiff' | null;
   // the selected chat changed files (D60's set is not empty), from core's chatChanges
   readonly selectedChatHasChanges: boolean;
+  // the selected chat is a design chat with a finished version (its catalog row's design.finishedVersion), which Export Design… exports
+  readonly finishedDesign: boolean;
   // the selected chat's live worktree (D33); undefined for a chat without one
   readonly worktree: { readonly finish: WorktreeFinishState; readonly baseBranch?: string } | undefined;
   // the selected chat's Hand off state (D61); undefined until core sent it one
@@ -272,6 +276,12 @@ export interface MenuActions {
   forgeShowPipeline(): void;
   // Settings: Git Hosting Accounts
   forgeOpenAccounts(): void;
+  // Artifacts: Open Gallery: the gallery tab of the selected chat's project
+  openArtifactGallery(): void;
+  // Artifacts: Import Bundle…: a .damocles-artifact file from the Open dialog into the selected chat, else a picked one
+  importArtifactBundle(): void;
+  // Design: Export Design…: the export dialog of the selected design chat's design
+  exportDesign(): void;
   // Git: Open Commit on Server: the selected repository's HEAD on its Git hosting server
   forgeOpenCommitOnServer(): void;
   // Git: Clone from Your Repositories...: the clone picker
@@ -400,6 +410,9 @@ export function installApplicationMenu(
       },
       { type: 'separator' },
       item(MENU_IDS.togglePromptNavigator),
+      item(MENU_IDS.openArtifactGallery),
+      item(MENU_IDS.importArtifactBundle),
+      item(MENU_IDS.exportDesign),
       { type: 'separator' },
       item(MENU_IDS.showLog),
       item(MENU_IDS.restartEngine),

@@ -18,6 +18,7 @@ import type { DesignApprovalChoice, DesignVersionChoice } from '../../shared/typ
 import { ThemeChangeManager, type ThemeChangeAsk, type ThemeChangePrompt } from './managers/theme-change-manager';
 import { ThemeScreenshotManager, type ThemeScreenshotAsk } from './managers/theme-screenshot-manager';
 import { ThemeInstallManager, type ThemeInstallAsk, type ThemeInstallPrompt } from './managers/theme-install-manager';
+import { ArtifactAccessManager, type ArtifactAccessAnnounce, type ArtifactAccessAnswer, type ArtifactAccessAsk } from './managers/artifact-access-manager';
 import type { ThemeInstallAnswer } from '../../shared/themes/install';
 import type { ThemeChangeChoice, ThemeScreenshotChoice } from '../../shared/themes/agent';
 import type { ElicitationRequest, ElicitationResult } from '../../shared/types/elicitation';
@@ -38,6 +39,7 @@ import { TOOL_EXIT_PLAN_MODE, TOOL_ASK_USER_QUESTION, TOOL_BROWSER_REQUEST_INPUT
 import { themeAssetSource, themeImagePrompt } from '../../shared/themes/asset-source';
 
 export type { PermissionResult, CanUseToolContext, ChatPermissions };
+export type { ArtifactAccessAnnounce, ArtifactAccessAnswer, ArtifactAccessAsk };
 
 export class PermissionHandler {
   private state: PermissionState;
@@ -54,6 +56,7 @@ export class PermissionHandler {
   private themeChangeManager: ThemeChangeManager;
   private themeScreenshotManager: ThemeScreenshotManager;
   private themeInstallManager: ThemeInstallManager;
+  private artifactAccessManager: ArtifactAccessManager;
   private readonly platform: Platform;
   private onPlanModeActivated: (() => Promise<void>) | null = null;
   private fixedMode: () => boolean = () => false;
@@ -101,6 +104,7 @@ export class PermissionHandler {
     this.themeChangeManager = new ThemeChangeManager(this.state, getPostMessage, actor);
     this.themeScreenshotManager = new ThemeScreenshotManager(this.state, getPostMessage, actor);
     this.themeInstallManager = new ThemeInstallManager(this.state, getPostMessage, actor);
+    this.artifactAccessManager = new ArtifactAccessManager(this.state);
 
     // a daemon's core starts a new chat in the mode the acting client configured for this host, else the settings' default
     this.state.permissionMode = hostDefaultMode(platform) ?? platform.settings.get<PermissionMode>('damocles.permissionMode', 'default', settingsFolder);
@@ -280,8 +284,22 @@ export class PermissionHandler {
   repostPendingPrompts(): void {
     if (!this.state.postMessageToWebview) return;
     for (const [id, request] of this.state.pendingPromptRequests) {
-      this.state.postPrompt(id, request);
+      if (request.type !== 'artifactAccessRequest') this.state.postPrompt(id, request);
     }
+  }
+
+  /**
+   * A page's access prompt, shown by main in the artifact tab; only `answerArtifactAccess` settles it with the user's answer, so
+   * no mode, YOLO, rule or hook does; the caller announces its close once it recorded the answer. Undefined once `signal`
+   * aborted or the chat dropped its prompts.
+   */
+  requestArtifactAccess(ask: ArtifactAccessAsk, announce: ArtifactAccessAnnounce, signal: AbortSignal): Promise<ArtifactAccessAnswer | undefined> {
+    return this.artifactAccessManager.requestAccess(ask, announce, signal);
+  }
+
+  /** The user's answer to access prompt `promptId`; false when it is no longer open. */
+  answerArtifactAccess(promptId: string, allowed: boolean): boolean {
+    return this.artifactAccessManager.resolveAccess(promptId, allowed);
   }
 
   /** Tells a page that loaded whether the chat holds the screenshot grant, which it shows from this alone. */
@@ -401,27 +419,33 @@ export class PermissionHandler {
     return this.evaluatorManager.isPlanFile(filePath);
   }
 
+  /** Whether an Edit or Write of `filePath` targets an agent file of an artifact, resolved against the session cwd. */
+  isArtifactFile(filePath: string): boolean {
+    return this.evaluatorManager.isArtifactFile(filePath);
+  }
+
   async canUseTool(
     toolName: string,
     input: Record<string, unknown>,
     context: CanUseToolContext
   ): Promise<PermissionResult> {
-    if (toolName === TOOL_EXIT_PLAN_MODE && this.turnPermissionMode() === 'plan') {
+    const foreign = context.foreign === true;
+    if (!foreign && toolName === TOOL_EXIT_PLAN_MODE && this.turnPermissionMode() === 'plan') {
       return this.planManager.handleExitPlanMode(input, context);
     }
 
-    if (toolName === TOOL_ASK_USER_QUESTION) {
+    if (!foreign && toolName === TOOL_ASK_USER_QUESTION) {
       return this.questionManager.handleQuestion(input, context);
     }
 
-    if (toolName === TOOL_BROWSER_REQUEST_INPUT) {
+    if (!foreign && toolName === TOOL_BROWSER_REQUEST_INPUT) {
       return this.formManager.handleForm(input, context);
     }
 
     const evaluation = context.requiresUser
       ? this.decide(toolName, input, context.rule, true)
-      : context.rule !== undefined
-        ? this.decide(toolName, input, context.rule, false, context.reachesNetwork === true || context.outsideFolder === true)
+      : context.rule !== undefined || foreign
+        ? this.decide(toolName, input, context.rule ?? null, false, foreign || context.reachesNetwork === true || context.outsideFolder === true)
         : await this.evaluatePermission(toolName, input, context.mcpTool);
 
     if (evaluation === 'allow') {
@@ -430,6 +454,10 @@ export class PermissionHandler {
 
     if (evaluation === 'deny') {
       return buildUnaskedDenyResult(undefined, 'Permission denied by settings rule');
+    }
+
+    if (foreign) {
+      return this.approvalManager.handleToolPermission(toolName, input, context);
     }
 
     // Its diff would read the file, which on a network host sends the user's Windows credentials there before they answer.

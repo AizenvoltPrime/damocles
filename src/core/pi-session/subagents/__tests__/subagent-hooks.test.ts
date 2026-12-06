@@ -9,6 +9,7 @@ import type { HookEntry } from '../../hooks/types';
 import type { HooksConfigService } from '../../hooks/config';
 import { ShellCancelStore } from '../../tools/shell-cancel-registry';
 import { initPiLoader } from '../../pi-loader';
+import { bindSessionRegistry } from '../../tool-identity';
 
 // the gate's control-file check reads pi's bin folder from pi
 beforeAll(async () => {
@@ -96,6 +97,9 @@ const hookCtx = {
     buildSessionProjection: () => ({ messages: [] as unknown[] }),
   },
 };
+// pi's own built-in shell, bound as `createSubagentSession` binds a nested session's registry
+const builtinBash = { name: 'bash', sourceInfo: { path: 'builtin:bash', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } };
+bindSessionRegistry({ sessionManager: hookCtx.sessionManager, getToolDefinition: (name) => (name === 'bash' ? { name } : undefined), getAllTools: () => [builtinBash] });
 
 function toolCall(toolName: string, input: Record<string, unknown> = {}): unknown {
   return { type: 'tool_call', toolName, toolCallId: 'c1', input };

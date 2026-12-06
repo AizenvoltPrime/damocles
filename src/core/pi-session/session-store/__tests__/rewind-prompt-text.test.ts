@@ -51,7 +51,7 @@ describe('rewind rows of a prompt sent with terminal attachments and no recorded
   });
 
   it('show the typed text on the rows of a chat with no file checkpoints', async () => {
-    const { items } = await getPiRewindHistory('/ws', 's1', 1024, false);
+    const { items } = await getPiRewindHistory('/ws', 's1', 1024, 'no-project');
     expect(Object.fromEntries(items.map((item) => [item.messageId, item.content]))).toEqual({ u1: 'first typed', u2: 'second typed' });
   });
 });

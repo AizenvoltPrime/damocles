@@ -39,6 +39,26 @@ describe('childEnv', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('reads pathspec magic whatever pathspec variables it inherits', async () => {
+    process.env.GIT_LITERAL_PATHSPECS = '1';
+    process.env.git_glob_pathspecs = '1';
+    process.env.GIT_NOGLOB_PATHSPECS = '1';
+    process.env.GIT_ICASE_PATHSPECS = '1';
+    const env = childEnv();
+    expect(env.GIT_LITERAL_PATHSPECS).toBeUndefined();
+    expect(Object.keys(env).filter((key) => /^GIT_(GLOB|NOGLOB|ICASE)_PATHSPECS$/i.test(key))).toEqual([]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'exec-pathspecs-'));
+    try {
+      await exec('git', ['init', '-q', root]);
+      fs.writeFileSync(path.join(root, 'keep'), 'x');
+      fs.writeFileSync(path.join(root, 'left'), 'x');
+      await exec('git', ['add', '-A', '--', ':/', ':(top,exclude,literal)left'], undefined, root);
+      expect((await exec('git', ['ls-files'], undefined, root)).stdout.split(/\r?\n/).filter(Boolean)).toEqual(['keep']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('exec', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
@@ -60,6 +80,15 @@ describe('exec', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect(err).toBeInstanceOf(ExecExitError);
     expect((err as ExecExitError).exitCode).toBe(1);
     expect((err as ExecExitError).message).toMatch(/exited with code 1: warning: something$/);
+  });
+
+  it('keeps no stdout it is told to drop, in the result or in the error', async () => {
+    const script = 'process.stdout.write(("a.txt: needs" + " update\\n").repeat(1000)); process.exit(Number(process.argv[1]))';
+    expect((await exec(process.execPath, ['-e', script, '0'], undefined, undefined, undefined, undefined, undefined, undefined, true)).stdout).toBe('');
+    const err: unknown = await exec(process.execPath, ['-e', script, '1'], undefined, undefined, undefined, undefined, undefined, undefined, true).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExecExitError);
+    expect((err as ExecExitError).exitCode).toBe(1);
+    expect((err as Error).message).not.toContain('needs update');
   });
 
   it('tracks the child from its start until it has exited', async () => {

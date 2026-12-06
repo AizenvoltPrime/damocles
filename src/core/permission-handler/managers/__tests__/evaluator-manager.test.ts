@@ -42,7 +42,7 @@ import { createFakePlatform, type FakePlatform } from '../../../../__mocks__/fak
 import { EvaluatorManager } from '../evaluator-manager';
 import { PermissionRulesUnreadable } from '../../permission-settings';
 import { PermissionState } from '../../state';
-import { DAMOCLES_PLANS_DIR } from '../../../paths';
+import { DAMOCLES_ARTIFACTS_DIR, DAMOCLES_PLANS_DIR } from '../../../paths';
 import { createMcpToolName } from '../../../pi-session/mcp/naming';
 import type { PermissionMode } from '../../types';
 
@@ -147,6 +147,33 @@ describe('EvaluatorManager.evaluate — DAMOCLES_PLANS_DIR auto-allow', () => {
       null,
     );
     expect(result).toBe('ask');
+  });
+});
+
+describe('EvaluatorManager.evaluate — the artifact file carve-out', () => {
+  const artifactFile = (...segments: string[]) => path.join(DAMOCLES_ARTIFACTS_DIR, '0190a0b1-0000-7000-8000-000000000401', 'chart', ...segments);
+
+  for (const mode of ['default', 'acceptEdits'] as PermissionMode[]) {
+    it(`allows Write and Edit of index.html and assets in ${mode} mode`, async () => {
+      const evaluator = buildEvaluator({ permissionMode: mode });
+      expect(await evaluator.evaluate('Write', { file_path: artifactFile('index.html') }, null)).toBe('allow');
+      expect(await evaluator.evaluate('Edit', { file_path: artifactFile('assets', 'lib', 'app.js') }, null)).toBe('allow');
+    });
+  }
+
+  it('checks only the path\'s shape: core files, other tools and other folders still ask', async () => {
+    const evaluator = buildEvaluator();
+    expect(await evaluator.evaluate('Write', { file_path: artifactFile('meta.json') }, null)).toBe('ask');
+    expect(await evaluator.evaluate('Write', { file_path: path.join(DAMOCLES_ARTIFACTS_DIR, 'index.html') }, null)).toBe('ask');
+    expect(await evaluator.evaluate('GenerateImage', { file_path: artifactFile('assets', 'x.png') }, null)).toBe('ask');
+    expect(await evaluator.evaluate('Bash', { command: `echo x > ${artifactFile('index.html')}` }, null)).toBe('ask');
+  });
+
+  it('comes after the settings rules: a deny rule denies and an ask rule asks', async () => {
+    writeSettings(fakeWorkspace, '.damocles', 'settings.json', { deny: ['Write'] });
+    expect(await buildEvaluator().evaluate('Write', { file_path: artifactFile('index.html') }, fakeWorkspace)).toBe('deny');
+    writeSettings(fakeWorkspace, '.damocles', 'settings.json', { ask: [`Edit(${absRule(DAMOCLES_ARTIFACTS_DIR)}/**)`] });
+    expect(await buildEvaluator().evaluate('Edit', { file_path: artifactFile('index.html') }, fakeWorkspace)).toBe('ask');
   });
 });
 

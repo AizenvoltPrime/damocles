@@ -37,6 +37,17 @@ describe('relayForgeTool', () => {
     }, expect.any(AbortSignal));
   });
 
+  it("asks this computer's core for a page's read as a page's, and for the agent's as the agent's", async () => {
+    const relay = deps();
+    await relayForgeTool(relay, { ...CALL, page: true, viewId: 'view-1' }, new AbortController().signal);
+    await relayForgeDescribe(relay, { ...CALL, page: true, approval: false }, new AbortController().signal);
+    await relayForgeTool(relay, CALL, new AbortController().signal);
+    await relayForgeDescribe(relay, { ...CALL, approval: false }, new AbortController().signal);
+    expect(relay.tool.mock.calls.map(([params]) => (params as { request: { forPage?: true } }).request.forPage)).toEqual([true, undefined]);
+    expect(relay.describe.mock.calls.map(([params]) => (params as { request: { forPage?: true } }).request.forPage)).toEqual([true, undefined]);
+    expect(relay.tool.mock.calls[1]![0]).not.toHaveProperty('request.forPage');
+  });
+
   it('a view no chat of this host shows is dropped, and the call still runs', async () => {
     const relay = deps();
     await relayForgeTool(relay, { ...CALL, viewId: 'someone-else' }, new AbortController().signal);

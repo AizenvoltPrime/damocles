@@ -154,13 +154,15 @@ describe('rewind history, file content and delete across legacy and folder check
     expect(await getPiSkippedFiles(cwd, sm.getSessionId(), { kind: 'turn', userEntryId: u1 })).toMatchObject({ ok: false });
     expect(byId.get(u2)?.files?.map((f) => f.displayName)).toEqual(['folder.txt']);
     expect(byId.get(u3)).toMatchObject({ filesAffected: 0, notRewindable: { reason: 'baseline-timeout', params: { tool: 'Edit', waitSeconds: 30 } } });
+    // a legacy repo is never widened, so its preview records no size state there
+    expect(fs.existsSync(path.join(getRepoDir(sm.getSessionFile()!), 'size-excludes.json'))).toBe(false);
   });
 
-  it('with no file checkpoints, every prompt is a conversation-only anchor whatever records the file holds', async () => {
-    const { items, restorePoints } = await getPiRewindHistory(cwd, sm.getSessionId(), CAP, false);
+  it.each(['no-project', 'home-folder'] as const)('with file checkpoints off (%s), every prompt is a conversation-only anchor whatever records the file holds', async (off) => {
+    const { items, restorePoints } = await getPiRewindHistory(cwd, sm.getSessionId(), CAP, off);
     expect(restorePoints).toEqual([]);
     expect(items.map((i) => i.messageId)).toEqual([u3, u2, u1]);
-    for (const item of items) expect(item).toMatchObject({ kind: 'prompt', filesAffected: 0, notRewindable: { reason: 'no-project', params: {} } });
+    for (const item of items) expect(item).toMatchObject({ kind: 'prompt', filesAffected: 0, notRewindable: { reason: off, params: {} } });
     expect(items.every((i) => i.files === undefined && i.skipped === undefined)).toBe(true);
   });
 
@@ -177,6 +179,7 @@ describe('rewind history, file content and delete across legacy and folder check
     expect(read('legacy.txt')).toBe('legacy before\n');
     expect(fs.existsSync(path.join(cwd, 'clip.mp4'))).toBe(false);
     expect(fs.existsSync(path.join(cwd, 'folder.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(getRepoDir(sm.getSessionFile()!), 'size-excludes.json'))).toBe(false);
 
     // The state before the rewind went to the folder repo and is listed, with its own skipped list, for an undo.
     const pre = result.preRewind;
@@ -248,10 +251,10 @@ describe('rewind history, file content and delete across legacy and folder check
 describe('rewind history of a design chat', { timeout: 120_000 }, () => {
   it('diffs against the design folder, and names the decisions each rewind removes', async () => {
     // The role's design folder, since a design chat rewinds only to checkpoints of its own folder (D71).
-    const designFolder = designFolderOf('rewind-history-abcd1234');
+    const designFolder = designFolderOf('rewind-history-abcd1234.design');
     fs.mkdirSync(designFolder, { recursive: true });
     const sm = await newSession();
-    sm.appendCustomEntry('damocles.design', { v: 1, designId: 'rewind-history-abcd1234', folder: designFolder, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' });
+    sm.appendCustomEntry('damocles.design', { v: 1, designId: 'rewind-history-abcd1234.design', folder: designFolder, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' });
     const decision = (id: string, title: string) => ({ v: 1, id, title, chosen: `${title} chosen`, rejected: [], source: { kind: 'question', ref: 'Which?' }, files: [] });
     const decide = (records: unknown[]) => sm.appendMessage({ role: 'toolResult', toolCallId: `c-${records.length}-${Date.now()}`, toolName: 'RecordDecision', content: [], details: { designDecisions: records }, isError: false, timestamp: Date.now() } as unknown as Message);
     const producer = new AutoCheckpointProducer({
@@ -273,7 +276,7 @@ describe('rewind history of a design chat', { timeout: 120_000 }, () => {
       decide([decision('D2', 'Density'), decision('D3', 'Layout')]);
       sm.appendCustomEntry('damocles-checkpoint', await finalized(producer, d2, () => fs.writeFileSync(path.join(designFolder, 'S1.html'), '<html></html>\n')));
 
-      const { items } = await getPiRewindHistory(cwd, sm.getSessionId(), CAP, true, designFolder);
+      const { items } = await getPiRewindHistory(cwd, sm.getSessionId(), CAP, undefined, designFolder);
       const byId = new Map(items.map((i) => [i.messageId, i]));
       expect(byId.get(d1)?.files).toEqual([
         { path: path.join(designFolder, 'S1.html'), displayName: 'S1.html' },
@@ -297,7 +300,7 @@ describe('rewind history of a design chat', { timeout: 120_000 }, () => {
     const plain = await newSession();
     const u = plain.appendMessage(user('plain'));
     plain.appendMessage(assistant('ok'));
-    const { items } = await getPiRewindHistory(cwd, plain.getSessionId(), CAP, false);
+    const { items } = await getPiRewindHistory(cwd, plain.getSessionId(), CAP, 'no-project');
     expect(items.find((i) => i.messageId === u)?.designDecisionsAfter).toBeUndefined();
   });
 });

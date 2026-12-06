@@ -165,8 +165,8 @@ signal: any non-zero exit is fail-soft (logged, no effect) and can never silentl
 
 > To block, **emit JSON**: `{"decision":"deny"}` for `tool_call`, `{"decision":"block"}` for
 > `tool_result` / `input`. A non-zero exit alone never blocks. Spawn failures and timeouts are fail-soft
-> too, **except** a `tool_call` hook on a write/shell tool, which stays **fail-closed** (the tool is
-> blocked) if the hook itself can't run.
+> too, **except** a `tool_call` hook on a write or shell tool, a pi extension's tool, or an MCP tool its
+> server does not mark read-only, which stays **fail-closed** (the tool is blocked) if the hook itself can't run.
 
 > A deny **does not** end the turn unless the hook also emits `"terminate": true`. The default is
 > unchanged: the model sees the reason and carries on. `terminate` is honored only on a `tool_call` deny;
@@ -345,8 +345,8 @@ The adapter fails closed. It steps aside only when Guard reports `classification
   (4) the **Damocles** output channel, where every hook run is logged with its event key, command, exit
   code, and decision.
 - **Hook errors are never fatal.** A spawn failure, timeout, or non-zero exit is logged and the turn
-  continues, except a `tool_call` hook on a write/shell tool, which stays fail-closed (the tool is
-  blocked) if the hook itself fails to run.
+  continues, except a `tool_call` hook on a write or shell tool, a pi extension's tool, or an MCP tool its
+  server does not mark read-only, which stays fail-closed (the tool is blocked) if the hook itself fails to run.
 - **A force-allow or block** always raises a subtle in-chat notice so a gate override is never silent.
 - **Stop ends a hook that is still deciding.** Stopping the turn, starting a new chat, resuming another
   conversation or closing the chat kills the process tree of a running `input` hook, and the message goes

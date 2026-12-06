@@ -23,13 +23,14 @@ import type { CoreLocalServices, CoreShared } from './platform';
 
 /** Core's app paths, rebuilt from the ones main sent: main alone maps worker names to bundles. */
 export function coreAppPaths(init: CoreInit): AppPaths {
-  const { resourceRoot, unpackedRoot, workers, remoteMirrors, privateData, programFolders } = init.paths;
+  const { resourceRoot, unpackedRoot, workers, remoteMirrors, privateData, appData, programFolders } = init.paths;
   return {
     resourceRoot,
     unpackedRoot,
     workerEntry: (name) => workers[name],
     ...(remoteMirrors !== undefined ? { remoteMirrors } : {}),
     ...(privateData !== undefined ? { privateData } : {}),
+    ...(appData !== undefined ? { appData } : {}),
     ...(programFolders !== undefined ? { programFolders } : {}),
   };
 }

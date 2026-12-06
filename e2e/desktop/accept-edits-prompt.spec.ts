@@ -6,7 +6,7 @@ import { seedStubModel, writeUserSettings, type HermeticHome } from './support/h
 import { chatRequests, startOpenAIStub, type StubReply } from './support/openai-stub';
 import { addProject, chatInput } from './support/ui';
 
-const ACCEPT_ALL = 'Yes, and accept all edits this session';
+const ACCEPT_ALL = 'Yes, and accept all edits in this chat';
 const COMMAND = 'echo after-accept-all';
 
 async function openProject(app: ElectronApplication, h: HermeticHome): Promise<Page> {

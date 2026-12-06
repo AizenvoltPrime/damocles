@@ -17,9 +17,13 @@ import FinishDesignToolCard from './design/FinishDesignToolCard.vue';
 import DesignToolCard from './design/DesignToolCard.vue';
 import PreviewJourneyToolCard from './design/PreviewJourneyToolCard.vue';
 import DesignParityToolCard from './design/DesignParityToolCard.vue';
+import ArtifactWriteCard from './artifacts/ArtifactWriteCard.vue';
+import ArtifactToolCard from './artifacts/ArtifactToolCard.vue';
+import { artifactMetaOf } from './artifacts/artifact-meta';
 import { useTeamStore } from '@/stores/useTeamStore';
+import { useSettingsStore } from '@/stores/useSettingsStore';
 import { computed, defineAsyncComponent } from 'vue';
-import { THEME_TOOLS } from '@shared/tool-names';
+import { ARTIFACT_TOOLS, THEME_TOOLS, TOOL_EDIT, TOOL_WRITE } from '@shared/tool-names';
 
 // Loaded only when a theme tool call is shown. VS Code never builds the theme tools, but it can replay a conversation the
 // desktop app recorded, so the card draws no miniature without HostCapabilities.damoclesTheme.
@@ -55,6 +59,12 @@ const team = computed(() =>
 );
 // Each create_team or resume_team call is one run of the team and its card shows only that run.
 const run = computed(() => team.value?.runs.find(r => r.toolUseId === props.toolUseId) ?? null);
+
+// VS Code can replay a conversation the desktop app recorded, so an artifact write shows as a plain card there.
+const settingsStore = useSettingsStore();
+const artifactMeta = computed(() => (settingsStore.hostCapabilities.artifacts === true && (props.toolName === TOOL_WRITE || props.toolName === TOOL_EDIT)
+  ? artifactMetaOf(props.toolCall.metadata)
+  : undefined));
 
 const agentSubagent = computed(() =>
   props.toolName === TOOL_AGENT ? props.subagents?.[props.toolUseId] ?? null : null
@@ -135,6 +145,16 @@ const agentSubagent = computed(() =>
   />
   <DesignToolCard
     v-else-if="DESIGN_CHAT_TOOLS.has(toolName)"
+    :tool-call="toolCall"
+    @open-lightbox="emit('openLightbox', $event)"
+  />
+  <ArtifactWriteCard
+    v-else-if="artifactMeta"
+    :tool-call="toolCall"
+    :meta="artifactMeta"
+  />
+  <ArtifactToolCard
+    v-else-if="ARTIFACT_TOOLS.has(toolName)"
     :tool-call="toolCall"
     @open-lightbox="emit('openLightbox', $event)"
   />

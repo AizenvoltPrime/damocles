@@ -18,8 +18,8 @@ vi.mock('../ide-context-manager', () => ({
   },
 }));
 
-const textOf = (attachment: RecordedAttachment): string | undefined => (attachment.kind === 'mcpResource' ? undefined : attachment.text);
-const previewOf = (info: ChatAttachmentInfo): string | undefined => (info.kind === 'mcpResource' ? undefined : info.preview);
+const textOf = (attachment: RecordedAttachment): string | undefined => (attachment.kind === 'mcpResource' || attachment.kind === 'artifact' ? undefined : attachment.text);
+const previewOf = (info: ChatAttachmentInfo): string | undefined => (info.kind === 'mcpResource' || info.kind === 'artifact' ? undefined : info.preview);
 
 const input = (text: string, overrides: Partial<TerminalAttachmentInput> = {}): TerminalAttachmentInput => ({
   kind: 'terminal', source: 'command', commandLine: 'npm test', exitCode: 1, terminalTitle: 'pwsh', text, omittedLines: 0, ...overrides,

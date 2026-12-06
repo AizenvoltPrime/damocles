@@ -44,7 +44,7 @@ describe('Files failures', () => {
   });
 
   it('names a refusal of an action that would reach chat session files', () => {
-    const kept = 'Chat session files are kept there, and only Damocles changes them.';
+    const kept = 'Chat files are kept there, and only Damocles changes them.';
     expect(filesFailureMessage(t, render, 'delete', 'pi', local, { ok: false, reason: 'sessionFile' })).toBe(`Damocles could not delete pi: ${kept}`);
     expect(filesFailureMessage(t, render, 'rename', 's1.jsonl', local, { ok: false, reason: 'sessionFile' }, 'x.jsonl')).toBe(`Damocles could not rename s1.jsonl: ${kept}`);
     expect(filesFailureMessage(t, render, 'create', 'new.txt', local, { ok: false, reason: 'sessionFile' })).toBe(`Damocles could not create new.txt: ${kept}`);

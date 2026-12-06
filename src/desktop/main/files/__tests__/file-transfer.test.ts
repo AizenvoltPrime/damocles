@@ -565,7 +565,7 @@ describe('host refusals in the summary', () => {
     await run({ op: 'copy', sources: [{ kind: 'local', path: at(LOCAL, 'in') }], destination: { kind: 'project', projectKey: PROD1, relativeDir: 'src' } });
     await vi.waitFor(() => expect(shown).toHaveLength(1));
     expect([...shown[0]!].sort()).toEqual([
-      'in/chat.txt: chat session files are kept there, and only Damocles changes them',
+      'in/chat.txt: chat files are kept there, and only Damocles changes them',
       'in/full.txt: the disk is full',
       'in/gone.txt: it or its folder is no longer there',
       'in/invalid.txt: its size, time or link target cannot be stored there',
@@ -586,7 +586,7 @@ describe('host refusals in the summary', () => {
     const shown = withDetails();
     await run({ op: 'move', sources: [{ kind: 'project', projectKey: PROD1, relativePath: `store/--work--/${path.basename(chat)}` }], destination: { kind: 'project', projectKey: PROD2, relativeDir: 'src' } });
     await vi.waitFor(() => expect(shown).toHaveLength(1));
-    expect(shown[0]).toEqual([`${path.basename(chat)}: chat session files are kept there, and only Damocles changes them`]);
+    expect(shown[0]).toEqual([`${path.basename(chat)}: chat files are kept there, and only Damocles changes them`]);
     expect([read(PROD2, `src/${path.basename(chat)}`), fs.readFileSync(chat, 'utf8')]).toEqual(['chat\n', 'chat\n']);
   });
 

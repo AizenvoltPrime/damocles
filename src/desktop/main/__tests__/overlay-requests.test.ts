@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ WebContentsView: vi.fn(), nativeTheme: { shouldUseDarkColors: true, on: vi.fn(), off: vi.fn() }, protocol: {} }));
 
-import { MAX_MENU_ITEMS, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
+import { MAX_CONFIRM_OPTION_LINES, MAX_MENU_ITEMS, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
 import { MAX_INPUT_VALUE_LENGTH } from '../../../shared/input-validation';
 import { createInputAsker, createQuickPickAsker, parseBrowseCall, parseConnectRequest, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, type InputBrowseHandler, type InputOverlay } from '../overlay';
 import { moreActionsMenu, toOverlayMenu } from '../../shell/scm/scm-menus';
@@ -10,6 +10,43 @@ import type { OverlayAnswer, OverlayRequest } from '../../preload/overlay-channe
 
 const grid = { x: 0, y: 40, width: 1000, height: 700 };
 const slots = { main: 'chat', side: 'editor', bottom: 'terminal' } as const;
+
+describe('the confirm option', () => {
+  const base = { kind: 'confirm', title: 'Delete chat?', message: 'Its conversation and checkpoints are deleted. This cannot be undone.', confirmLabel: 'Delete', cancelLabel: 'Cancel', danger: true } as const;
+  const option = { label: 'Also delete its 2 artifacts', checkedConfirmLabel: 'Delete chat and 2 artifacts', lines: ['Release dashboard', 'CI heatmap'], uncheckedNote: 'They stay in the gallery as from a deleted chat.' };
+
+  it('keeps a well-formed option and refuses one with a missing label, a line too long or too many lines', () => {
+    expect(parseOverlayRequest({ ...base, option })).toEqual({ ...base, option });
+    expect(parseOverlayRequest(base)).toEqual(base);
+    expect(parseOverlayRequest({ ...base, option: { ...option, label: '' } })).toBeUndefined();
+    expect(parseOverlayRequest({ ...base, option: { ...option, checkedConfirmLabel: 7 } })).toBeUndefined();
+    expect(parseOverlayRequest({ ...base, option: { ...option, lines: Array.from({ length: MAX_CONFIRM_OPTION_LINES + 1 }, () => 'a') } })).toBeUndefined();
+    expect(parseOverlayRequest({ ...base, option: { ...option, lines: 'a' } })).toBeUndefined();
+  });
+
+  // Titles and lines embed artifact and chat titles, which run past the bound in emoji or visibleText escapes.
+  it('cuts an over-long title or option line to the bound, keeping its head, between code points and escapes, before "…"', () => {
+    const emoji = `Delete “${'😀'.repeat(120)}”?`;
+    const escapes = `Delete ${'a'.repeat(MAX_OVERLAY_LABEL_LENGTH - 12)}\\u{200B}\\u{200B}?`;
+    const parsed = parseOverlayRequest({ ...base, title: emoji, option: { ...option, lines: ['Release dashboard', escapes] } }) as Extract<OverlayRequest, { kind: 'confirm' }>;
+    expect(parsed.title).toBe(`Delete “${'😀'.repeat(95)}…`);
+    expect(parsed.title.length).toBeLessThanOrEqual(MAX_OVERLAY_LABEL_LENGTH);
+    expect(parsed.option!.lines).toEqual(['Release dashboard', `Delete ${'a'.repeat(MAX_OVERLAY_LABEL_LENGTH - 12)}…`]);
+    const exact = 'x'.repeat(MAX_OVERLAY_LABEL_LENGTH);
+    expect((parseOverlayRequest({ ...base, title: exact }) as Extract<OverlayRequest, { kind: 'confirm' }>).title).toBe(exact);
+  });
+
+  // An answer carries checked only for a request that had an option.
+  it('answers checked exactly when the request had an option', () => {
+    const withOption = parseOverlayRequest({ ...base, option }) as OverlayRequest;
+    const plain = parseOverlayRequest(base) as OverlayRequest;
+    expect(parseOverlayAnswer({ kind: 'confirm', confirmed: true, checked: true }, withOption)).toEqual({ kind: 'confirm', confirmed: true, checked: true });
+    expect(parseOverlayAnswer({ kind: 'confirm', confirmed: false, checked: false }, withOption)).toEqual({ kind: 'confirm', confirmed: false, checked: false });
+    expect(parseOverlayAnswer({ kind: 'confirm', confirmed: true }, withOption)).toBeUndefined();
+    expect(parseOverlayAnswer({ kind: 'confirm', confirmed: true, checked: true }, plain)).toBeUndefined();
+    expect(parseOverlayAnswer({ kind: 'confirm', confirmed: true }, plain)).toEqual({ kind: 'confirm', confirmed: true });
+  });
+});
 
 describe('drop zones and Quick Open requests', () => {
   it('takes a drop zones request from the shell only with a pane, a permutation of slots, a grid and a pointer', () => {

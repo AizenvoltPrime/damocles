@@ -1314,13 +1314,13 @@ describe('chats section', () => {
     await wrapper.get('[data-chat-id="c1"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
     await flushPromises();
     expect(api.overlayRequests[0]).toMatchObject({ label: 'Actions for Fix login' });
-    expect(labels(0)).toEqual(['Open', '-', 'Rename session', 'Change tag', 'Remove tag', '-', 'Delete session']);
+    expect(labels(0)).toEqual(['Open', '-', 'Rename chat', 'Change tag', 'Remove tag', '-', 'Delete chat']);
     expect(api.tagChat).toHaveBeenCalledWith('c1', null);
 
     api.answerNext({ kind: 'menu', itemId: 'open' });
     await wrapper.get('[data-chat-id="c3"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
     await flushPromises();
-    expect(labels(1)).toEqual(['Open', '-', 'Rename session', 'Tag session', '-', 'Delete session']);
+    expect(labels(1)).toEqual(['Open', '-', 'Rename chat', 'Tag chat', '-', 'Delete chat']);
     expect(api.selectChat).toHaveBeenCalledWith('c3');
 
     const list = wrapper.get('[role="listbox"]');
@@ -1338,12 +1338,12 @@ describe('chats section', () => {
     await flushPromises();
     const request = api.overlayRequests[0];
     expect(request).toMatchObject({ label: 'Actions for New chat' });
-    expect(request?.kind === 'menu' && request.items.map((item) => (item.kind === 'item' ? item.label : '-'))).toEqual(['Open', '-', 'Delete session']);
+    expect(request?.kind === 'menu' && request.items.map((item) => (item.kind === 'item' ? item.label : '-'))).toEqual(['Open', '-', 'Delete chat']);
 
     const row = wrapper.get('[data-chat-id="new:panel-1"]');
     expect(row.find('[data-testid="chat-action-rename"]').exists()).toBe(false);
     expect(row.find('[data-testid="chat-action-tag"]').exists()).toBe(false);
-    expect(row.find('[data-testid="chat-action-delete"]').exists()).toBe(true);
+    expect(row.get('[data-testid="chat-action-delete"]').attributes('title')).toBe('Delete chat');
     await wrapper.get('[role="listbox"]').trigger('keydown', { key: 'F2' });
     expect(wrapper.find('[data-testid="chat-rename"]').exists()).toBe(false);
   });
@@ -1388,9 +1388,9 @@ describe('chats section', () => {
     await flushPromises();
     expect(api.overlayRequests[0]).toEqual({
       kind: 'confirm',
-      title: 'Delete Session',
-      message: 'Delete this session? This action cannot be undone.',
-      detail: { label: 'Session:', text: 'Fix login' },
+      title: 'Delete chat?',
+      message: 'Its conversation and checkpoints are deleted. This cannot be undone.',
+      detail: { label: 'Chat', text: 'Fix login' },
       warning: { text: 'This chat is still running. Deleting it stops the agent.', running: true },
       confirmLabel: 'Delete',
       cancelLabel: 'Cancel',
@@ -1409,6 +1409,96 @@ describe('chats section', () => {
     await flushPromises();
     expect(api.overlayRequests[2]).not.toHaveProperty('warning');
     expect(api.deleteChat).toHaveBeenCalledWith('c3');
+
+    shellI18n.global.locale.value = 'el';
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[3]).toMatchObject({
+      title: 'Διαγραφή συνομιλίας;',
+      message: 'Η συζήτηση και τα σημεία ελέγχου της διαγράφονται. Η ενέργεια δεν αναιρείται.',
+      detail: { label: 'Συνομιλία', text: 'Fix login' },
+    });
+  });
+
+  it("asks for a chat's artifacts before its delete confirmation, offers the checkbox only when it has some, and passes the choice", async () => {
+    const api = fakeShellApi(CHATS);
+    const order: string[] = [];
+    vi.mocked(api.chatArtifacts).mockImplementation(async (chatId: string) => {
+      order.push(`count:${chatId}`);
+      if (chatId === 'c1') return { count: 3, titles: ['Release dashboard', 'Bundle size report', 'Release checklist'] };
+      if (chatId === 'c2') return { count: 1, titles: ['CI heatmap'] };
+      return chatId === 'c3' ? { count: 0, titles: [] } : undefined;
+    });
+    vi.mocked(api.requestOverlay).mockImplementation(async (request: OverlayRequest) => {
+      order.push(request.kind);
+      api.overlayRequests.push(request);
+      return { kind: 'confirm', confirmed: true, ...(request.kind === 'confirm' && request.option ? { checked: api.overlayRequests.length === 1 } : {}) };
+    });
+    const wrapper = mountChats(api);
+    await flushPromises();
+
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(order).toEqual(['count:c1', 'confirm']);
+    expect(api.overlayRequests[0]).toMatchObject({
+      confirmLabel: 'Delete',
+      option: {
+        label: 'Also delete its 3 artifacts',
+        checkedConfirmLabel: 'Delete chat and 3 artifacts',
+        lines: ['Release dashboard', 'Bundle size report', 'Release checklist'],
+        uncheckedNote: 'They stay in the gallery as from a deleted chat.',
+      },
+    });
+    expect(api.deleteChat).toHaveBeenLastCalledWith('c1', true);
+
+    await wrapper.get('[data-chat-id="c2"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[1]).toMatchObject({
+      option: { label: 'Also delete its artifact', checkedConfirmLabel: 'Delete chat and 1 artifact', lines: ['CI heatmap'], uncheckedNote: 'It stays in the gallery as from a deleted chat.' },
+    });
+    expect(api.deleteChat).toHaveBeenLastCalledWith('c2');
+
+    // No artifacts, and a core that keeps no gallery: no checkbox, and no flag.
+    await wrapper.get('[data-chat-id="c3"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[2]).not.toHaveProperty('option');
+    expect(api.deleteChat).toHaveBeenLastCalledWith('c3');
+    vi.mocked(api.chatArtifacts).mockResolvedValueOnce(undefined);
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[3]).not.toHaveProperty('option');
+    expect(api.deleteChat).toHaveBeenLastCalledWith('c1');
+  });
+
+  it('still confirms and deletes a chat whose artifact count failed, with no checkbox', async () => {
+    const api = fakeShellApi(CHATS);
+    vi.mocked(api.chatArtifacts).mockRejectedValue(new Error('The core of ssh:box is not connected'));
+    vi.mocked(api.requestOverlay).mockImplementation(async (request: OverlayRequest) => {
+      api.overlayRequests.push(request);
+      return { kind: 'confirm', confirmed: true };
+    });
+    const wrapper = mountChats(api);
+    await flushPromises();
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests).toHaveLength(1);
+    expect(api.overlayRequests[0]).not.toHaveProperty('option');
+    expect(api.deleteChat).toHaveBeenCalledExactlyOnceWith('c1');
+  });
+
+  // An option's children are presentational, so its mouse shortcuts stay hidden; the context menu, F2 and Delete reach them.
+  it('keeps the hover actions out of the option\'s name and the Tab order', async () => {
+    const api = fakeShellApi(CHATS);
+    const wrapper = mountChats(api);
+    await flushPromises();
+    const row = wrapper.get('[data-chat-id="c1"]');
+    for (const action of ['rename', 'tag', 'delete']) {
+      const button = row.get(`[data-testid="chat-action-${action}"]`);
+      expect(button.attributes('tabindex')).toBe('-1');
+      expect(button.attributes('aria-label')).toBeUndefined();
+      expect(button.element.closest('[role="option"] [aria-hidden="true"]')).not.toBeNull();
+    }
   });
 
   it('renames inline with F2, trims the name and cancels with Escape', async () => {
@@ -1466,7 +1556,7 @@ describe('chats section', () => {
     await vi.advanceTimersByTimeAsync(200);
     await flushPromises();
     expect(api.searchChats).toHaveBeenCalledWith('p1', 'nothing here', 1);
-    expect(wrapper.get('[data-testid="chats-no-match"]').text()).toBe('No sessions found');
+    expect(wrapper.get('[data-testid="chats-no-match"]').text()).toBe('No chats found');
 
     const empty = mountChats(fakeShellApi([]), undefined);
     await flushPromises();

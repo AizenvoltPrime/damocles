@@ -191,7 +191,7 @@ describe('RelocationEngine', () => {
     await engine.retry(record.id);
     await engine.whenIdle();
     expect(onDisk()[0]!.steps.memory).toEqual({ state: 'pending', failure: { code: 'stopped' } });
-    expect(calls).toEqual(['checkpoints', 'checkpoints', 'sessions', 'worktrees', 'repair', 'memory']);
+    expect(calls).toEqual(['checkpoints', 'checkpoints', 'sessions', 'artifacts', 'worktrees', 'repair', 'memory']);
   });
 
   it('a waiting memory step lets the run reach coreDone and is retried at the next start alone', async () => {

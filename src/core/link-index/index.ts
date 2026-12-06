@@ -1,8 +1,14 @@
 import type { Platform } from '../../platform/platform';
+import { UNWATCHED_TREES } from '../../platform/tree-watcher';
+import type { HardLinkReads } from '../canonical-path';
 import { log } from '../logger';
+import { windowsHardLinks } from '../mapped-drives';
+import { installedPlatform } from '../platform-host';
+import type { CredentialFolder, Place } from './credential-files';
 import { LinkIndex, linkKey, MAX_WALKED_ENTRIES, parentKey, readLinksAgain, RETARGETS_IN_PLACE, type IndexedLink, type LinkRereads } from './link-index';
 import { windowsDriveLinks } from './windows-drive-links';
 
+export { type CredentialFolder, type Place } from './credential-files';
 export { climbsPastName, LinkIndex, LinksRefused, LinksUnknown, linkKey, MAX_KEPT_ENTRIES, MAX_KEPT_FOLDERS, MAX_WALKED_ENTRIES, NAMED_IDLE_MS, REMOTE_RETRY_MS, type IndexedLink, type LinksOptions, type RemoteFolder, type RemoteLinkSource } from './link-index';
 export { nodeTreeWatchers } from './node-tree-watch';
 export { automountRoot, windowsDriveFolder, windowsDriveLinks } from './windows-drive-links';
@@ -29,6 +35,41 @@ export function linkIndexFor(host: Platform): LinkIndex {
 /** Closes the watches of `host`'s link index, if one was made; a check after it walks what it needs at its time. */
 export function disposeLinkIndex(host: Platform): void {
   indexes.get(host)?.dispose();
+}
+
+let unwatched: LinkIndex | undefined;
+
+/** The installed platform's link index; where no host installed one (a test, a worker), an index that walks each folder at the time of a check. */
+export function linkIndexHere(): LinkIndex {
+  const host = installedPlatform();
+  if (host !== undefined) return linkIndexFor(host);
+  unwatched ??= new LinkIndex({ watchers: UNWATCHED_TREES, log: (line) => log('%s', line) });
+  return unwatched;
+}
+
+/**
+ * A file's other names for a check that started at `since`, one per decision or search pass (docs/link-index.md "Credential
+ * folders"): on Windows every name, as Windows lists them; elsewhere the names in the link index's tables of the credential
+ * folders, which `followCredentialFolders` keeps.
+ */
+export function credentialLinkReads(since: number = performance.now()): HardLinkReads {
+  return process.platform === 'win32' ? windowsHardLinks() : linkIndexHere().credentialFiles.reads(since);
+}
+
+/**
+ * Keeps a table of the files of each of `folders`, the credential entries' folders a check reads, where no OS lists a file's names;
+ * `place` is the decision's `credentialPlacer`.
+ */
+export async function followCredentialFolders(folders: readonly CredentialFolder[], place?: Place): Promise<void> {
+  if (process.platform !== 'win32') await linkIndexHere().credentialFiles.follow(folders, place);
+}
+
+/**
+ * One decision's placement of paths, which on Linux reaches no path on another computer, placing it from the mount table alone
+ * (docs/link-index.md "Credential folders"); undefined on Windows, which keeps no tables.
+ */
+export function credentialPlacer(): Place | undefined {
+  return process.platform === 'win32' ? undefined : linkIndexHere().credentialFiles.placer();
 }
 
 /** Places paths as the decision's own reads do: each one's canonical path where it is a folder of this computer, else undefined. */

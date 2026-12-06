@@ -69,7 +69,7 @@ describe('openAgentLog', () => {
     vi.mocked(findAgentFile).mockRejectedValueOnce(new Error('EACCES: permission denied'));
     await openAgentLog();
     expect(platform.notifications.calls.map((call) => [call.level, call.text])).toEqual([
-      ['warn', { message: 'Could not open the agent log: {0}', args: [{ message: 'No active session' }] }],
+      ['warn', { message: 'Could not open the agent log: {0}', args: [{ message: 'No active chat' }] }],
       ['warn', { message: 'Could not open the agent log: {0}', args: [{ message: '{0}', args: ['EACCES: permission denied'] }] }],
     ]);
   });
@@ -90,6 +90,6 @@ describe('openSessionLog', () => {
     expect(platform.editor.openedFiles).toEqual([{ path: '/sessions/ws/s1.jsonl', options: { editor: 'text', preview: false, panelId: 'host-1' } }]);
     vi.spyOn(platform.editor, 'openFile').mockRejectedValueOnce(new Error('the disk is gone'));
     await handlers().openSessionLog!({ type: 'openSessionLog' } as never, ctx);
-    expect(platform.notifications.calls.map((call) => [call.level, call.message])).toEqual([['warn', 'Could not open the session log: the disk is gone']]);
+    expect(platform.notifications.calls.map((call) => [call.level, call.message])).toEqual([['warn', 'Could not open the chat log: the disk is gone']]);
   });
 });

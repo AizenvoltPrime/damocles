@@ -64,12 +64,16 @@ Attached images appear as compact chips (icon + filename + WIDTH×HEIGHT) below 
 
 ## @ mentions
 
-Type `@` to reference workspace files or agents (`@agent-Explore`, etc.) with fuzzy search autocomplete.
+Type `@`, or press the composer's Mention (@) button, to reference workspace files or agents (`@agent-Explore`, etc.) with fuzzy search autocomplete. In the desktop app, while artifacts are on, the popup also lists the project's artifacts (at most 20); a design chat writes no artifacts and lists none.
 
-- `@`: Trigger the autocomplete popup for files and agents
+- `@`: Trigger the autocomplete popup
 - `↑` / `↓`: Navigate suggestions
 - `Tab` / `Enter`: Insert the selected item
 - `Escape`: Close the popup
+
+The suggestions come in groups under the headers Artifacts, Files and Agents. A bare `@` shows them in that order. Once you type, each item is scored against your text and the group holding the best match comes first, so the top row is always the best match (`@agent-ex` puts the Explore agent above a file that matches less well). Suggestions that arrive after the popup opened never move the highlight off the item it is on.
+
+Picking an artifact does not insert text: the `@` text leaves the composer and the artifact joins the message as an attachment chip, as Attach in the gallery does ([Artifacts](artifacts.md)).
 
 | Syntax             | Description                              |
 | ------------------ | ---------------------------------------- |
@@ -99,7 +103,7 @@ Type `/` for built-in commands and custom commands from `.damocles/commands/`, `
 | `/compact`                 | Compact conversation                                                   |
 | `/rewind`                  | Rewind conversation/code to a checkpoint                               |
 | `/init`                    | Initialize CLAUDE.md                                                   |
-| `/remember <text>`         | Save session memory (`project:` or `global:` prefix for broader scope) |
+| `/remember <text>`         | Save chat memory (`project:` or `global:` prefix for broader scope)    |
 | `/note <text>`             | Save a persistent note to the knowledge base                           |
 | `/memories`                | Open the memory management panel                                       |
 | `/context`                 | Display context usage breakdown                                        |

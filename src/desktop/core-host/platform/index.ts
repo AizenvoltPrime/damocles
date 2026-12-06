@@ -128,6 +128,14 @@ export function createCorePlatform(
       journey: (designId, relPath, widths, state, steps, outline, signal) => endpoint.request('design.journey', { designId, relPath, widths, state, steps, outline }, signal),
       replayJourney: (panelId, designId, relPath, state, steps, reducedMotion, signal) => endpoint.request('design.replayJourney', { panelId, designId, relPath, state, steps, reducedMotion }, signal),
     },
+    artifactPages: {
+      open: (panelId, artifactId) => endpoint.request('artifacts.openTab', { panelId, artifactId }),
+      changed: (event) => endpoint.emit('artifacts.changed', event),
+      openGallery: (panelId) => endpoint.request('artifacts.openGallery', { panelId }),
+      versionsChanged: (event) => endpoint.emit('artifacts.versionsChanged', event),
+      check: (panelId, artifactId, state, signal) => endpoint.request('artifacts.check', { panelId, artifactId, state }, signal),
+      render: (panelId, artifactId, request, state, signal) => endpoint.request('artifacts.render', { panelId, artifactId, ...request, state }, signal),
+    },
     // a daemon's core relays its browser calls instead, with the root file it resolved (user.browser.tool's served)
     ...(init.remote ? {} : {
       browserServedFiles: {

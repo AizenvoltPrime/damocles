@@ -45,7 +45,8 @@ describe('rememberedReads', () => {
       syncReads.recording = false;
     }
     expect(syncReads.paths).toEqual([]);
-    expect(settled).toEqual(targets.map((target) => [spelledPath(target), canonicalPath(target)]));
+    const live = rememberedReads().queries;
+    expect(settled).toEqual(targets.map((target) => [spelledPath(target, live), canonicalPath(target, live)]));
   });
 
   it('settles each compute in waves, off the host thread, to what it gives on it, whatever its guesses were', async () => {
@@ -63,7 +64,8 @@ describe('rememberedReads', () => {
       syncReads.recording = false;
     }
     expect(syncReads.paths).toEqual([]);
-    expect(settled).toEqual(targets.map((target) => [spelledPath(target), canonicalPath(target)]));
+    const live = rememberedReads().queries;
+    expect(settled).toEqual(targets.map((target) => [spelledPath(target, live), canonicalPath(target, live)]));
   });
 
   // worktree isolation's link walk lstats every folder above a path before the canonical walk climbs it a realpath at a time
@@ -75,7 +77,7 @@ describe('rememberedReads', () => {
       for (let folder = target; folder !== root; folder = path.dirname(folder)) queries.lstat(folder);
       return canonicalPath(target, queries);
     }]);
-    expect(settled).toBe(canonicalPath(target));
+    expect(settled).toBe(canonicalPath(target, rememberedReads().queries));
     expect(runs).toBeLessThanOrEqual(4);
   });
 
@@ -95,6 +97,8 @@ describe('rememberedReads', () => {
       readlink: () => null,
       readText: () => null,
       exists: (p) => folders.has(real(p).toLowerCase()),
+      hardLinkNames: () => ({ names: [] }),
+      hostIdentity: () => 'other',
       dosDevice: (name) => (name === 'X:' ? '\\??\\C:\\sub' : null),
       shareFolder: () => ({ missing: true }),
     };
@@ -112,19 +116,22 @@ describe('rememberedReads', () => {
     expect(await settle(path.join('X:\\home', ...missing))).toEqual(await settle(path.join('C:\\sub\\home', ...missing)));
   });
 
-  it('places drives and shares only through the placement it is given, off the host thread in a settle', async () => {
+  it('places hosts, drives and shares only through the placement it is given, off the host thread in a settle', async () => {
     await expect(rememberedReads().settleInWaves([(queries) => queries.dosDevice('Z:')])).rejects.toThrow('no placement');
     expect(() => rememberedReads().queries.shareFolder('dam')).toThrow('no placement');
+    expect(() => rememberedReads().queries.hostIdentity('pc')).toThrow('no placement');
     const asked: string[] = [];
     const placement: PathPlacement = {
+      hostIdentity: (host) => (asked.push(`now ${host}`), 'other'),
+      hostIdentityLater: async (host) => (asked.push(`later ${host}`), 'this'),
       dosDevice: (name) => (asked.push(`now ${name}`), null),
       dosDeviceLater: async (name) => (asked.push(`later ${name}`), '\\Device\\Mup\\server\\share'),
       shareFolder: (name) => (asked.push(`now ${name}`), { missing: true }),
       shareFolderLater: async (name) => (asked.push(`later ${name}`), { folder: root }),
     };
-    const [placed] = await rememberedReads({ placement }).settleInWaves([(queries) => [queries.dosDevice('Z:'), queries.shareFolder('dam')]]);
-    expect(placed).toEqual(['\\Device\\Mup\\server\\share', { folder: root }]);
-    expect(asked).toEqual(['later Z:', 'later dam']);
+    const [placed] = await rememberedReads({ placement }).settleInWaves([(queries) => [queries.hostIdentity('pc'), queries.dosDevice('Z:'), queries.shareFolder('dam')]]);
+    expect(placed).toEqual(['this', '\\Device\\Mup\\server\\share', { folder: root }]);
+    expect(asked).toEqual(['later pc', 'later Z:', 'later dam']);
   });
 
   it('passes on what compute throws itself', async () => {

@@ -19,7 +19,7 @@ import {
 } from '../terminal-attachment';
 import { EMITTED_TAG_NAMES } from '../memory/injection/render';
 
-const textOf = (input: RecordedAttachment | undefined): string | undefined => (input && input.kind !== 'mcpResource' ? input.text : undefined);
+const textOf = (input: RecordedAttachment | undefined): string | undefined => (input && input.kind !== 'mcpResource' && input.kind !== 'artifact' ? input.text : undefined);
 
 const attachment = (overrides: Partial<TerminalAttachmentInput> = {}): TerminalAttachmentInput => ({
   kind: 'terminal',

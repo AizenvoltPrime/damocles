@@ -2,13 +2,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryDosDevice } from '../../../core/dos-devices';
 import { mappedDrivePath } from '../../../core/mapped-drives';
 import { folderKey } from '../../../core/workspace-folders/folder-key';
-import { confineEntry, confineExisting, confineMissing, confineOrCreateFolder, confineResolved, type LinkRule, type Project } from '../confine';
+import { confineEntry, confineExisting, confineMissing, confineOrCreateFolder, confineResolved, projectOfPath, type LinkRule, type Project } from '../confine';
 
-vi.mock('../../../core/mapped-drives', () => {
+// The QueryDosDeviceW answer of a drive a test maps, by name (`Z:`); any other asks Windows.
+const drives = vi.hoisted(() => new Map<string, string>());
+vi.mock('../../../core/mapped-drives', async (importOriginal) => {
   const mappedDrivePath = vi.fn((_root: string): string | null => null);
-  return { mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
+  const mock = await import('../../../__mocks__/mapped-drives');
+  const fixed = await mock.withComputer(importOriginal, { ...mock.ADMIN_SHARES, dosDevice: (name) => drives.get(name) });
+  return { ...fixed, mappedDrivePath, mappedDrivePathLater: async (root: string) => mappedDrivePath(root) };
 });
 
 const RULES: readonly LinkRule[] = ['withinProject', 'throughLinks'];
@@ -322,5 +327,29 @@ describe.runIf(process.platform === 'win32')('a realpath that answers a share af
     realpathsUnder(projectDir, '\\\\nas\\data\\proj');
     for (const rule of RULES) expect(await confineResolved(project, 'src/app.ts', rule)).toEqual({ ok: true, path: '\\\\nas\\data\\proj\\src\\app.ts', resolvedPath: 'src/app.ts' });
     expect(followed).toEqual([]);
+  });
+});
+
+describe.runIf(process.platform === 'win32')('the project of a path (win32)', () => {
+  it('places a project opened by a share of this computer as the folder the share holds, as it places the path', async () => {
+    const shared = `\\\\${os.hostname()}\\${projectDir[0]}$${projectDir.slice(2)}`;
+    // the share answers its realpath as written, as Windows does, and nothing reaches the network
+    const realpath = vi.mocked(fs.promises.realpath).getMockImplementation()!;
+    vi.mocked(fs.promises.realpath).mockImplementation((async (file: fs.PathLike) => (isAtOrUnder(String(file), shared) ? String(file) : realpath(file))) as typeof fs.promises.realpath);
+    const found = await projectOfPath([{ ...project, fsPath: shared }], `${shared}\\src\\new.ts`);
+    expect(found).toMatchObject({ relativePath: 'src/new.ts', path: path.join(projectDir, 'src', 'new.ts') });
+  });
+
+  it('places a project and a new file behind a drive letter mapped onto a share of this computer as the folder the share holds', async () => {
+    // a letter Windows maps nowhere, since reading a stale network drive's path waits for its server
+    const letter = [...'ZYXWVUTSRQPONMLKJIHG'].map((name) => `${name}:`).find((name) => queryDosDevice(name) === undefined)!;
+    drives.set(letter, `\\Device\\LanmanRedirector\\;${letter}0000000000001234\\localhost\\${projectDir[0]}$`);
+    try {
+      const mapped = `${letter}${projectDir.slice(2)}`;
+      const found = await projectOfPath([{ ...project, fsPath: mapped }], `${mapped}\\notes.md`);
+      expect(found).toMatchObject({ relativePath: 'notes.md', path: path.join(projectDir, 'notes.md') });
+    } finally {
+      drives.delete(letter);
+    }
   });
 });

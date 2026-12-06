@@ -3,6 +3,7 @@ import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent
 import { HOST_THEME_STYLE_ID, HOST_TRUSTED_STYLE_ID } from '../../shared/host-theme';
 import { isSettingsSectionId, type SettingsSectionId } from '../../shared/settings-sections';
 import { MAX_BROWSER_URL_LENGTH } from '../../shared/typed-address';
+import { isArtifactId, type ArtifactDeleteResult, type ArtifactList, type SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { isTimeZone } from '../../shared/themes/schedule';
 import { HOST_ID } from '../daemon/control-messages';
 import { MAX_HOST_NAME_LENGTH, type NameCheck, type OverlayAnswer, type OverlayRect, type OverlayRequest, type WslDistroInfo } from '../preload/overlay-channels';
@@ -19,6 +20,10 @@ import {
   type DesignPreviewSet,
   HTML_PREVIEW_ACTIONS,
   type HtmlPreviewActionRequest,
+  ARTIFACT_ACTIONS,
+  type ArtifactGalleryImportFile,
+  type ArtifactGalleryRequest,
+  type ArtifactActionRequest,
   EDITOR_TAB_ACTIONS,
   MAX_FORMAT_ERROR_CHARS,
   MAX_FORMAT_TAB_SIZE,
@@ -241,7 +246,12 @@ export interface ShellActions {
   renameChat(chatId: string, name: string): Promise<ChatMutationResult>;
   // tag is trimmed and within bounds; null removes it
   tagChat(chatId: string, tag: string | null): Promise<ChatMutationResult>;
-  deleteChat(chatId: string): Promise<ChatMutationResult>;
+  // deleteArtifacts: the chat's artifacts folder goes too, after its session file
+  deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult>;
+  // the chat's own artifacts; undefined when no checkbox shows (its core lacks artifacts.gallery, the setting is off)
+  chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
+  // a design chat row's Export design…: the export dialog of the row's design
+  exportDesign(chatId: string): Promise<void>;
   // request is a validated copy; focus returns to the shell page when the popup closes
   requestOverlay(request: OverlayRequest, returnFocus: WebContents): Promise<OverlayAnswer>;
   // window DIP
@@ -322,6 +332,7 @@ export interface ShellActions {
   readonly browser: ShellBrowserActions;
   readonly design: ShellDesignActions;
   readonly htmlPreview: ShellHtmlPreviewActions;
+  readonly artifact: ShellArtifactActions;
   readonly terminal: ShellTerminalActions;
   readonly scm: ShellScmActions;
   readonly review: ShellReviewActions;
@@ -476,6 +487,27 @@ export interface ShellHtmlPreviewActions {
   action(request: HtmlPreviewActionRequest): Promise<void>;
   // window DIP; undefined while no preview tab shows its page card
   setBounds(frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number } | undefined): void;
+}
+
+// Artifact tabs: main resolves tabId among the selected chat's artifact tabs.
+export interface ShellArtifactActions {
+  action(request: ArtifactActionRequest): Promise<void>;
+  // the gallery tab's project's artifacts through its host chat; noChat: none of that project is loaded
+  galleryList(tabId: string): Promise<ArtifactList | 'noChat' | 'updateServer'>;
+  // thumbnail.jpg as a data: URL, which the shell CSP's img-src allows
+  galleryThumbnail(request: ArtifactGalleryRequest): Promise<string | undefined>;
+  // Open and Attach act on the gallery's host chat, which they show
+  galleryOpen(request: ArtifactGalleryRequest): Promise<void>;
+  galleryAttach(request: ArtifactGalleryRequest): Promise<void>;
+  galleryDelete(request: ArtifactGalleryRequest): Promise<ArtifactDeleteResult>;
+  galleryExport(request: ArtifactGalleryRequest): Promise<void>;
+  galleryImport(tabId: string): Promise<void>;
+  // path is untrusted text; main checks it with the bundle path rule before any read
+  galleryImportFile(request: ArtifactGalleryImportFile): Promise<void>;
+  // a reconnecting tab's last frame, a JPEG data: URL; null when it has none
+  lastFrame(tabId: string): string | null;
+  // window DIP and the view's zoom factor (the shell's); undefined while no artifact tab shows its page area
+  setBounds(frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number; readonly zoomFactor: number } | undefined): void;
 }
 
 // Search: searchIds come from the shell, match ids from main, and both are checked against main's running search.
@@ -1123,6 +1155,40 @@ export function htmlPreviewAreaToDip(raw: unknown, shellZoom: number): { readonl
   return area && isShellId(tabId) ? { tabId, bounds: area.bounds, radius: area.radius } : undefined;
 }
 
+export function parseArtifactAction(raw: unknown): ArtifactActionRequest | undefined {
+  const answer = exactRecord(raw, ['tabId', 'action', 'askId']);
+  if (answer) {
+    const { tabId, action, askId } = answer;
+    const isAskId = typeof askId === 'number' && Number.isSafeInteger(askId) && askId > 0;
+    return isShellId(tabId) && (action === 'allowAccess' || action === 'denyAccess') && isAskId ? { tabId, action, askId } : undefined;
+  }
+  const value = exactRecord(raw, ['tabId', 'action']);
+  const tabId = value?.['tabId'];
+  const action = value?.['action'];
+  return isShellId(tabId) && oneOf(ARTIFACT_ACTIONS, action) && action !== 'allowAccess' && action !== 'denyAccess' ? { tabId, action } : undefined;
+}
+
+export function parseArtifactGalleryRequest(raw: unknown): ArtifactGalleryRequest | undefined {
+  const value = exactRecord(raw, ['tabId', 'artifactId']);
+  const tabId = value?.['tabId'];
+  const artifactId = value?.['artifactId'];
+  return isShellId(tabId) && isArtifactId(artifactId) ? { tabId, artifactId } : undefined;
+}
+
+/** A gallery drop: exactly a gallery tab id and one bounded path string, which the bundle path rule checks before any read. */
+export function parseGalleryImportFile(raw: unknown): ArtifactGalleryImportFile | undefined {
+  const value = exactRecord(raw, ['tabId', 'path']);
+  const tabId = value?.['tabId'];
+  const filePath = value?.['path'];
+  return isShellId(tabId) && typeof filePath === 'string' && filePath.length > 0 && filePath.length <= MAX_COPY_IN_PATH_LENGTH ? { tabId, path: filePath } : undefined;
+}
+
+/** An artifact tab's page area in window DIP, its radius, and the view's zoom factor, which is the shell's; undefined when malformed. */
+export function artifactAreaToDip(raw: unknown, shellZoom: number): { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number; readonly zoomFactor: number } | undefined {
+  const area = htmlPreviewAreaToDip(raw, shellZoom);
+  return area && { ...area, zoomFactor: shellZoom };
+}
+
 /** A design tab's frame in window DIP, its corner radius and the view's zoom factor, from the shell's CSS px report; undefined when malformed. */
 export function designFrameToDip(raw: unknown, shellZoom: number): { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number; readonly zoomFactor: number } | undefined {
   const area = browserPageAreaToDip(raw, shellZoom);
@@ -1480,7 +1546,12 @@ export class ShellHost {
       if (tag === undefined) throw new Error('Malformed tag from the shell');
       return this.actions.tagChat(this.id(id), tag);
     });
-    this.handle(SHELL_CHANNELS.chatsDelete, (id) => this.actions.deleteChat(this.id(id)));
+    this.handle(SHELL_CHANNELS.chatsDelete, (id, deleteArtifacts) => {
+      if (deleteArtifacts !== undefined && deleteArtifacts !== true) throw new Error('Malformed delete flag from the shell');
+      return this.actions.deleteChat(this.id(id), deleteArtifacts);
+    });
+    this.handle(SHELL_CHANNELS.chatArtifacts, (id) => this.actions.chatArtifacts(this.id(id)));
+    this.handle(SHELL_CHANNELS.designExport, (id) => this.actions.exportDesign(this.id(id)));
     this.handle(SHELL_CHANNELS.overlayRequest, (raw) => {
       const request = parseOverlayRequest(raw);
       if (!request) throw new Error('Malformed overlay request from the shell');
@@ -1966,6 +2037,45 @@ export class ShellHost {
         return;
       }
       htmlPreview.setBounds(frame);
+    });
+    const artifact = this.actions.artifact;
+    this.handle(SHELL_CHANNELS.artifactAction, (raw) => {
+      const request = parseArtifactAction(raw);
+      if (!request) throw new Error('Malformed artifact action from the shell');
+      return artifact.action(request);
+    });
+    this.handle(SHELL_CHANNELS.artifactGalleryList, (tabId) => artifact.galleryList(this.id(tabId)));
+    const galleryRequest = (raw: unknown): ArtifactGalleryRequest => {
+      const request = parseArtifactGalleryRequest(raw);
+      if (!request) throw new Error('Malformed gallery request from the shell');
+      return request;
+    };
+    this.handle(SHELL_CHANNELS.artifactGalleryThumbnail, (raw) => artifact.galleryThumbnail(galleryRequest(raw)));
+    this.handle(SHELL_CHANNELS.artifactGalleryOpen, (raw) => artifact.galleryOpen(galleryRequest(raw)));
+    this.handle(SHELL_CHANNELS.artifactGalleryAttach, (raw) => artifact.galleryAttach(galleryRequest(raw)));
+    this.handle(SHELL_CHANNELS.artifactGalleryDelete, (raw) => artifact.galleryDelete(galleryRequest(raw)));
+    this.handle(SHELL_CHANNELS.artifactGalleryExport, (raw) => artifact.galleryExport(galleryRequest(raw)));
+    this.handle(SHELL_CHANNELS.artifactGalleryImport, (raw) => {
+      const tabId = exactRecord(raw, ['tabId'])?.['tabId'];
+      if (!isShellId(tabId)) throw new Error('Malformed gallery import from the shell');
+      return artifact.galleryImport(tabId);
+    });
+    this.handle(SHELL_CHANNELS.artifactGalleryImportFile, (raw) => {
+      const request = parseGalleryImportFile(raw);
+      if (!request) throw new Error('Malformed gallery drop from the shell');
+      return artifact.galleryImportFile(request);
+    });
+    this.handle(SHELL_CHANNELS.artifactLastFrame, (tabId) => {
+      if (!isShellId(tabId)) throw new Error('Malformed artifact tab id from the shell');
+      return artifact.lastFrame(tabId);
+    });
+    this.on(SHELL_CHANNELS.artifactBounds, (raw) => {
+      const frame = raw === null ? undefined : artifactAreaToDip(raw, this.window.webContents.getZoomFactor());
+      if (raw !== null && !frame) {
+        this.log('[shell] ignoring malformed artifact bounds');
+        return;
+      }
+      artifact.setBounds(frame);
     });
   }
 
@@ -2492,6 +2602,10 @@ export class ShellHost {
 
   designPreviewClosed(tabId: string): void {
     this.send(SHELL_CHANNELS.designClosed, { tabId });
+  }
+
+  artifactGalleryChanged(tabId: string): void {
+    this.send(SHELL_CHANNELS.artifactGalleryChanged, tabId);
   }
 
   filesTransferProgress(progress: FilesTransferProgress): void {

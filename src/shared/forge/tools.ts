@@ -1,4 +1,5 @@
 import type { PermissionDetail, PermissionUpdate } from '../types/permissions';
+import type { ForgeKind } from './accounts';
 import type { RemoteEndpoint } from './bindings';
 
 // The agent's GitHub and GitLab tools as they cross processes (docs/invariants.md "GitHub and GitLab accounts", agent
@@ -7,6 +8,9 @@ import type { RemoteEndpoint } from './bindings';
 
 /** The daemon feature of user.forge.tool and user.forge.describe. */
 export const USER_FORGE_FEATURE = 'user.forge';
+
+/** The client feature of RelayedForgeRequest.page: its core records no refusal for a page's read. */
+export const USER_FORGE_PAGE_FEATURE = 'user.forge.page';
 
 /** A remote chat's answer while the group is off on the computer that relays it; the model reads it, so it is English. */
 export const FORGE_TOOLS_OFF_HERE = 'GitHub and GitLab tools are off on the computer that shows this chat.';
@@ -46,9 +50,12 @@ export interface ForgeTarget {
   readonly contentHash?: string;
 }
 
-/** What user.forge.describe answers: the target before the gate's rules, with a write's card when asked for. */
+/**
+ * What user.forge.describe answers: the target before the gate's rules, the kind of its server (absent from a client that
+ * predates it), with a write's card when asked for.
+ */
 export type ForgeDescribeAnswer =
-  | { readonly ok: true; readonly project: string; readonly target: ForgeTarget; readonly detail?: PermissionDetail; readonly suggestion?: PermissionUpdate }
+  | { readonly ok: true; readonly project: string; readonly forge?: ForgeKind; readonly target: ForgeTarget; readonly detail?: PermissionDetail; readonly suggestion?: PermissionUpdate }
   | { readonly ok: false; readonly answer: ForgeToolAnswer };
 
 /** A remote chat's call as its daemon's core sends it (user.forge.tool): the project folder on the host and its remotes. */
@@ -64,6 +71,8 @@ export interface RelayedForgeRequest {
   readonly input: Readonly<Record<string, unknown>>;
   /** The target the gate decided; absent only for a call no gate resolved (a PreToolUse hook's force-allow). */
   readonly expected?: ForgeTarget;
+  /** An artifact page's read; sent only to a client that lists USER_FORGE_PAGE_FEATURE. */
+  readonly page?: true;
 }
 
 /** One agent tool call on a chat's repository, as the local core runs it. */
@@ -83,6 +92,8 @@ export interface ForgeToolRequest {
   readonly branch?: string;
   /** The target the gate decided for this call (ForgeTarget). */
   readonly expected?: ForgeTarget;
+  /** An artifact page's read, this computer's or a remote chat's: it records no refusal, and a cut output is saved nowhere. */
+  readonly forPage?: true;
 }
 
 /** Why a call reached no account: none resolved for the server, or an organization keeps the account out. */

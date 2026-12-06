@@ -4,6 +4,7 @@ import type { PanelHost } from '../../../platform/window-service';
 import { createCoreEndpoint, createLoopback, createMainEndpoint, processActor, type ChatEntry, type ChatPermissions, type CoreInit, type MainEndpoint } from '../../core-protocol';
 import { createActorContext, type ActorContext } from '../../core-protocol/actor';
 import type { CorePlatform } from '../platform';
+import { ARTIFACT_THEME_VARS } from '../../../shared/artifact-theme-vars';
 
 const H = vi.hoisted(() => ({
   order: [] as string[],
@@ -27,6 +28,8 @@ const H = vi.hoisted(() => ({
   clientNetwork: [] as unknown[][],
   // each page open and restore: the authority whose context ran it, then its arguments
   pages: [] as unknown[][],
+  // the folder of each file watch core started
+  fileWatches: [] as string[],
   // the file: resolver each restore was given, under the authority whose context ran it
   servedTargets: [] as Array<[string, (url: string) => Promise<unknown>]>,
   // each release main asked of the remote chats' browser relay, and the browser setting the relay reads
@@ -35,6 +38,8 @@ const H = vi.hoisted(() => ({
   catalogRows: [] as unknown[],
   // by the folder looked from: the sessions with a file there
   sessionFiles: new Map<string, Set<string>>(),
+  // settles when the panels' first ready was handled
+  readied: Promise.resolve() as Promise<void>,
 }));
 
 vi.mock('../../../core/chat-panel/session-file-presence', () => ({
@@ -104,8 +109,12 @@ vi.mock('../../../core/chat-panel', () => {
   const target = { key: '/p', fsPath: '/p', name: 'p', label: 'p', projectScope: false };
   const panelManager = {
     getPanels: () => H.panels,
-    whenReadied: async (panelId: string) => void H.order.push(`readied ${panelId}`),
+    whenReadied: async (panelId: string) => {
+      H.order.push(`readied ${panelId}`);
+      await H.readied;
+    },
     heldPrompt: () => undefined,
+    appendToComposer: async (panelId: string, text: string) => void H.order.push(`composer ${panelId} ${text}`),
     onActivity: (listener: (panelId: string, activity: unknown) => void) => {
       H.activity.push(listener);
       return none();
@@ -141,6 +150,7 @@ vi.mock('../../../core/chat-panel', () => {
       getBrowserService = () => ({ holdsPages: (chat: unknown) => H.holdsPages(chat), ...browserOf('local') });
       getMemoryService = () => ({});
       getProjectRelocations = () => ({ views: () => [], onDidChange: none });
+      artifactChats = () => async () => new Map();
       onRelayedMcpChange = (listener: () => void) => {
         H.relayedMcpListeners.push(listener);
         return { dispose: () => undefined };
@@ -209,11 +219,13 @@ afterEach(() => {
   H.dispatched.length = 0;
   H.clientNetwork.length = 0;
   H.pages.length = 0;
+  H.fileWatches.length = 0;
   H.servedTargets.length = 0;
   H.browserReleases.length = 0;
   H.disposeProvider = () => Promise.resolve();
   H.disposeRuntime = () => Promise.resolve();
   H.holdsPages = () => false;
+  H.readied = Promise.resolve();
 });
 
 // actors: the forwarding side's actor context, as a daemon stamps a client's requests; core then serves them as that client
@@ -232,10 +244,11 @@ function start(teardown: () => Promise<void> = async () => void H.order.push('te
       foreign.set(viewId, proxy);
       return proxy;
     }, detachForeign: (viewId: string) => void foreign.delete(viewId) },
-    init: { git: { available: true }, e2eHooks: false, mirrors: clientNetwork ? { clientNetwork } : {}, ...(initRemote ? { remote: initRemote } : {}) },
+    init: { git: { available: true }, e2eHooks: false, appInfo: { version: '3.7.0' }, mirrors: clientNetwork ? { clientNetwork } : {}, ...(initRemote ? { remote: initRemote } : {}) },
     secrets: {},
     settings: { get: <T>(_key: string, fallback: T) => fallback, onDidChange: () => ({ dispose: () => void H.order.push('subscription disposed') }) },
     setChatPrompts: () => undefined,
+    fileWatchers: { watch: (folder: string) => (H.fileWatches.push(folder), { ready: Promise.resolve(), onDidCreate: () => ({ dispose: () => undefined }), onDidChange: () => ({ dispose: () => undefined }), onDidDelete: () => ({ dispose: () => undefined }), dispose: () => undefined }) },
     notifications: {},
     remote,
   } as unknown as CorePlatform;
@@ -630,5 +643,290 @@ describe('a chat\'s browser pages', () => {
       await main.request('chats.restorePages', { viewId: chatViewId, urls: ['https://a.test/'] });
     }
     expect(H.pages).toEqual([]);
+  });
+});
+
+describe("a restored chat's artifacts", () => {
+  // A restored chat claims its stored session when its webview's first ready is handled (ready.savedSessionId), after chats.restore.
+  it('are asked of its session only once its first ready was handled, for read, info, thumbnailPut, watch and saved state', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const asked: string[] = [];
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = {
+      read: async () => { asked.push('read'); return { bytes: new Uint8Array([1]) }; },
+      info: async () => { asked.push('info'); return { title: 'T', path: '/a/index.html' }; },
+      putThumbnail: async () => void asked.push('thumbnailPut'),
+      mayOpen: async () => { asked.push('mayOpen'); return true; },
+      stateGet: async (_artifactId: string, key: string) => { asked.push(`stateGet ${key}`); return { json: 'true' }; },
+      stateSet: async (_artifactId: string, key: string, json: string) => { asked.push(`stateSet ${key} ${json}`); return 'quotaExceeded'; },
+      stateRemove: async (_artifactId: string, key: string) => { asked.push(`stateRemove ${key}`); return { bytes: 0 }; },
+      stateKeys: async () => { asked.push('stateKeys'); return { keys: ['done'], bytes: 8 }; },
+      stateClear: async () => { asked.push('stateClear'); return { bytes: 0 }; },
+    };
+    let ready!: () => void;
+    H.readied = new Promise<void>((resolve) => { ready = resolve; });
+    const id = '0190a0b1-0000-7000-8000-000000000501.chart';
+    const answers = Promise.all([
+      main.request('artifacts.read', { panelId: 'panel-1', artifactId: id, relPath: 'index.html' }),
+      main.request('artifacts.info', { panelId: 'panel-1', artifactId: id }),
+      main.request('artifacts.thumbnailPut', { panelId: 'panel-1', artifactId: id, jpeg: new Uint8Array([0xff, 0xd8]) }),
+      main.request('artifacts.watch', { panelId: 'panel-1', artifactId: id, lease: true }),
+      main.request('artifacts.stateGet', { panelId: 'panel-1', artifactId: id, key: 'done' }),
+      main.request('artifacts.stateSet', { panelId: 'panel-1', artifactId: id, key: 'done', json: 'true' }),
+      main.request('artifacts.stateRemove', { panelId: 'panel-1', artifactId: id, key: 'done' }),
+      main.request('artifacts.stateKeys', { panelId: 'panel-1', artifactId: id }),
+      main.request('artifacts.stateClear', { panelId: 'panel-1', artifactId: id }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(asked).toEqual([]);
+    ready();
+    const [read, info, , , stateGet, stateSet, stateRemove, stateKeys, stateClear] = await answers;
+    expect(read).toEqual({ bytes: new Uint8Array([1]) });
+    expect(info).toEqual({ title: 'T', path: '/a/index.html' });
+    expect([stateGet, stateSet, stateRemove, stateKeys, stateClear]).toEqual([{ json: 'true' }, 'quotaExceeded', { bytes: 0 }, { keys: ['done'], bytes: 8 }, { bytes: 0 }]);
+    expect(asked.sort()).toEqual(['info', 'mayOpen', 'read', 'stateClear', 'stateGet done', 'stateKeys', 'stateRemove done', 'stateSet done true', 'thumbnailPut']);
+  });
+
+  it('send Fix with agent through the session, which decides its own prompt or, for an imported page, the composer', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const asked: unknown[] = [];
+    let imported = false;
+    (chat.instance.session as unknown as { fixArtifactWithAgent: unknown }).fixArtifactWithAgent = async (artifactId: string, lines: readonly string[]) => {
+      asked.push([artifactId, lines]);
+      return imported ? { composer: 'From the artifact "T":\ne' } : { sent: 'prompt' };
+    };
+    const id = '0190a0b1-0000-7000-8000-000000000501.chart';
+    expect(await main.request('artifacts.fixWithAgent', { panelId: 'panel-1', artifactId: id, lines: ['e'] })).toEqual({ sent: 'prompt' });
+    imported = true;
+    expect(await main.request('artifacts.fixWithAgent', { panelId: 'panel-1', artifactId: id, lines: ['e'] })).toEqual({ sent: 'composer' });
+    expect(asked).toEqual([[id, ['e']], [id, ['e']]]);
+    expect(H.order.filter((step) => step.startsWith('composer'))).toEqual(['composer panel-1 From the artifact "T":\ne']);
+  });
+
+  it("send a page's text by meta.json alone, an imported page's only to the composer, and relay the model call's access prompt and abort", async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const id = '0190a0b1-0000-7000-8000-000000000501.chart';
+    let composerOnly = false;
+    const queued: unknown[] = [];
+    const session = chat.instance.session as unknown as Record<string, unknown>;
+    session['artifacts'] = { fixTarget: async () => ({ title: 'T', composerOnly }), resetAccess: async () => void queued.push('reset'), access: async () => ({ grants: [{ kind: 'model' }] }) };
+    session['queuePagePrompt'] = async (title: string, text: string) => { queued.push([title, text]); return true; };
+    expect(await main.request('artifacts.sendToChat', { panelId: 'panel-1', artifactId: id, text: 'hi' })).toBe('sent');
+    composerOnly = true;
+    expect(await main.request('artifacts.sendToChat', { panelId: 'panel-1', artifactId: id, text: 'hi' })).toBe('composer');
+    expect(queued).toHaveLength(1);
+    expect(H.order.filter((step) => step.startsWith('composer'))).toEqual(['composer panel-1 From the artifact "T":\nhi']);
+    expect(await main.request('artifacts.access', { panelId: 'panel-1', artifactId: id })).toEqual({ grants: [{ kind: 'model' }] });
+    await main.request('artifacts.accessReset', { panelId: 'panel-1', artifactId: id });
+    expect(queued.at(-1)).toBe('reset');
+
+    const events: unknown[] = [];
+    main.onEvent('artifacts.accessRequest', (event) => events.push(['request', event]));
+    main.onEvent('artifacts.accessClosed', (event) => events.push(['closed', event]));
+    session['artifactModelCall'] = (_artifactId: string, _request: unknown, announce: { opened: (id: string, access: unknown) => void; closed: (id: string) => void }, signal: AbortSignal) => {
+      announce.opened('artifactaccess-1', { kind: 'model' });
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+        announce.closed('artifactaccess-1');
+        reject(new Error('aborted'));
+      }));
+    };
+    const stop = new AbortController();
+    const call = main.request('artifacts.model', { panelId: 'panel-1', artifactId: id, prompt: 'p' }, stop.signal);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    stop.abort();
+    await expect(call).rejects.toThrow();
+    await vi.waitFor(() => expect(events).toEqual([
+      ['request', { panelId: 'panel-1', artifactId: id, promptId: 'artifactaccess-1', access: { kind: 'model' } }],
+      ['closed', { panelId: 'panel-1', artifactId: id, promptId: 'artifactaccess-1' }],
+    ]));
+  });
+
+  it("serve a page's tool call with its call id, tell main its tool ask apart from model asks, and list tool grants apart", async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const id = '0190a0b1-0000-7000-8000-000000000501.chart';
+    const session = chat.instance.session as unknown as Record<string, unknown>;
+    session['artifacts'] = { access: async () => ({ grants: [{ kind: 'model' }, { kind: 'tool', name: 'ForgeIssues' }, { kind: 'tool', name: 'search_issues', server: 'linear' }] }) };
+    expect(await main.request('artifacts.access', { panelId: 'panel-1', artifactId: id })).toEqual({
+      grants: [{ kind: 'model' }],
+      tools: [{ kind: 'tool', name: 'ForgeIssues' }, { kind: 'tool', name: 'search_issues', server: 'linear' }],
+    });
+    session['artifacts'] = { access: async () => ({ grants: [{ kind: 'model' }] }) };
+    expect(await main.request('artifacts.access', { panelId: 'panel-1', artifactId: id })).toEqual({ grants: [{ kind: 'model' }] });
+
+    const events: unknown[] = [];
+    main.onEvent('artifacts.accessRequest', (event) => events.push(['model', event]));
+    main.onEvent('artifacts.toolAccessRequest', (event) => events.push(['tool', event]));
+    main.onEvent('artifacts.accessClosed', (event) => events.push(['closed', event]));
+    const calls: unknown[] = [];
+    session['artifactToolCall'] = async (artifactId: string, callId: string, name: string, input: string, announce: { opened: (id: string, ask: unknown) => void; closed: (id: string) => void }) => {
+      calls.push([artifactId, callId, name, input]);
+      announce.opened('artifactaccess-2', { artifactId, title: 'T', access: { kind: 'tool', name: 'ForgeIssues' }, forge: 'github', everyCall: true });
+      announce.closed('artifactaccess-2');
+      return { text: '#1 Broken build' };
+    };
+    expect(await main.request('artifacts.toolCall', { panelId: 'panel-1', artifactId: id, callId: 'call-1', name: 'ForgeIssues', input: '{"state":"open"}' })).toEqual({ text: '#1 Broken build' });
+    expect(calls).toEqual([[id, 'call-1', 'ForgeIssues', '{"state":"open"}']]);
+    await vi.waitFor(() => expect(events).toEqual([
+      ['tool', { panelId: 'panel-1', artifactId: id, promptId: 'artifactaccess-2', callId: 'call-1', access: { kind: 'tool', name: 'ForgeIssues' }, forge: 'github', everyCall: true }],
+      ['closed', { panelId: 'panel-1', artifactId: id, promptId: 'artifactaccess-2' }],
+    ]));
+    session['artifactToolCall'] = async () => ({ refused: { message: 'Permission denied by a rule in your Damocles settings' } });
+    expect(await main.request('artifacts.toolCall', { panelId: 'panel-1', artifactId: id, callId: 'call-2', name: 'ForgeIssues', input: '{}' })).toEqual({ refused: { message: 'Permission denied by a rule in your Damocles settings' } });
+    await expect(main.request('artifacts.toolCall', { panelId: 'panel-1', artifactId: id, callId: 'call-3', name: 'ForgeIssues', input: `{"q":"${'x'.repeat(64 * 1024)}"}` })).rejects.toThrow('Core protocol violation');
+  });
+
+  it('refuse a saved state key or value past the wire bounds before core sees it', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    const id = '0190a0b1-0000-7000-8000-000000000501.chart';
+    await expect(main.request('artifacts.stateGet', { panelId: 'panel-1', artifactId: id, key: 'a\u0000' })).rejects.toThrow('Core protocol violation');
+    await expect(main.request('artifacts.stateSet', { panelId: 'panel-1', artifactId: id, key: 'a', json: 'x'.repeat(5 * 1024 * 1024 + 1) })).rejects.toThrow('Core protocol violation');
+  });
+
+  it('hold no lease and start no watch for a chat that closed while its access was being checked', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    let allow!: (allowed: boolean) => void;
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = { mayOpen: () => new Promise<boolean>((resolve) => { allow = resolve; }) };
+    const watch = main.request('artifacts.watch', { panelId: 'panel-1', artifactId: '0190a0b1-0000-7000-8000-000000000501.chart', lease: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    H.panels.clear();
+    allow(true);
+    await expect(watch).rejects.toThrow('The chat is not loaded');
+    expect(H.fileWatches).toEqual([]);
+  });
+
+  it('refuse a chat that closed before its first ready', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    let ready!: () => void;
+    H.readied = new Promise<void>((resolve) => { ready = resolve; });
+    const info = main.request('artifacts.info', { panelId: 'panel-1', artifactId: '0190a0b1-0000-7000-8000-000000000501.chart' });
+    H.panels.clear();
+    ready();
+    await expect(info).rejects.toThrow('The chat is not loaded');
+  });
+});
+
+describe("a chat's artifact bundles", () => {
+  const ID = '0190a0b1-0000-7000-8000-000000000501.chart';
+  const SUMMARY = { kind: 'artifact', title: 'Chart', versions: 2, size: 3, exportedAt: 1, appVersion: '3.7.0', includesState: false, tools: [], chatId: 's-1', name: 'chart-0a1b2c3d', folder: '/home/a/chart-0a1b2c3d' };
+
+  it('export through the chat\'s session once its first ready was handled, with this core\'s version, then chunk until ended', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const asked: unknown[] = [];
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = {
+      exportArtifact: async (artifactId: string, request: unknown) => {
+        asked.push([artifactId, request]);
+        return { bytes: new Uint8Array([1, 2, 3]), fileName: 'chart.damocles-artifact' };
+      },
+    };
+    let ready!: () => void;
+    H.readied = new Promise<void>((resolve) => { ready = resolve; });
+    const started = main.request('artifacts.exportStart', { panelId: 'panel-1', artifactId: ID, format: 'bundle', includeState: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(asked).toEqual([]);
+    ready();
+    const answer = await started;
+    expect(asked).toEqual([[ID, { format: 'bundle', includeState: true, appVersion: '3.7.0' }]]);
+    expect(answer).toMatchObject({ size: 3, fileName: 'chart.damocles-artifact' });
+    const { transferId } = answer as { transferId: string };
+    expect(await main.request('bundles.chunk', { transferId, index: 0 })).toEqual({ bytes: new Uint8Array([1, 2, 3]) });
+    expect(await main.request('bundles.chunk', { transferId, index: 1 })).toBeUndefined();
+    await main.request('bundles.end', { transferId });
+    expect(await main.request('bundles.chunk', { transferId, index: 0 })).toBeUndefined();
+  });
+
+  it('pass a standalone page the look, and refuse a look value outside its token\'s format before core sees it', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const asked: unknown[] = [];
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = {
+      exportArtifact: async (_artifactId: string, request: unknown) => {
+        asked.push(request);
+        return undefined;
+      },
+    };
+    const palette = Object.fromEntries(ARTIFACT_THEME_VARS.map(([, token]) => [token, token === '--d-font' || token === '--d-mono' ? 'monospace' : token.endsWith('-size') ? '13px' : '#112233']));
+    expect(await main.request('artifacts.exportStart', { panelId: 'panel-1', artifactId: ID, format: 'html', includeState: true, look: { kind: 'light', palette } })).toBeUndefined();
+    expect(asked).toEqual([{ format: 'html', look: { kind: 'light', palette } }]);
+    await expect(main.request('artifacts.exportStart', { panelId: 'panel-1', artifactId: ID, format: 'html', includeState: false, look: { kind: 'light', palette: { ...palette, '--d-font': 'x; } * { background: url(https://x.example)' } } })).rejects.toThrow('Core protocol violation');
+  });
+
+  it('import in sequential chunks, prepare once for one chat, and commit only for that chat, the import taken either way', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const asked: unknown[] = [];
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = {
+      prepareImport: async (bytes: Uint8Array, fileName: string) => {
+        asked.push(['prepare', [...bytes], fileName]);
+        return { summary: SUMMARY, prepared: { chatId: 's-1', name: 'chart-0a1b2c3d', file: fileName, bundle: {} } };
+      },
+      commitImport: async (prepared: { name: string }) => {
+        asked.push(['commit', prepared.name]);
+        return { artifactId: `s-1.${prepared.name}`, title: 'Chart' };
+      },
+    };
+    const importOf = async (): Promise<string> => {
+      const started = await main.request('bundles.importStart', { size: 3 });
+      const { importId } = started as { importId: string };
+      expect(await main.request('bundles.importChunk', { importId, index: 0, bytes: new Uint8Array([7, 8, 9]) })).toBe(true);
+      return importId;
+    };
+    const first = await importOf();
+    expect(await main.request('bundles.importPrepare', { importId: first, panelId: 'panel-1', fileName: 'chart.damocles-artifact' })).toEqual(SUMMARY);
+    expect(await main.request('bundles.importPrepare', { importId: first, panelId: 'panel-1', fileName: 'chart.damocles-artifact' })).toBeUndefined();
+    // a commit naming another chat leaves the import held for its own chat's commit, which takes it once
+    expect(await main.request('bundles.importCommit', { importId: first, panelId: 'panel-2' })).toBeUndefined();
+    expect(await main.request('bundles.importCommit', { importId: first, panelId: 'panel-1' })).toEqual({ artifactId: 's-1.chart-0a1b2c3d', title: 'Chart' });
+    expect(await main.request('bundles.importCommit', { importId: first, panelId: 'panel-1' })).toBeUndefined();
+    expect(asked).toEqual([['prepare', [7, 8, 9], 'chart.damocles-artifact'], ['commit', 'chart-0a1b2c3d']]);
+    expect(await main.request('bundles.importStart', { size: 200 * 1024 * 1024 })).toMatchObject({ refused: { message: 'This file is larger than {0} MB, the most Damocles reads.' } });
+  });
+
+  it('prepare and commit a design import through its own calls, and never commit it through the artifact one or the reverse', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const design = { kind: 'design', title: 'Dashboard', version: 4, versions: [{ version: 4, finishedAt: 1 }], decisions: 2, screens: 1, size: 1, exportedAt: 1, appVersion: '3.8.0', includesReferences: false, chatId: 's-1', name: 'dashboard-i0a1b2c3d', folder: '/d' };
+    const session = chat.instance.session as unknown as { design: Record<string, unknown> };
+    session.design = {
+      ...session.design,
+      prepareImport: async () => ({ summary: design, prepared: { kind: 'design', chatId: 's-1', name: design.name, file: 'd.damocles-design', bundle: {} } }),
+      commitImport: async (prepared: { name: string }) => ({ designId: `s-1.${prepared.name}`, title: 'Dashboard' }),
+      designVersions: async (designId: string) => (designId === 's-1.design' ? { title: 'Dashboard', versions: [] } : undefined),
+    };
+    const importOf = async (): Promise<string> => {
+      const { importId } = await main.request('bundles.importStart', { size: 1 }) as { importId: string };
+      await main.request('bundles.importChunk', { importId, index: 0, bytes: new Uint8Array([1]) });
+      return importId;
+    };
+    const first = await importOf();
+    expect(await main.request('design.importPrepare', { importId: first, panelId: 'panel-1', fileName: 'd.damocles-design' })).toEqual(design);
+    expect(await main.request('bundles.importCommit', { importId: first, panelId: 'panel-1' })).toBeUndefined();
+    expect(await main.request('design.importCommit', { importId: first, panelId: 'panel-1' })).toEqual({ designId: 's-1.dashboard-i0a1b2c3d', title: 'Dashboard' });
+    expect(await main.request('design.versions', { panelId: 'panel-1', designId: 's-1.design' })).toMatchObject({ title: 'Dashboard' });
+    expect(await main.request('design.versions', { panelId: 'panel-1', designId: 'other.design' })).toBeUndefined();
+  });
+
+  it('drop an import whose summary is a refusal, and one cancelled', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    (chat.instance.session as unknown as { artifacts: unknown }).artifacts = {
+      prepareImport: async () => ({ summary: { kind: 'newer', schemaVersion: 2, supported: 1 } }),
+      commitImport: async () => {
+        throw new Error('not prepared');
+      },
+    };
+    const { importId } = await main.request('bundles.importStart', { size: 1 }) as { importId: string };
+    await main.request('bundles.importChunk', { importId, index: 0, bytes: new Uint8Array([1]) });
+    expect(await main.request('bundles.importPrepare', { importId, panelId: 'panel-1', fileName: 'a.damocles-artifact' })).toEqual({ kind: 'newer', schemaVersion: 2, supported: 1 });
+    expect(await main.request('bundles.importCommit', { importId, panelId: 'panel-1' })).toBeUndefined();
+    const cancelled = await main.request('bundles.importStart', { size: 1 }) as { importId: string };
+    await main.request('bundles.importCancel', { importId: cancelled.importId });
+    expect(await main.request('bundles.importChunk', { importId: cancelled.importId, index: 0, bytes: new Uint8Array([1]) })).toBe(false);
   });
 });

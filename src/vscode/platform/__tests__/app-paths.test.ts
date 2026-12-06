@@ -136,26 +136,35 @@ describe('VS Code names the settings files that can hold damocles.permissionMode
 
 describe('VS Code names the stores its SecretStorage and extension state live in', () => {
   const data = path.join(REPO_ROOT, 'fixture-user-data');
-  const stores = (globalStorage: string) => createVsCodeAppPaths(EXT, { globalStorage, workspaceFile: () => undefined }).credentialStores;
+  const stores = (globalStorage: string) => {
+    const paths = createVsCodeAppPaths(EXT, { globalStorage, workspaceFile: () => undefined });
+    return { files: paths.credentialStores, folders: paths.credentialFolders };
+  };
 
-  it('the global state database, every folder\'s state and the key that decrypts the secrets', () => {
-    expect(stores(path.join(data, 'User', 'globalStorage', 'damocles.damocles'))).toEqual([
-      path.join(data, 'User', 'globalStorage', 'state.vscdb'),
-      path.join(data, 'User', 'workspaceStorage'),
-      path.join(data, 'Local State'),
-    ]);
+  it('the global state database and the key that decrypts the secrets, each with the names beside it, and every folder\'s state whole', () => {
+    expect(stores(path.join(data, 'User', 'globalStorage', 'damocles.damocles'))).toEqual({
+      files: [path.join(data, 'User', 'globalStorage', 'state.vscdb'), path.join(data, 'Local State')],
+      folders: [path.join(data, 'User', 'workspaceStorage')],
+    });
   });
 
   it('the profile\'s own global state database too', () => {
-    expect(stores(path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'damocles.damocles'))).toEqual([
-      path.join(data, 'User', 'globalStorage', 'state.vscdb'),
-      path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'state.vscdb'),
-      path.join(data, 'User', 'workspaceStorage'),
-      path.join(data, 'Local State'),
-    ]);
+    expect(stores(path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'damocles.damocles'))).toEqual({
+      files: [path.join(data, 'User', 'globalStorage', 'state.vscdb'), path.join(data, 'Local State'), path.join(data, 'User', 'profiles', '-1a2b', 'globalStorage', 'state.vscdb')],
+      folders: [path.join(data, 'User', 'workspaceStorage')],
+    });
+  });
+
+  it('the stores of the folder that stands for User where no folder of that name lies above the global storage', () => {
+    const standIn = path.join(data, 'portable-user');
+    expect(stores(path.join(standIn, 'globalStorage', 'damocles.damocles'))).toEqual({
+      files: [path.join(standIn, 'globalStorage', 'state.vscdb'), path.join(data, 'Local State')],
+      folders: [path.join(standIn, 'workspaceStorage')],
+    });
   });
 
   it('none without the settings locations', () => {
     expect(createVsCodeAppPaths(EXT).credentialStores).toBeUndefined();
+    expect(createVsCodeAppPaths(EXT).credentialFolders).toBeUndefined();
   });
 });

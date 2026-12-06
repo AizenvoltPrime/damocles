@@ -39,7 +39,7 @@ afterAll(() => {
 });
 
 describe('registerAppScheme', () => {
-  it('registers the design and preview schemes in the same call as app; only the preview scheme gets fetch and CORS (PD-31), only app streams', () => {
+  it('registers the design, preview and artifact schemes in the same call as app; only the preview scheme gets fetch and CORS (PD-31), only app streams', () => {
     registerAppScheme();
     expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledOnce();
     expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledWith([
@@ -48,6 +48,7 @@ describe('registerAppScheme', () => {
       { scheme: 'damocles-design', privileges: { standard: true, secure: true } },
       // no service worker, code cache, stream or CSP bypass privilege
       { scheme: 'damocles-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+      { scheme: 'damocles-artifact', privileges: { standard: true, secure: true } },
     ]);
   });
 });

@@ -115,6 +115,11 @@ export interface Location {
 // through openResolvedPath once its host connects.
 export type HostFile = { readonly projectKey: string; readonly relativePath: string } | { readonly host: string; readonly path: string };
 
+/** The authority a file is on: a host's file outside every project names it, and a project file's project key carries it. */
+export function locationAuthority(location: Pick<Location, 'projectKey' | 'host'>): string {
+  return location.host ?? (location.projectKey === undefined ? 'local' : authorityKeyOfProject(location.projectKey));
+}
+
 // A user settings file is <data folder>/settings.json, a project or local one <folder>/.damocles/<file>; that folder is its scope root.
 function settingsFileBase(scope: SettingsFileScope, filePath: string): string {
   return scope === 'user' ? path.dirname(filePath) : path.dirname(path.dirname(filePath));
@@ -660,9 +665,8 @@ export class DocumentService {
     });
   }
 
-  // The authority a file is on: a host's file outside every project names it, and a project file's project key carries it.
   private authorityOf(location: Pick<Location, 'projectKey' | 'host'>): string {
-    return location.host ?? (location.projectKey === undefined ? 'local' : authorityKeyOfProject(location.projectKey));
+    return locationAuthority(location);
   }
 
   private flavorOf(location: Pick<Location, 'projectKey' | 'host'>): path.PlatformPath {
@@ -2095,8 +2099,8 @@ export class DocumentService {
 
   private sessionFileRefusalReason(reason: SessionFileRefusal): string {
     return reason === 'held'
-      ? this.deps.t('A chat, an agent run, or a rename, tag or delete of its conversation is using this session file. Wait for it to finish or close the chat, then save again.')
-      : this.deps.t('Another Damocles window is using this session file. Close the chat there, then save again.');
+      ? this.deps.t('A chat, an agent run, or a rename, tag or delete of its conversation is using this chat file. Wait for it to finish or close the chat, then save again.')
+      : this.deps.t('Another Damocles window is using this chat file. Close the chat there, then save again.');
   }
 
   private engineAbsenceReason(absence: EngineAbsence, authority: string): string {
@@ -2237,7 +2241,7 @@ export class DocumentService {
       case 'replaced': return t('The file was replaced while it was being saved.');
       case 'notAFile': return t('The path is not a file.');
       case 'diskFull': return t('The disk stopped accepting data.');
-      case 'sessionFile': return t('It is a Damocles session file, which only the Damocles engine that owns it saves.');
+      case 'sessionFile': return t('It is a Damocles chat file, which only the Damocles engine that owns it saves.');
     }
   }
 

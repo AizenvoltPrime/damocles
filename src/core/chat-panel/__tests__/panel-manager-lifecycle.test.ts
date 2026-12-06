@@ -193,7 +193,7 @@ describe('PanelManager routes nothing a webview sent after its ready until the r
 });
 
 describe('design chats (PD-1, PD-50)', () => {
-  const seed = { designId: 'contacts-abcd1234', title: 'Contacts', parentSessionId: 'parent-1', ruleSet: 'full' as const };
+  const seed = { designId: 'contacts-abcd1234.design', title: 'Contacts', parentSessionId: 'parent-1', ruleSet: 'full' as const };
 
   it('opens a design chat beside its parent, in the parent\'s folder, with its model but none of its permissions', async () => {
     h = createHarness([folderEntry(A)]);
@@ -276,7 +276,7 @@ describe('design chats (PD-1, PD-50)', () => {
 
   it("answers a shown session, and opens a screen's preview, only once the holding panel's reveal settled, so the preview opens where the chat shows", async () => {
     h = createHarness([folderEntry(A)]);
-    const screen = path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'screens', 'S1.html');
+    const screen = path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'design', 'screens', 'S1.html');
     const order: string[] = [];
     const reveals: Array<() => void> = [];
     const host = makeFakeHost();
@@ -288,7 +288,7 @@ describe('design chats (PD-1, PD-50)', () => {
     const session = h.instance(panelId).session as unknown as FakeSession;
     session.storedId = 'design-1';
     session.design = {
-      role: () => ({ designId: 'd-1234' }),
+      role: () => ({ designId: 'd-1234.design' }),
       ownLink: () => undefined,
       standing: () => ({ kind: 'current' }),
       openPreview: vi.fn(async () => {
@@ -310,12 +310,12 @@ describe('design chats (PD-1, PD-50)', () => {
 
   it("opens a design screen's preview in the panel holding its current design chat, shown first, else through its main chat's panel", async () => {
     h = createHarness([folderEntry(A)]);
-    const screen = path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'screens', 'S1.html');
+    const screen = path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'design', 'screens', 'S1.html');
     const order: string[] = [];
     type Opening = { opened: true } | { refused: { message: string } };
     const designOf = (kind: 'main' | 'current' | 'superseded', openPreview: () => Promise<Opening>) => ({
-      role: () => (kind === 'main' ? undefined : { designId: 'd-1234' }),
-      ownLink: () => (kind === 'main' ? { designId: 'd-1234' } : undefined),
+      role: () => (kind === 'main' ? undefined : { designId: 'd-1234.design' }),
+      ownLinkOf: (designId: string) => (kind === 'main' && designId === 'd-1234.design' ? { designId } : undefined),
       standing: () => (kind === 'superseded' ? { kind: 'superseded', by: 'design-2' } : { kind: 'current' }),
       openPreview,
     }) as unknown as FakeSession['design'];
@@ -335,7 +335,7 @@ describe('design chats (PD-1, PD-50)', () => {
     const parentOpen = opens('parent');
     (h.instance(parentId).session as unknown as FakeSession).design = designOf('main', parentOpen);
     expect(await h.manager.previewDesignScreen(screen)).toEqual({ opened: true });
-    expect(parentOpen).toHaveBeenCalledWith('d-1234', 'screens/S1.html');
+    expect(parentOpen).toHaveBeenCalledWith('d-1234.design', 'screens/S1.html');
 
     const designHost = makeFakeHost();
     vi.spyOn(designHost, 'reveal').mockImplementation(() => void order.push('reveal'));
@@ -344,7 +344,7 @@ describe('design chats (PD-1, PD-50)', () => {
     (h.instance(designChatId).session as unknown as FakeSession).design = designOf('current', designOpen);
     expect(await h.manager.previewDesignScreen(screen)).toEqual({ opened: true });
     expect(order).toEqual(['parent', 'reveal', 'design']);
-    expect(designOpen).toHaveBeenCalledWith('d-1234', 'screens/S1.html');
+    expect(designOpen).toHaveBeenCalledWith('d-1234.design', 'screens/S1.html');
     expect([supersededOpen, supersededReveal].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
 
     // a design chat that could not be shown to the device that asked opens no preview anywhere
@@ -361,7 +361,7 @@ describe('design chats (PD-1, PD-50)', () => {
     expect(await h.manager.previewDesignScreen(screen)).toEqual({ refused: { message: 'This design continues in another chat.' } });
     designOpen.mockRejectedValueOnce(new Error('The design chat is not loaded'));
     expect(await h.manager.previewDesignScreen(screen)).toEqual({ refused: expect.objectContaining({ message: 'Could not preview {0}: {1}', args: ['S1.html', expect.anything()] }) });
-    expect(await h.manager.previewDesignScreen(path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'design.md'))).toEqual({ refused: expect.objectContaining({ message: '{0} is not a screen of a design.' }) });
+    expect(await h.manager.previewDesignScreen(path.join(DAMOCLES_DESIGNS_DIR, 'd-1234', 'design', 'design.md'))).toEqual({ refused: expect.objectContaining({ message: '{0} is not a screen of a design.' }) });
   });
 
   // New Session runs `newSession`; Reload runs `resetConversations` with `authFailureCleared`.

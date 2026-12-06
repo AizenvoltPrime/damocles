@@ -19,6 +19,7 @@ import { abortableTool } from './abortable-tool';
 import { mcpToolSearchGroup, type McpToolMenuEntry } from './tool-search-tool';
 import { createMcpResourceTools, READ_MCP_RESOURCE_TOOL } from './mcp-resource-tools';
 import { log } from '../../logger';
+import { ownDefinition } from '../tool-identity';
 
 /** What a resource-link hint reads off a tool call's pi context (`ExtensionToolContext`). */
 export interface ToolCallCaller {
@@ -412,7 +413,7 @@ export class McpToolRegistrar {
       if (registered.has(descriptor.piName)) continue;
       // Per tool: a server-supplied schema pi rejects must not keep the other servers' tools out.
       try {
-        extensionApi.registerTool(buildMcpPiTool(this.pi, this.mcp, descriptor, this.manager, { resourceReach: this.resourceReach }));
+        extensionApi.registerTool(ownDefinition(buildMcpPiTool(this.pi, this.mcp, descriptor, this.manager, { resourceReach: this.resourceReach })));
         registered.add(descriptor.piName);
       } catch (err) {
         log('[McpToolRegistrar] failed to register %s: %O', descriptor.piName, err);

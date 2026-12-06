@@ -345,6 +345,8 @@ export class RemoteCore {
       epoch: () => epoch,
       terminalToggleChanged: () => services.terminalToggleChanged(),
       end,
+      // the core's process runs on the daemon's machine, whose core host starts another only once it exited
+      reaped: endedAt.then(() => undefined),
       rejoin: async (view, viewKey, sessionId) => {
         const held = services.adoptHeld(view);
         view.showPage({ kind: 'chat' });
@@ -361,19 +363,23 @@ export class RemoteCore {
         return true;
       },
       dispose: async () => {
-        // an attach that never served keeps what the one before it handed over
-        const views = this.deps.chatViews();
-        if (servedChats) {
-          this.kept.coreEnded(views.map((view) => view.panelToken), (token) => {
-            const viewId = views.find((view) => view.panelToken === token)?.viewId;
-            return viewId === undefined ? undefined : client.chatOfView(viewId)?.permissions;
-          });
+        try {
+          // an attach that never served keeps what the one before it handed over
+          const views = this.deps.chatViews();
+          if (servedChats) {
+            this.kept.coreEnded(views.map((view) => view.panelToken), (token) => {
+              const viewId = views.find((view) => view.panelToken === token)?.viewId;
+              return viewId === undefined ? undefined : client.chatOfView(viewId)?.permissions;
+            });
+          }
+        } finally {
+          // a failure above must still end the attach, or its reap never settles and a reload waits until quit
+          closed.dispose();
+          end('Desktop main detached from the core');
+          client.dispose();
+          services.dispose();
+          transport.dispose();
         }
-        closed.dispose();
-        end('Desktop main detached from the core');
-        client.dispose();
-        services.dispose();
-        transport.dispose();
       },
     };
   }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
@@ -6,7 +6,9 @@ import * as os from 'os';
 import * as path from 'path';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { AutoCheckpointProducer } from '../auto-checkpoint';
+import { installFakePlatform } from '../../../../__mocks__/fake-platform';
 import { deleteSessionCheckpointRefs, folderIdsInSessionFile, readSkippedManifest } from '../folder-repo';
+import { withRepoLock } from '../lock';
 import { runCheckpointMaintenance } from '../maintenance';
 import { RepoManager } from '../repo-manager';
 import { folderIdFor, getFolderRepoDir, getGitDir, getIndexPath, getRepoDir } from '../resolver';
@@ -56,6 +58,15 @@ function git(gitDir: string, args: string[]): string {
 function commitExists(gitDir: string, commit: string): boolean {
   try {
     execFileSync('git', [`--git-dir=${gitDir}`, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function objectExists(gitDir: string, oid: string): boolean {
+  try {
+    execFileSync('git', [`--git-dir=${gitDir}`, 'cat-file', '-e', oid], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -140,7 +151,7 @@ describe('rewind protection (integrity)', { timeout: 120_000 }, () => {
     const before = hashes(tracked);
     const original = gitProto.git;
     vi.spyOn(gitProto, 'git').mockImplementation(function (this: RepoManager, args, options) {
-      if (args[0] === 'read-tree' && args.includes('-m')) return Promise.reject(new Error('injected forward failure'));
+      if (args[0] === 'read-tree' && args.includes('-u') && args.includes('-m')) return Promise.reject(new Error('injected forward failure'));
       return original.call(this, args, options);
     });
     const result = await p.restore(entry);
@@ -155,18 +166,17 @@ describe('rewind protection (integrity)', { timeout: 120_000 }, () => {
     const before = hashes(tracked);
     const original = gitProto.git;
     let forwardRan = false;
-    let cleanFailed = false;
-    vi.spyOn(gitProto, 'git').mockImplementation(function (this: RepoManager, args, options) {
-      if (args[0] === 'read-tree' && args.includes('-m')) forwardRan = true;
-      if (forwardRan && !cleanFailed && args[0] === 'clean') {
-        cleanFailed = true;
-        return Promise.reject(new Error('injected clean failure'));
+    vi.spyOn(gitProto, 'git').mockImplementation(async function (this: RepoManager, args, options) {
+      const result = await original.call(this, args, options);
+      if (!forwardRan && args[0] === 'read-tree' && args.includes('-u') && args.includes('-m')) {
+        forwardRan = true;
+        throw new Error('injected failure after the forward read-tree');
       }
-      return original.call(this, args, options);
+      return result;
     });
     const result = await p.restore(entry);
     expect(forwardRan).toBe(true);
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('injected clean failure') });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('injected failure after the forward read-tree') });
     expect(result).not.toHaveProperty('rollbackError');
     expect(hashes(tracked)).toEqual(before);
   });
@@ -334,6 +344,91 @@ describe('rewind preview (integrity)', { timeout: 120_000 }, () => {
     const item = history.items.find((h) => h.messageId === userId);
     expect(item?.files?.map((f) => f.displayName)).toEqual(['notes.txt']);
     expect(largestBlob(folderGitDir())).toBeLessThan(MB);
+  });
+
+  it('waits for the folder lock, so no snapshot rewrites what it reads meanwhile', async () => {
+    await initPiLoader();
+    const pi = getPiCodingAgent();
+    if (!pi) throw new Error('pi coding-agent failed to load');
+    const sm: SessionManager = pi.SessionManager.create(cwd, ensurePiSessionDir(cwd));
+    type Message = Parameters<SessionManager['appendMessage']>[0];
+    const userId = sm.appendMessage({ role: 'user', content: [{ type: 'text', text: 'turn' }], timestamp: Date.now() } as Message);
+    write('notes.txt', 'v1\n');
+    const p = producer(sm.getSessionId(), sm.getSessionFile()!);
+    sm.appendCustomEntry('damocles-checkpoint', await turnOf(p, userId, () => write('notes.txt', 'v2\n')));
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const holding = new Promise<void>((resolve) => (entered = resolve));
+    const lock = withRepoLock(getFolderRepoDir(folderIdFor(cwd)), async () => {
+      entered();
+      await held;
+    });
+    await holding;
+    let released = false;
+    let settledWhileHeld = false;
+    const history = getPiRewindHistory(cwd, sm.getSessionId(), cap).then((found) => {
+      settledWhileHeld = !released;
+      return found;
+    });
+    await Promise.race([history, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    released = true;
+    release();
+    await lock;
+    expect(settledWhileHeld).toBe(false);
+    expect((await history).items.find((h) => h.messageId === userId)?.files?.map((f) => f.displayName)).toEqual(['notes.txt']);
+  });
+
+  it('never hashes or lists a file in a folder the control-file registry gained after the last snapshot', async () => {
+    await initPiLoader();
+    const pi = getPiCodingAgent();
+    if (!pi) throw new Error('pi coding-agent failed to load');
+    const sm: SessionManager = pi.SessionManager.create(cwd, ensurePiSessionDir(cwd));
+    type Message = Parameters<SessionManager['appendMessage']>[0];
+    const userId = sm.appendMessage({ role: 'user', content: [{ type: 'text', text: 'turn' }], timestamp: Date.now() } as Message);
+    write('notes.txt', 'v1\n');
+    write('state/stores.json', '{"v":1}');
+    const p = producer(sm.getSessionId(), sm.getSessionFile()!);
+    sm.appendCustomEntry('damocles-checkpoint', await turnOf(p, userId, () => write('notes.txt', 'v2\n')));
+
+    installFakePlatform({ privateData: { folder: path.join(cwd, 'state'), logs: path.join(cwd, 'state', 'logs') } });
+    onTestFinished(() => { installFakePlatform(); });
+    // one file the shared index already holds, changed since, and one new file
+    write('state/stores.json', '{"v":2,"secret":"named-later"}');
+    write('state/Cookies', 'cookie-named-later');
+    const history = await getPiRewindHistory(cwd, sm.getSessionId(), cap);
+    expect(history.items.find((h) => h.messageId === userId)?.files?.map((f) => f.displayName)).toEqual(['notes.txt']);
+    const gitDir = folderGitDir();
+    for (const rel of ['state/stores.json', 'state/Cookies']) {
+      const oid = execFileSync('git', ['hash-object', path.join(cwd, rel)]).toString().trim();
+      expect(objectExists(gitDir, oid), rel).toBe(false);
+    }
+  });
+
+  it("never hashes or lists a file of the control-file registry that the project's .gitignore takes back", async () => {
+    await initPiLoader();
+    const pi = getPiCodingAgent();
+    if (!pi) throw new Error('pi coding-agent failed to load');
+    installFakePlatform({ privateData: { folder: path.join(cwd, 'damocles'), logs: path.join(cwd, 'damocles', 'logs') } });
+    onTestFinished(() => { installFakePlatform(); });
+    const sm: SessionManager = pi.SessionManager.create(cwd, ensurePiSessionDir(cwd));
+    type Message = Parameters<SessionManager['appendMessage']>[0];
+    const userId = sm.appendMessage({ role: 'user', content: [{ type: 'text', text: 'turn' }], timestamp: Date.now() } as Message);
+    write('.gitignore', '!/damocles\n');
+    write('notes.txt', 'v1\n');
+    write('damocles/Local State', 'key-taken-back-1');
+    const p = producer(sm.getSessionId(), sm.getSessionFile()!);
+    sm.appendCustomEntry('damocles-checkpoint', await turnOf(p, userId, () => write('notes.txt', 'v2\n')));
+
+    write('damocles/Local State', 'key-taken-back-2');
+    write('damocles/Cookies', 'cookie-taken-back');
+    const history = await getPiRewindHistory(cwd, sm.getSessionId(), cap);
+    expect(history.items.find((h) => h.messageId === userId)?.files?.map((f) => f.displayName)).toEqual(['notes.txt']);
+    for (const content of ['key-taken-back-1', 'key-taken-back-2', 'cookie-taken-back']) {
+      const oid = execFileSync('git', ['hash-object', '--stdin'], { input: content }).toString().trim();
+      expect(objectExists(folderGitDir(), oid), content).toBe(false);
+    }
   });
 
   it('never hashes an over-cap file that the user-global gitignore matches', async () => {

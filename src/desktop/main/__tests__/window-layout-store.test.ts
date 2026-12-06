@@ -930,6 +930,21 @@ describe('WindowLayoutStore.relocateProject', () => {
     expect([reread.scmSelected(from.key), reread.scmSelected(to.key)]).toEqual([undefined, 'D:\\acme']);
   });
 
+  it("keeps a gallery tab by its project, re-keys it with the project, and drops a malformed one", async () => {
+    const from = { key: 'c:\\work\\acme', fsPath: 'C:\\work\\acme' };
+    const to = { key: 'd:\\acme', fsPath: 'D:\\acme' };
+    const gallery = { kind: 'artifactGallery', projectKey: from.key } as const;
+    expect(parsePersistedTab(gallery)).toEqual(gallery);
+    for (const malformed of [{ kind: 'artifactGallery' }, { kind: 'artifactGallery', projectKey: '' }, { kind: 'artifactGallery', projectKey: 7 }, { ...gallery, backupId: '0f8fad5b-d9cb-469f-a165-70867728950e' }]) {
+      expect(parsePersistedTab(malformed)).toBeUndefined();
+    }
+    const store = new WindowLayoutStore(dir, log);
+    store.setEditor({ tabs: [gallery, { kind: 'artifactGallery', projectKey: 'c:\\other' }], active: 0, recent: [] });
+    store.relocateProject(from, to, path.win32);
+    await store.flush();
+    expect(new WindowLayoutStore(dir, log).editor().tabs).toEqual([{ kind: 'artifactGallery', projectKey: to.key }, { kind: 'artifactGallery', projectKey: 'c:\\other' }]);
+  });
+
   it('maps a selected sub-repository and the Graph\'s choices of every repository under the old folder, however the root is spelled', async () => {
     const from = { key: 'c:\\work\\acme', fsPath: 'C:\\work\\acme' };
     const to = { key: 'd:\\acme', fsPath: 'D:\\acme' };

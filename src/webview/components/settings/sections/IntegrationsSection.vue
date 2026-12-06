@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { UPLOAD_FOLDER_MAX_ENTRIES, UPLOAD_FOLDER_MAX_SIZE } from '@shared/types/constants';
+import { TOOL_GROUP_SETTINGS } from '@shared/types/tools';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import SettingsRow from '../SettingsRow.vue';
 import SettingInput from '../controls/SettingInput.vue';
@@ -27,6 +28,8 @@ const groups: { group: SwitchableToolGroup; id: string; name: string }[] = [
   { group: 'browser', id: 'damocles.browser.enabled', name: 'browser' },
   { group: 'web', id: 'damocles.pi.webSearch.enabled', name: 'webSearch' },
   { group: 'design', id: 'damocles.design.enabled', name: 'design' },
+  // core reports the group only on the desktop app, so VS Code shows no row
+  { group: 'artifacts', id: TOOL_GROUP_SETTINGS.artifacts, name: 'artifacts' },
 ];
 const switches = groups.map((entry) => ({ ...entry, control: useToolGroupSwitch(entry.group) }));
 

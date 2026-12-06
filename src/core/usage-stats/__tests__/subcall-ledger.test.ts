@@ -29,6 +29,12 @@ describe('appendSubCallUsage', () => {
     expect(Number.isNaN(Date.parse(String(lines[0]!['timestamp'])))).toBe(false);
   });
 
+  it("records a page's model call under its own purpose, attributed to the host chat", () => {
+    const ledger = path.join(dir, 'subcalls.jsonl');
+    appendSubCallUsage(message, 'artifact-model', { cwd: '/ws', sessionId: 'chat-1' }, ledger);
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8'))).toMatchObject({ purpose: 'artifact-model', cwd: '/ws', sessionId: 'chat-1', usage });
+  });
+
   it('writes nothing for a call that billed nothing, and trusts tokens over a zero totalTokens', () => {
     const ledger = path.join(dir, 'subcalls.jsonl');
     const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

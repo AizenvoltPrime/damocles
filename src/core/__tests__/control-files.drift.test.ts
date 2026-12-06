@@ -49,6 +49,8 @@ import { createFakePlatform, installFakePlatform } from '../../__mocks__/fake-pl
 import { REPO_ROOT } from '../../__mocks__/source-tree';
 import type { McpServerSource } from '../../shared/types/mcp';
 import type { ControlFileKind } from '../../shared/types/permissions';
+import { DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME, desktopLogsIn, electronUserData } from '../../shared/desktop-user-data';
+import { VS_CODE_APP_NAMES, vsCodeSecretStoresIn } from '../../shared/vscode-user-data';
 
 // Every config file a reader checks before it reads it, so a file a reader adds later shows up here unclassified.
 const checked = vi.hoisted(() => new Set<string>());
@@ -307,6 +309,9 @@ describe('PI_AGENT_DIR', () => {
   });
 });
 
+/** Both desktop builds' default userData on this computer, as the desktop app would place them. */
+const desktopUserDataDefaults = (): string[] => [DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME].map((name) => electronUserData(name, { platform: process.platform, env: process.env, home: os.homedir() }));
+
 interface Source {
   readonly source: string;
   readonly class: ControlClass;
@@ -328,7 +333,18 @@ const SOURCES: readonly Source[] = [
   { source: 'browser/profile-dirs.localProfileDir', class: 'credential', paths: () => [localProfileDir()] },
   { source: 'browser/profile-dirs.remoteProfilesDir', class: 'credential', paths: () => [remoteProfilesDir()] },
   { source: 'platform.paths.privateData.folder', class: 'credential', paths: () => [platform().paths.privateData!.folder] },
+  { source: 'platform.paths.privateData.crashDumps', class: 'credential', paths: () => [platform().paths.privateData!.crashDumps!] },
+  { source: 'desktop-user-data.electronUserData', class: 'credential', paths: () => desktopUserDataDefaults() },
+  {
+    source: 'vscode-user-data.vsCodeSecretStoresIn',
+    class: 'credential',
+    paths: () => VS_CODE_APP_NAMES.flatMap((name) => {
+      const { stores, folders } = vsCodeSecretStoresIn(electronUserData(name, { platform: process.platform, env: process.env, home: os.homedir() }));
+      return [...stores, ...folders];
+    }),
+  },
   { source: 'platform.paths.credentialStores', class: 'credential', paths: () => platform().paths.credentialStores! },
+  { source: 'platform.paths.credentialFolders', class: 'credential', paths: () => platform().paths.credentialFolders! },
   { source: 'server-folder.daemonTokenFiles', class: 'credential', paths: () => daemonTokenFiles(os.homedir()) },
   { source: 'npm-config-files.npmConfigFiles', class: 'credential', paths: () => npmConfigFiles() },
   { source: 'worktrees/registry.REGISTRY_FILE', class: 'state', paths: () => [path.join(paths.WORKTREES_ROOT_DIR, REGISTRY_FILE)] },
@@ -336,6 +352,8 @@ const SOURCES: readonly Source[] = [
   { source: 'paths.FOLDER_IDENTITIES_PATH', class: 'state', paths: () => [paths.FOLDER_IDENTITIES_PATH] },
   { source: 'paths.SUBCALL_USAGE_LEDGER_PATH', class: 'state', paths: () => [paths.SUBCALL_USAGE_LEDGER_PATH] },
   { source: 'paths.THEMES_DIR', class: 'state', paths: () => [paths.THEMES_DIR] },
+  { source: 'paths.DAMOCLES_ARTIFACTS_DIR', class: 'state', paths: () => [paths.DAMOCLES_ARTIFACTS_DIR] },
+  { source: 'paths.DAMOCLES_DESIGNS_DIR', class: 'state', paths: () => [paths.DAMOCLES_DESIGNS_DIR] },
   { source: 'memory/memory-outbox.MEMORY_OUTBOX_DIR', class: 'state', paths: () => [MEMORY_OUTBOX_DIR] },
   { source: 'memory/database.memoryDatabaseFiles', class: 'state', paths: () => memoryDatabaseFiles() },
   { source: 'memory/injection-database.injectionDatabaseDir', class: 'state', paths: () => [injectionDatabaseDir()] },
@@ -350,6 +368,7 @@ const SOURCES: readonly Source[] = [
   { source: 'pi-session/mcp/paths.MCP_PACKAGES_DIR', class: 'state', paths: () => [mcpPaths.MCP_PACKAGES_DIR] },
   { source: 'pi-session/mcp/paths.MCP_METADATA_CACHE_DIR', class: 'state', paths: () => [mcpPaths.MCP_METADATA_CACHE_DIR] },
   { source: 'platform.paths.privateData.logs', class: 'state', paths: () => [platform().paths.privateData!.logs] },
+  { source: 'desktop-user-data.desktopLogsIn', class: 'state', paths: () => desktopUserDataDefaults().map(desktopLogsIn) },
   { source: 'pi-session/pi-bin-dir.piBinDir', class: 'state', paths: () => [piBinDir(getPiCodingAgent()!)] },
   { source: 'voice/runtime-dir.DEFAULT_RUNTIME_DIR', class: 'state', paths: () => [DEFAULT_RUNTIME_DIR] },
   { source: 'server-folder.serverDirIn', class: 'state', paths: () => [serverDirIn(os.homedir())] },
@@ -384,10 +403,11 @@ describe('the reader sources of the control entries', () => {
   });
   const installHost = (): void => {
     installFakePlatform({
-      privateData: { folder: path.join(hostData, 'userData'), logs: path.join(hostData, 'userData', 'logs') },
+      privateData: { folder: path.join(hostData, 'userData'), logs: path.join(hostData, 'userData', 'logs'), crashDumps: path.join(hostData, 'crashes') },
       hostPermissionSettings: (folder) => [path.join(hostData, 'User', 'settings.json'), path.join(folder, '.vscode', 'settings.json')],
       programFolders: [path.join(hostData, 'programs')],
       credentialStores: [path.join(hostData, 'User', 'globalStorage', 'state.vscdb'), path.join(hostData, 'Local State')],
+      credentialFolders: [path.join(hostData, 'User', 'workspaceStorage')],
     });
   };
 

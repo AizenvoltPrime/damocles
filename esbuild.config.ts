@@ -187,6 +187,8 @@ const desktopMainOptions: BundleOptions = {
   target: 'node24',
   sourcemap: true,
   minify: false,
+  // axe-core's MPL-2.0 notice must stay a `/*!` comment in the file holding its code; 'eof' rewrites it as `(*!`
+  legalComments: 'inline',
   logLevel: 'info',
   plugins: nodePlugins,
 };
@@ -232,6 +234,12 @@ const desktopOverlayPreloadOptions: BundleOptions = {
   ...desktopPreloadOptions,
   entryPoints: ['src/desktop/preload/overlay.ts'],
   outfile: 'dist/desktop/preload-overlay.js',
+};
+
+const desktopArtifactPreloadOptions: BundleOptions = {
+  ...desktopPreloadOptions,
+  entryPoints: ['src/desktop/preload/artifact-page.ts'],
+  outfile: 'dist/desktop/preload-artifact.js',
 };
 
 const formatterHostOptions: BundleOptions = {
@@ -397,6 +405,7 @@ export const DESKTOP_BUNDLES: BundleOptions[] = [
   desktopPreloadOptions,
   desktopShellPreloadOptions,
   desktopOverlayPreloadOptions,
+  desktopArtifactPreloadOptions,
   workerOptions,
   usageStatsWorkerOptions,
   memoryIntegrityWorkerOptions,

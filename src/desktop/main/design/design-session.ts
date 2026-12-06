@@ -1,9 +1,9 @@
 // The design preview's session (PD-7, PD-31): one in-memory partition whose only loadable scheme is the design scheme, served
 // from the chat's own core through design.read (docs/invariants.md "Design mode").
 import { session as electronSession, type Session } from 'electron';
-import { servedContentType, servedHeaders } from '../../../core/design/serve-policy';
+import { designServePolicy, servedContentType, servedHeaders } from '../../../core/page-folders/serve-policy';
 import type { DesignPreviewFile } from '../../../shared/types/design';
-import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../../shared/relative-path';
+import { pageRequestPath } from '../page-views/request-path';
 import { DESIGN_SCHEME } from '../protocol';
 import { loggableUrl, restrictPermissions } from '../security';
 
@@ -31,24 +31,12 @@ const STATUS_TEXT: Readonly<Record<number, string>> = { 404: 'Not found', 405: '
 // The served headers (D77) with the document sandboxed: no modals flag, so Blink refuses a page's print() and
 // execCommand('print'), whose print dialog would stall main's event loop (D85). Scripts and same-origin storage stay.
 export function previewHeaders(fidelity: DesignPreviewFile['fidelity']): Record<string, string> {
-  const headers = servedHeaders(fidelity);
+  const headers = servedHeaders(designServePolicy(fidelity));
   return { ...headers, 'Content-Security-Policy': `${headers['Content-Security-Policy']}; sandbox allow-scripts allow-same-origin` };
 }
 
 function refusal(status: 404 | 405 | 500): Response {
   return new Response(STATUS_TEXT[status], { status, headers: { ...previewHeaders(null), 'Content-Type': 'text/plain; charset=utf-8' } });
-}
-
-/** The once-decoded '/' separated path of a design URL, or undefined when it is no relative file path. */
-export function designRequestPath(url: URL): string | undefined {
-  let relPath: string;
-  try {
-    relPath = decodeURIComponent(url.pathname.replace(/^\//, ''));
-  } catch (err) {
-    if (err instanceof URIError) return undefined;
-    throw err;
-  }
-  return isRelativeFilePath(relPath) && !hasUnsafeWindowsSegment(relPath) ? relPath : undefined;
 }
 
 /** Answers one design scheme request: GET only, a live view's token, a served type, the file through its core, D77's `servedHeaders` plus the sandbox. */
@@ -57,7 +45,7 @@ export async function serveDesignRequest(request: Pick<Request, 'method' | 'url'
   const url = new URL(request.url);
   const target = deps.targetOf(url.host);
   if (!target) return refusal(404);
-  const relPath = designRequestPath(url);
+  const relPath = pageRequestPath(url);
   const contentType = relPath === undefined ? undefined : servedContentType(relPath);
   if (relPath === undefined || contentType === undefined) {
     deps.log(`[design] refused ${loggableUrl(url.pathname)} of design ${target.designId}`);

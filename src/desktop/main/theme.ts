@@ -6,7 +6,7 @@ import {
   type ThemePreference, WALLPAPER_CONTRAST_SETTING,
 } from '../local-services/desktop-configuration';
 import { BUILTIN_PALETTES, BUILTIN_THEME, BUILTIN_THEME_ID } from '../../shared/themes/builtin';
-import { bundledFonts } from '../../shared/themes/fonts';
+import { bundledFonts, type BundledFont } from '../../shared/themes/fonts';
 import { parseTextSize, styleTokens, TEXT_SIZE_RANGE } from '../../shared/themes/style';
 import type { ThemePalette } from '../../shared/themes/tokens';
 import { characterSetOf, resolveShown, themeSourceFor, transientPreviewOf, wallpaperMotion, type AppearanceInputs, type MotionInputs, type MotionPause, type SafeStartReason, type ShownTheme, type TransientPreview } from './themes/appearance';
@@ -593,6 +593,12 @@ export function setThemePreview(next: TransientPreview | undefined): void {
 
 export function currentThemeKind(): ThemeKind {
   return current().theme.kind;
+}
+
+/** What artifact pages take from the look the window shows: its kind, its palette (never its custom CSS) and its bundled fonts. */
+export function currentPageLook(): { readonly kind: LookKind; readonly palette: ThemePalette; readonly fonts: readonly BundledFont[] } {
+  const { theme, palette } = current();
+  return { kind: theme.kind, palette, fonts: bundledFonts(theme) };
 }
 
 /** The color the window and every view paint before their page does. */

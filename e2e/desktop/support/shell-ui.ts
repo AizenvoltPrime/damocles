@@ -91,8 +91,8 @@ export async function clickChat(shell: Page, chatId: string): Promise<void> {
   await chatRow(shell, chatId).click();
 }
 
-/** Hovers a chat row and clicks one of its row actions (rename, tag or delete); the caller takes the `foreground` fixture. */
-export async function clickRowAction(shell: Page, chatId: string, action: 'rename' | 'tag' | 'delete'): Promise<void> {
+/** Hovers a chat row and clicks one of its row actions (rename, tag, delete or the Actions menu); the caller takes the `foreground` fixture. */
+export async function clickRowAction(shell: Page, chatId: string, action: 'rename' | 'tag' | 'delete' | 'menu'): Promise<void> {
   const row = chatRow(shell, chatId);
   const button = row.getByTestId(`chat-action-${action}`);
   await row.hover();

@@ -2,6 +2,8 @@ import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+// This computer as a fixed table, so no rule check here asks Windows for its names or shares.
+vi.mock('../../mapped-drives', (importOriginal) => import('../../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
 
 // Rows and examples of https://code.claude.com/docs/en/permissions.md, "Tool name wildcards" and "Read and Edit".
 const { tmpRoot, fakeHome } = vi.hoisted(() => {

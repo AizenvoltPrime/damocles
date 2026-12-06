@@ -9,10 +9,8 @@ import { DESIGN_NAME, SCREEN_FILE } from '../../shared/design-paths';
 import { TOOL_PREVIEW_JOURNEY } from '../../shared/tool-names';
 import { journeyProblemSentence, MAX_JOURNEY_MESSAGE_CHARS, MAX_JOURNEY_STEPS, MAX_JOURNEY_TARGET_CHARS, MAX_JOURNEY_UNTESTED, MAX_JOURNEY_UNTESTED_CHARS, MAX_JOURNEY_VALUE_CHARS, parseJourneySteps, parseJourneyUntested } from '../../shared/design-journey';
 import { log } from '../logger';
-import { readDesignFile } from './design-file-read';
+import { readFolderFile, withFolderWrite, writeJsonAtomic, writeTextAtomic } from '../page-folders';
 import { SCREENS_DIR } from './design-paths';
-import { writeJsonAtomic, writeTextAtomic } from './design-state';
-import { withDesignWrite } from './design-writes';
 
 const MAX_JOURNEY_FILE_BYTES = 256 * 1024;
 // a journey file's name is its screen file's stem, so it is one plain segment that ends in .journey.json (PD-26)
@@ -114,7 +112,7 @@ export function parseJourneyFile(value: unknown): JourneyFile | undefined {
 
 /** The journey file `relFile` of design folder `folder`; undefined when there is none or it does not parse. */
 export async function readJourneyFile(folder: string, relFile: string): Promise<JourneyFile | undefined> {
-  const read = await readDesignFile(folder, relFile, MAX_JOURNEY_FILE_BYTES);
+  const read = await readFolderFile(folder, relFile, MAX_JOURNEY_FILE_BYTES);
   if (read.kind !== 'file') return undefined;
   let value: unknown;
   try {
@@ -130,7 +128,7 @@ export async function readJourneyFile(folder: string, relFile: string): Promise<
 
 /** Writes the journey and its spec; core alone writes either (PD-26). */
 export function writeJourneyFiles(folder: string, files: { readonly journeyFile: string; readonly specFile: string }, journey: JourneyFile, spec: string): Promise<void> {
-  return withDesignWrite(folder, async () => {
+  return withFolderWrite(folder, async () => {
     await writeJsonAtomic(path.join(folder, ...files.journeyFile.split('/')), journey);
     await writeTextAtomic(path.join(folder, ...files.specFile.split('/')), spec);
   });

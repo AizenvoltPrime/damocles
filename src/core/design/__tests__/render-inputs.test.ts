@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { designRefPath } from '../design-refs';
+import { pageRefPath } from '../../page-folders/page-refs';
 import { RENDER_HASH_SCHEME, renderInputHashes, screenRenderInputs } from '../render-inputs';
 
 const folders: string[] = [];
@@ -23,10 +23,10 @@ function folderWith(files: Record<string, string>): string {
 
 describe('a page\'s render inputs (D86)', () => {
   it('resolves a ref against the loading file\'s folder, its escapes decoded once as the servers decode a path', () => {
-    expect(designRefPath('screens/S1.html', '../shared/app%20shell.css?v=1#top')).toBe('shared/app shell.css');
-    expect(designRefPath('shared/base.css', '../assets/bg.png')).toBe('assets/bg.png');
+    expect(pageRefPath('screens/S1.html', '../shared/app%20shell.css?v=1#top')).toBe('shared/app shell.css');
+    expect(pageRefPath('shared/base.css', '../assets/bg.png')).toBe('assets/bg.png');
     for (const ref of ['%2e%2e/%2e%2e/x.css', '../../x.css', '/shared/a.css', '%2Fshared/a.css', 'https://cdn.example/a.css', '//cdn.example/a.css', '../shared/%zz.css', '', '#x']) {
-      expect(designRefPath('screens/S1.html', ref), ref).toBeUndefined();
+      expect(pageRefPath('screens/S1.html', ref), ref).toBeUndefined();
     }
   });
 
@@ -91,8 +91,8 @@ describe('what counts as a render input (D86)', () => {
   });
 
   it('reads a backslash as a slash, as Chromium does on the design scheme', async () => {
-    expect(designRefPath('screens/S1.html', '..\\assets\\x.png')).toBe('assets/x.png');
-    expect(designRefPath('screens/S1.html', '..%5Cassets%5Cx.png')).toBeUndefined();
+    expect(pageRefPath('screens/S1.html', '..\\assets\\x.png')).toBe('assets/x.png');
+    expect(pageRefPath('screens/S1.html', '..%5Cassets%5Cx.png')).toBeUndefined();
   });
 
   it('tags each hash with its scheme, and hashes a file it does not hold whole the same as one it reads', async () => {

@@ -9,7 +9,7 @@ import type { PanelHost } from '../../platform/window-service';
 import { MAX_SERVED_FOLDERS_PER_CHAT, type ServedFile, type ServedFileAnswer } from '../../shared/served-file-url';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import type { LinkRule } from '../../platform/file-confinement';
-import { readPreviewFile } from '../design/design-preview';
+import type { DesignPreviewFile } from '../../shared/types/design';
 import { followsLocalLinksOnly, realpathOnOwnShare } from '../local-links';
 import { folderKey } from '../workspace-folders/folder-key';
 import { isInsideRealRoot, linkRootOf } from '../workspace-folders/real-root';
@@ -26,6 +26,8 @@ export interface LocalServedRootsDeps {
   // "Open this preview from Damocles.", in the host's language
   readonly refusalText: () => string;
   readonly log: (line: string) => void;
+  // a file of design folder `folder` with the fidelity it is served with (design mode's `readPreviewFile`)
+  readonly readDesignFile: (folder: string, designId: string, relPath: string) => Promise<DesignPreviewFile | 'tooLarge' | undefined>;
 }
 
 interface Entry {
@@ -218,7 +220,7 @@ export class LocalServedRoots implements BrowserServedFiles, Disposable {
     // a granted folder has no trust of its own, the window's trust being the project's, so its pages run no script
     const trusted = (): boolean => file.kind === 'project' && this.deps.isTrusted(root);
     const serve = file.kind === 'design'
-      ? (request: Pick<PreviewRequest, 'method' | 'pathname'>): Promise<PreviewAnswer> => answerDesign(request, (relPath) => readPreviewFile(root, file.designId, relPath), log)
+      ? (request: Pick<PreviewRequest, 'method' | 'pathname'>): Promise<PreviewAnswer> => answerDesign(request, (relPath) => this.deps.readDesignFile(root, file.designId, relPath), log)
       : (request: Pick<PreviewRequest, 'method' | 'pathname' | 'range' | 'ifRange'>): Promise<PreviewAnswer> => {
         // one look at trust per request, so the response's CSP and its read's link rule agree
         const linked = trusted();

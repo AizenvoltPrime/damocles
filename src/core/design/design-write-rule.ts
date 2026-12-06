@@ -6,12 +6,15 @@ import { DESIGN_CHAT_FORGE_REFUSAL } from '../pi-session/tools/forge-tool-specs'
 import type { ReadOnlyVerdict } from '../pi-session/readonly-shell';
 import { toolShell } from '../pi-session/worktree-isolation';
 import { resolveToCwd } from '../pi-session/tools/search-tools';
+import type { WriteTarget } from '../pi-session/write-target';
 import { DESIGN_CHAT_THEME_REFUSAL } from '../pi-session/tools/theme-tool-specs';
 import { FORGE_READ_TOOLS, FORGE_WRITE_TOOLS, SHELL_TOOLS, THEME_TOOLS, TOOL_BASH, WRITE_TOOLS } from '../../shared/tool-names';
 import { BUILT_DESIGN_TOOL_NAMES } from './tools/design-tool-specs';
-import { DAMOCLES_DESIGNS_DIR, isFileBelow } from '../paths';
+import { DAMOCLES_DESIGNS_DIR } from '../paths';
+import { isFileBelow } from '../file-below';
 import { spelledPath } from '../canonical-path';
-import { designsFolderAllowsWrite, isDesignerFile } from './design-paths';
+import { placedReads } from '../mapped-drives';
+import { designsFolderAllowsWrite, isDesignerFile } from './design-places';
 
 /** What the gate knows of a design chat, read per call. */
 export type DesignScope = DesignFolderScope | UnreadableDesignScope;
@@ -78,7 +81,8 @@ export function designWriteBlock(toolName: string, input: Record<string, unknown
       return `A design chat writes only files in its design folder, ${scope.folder}. ${target} is outside it, or reaches outside it through a link.`;
     }
     // On NTFS `name:stream` writes `name`, so a stream suffix would reach another file under another spelling.
-    if (path.relative(spelledPath(scope.folder), spelledPath(resolved)).includes(':')) return `A design file name has no ":"; ${target} names a file stream.`;
+    const queries = placedReads().queries;
+    if (path.relative(spelledPath(scope.folder, queries), spelledPath(resolved, queries)).includes(':')) return `A design file name has no ":"; ${target} names a file stream.`;
     if (!isDesignerFile(scope.folder, resolved)) {
       return `A design chat writes only ${DESIGNER_FILES} in its design folder, ${scope.folder}; ${target} is none of them. Damocles writes the other design files through the design tools (${DESIGN_TOOLS_WRITING}).`;
     }
@@ -97,11 +101,9 @@ export function designWriteBlock(toolName: string, input: Record<string, unknown
 
 /**
  * The policy reason any chat's write tool (`WRITE_TOOLS`) is blocked for under one writer per design file (D65), or undefined:
- * below the designs folder it writes only a designer file of a design folder. `input` is the normalized input as the hooks left
- * it, and a relative target resolves against `cwd` as the tools resolve it.
+ * below the designs folder it writes only a designer file of a design folder. `target` is the call's (`writeTargetOf`).
  */
-export function designFilesWriteBlock(input: Record<string, unknown>, cwd: string): string | undefined {
-  const target = input['file_path'] ?? input['path'];
-  if (typeof target !== 'string' || target === '' || designsFolderAllowsWrite(resolveToCwd(target, cwd))) return undefined;
-  return `${target} is in the designs folder, ${DAMOCLES_DESIGNS_DIR}, whose files Damocles writes through the design tools (${DESIGN_TOOLS_WRITING}). A write tool may write only ${DESIGNER_FILES} of a design folder there.`;
+export function designFilesWriteBlock(target: WriteTarget): string | undefined {
+  if (designsFolderAllowsWrite(target.local)) return undefined;
+  return `${target.written} is in the designs folder, ${DAMOCLES_DESIGNS_DIR}, whose files Damocles writes through the design tools (${DESIGN_TOOLS_WRITING}). A write tool may write only ${DESIGNER_FILES} of a design folder there, <chat id>/<name>/.`;
 }

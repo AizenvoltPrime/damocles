@@ -26,7 +26,10 @@ if (process.platform === 'win32') args.push(`-c.publish.channel=latest-${process
 args.push(...process.argv.slice(2));
 
 console.log(`electron-builder ${args.slice(1).join(' ')}`);
-const result = spawnSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit' });
+// electron-builder writes builder-debug.yml, the installer's NSIS script verify-desktop-package.ts reads the file association
+// from, only while its debug log is on
+const env = process.platform === 'win32' ? { ...process.env, DEBUG: [process.env['DEBUG'], 'electron-builder'].filter(Boolean).join(',') } : process.env;
+const result = spawnSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit', env });
 if (result.error) {
   console.error(`ERROR: could not run electron-builder: ${result.error.message}`);
   process.exit(1);

@@ -1608,3 +1608,45 @@ describe('reconstructMessages — design cards', () => {
     expect(kinds).toEqual(['user', 'designResult:r1:true', 'designBrief:b1:true']);
   });
 });
+
+describe('reconstructMessages — artifact checks', () => {
+  it('replays a failed check\'s draft and a clean check\'s hidden entry as notices at their place, and never their model text', () => {
+    const at = (id: string, fields: Record<string, unknown>) => ({ id, parentId: null, timestamp: '2026-01-01T00:00:00.000Z', ...fields }) as unknown as SessionEntry;
+    const page = { artifactId: '0190a0b1-0000-7000-8000-000000000801.board', title: 'Board', violations: [] };
+    const failed = { round: 1, rounds: 2, pages: [{ ...page, errors: ['Uncaught TypeError: x'] }] };
+    const clean = { round: 2, rounds: 2, pages: [{ ...page, errors: [] }] };
+    const branch = [
+      at('u1', { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'chart it' }] } }),
+      at('c1', { type: 'custom_message', customType: 'damocles.artifact-check', content: 'page output', display: false, details: failed }),
+      at('c2', { type: 'custom', customType: 'damocles.artifact-check', data: clean }),
+      at('c3', { type: 'custom', customType: 'damocles.artifact-check', data: { round: 1 } }),
+    ];
+    expect(reconstructMessages(branch).messages.map((m) => (m.kind === 'artifactCheck' ? m.message : m.kind))).toEqual([
+      'user',
+      { type: 'artifactCheck', entryId: 'c1', note: failed, replayed: true },
+      { type: 'artifactCheck', entryId: 'c2', note: clean, replayed: true },
+    ]);
+  });
+
+  it("replays a page's access answers, model and tool, as notes at their place, and drops an entry that is not one", () => {
+    const at = (id: string, fields: Record<string, unknown>) => ({ id, parentId: null, timestamp: '2026-01-01T00:00:00.000Z', ...fields }) as unknown as SessionEntry;
+    const artifactId = '0190a0b1-0000-7000-8000-000000000801.board';
+    const branch = [
+      at('u1', { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'chart it' }] } }),
+      at('a1', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board\u202E', kind: 'model', allowed: true } }),
+      at('a2', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board', kind: 'model', allowed: false } }),
+      at('a3', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board', kind: 'tool', allowed: true } }),
+      at('a4', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId: '../x', title: 'Board', kind: 'model', allowed: true } }),
+      at('a5', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board', kind: 'tool', tool: { name: 'ForgeIssues' }, allowed: true } }),
+      at('a6', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board', kind: 'tool', tool: { name: 'search_issues', server: 'linear', extra: 1 }, allowed: false } }),
+      at('a7', { type: 'custom', customType: 'damocles.artifact-access', data: { artifactId, title: 'Board', kind: 'tool', tool: { name: 'x', server: 'a\u202eb' }, allowed: true } }),
+    ];
+    expect(reconstructMessages(branch).messages.map((m) => (m.kind === 'artifactAccess' ? m.message : m.kind))).toEqual([
+      'user',
+      { type: 'artifactAccess', entryId: 'a1', note: { artifactId, title: 'Board\\u{202E}', access: { kind: 'model' }, allowed: true }, replayed: true },
+      { type: 'artifactAccess', entryId: 'a2', note: { artifactId, title: 'Board', access: { kind: 'model' }, allowed: false }, replayed: true },
+      { type: 'artifactAccess', entryId: 'a5', note: { artifactId, title: 'Board', access: { kind: 'tool', name: 'ForgeIssues' }, allowed: true }, replayed: true },
+      { type: 'artifactAccess', entryId: 'a6', note: { artifactId, title: 'Board', access: { kind: 'tool', name: 'search_issues', server: 'linear' }, allowed: false }, replayed: true },
+    ]);
+  });
+});

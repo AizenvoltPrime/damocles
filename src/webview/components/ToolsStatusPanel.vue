@@ -2,7 +2,7 @@
 import { ref, computed, useId, type Component } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import { AppWindow, Bot, Brain, ChevronRight, Compass, GitPullRequest, Globe, ImagePlus, Paintbrush, Palette, Search, Settings, ShieldAlert, Users, Wrench } from 'lucide-vue-next';
+import { AppWindow, Bot, Brain, ChevronRight, Compass, GitPullRequest, Globe, ImagePlus, MousePointerClick, Paintbrush, Palette, Search, Settings, ShieldAlert, Users, Wrench } from 'lucide-vue-next';
 import { enabledToolCount, isSwitchableToolGroup, type SwitchableToolGroup, type ToolsSnapshot, type ToolGroup, type ToolStatusInfo, type ToolGroupStatus } from '@shared/types/tools';
 import type { SettingsSectionId } from '@shared/settings-sections';
 import OverlayShell from './OverlayShell.vue';
@@ -28,12 +28,12 @@ const emit = defineEmits<{
   (e: 'trustProject'): void;
 }>();
 
-const GROUP_ORDER: ToolGroup[] = ['memory', 'compass', 'browser', 'web', 'image', 'forge', 'theme', 'subagents', 'team', 'design', 'core'];
+const GROUP_ORDER: ToolGroup[] = ['memory', 'compass', 'browser', 'web', 'image', 'forge', 'theme', 'subagents', 'team', 'design', 'artifacts', 'core'];
 
 const GROUP_ICONS: Record<ToolGroup, Component> = {
   memory: Brain,
   compass: Compass,
-  browser: AppWindow,
+  browser: MousePointerClick,
   web: Globe,
   image: ImagePlus,
   forge: GitPullRequest,
@@ -41,6 +41,7 @@ const GROUP_ICONS: Record<ToolGroup, Component> = {
   subagents: Bot,
   team: Users,
   design: Palette,
+  artifacts: AppWindow,
   core: Wrench,
 };
 
@@ -59,6 +60,7 @@ const HOST_SETTINGS_SECTIONS: Readonly<Record<SwitchableToolGroup, SettingsSecti
   theme: 'appearance',
   team: 'teams',
   design: 'integrations',
+  artifacts: 'integrations',
 };
 const TOOLS_HOST_SETTINGS_SECTION: SettingsSectionId = 'integrations';
 
@@ -87,6 +89,7 @@ const groups = computed<GroupView[]>(() => {
   const needle = query.value.trim().toLowerCase();
   const matches = (tool: ToolStatusInfo): boolean =>
     !needle || tool.name.toLowerCase().includes(needle) || tool.label.toLowerCase().includes(needle) || (tool.description ?? '').toLowerCase().includes(needle);
+  // a group core sends without tools is hidden, as design mode is while off
   return GROUP_ORDER.map((group) => {
     const tools = props.snapshot.tools.filter((tool) => tool.group === group);
     return { group, status: props.snapshot.groups.find((g) => g.group === group), tools, shown: tools.filter(matches) };

@@ -8,7 +8,7 @@ import { issueCount, type DesignCheckSummary, type DesignJourneyRecord, type Fin
 import { l } from '../../l10n';
 import { recheckUncheckedDecisions, uncheckedByCause, type DecisionRecheck } from '../decisions';
 import { currentDecisions, decisionsOnBranch, type DesignRole } from '../design-entries';
-import { designContentHash, updateManifest } from '../design-files';
+import { storeDesignFiles, updateManifest, versionContentHash } from '../design-files';
 import { renderInputHashes } from '../render-inputs';
 import { designStateDirOf } from '../design-paths';
 import { changesSince, commitDesignVersion, describeChanges, DESIGN_SUPERSEDED_FINISH, probeDesignVersion, type DesignVersionRecord } from '../design-state';
@@ -93,7 +93,7 @@ export function createFinishDesignTool(pi: PiCodingAgentModule, deps: DesignChat
       const warnings = summary.warnings.filter((issue) => issue.rule !== 'decisions.unchecked' || uncheckedDecisions.includes(issue.element));
       // each gated screen's journey passed or was waived, or the check above failed (PD-21)
       const journeys = screens.flatMap((screen): DesignJourneyRecord[] => (!screen.journey ? [] : 'waiver' in screen.journey ? [{ screen: screen.id, waiver: true }] : [{ screen: screen.id, ...screen.journey }]));
-      const contentHash = await designContentHash(role.folder);
+      const contentHash = await versionContentHash(role.folder);
       // A takeover this chat began while the check above, or the approval below, ran must not get a version from the branch it leaves.
       const chat = { sessionId, stillCurrent: () => deps.standing().kind === 'current' };
       const probe = await probeDesignVersion(stateDir, chat, contentHash, decisions);
@@ -129,7 +129,7 @@ export function createFinishDesignTool(pi: PiCodingAgentModule, deps: DesignChat
         }
       }
       const renderHashes = await renderInputHashes(role.folder, screens.map((screen) => screen.file));
-      const record = await commitDesignVersion(stateDir, chat, probe, () => designContentHash(role.folder), (version, previous) => ({
+      const record = await commitDesignVersion(stateDir, chat, probe, (store) => storeDesignFiles(role.folder, store, contentHash), (version, previous) => ({
         schemaVersion: 1,
         version,
         designId: role.designId,

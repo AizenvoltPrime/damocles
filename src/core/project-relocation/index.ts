@@ -31,6 +31,7 @@ import { identityRelation, readFolderIdentity, ROOT_COMMITS_ARGS, rootsOfOutput,
 import { FolderIdentityStore, type IdentityRead } from './identity-store';
 import { movedFromCandidates } from './moved-from';
 import { chatWorktreeOwner, planWorktrees, runPreflight, type ChatHold, type PreflightDeps } from './preflight';
+import { runArtifactsStep } from './steps/artifacts';
 import { runCheckpointsStep } from './steps/checkpoints';
 import { runCompassStep } from './steps/compass';
 import { runHostStateStep, type HostStateTargets } from './steps/host-state';
@@ -126,6 +127,7 @@ export class ProjectRelocations implements Disposable {
         }
         return { kind: 'done' };
       },
+      artifacts: ({ record }) => runArtifactsStep(record.folders, (to) => this.laterPathOf(record, to), deps.log),
       worktrees: async ({ record }) => {
         // adopted records name the project too, so any registry is opened
         if (!record.folders.some((folder) => folder.kind === 'worktree') && !(await this.hasRegistry())) return STEP_DONE;

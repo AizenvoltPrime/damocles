@@ -79,7 +79,7 @@ export interface ToolCallHookResult {
   /** The CC-shaped input after all `updatedInput` merges (already chained across hooks). */
   finalInput: Record<string, unknown>;
   mutated: boolean;
-  /** A spawn error/timeout occurred — PreToolUse upgrades this to fail-closed for write/shell. */
+  /** A spawn error/timeout occurred — PreToolUse upgrades this to fail-closed for write/shell, extension and non-read-only MCP tools. */
   anyFailed: boolean;
   systemMessages: string[];
 }

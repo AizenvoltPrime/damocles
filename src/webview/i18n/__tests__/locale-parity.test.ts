@@ -87,8 +87,8 @@ describe('shell locale parity', () => {
   it('keeps every placeholder and translates every string that has words', () => {
     const placeholders = (value: string): string[] => (value.match(/{[a-zA-Z]+}/g) ?? []).sort();
     const mismatched = [...SHELL_EN].filter(([key, value]) => String(placeholders(value)) !== String(placeholders(SHELL_EL.get(key) ?? '')));
-    // Only a pure placeholder pattern such as "{title}, {project}", or Greek's loanwords «agent» and «token», may read the same in both.
-    const untranslated = [...SHELL_EN].filter(([key, value]) => SHELL_EL.get(key) === value && /[a-zA-Z]{2,}/.test(value.replace(/{[a-zA-Z]+}|\b(sub)?agents?\b|\btokens?\b/gi, '')));
+    // Only a pure placeholder pattern such as "{title}, {project}", Greek's loanwords «agent» and «token», or the byte units Greek writes as English does (KB, MB, GB), may read the same in both.
+    const untranslated = [...SHELL_EN].filter(([key, value]) => SHELL_EL.get(key) === value && /[a-zA-Z]{2,}/.test(value.replace(/{[a-zA-Z]+}|\b(sub)?agents?\b|\btokens?\b|\b[KMG]B\b/gi, '')));
 
     expect({ mismatched, untranslated }).toEqual({ mismatched: [], untranslated: [] });
   });

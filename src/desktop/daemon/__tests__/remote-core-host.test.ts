@@ -4,7 +4,8 @@ import { INVALID } from '../../core-protocol/schema';
 import type { CoreAttach, CoreState } from '../control-messages';
 import type { DaemonState } from '../daemon-state';
 import type { ForkedChild } from '../process-starts';
-import { createRemoteCoreHost, MAX_DETACHED_LANGUAGES, WORKER_BUNDLES } from '../remote-core-host';
+import { KILL_GRACE_MS } from '../lock-timing';
+import { CLOSE_TIMEOUT_MS, createRemoteCoreHost, MAX_DETACHED_LANGUAGES, WORKER_BUNDLES } from '../remote-core-host';
 import { SERVER_BUNDLES } from '../../../../esbuild.config.ts';
 import { createRunRegistry } from '../run-registry';
 import { runPaths } from '../token';
@@ -15,30 +16,51 @@ interface FakeCore {
   // the actor of the context it was forked in, which its channel keeps
   readonly actor: string | undefined;
   exit(code: number): void;
+  // a message from core to the daemon
+  send(message: unknown): void;
   readonly killed: boolean;
+  // kill and forceKill, in the order the host sent them
+  readonly signals: string[];
 }
 
-function setUp(sockets: { agentFolder?: string; relayHandle?: string; relayNonces?: string[] } = {}, clientPolicyChanged: () => void = () => undefined) {
+// exitsOnKill false: a core whose kill goes unheeded (a blocked event loop under SIGTERM); answers: it answers core.shutdown
+interface FakeCoreBehaviour {
+  readonly exitsOnKill?: boolean;
+  readonly answers?: boolean;
+}
+
+function setUp(sockets: { agentFolder?: string; relayHandle?: string; relayNonces?: string[] } = {}, clientPolicyChanged: () => void = () => undefined, behaviour: FakeCoreBehaviour = {}) {
   const cores: FakeCore[] = [];
   let nextPid = 100;
   const fork = (): ForkedChild => {
     const exits: Array<(exit: { code: number; signal: string | null; error: string | null }) => void> = [];
+    const receivers: Array<(message: unknown) => void> = [];
     const core: FakeCore & { killed: boolean } = {
       pid: nextPid++,
       sent: [],
       actor: processActor.current(),
       killed: false,
+      signals: [],
       exit: (code) => { for (const listener of exits) listener({ code, signal: null, error: null }); },
+      send: (message) => { for (const listener of receivers) listener(message); },
     };
     cores.push(core);
     return {
       pid: core.pid,
-      postMessage: (message) => core.sent.push(message),
-      onMessage: () => undefined,
+      postMessage: (message) => {
+        core.sent.push(message);
+        const envelope = message as { kind?: string; id?: number; method?: string };
+        if (behaviour.answers === true && envelope.kind === 'request' && envelope.method === 'core.shutdown') core.send({ kind: 'response', id: envelope.id, ok: true, result: undefined });
+      },
+      onMessage: (listener) => { receivers.push(listener); },
       onExit: (listener) => { exits.push(listener); },
       kill: () => {
         core.killed = true;
-        core.exit(1);
+        core.signals.push('kill');
+        if (behaviour.exitsOnKill !== false) core.exit(1);
+      },
+      forceKill: () => {
+        core.signals.push('forceKill');
       },
     };
   };
@@ -192,6 +214,16 @@ describe('remote core host', () => {
     expect(host.state()).toMatchObject({ phase: 'starting', pid: cores[2]!.pid });
   });
 
+  it('hands the leases of a core killed before it answered core.shutdown to the core a restart forks', async () => {
+    const { host, cores } = setUp();
+    connection(host).core.attach(attach(1));
+    host.restart();
+    // core.shutdown gets no answer from the fake, so the close limit passes and the old core is killed
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(cores).toHaveLength(2);
+    expect((parseCoreInit(cores[1]!.sent[0]) as CoreInit).endedCores.map((ended) => ended.pid)).toEqual([100]);
+  });
+
   it('forks core outside the actor of the client whose request restarted it', async () => {
     const { host, cores } = setUp();
     connection(host).core.attach(attach(1));
@@ -234,6 +266,107 @@ describe('remote core host', () => {
     const next = parseCoreInit(cores[1]!.sent[0]) as CoreInit;
     expect(next.remote?.agentFolder).toBe('/tmp/damocles-agent2');
     expect(next.paths.askpass.credentialRelay).toMatchObject({ handle: '/tmp/damocles-relay2/askpass.sock', relayNonces: [first, second] });
+  });
+});
+
+describe('stopping and reaping core', () => {
+  const worktrees = (version: number, worktreeId: string): unknown => ({ kind: 'mirror', topic: 'worktrees', version, patch: { records: [{ worktreeId }] } });
+
+  it('stops a core that never exits once the close limit passes, then forces it only after KILL_GRACE_MS, and reaps it only at its exit', async () => {
+    const { host, cores } = setUp({}, undefined, { exitsOnKill: false });
+    connection(host).core.attach(attach(1));
+    let stopped = false;
+    void host.shutdown().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS - 1);
+    expect([stopped, cores[0]!.signals]).toEqual([false, []]);
+    await vi.advanceTimersByTimeAsync(1);
+    // stopped: killed and its channel closed, though its process runs on
+    expect([stopped, cores[0]!.signals]).toEqual([true, ['kill']]);
+    let reaped = false;
+    void host.reaped().then(() => { reaped = true; });
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS - 1);
+    expect(cores[0]!.signals).toEqual(['kill']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([reaped, cores[0]!.signals]).toEqual([false, ['kill', 'forceKill']]);
+    cores[0]!.exit(137);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reaped).toBe(true);
+  });
+
+  it('serves what core sends until it stops, and nothing it sends after', async () => {
+    const { host, cores } = setUp({}, undefined, { exitsOnKill: false });
+    connection(host).core.attach(attach(1));
+    host.restart();
+    cores[0]!.send(worktrees(1, 'before-stop'));
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+    expect(cores[0]!.signals).toEqual(['kill']);
+    cores[0]!.send(worktrees(2, 'after-stop'));
+    cores[0]!.exit(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((parseCoreInit(cores[1]!.sent[0]) as CoreInit).worktreeRecords).toEqual([{ worktreeId: 'before-stop' }]);
+  });
+
+  it('forks the next core of a restart only once the old one exited, handing it the leases of a core that never answered', async () => {
+    const { host, cores } = setUp({}, undefined, { exitsOnKill: false });
+    connection(host).core.attach(attach(1));
+    host.restart();
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS + KILL_GRACE_MS);
+    expect(cores[0]!.signals).toEqual(['kill', 'forceKill']);
+    // a second restart while the first waits joins it
+    host.restart();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cores).toHaveLength(1);
+    cores[0]!.exit(137);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cores).toHaveLength(2);
+    expect((parseCoreInit(cores[1]!.sent[0]) as CoreInit).endedCores.map((ended) => ended.pid)).toEqual([100]);
+    expect(host.state()).toMatchObject({ phase: 'starting', pid: 101 });
+  });
+
+  it('hands no lease to the next core when the old one answered core.shutdown', async () => {
+    const { host, cores } = setUp({}, undefined, { answers: true });
+    connection(host).core.attach(attach(1));
+    host.restart();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cores).toHaveLength(2);
+    expect((parseCoreInit(cores[1]!.sent[0]) as CoreInit).endedCores).toEqual([]);
+  });
+
+  it('serves nothing more of a core that broke the protocol, forces it after KILL_GRACE_MS, and starts one core once it exited', async () => {
+    const { host, cores } = setUp({}, undefined, { exitsOnKill: false });
+    connection(host).core.attach(attach(1));
+    // a mirror version out of order is a violation
+    cores[0]!.send(worktrees(2, 'out-of-order'));
+    expect(cores[0]!.signals).toEqual(['kill']);
+    cores[0]!.send(worktrees(1, 'after-violation'));
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS - 1);
+    expect(cores[0]!.signals).toEqual(['kill']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cores[0]!.signals).toEqual(['kill', 'forceKill']);
+    // a restart meanwhile waits for its exit too
+    host.restart();
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS + KILL_GRACE_MS);
+    expect(cores).toHaveLength(1);
+    cores[0]!.exit(137);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cores).toHaveLength(2);
+    const init = parseCoreInit(cores[1]!.sent[0]) as CoreInit;
+    expect([init.worktreeRecords, init.endedCores.map((ended) => ended.pid)]).toEqual([[], [100]]);
+  });
+
+  it('forces a core it killed without core.shutdown only after KILL_GRACE_MS, and settles once it exited', async () => {
+    const { host, cores } = setUp({}, undefined, { exitsOnKill: false });
+    connection(host).core.attach(attach(1));
+    let killed = false;
+    void host.kill().then(() => { killed = true; });
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS - 1);
+    expect(cores[0]!.signals).toEqual(['kill']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([killed, cores[0]!.signals]).toEqual([false, ['kill', 'forceKill']]);
+    expect(JSON.stringify(cores[0]!.sent)).not.toContain('core.shutdown');
+    cores[0]!.exit(137);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(killed).toBe(true);
   });
 });
 

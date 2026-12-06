@@ -32,6 +32,9 @@ import { FEATURES } from '../../../remote/protocol-version';
 import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
 import { THEMES_FEATURE } from '../../../shared/themes/relay';
 import { WINDOWS_LINKS_FEATURE } from '../../../shared/windows-links';
+import { USER_FORGE_PAGE_FEATURE } from '../../../shared/forge/tools';
+import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE } from '../../../shared/types/artifacts';
+import { ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACTS_CHECK_FEATURE, ARTIFACTS_STATE_SNAPSHOT_FEATURE } from '../../../shared/artifact-check';
 import { systemTheme } from '../../../shared/themes/system-theme';
 import { DEFAULT_RENDER_MEDIA, DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_RENDER_CLIENT_ABSENT, DESIGN_RENDER_PREDATES } from '../../../shared/design-render';
 
@@ -731,6 +734,73 @@ describe('core routes', () => {
     expect(CORE_REQUEST_ROUTES['design.render']).toMatchObject({ to: 'workClient', needs: 'design.render' });
   });
 
+  it('sends an artifact check\'s and render\'s saved state only to an app that lists the snapshot feature, and the request without it to an older one', async () => {
+    const h = setUp();
+    h.core.serve('chats.restore', () => undefined);
+    const state = [['rows', '["a"]']] as const;
+    const check = { panelId: 'panel-1', artifactId: '0190a0b1-0000-7000-8000-000000000701.board', state };
+    const render = { ...check, width: 390, media: DEFAULT_RENDER_MEDIA, maxSide: 1568, quality: 80 };
+    const seen: unknown[] = [];
+    const serve = async (client: ReturnType<typeof h.client>): Promise<void> => {
+      client.main.serve('artifacts.check', (params) => {
+        seen.push(params);
+        return { errors: [], violations: [] };
+      });
+      client.main.serve('artifacts.render', (params) => {
+        seen.push(params);
+        return { image: new Uint8Array([0xff, 0xd8]), cssWidth: 390, cssHeight: 900, contentHeight: 900 };
+      });
+      await client.main.request('chats.restore', { viewId: 'view-1' });
+    };
+    const older = h.client('c-old', { features: [ARTIFACTS_CHECK_FEATURE] });
+    await serve(older);
+    h.core.publish('chats', { panelId: 'panel-1', entry: entry('panel-1', 'view-1') });
+    await h.core.request('artifacts.check', check);
+    await h.core.request('artifacts.render', render);
+    const { state: _state, ...unsent } = render;
+    expect(seen).toEqual([{ panelId: check.panelId, artifactId: check.artifactId }, unsent]);
+    older.detach();
+    seen.length = 0;
+    await serve(h.client('c1', { features: [ARTIFACTS_CHECK_FEATURE, ARTIFACTS_STATE_SNAPSHOT_FEATURE] }));
+    await h.core.request('artifacts.check', check);
+    await h.core.request('artifacts.render', render);
+    expect(seen).toEqual([check, render]);
+  });
+
+  it('sends an artifact check or render only to an app showing its chat, refusing with the absent text while none does', async () => {
+    const h = setUp();
+    h.core.serve('chats.restore', () => undefined);
+    const check = { panelId: 'panel-1', artifactId: '0190a0b1-0000-7000-8000-000000000701.board' };
+    const render = { ...check, width: 390, media: DEFAULT_RENDER_MEDIA, maxSide: 1568, quality: 80 };
+    const asked: string[] = [];
+    const serve = (client: ReturnType<typeof h.client>, name: string): void => {
+      client.main.serve('artifacts.check', () => {
+        asked.push(name);
+        return { errors: [], violations: [] };
+      });
+      client.main.serve('artifacts.render', () => {
+        asked.push(name);
+        return { image: new Uint8Array([0xff, 0xd8]), cssWidth: 390, cssHeight: 900, contentHeight: 900 };
+      });
+    };
+    const alone = h.client('c-other', { features: [ARTIFACTS_CHECK_FEATURE] });
+    serve(alone, 'c-other');
+    await expect(h.core.request('artifacts.check', check)).rejects.toThrow(ARTIFACT_CHECK_CLIENT_ABSENT);
+    await expect(h.core.request('artifacts.render', render)).rejects.toThrow(ARTIFACT_CHECK_CLIENT_ABSENT);
+    alone.detach();
+    const showing = h.client('c1', { features: [ARTIFACTS_CHECK_FEATURE] });
+    serve(showing, 'c1');
+    await showing.main.request('chats.restore', { viewId: 'view-1' });
+    h.core.publish('chats', { panelId: 'panel-1', entry: entry('panel-1', 'view-1') });
+    // the app attached last, which does not show the chat, is never asked
+    serve(h.client('c-other', { features: [ARTIFACTS_CHECK_FEATURE] }), 'c-other');
+    await h.core.request('artifacts.check', check);
+    await h.core.request('artifacts.render', render);
+    expect(asked).toEqual(['c1', 'c1']);
+    expect(CORE_REQUEST_ROUTES['artifacts.check']).toMatchObject({ to: 'chatClient' });
+    expect(CORE_REQUEST_ROUTES['artifacts.render']).toMatchObject({ to: 'chatClient' });
+  });
+
   it('end the capture of a client when core cancels it, so Stop in the design chat ends a running capture', async () => {
     const h = setUp();
     const client = h.client('c1', { features: RENDER_FEATURES });
@@ -1179,17 +1249,47 @@ describe('core routes', () => {
     expect(late).toEqual([{ state: 'running', pendingKinds: [], pendingPrompts: [], background: false }]);
   });
 
+  it("name a page's access prompt in chat.activity only to a client whose attach listed artifacts.actions", async () => {
+    const h = setUp();
+    h.core.publish('chats', { panelId: 'panel-1', entry: entry('panel-1', 'view-1') });
+    const asking = { state: 'requires_action', pendingKinds: ['artifactAccess'], pendingPrompts: [{ id: 'artifactaccess-1', kind: 'artifactAccess', owner: { kind: 'main' } }], background: false } as const;
+    const seen: Record<string, unknown[]> = { current: [], older: [] };
+    h.client('current', { features: [ARTIFACTS_ACTIONS_FEATURE], before: (main) => main.onEvent('chat.activity', (payload) => seen['current']!.push(payload.activity)) });
+    h.client('older', { features: [], before: (main) => main.onEvent('chat.activity', (payload) => seen['older']!.push(payload.activity)) });
+    await flush();
+    h.core.emit('chat.activity', { panelId: 'panel-1', activity: asking });
+    await flush();
+    expect(seen['current']).toEqual([asking]);
+    expect(seen['older']).toEqual([{ state: 'running', pendingKinds: [], pendingPrompts: [], background: false }]);
+  });
+
+  // an older app's parser refuses a tool access, which would close its connection
+  it("send a page's tool ask only to clients whose attach listed artifacts.liveData, and its tool call to core", async () => {
+    const h = setUp();
+    const seen: Record<string, unknown[]> = { current: [], older: [] };
+    h.client('current', { features: [ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE], before: (main) => main.onEvent('artifacts.toolAccessRequest', (payload) => seen['current']!.push(payload)) });
+    h.client('older', { features: [ARTIFACTS_ACTIONS_FEATURE], before: (main) => main.onEvent('artifacts.toolAccessRequest', (payload) => seen['older']!.push(payload)) });
+    await flush();
+    const ask = { panelId: 'panel-1', artifactId: '0190a0b1-0000-7000-8000-000000000501.chart', promptId: 'artifactaccess-1', callId: 'call-1', access: { kind: 'tool', name: 'ForgeIssues' }, forge: 'github' } as const;
+    h.core.emit('artifacts.toolAccessRequest', ask);
+    await flush();
+    expect(seen['current']).toEqual([ask]);
+    expect(seen['older']).toEqual([]);
+    expect(CORE_EVENT_ROUTES['artifacts.toolAccessRequest']).toEqual({ to: 'allClients', needs: ARTIFACTS_LIVE_DATA_FEATURE });
+    expect(MAIN_REQUEST_ROUTES['artifacts.toolCall']).toBe('core');
+  });
+
   it("publish to core which of the features it reads each client's attach listed, and drop them at its detach", async () => {
     const h = setUp();
     const deltas: unknown[] = [];
     h.core.onMirror('clientFeatures', (patch) => deltas.push(patch));
-    const current = h.client('connection-1', { clientId: 'device-a', features: [THEMES_FEATURE, 'user.forge'] });
+    const current = h.client('connection-1', { clientId: 'device-a', features: [USER_FORGE_PAGE_FEATURE, THEMES_FEATURE, 'user.forge'] });
     h.client('connection-2', { clientId: 'device-b', features: ['user.forge'] });
     await flush();
     current.detach();
     await flush();
     expect(deltas).toEqual([
-      { clientId: 'device-a', value: { features: [THEMES_FEATURE] } },
+      { clientId: 'device-a', value: { features: [THEMES_FEATURE, USER_FORGE_PAGE_FEATURE] } },
       { clientId: 'device-b', value: { features: [] } },
       { clientId: 'device-a' },
     ]);

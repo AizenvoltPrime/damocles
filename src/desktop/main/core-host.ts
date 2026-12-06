@@ -7,7 +7,10 @@ export interface HostedCore {
   isReady(): boolean;
   // its process ended, whether it was ever ready or not; it never runs again
   hasEnded(): boolean;
+  // ends main's side: once it settles nothing the core sends is read or served; its process may still be running
   dispose(): Promise<void>;
+  // settles once dispose settled and the core's process exited, after main recorded the session leases it left; never rejects
+  readonly reaped: Promise<void>;
 }
 
 export interface CoreHostDeps<C extends HostedCore> {
@@ -91,6 +94,8 @@ export class CoreHost<C extends HostedCore> {
   private readonly running = new Map<Promise<void>, Request<C>>();
   // the reopening of the tabs under way outside a reload
   private readonly opening = new Set<Promise<void>>();
+  // settles once every core this host disposed was reaped
+  private reaping: Promise<void> = Promise.resolve();
 
   constructor(deps: CoreHostDeps<C>) {
     this.deps = deps;
@@ -223,11 +228,16 @@ export class CoreHost<C extends HostedCore> {
     this.next?.reject(stoppedForQuit());
   }
 
-  // Waits for a reload in flight, then disposes the core it left; never rejects.
+  // Waits for a reload in flight, then disposes the core it left, without waiting for its exit (reaped); never rejects.
   async dispose(): Promise<void> {
     this.stop();
     await this.reloading?.catch(() => undefined);
     await this.disposeCore();
+  }
+
+  /** Settles once the process of every core this host disposed has exited; never rejects. */
+  reaped(): Promise<void> {
+    return this.reaping;
   }
 
   private setHalted(halted: boolean): void {
@@ -280,6 +290,9 @@ export class CoreHost<C extends HostedCore> {
         if (!this.stopped) this.deps.retainTabStates(false);
       }
       if (this.stopped) return;
+      // a core killed before it answered still holds its session leases until its process exits
+      await Promise.race([this.reaping, this.stopping]);
+      if (this.stopped) return;
       this.reloadStarted = true;
       const core = this.start();
       // the quit disposes a core that is not ready yet instead of waiting for it
@@ -302,6 +315,7 @@ export class CoreHost<C extends HostedCore> {
     const core = this.core;
     this.core = undefined;
     if (!core) return;
+    this.reaping = Promise.all([this.reaping, core.reaped]).then(() => undefined);
     try {
       await core.dispose();
     } catch (err) {

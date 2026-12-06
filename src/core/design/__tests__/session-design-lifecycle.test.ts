@@ -10,7 +10,7 @@ import { DecisionRefusedError, DESIGN_CONTINUES_ELSEWHERE, recordDesignDecision,
 import { cleanJudge } from './decision-kit';
 import { clearDesigns, designHarness, fakeSession, stampDesignVersion, type FakeDesignSession } from './design-harness';
 
-const DESIGN = 'contacts-7a7a7a7a';
+const DESIGN = 'contacts-7a7a7a7a.design';
 const FOLDER = designFolderOf(DESIGN);
 const STATE = (): string => designStateDirOf(DESIGN);
 const role = { id: 'role', type: 'custom', customType: 'damocles.design', data: { v: 1, designId: DESIGN, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' } };

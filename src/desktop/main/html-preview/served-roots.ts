@@ -34,8 +34,8 @@ export interface ServedRootsDeps {
   // NotConnectedError while its host is away
   readonly files: (rootKey: string) => Pick<WorkspaceFileSystem, 'readFileRange' | 'confineExisting'>;
   readonly isTrusted: (project: Project) => boolean;
-  // this computer's folder of a design, the displayRoot of a local design grant
-  readonly localDesignFolder: (designId: string) => string;
+  // this computer's folder of a design, the displayRoot of a local design grant; undefined for an id that names no folder
+  readonly localDesignFolder: (designId: string) => string | undefined;
   // design.read on the authority's own core, which reads only a design one of its chats holds
   readonly designRead: (authority: string, designId: string, relPath: string) => Promise<DesignPreviewFile | 'tooLarge' | undefined>;
   // "Open this preview from Damocles.", in main's language

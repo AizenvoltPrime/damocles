@@ -9,6 +9,7 @@ import type { CoreInit } from '../../core-protocol/messages';
 import type { HostStarters } from '../../workspace/host-starters';
 import type { CoreAttach } from '../control-messages';
 import type { ForkedChild } from '../process-starts';
+import { daemonTokenFiles } from '../../../core/server-folder';
 import { checkSocketFolder, createSocketFolder, readPidFile, socketFolderBase } from '../token';
 import { startInProcessDaemon } from './in-process-daemon';
 import { connectClient } from './test-client';
@@ -133,6 +134,7 @@ describe.skipIf(process.platform === 'win32')('the socket folder', () => {
       onMessage: () => undefined,
       onExit: (listener) => { exited = listener; },
       kill: () => exited({ code: 1, signal: null, error: null }),
+      forceKill: () => undefined,
     });
     const agents = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-agent-'));
     const agentSock = path.join(agents, 'agent.1');
@@ -166,6 +168,25 @@ describe.skipIf(process.platform === 'win32')('the socket folder', () => {
       await daemon.shutdown();
       await new Promise<void>((resolve) => agent.close(() => resolve()));
       fs.rmSync(agents, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('names the token in the socket folder the endpoint binds again in to the control-file registry from the pid file alone', async () => {
+    const daemon = await startInProcessDaemon({ starters: NO_HOSTS, touchIntervalMs: 20 });
+    try {
+      const first = (await readPidFile(daemon.paths.pidFile))!.socketFolder!;
+      expect(await daemonTokenFiles(os.homedir())).toContain(path.join(first, 'token'));
+      fs.rmSync(first, { recursive: true });
+      await vi.waitFor(async () => {
+        const moved = (await readPidFile(daemon.paths.pidFile))?.socketFolder;
+        expect(moved).toBeDefined();
+        expect(moved).not.toBe(first);
+        const tokens = await daemonTokenFiles(os.homedir());
+        expect(tokens).toContain(path.join(moved!, 'token'));
+        expect(tokens).not.toContain(path.join(first, 'token'));
+      }, { timeout: 5000 });
+    } finally {
+      await daemon.shutdown();
     }
   }, 20_000);
 });

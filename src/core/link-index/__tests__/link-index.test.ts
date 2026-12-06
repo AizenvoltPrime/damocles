@@ -14,6 +14,8 @@ const closed = vi.hoisted(() => new Set<string>());
 const listings = vi.hoisted(() => ({ below: undefined as string | undefined, count: 0, onList: undefined as (() => void) | undefined, inFlight: 0, most: 0 }));
 /** Folders whose real path is never answered while named here. */
 const hanging = vi.hoisted(() => new Set<string>());
+/** Folders whose real path is answered only after 100 ms while named here. */
+const slowed = vi.hoisted(() => new Set<string>());
 /** Links a listing shows besides what the folder holds, by folder, each with the text its readlink answers. */
 const extra = vi.hoisted(() => new Map<string, Map<string, string>>());
 
@@ -42,7 +44,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const text = extra.get(path.dirname(String(p)))?.get(path.basename(String(p)));
       return text !== undefined ? Promise.resolve(text) : actual.readlink(p);
     }) as typeof actual.readlink,
-    realpath: ((p: string) => (hanging.has(String(p)) ? new Promise(() => undefined) : actual.realpath(p))) as typeof actual.realpath,
+    realpath: ((p: string) => {
+      if (hanging.has(String(p))) return new Promise(() => undefined);
+      if (slowed.has(String(p))) return new Promise((resolve) => setTimeout(resolve, 100)).then(() => actual.realpath(p));
+      return actual.realpath(p);
+    }) as typeof actual.realpath,
   };
 });
 
@@ -498,6 +504,33 @@ describe('LinkIndex', () => {
     expect(await targetsOf(index, project)).toEqual([]);
     await index.checkRoots();
     expect(index.linksNow(project)).toBeUndefined();
+  });
+
+  it('walks a tracked folder found replaced only once its new watch is open, so the walk enters each folder for it', async () => {
+    const parent = tmp('dam-li-parent-');
+    const project = path.join(parent, 'project');
+    fs.mkdirSync(path.join(project, 'sub'), { recursive: true });
+    const entered: string[][] = [];
+    const watchers: TreeWatcherFactory = {
+      watchTree: () => {
+        const into: string[] = [];
+        entered.push(into);
+        return { ready: Promise.resolve(), enter: (folder) => into.push(folder), dispose: () => undefined };
+      },
+    };
+    const index = new LinkIndex({ watchers, log: quietLog });
+    index.track(project);
+    await index.links(project, budget());
+    fs.rmSync(project, { recursive: true });
+    fs.mkdirSync(path.join(project, 'sub'), { recursive: true });
+    slowed.add(project);
+    try {
+      await index.links(project, budget());
+    } finally {
+      slowed.clear();
+    }
+    expect(entered.length).toBe(2);
+    expect(entered[1]).toContain(path.join(project, 'sub'));
   });
 
   it('walks a folder closed when walked once a change is reported there, as inotify reports its mode changed', async () => {

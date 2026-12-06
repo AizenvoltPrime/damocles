@@ -584,6 +584,13 @@ describe("a daemon's core reaches this computer's GitHub and GitLab accounts onl
     expect(asked['client-1']).not.toHaveBeenCalled();
   });
 
+  it("a page's read reaches the client marked as a page's", async () => {
+    const { core, asked } = forgeClients();
+    await core.request('user.forge.tool', { clientId: 'client-1', ...REQUEST, page: true });
+    await core.request('user.forge.describe', { clientId: 'client-1', approval: false, ...REQUEST, page: true });
+    expect(asked['client-1'].mock.calls).toEqual([['tool', { clientId: 'client-1', ...REQUEST, page: true }], ['describe', { clientId: 'client-1', approval: false, ...REQUEST, page: true }]]);
+  });
+
   it("the view id reaches the client in its own numbering, for a client that joined the view under another id", async () => {
     const { core, asked, mains } = forgeClients();
     const [first, second] = [mains[0]!, mains[1]!];

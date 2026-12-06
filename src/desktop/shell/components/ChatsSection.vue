@@ -13,6 +13,7 @@ import SidebarSection from './SidebarSection.vue';
 import { TOOLBAR_BUTTON } from './sidebar-section';
 import ChatRow from './ChatRow.vue';
 import { finishActionOf, finishMenuItems } from '../worktree-menu';
+import { visibleText } from '@shared/visible-text';
 
 const props = defineProps<{
   api: DamoclesShellApi;
@@ -239,7 +240,11 @@ async function pickTag(chat: ShellChat, anchor: OverlayRect): Promise<void> {
   if (answer.kind === 'tagPicker' && answer.tag !== (chat.tag ?? null)) await props.api.tagChat(chat.id, answer.tag);
 }
 
+// The chat's own artifacts, asked first: with none, or a core that keeps no gallery, the confirmation has no checkbox.
 async function confirmDelete(chat: ShellChat): Promise<void> {
+  // a failed count drops only the checkbox, never the delete
+  const artifacts = await props.api.chatArtifacts(chat.id).catch(() => undefined);
+  const count = artifacts?.count ?? 0;
   const answer = await props.api.requestOverlay({
     kind: 'confirm',
     title: t('chats.deleteTitle'),
@@ -251,9 +256,24 @@ async function confirmDelete(chat: ShellChat): Promise<void> {
     confirmLabel: t('chats.deleteConfirm'),
     cancelLabel: t('chats.cancel'),
     danger: true,
+    ...(artifacts && count > 0
+      ? {
+          option: {
+            label: t('chats.deleteArtifactsOption', { n: count }, count),
+            checkedConfirmLabel: t('chats.deleteArtifactsConfirm', { n: count }, count),
+            lines: artifacts.titles.map((title) => visibleText(title)),
+            uncheckedNote: t('chats.deleteArtifactsNote', count),
+          },
+        }
+      : {}),
   });
-  if (answer.kind === 'confirm' && answer.confirmed) await props.api.deleteChat(chat.id);
+  if (answer.kind !== 'confirm' || !answer.confirmed) return;
+  if (answer.checked) await props.api.deleteChat(chat.id, true);
+  else await props.api.deleteChat(chat.id);
 }
+
+// The chat whose menu is open, so its row keeps the Actions button shown and expanded.
+const menuChatId = ref<string | undefined>();
 
 async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Element | null): Promise<void> {
   activeId.value = chat.id;
@@ -279,6 +299,9 @@ async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Elemen
   const finish: OverlayMenuItem[] = worktreeItems.length > 0
     ? [{ kind: 'submenu', id: 'submenu:worktree', label: t('worktree.submenu'), icon: 'folder-tree', items: tidyMenu(worktreeItems) }, { kind: 'separator' }]
     : [];
+  // A design chat exports once it has a finished version.
+  const exportsDesign = chat.design?.finishedVersion !== undefined;
+  menuChatId.value = chat.id;
   const answer = await props.api.requestOverlay({
     kind: 'menu',
     label: t('chats.menuLabel', { title: chat.title || t('chats.newChat') }),
@@ -288,8 +311,11 @@ async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Elemen
       { kind: 'separator' },
       ...finish,
       ...edits,
+      ...(exportsDesign ? [{ kind: 'item', id: 'exportDesign', label: t('chats.exportDesign'), icon: 'arrow-up-from-line' } as const, { kind: 'separator' } as const] : []),
       ...(offers(chat, 'delete') ? [{ kind: 'item', id: 'delete', label: t('chats.delete'), icon: 'trash-2', danger: true } as const] : []),
     ]),
+  }).finally(() => {
+    if (menuChatId.value === chat.id) menuChatId.value = undefined;
   });
   if (answer.kind !== 'menu') return;
   if (answer.itemId === NEW_IN_WORKTREE) {
@@ -305,6 +331,7 @@ async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Elemen
   else if (answer.itemId === 'rename') startRename(chat);
   else if (answer.itemId === 'tag') await pickTag(chat, rectOf(rowElement));
   else if (answer.itemId === 'removeTag') await props.api.tagChat(chat.id, null);
+  else if (answer.itemId === 'exportDesign') await props.api.exportDesign(chat.id);
   else if (answer.itemId === 'delete') await confirmDelete(chat);
 }
 
@@ -324,6 +351,10 @@ const rowElement = (chat: ShellChat): Element | null => containerProps.ref.value
 
 function onRowMenu(chat: ShellChat, event: MouseEvent): void {
   void openMenu(chat, { x: Math.max(0, event.clientX), y: Math.max(0, event.clientY), width: 0, height: 0 }, event.currentTarget as Element | null);
+}
+
+function onRowActions(chat: ShellChat, button: HTMLElement): void {
+  void openMenu(chat, rectOf(button), rowElement(chat));
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -702,11 +733,13 @@ defineExpose({
             :active="index === activeIndex"
             :renaming="row.chat.id === renamingId"
             :opens-here="canOpenHere(row.chat)"
+            :menu-open="row.chat.id === menuChatId"
             :class="arrived.has(row.chat.id) ? 'd-row-arrive' : ''"
             @animationend.self="settled(row.chat.id)"
             @select="select(row.chat)"
             @new-here="newChatHere(row.chat)"
             @menu="onRowMenu(row.chat, $event)"
+            @actions="onRowActions(row.chat, $event)"
             @rename="startRename(row.chat)"
             @tag="pickTag(row.chat, rectOf(rowElement(row.chat)))"
             @delete="confirmDelete(row.chat)"

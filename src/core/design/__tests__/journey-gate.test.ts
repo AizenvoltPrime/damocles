@@ -35,7 +35,7 @@ vi.mock('../render-inputs', async (importOriginal) => {
   };
 });
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const FIXTURES = path.join(__dirname, 'fixtures');
 const STEPS = contacts.steps as JourneyStep[];
@@ -101,6 +101,7 @@ function deps(options: { ruleSet?: 'full' | 'reduced'; fidelity?: string; render
     openPreview: async () => ({ opened: true as const }),
     webToolsEnabled: () => true,
     webHostFilter: async () => () => false,
+    importArtifactAsset: () => Promise.reject(new Error('a design chat imports no artifact asset')),
   } as DesignChatToolDeps & { offerResult: ReturnType<typeof vi.fn> };
 }
 

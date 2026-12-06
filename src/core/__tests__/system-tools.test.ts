@@ -16,10 +16,10 @@ import {
   resolveSshKeygenExecutable,
   windowsExplorer,
   windowsPowerShell,
-  windowsSystemDirectory,
   windowsSystemTool,
   type SshVersionReader,
 } from '../system-tools';
+import { windowsSystemDirectory } from '../executable-path';
 
 const SRC = path.join(__dirname, '..', '..');
 const GIT_FOR_WINDOWS_SSH = path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'ssh.exe');

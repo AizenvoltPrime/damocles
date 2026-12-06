@@ -1,25 +1,34 @@
 // A chat session's design facts (PD-23): its role or its own link, both read from its branch, the delivery of what the state
 // folder owes it (PD-27), and `designState`, whose one publisher this is (`PiSession.publishDesignState`).
+import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { AgentSession, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { Disposable } from '../../platform/disposable';
 import type { Platform } from '../../platform/platform';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
-import { SCREEN_FILE } from '../../shared/design-paths';
+import { OWN_DESIGN_NAME, SCREEN_FILE } from '../../shared/design-paths';
 import { MAX_CHANGED_PATHS } from '../../shared/design-render';
-import { designChatName, type DesignChatStateView, type DesignLinkStateView, type DesignPreviewImage, type DesignVersionChoice, type FinishDesignDelivery, type TweaksDeclaration } from '../../shared/types/design';
+import { designChatName, type DesignChatStateView, type DesignLinkStateView, type DesignPreviewImage, type DesignResultDecision, type DesignVersionChoice, type FinishDesignDelivery, type TweaksDeclaration } from '../../shared/types/design';
+import { MAX_BUNDLE_FILE_NAME_CHARS, type DesignBundleSummary, type DesignImportCommit, type DesignImportSummary, type DesignVersionList } from '../../shared/types/bundles';
+import { importedName, pageFolderId } from '../../shared/page-folder-id';
+import { visibleText } from '../../shared/visible-text';
+import { ArchiveRefusedError } from '../bundles';
+import { commitDesignBundle, designVersionList, exportDesignBundle, readDesignBundle, removeImportedDesign, type DesignBundle } from './design-bundle';
 import { TOOL_ASK_USER_QUESTION, TOOL_DECLARE_TWEAKS, TOOL_EDIT, TOOL_RECORD_DECISION } from '../../shared/tool-names';
 import type { DesignVersionAsk } from '../permission-handler/managers/design-version-manager';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 import { l } from '../l10n';
 import { log } from '../logger';
-import { DAMOCLES_DESIGN_BRIEF, DAMOCLES_DESIGN_ENTRY, DAMOCLES_DESIGN_RESULT, DAMOCLES_DESIGN_VERSION_CHOICE, DAMOCLES_USER_RENAMED_ENTRY } from '../pi-session/session-store/constants';
-import { sessionLeaseBlocker } from '../pi-session/session-store/session-lease';
+import { DAMOCLES_DESIGN_BRIEF, DAMOCLES_DESIGN_DECISION, DAMOCLES_DESIGN_ENTRY, DAMOCLES_DESIGN_LINK_ENTRY, DAMOCLES_DESIGN_RESULT, DAMOCLES_DESIGN_VERSION_CHOICE, DAMOCLES_USER_RENAMED_ENTRY } from '../pi-session/session-store/constants';
+import { sessionLeaseBlocker, writeUnderSessionLease } from '../pi-session/session-store/session-lease';
+import { getPiCodingAgent } from '../pi-session/pi-loader';
 import { PiRuntime, type LiveSessionMutator } from '../pi-session/pi-runtime';
 import { resolveToCwd } from '../pi-session/tools/search-tools';
 import {
   activeConflicts,
   currentDecisions,
+  decisionEntryData,
+  designLinkEntryData,
   decisionsOnBranch,
   decisionView,
   designEntryMessage,
@@ -30,19 +39,22 @@ import {
   approvedVersionAfterLink,
   deliveredResultKey,
   ownDesignLink,
+  ownDesignLinkOf,
+  ownDesignLinks,
   resultAwaitingContinue,
   unansweredVersionPause,
   versionChoiceEntryData,
   versionChoiceMade,
+  type DesignDecisionRecord,
   type DesignLink,
   type DesignRole,
   type DesignVersionPause,
 } from './design-entries';
 import { listDesignFiles, markDesignEdited, readManifest, syncManifestVersion, writeDecisions } from './design-files';
 import { DecisionRefusedError, DESIGN_CONTINUES_ELSEWHERE, type DecisionLedger } from './decisions';
-import { withDesignWrite } from './design-writes';
+import { withFolderWrite } from '../page-folders';
 import { designFolderOf, designStateDirOf } from './design-paths';
-import { changesBetween, claimDesignLink, readDesignLink, readLatestVersion, type DesignVersionRecord } from './design-state';
+import { changesBetween, changesFromPrevious, claimDesignLink, readDesignLink, readLatestVersion, type DesignVersionRecord } from './design-state';
 import { designBriefMessage, designResultMessage, designVersionInstruction, owedBriefs, owedDesignResults, type DesignCustomMessage } from './delivery';
 import { askedQuestions, designPreviewPathOf, DesignPreviewImages } from './question-previews';
 import { journeyOnBranch } from './journey';
@@ -53,6 +65,50 @@ import type { DesignSeed, DesignPanels, SessionShown } from './tools/start-desig
 import type { DesignPromptInputs } from '../pi-session/agent-start';
 
 export const DESIGN_ENABLED_SETTING = 'damocles.design.enabled';
+
+/** What an import's summary read, kept until its commit. */
+export interface PreparedDesignImport {
+  readonly kind: 'design';
+  readonly chatId: string;
+  readonly name: string;
+  readonly file: string;
+  readonly bundle: DesignBundle;
+}
+
+/**
+ * Stores an imported design's chat as a session file holding its role, its decisions (D99) and its name, written under its lease
+ * before any panel opens it: pi writes a session file only once it holds a message, and an imported design chat starts with none
+ * and no run, so it would otherwise not outlive the process.
+ */
+async function writeImportedDesignChat(sessionDir: string, cwd: string, role: DesignRole, decisions: readonly DesignDecisionRecord[]): Promise<{ readonly sessionId: string; readonly file: string }> {
+  const pi = getPiCodingAgent();
+  if (!pi) throw new Error('pi is not loaded, so the imported design chat cannot be stored');
+  const stored = pi.SessionManager.create(cwd, sessionDir);
+  stored.appendCustomEntry(DAMOCLES_DESIGN_ENTRY, designRoleEntryData(role));
+  for (const decision of decisions) stored.appendCustomEntry(DAMOCLES_DESIGN_DECISION, decisionEntryData(decision));
+  stored.appendSessionInfo(designChatName(role.title));
+  stored.appendCustomEntry(DAMOCLES_USER_RENAMED_ENTRY);
+  const sessionId = stored.getSessionId();
+  const file = stored.getSessionFile();
+  if (file === undefined) throw new Error(`The imported design chat ${sessionId} has no session file`);
+  // the lines pi itself writes when it first persists a session: its header, then each entry
+  const text = [stored.getHeader(), ...stored.getEntries()].map((entry) => `${JSON.stringify(entry)}\n`).join('');
+  const refused = await writeUnderSessionLease(sessionId, () => fs.writeFile(file, text, { flag: 'wx' }));
+  if (refused) throw new Error(`The imported design chat ${sessionId} could not be stored (${refused.kind})`);
+  return { sessionId, file };
+}
+
+/**
+ * An imported design's current decision as its design chat records it (D99), its source the import; one the exported version
+ * lists as approved unchecked stays unchecked, so DesignCheck warns and FinishDesign checks it again.
+ */
+function importedDecision(decision: DesignResultDecision, unchecked: boolean): DesignDecisionRecord {
+  return {
+    v: 1, id: decision.id, title: decision.title, chosen: decision.chosen, rejected: [], source: { kind: 'brief', ref: 'import' }, files: [],
+    ...(decision.replaces?.length ? { replaces: [...decision.replaces] } : {}),
+    ...(unchecked ? { conflictCheck: 'unchecked' as const } : {}),
+  };
+}
 
 /** How a live session can take a delivery now. */
 export type DeliveryState = 'idle' | 'streaming' | 'gone';
@@ -107,9 +163,9 @@ export class SessionDesign implements Disposable {
   // Per design id, the chats of this process holding it (its role or own link); the last one to let go closes its served URL.
   private static readonly holders = new Map<string, Set<SessionDesign>>();
   private readonly deps: SessionDesignDeps;
-  private held: string | undefined;
+  private held: ReadonlySet<string> = new Set();
   private reconciling: Promise<void> = Promise.resolve();
-  private watchers: { key: string; disposables: Disposable[] } | undefined;
+  private readonly watchers = new Map<string, Disposable[]>();
   private publishRun = 0;
   // The design entries of the bound conversation already on screen: the history replay's and those posted live.
   private postedEntries = new Set<string>();
@@ -184,10 +240,21 @@ export class SessionDesign implements Disposable {
     return next;
   }
 
-  /** The parent's own link, read from its branch; a fork's inherited link is inert. */
+  /** The parent's own design's link (`<chat>.design`), read from its branch; a fork's inherited link is inert. */
   ownLink(): DesignLink | undefined {
     const session = this.deps.session();
     return session ? ownDesignLink(session.sessionManager.getBranch(), session.sessionId) : undefined;
+  }
+
+  /** Every design the parent linked itself, its own design and its imports, read from its branch. */
+  ownLinks(): DesignLink[] {
+    const session = this.deps.session();
+    return session ? ownDesignLinks(session.sessionManager.getBranch(), session.sessionId) : [];
+  }
+
+  /** The parent's own link of design `designId`, one of `ownLinks`. */
+  ownLinkOf(designId: string): DesignLink | undefined {
+    return this.ownLinks().find((link) => link.designId === designId);
   }
 
   /** The rule set of the design chat whose branch is `branch`, or that this chat is seeded as; undefined for any other chat. */
@@ -259,7 +326,7 @@ export class SessionDesign implements Disposable {
     const role = this.role();
     if (!role) return restore();
     await this.folderWrites;
-    return withDesignWrite(role.folder, restore);
+    return withFolderWrite(role.folder, restore);
   }
 
   /**
@@ -282,8 +349,9 @@ export class SessionDesign implements Disposable {
   promptInputs(): DesignPromptInputs {
     const role = this.role();
     if (role) return { design: { folder: role.folder, ruleSet: designRuleSetById(role.ruleSet) } };
-    const link = this.ownLink();
-    return link ? { designLink: { folder: link.folder } } : {};
+    const own = this.ownLink();
+    const imported = this.ownLinks().filter((link) => link.designId !== own?.designId).map((link) => link.folder);
+    return own || imported.length > 0 ? { designLinks: { ...(own ? { own: own.folder } : {}), imported } } : {};
   }
 
   /**
@@ -387,7 +455,7 @@ export class SessionDesign implements Disposable {
       if (!(await preview.open(panelId, designId, relPath))) return { refused: l('Open the design chat to preview {0}.', relPath) };
       return { opened: true };
     }
-    if (this.ownLink()?.designId !== designId) return { refused: l('Could not preview {0}.', relPath) };
+    if (!this.ownLinkOf(designId)) return { refused: l('Could not preview {0}.', relPath) };
     const notOpen: DesignPreviewOpening = { refused: l('Open the design chat to preview {0}.', relPath) };
     const current = (await readDesignLink(designStateDirOf(designId)))?.designSessionId;
     if (!current) return notOpen;
@@ -536,24 +604,28 @@ export class SessionDesign implements Disposable {
    * holds any more. Runs wherever the held design can change (a bind, a publish), so StartDesign's new link is watched at once.
    */
   private syncHold(): void {
-    const next = this.disposed ? undefined : (this.role() ?? this.ownLink())?.designId;
-    this.watchStateFolder(next);
+    // a disposed chat holds nothing and reads no branch, whose session may be gone
+    const role = this.disposed ? undefined : this.role();
+    const next: ReadonlySet<string> = new Set(this.disposed ? [] : role ? [role.designId] : this.ownLinks().map((link) => link.designId));
+    this.watchStateFolders(next);
     const previous = this.held;
-    if (next === previous) return;
     this.held = next;
-    if (next !== undefined) {
-      const holders = SessionDesign.holders.get(next) ?? new Set<SessionDesign>();
+    for (const designId of next) {
+      if (previous.has(designId)) continue;
+      const holders = SessionDesign.holders.get(designId) ?? new Set<SessionDesign>();
       holders.add(this);
-      SessionDesign.holders.set(next, holders);
+      SessionDesign.holders.set(designId, holders);
       // design.read serves only a held design, so a preview restored before this chat bound reads it now
-      if (holders.size === 1) this.deps.platform.designPreview?.changed(next, []);
+      if (holders.size === 1) this.deps.platform.designPreview?.changed(designId, []);
     }
-    if (previous === undefined) return;
-    const holders = SessionDesign.holders.get(previous);
-    holders?.delete(this);
-    if (holders?.size) return;
-    SessionDesign.holders.delete(previous);
-    this.deps.platform.design?.closeDesign(previous);
+    for (const designId of previous) {
+      if (next.has(designId)) continue;
+      const holders = SessionDesign.holders.get(designId);
+      holders?.delete(this);
+      if (holders?.size) continue;
+      SessionDesign.holders.delete(designId);
+      this.deps.platform.design?.closeDesign(designId);
+    }
   }
 
   /** Stored chat `sessionId`'s current title on one line, cut to MAX_TITLE_CHARS; null while it has none or is not listed. */
@@ -641,13 +713,14 @@ export class SessionDesign implements Disposable {
       // A brief is a request the parent's run made, so the design chat works on it as soon as it lands.
       run = briefs.length > 0 && trigger !== 'prompt';
     } else {
-      const link = ownDesignLink(branch(), session.sessionId);
-      const [result] = await owedDesignResults(branch, link);
-      const pausedFrom = result ? this.pausedFrom(branch(), session.sessionId, result.record.version) : undefined;
-      if (result) messages.push(designResultMessage(result, link!.folder, pausedFrom));
-      // PD-20: a chat that was away gets the card with no run; a live one continues in its current mode (PD-51), unless the version pauses it (PD-29).
-      pauses = pausedFrom !== undefined;
-      run = result !== undefined && !pauses && trigger === 'live';
+      const owed = await owedDesignResults(branch, ownDesignLinks(branch(), session.sessionId));
+      for (const result of owed) {
+        const pausedFrom = this.pausedFrom(branch(), session.sessionId, result.link.designId, result.record.version);
+        messages.push(designResultMessage(result, result.link.folder, pausedFrom));
+        pauses ||= pausedFrom !== undefined;
+      }
+      // PD-20: a chat that was away gets the card with no run; a live one continues in its current mode (PD-51), unless a version pauses it (PD-29).
+      run = owed.length > 0 && !pauses && trigger === 'live';
     }
     if (session !== this.deps.session()) return;
     if (!pauses && this.pausing === session) this.pausing = undefined;
@@ -668,9 +741,9 @@ export class SessionDesign implements Disposable {
     if (!role) this.syncVersionPrompt(session);
   }
 
-  /** The version the latest approval after the own link recorded, when `version` is newer and so pauses the parent (PD-29). */
-  private pausedFrom(branch: readonly unknown[], sessionId: string, version: number): number | undefined {
-    const approved = approvedVersionAfterLink(branch, sessionId);
+  /** The version of design `designId` the latest approval after its link recorded, when `version` is newer and so pauses the parent (PD-29). */
+  private pausedFrom(branch: readonly unknown[], sessionId: string, designId: string, version: number): number | undefined {
+    const approved = approvedVersionAfterLink(branch, sessionId, designId);
     return approved && version > approved.fromVersion ? approved.fromVersion : undefined;
   }
 
@@ -723,8 +796,8 @@ export class SessionDesign implements Disposable {
   private async answerVersion(session: AgentSession, pause: DesignVersionPause, choice: DesignVersionChoice): Promise<void> {
     if (session !== this.deps.session() || this.disposed) return;
     const branch = session.sessionManager.getBranch();
-    const link = ownDesignLink(branch, session.sessionId);
-    if (link?.designId !== pause.designId || versionChoiceMade(branch, pause.designId, pause.toVersion)) return;
+    const link = ownDesignLinkOf(branch, session.sessionId, pause.designId);
+    if (!link || versionChoiceMade(branch, pause.designId, pause.toVersion)) return;
     session.sessionManager.appendCustomEntry(DAMOCLES_DESIGN_VERSION_CHOICE, versionChoiceEntryData(pause, choice));
     if (choice === 'replan') await this.deps.activatePlanMode();
     if (session !== this.deps.session() || this.disposed) return;
@@ -743,38 +816,41 @@ export class SessionDesign implements Disposable {
       if (this.standing().kind !== 'current') return undefined;
       return brief ? designBriefMessage(brief) : undefined;
     }
-    const link = ownDesignLink(branch(), session.sessionId);
-    const [result] = await owedDesignResults(branch, link);
-    if (!result) return undefined;
-    // A version that pauses the parent lets the run settle; its card and prompt land after (PD-29).
-    if (this.pausedFrom(branch(), session.sessionId, result.record.version) !== undefined) {
+    const owed = await owedDesignResults(branch, ownDesignLinks(branch(), session.sessionId));
+    if (owed.length === 0) return undefined;
+    // A version that pauses the parent lets the run settle; every owed card and the prompt land after (PD-29).
+    if (owed.some((result) => this.pausedFrom(branch(), session.sessionId, result.link.designId, result.record.version) !== undefined)) {
       this.pausing = session;
       return undefined;
     }
-    return designResultMessage(result, link!.folder);
+    return designResultMessage(owed[0]!, owed[0]!.link.folder);
   }
 
   /** Every core holding a live linked chat watches its state folder, so a version or brief from another process arrives unasked. */
-  private watchStateFolder(designId: string | undefined): void {
-    if (this.watchers?.key === designId) return;
-    this.unwatch();
-    if (!designId) return;
-    const watcher = this.deps.platform.fileWatchers.watch(designStateDirOf(designId), '**/*.json');
-    const onChange = (): void => {
-      void this.reconcile('live');
-      this.publish();
-    };
-    this.watchers = { key: designId, disposables: [watcher.onDidCreate(onChange), watcher.onDidChange(onChange), watcher] };
+  private watchStateFolders(designIds: ReadonlySet<string>): void {
+    for (const [designId, disposables] of this.watchers) {
+      if (designIds.has(designId)) continue;
+      for (const disposable of disposables) disposable.dispose();
+      this.watchers.delete(designId);
+    }
+    for (const designId of designIds) {
+      if (this.watchers.has(designId)) continue;
+      const watcher = this.deps.platform.fileWatchers.watch(designStateDirOf(designId), '**/*.json');
+      const onChange = (): void => {
+        void this.reconcile('live');
+        this.publish();
+      };
+      this.watchers.set(designId, [watcher.onDidCreate(onChange), watcher.onDidChange(onChange), watcher]);
+    }
   }
 
   private unwatch(): void {
-    for (const disposable of this.watchers?.disposables ?? []) disposable.dispose();
-    this.watchers = undefined;
+    this.watchStateFolders(new Set());
   }
 
-  /** The live mutator's `offerDesignResult`: a version of this parent's design was finished. */
+  /** The live mutator's `offerDesignResult`: a version of one of this parent's designs was finished. */
   offerDesignResult(designId: string): void {
-    if (this.ownLink()?.designId !== designId) return;
+    if (!this.ownLinkOf(designId)) return;
     void this.reconcile('live');
   }
 
@@ -825,8 +901,9 @@ export class SessionDesign implements Disposable {
 
   /** The folder of design `designId` when it is this chat's own (its role, or its own link); never another chat's. */
   folderOf(designId: string): string | undefined {
-    const own = this.role() ?? this.ownLink();
-    return own?.designId === designId ? own.folder : undefined;
+    const role = this.role();
+    if (role) return role.designId === designId ? role.folder : undefined;
+    return this.ownLinkOf(designId)?.folder;
   }
 
   /** The folder of design `designId` when a chat of this process holds it (its role or own link), never any other folder. */
@@ -872,8 +949,8 @@ export class SessionDesign implements Disposable {
       this.warnNotShown(current ? await this.deps.panels()?.showSession(current) : 'missing', l('The chat this design continues in no longer exists.'));
       return;
     }
-    const link = this.ownLink();
-    if (link?.designId !== designId) {
+    const link = this.ownLinkOf(designId);
+    if (!link) {
       // A fork's replayed card names the design its source chat started (PD-37), which this chat does not open.
       void this.deps.platform.notifications.warn(l('This design belongs to the chat this one was forked from. Open that chat to see it.'));
       return;
@@ -917,6 +994,107 @@ export class SessionDesign implements Disposable {
     const panelId = this.deps.panelId();
     if (panelId === undefined || this.standing().kind !== 'current') throw new LocalizedError(l('This design continues in another chat.'));
     await preview.replayJourney(panelId, role.designId, journey.relPath, journey.state === 'default' ? null : journey.state, journey.steps, reducedMotion, this.lifetime.signal);
+  }
+
+  /** The export dialog's versions of design `designId` when it is this chat's own (its role, or one of its own links); undefined otherwise. */
+  async designVersions(designId: string): Promise<DesignVersionList | undefined> {
+    return this.folderOf(designId) === undefined ? undefined : designVersionList(designId);
+  }
+
+  /** Version `version` of this chat's own design `designId` as a bundle; undefined for a design the chat may not open. */
+  async exportDesign(designId: string, version: number, includeReferences: boolean, appVersion: string): Promise<{ readonly bytes: Uint8Array; readonly fileName: string } | { readonly refused: LocalizedText } | undefined> {
+    if (this.folderOf(designId) === undefined) return undefined;
+    return exportDesignBundle(designId, { version, includeReferences, appVersion, now: Date.now() });
+  }
+
+  /** Why this chat takes no design import now, or undefined when it does. */
+  private importRefusal(session: AgentSession): LocalizedText | undefined {
+    if (this.isDesignChat()) return l('A design chat cannot import a design. Import it into its main chat.');
+    if (!this.enabled()) return l('Turn on design mode in Settings to import a design.');
+    return pageFolderId(session.sessionId, OWN_DESIGN_NAME) === undefined ? l('This chat cannot hold designs, so nothing was imported.') : undefined;
+  }
+
+  /**
+   * A design bundle's summary for an import into this chat, read whole and checked (`readDesignBundle`), with the new folder's name
+   * chosen; `prepared` is what the commit writes, absent when the bundle or the chat refuses.
+   */
+  async prepareImport(bytes: Uint8Array, fileName: string): Promise<{ readonly summary: DesignImportSummary; readonly prepared?: PreparedDesignImport }> {
+    const session = this.deps.session();
+    if (!session) return { summary: { kind: 'bad', cause: l('The chat is not loaded.') } };
+    const refusal = this.importRefusal(session);
+    if (refusal) return { summary: { kind: 'bad', cause: refusal } };
+    let bundle: Awaited<ReturnType<typeof readDesignBundle>>;
+    try {
+      bundle = await readDesignBundle(bytes);
+    } catch (err) {
+      if (!(err instanceof ArchiveRefusedError)) throw err;
+      log('[SessionDesign] chat %s refused a design bundle: %s', session.sessionId, err.reason);
+      return { summary: { kind: 'bad', cause: err.text } };
+    }
+    if ('kind' in bundle) return { summary: bundle };
+    const name = importedName(bundle.title, 'design');
+    const designId = pageFolderId(session.sessionId, name);
+    if (designId === undefined) return { summary: { kind: 'bad', cause: l('This chat cannot hold designs, so nothing was imported.') } };
+    const exported = bundle.records.at(-1)!;
+    const summary: DesignBundleSummary = {
+      kind: 'design', title: bundle.title || name, version: exported.version,
+      versions: bundle.records.map((record) => ({ version: record.version, finishedAt: Date.parse(record.finishedAt) })),
+      decisions: bundle.decisions.length, screens: exported.screens.length, size: bytes.length, exportedAt: bundle.exportedAt, appVersion: bundle.appVersion,
+      includesReferences: bundle.includesReferences, chatId: session.sessionId, name, folder: designFolderOf(designId),
+    };
+    const file = visibleText(path.posix.basename(fileName.replaceAll('\\', '/'))).slice(0, MAX_BUNDLE_FILE_NAME_CHARS);
+    return { summary, prepared: { kind: 'design', chatId: session.sessionId, name, file, bundle } };
+  }
+
+  /**
+   * Writes a prepared design bundle as a new design of this chat (D66), links it here and opens its design chat nested under this
+   * chat, seeded with the bundle's decisions; no run starts. This chat gets the link entry and the bundle's version as its result
+   * card with no run, so the design's next version is the next one it receives. Refused while the chat is busy; undefined when
+   * the chat now holds another conversation.
+   */
+  async commitImport(prepared: PreparedDesignImport): Promise<DesignImportCommit> {
+    const session = this.deps.session();
+    if (!session || session.sessionId !== prepared.chatId || this.disposed) return undefined;
+    const refusal = this.importRefusal(session);
+    if (refusal) return { refused: refusal };
+    const panels = this.deps.panels();
+    if (!panels) return { refused: l('This chat cannot open a design chat here.') };
+    if (this.deps.deliveryState(session, 'live') !== 'idle') return { refused: l('Wait until this chat is idle, then import the design again.') };
+    const written = await commitDesignBundle(prepared.bundle, { chatId: prepared.chatId, name: prepared.name, file: prepared.file });
+    if ('refused' in written) return written;
+    const title = prepared.bundle.title || prepared.name;
+    const record = written.records.at(-1)!;
+    const unchecked = new Set(record.uncheckedDecisions ?? []);
+    const role: DesignRole = { designId: written.designId, folder: written.folder, parentSessionId: prepared.chatId, ruleSet: this.hostRuleSet().id, title, importedVersion: record.version };
+    let changes: Awaited<ReturnType<typeof changesFromPrevious>>;
+    let chat: { readonly sessionId: string; readonly file: string } | undefined;
+    const undo = async (): Promise<void> => {
+      if (chat) await fs.rm(chat.file, { force: true });
+      await removeImportedDesign(written.designId);
+    };
+    try {
+      changes = await changesFromPrevious(designStateDirOf(written.designId), record);
+      chat = await writeImportedDesignChat(session.sessionManager.getSessionDir(), session.sessionManager.getCwd(), role, prepared.bundle.decisions.map((decision) => importedDecision(decision, unchecked.has(decision.id))));
+      await claimDesignLink(designStateDirOf(written.designId), chat.sessionId, { designId: role.designId, folder: role.folder, title, parentSessionId: prepared.chatId });
+    } catch (err) {
+      await undo();
+      throw err;
+    }
+    // Read again after the writes: only a chat still bound, holding its lease and idle takes the link and the card, which then
+    // lands once with no run (D67); otherwise the import is undone.
+    const state = session === this.deps.session() && !this.disposed ? this.deps.deliveryState(session, 'live') : 'gone';
+    if (state !== 'idle') {
+      await undo();
+      if (state === 'gone') return undefined;
+      return { refused: l('Wait until this chat is idle, then import the design again.') };
+    }
+    session.sessionManager.appendCustomEntry(DAMOCLES_DESIGN_LINK_ENTRY, designLinkEntryData({ designId: written.designId, folder: written.folder, parentSessionId: prepared.chatId, title }));
+    if (this.deps.deliver(session, [designResultMessage({ record, changes }, written.folder, undefined, prepared.file)], false)) this.postNewEntries(session);
+    this.publish();
+    // a stored design chat lists under this chat whether or not it shows now
+    const shown = await panels.showSession(chat.sessionId);
+    if (shown !== 'shown') log('[SessionDesign] the design chat %s of imported design %s did not show (%s)', chat.sessionId, written.designId, shown);
+    return { designId: written.designId, title };
   }
 
   dispose(): void {

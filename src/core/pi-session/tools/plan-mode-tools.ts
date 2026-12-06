@@ -9,13 +9,13 @@ import { TOOL_ENTER_PLAN_MODE, TOOL_EXIT_PLAN_MODE } from '../../../shared/tool-
 import { PLAN_VERSION_DETAIL_KEY } from '../../../shared/types/session';
 import { DESIGN_VERSION_DETAIL_KEY, type DesignVersionStamp } from '../../../shared/types/design';
 import { planVersionOnBranch } from '../plan-version';
-import { designVersionStamp, planApprovalDesignLink } from '../../design/design-entries';
+import { designVersionStamp, planApprovalDesignLink, planApprovalDesignLinks } from '../../design/design-entries';
 
 const enterPlanSchema = Type.Object({}, { additionalProperties: false });
 const exitPlanSchema = Type.Object({}, { additionalProperties: false });
 
-// Plan version null: the call showed the user no plan. Design version null: the chat has no own link with a delivered version.
-type ExitPlanModeDetails = { [PLAN_VERSION_DETAIL_KEY]: number | null; [DESIGN_VERSION_DETAIL_KEY]: DesignVersionStamp | null };
+// Plan version null: the call showed the user no plan.
+type ExitPlanModeDetails = { [PLAN_VERSION_DETAIL_KEY]: number | null; [DESIGN_VERSION_DETAIL_KEY]: DesignVersionStamp };
 
 /**
  * Build the `EnterPlanMode`/`ExitPlanMode` tools. Per the tool-interaction ownership split (US-004),
@@ -80,10 +80,11 @@ export function createPlanModeTools(
         return { content: [{ type: 'text', text: 'Not in plan mode; proceeding.' }], details: notShown };
       }
       const designLink = planApprovalDesignLink(branch, sessionId);
+      const designLinks = planApprovalDesignLinks(branch, sessionId);
       const result = await permissionHandler.canUseTool(
         TOOL_EXIT_PLAN_MODE,
         {},
-        { ...buildCanUseToolContext(toolCallId, signal), planVersion, ...(designLink ? { designLink } : {}) },
+        { ...buildCanUseToolContext(toolCallId, signal), planVersion, ...(designLink ? { designLink } : {}), ...(designLinks.length > 0 ? { designLinks } : {}) },
       );
       if (result.behavior === 'deny') {
         // A rejected plan is an error result, which the webview renders as the "denied" card instead of a

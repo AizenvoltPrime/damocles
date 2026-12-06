@@ -1,7 +1,7 @@
 import type { RemoteHost } from '../../../platform/remote-host';
 import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
-import type { ChatRepository, ForgeDescribeAnswer, ForgeToolAnswer, RelayedForgeRequest } from '../../../shared/forge/tools';
+import { USER_FORGE_PAGE_FEATURE, type ChatRepository, type ForgeDescribeAnswer, type ForgeToolAnswer, type RelayedForgeRequest } from '../../../shared/forge/tools';
 import { englishText } from '../../../shared/localized-text';
 import { currentPin } from '../../client-snapshots';
 import { forgeClosedReason } from '../../user-scope';
@@ -20,6 +20,8 @@ export interface ForgeRelayDeps {
 
 const failed = (text: string): ForgeToolAnswer => ({ text, isError: true });
 
+const PAGE_READ_OUTDATED = 'The Damocles on the computer that shows this chat is too old to run a page\'s GitHub and GitLab reads for a remote host. Update Damocles there.';
+
 function relayFailure(err: unknown): ForgeToolAnswer {
   if (err instanceof Error && err.message === CREDENTIAL_CLIENT_ABSENT) return failed(englishText(forgeClosedReason()));
   if (err instanceof Error && err.message === CLIENT_FEATURE_MISSING) return failed('The Damocles on the computer that shows this chat is too old to run GitHub and GitLab tools for a remote host. Update Damocles there.');
@@ -33,6 +35,8 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
   async function prepare(call: ForgeCall): Promise<{ readonly clientId: string; readonly request: RelayedForgeRequest } | { readonly answer: ForgeToolAnswer }> {
     const clientId = currentPin(deps.remote).clientId;
     if (clientId === undefined || !deps.remote.clients.attached(clientId)) return { answer: failed(englishText(forgeClosedReason())) };
+    // a client without the feature drops `page` and records a refusal, so a page's read is refused before anything crosses (docs/artifacts.md "Live data")
+    if (call.page && deps.remote.clients.features(clientId)?.includes(USER_FORGE_PAGE_FEATURE) !== true) return { answer: failed(PAGE_READ_OUTDATED) };
     const folder = deps.folder();
     const read = await deps.repository(folder);
     if (!read.ok) return { answer: failed(read.text) };
@@ -47,6 +51,7 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
         ...(branch !== undefined ? { branch } : {}),
         tool: call.tool,
         input: call.input,
+        ...(call.page ? { page: true as const } : {}),
       },
     };
   }
@@ -60,8 +65,9 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
     } catch (err) {
       return { ok: false, answer: relayFailure(err) };
     }
-    if (!answer.ok) deps.refused(call, answer.answer);
-    else decided.decided(call.toolCallId, answer.target);
+    if (!answer.ok) {
+      if (!call.page) deps.refused(call, answer.answer);
+    } else decided.decided(call.toolCallId, answer.target);
     return answer;
   }
 
@@ -76,13 +82,13 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
       } catch (err) {
         return relayFailure(err);
       }
-      deps.refused(call, answer);
+      if (!call.page) deps.refused(call, answer);
       return answer;
     },
 
     async target(call, signal) {
       const answer = await describe(call, false, signal);
-      return answer.ok ? { ok: true, project: answer.project } : answer;
+      return answer.ok ? { ok: true, project: answer.project, ...(answer.forge !== undefined ? { forge: answer.forge } : {}) } : answer;
     },
 
     async approval(call, signal) {
@@ -90,6 +96,10 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
       if (!answer.ok) return answer;
       if (answer.detail === undefined || answer.suggestion === undefined) return { ok: false, answer: failed('The computer that shows this chat answered no approval card for this write.') };
       return { ok: true, project: answer.project, detail: answer.detail, suggestion: answer.suggestion, target: answer.target };
+    },
+
+    release(toolCallId) {
+      decided.take(toolCallId);
     },
   };
 }

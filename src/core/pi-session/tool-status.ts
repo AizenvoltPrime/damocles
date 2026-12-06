@@ -7,12 +7,13 @@ import { PI_NATIVE_ACTIVE_TOOLS, WEB_TOOLS } from './pi-models';
 import { CUSTOM_TOOL_NAMES, moduleToolNames } from './tools';
 import { TEAM_MAIN_PI_TOOL_NAMES } from './tools/team-tools';
 import { FULL_TOOL_CATALOG } from './tools/tool-catalog';
-import { BUILTIN_DEFERRED_GROUPS, deferredToolNames, initialActiveToolNames, type BuiltinDeferredGroup } from './tools/deferred-tools';
-import { MCP_RESOURCE_TOOL_NAMES, TOOL_DESIGN_PARITY, TOOL_ENTER_PLAN_MODE, TOOL_EXIT_PLAN_MODE, TOOL_START_DESIGN, TOOL_TOOL_SEARCH } from '../../shared/tool-names';
+import { BUILTIN_DEFERRED_GROUPS, builtinGroupNames, deferredToolNames, initialActiveToolNames, type BuiltinDeferredGroup } from './tools/deferred-tools';
+import { MCP_RESOURCE_TOOL_NAMES, TOOL_DESIGN_PARITY, TOOL_ENTER_PLAN_MODE, TOOL_EXIT_PLAN_MODE, TOOL_IMPORT_ASSET, TOOL_START_DESIGN, TOOL_TOOL_SEARCH } from '../../shared/tool-names';
 import { designBrowserAllows } from './tools/browser-tools';
 import { MEMORY_WRITE_PI_TOOL_NAMES } from './tools/memory-tools';
 import { BUILT_DESIGN_TOOL_NAMES } from '../design/tools/design-tool-specs';
 import { THEME_PI_TOOL_NAMES } from './tools/theme-tool-specs';
+import { ARTIFACT_IMPORT_ASSET_ROW, ARTIFACT_PI_TOOL_NAMES } from '../artifacts/tools/artifact-tool-specs';
 import type { ToolExclusion, ToolGroupInertReason } from './tools/inert-reason';
 import type { DesignRuleSet } from '../design/rule-set';
 
@@ -77,6 +78,10 @@ export interface ToolStatusDeps {
   hostSettings?: Pick<SettingsStore, 'inspect'>;
   /** `damocles.design.enabled`, a user-scope setting. */
   designEnabled: boolean;
+  /** The chat's host shows artifact pages (a desktop core, `Platform.artifactPages`). */
+  artifactsAvailable: boolean;
+  /** `damocles.desktop.artifacts.enabled`. */
+  artifactsEnabled: boolean;
   /** The session is a design chat (its branch holds a role entry, readable or not), which keeps its role while the setting is off. */
   designRole: boolean;
   /** The host's rule set (`designRuleSet`), a design chat's recorded one. */
@@ -85,9 +90,9 @@ export interface ToolStatusDeps {
 
 /**
  * What a design chat never has: plan mode, parent design tools, teams, memory writes, which reach outside its folder (PD-4,
- * PD-25), and the theme tools, which change the app's look.
+ * PD-25), the theme tools, which change the app's look, and the artifact tools, since it writes no artifacts.
  */
-const DESIGN_CHAT_EXCLUDED: ReadonlySet<string> = new Set([TOOL_ENTER_PLAN_MODE, TOOL_EXIT_PLAN_MODE, TOOL_START_DESIGN, TOOL_DESIGN_PARITY, ...TEAM_MAIN_PI_TOOL_NAMES, ...MEMORY_WRITE_PI_TOOL_NAMES, ...THEME_PI_TOOL_NAMES]);
+const DESIGN_CHAT_EXCLUDED: ReadonlySet<string> = new Set([TOOL_ENTER_PLAN_MODE, TOOL_EXIT_PLAN_MODE, TOOL_START_DESIGN, TOOL_DESIGN_PARITY, ...TEAM_MAIN_PI_TOOL_NAMES, ...MEMORY_WRITE_PI_TOOL_NAMES, ...THEME_PI_TOOL_NAMES, ...ARTIFACT_PI_TOOL_NAMES]);
 
 /** The design tools a chat gets: its rule set's design chat tools in a design chat, its parent tools elsewhere; only those built. */
 function designToolNames(deps: Pick<ToolStatusDeps, 'designEnabled' | 'designRole' | 'ruleSet'>): string[] {
@@ -120,7 +125,10 @@ export function fullActiveToolNames(deps: ToolStatusDeps): string[] {
       imageEligible: deps.imageEnabled && deps.imageAvailability.available,
       forgeEligible: deps.forgeAvailable && deps.forgeEnabled,
       themeEligible: deps.themeAvailable && deps.themeEnabled,
+      artifactsEligible: deps.artifactsAvailable && deps.artifactsEnabled,
     }),
+    // outside a design chat ImportAsset copies into an artifact; a design chat's comes with its design tools
+    ...(deps.artifactsAvailable && deps.artifactsEnabled && !deps.designRole ? [TOOL_IMPORT_ASSET] : []),
     ...(deps.mcpEnabled ? deps.mcpToolNames : []),
     ...(deps.mcpEnabled && deps.mcpResourceExposure !== null ? MCP_RESOURCE_TOOL_NAMES : []),
     ...designToolNames(deps),
@@ -150,7 +158,7 @@ function toolExclusion(name: string, deps: Pick<ToolStatusDeps, 'disabled' | 'de
  */
 export function activeToolNamesWithDeferral(deps: ToolStatusDeps, activated: ReadonlySet<string>): string[] {
   const eligible = fullActiveToolNames(deps);
-  const deferred = deferredToolNames(eligible, mcpDeferrableNames(deps));
+  const deferred = deferredToolNames(eligible, mcpDeferrableNames(deps), deps.designRole);
   return initialActiveToolNames(eligible, deferred, activated);
 }
 
@@ -158,7 +166,7 @@ const MCP_ENABLED_SETTING = 'damocles.mcp.enabled';
 
 /** Why `group` holds no tool of `eligible` (`fullActiveToolNames(deps)`), read from the deps it reads; undefined while it has one. */
 export function deferredGroupInert(group: BuiltinDeferredGroup, deps: ToolStatusDeps, eligible: ReadonlySet<string>): ToolGroupInertReason | undefined {
-  const names = BUILTIN_DEFERRED_GROUPS.find((g) => g.group === group)?.names ?? [];
+  const names = builtinGroupNames(group, deps.designRole);
   if (names.some((name) => eligible.has(name))) return undefined;
   const switched = (on: boolean, setting: string): ToolGroupInertReason | undefined => (on ? undefined : { kind: 'off', setting });
   const gate = ((): ToolGroupInertReason | undefined => {
@@ -172,6 +180,7 @@ export function deferredGroupInert(group: BuiltinDeferredGroup, deps: ToolStatus
         if (!deps.themeAvailable) return { kind: 'host' };
         if (deps.themeEnabled) return undefined;
         return deps.themeSwitchOnDevice ? { kind: 'themeOffOnDevice' } : { kind: 'off', setting: TOOL_GROUP_SETTINGS.theme };
+      case 'artifacts': return deps.artifactsAvailable ? switched(deps.artifactsEnabled, TOOL_GROUP_SETTINGS.artifacts) : { kind: 'host' };
       case 'mcp_resources': return switched(deps.mcpEnabled, MCP_ENABLED_SETTING);
       default: {
         const unknown: never = group;
@@ -196,9 +205,10 @@ export function deferredGroupInert(group: BuiltinDeferredGroup, deps: ToolStatus
  */
 export function deferredInertReasons(deps: ToolStatusDeps, eligible: readonly string[], active: ReadonlySet<string>): Map<BuiltinDeferredGroup, ToolGroupInertReason> {
   const eligibleSet = new Set(eligible);
-  const deferred = new Set(deferredToolNames(eligible, mcpDeferrableNames(deps)));
+  const deferred = new Set(deferredToolNames(eligible, mcpDeferrableNames(deps), deps.designRole));
   const reasons = new Map<BuiltinDeferredGroup, ToolGroupInertReason>();
-  for (const { group, names } of BUILTIN_DEFERRED_GROUPS) {
+  for (const { group } of BUILTIN_DEFERRED_GROUPS) {
+    const names = builtinGroupNames(group, deps.designRole);
     const reason = deferredGroupInert(group, deps, eligibleSet) ?? (names.some((name) => deferred.has(name) || active.has(name)) ? undefined : { kind: 'notLoaded' as const });
     if (reason) reasons.set(group, reason);
   }
@@ -246,6 +256,7 @@ export function buildToolStatus(deps: ToolStatusDeps): ToolsSnapshot {
     subagents: true,
     team: deps.teamEnabled,
     design: deps.designEnabled,
+    artifacts: deps.artifactsEnabled,
   };
   const heldOnHost = (key: string): boolean => deps.hostSettings?.inspect(key).machineValue !== undefined;
   const entries: ToolGroupStatus[] = [
@@ -269,12 +280,16 @@ export function buildToolStatus(deps: ToolStatusDeps): ToolsSnapshot {
     { group: 'team', enabled: groupEnabled.team, available: deps.teamAvailable },
     // Settings' design switch renders from this entry, so it is sent while off too; the Tools panel hides a group with no tools (PD-22).
     { group: 'design', enabled: groupEnabled.design, available: true },
+    // a design chat writes no artifacts (SessionArtifacts.scope)
+    ...(deps.artifactsAvailable ? [{ group: 'artifacts' as const, enabled: groupEnabled.artifacts, available: !deps.designRole }] : []),
     { group: 'core', enabled: true, available: true },
   ];
   const groups = entries.map((entry) =>
     isSwitchableToolGroup(entry.group) && heldOnHost(TOOL_GROUP_SETTINGS[entry.group]) ? { ...entry, setOnHost: true as const } : entry,
   );
-  const tools: ToolStatusInfo[] = FULL_TOOL_CATALOG.filter((entry) => (entry.group !== 'design' || deps.designEnabled) && (entry.group !== 'forge' || deps.forgeAvailable) && (entry.group !== 'theme' || deps.themeAvailable)).map((entry) => ({
+  // outside a design chat ImportAsset copies into an artifact, as fullActiveToolNames makes it eligible
+  const catalog = deps.designRole ? FULL_TOOL_CATALOG : FULL_TOOL_CATALOG.map((entry) => (entry.name === TOOL_IMPORT_ASSET ? ARTIFACT_IMPORT_ASSET_ROW : entry));
+  const tools: ToolStatusInfo[] = catalog.filter((entry) => (entry.group !== 'design' || deps.designEnabled) && (entry.group !== 'forge' || deps.forgeAvailable) && (entry.group !== 'theme' || deps.themeAvailable) && (entry.group !== 'artifacts' || deps.artifactsAvailable)).map((entry) => ({
     ...entry,
     enabled: entry.toggleable ? groupEnabled[entry.group] && !disabled.has(entry.name) : true,
   }));

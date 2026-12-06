@@ -22,11 +22,11 @@ Every memory carries a **kind** and a **scope**:
 | `observation` | A structured record of completed work (agent-authored)                          |
 | `note`        | A free-form knowledge-base entry (browse / search on demand, not auto-injected) |
 
-| Scope     | Visible in                                 |
-| --------- | ------------------------------------------ |
-| `session` | The current conversation only              |
-| `project` | The current workspace, across its sessions |
-| `global`  | Every workspace                            |
+| Scope     | Visible in                                                |
+| --------- | --------------------------------------------------------- |
+| `session` | The current chat only; the panels label this scope "Chat" |
+| `project` | The current workspace, across its chats                   |
+| `global`  | Every workspace                                           |
 
 When the VS Code extension runs on a remote (Remote-SSH, WSL, Dev Containers, Codespaces), its global memories are the server's, and the panels label them "Global (this server)".
 
@@ -34,7 +34,7 @@ Facts, preferences, and episodes are created **automatically** by extraction; yo
 
 ## Memory commands
 
-- `/remember <text>` saves session memory (prefix `project:` or `global:` for broader scope).
+- `/remember <text>` saves chat memory (prefix `project:` or `global:` for broader scope).
 - `/note <text>` saves to a searchable knowledge base.
 - `/memories` opens the management panel.
 
@@ -80,7 +80,7 @@ When the agent fetches, inspects or updates a memory by id (or you paste its id 
 
 Damocles uses **delta injection behind a relevance gate**. Before each prompt, Damocles adds the memories that are new and relevant to it. Each memory reaches the model once per context: later prompts add only what the conversation does not already carry, so a follow-up prompt usually adds nothing or a few hundred tokens. What the model already has is read from the conversation itself, so rewinding, forking and compacting are all handled: after `/compact`, relevant memories and the profile come back.
 
-1. **Always once per context**, without needing to match: the user profile, pinned memories (500-token budget), this conversation's session memories (500 tokens, newest first) and your preferences (600 tokens, project before global, then the ones re-learned or retrieved most), which are working rules. Preferences that do not fit compete through the relevance gate like any other memory.
+1. **Always once per context**, without needing to match: the user profile, pinned memories (500-token budget), this conversation's chat memories (500 tokens, newest first) and your preferences (600 tokens, project before global, then the ones re-learned or retrieved most), which are working rules. Preferences that do not fit compete through the relevance gate like any other memory.
 2. **Mentioned ids**: a memory id pasted into the prompt is shown in full, from any workspace, up to 10 per prompt and outside the token budget. An old version or a merged duplicate shows the current memory, and a forgotten memory is shown marked `forgotten="true"`.
 3. **Relevance gate** for everything else. Only the words you typed are searched: the opened-file or selection context Damocles attaches is not. That context's file is the only one treated as open in your editor, so a prompt sent without it has no editor file. Words are matched against a memory's own text, never the synonyms generated for search. A path you type is used to find memories about that file, not as words: a file path adds no search words, a folder path adds only its last folder, and a file name such as `OrganizationScope.php` adds `OrganizationScope` without the extension. Each word is judged against your store and against bundled lists of about 49,000 frequent English words and 3,700 software words (`repo`, `json`, `regex`), and a word counts as the listed word it shares a stem with, so `summarization` is as ordinary as `summarize`: words common in your store and the 1,000 most frequent English words are dropped, UUIDs and commit hashes are never search terms. A word in neither list (a name, an identifier, a file stem) is distinctive. When the prompt has a distinctive word, a memory passes only by matching one. Otherwise it must match all of the prompt's remaining words, or three of them when there are more, and is shown only as a one-line summary. Ordinary words add relevance but never admit a memory alone. Words in other scripts, such as Greek, identifiers of 3 or more characters that start with a letter and hold a digit, such as `oauth2` or `es2022`, and every unlisted word of a prompt written mostly in another language are distinctive only when they are rare in your store. Numbers, timestamp pieces and two-character mixes such as `s3` add relevance but never admit a memory. A memory about the file open in your editor (or a path you typed) can pass on that alone.
 4. **Ranking and tiers.** Gated memories are scored by relevance (55%), file proximity (15%), recency (15%) and how often the agent retrieved them (10%), plus a small boost that grows with how often the memory was re-learned; stale observations rank lower. The top ones are shown in full when they matched a distinctive word and the words they matched carry at least 40% of the prompt's search weight, and the next ones as one-line summaries with their id, which the agent can expand with `get_memory_details`. A memory that passed on its file alone is shown as a summary. `damocles.memory.injection.fullEntryLimit` and `damocles.memory.injection.compactEntryLimit` are maximums, and `catalogTokenBudget` caps the memories that pass the relevance gate: over budget, the lowest full entries become summaries first, then the lowest summaries are dropped.
@@ -155,7 +155,7 @@ The agent has 12 native in-process memory tools it can use autonomously. Progres
 
 Type `/memories` to open the full-screen management overlay for browsing, creating, deleting, pinning and unpinning, forgetting, and searching memories, with kind/scope filter chips, a forgotten toggle, version-history and related-memories dialogs, and an inline editor for the auto-maintained user profile. Each row marks a pinned memory, a stale one (its files changed 3 or more times since it was recorded, the same rule the injection gate uses), how many times the agent used it, and its version.
 
-In a desktop chat on a remote host, the panel lists this computer's notes and global memories beside the host's project and session memories, and you manage them there as in a local chat: pin, unpin, forget, unforget, delete, create a global memory or note, and edit the global profile. These changes go straight to this computer's memory database, never through the host, so they work while the host is offline; the host's own memories stay as last loaded while it is away, and the open panel loads them again when it reconnects. "Show in panel" on a global memory injected into the chat opens its row in this computer's list. If memory is off on this computer, the panel says so, still shows the host's memories, and keeps the Global and Note create options and the global profile disabled; turning memory on here updates the open panel. The agent on the host can still read your global memories (searches, ListNotes) but cannot change one by id.
+In a desktop chat on a remote host, the panel lists this computer's notes and global memories beside the host's project and chat memories, and you manage them there as in a local chat: pin, unpin, forget, unforget, delete, create a global memory or note, and edit the global profile. These changes go straight to this computer's memory database, never through the host, so they work while the host is offline; the host's own memories stay as last loaded while it is away, and the open panel loads them again when it reconnects. "Show in panel" on a global memory injected into the chat opens its row in this computer's list. If memory is off on this computer, the panel says so, still shows the host's memories, and keeps the Global and Note create options and the global profile disabled; turning memory on here updates the open panel. The agent on the host can still read your global memories (searches, ListNotes) but cannot change one by id.
 
 ## Quality audit
 

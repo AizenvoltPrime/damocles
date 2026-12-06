@@ -186,7 +186,7 @@ function decisionFromJson(json: Record<string, unknown>): HookDecision {
  * unit-testable in isolation. Decisions come ONLY from the stdout JSON contract: the exit code is health,
  * so any non-zero exit is fail-soft (logged, no effect) and can never silently block. Plain (non-JSON)
  * stdout becomes context. (Infra failures — spawn error / timeout — set `failed` in `runHook`, which the
- * gate upgrades to fail-closed for write/shell; that is a safety property, not an exit-code convention.)
+ * gate upgrades to fail-closed for write/shell, extension and non-read-only MCP tools; that is a safety property, not an exit-code convention.)
  */
 export function parseHookOutput(exitCode: number, stdout: string, _stderr: string): HookDecision {
   if (exitCode !== 0) return emptyDecision();
@@ -200,7 +200,7 @@ export function parseHookOutput(exitCode: number, stdout: string, _stderr: strin
 /**
  * Run one configured hook: substitute its command, spawn (shell-string or argv), write the native payload
  * to stdin, enforce the timeout, and parse the result. Never throws — spawn errors and timeouts resolve to
- * a fail-soft decision flagged `failed` (PreToolUse write/shell upgrades that to fail-closed; Section 3.3).
+ * a fail-soft decision flagged `failed` (PreToolUse upgrades that to fail-closed for write/shell, extension and non-read-only MCP tools; Section 3.3).
  * An abort of `signal` kills the hook's process tree and resolves to an empty decision at once.
  */
 export async function runHook(

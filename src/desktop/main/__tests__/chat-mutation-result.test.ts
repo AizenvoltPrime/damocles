@@ -4,7 +4,7 @@ import { chatMutationResult, type ChatMutationDeps } from '../chat-mutation-resu
 import type { LocalizedText } from '../../../shared/localized-text';
 
 // a key l10n/bundle.l10n.el.json translates, so the Greek toast differs from the English log line
-const NAME_TOO_LONG: LocalizedText = { message: 'A session name must be 1 to {0} characters.', args: [200] };
+const NAME_TOO_LONG: LocalizedText = { message: 'A chat name must be 1 to {0} characters.', args: [200] };
 
 function deps() {
   const el = createDesktopLocalizationService(process.cwd(), 'el', () => undefined);
@@ -25,17 +25,17 @@ describe('chatMutationResult', () => {
   it('logs a failure in English and toasts it once in the user\'s language', () => {
     const { el, chatDeps, lines, toasts } = deps();
     expect(chatMutationResult({ ok: false, reason: 'failed', message: NAME_TOO_LONG }, 'rename', chatDeps)).toEqual({ ok: false, reason: 'failed' });
-    expect(lines).toEqual(['[chats] rename failed: A session name must be 1 to 200 characters.']);
+    expect(lines).toEqual(['[chats] rename failed: A chat name must be 1 to 200 characters.']);
     const greek = el.render(NAME_TOO_LONG);
-    expect(greek).not.toContain('A session name must be');
-    expect(toasts).toEqual([el.t('Damocles could not change the session: {0}', greek)]);
-    expect(toasts[0]).not.toContain('Damocles could not change the session');
+    expect(greek).not.toContain('A chat name must be');
+    expect(toasts).toEqual([el.t('Damocles could not change the chat: {0}', greek)]);
+    expect(toasts[0]).not.toContain('Damocles could not change the chat');
   });
 
   it('toasts an invalid request\'s own message, without the failure headline', () => {
     const { el, chatDeps, lines, toasts } = deps();
     chatMutationResult({ ok: false, reason: 'invalid', message: NAME_TOO_LONG }, 'tag', chatDeps);
-    expect(lines).toEqual(['[chats] tag invalid: A session name must be 1 to 200 characters.']);
+    expect(lines).toEqual(['[chats] tag invalid: A chat name must be 1 to 200 characters.']);
     expect(toasts).toEqual([el.render(NAME_TOO_LONG)]);
   });
 

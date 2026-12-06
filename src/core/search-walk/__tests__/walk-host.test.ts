@@ -122,6 +122,49 @@ describe('the walk host', () => {
     expect(logged).toEqual([]);
   });
 
+  it('lists a tree as git takes it: the nearest .gitignore first, then the excludes, no link or repository entered, a skipped path never listed', async () => {
+    touch('a.ts');
+    touch('A.LOG');
+    touch('keep.log');
+    touch('.gitignore', '*.log\n!keep.log\n');
+    touch('sub/.gitignore', '!local.log\n');
+    touch('sub/local.log');
+    touch('sub/x.tmp');
+    touch('build/out.js');
+    touch('nested/.git/HEAD', 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(root, 'nested', '.git', 'objects'));
+    fs.mkdirSync(path.join(root, 'nested', '.git', 'refs'));
+    touch('nested/n.ts');
+    // git takes a folder for a repository only by a git directory that holds one
+    fs.mkdirSync(path.join(root, 'plain', '.git'), { recursive: true });
+    touch('plain/p.ts');
+    touch('secrets/key');
+    touch('.git/HEAD');
+    const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-tree-outside-')));
+    try {
+      fs.writeFileSync(path.join(outside, 'secret.ts'), '');
+      fs.symlinkSync(outside, path.join(root, 'link'), 'junction');
+      const host = createWalkHost(() => new InThreadWalkChild(), (line) => logged.push(line));
+      const entries: string[] = [];
+      for await (const batch of host.tree({ root, excludes: ['*.tmp', 'build/'], skip: [{ path: 'secrets', siblings: false }], ignoreCase: true })) {
+        entries.push(...batch.map(({ path: p, kind }) => `${kind} ${p}`));
+      }
+      expect(entries.sort()).toEqual(['file .gitignore', 'file a.ts', 'file keep.log', 'file plain/p.ts', 'file sub/.gitignore', 'file sub/local.log', 'ignored A.LOG', 'ignored sub/x.tmp', 'ignoredFolder build', 'link link', 'other plain/.git', 'repository nested']);
+      await host.close();
+    } finally {
+      fs.rmSync(path.join(root, 'link'), { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+    const child = new ScriptedChild();
+    const scripted = createWalkHost(() => child, (line) => logged.push(line));
+    const stream = scripted.tree({ root, excludes: [], skip: [], ignoreCase: false });
+    child.reply({ kind: 'files', id: child.requests[0]!.id, files: ['a.ts'] });
+    await expect((async () => {
+      for await (const batch of stream) void batch;
+    })()).rejects.toThrow('The walk process sent a malformed reply');
+    await scripted.close();
+  });
+
   it('lists through a junction and under it only for a walk that follows links', async () => {
     const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-walk-outside-')));
     try {

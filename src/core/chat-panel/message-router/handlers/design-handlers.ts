@@ -2,7 +2,7 @@ import * as path from "path";
 import type { HandlerDependencies, HandlerRegistry } from "../types";
 import { isSafeAgentPathId } from "../../../../shared/agent-path-id";
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from "../../../../shared/relative-path";
-import { isFileBelow } from "../../../paths";
+import { isFileBelow } from "../../../file-below";
 import { listDesignFiles } from "../../../design/design-files";
 import { errorTextOf, l } from "../../../l10n";
 import { LocalizedError } from "../../../../shared/localized-text";

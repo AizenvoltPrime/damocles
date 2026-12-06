@@ -21,6 +21,7 @@ const { t } = useI18n();
 const STEP_LABELS: Readonly<Record<RelocationStepName, string>> = {
   checkpoints: 'projects.locate.step.checkpoints',
   sessions: 'projects.locate.step.sessions',
+  artifacts: 'projects.locate.step.artifacts',
   worktrees: 'projects.locate.step.worktrees',
   repair: 'projects.locate.step.repair',
   memory: 'projects.locate.step.memory',

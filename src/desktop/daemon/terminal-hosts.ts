@@ -29,7 +29,7 @@ import { goneFromThisHost, hostRecordFile, hostTerminalsFile, hostTokenPath, isH
 export const HOST_START_TIMEOUT_MS = 30_000;
 const HOST_START_POLL_MS = 100;
 // how long a host may take to end its terminals and close the link after shutdown; it bounds itself by 2 s, and the daemon's
-// whole shutdown fits lock-timing.ts SHUTDOWN_MAX_MS
+// shutdown counts it in lock-timing.ts SHUTDOWN_MAX_MS
 export const HOST_SHUTDOWN_TIMEOUT_MS = 3000;
 // a link that closes again this soon after it attached is tried at the retry pace, so a close that repeats is no tight loop
 export const HOST_QUICK_CLOSE_MS = 5000;

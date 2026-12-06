@@ -42,7 +42,7 @@ export function filesFailureMessage(t: Translate, render: (text: LocalizedText) 
   const error = 'error' in result ? result.error : undefined;
   const reason = result.reason === 'exists' ? t('A file or folder named {0} already exists there.', newName)
     : result.reason === 'invalidName' ? t('{0} is not a valid file or folder name.', newName)
-      : result.reason === 'sessionFile' ? t('Chat session files are kept there, and only Damocles changes them.')
+      : result.reason === 'sessionFile' ? t('Chat files are kept there, and only Damocles changes them.')
         : refusal === 'share' ? t('A link on its path leads to a network share or WSL path.')
           : refusal === 'oldDaemon' ? t('Update the Damocles server on {0} to open links that lead outside the project.', visibleText(hostName()))
             : result.reason === 'outside' ? t('That location is outside the project.')

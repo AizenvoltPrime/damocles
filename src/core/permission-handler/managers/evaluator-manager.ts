@@ -9,8 +9,10 @@ import type { PermissionBehavior } from '../../../shared/types/permissions';
 import { fileRulePattern, loadPermissionsByPriority, PermissionRulesUnreadable, usableGitignorePattern, type FilePermissions, type LoadedPermissions, type PermissionWorkspace, type RuleFileRecords } from '../permission-settings';
 import { personalFilesTrusted } from '../../worktrees/personal-config';
 import { READ_ONLY_TOOLS, ORCHESTRATION_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_READ, TOOL_GENERATE_IMAGE, TOOL_GREP, TOOL_GLOB, TOOL_LS, TOOL_WEB_FETCH, SHELL_TOOLS, FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
-import { isPlanFilePath } from '../../paths';
-import { canonicalPath, openedForms, pathOpenerOf, rememberedPathQueries, rememberedReads, spelledPath, type PathOpener, type PathQueries } from '../../canonical-path';
+import { isPlanFilePath } from '../../file-below';
+import { agentArtifactFileOf } from '../../artifacts/artifact-paths';
+import { canonicalPath, openedForms, pathOpenerOf, spelledPath, type PathOpener, type PathQueries } from '../../canonical-path';
+import { placedReads } from '../../mapped-drives';
 import { resolveReadPath, resolveReadPathAsync, resolveToCwd, type ReadRuleCover } from '../../pi-session/tools/search-tools';
 import { MCP_TOOL_PREFIX } from '../../pi-session/mcp/naming';
 import { matchesToolPattern } from '../../pi-session/mcp/exposure';
@@ -103,7 +105,7 @@ interface PathResolvers {
   targetAsWritten: boolean;
 }
 
-const pathResolvers = (targetAsWritten = false, queries: PathQueries = rememberedPathQueries()): PathResolvers => ({
+const pathResolvers = (targetAsWritten = false, queries: PathQueries = placedReads().queries): PathResolvers => ({
   canonical: memoized((target) => canonicalPath(target, queries)),
   spelled: memoized((target) => spelledPath(target, queries)),
   readPath: memoized((target) => resolveReadPath(target, queries.exists)),
@@ -212,6 +214,11 @@ export class EvaluatorManager {
       return 'allow';
     }
 
+    // The gate's artifact rule already decided who may write it, so only the path's shape is checked here.
+    if ((toolName === TOOL_EDIT || toolName === TOOL_WRITE) && this.isArtifactFile(typeof input['file_path'] === 'string' ? input['file_path'] : '')) {
+      return 'allow';
+    }
+
     // MCP tools auto-allow unless a rule says otherwise: the user's server list is their trust boundary.
     if (toolName.startsWith(MCP_TOOL_PREFIX)) {
       return 'allow';
@@ -247,7 +254,7 @@ export class EvaluatorManager {
     }
     const permissions = await this.getPermissions(this.trustedWorkspace(workspacePath));
     // the call's paths and the rules' folders are read off the host thread
-    const [behavior = null] = await rememberedReads().settleInWaves([(queries) =>
+    const [behavior = null] = await placedReads().settleInWaves([(queries) =>
       this.matchAgainstPatterns(toolName, input, permissions, mcpTool, pathResolvers(options.pathsAsWritten === true, queries), options.forgeProject)]);
     return behavior;
   }
@@ -267,7 +274,7 @@ export class EvaluatorManager {
       const cwd = this.state.sessionCwd();
       const root = path.resolve(searchRoot);
       // one search's reads; a file's forms read here are as current as the walk that found it
-      const reads = rememberedReads();
+      const reads = placedReads();
       const [tests = []] = await reads.settleInWaves([(queries) => {
         const resolvers = pathResolvers(false, queries);
         return permissions.flatMap((file) => (['deny', 'ask'] as const).flatMap((behavior) =>
@@ -309,7 +316,7 @@ export class EvaluatorManager {
   async readAskCovers(toolName: string, input: Record<string, unknown>, workspacePath: string | null): Promise<boolean> {
     if (this.bypassing() || !READ_ASK_EDIT_TOOLS.has(toolName)) return false;
     const permissions = await this.getPermissions(this.trustedWorkspace(workspacePath));
-    const [covered = false] = await rememberedReads().settleInWaves([(queries) => {
+    const [covered = false] = await placedReads().settleInWaves([(queries) => {
       const resolvers = pathResolvers(false, queries);
       return permissions.some((file) => file.ask.some((rule, index, rules) =>
         rule.match(RULE_SHAPE)?.[1] === TOOL_READ && this.matchesPattern(toolName, input, rule, 'ask', file.root, undefined, resolvers, rules.slice(index + 1))));
@@ -394,6 +401,11 @@ export class EvaluatorManager {
     return filePath !== '' && isPlanFilePath(resolveToCwd(filePath, this.state.sessionCwd()));
   }
 
+  /** Whether `filePath`, resolved against the session cwd as the tools resolve it, is an agent file of an artifact (`agentArtifactFileOf`). */
+  isArtifactFile(filePath: string): boolean {
+    return filePath !== '' && agentArtifactFileOf(resolveToCwd(filePath, this.state.sessionCwd())) !== undefined;
+  }
+
   /** Whether `filePath` is inside the cwd as written but resolves outside it through a link or junction. */
   private linksOutOfCwd(filePath: string): boolean {
     const cwd = this.state.sessionCwd();
@@ -402,7 +414,8 @@ export class EvaluatorManager {
       const relative = path.relative(folder, target);
       return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
     };
-    return inside(spelledPath(cwd), spelledPath(requested)) && !inside(canonicalPath(path.resolve(cwd)), canonicalPath(requested));
+    const queries = placedReads().queries;
+    return inside(spelledPath(cwd, queries), spelledPath(requested, queries)) && !inside(canonicalPath(path.resolve(cwd), queries), canonicalPath(requested, queries));
   }
 
   /**
@@ -535,8 +548,8 @@ export class EvaluatorManager {
 
   /**
    * Matches two paths: the one the tool opens, resolved as the tool resolves it and spelled as the file
-   * system stores it, and the file it resolves to through links, junctions, 8.3 names and loopback
-   * shares. Each is matched with gitignore semantics (node-ignore) relative to the rule's anchor, so a
+   * system stores it, and the file it resolves to through links, junctions, 8.3 names and shares of
+   * this computer. Each is matched with gitignore semantics (node-ignore) relative to the rule's anchor, so a
    * rule never matches above its anchor. An allow rule needs both inside their cwd and matching there.
    * A deny or ask rule matches any form of either. `carveOuts` are the `!` patterns listed after this
    * rule for the same tool in the same list. `contents` matches the inside of the folder at `filePath`,

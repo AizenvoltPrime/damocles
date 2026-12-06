@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ForgeKind } from '../../../shared/forge/accounts';
 import type { ResolveHow } from '../../../shared/forge/bindings';
 import type { ForgeApprovalAnswer, ForgeTarget, ForgeToolAnswer, ForgeToolRefusal, ForgeToolRequest } from '../../../shared/forge/tools';
 import type { LocalizedText } from '../../../shared/localized-text';
@@ -69,8 +70,8 @@ export interface ForgeTools {
   run(request: ForgeToolRequest, signal: AbortSignal): Promise<ForgeToolAnswer>;
   /** A write's approval card and option 2's rule, resolved before the prompt; or the answer the call gets instead. */
   approval(request: ForgeToolRequest, signal: AbortSignal): Promise<ForgeApprovalAnswer>;
-  /** The call's target as a settings rule names it ("<server>/<path>") and as run checks it, or the answer the call gets instead. */
-  target(request: ForgeToolRequest, signal: AbortSignal): Promise<{ readonly ok: true; readonly project: string; readonly target: ForgeTarget } | { readonly ok: false; readonly answer: ForgeToolAnswer }>;
+  /** The call's target as a settings rule names it ("<server>/<path>"), its server's kind and as run checks it, or the answer the call gets instead. */
+  target(request: ForgeToolRequest, signal: AbortSignal): Promise<{ readonly ok: true; readonly project: string; readonly forge: ForgeKind; readonly target: ForgeTarget } | { readonly ok: false; readonly answer: ForgeToolAnswer }>;
 }
 
 interface Target {
@@ -353,7 +354,7 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
   }
 
   async function framed(target: Target, request: ForgeToolRequest, body: string): Promise<ForgeToolAnswer> {
-    return { text: await frameOutput({ kind: kindName(target.server), server: target.server.id, project: target.repoPath, login: target.account.login }, body, request.authorityKey === 'local') };
+    return { text: await frameOutput({ kind: kindName(target.server), server: target.server.id, project: target.repoPath, login: target.account.login }, body, request.forPage ? 'page' : request.authorityKey === 'local' ? 'save' : 'remote') };
   }
 
   async function read(request: ForgeToolRequest, target: Target, signal: AbortSignal): Promise<ForgeToolAnswer> {
@@ -642,7 +643,7 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
     async target(request, signal) {
       if (!isTool(request.tool)) return { ok: false, answer: failed(`${request.tool} is not a GitHub or GitLab tool.`) };
       const resolved = await resolve(request, FORGE_WRITE_TOOLS.has(request.tool), signal);
-      return 'answer' in resolved ? { ok: false, answer: resolved.answer } : { ok: true, project: ruleContentOf(resolved.target), target: targetOf(resolved.target) };
+      return 'answer' in resolved ? { ok: false, answer: resolved.answer } : { ok: true, project: ruleContentOf(resolved.target), forge: resolved.target.server.kind, target: targetOf(resolved.target) };
     },
   };
 }

@@ -194,6 +194,17 @@ describe('McpClientManager', () => {
     });
   });
 
+  it('refuses a call that requires a read-only tool unless the live one is read-only', async () => {
+    const { factory, fake } = buildFake({ git: { tools: [{ name: 'status', annotations: { readOnlyHint: true } }, { name: 'commit' }] } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
+    manager.initialize(specs({ git: { command: 'git-mcp' } }));
+    await manager.whenReady();
+
+    await expect(manager.callTool('mcp__git__commit', {}, { requireReadOnly: true })).rejects.toThrow('MCP tool "mcp__git__commit" is no longer available');
+    expect(fake.callTool).not.toHaveBeenCalled();
+    await expect(manager.callTool('mcp__git__status', {}, { requireReadOnly: true })).resolves.toMatchObject({ isError: false });
+  });
+
   it('reads and lists resources through the port with the server timeout and the caller signal', async () => {
     const { factory, fake } = buildFake({ docs: { hasResources: true } });
     manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });

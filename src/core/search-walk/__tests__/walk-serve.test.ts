@@ -26,6 +26,22 @@ vi.mock('../walk', async (importOriginal) => ({
   insideGitRepo: async () => walkStub.insideRepo,
 }));
 
+// The listing listTree gives a tree request, whose kinds map the test reads after the walk.
+const treeStub = vi.hoisted(() => ({ kinds: new Map<string, 'link' | 'ignored'>(), files: [] as string[][] }));
+vi.mock('../tree-listing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tree-listing')>()),
+  listTree: () => ({
+    files: (async function* () {
+      yield* treeStub.files;
+    })(),
+    errors: [],
+    modified: new Map(),
+    kinds: treeStub.kinds,
+    readsAhead: () => 0,
+    readsSettled: () => Promise.resolve(),
+  }),
+}));
+
 const walk = (overrides: Partial<Extract<WalkRequest, { kind: 'walk' }>> = {}): WalkRequest => ({
   kind: 'walk',
   id: 1,
@@ -173,6 +189,16 @@ describe('serveWalks', () => {
     expect(walkStub.options.map((options) => options.followLinks)).toEqual([true, undefined]);
     // a walk no chat runs reads a pointer onto its root's own hosts only, whatever it follows
     expect([...await walkStub.options[0]!.allowedHosts()]).toEqual([]);
+  });
+
+  it('sends each listed path\'s kind with its batch and keeps none of them once sent', async () => {
+    treeStub.kinds.set('ln', 'link').set('x.log', 'ignored');
+    treeStub.files = [['a.ts', 'ln'], ['x.log']];
+    const { receive, replies } = serve();
+    receive({ kind: 'tree', id: 1, root: '/r', excludes: [], skip: [], ignoreCase: false });
+    await vi.waitFor(() => expect(replies.at(-1)?.kind).toBe('end'));
+    expect(replies).toEqual([{ kind: 'files', id: 1, files: ['a.ts', 'ln', 'x.log'], kinds: 'fli' }, { kind: 'end', id: 1, errors: [] }]);
+    expect(treeStub.kinds.size).toBe(0);
   });
 
   it('passes the timed rule and skipRealUnder to the walk, and sends each timed file\'s time with its batch', async () => {

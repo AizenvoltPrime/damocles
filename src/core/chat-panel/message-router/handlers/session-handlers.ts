@@ -410,7 +410,7 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
       if (msg.type !== "renameSession") return;
       const result = await sessionCatalog.rename(msg.sessionId, msg.newName);
       if (!result.ok) {
-        await reportFailure(ctx.reply, result, (detail) => l("Failed to rename session: {0}", detail));
+        await reportFailure(ctx.reply, result, (detail) => l("Failed to rename chat: {0}", detail));
         return;
       }
       postMessage(ctx.host, { type: "sessionRenamed", sessionId: msg.sessionId, newName: msg.newName.trim() });
@@ -421,7 +421,7 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
       if (msg.type !== "tagSession") return;
       const result = await sessionCatalog.tag(msg.sessionId, msg.tag);
       if (!result.ok) {
-        await reportFailure(ctx.reply, result, (detail) => l("Failed to tag session: {0}", detail));
+        await reportFailure(ctx.reply, result, (detail) => l("Failed to tag chat: {0}", detail));
         return;
       }
       postMessage(ctx.host, { type: "sessionTagged", sessionId: msg.sessionId, tag: msg.tag === null ? null : msg.tag.trim() });
@@ -431,7 +431,7 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
       if (msg.type !== "deleteSession") return;
       const result = await sessionCatalog.delete(msg.sessionId);
       if (!result.ok) {
-        await reportFailure(ctx.reply, result, (detail) => l("Failed to delete session: {0}", detail));
+        await reportFailure(ctx.reply, result, (detail) => l("Failed to delete chat: {0}", detail));
         return;
       }
       postMessage(ctx.host, { type: "sessionDeleted", sessionId: msg.sessionId });

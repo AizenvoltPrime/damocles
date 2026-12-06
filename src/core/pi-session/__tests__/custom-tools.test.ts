@@ -201,7 +201,7 @@ describe('buildCustomTools — behavior', () => {
     const { tool } = build(ph);
     const result = await tool('ExitPlanMode').execute('id', {}, undefined, undefined, { sessionManager: { getBranch: () => [], getSessionId: () => 'session-1' } } as never);
     // A chat with no design link records no design version, on a sent-back plan too.
-    expect(result).toMatchObject({ isError: true, details: { planVersion: 1, designVersion: null } });
+    expect(result).toMatchObject({ isError: true, details: { planVersion: 1, designVersion: {} } });
     expect(JSON.stringify(result.content)).toContain(FEEDBACK_MARKER);
   });
 

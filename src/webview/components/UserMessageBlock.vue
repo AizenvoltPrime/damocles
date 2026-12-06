@@ -9,6 +9,7 @@ import UserMessageImageChip from "./UserMessageImageChip.vue";
 import TerminalAttachmentChip from "./TerminalAttachmentChip.vue";
 import CommitAttachmentChip from "./CommitAttachmentChip.vue";
 import McpResourceAttachmentChip from "./McpResourceAttachmentChip.vue";
+import ArtifactAttachmentChip from "./artifacts/ArtifactAttachmentChip.vue";
 import MarkupMessage from "./design/MarkupMessage.vue";
 import ReferenceNotes from "./design/ReferenceNotes.vue";
 import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Pin, RotateCcw, X } from "lucide-vue-next";
@@ -326,6 +327,10 @@ onUnmounted(() => {
               />
               <McpResourceAttachmentChip
                 v-else-if="attachment.kind === 'mcpResource'"
+                :attachment="attachment"
+              />
+              <ArtifactAttachmentChip
+                v-else-if="attachment.kind === 'artifact'"
                 :attachment="attachment"
               />
               <TerminalAttachmentChip

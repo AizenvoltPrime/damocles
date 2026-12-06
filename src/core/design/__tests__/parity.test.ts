@@ -12,14 +12,15 @@ import { DAMOCLES_DESIGN_RESULT } from '../../pi-session/session-store/constants
 import { designContentHash, updateManifest } from '../design-files';
 import { RENDER_HASH_SCHEME, renderInputHashes } from '../render-inputs';
 import { designFolderOf, designStateDirOf } from '../design-paths';
-import { writeJsonAtomic, type DesignVersionRecord } from '../design-state';
+import { type DesignVersionRecord } from '../design-state';
+import { writeJsonAtomic } from '../../page-folders/folder-writes';
 import { PARITY_CHECKS, PARITY_OUTPUT_TOOL, PARITY_SCHEMA, PARITY_SYSTEM_PROMPT, parityStatus, parityWidth, parseParityVerdicts } from '../parity';
 import { captureAppFrame, parseAppFrame } from '../parity-capture';
 import type { BrowserAgentScope } from '../../browser';
 import { createDesignParityTool, type DesignParityDeps } from '../tools/design-parity';
 import { clearDesigns } from './design-harness';
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const PARENT = 'parent-1';
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { canonicalPath } from '../../canonical-path';
+import { placedReads } from '../../mapped-drives';
 import { folderKey } from '../../workspace-folders/folder-key';
 import { agentFileHeldElsewhere, takeAgentFile } from '../agent-file-owner';
 import { piSessionsRoot } from './session-dir';
@@ -29,8 +30,9 @@ export type SessionFileWrite =
 /** The session file `filePath` names, classified by its canonical path against this engine's canonical sessions root. */
 export function sessionFileOf(filePath: string): SessionFile | undefined {
   if (!path.isAbsolute(filePath)) return undefined;
-  const canonical = canonicalPath(filePath);
-  const found = sessionFileAt(canonical, canonicalPath(piSessionsRoot()));
+  const queries = placedReads().queries;
+  const canonical = canonicalPath(filePath, queries);
+  const found = sessionFileAt(canonical, canonicalPath(piSessionsRoot(), queries));
   return found && { ...found, canonicalPath: canonical };
 }
 

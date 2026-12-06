@@ -1,7 +1,7 @@
 // The selected design chat's preview tabs (PD-7, PD-31, PD-33, docs/invariants.md "Design mode"): one sandboxed view per
-// live tab, at most MAX_LIVE_DESIGN_VIEWS per window, each on its own origin, laid over the frame the shell reports.
-import { randomBytes, randomUUID } from 'node:crypto';
-import { nativeImage, WebContentsView, type NativeImage, type Rectangle, type WebContents } from 'electron';
+// live tab, at most MAX_LIVE_PAGE_VIEWS per window, each on its own origin, laid over the frame the shell reports.
+import { randomUUID } from 'node:crypto';
+import { nativeImage, type NativeImage, type Rectangle, type WebContents, type WebContentsView } from 'electron';
 import { MARKUP_NAME, MAX_MARKUP_ELEMENT_CHARS, MAX_MARKUP_FACT_CHARS, MAX_MARKUP_FACTS } from '../../../shared/design-markup';
 import { MAX_RENDER_IMAGE_SIDE, MAX_RENDER_SCALE, pngSize, renderScale } from '../../../shared/design-render';
 import { DESIGN_NAME, isDesignId, SCREEN_FILE } from '../../../shared/design-paths';
@@ -12,7 +12,6 @@ import { MAX_IMAGE_BASE64_LENGTH } from '../../../shared/types/content';
 import type { DesignPreviewAnswer, DesignPreviewImage, DesignPreviewInfo, JourneyStep, JourneyStepResult, TweaksDeclaration } from '../../../shared/types/design';
 import { isTweakColor, MAX_TWEAK_LABEL_CHARS, MAX_TWEAK_VALUE_CHARS, TWEAK_ID, TWEAK_TOKEN_NAME, tweakCss } from '../../../shared/design-tweaks';
 import {
-  MAX_DESIGN_LAST_FRAME_CHARS,
   MAX_DESIGN_TABS,
   type DesignFreeze,
   type DesignFreezeElement,
@@ -24,21 +23,18 @@ import {
   type ShellEditorTab,
 } from '../../preload/shell-channels';
 import type { BrowserTabsEditor } from '../browser-tabs';
-import { leavePageOnPartKeys, type PartStep } from '../page-focus';
+import type { PartStep } from '../page-focus';
 import type { PersistedDesignTab } from '../panel-state-store';
 import { DESIGN_SCHEME } from '../protocol';
-import { mainFrameLoadFailed, originOf, registerLockedContents } from '../security';
+import { mainFrameLoadFailed, originOf } from '../security';
+import { buildPageView, captureLastFrame, evictedViews, frameArea, layViews, newViewToken, pageRequestPath, type ViewFrame } from '../page-views';
 import { JOURNEY_HIGHLIGHT_ATTRIBUTE, runJourney, untilAborted } from './design-journey';
-import { DESIGN_PARTITION, designRequestPath, type DesignViewTarget } from './design-session';
+import { DESIGN_PARTITION, type DesignViewTarget } from './design-session';
 
-// PD-31: beyond this many live views in a window the least recently shown one is destroyed, and rebuilt when shown again.
-export const MAX_LIVE_DESIGN_VIEWS = 4;
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_STATE = 'default';
 // An isolated world of the design page's own, apart from Electron's (999); the page's scripts never see its globals.
 const PAGE_WORLD_ID = 1001;
-const LAST_FRAME_WIDTH = 960;
-const LAST_FRAME_QUALITY = 70;
 const PROVENANCE_SELECTOR = '[data-ds-component],[data-ds-variant],[data-ds-bind],[data-ds-decision],[data-ds-new]';
 
 /** The chat a tab belongs to: a loaded chat view, by its view id and authority. */
@@ -456,7 +452,7 @@ function designUrlIn(url: string, origin: string): URL | undefined {
 // The design file a URL of the view whose origin is `origin` names; undefined for another origin or no design file path.
 function designPathIn(url: string, origin: string): string | undefined {
   const parsed = designUrlIn(url, origin);
-  return parsed && designRequestPath(parsed);
+  return parsed && pageRequestPath(parsed);
 }
 
 // Only entries of the view's own origin, by path; undefined when the view had no history worth keeping.
@@ -484,7 +480,7 @@ export class DesignPreviews {
   private readonly tokens = new Map<string, DesignTab>();
   private selected: DesignChat | undefined;
   // DIP rectangle of the active design tab's frame, its corner radius and the view's zoom factor; undefined while none shows
-  private frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number; readonly zoomFactor: number } | undefined;
+  private frame: ViewFrame | undefined;
   private shownCount = 0;
   private frameIds = 0;
   // the tab layout last showed, so lastShown counts each time a tab is shown, not each layout
@@ -703,7 +699,7 @@ export class DesignPreviews {
   }
 
   /** The shell's frame of the active design tab, in DIPs, and the view's zoom factor; undefined while none shows. */
-  setBounds(frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number; readonly zoomFactor: number } | undefined): void {
+  setBounds(frame: ViewFrame | undefined): void {
     this.frame = frame;
     this.layout();
   }
@@ -1143,20 +1139,13 @@ export class DesignPreviews {
   }
 
   private captureLastFrame(tab: DesignTab, live: LiveView): void {
-    live.view.webContents.capturePage().then((image) => {
+    captureLastFrame(live.view.webContents).then((frame) => {
       if (!this.tabExists(tab) || tab.status !== 'reconnecting') return;
-      const size = image.getSize();
-      if (image.isEmpty() || size.width === 0 || size.height === 0) {
-        this.deps.log(`[design] the last frame of design ${tab.designId} was empty; none is kept`);
+      if ('none' in frame) {
+        this.deps.log(`[design] the last frame of design ${tab.designId} ${frame.none}; none is kept`);
         return;
       }
-      const scaled = size.width > LAST_FRAME_WIDTH ? image.resize({ width: LAST_FRAME_WIDTH }) : image;
-      const url = `data:image/jpeg;base64,${scaled.toJPEG(LAST_FRAME_QUALITY).toString('base64')}`;
-      if (url.length > MAX_DESIGN_LAST_FRAME_CHARS) {
-        this.deps.log(`[design] the last frame of design ${tab.designId} is ${url.length} characters, over the cap; none is kept`);
-        return;
-      }
-      tab.lastFrame = { id: ++this.frameIds, url };
+      tab.lastFrame = { id: ++this.frameIds, url: frame.url };
       this.changed(tab);
     }, (err: unknown) => this.deps.log(`[design] capturing the last frame of design ${tab.designId} failed: ${err instanceof Error ? err.message : String(err)}`));
   }
@@ -1243,36 +1232,12 @@ export class DesignPreviews {
   }
 
   private buildView(tab: DesignTab): LiveView {
-    const view = new WebContentsView({
-      webPreferences: {
-        partition: DESIGN_PARTITION,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        nodeIntegrationInSubFrames: false,
-        webSecurity: true,
-        javascript: true,
-        disableDialogs: true,
-        devTools: false,
-        spellcheck: false,
-        webviewTag: false,
-        navigateOnDragDrop: false,
-        // Electron focuses a WebContents when it navigates; a design loading must leave focus where it is.
-        focusOnNavigation: false,
-      },
-    });
-    const token = randomBytes(16).toString('hex');
+    const token = newViewToken();
     const origin = `${DESIGN_SCHEME}://${token}`;
-    // Before the first load, so the navigation lock applies to it.
-    registerLockedContents(view.webContents, origin);
-    // WebRTC's sockets bypass webRequest and CSP; with UDP only through the session's refusing proxy, ICE reaches no host.
-    view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-    view.setBackgroundColor('#ffffff');
-    view.setVisible(false);
+    const view = buildPageView({ partition: DESIGN_PARTITION, origin, focusPart: this.deps.focusPart });
     const live: LiveView = { view, token, loaded: false, loadFailed: false, documentReady: false, pageMissing: false, next: undefined, following: undefined, followRun: 0, sheetStates: undefined, tweakKeys: new Map(), tweakQueue: Promise.resolve() };
     this.tokens.set(token, tab);
     const contents = view.webContents;
-    leavePageOnPartKeys(contents, this.deps.focusPart);
     // the browser's Back and Forward keys, which the page never sees, as a browser keeps them from its pages
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
@@ -1332,12 +1297,24 @@ export class DesignPreviews {
       this.readHistory(tab, live);
       this.setStatus(tab, 'failed');
     });
-    // A page's cancelling beforeunload would hold main's reload after a designer edit or a reconnect.
-    contents.on('will-prevent-unload', (event) => event.preventDefault());
     contents.on('render-process-gone', (_event, details) => {
       if (tab.live !== live) return;
       this.deps.log(`[design] the page of design ${tab.designId} ended: ${details.reason}`);
       this.destroyView(tab);
+      this.setStatus(tab, 'failed');
+    });
+    // A page's window.close() destroys its own WebContents (measured on Electron 45), whose history is gone with it: the tab
+    // fails, as for a crash, and builds a view again at its next activation.
+    contents.on('destroyed', () => {
+      if (tab.live !== live) return;
+      this.deps.log(`[design] the page of design ${tab.designId} closed itself`);
+      tab.live = undefined;
+      this.tokens.delete(live.token);
+      tab.canGoBack = false;
+      tab.canGoForward = false;
+      const shown = live.view.getVisible();
+      if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(live.view);
+      if (shown) this.deps.focusAway();
       this.setStatus(tab, 'failed');
     });
     this.deps.window.contentView.addChildView(view);
@@ -1528,17 +1505,6 @@ export class DesignPreviews {
     this.deps.log(`[design] styling the preview of design ${tab.designId} failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // The shell's report can lag a resize by a frame, so a view never extends past the window.
-  private area(): Rectangle | undefined {
-    const reported = this.frame?.bounds;
-    if (!reported || this.deps.window.isDestroyed()) return undefined;
-    const { width, height } = this.deps.window.getContentBounds();
-    const x = Math.min(Math.max(0, reported.x), width);
-    const y = Math.min(Math.max(0, reported.y), height);
-    const area = { x, y, width: Math.min(reported.width, width - x), height: Math.min(reported.height, height - y) };
-    return area.width > 0 && area.height > 0 ? area : undefined;
-  }
-
   // Only the active design tab's view shows, only while its screen is ready, and only over the frame the shell reports.
   private layout(): void {
     const active = this.activeTab();
@@ -1546,35 +1512,17 @@ export class DesignPreviews {
     if (active && !active.live && active.info && (active.status === 'loading' || active.status === 'ready' || active.status === 'notFound')) this.goLive(active);
     if (active?.live && active.id !== this.lastShownId) active.lastShown = ++this.shownCount;
     this.lastShownId = active?.id;
-    const area = active && this.frame?.tabId === active.id ? this.area() : undefined;
-    const shown = area && active?.status === 'ready' && !active.markup ? active : undefined;
-    let lostFocus = false;
-    for (const tab of this.allTabs()) {
-      const live = tab.live;
-      if (!live) continue;
-      const visible = tab === shown;
-      if (visible) {
-        live.view.setBounds(area!);
-        live.view.setBorderRadius(this.frame!.radius);
-        live.view.webContents.setZoomFactor(this.frame!.zoomFactor);
-      }
-      if (live.view.getVisible() === visible) continue;
-      lostFocus ||= !visible && live.view.webContents.isFocused();
-      live.view.setVisible(visible);
-    }
-    if (lostFocus) this.deps.focusAway();
+    const frame = active && this.frame?.tabId === active.id ? this.frame : undefined;
+    const area = frameArea(frame?.bounds, this.deps.window);
+    const shown = frame && area && active?.live && active.status === 'ready' && !active.markup ? { view: active.live.view, area, radius: frame.radius, zoomFactor: frame.zoomFactor } : undefined;
+    if (layViews(this.allTabs().flatMap((tab) => (tab.live ? [tab.live.view] : [])), shown)) this.deps.focusAway();
   }
 
   // The tab shown gets a view; past the cap the least recently shown other view goes (PD-31).
   private goLive(tab: DesignTab): void {
     tab.status = 'loading';
     tab.live = this.buildView(tab);
-    const live = this.allTabs().filter((other) => other.live !== undefined);
-    while (live.length > MAX_LIVE_DESIGN_VIEWS) {
-      const oldest = live.filter((other) => other !== tab).reduce((a, b) => (a.lastShown <= b.lastShown ? a : b));
-      this.destroyView(oldest);
-      live.splice(live.indexOf(oldest), 1);
-    }
+    for (const oldest of evictedViews(this.allTabs().filter((other) => other.live !== undefined), tab)) this.destroyView(oldest);
     this.changed(tab);
   }
 }

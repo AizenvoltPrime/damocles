@@ -190,6 +190,8 @@ export function promptEntry(prompt: PendingPrompt, chat: ChatRef, render: Render
       action: { kind: 'team', chat, teamId: owner.teamId },
     };
   }
+  // an artifact page's access ask is an approval whose bar sits in the host chat's artifact tab, not in its view
+  if (prompt.kind === 'artifactAccess') return { body: { kind: 'approval', chat: chatOf(chat), ...(summary ? { summary } : {}) }, action: { kind: 'chat', chat } };
   // the webview shows a Sign-in needed card and the design version prompt as question-like attention cards, the design approval
   // and the theme cards as approval cards
   const kind: AttentionKind = prompt.kind === 'input' || prompt.kind === 'signIn' || prompt.kind === 'designVersion' ? 'question'

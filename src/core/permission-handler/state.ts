@@ -10,6 +10,7 @@ import type {
   PendingThemeChange,
   PendingThemeScreenshot,
   PendingThemeInstall,
+  PendingArtifactAccess,
   PostMessageFn,
   DeviceMessage,
   DevicePostFn,
@@ -19,7 +20,7 @@ import type {
 } from './types';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { PromptApprover, PromptOwner } from '../../shared/types/permissions';
-import type { PendingKind, RaisedPrompt } from '../pi-session/session-state';
+import type { PendingKind, RaisedPrompt, RaisedRequest } from '../pi-session/session-state';
 import { log } from '../logger';
 
 /**
@@ -95,9 +96,10 @@ export class PermissionState {
   pendingThemeChanges: Map<string, PendingThemeChange> = new Map();
   pendingThemeScreenshots: Map<string, PendingThemeScreenshot> = new Map();
   pendingThemeInstalls: Map<string, PendingThemeInstall> = new Map();
+  pendingArtifactAccess: Map<string, PendingArtifactAccess> = new Map();
   /** The request each live prompt holds now, in the order they were raised, which a re-post carries: a theme card's update
-   *  replaces it, and a prompt in `devicePrompts` is built per device from it. */
-  pendingPromptRequests: Map<string, ExtensionToWebviewMessage> = new Map();
+   *  replaces it, and a prompt in `devicePrompts` is built per device from it; a page's access prompt is held, never posted. */
+  pendingPromptRequests: Map<string, RaisedRequest> = new Map();
   autoApprovedSkills: Set<string> = new Set();
   /** The image model each approved GenerateImage prompt showed, by tool use id, until the tool takes it. */
   approvedImageModels: Map<string, string> = new Map();
@@ -148,6 +150,7 @@ export class PermissionState {
     if (this.pendingThemeChanges.has(id)) return 'themeChange';
     if (this.pendingThemeScreenshots.has(id)) return 'themeScreenshot';
     if (this.pendingThemeInstalls.has(id)) return 'themeInstall';
+    if (this.pendingArtifactAccess.has(id)) return 'artifactAccess';
     return undefined;
   }
 
@@ -346,6 +349,20 @@ export class PermissionState {
     return prompt;
   }
 
+  addPendingArtifactAccess(promptId: string, prompt: PendingArtifactAccess): void {
+    this.pendingArtifactAccess.set(promptId, prompt);
+    this.pendingPromptRequests.set(promptId, prompt.request);
+    this.onPendingChanged?.();
+  }
+
+  removePendingArtifactAccess(promptId: string): PendingArtifactAccess | undefined {
+    const prompt = this.pendingArtifactAccess.get(promptId);
+    if (!this.pendingArtifactAccess.delete(promptId)) return undefined;
+    this.pendingPromptRequests.delete(promptId);
+    this.onPendingChanged?.();
+    return prompt;
+  }
+
   clearAll(): void {
     // Teardown, not a user decision: the diagnostic keeps `userAnswered` absent, so the deny cannot be
     // mistaken for an unexplained "no" and end a turn that is already being torn down.
@@ -404,6 +421,13 @@ export class PermissionState {
     for (const [promptId, prompt] of screenshots) {
       prompt.cleanup();
       this.postMessageToWebview?.({ type: 'themeScreenshotClosed', promptId });
+      prompt.resolve(undefined);
+    }
+    const accessPrompts = [...this.pendingArtifactAccess.values()];
+    this.pendingArtifactAccess.clear();
+    for (const prompt of accessPrompts) {
+      prompt.cleanup();
+      prompt.closed();
       prompt.resolve(undefined);
     }
     this.pendingPromptRequests.clear();

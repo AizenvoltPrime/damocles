@@ -7,6 +7,7 @@ import type { PanelHost } from '../platform/window-service';
 import type { PermissionHandler } from './permission-handler';
 import type { ExtensionToWebviewMessage } from '../shared/types/messages';
 import type { McpServerSpec } from './pi-session/mcp/types';
+import type { ProjectCheckpointsOff } from './pi-session/checkpoints';
 import type { UserContentBlock } from '../shared/types/content';
 import type { EffortLevel } from '../shared/types/settings';
 import type { MemoryService } from './memory';
@@ -41,6 +42,8 @@ export interface SessionOptions {
   settingsFolder: SettingsFolder | undefined;
   /** `FolderTarget.projectScope`: false on the home target, whose chat takes no checkpoints. */
   projectScope: boolean;
+  /** Why the project folder takes no checkpoints (`projectCheckpointsOff`), read once for `cwd` before the session is made. */
+  projectCheckpointsOff?: ProjectCheckpointsOff;
   platform: PlatformWithWorktrees;
   permissionHandler: PermissionHandler;
   onMessage: (message: ExtensionToWebviewMessage) => void;

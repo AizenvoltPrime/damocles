@@ -47,15 +47,39 @@ The check fails closed. A target it cannot read from the text is **computed**, a
 below always means "the text does not prove its value". Text the check cannot parse blocks.
 
 One check, of any tool, reads each path's `realpath` and `lstat` at most once, and a dangling link's `readlink` at most
-once (`rememberedPathQueries`), however many targets share the path as a prefix. The next check reads them again.
+once (`placedReads` in `core/mapped-drives.ts`), however many targets share the path as a prefix. The next check reads
+them again.
 
 ## Write tools
 
 Edit, Write and GenerateImage block when their `file_path` (or `path`) lies in the project folder or another worktree of
-the project, outside the working folder. The path is resolved as the tools resolve it: `@`, `~`, `file://` and Git Bash
-drive forms (`/c/...`) included, relative paths against the working folder. Each target is compared in three forms: with
-links and junctions resolved, as spelled (8.3 short names and a `\\?\` prefix expanded), and as resolved lexically. A
-path that reaches the project folder through a link in the worktree blocks.
+the project, outside the working folder. The gate resolves the target once for every write rule (`writeTargetOf`,
+`pi-session/write-target.ts`; docs/invariants.md "Write targets"), as the tools resolve it: `@`, `~`, `file://` and Git
+Bash drive forms (`/c/...`) included, relative paths against the session's folder, which is the working folder. Every
+target, on a host the chat lives on too, is judged as the drive path it opens when it is a share of this computer or a
+device path of one of its drives (`\\?\C:\...`, `\\.\C:\...`, or a volume's `\\?\GLOBALROOT\Device\HarddiskVolume3\...`
+on the drive letter Windows maps to that volume; a device path as Win32 rewrites it unless its prefix is exactly `\\?\`),
+spelled or behind a mapped or subst drive letter (`placementThroughDrives` in `core/canonical-path.ts`, which the
+control-file gate places paths with too), and that drive path stays on this computer's drives. A share of this computer
+is any share in its own share table (`C$`, `ADMIN$`, or one a user made, such as `\\localhost\Users\...`), placed at the
+folder the table gives (where the table cannot be read, write tools refuse the share, an admin share included), on a host
+proven to be this computer without any lookup
+(`PathQueries.hostIdentity`): `localhost`, a loopback address, an IPv4 address in any form Windows reads (`127.1`), a
+name Windows gives this computer (NetBIOS, DNS host name, fully qualified DNS name), an interface address, the IPv4-mapped
+form of an address (`::ffff:127.0.0.1`), or a hosts-file name whose every line gives one of those addresses. The hosts
+file is the one Windows reads, in the folder `Tcpip\Parameters\DataBasePath` names (`drivers\etc` under the system folder
+only when the value is absent); a value that names no local absolute folder gives no hosts-file name. A share of this
+computer the table does not place (no such share, `IPC$`, a printer, or a table Windows did not answer), a share on a host
+that may be this computer or another (a hosts-file name whose lines give both one of those addresses and another, or this
+computer's name under a domain, `<host name>.<suffix>`, which DNS may give another computer), a target spelled as a
+device path no drive places (`\\?\Volume{...}\`), and one a link or a drive letter leads onto a host that may be this
+computer or onto a device path, or that names a WebDAV server on this computer (`\\localhost@SSL\...`), which the rules do
+not follow, are refused. The names, the hosts file and the share table are Windows'
+own answers, which the rules read only through `placedReads` (`core/mapped-drives.ts`); without them a host name throws,
+so the check blocks rather than read it as another computer.
+Each target is compared in three forms: with links and junctions resolved, as spelled (8.3 short names, case and mixed
+separators as the file system stores them), and as resolved lexically. A path that reaches the project folder through a
+link in the worktree blocks.
 
 ## Shell targets
 
@@ -791,7 +815,11 @@ area. The home counts as such a value only when it came from `HOME`, or from `US
   git writes where an option names them (`git format-patch -o`, `git archive -o`, `git bundle create`).
 - Links made by other programs (`cp -s`, `cp -l`, `fsutil hardlink create`, Sysinternals `junction`) are not read.
 - `git config --edit` runs an editor whose changes the text does not show.
-- Other spellings of the same disk are not recognized: admin shares (`\\localhost\C$\...`), `subst` and mapped drives.
+- In shell targets, other spellings of the same disk are not recognized: shares of this computer
+  (`\\localhost\C$\...`), `subst` and mapped drives. Write tools' targets recognize them ("Write tools"), except a name
+  that reaches this computer only through DNS or NetBIOS name resolution (a DNS alias or CNAME, an alternate computer
+  name, the server's `OptionalNames`), which reads as another host, and a path through WSL's view of the drives
+  (`\\wsl$\<distro>\mnt\c\...`, `\\wsl.localhost\...`), which lies in no protected folder.
 - File contents are not read: sourced files, profiles, `BASH_ENV`, cmd AutoRun, git configuration files (a global
   alias with `!`) and hook scripts. Barriers account for their effect on variables, not on directories.
 - An item cmdlet with a computed path writing `env:GIT_DIR` (`$p = 'env:' + 'GIT_DIR'; Set-Item $p ...`), `enable -f`

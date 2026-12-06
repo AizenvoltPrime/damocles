@@ -24,8 +24,9 @@ const REASON_KEYS: Record<SkipReason, string> = {
   size: 'rewind.notRestored.reason.size',
   category: 'rewind.notRestored.reason.category',
   lfs: 'rewind.notRestored.reason.lfs',
+  unreadable: 'rewind.notRestored.reason.unreadable',
 };
-const REASONS: readonly SkipReason[] = ['size', 'category', 'lfs'];
+const REASONS: readonly SkipReason[] = ['size', 'category', 'lfs', 'unreadable'];
 
 const hasSkipped = computed(() => (props.skipped?.totalCount ?? 0) > 0);
 
@@ -48,6 +49,8 @@ const notRewindableReason = computed(() => {
   switch (props.notRewindable?.reason) {
     case 'baseline-timeout': return t('rewind.notRewindable.reason.baselineTimeout');
     case 'no-project': return t('rewind.notRewindable.reason.noProject');
+    case 'home-folder': return t('rewind.notRewindable.reason.homeFolder');
+    case 'state-folder': return t('rewind.notRewindable.reason.stateFolder');
     default: return t('rewind.notRewindable.reason.baselineFailed');
   }
 });

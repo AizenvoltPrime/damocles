@@ -4,14 +4,15 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { slugify } from "@shared/utils";
-import { canonicalPath, spelledPath } from "./canonical-path";
 
 export const DAMOCLES_HOME_DIR: string = path.join(os.homedir(), ".damocles");
 
 export const DAMOCLES_PLANS_DIR: string = path.join(DAMOCLES_HOME_DIR, "plans");
 export const DAMOCLES_EXPLORES_DIR: string = path.join(DAMOCLES_HOME_DIR, "explores");
-/** Design folders, `<designId>/`, and core's state folder for them, `.state/<designId>/`. */
+/** Design folders, `<chat id>/<name>/`, and core's state folder for them, `<chat id>/.state/<name>/`. */
 export const DAMOCLES_DESIGNS_DIR: string = path.join(DAMOCLES_HOME_DIR, "designs");
+/** Artifact folders, `<chat id>/<name>/` (docs/artifacts.md). */
+export const DAMOCLES_ARTIFACTS_DIR: string = path.join(DAMOCLES_HOME_DIR, "artifacts");
 
 export const DAMOCLES_USAGE_DIR: string = path.join(DAMOCLES_HOME_DIR, "usage");
 /** Append-only JSONL of internal sub-call usage (titles, memory, /btw), which no session file records. */
@@ -62,7 +63,7 @@ export function computePlanFilePath(sessionId: string, firstMessage: string): st
   return path.join(DAMOCLES_PLANS_DIR, `${planFileStem(sessionId, firstMessage)}.md`);
 }
 
-/** `<slug>-<id8>`, the plan file's name without `.md`; a design folder of the same session takes the same name. */
+/** `<slug>-<id8>`, the plan file's name without `.md`. */
 export function planFileStem(sessionId: string, firstMessage: string): string {
   const slug = slugify(firstMessage).slice(0, 50).replace(/-+$/, "") || "plan";
   return `${slug}-${planFileIdSuffix(sessionId)}`;
@@ -109,48 +110,9 @@ export async function findSessionPlanFiles(sessionId: string): Promise<string[]>
     .map((entry) => entry.filePath);
 }
 
-/**
- * Whether `filePath` is a Damocles plan markdown file (a `.md` inside `~/.damocles/plans`). This is the
- * single carve-out used to auto-allow `Edit`/`Write` to the plan file in every permission mode — including
- * plan mode, where all other writes are blocked — so the model can maintain its plan as it designs.
- * Pass the absolute path the tool writes: a relative one resolves against this process's cwd, not the session's.
- */
-export function isPlanFilePath(filePath: string): boolean {
-  const canonical = canonicalPathBelow(DAMOCLES_PLANS_DIR, filePath);
-  return canonical !== undefined && (process.platform === "win32" ? canonical.toLowerCase() : canonical).endsWith(".md");
-}
-
-/**
- * Whether `filePath` names an entry below `dir`. Both the path as written and the path it resolves to through
- * links must sit below `dir`, compared as the file system spells them (8.3 names expanded, stored case, no
- * `\\?\` prefix), and an existing entry must have an `nlink` of 1, so no other hard link shares it. It does not
- * check that the entry is a file: an existing directory passes only where its `nlink` is 1, as on NTFS.
- * Pass an absolute path: a relative one resolves against this process's cwd.
- */
-export function isFileBelow(dir: string, filePath: string): boolean {
-  return canonicalPathBelow(dir, filePath) !== undefined;
-}
-
-/** The canonical path of `filePath` when `isFileBelow(dir, filePath)` holds, else undefined. */
-function canonicalPathBelow(dir: string, filePath: string): string | undefined {
-  if (!filePath) return undefined;
-  const requested = path.resolve(filePath);
-  const below = (parent: string, target: string): boolean => {
-    const relative = path.relative(parent, target);
-    return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
-  };
-  const canonical = canonicalPath(requested);
-  return below(spelledPath(dir), spelledPath(requested))
-    && below(canonicalPath(dir), canonical)
-    // A hard link shares its content with a name outside `dir`, which no path comparison sees.
-    && !hasOtherHardLink(canonical)
-    ? canonical
-    : undefined;
-}
-
-/** Whether an existing entry at canonical path `canonical` has an `nlink` above 1; false when nothing is there. */
-export function hasOtherHardLink(canonical: string): boolean {
-  return (statSync(canonical, { throwIfNoEntry: false })?.nlink ?? 1) !== 1;
+/** Whether an existing entry at canonical path `canonical` has an `nlink` above 1; false when nothing is there. `stat` reads it, by default on the calling thread. */
+export function hasOtherHardLink(canonical: string, stat: (p: string) => { readonly nlink: number } | null = (p) => statSync(p, { throwIfNoEntry: false }) ?? null): boolean {
+  return (stat(canonical)?.nlink ?? 1) !== 1;
 }
 
 export function workspaceHash(workspacePath: string): string {

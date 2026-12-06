@@ -6,6 +6,8 @@ import { setActivePinia, createPinia } from 'pinia';
 import ChatHeader from '../chat-header/ChatHeader.vue';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useArtifactsStore } from '@/stores/useArtifactsStore';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { i18n } from '@/i18n';
 import { VSCODE_HOST_CAPABILITIES } from '@shared/types/messages';
 import type { WorkspaceFolderInfo } from '@shared/types/workspace-folders';
@@ -364,5 +366,52 @@ describe('the pinned prompt kept hidden', () => {
     await wrapper.setProps({ pinnedPrompt: null });
     await flush();
     expect(byTestId('chat-header-pinned')).toBeNull();
+  });
+});
+
+describe('the Artifacts button', () => {
+  function artifacts(enabled: boolean): void {
+    useSettingsStore().setHostCapabilities({ ...DESKTOP, artifacts: true });
+    useSettingsStore().setToolsSnapshot({ groups: [{ group: 'artifacts', enabled, available: true }], tools: [] });
+    useArtifactsStore().setList({ projectName: 'acme-web', rows: [{ artifactId: 'c.a', title: 'A', chatId: 'c', createdAt: 0, updatedAt: 0 }] });
+  }
+
+  it('shows "Artifacts <count>" at every width, its word only where the header is roomy', async () => {
+    artifacts(true);
+    await mountHeader(800);
+    expect(byTestId('chat-header-artifacts')?.getAttribute('aria-label')).toBe('Artifacts 1');
+    expect(byTestId('chat-header-artifacts')?.textContent).toContain('Artifacts');
+    await setWidth(390);
+    expect(byTestId('chat-header-artifacts')?.getAttribute('aria-label')).toBe('Artifacts 1');
+    expect(byTestId('chat-header-artifacts')?.textContent?.trim()).toBe('1');
+  });
+
+  it('asks core for the list when the setting turns on and on each chat switch, and never while off', async () => {
+    const api = (globalThis as unknown as { acquireVsCodeApi: () => { postMessage: (message: unknown) => void } }).acquireVsCodeApi();
+    const posted: { type: string }[] = [];
+    vi.spyOn(api, 'postMessage').mockImplementation((message: unknown) => void posted.push(message as { type: string }));
+    const asks = () => posted.filter((message) => message.type === 'requestArtifactList').length;
+    artifacts(false);
+    await mountHeader(800);
+    useSessionStore().setSelectedSession('chat-1');
+    await nextTick();
+    expect(asks()).toBe(0);
+    useSettingsStore().setToolsSnapshot({ groups: [{ group: 'artifacts', enabled: true, available: true }], tools: [] });
+    await nextTick();
+    expect(asks()).toBe(1);
+    useSessionStore().setSelectedSession('chat-2');
+    await nextTick();
+    expect(asks()).toBe(2);
+    vi.restoreAllMocks();
+  });
+
+  it('hides while the setting is off or the host has no artifacts', async () => {
+    artifacts(false);
+    await mountHeader(800);
+    expect(byTestId('chat-header-artifacts')).toBeNull();
+    useSettingsStore().setHostCapabilities(DESKTOP);
+    useSettingsStore().setToolsSnapshot({ groups: [{ group: 'artifacts', enabled: true, available: true }], tools: [] });
+    await nextTick();
+    expect(byTestId('chat-header-artifacts')).toBeNull();
   });
 });

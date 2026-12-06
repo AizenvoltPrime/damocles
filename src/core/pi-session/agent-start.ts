@@ -21,8 +21,9 @@ import { log } from '../logger';
 import { getPiCodingAgent } from './pi-loader';
 import { findSessionPlanFiles } from '../paths';
 import { buildPlanModeGuidance, PLAN_MODE_SECTION } from './plan-mode-guidance';
-import { designLinkSection, designSection } from '../design/guidance';
+import { designLinkSection, designSection, type DesignLinkFolders } from '../design/guidance';
 import type { DesignRuleSet } from '../design/rule-set';
+import type { ArtifactPromptInputs } from '../artifacts/session-artifacts';
 import { mainPlanModeStatement, planModeNoticeAtPromptStart } from './plan-mode-change';
 import { mechanismLabels, SESSION_TEAM_RULE } from './delivery-mechanisms';
 import { isWebSearchEnabled } from './web-access';
@@ -153,14 +154,16 @@ export interface DamoclesSystemPromptInputs {
   earlierModels: readonly string[];
   /** A design chat's folder and rule set: its `damocles_design` section replaces the plan sections. */
   design?: { folder: string; ruleSet: DesignRuleSet };
-  /** A parent's own design link: its `damocles_design_link` section. */
-  designLink?: { folder: string };
+  /** A main chat's own design and imported designs: its `damocles_design_link` section. */
+  designLinks?: DesignLinkFolders;
+  /** The chat's artifacts sections (`SessionArtifacts.promptInputs`): absent for a design chat, VS Code and the setting off. */
+  artifacts?: ArtifactPromptInputs;
 }
 
 /** The design inputs of a chat's system prompt, read from its branch per turn. */
 export interface DesignPromptInputs {
   design?: { folder: string; ruleSet: DesignRuleSet };
-  designLink?: { folder: string };
+  designLinks?: DesignLinkFolders;
 }
 
 /** The Damocles-owned pieces of the system prompt. `preamble` becomes pi's `customPrompt`, which pi
@@ -198,7 +201,12 @@ export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): Dam
     sections['damocles_plan_file'] = planFileReminder(i.existingPlanFile);
     sections['damocles_plan_execution'] = planExecutionDirective(i.teamEnabled);
   }
-  if (!i.design && i.designLink) sections['damocles_design_link'] = designLinkSection(i.designLink.folder);
+  if (!i.design && i.designLinks) sections['damocles_design_link'] = designLinkSection(i.designLinks);
+  // Two sections, so a new artifact re-sends only the list.
+  if (!i.design && i.artifacts) {
+    sections['damocles_artifacts'] = i.artifacts.guidance;
+    if (i.artifacts.list !== undefined) sections['damocles_artifacts_list'] = i.artifacts.list;
+  }
   const projectContext = renderContextFiles(i.contextFiles);
   if (projectContext) sections['project_context'] = projectContext;
   const skills = renderSkills(i.skills, i.skillFileReadTool);
@@ -223,6 +231,18 @@ export function renderSections(p: DamoclesPromptSections): string {
   return parts.filter((part) => part.length > 0).join('\n\n');
 }
 
+/** The artifacts sections' inputs, or none when the chat writes no artifacts or they cannot be read now. */
+async function artifactsInputs(panel: PanelGateContext, sessionManager: Pick<ProjectionReader, 'getBranch'>): Promise<{ artifacts?: ArtifactPromptInputs }> {
+  if (!panel.artifactsPrompt) return {};
+  try {
+    const artifacts = await panel.artifactsPrompt(sessionManager.getBranch());
+    return artifacts ? { artifacts } : {};
+  } catch (err) {
+    log('[PiAgentStart] the artifacts sections could not be built: %O', err);
+    return {};
+  }
+}
+
 /** Assemble the Damocles system prompt for this turn from the `before_agent_start` event + panel. */
 async function buildDamoclesSystemPrompt(
   event: BeforeAgentStartEvent,
@@ -245,6 +265,7 @@ async function buildDamoclesSystemPrompt(
     skillFileReadTool: resolveSkillFileReadTool(event.systemPromptOptions.selectedTools),
     earlierModels: earlierModelRuns(sessionManager.getBranch(), env.model),
     ...(panel.designPrompt?.() ?? {}),
+    ...await artifactsInputs(panel, sessionManager),
   });
 }
 

@@ -6,9 +6,11 @@ import { plainCiTarget } from '../../shared/forge/ci';
 import type { FlowStart, ForkState, PublishOwnersAnswer, PublishState } from '../../shared/forge/publish';
 import type { BranchNameCheck, ProtectedPushState } from '../../shared/forge/protected-push';
 import type { PanelTheme } from './panel-channels';
+import type { ArtifactPruneResult, ArtifactRestoreResult } from '../../shared/types/artifacts';
 import {
   OVERLAY_CHANNELS,
   THEME_EDITOR_CHANNELS,
+  type ArtifactHistoryView,
   type ThemeEditorArrangementResult,
   type ThemeEditorFontResult,
   type ThemeEditorOutside,
@@ -297,6 +299,9 @@ const api: DamoclesOverlayApi = {
   forgeJobLogOpen: (repoId, jobId) => ipcRenderer.invoke(FORGE_CHANNELS.jobLogOpen, { repoId, jobId }) as Promise<PopupAnswer<void>>,
   forgeOpenOnServer: (repoId, target) => ipcRenderer.invoke(FORGE_CHANNELS.openOnServer, { repoId, target: plainCiTarget(target) }) as Promise<PopupAnswer<string | null>>,
   onForgeCiChanged: (listener) => subscribe<CiChanged>(OVERLAY_CHANNELS.forgeCiChanged, listener),
+  artifactHistory: (tabId) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactHistory, { tabId }) as Promise<PopupAnswer<ArtifactHistoryView | undefined>>,
+  artifactRestore: (tabId, version) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactRestore, { tabId, version }) as Promise<PopupAnswer<ArtifactRestoreResult>>,
+  artifactPrune: (tabId, olderThan) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactPrune, { tabId, olderThan }) as Promise<PopupAnswer<ArtifactPruneResult>>,
   forgeCloneAccounts: () => ipcRenderer.invoke(FORGE_CHANNELS.cloneAccounts, {}) as Promise<PopupAnswer<CloneAccountsView>>,
   forgeCloneSearch: (accountId, query, requestId) => ipcRenderer.invoke(FORGE_CHANNELS.cloneSearch, { accountId, query, requestId }) as Promise<PopupAnswer<CloneSearchAnswer>>,
   forgeClonePaste: (text) => ipcRenderer.invoke(FORGE_CHANNELS.clonePaste, { text }) as Promise<PopupAnswer<ClonePasteAnswer>>,

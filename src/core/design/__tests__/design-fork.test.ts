@@ -7,10 +7,11 @@ import type { DesignRole } from '../design-entries';
 import { readManifest } from '../design-files';
 import { forkDesign } from '../design-fork';
 import { designFolderOf, designStateDirOf, forkDesignId } from '../design-paths';
+import { DAMOCLES_DESIGNS_DIR } from '../../paths';
 import { readDesignLink, updateDesignLink } from '../design-state';
 import { clearDesigns } from './design-harness';
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'parent-1.design';
 const FOLDER = designFolderOf(DESIGN);
 const role: DesignRole = { designId: DESIGN, folder: FOLDER, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' };
 
@@ -51,15 +52,15 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(getFolderRepoDir(folderIdFor(FOLDER)), { recursive: true, force: true }));
 
 describe('Fork from here in a design chat (PD-36)', { timeout: 60_000 }, () => {
-  it('makes <designId>-f<id8> from the fork point\'s checkpoint, with its own unlinked state folder, and leaves the original alone', async () => {
+  it('makes <fork>.design from the fork point\'s checkpoint, with its own unlinked state folder, and leaves the original alone', async () => {
     await updateDesignLink(designStateDirOf(DESIGN), () => ({ schemaVersion: 1, designId: DESIGN, folder: FOLDER, title: 'Contacts', parentSessionId: 'parent-1', designSessionId: 'design-1', superseded: [] }));
     const commit = await forkPoint();
     const originalFiles = contents(FOLDER);
 
     const fork = await forkDesign(role, 'fork-session-1', { kind: 'checkpoint', handle: folderRepoFor(FOLDER, false), commit });
 
-    expect(fork.designId).toBe(forkDesignId(DESIGN, 'fork-session-1'));
-    expect(fork.designId).toMatch(/^contacts-abcd1234-f[0-9a-f]{8}$/);
+    expect(fork.designId).toBe('fork-session-1.design');
+    expect(fork.folder).toBe(path.join(DAMOCLES_DESIGNS_DIR, 'fork-session-1', 'design'));
     expect(fork).toEqual({ designId: fork.designId, folder: designFolderOf(fork.designId), parentSessionId: null, ruleSet: 'full', title: 'Contacts' });
     const { 'manifest.json': manifest, ...files } = contents(fork.folder);
     expect(files).toEqual({ 'design.md': '# At the fork point\n', 'screens/S1.html': '<html data-ds-screen="S1"></html>\n' });
@@ -80,19 +81,30 @@ describe('Fork from here in a design chat (PD-36)', { timeout: 60_000 }, () => {
     expect(await readManifest(fork.folder, fork.designId)).toMatchObject({ designId: fork.designId, status: 'draft' });
   });
 
-  it('refuses a design id that is not one safe path segment before creating anything (PD-23)', async () => {
-    await expect(forkDesign({ ...role, designId: '../escape' }, 'fork-session-0', { kind: 'copy' })).rejects.toThrow(/Not a design id/);
-    expect(fs.readdirSync(path.dirname(FOLDER)).sort()).toEqual([DESIGN]);
+  it('refuses a fork whose session id cannot name a design folder before creating anything (PD-23)', async () => {
+    await expect(forkDesign(role, 'fork.session', { kind: 'copy' })).rejects.toThrow(/cannot name a design folder/);
+    expect(fs.readdirSync(DAMOCLES_DESIGNS_DIR).sort()).toEqual(['parent-1']);
+  });
+
+  it('takes the design id from the folder, so a fork point whose manifest names another id forks, and the fork\'s manifest names the fork', async () => {
+    write('manifest.json', JSON.stringify({ schemaVersion: 1, designId: 'contacts-abcd1234', plan: null, fidelity: 'static', status: 'finished', version: 2, screens: [], updatedAt: '2026-01-01T00:00:00.000Z' }));
+    expect(await readManifest(FOLDER, DESIGN)).toMatchObject({ designId: DESIGN, fidelity: 'static', status: 'finished', version: 2 });
+    const commit = await forkPoint();
+
+    const fork = await forkDesign(role, 'fork-session-5', { kind: 'checkpoint', handle: folderRepoFor(FOLDER, false), commit });
+
+    expect(await readManifest(fork.folder, fork.designId)).toMatchObject({ designId: 'fork-session-5.design', fidelity: 'static', status: 'draft', version: null });
+    expect(JSON.parse(fs.readFileSync(path.join(fork.folder, 'manifest.json'), 'utf8'))).toMatchObject({ designId: 'fork-session-5.design' });
   });
 
   it('removes the folder it made when the state folder cannot be written, and never touches a folder that exists', async () => {
-    const designId = forkDesignId(DESIGN, 'fork-session-3');
+    const designId = forkDesignId('fork-session-3');
     await updateDesignLink(designStateDirOf(designId), () => ({ schemaVersion: 1, designId, folder: designFolderOf(designId), title: 'x', parentSessionId: null, designSessionId: 'someone', superseded: [] }));
     await expect(forkDesign(role, 'fork-session-3', { kind: 'copy' })).rejects.toThrow(/already has a link/);
     expect(fs.existsSync(designFolderOf(designId))).toBe(false);
 
-    const taken = forkDesignId(DESIGN, 'fork-session-4');
-    fs.mkdirSync(designFolderOf(taken));
+    const taken = forkDesignId('fork-session-4');
+    fs.mkdirSync(designFolderOf(taken), { recursive: true });
     fs.writeFileSync(path.join(designFolderOf(taken), 'mine.txt'), 'user data');
     await expect(forkDesign(role, 'fork-session-4', { kind: 'copy' })).rejects.toThrow(/already exists/);
     expect(contents(designFolderOf(taken))).toEqual({ 'mine.txt': 'user data' });

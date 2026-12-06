@@ -12,7 +12,10 @@ import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS, type ModalLayers } from '../../share
 import { CHAT_WORKER_SRC } from '../app-urls';
 import { PAGE_STATE_TYPES } from '../core-protocol';
 import { HOST_ID } from '../daemon/control-messages';
-import { PANEL_CHANNELS, PANEL_HOST_ACTIONS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from '../preload/panel-channels';
+import { isArtifactId } from '../../shared/types/artifacts';
+import { isDesignId } from '../../shared/design-paths';
+import { PANEL_CHANNELS, PANEL_HOST_ACTIONS, type PanelArtifactExport, type PanelArtifactImport, type PanelConnection, type PanelDesignExport, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from '../preload/panel-channels';
+import { MAX_COPY_IN_PATH_LENGTH } from '../preload/shell-channels';
 import { onWindowActivated, onWindowDeactivated } from './activation-focus';
 import { GestureGrant, isActivationKey, isPrimaryClick } from './clipboard-gestures';
 import type { PanelStateStore } from './panel-state-store';
@@ -60,6 +63,28 @@ export function isWebviewMessage(value: unknown): value is { readonly type: stri
 // The webview persists a plain object (session id, folder key) or clears it.
 export function isWebviewState(value: unknown): boolean {
   return value === null || value === undefined || (typeof value === 'object' && !Array.isArray(value));
+}
+
+const exactKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+
+/** `{}` or `{path}` with one bounded string; the path is still unchecked text, which the bundle path rule checks before any read. */
+export function parsePanelArtifactImport(payload: unknown): PanelArtifactImport | undefined {
+  if (exactKeys(payload, [])) return {};
+  const filePath = exactKeys(payload, ['path']) ? payload['path'] : undefined;
+  return typeof filePath === 'string' && filePath.length > 0 && filePath.length <= MAX_COPY_IN_PATH_LENGTH ? { path: filePath } : undefined;
+}
+
+/** Exactly `{artifactId}` with an artifact id's shape; core checks the chat may open it. */
+export function parsePanelArtifactExport(payload: unknown): PanelArtifactExport | undefined {
+  const artifactId = exactKeys(payload, ['artifactId']) ? payload['artifactId'] : undefined;
+  return isArtifactId(artifactId) ? { artifactId } : undefined;
+}
+
+/** Exactly `{designId}` with a design id's wire shape; core checks the chat may open it. */
+export function parsePanelDesignExport(payload: unknown): PanelDesignExport | undefined {
+  const designId = exactKeys(payload, ['designId']) ? payload['designId'] : undefined;
+  return typeof designId === 'string' && isDesignId(designId) ? { designId } : undefined;
 }
 
 // A page that kills its renderer on every load is left dead rather than reloaded in a loop.
@@ -205,6 +230,11 @@ interface PanelViewsDeps {
   readonly connection: (panel: DesktopPanel) => PanelConnection | undefined;
   // a chip's Cancel or Discard on one of the page's held messages
   readonly onQueueAction: (panel: DesktopPanel, action: PanelQueueAction) => void;
+  // a chat page's gallery panel Import (no path) or a file dropped on it (an unchecked path), and a row's Export…
+  readonly onArtifactImport: (panel: DesktopPanel, path: string | undefined) => void;
+  readonly onArtifactExport: (panel: DesktopPanel, artifactId: string) => void;
+  // a design chat header's Export design…
+  readonly onDesignExport: (panel: DesktopPanel, designId: string) => void;
   // a core message on its way to a remote chat's page: the text the page gets, which main may have built again from its own
   // record (a theme card), or undefined when main took it (a held message core refused) or delivers none
   readonly takeCoreMessage: (panel: DesktopPanel, type: string, json: string) => string | undefined;
@@ -381,6 +411,30 @@ export class DesktopPanel implements PanelHost {
         return;
       }
       deps.onQueueAction(this, { action, id });
+    });
+    this.onIpc(PANEL_CHANNELS.artifactImport, (_event, payload) => {
+      const request = parsePanelArtifactImport(payload);
+      if (this.kind !== 'chat' || !request) {
+        deps.log(`[views] panel ${this.panelId}: dropped a malformed bundle import`);
+        return;
+      }
+      deps.onArtifactImport(this, request.path);
+    });
+    this.onIpc(PANEL_CHANNELS.artifactExport, (_event, payload) => {
+      const request = parsePanelArtifactExport(payload);
+      if (this.kind !== 'chat' || !request) {
+        deps.log(`[views] panel ${this.panelId}: dropped a malformed artifact export`);
+        return;
+      }
+      deps.onArtifactExport(this, request.artifactId);
+    });
+    this.onIpc(PANEL_CHANNELS.designExport, (_event, payload) => {
+      const request = parsePanelDesignExport(payload);
+      if (this.kind !== 'chat' || !request) {
+        deps.log(`[views] panel ${this.panelId}: dropped a malformed design export`);
+        return;
+      }
+      deps.onDesignExport(this, request.designId);
     });
     this.onIpc(PANEL_CHANNELS.themeApplied, (_event, payload) => {
       if (!Number.isSafeInteger(payload) || (payload as number) < 0) {

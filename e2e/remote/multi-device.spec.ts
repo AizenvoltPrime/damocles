@@ -434,9 +434,10 @@ async function designOnSecondDevice(second: ElectronApplication, key: string, st
       ...(finish ? [call('FinishDesign', { summary: 'The contacts list page.' }), { chunks: ['Read design v1.'] }] : [{ chunks: ['Drafted the screen.'] }]),
     ],
     findFolder: async () => {
-      let designId = '';
-      await expect.poll(async () => (designId = (await fixture.sh(`find ${DESIGNS} -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\\n'`, 'dev')).trim()), { timeout: 60_000 }).toMatch(/^[A-Za-z0-9._-]+$/);
-      return `${DESIGNS}/${designId}`;
+      // `<parent chat id>/design`; the chat's `.state` is core's
+      let relative = '';
+      await expect.poll(async () => (relative = (await fixture.sh(`find ${DESIGNS} -mindepth 2 -maxdepth 2 -type d ! -name '.*' -printf '%P\\n'`, 'dev')).trim()), { timeout: 60_000 }).toMatch(/^[A-Za-z0-9_-]+\/design$/);
+      return `${DESIGNS}/${relative}`;
     },
   });
   if (finish) {

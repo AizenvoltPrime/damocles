@@ -7,10 +7,10 @@ import { parse as parseYaml } from 'yaml';
 import { designStateTokens } from '../../shared/design-paths';
 import { MAX_PROBE_WIDTHS, MIN_RENDER_WIDTH } from '../../shared/design-render';
 import type { DesignCheckIssue, DesignCheckSummary, DesignFidelity, DesignProbeResult } from '../../shared/types/design';
-import { cssResourceRefs, declarationsOf, scanCss, withoutCalls, type CssDeclaration } from './css-scan';
-import { readDesignFile } from './design-file-read';
-import { fileHash, listScreenFiles, listSharedFiles } from './design-files';
-import { designRefPath, elementRefs, isRemoteRef, SVG_RESOURCE_TAGS } from './design-refs';
+import {
+  cssResourceRefs, declarationsOf, elementRefs, fileHash, isRemoteRef, pageRefPath, readFolderFile, scanCss, SVG_RESOURCE_TAGS, withoutCalls, type CssDeclaration,
+} from '../page-folders';
+import { listScreenFiles, listSharedFiles } from './design-files';
 import { renderInputHashes } from './render-inputs';
 import { activeConflicts, currentDecisions, replacedBy, type DesignDecisionRecord } from './design-entries';
 import { ASSETS_DIR, DECISIONS_FILE, DESIGN_DOC_FILE, isDesignerRelative, MAX_DESIGN_DOC_BYTES, MAX_DESIGN_FILES, MAX_DESIGN_SCREENS, MAX_SCREEN_BYTES, SCREENS_DIR, SHARED_DIR, TOKENS_FILE } from './design-paths';
@@ -296,7 +296,7 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
 
   for (const file of files.slice(0, MAX_DESIGN_SCREENS)) {
     const fallbackId = path.posix.basename(file).replace(/\.html$/i, '');
-    const read = await readDesignFile(input.folder, file, MAX_SCREEN_BYTES);
+    const read = await readFolderFile(input.folder, file, MAX_SCREEN_BYTES);
     if (read.kind !== 'file') {
       // gone since the listing
       if (read.kind === 'missing') continue;
@@ -419,7 +419,7 @@ async function checkSharedFile(
   hintAt: ((rule: DesignSkillRule, element: string, message: string) => void) | undefined,
 ): Promise<void> {
   const at = (rule: DesignCheckRule, element: string, message: string): void => report(rule, file, element, message);
-  const read = await readDesignFile(input.folder, file, MAX_SCREEN_BYTES);
+  const read = await readFolderFile(input.folder, file, MAX_SCREEN_BYTES);
   if (read.kind === 'missing') return;
   if (read.kind === 'outside') throw new Error(`${file} cannot be read: it is a link or has another hard link, which no shared file may have.`);
   if (read.kind !== 'file') {
@@ -459,11 +459,11 @@ const isCheckedSharedScript = (relPath: string | undefined): boolean => relPath 
 
 /** A script or stylesheet `ref` of screen `file`, read through the confined read when it lies in the folder; '' otherwise. */
 function linkedText(folder: string, file: string, ref: string, linked: Map<string, Promise<string>>): Promise<string> {
-  const relPath = designRefPath(file, ref);
+  const relPath = pageRefPath(file, ref);
   if (relPath === undefined) return Promise.resolve('');
   let text = linked.get(relPath);
   if (!text) {
-    text = readDesignFile(folder, relPath, MAX_SCREEN_BYTES).then((read) => (read.kind === 'file' ? read.bytes.toString('utf8') : ''), () => '');
+    text = readFolderFile(folder, relPath, MAX_SCREEN_BYTES).then((read) => (read.kind === 'file' ? read.bytes.toString('utf8') : ''), () => '');
     linked.set(relPath, text);
   }
   return text;
@@ -482,7 +482,7 @@ async function checkReducedMotion(folder: string, file: string, elements: readon
     if (tag === 'script') {
       const src = element.getAttribute('src');
       if (src === null) inline.push(element.textContent ?? '');
-      else if (!isCheckedSharedScript(designRefPath(file, src))) {
+      else if (!isCheckedSharedScript(pageRefPath(file, src))) {
         const text = await linkedText(folder, file, src, linked);
         if (SCRIPTED_MOTION.test(text) && !REDUCED_MOTION.test(text)) at('motion.reduced-motion', `<script src="${echo(src)}">`, scriptMotionMessage(echo(src), screenshots));
       }
@@ -680,7 +680,7 @@ function checkResourceRef(ref: string, element: string, from: string, at: (rule:
     at('assets.local-only', element, `${echo(value)} is not a file of the design; copy assets with ImportAsset and load them from assets/.`);
     return;
   }
-  const relPath = designRefPath(from, value);
+  const relPath = pageRefPath(from, value);
   if (relPath !== undefined && (relPath.startsWith(`${ASSETS_DIR}/`) || relPath.startsWith(`${SHARED_DIR}/`) || (stylesheet && relPath === TOKENS_FILE))) return;
   at('assets.local-only', element, `${echo(value)} is not a file of assets/ or shared/ (or tokens.css for a stylesheet), relative to ${from}; copy assets with ImportAsset and load them from assets/.`);
 }
@@ -740,7 +740,7 @@ function checkDecisions(all: readonly DesignDecisionRecord[], report: (rule: Des
 
 async function checkFrontmatter(input: DesignCheckInput, report: (rule: DesignCheckRule, screen: string, element: string, message: string) => void): Promise<void> {
   const problem = (message: string): void => report('design.frontmatter', DESIGN_DOC_FILE, 'frontmatter', message);
-  const doc = await readDesignFile(input.folder, DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES);
+  const doc = await readFolderFile(input.folder, DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES);
   if (doc.kind !== 'file') {
     problem({
       tooLarge: 'design.md is larger than 256 KiB.',

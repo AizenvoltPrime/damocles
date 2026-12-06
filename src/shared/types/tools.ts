@@ -6,10 +6,10 @@
  */
 
 /** Subsystem a tool belongs to. `core` tools are always on; the rest gate on a subsystem flag. */
-export type ToolGroup = 'core' | 'memory' | 'compass' | 'browser' | 'web' | 'image' | 'forge' | 'theme' | 'subagents' | 'team' | 'design';
+export type ToolGroup = 'core' | 'memory' | 'compass' | 'browser' | 'web' | 'image' | 'forge' | 'theme' | 'subagents' | 'team' | 'design' | 'artifacts';
 
 /** The groups with a master switch. */
-export type SwitchableToolGroup = Extract<ToolGroup, 'memory' | 'compass' | 'browser' | 'web' | 'team' | 'image' | 'forge' | 'theme' | 'design'>;
+export type SwitchableToolGroup = Extract<ToolGroup, 'memory' | 'compass' | 'browser' | 'web' | 'team' | 'image' | 'forge' | 'theme' | 'design' | 'artifacts'>;
 
 /** The damocles.* setting each group's master switch writes. */
 export const TOOL_GROUP_SETTINGS: Readonly<Record<SwitchableToolGroup, string>> = {
@@ -24,6 +24,8 @@ export const TOOL_GROUP_SETTINGS: Readonly<Record<SwitchableToolGroup, string>> 
   // equals THEMES_AGENT_TOOLS_SETTING in desktop/local-services/desktop-configuration.ts
   theme: 'damocles.desktop.themes.agentTools',
   design: 'damocles.design.enabled',
+  // equals ARTIFACTS_ENABLED_SETTING in desktop/local-services/desktop-configuration.ts
+  artifacts: 'damocles.desktop.artifacts.enabled',
 };
 
 /** The per-tool switches' list: the active-set names (and URI-scoped entries) turned off. */
@@ -85,7 +87,7 @@ export interface ToolGroupStatus {
   group: ToolGroup;
   /** The subsystem's master switch (its enable config). */
   enabled: boolean;
-  /** Whether the subsystem is wired into this session (always true for core). */
+  /** Whether the subsystem is wired into this session (always true for core); artifacts' is false in a design chat, which writes none. */
   available: boolean;
   /** Set only on the image, forge and theme groups, and only when `available` is false. */
   unavailableReason?: ToolGroupUnavailableReason;

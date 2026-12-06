@@ -27,9 +27,9 @@ const LINK: PlanApprovalDesignLink = {
 
 const mounted: VueWrapper[] = [];
 
-function mountOverlay(designLink?: PlanApprovalDesignLink): VueWrapper {
+function mountOverlay(designLink?: PlanApprovalDesignLink, designLinks?: PlanApprovalDesignLink[]): VueWrapper {
   const wrapper = mount(PlanApprovalOverlay, {
-    props: { planContent: '# Plan\n\n1. Add the limiter', ...(designLink && { designLink }) },
+    props: { planContent: '# Plan\n\n1. Add the limiter', ...(designLink && { designLink }), ...(designLinks && { designLinks }) },
     global: { plugins: [i18n], stubs: { MarkdownRenderer: true } },
     attachTo: document.body,
   });
@@ -97,10 +97,27 @@ describe('the linked design strip', () => {
     expect(strip(mountOverlay()).exists()).toBe(false);
   });
 
+  it('shows one card per linked design, in the order core sends, over the own design\'s single card', () => {
+    const imported: PlanApprovalDesignLink = { ...LINK, designId: '0193f2c1-7a4e-7c1d-9b2e-5f0a1c3d8e21.checkout-i7c21e9a', title: 'Checkout redesign', version: 4, warnings: [] };
+    const wrapper = mountOverlay(LINK, [LINK, imported]);
+    const cards = wrapper.findAll('[data-testid="design-plan-strip"]');
+
+    expect(cards.map((card) => [card.attributes('data-design-id'), card.attributes('data-version'), card.attributes('aria-label')])).toEqual([
+      [LINK.designId, '2', 'Linked design Contacts list'],
+      [imported.designId, '4', 'Linked design Checkout redesign'],
+    ]);
+  });
+
+  it('shows only the own design\'s card from a core that sends no per-design cards', () => {
+    const cards = mountOverlay(LINK).findAll('[data-testid="design-plan-strip"]');
+
+    expect(cards.map((card) => card.attributes('data-design-id'))).toEqual([LINK.designId]);
+  });
+
   it('names the design, its version, its counts and the version the approval records', () => {
     const wrapper = mountOverlay(LINK);
 
-    expect(strip(wrapper).attributes('aria-label')).toBe('Linked design');
+    expect(strip(wrapper).attributes('aria-label')).toBe('Linked design Contacts list');
     expect(wrapper.get('[data-testid="design-plan-strip-title"]').text()).toBe('Contacts list');
     expect(wrapper.get('[data-testid="design-plan-strip-version"]').text()).toBe('v2');
     expect(wrapper.get('[data-testid="design-plan-strip-counts"]').text()).toBe('1 screen · 3 decisions · 2 warnings');

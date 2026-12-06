@@ -1,5 +1,7 @@
 import { randomUUID } from "crypto";
-import type { ChatAttachmentInfo, ChatAttachmentInput } from "@shared/types/chat-attachment";
+import type { ArtifactAttachmentInput, ChatAttachmentInfo, ChatAttachmentInput } from "@shared/types/chat-attachment";
+import type { LocalizedText } from "@shared/localized-text";
+import { l } from "../l10n";
 import { attachmentInfo } from "../terminal-attachment";
 
 // Pending attachments one composer holds; adding one more drops the oldest.
@@ -20,12 +22,17 @@ export interface TakenAttachment {
   readonly info: ChatAttachmentInfo;
 }
 
-/** The text an attachment holds while pending; an MCP resource holds none until it is read at send. */
-export const heldChars = (attachment: ChatAttachmentInput): number => (attachment.kind === "mcpResource" ? 0 : attachment.text.length);
+/** The text an attachment holds while pending; an MCP resource holds none until it is read at send, and an artifact none. */
+export const heldChars = (attachment: ChatAttachmentInput): number => (attachment.kind === "mcpResource" || attachment.kind === "artifact" ? 0 : attachment.text.length);
+
+/** Why an artifact's Attach added nothing, for the chat to show; undefined when it was added. */
+export function artifactAttachNotice(outcome: "added" | "attached", title: string): LocalizedText | undefined {
+  return outcome === "attached" ? l("{0} is already attached.", title) : undefined;
+}
 
 const pendingChars = (entries: readonly PendingAttachment[]): number => entries.reduce((total, entry) => total + heldChars(entry.attachment), 0);
 
-/** A panel's pending attachments, terminal output, commits and MCP resources: the host or the MCP panel adds them, the composer removes them or sends them with a message. */
+/** A panel's pending attachments, terminal output, commits, MCP resources and artifacts: the host or the MCP panel adds them, the composer removes them or sends them with a message. */
 export class TerminalAttachmentManager {
   private pending: PendingAttachment[] = [];
   // added: the change is an attachment the user just added, whose composer then takes focus
@@ -35,14 +42,24 @@ export class TerminalAttachmentManager {
     this.onChange = onChange;
   }
 
-  /** False, changing nothing, when the pending text would pass MAX_PENDING_TERMINAL_ATTACHMENT_CHARS. */
-  add(attachment: ChatAttachmentInput): boolean {
+  /** False, changing nothing, when the pending text would pass MAX_PENDING_TERMINAL_ATTACHMENT_CHARS. `focusComposer`: the composer takes focus. */
+  add(attachment: ChatAttachmentInput, focusComposer = true): boolean {
     const id = randomUUID();
     const next = [...this.pending, { id, attachment, info: attachmentInfo(id, attachment) }].slice(-MAX_PENDING_TERMINAL_ATTACHMENTS);
     if (pendingChars(next) > MAX_PENDING_TERMINAL_ATTACHMENT_CHARS) return false;
     this.pending = next;
-    this.publish(true);
+    this.publish(focusComposer);
     return true;
+  }
+
+  /**
+   * Adds an artifact unless one with its id is pending already. It holds no text, so the character bound never refuses it. An
+   * attach from the chat's own view passes `focusComposer` false, since moving focus would close the picker or panel it came from.
+   */
+  addArtifact(attachment: ArtifactAttachmentInput, focusComposer: boolean): "added" | "attached" {
+    if (this.pending.some((entry) => entry.attachment.kind === "artifact" && entry.attachment.artifactId === attachment.artifactId)) return "attached";
+    this.add(attachment, focusComposer);
+    return "added";
   }
 
   remove(id: string): void {

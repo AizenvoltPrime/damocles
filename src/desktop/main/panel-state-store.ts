@@ -2,8 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { jsonConfigWritesSettled, writeJsonConfig } from '../../core/config/json-config-write';
 import { MAX_BROWSER_URL_LENGTH } from '../../shared/typed-address';
-import { MAX_DESIGN_TABS, MAX_DESIGN_WIDTH, MAX_ID_LENGTH, MIN_DESIGN_WIDTH } from '../preload/shell-channels';
+import { MAX_ARTIFACT_TABS, MAX_DESIGN_TABS, MAX_DESIGN_WIDTH, MAX_ID_LENGTH, MIN_DESIGN_WIDTH } from '../preload/shell-channels';
 import { DESIGN_NAME, isDesignId } from '../../shared/design-paths';
+import { isArtifactId } from '../../shared/types/artifacts';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import { isImageBlock, type UserContentBlock } from '../../shared/types/content';
 
@@ -29,13 +30,19 @@ export interface PersistedDesignTab {
   readonly provenance?: boolean;
 }
 
+// A local chat's artifact tab, which it hosts.
+export interface PersistedArtifactTab {
+  readonly artifactId: string;
+}
+
 // A loaded chat and its browser pages.
 export interface PersistedChat {
   readonly panelId: string;
   readonly state: unknown;
   readonly browser: PersistedPages;
-  // an optional version 2 field, as lastChats is: an older build ignores it and drops it at its next write
+  // optional version 2 fields, as lastChats is: an older build ignores them and drops them at its next write
   readonly designTabs?: readonly PersistedDesignTab[];
+  readonly artifactTabs?: readonly PersistedArtifactTab[];
   // the first prompt the chat held for its worktree when the window closed (rule 6), which the next start puts in its composer
   readonly heldPrompt?: readonly UserContentBlock[];
 }
@@ -93,8 +100,31 @@ function parsePages(rawPages: unknown, rawActive: unknown, panelId: string, log:
   return { pages, ...(activePage !== undefined ? { activePage } : {}) };
 }
 
-function chatEntry(panelId: string, state: unknown, browser: PersistedPages, heldPrompt?: readonly UserContentBlock[], designTabs?: readonly PersistedDesignTab[]): PersistedChat {
-  return { panelId, state: state ?? null, browser, ...(heldPrompt ? { heldPrompt } : {}), ...(designTabs && designTabs.length > 0 ? { designTabs } : {}) };
+function chatEntry(panelId: string, state: unknown, browser: PersistedPages, heldPrompt?: readonly UserContentBlock[], designTabs?: readonly PersistedDesignTab[], artifactTabs?: readonly PersistedArtifactTab[]): PersistedChat {
+  return {
+    panelId,
+    state: state ?? null,
+    browser,
+    ...(heldPrompt ? { heldPrompt } : {}),
+    ...(designTabs && designTabs.length > 0 ? { designTabs } : {}),
+    ...(artifactTabs && artifactTabs.length > 0 ? { artifactTabs } : {}),
+  };
+}
+
+// The first MAX_ARTIFACT_TABS entries; one whose id is no artifact id, or that repeats an earlier one, is dropped.
+function parseArtifactTabs(raw: unknown, panelId: string, log: Log): PersistedArtifactTab[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    log(`[panels] chat ${panelId}: dropping malformed artifact tabs`);
+    return [];
+  }
+  const tabs: PersistedArtifactTab[] = [];
+  for (const entry of (raw as unknown[]).slice(0, MAX_ARTIFACT_TABS)) {
+    const artifactId = isRecord(entry) ? field(entry, 'artifactId') : undefined;
+    if (isArtifactId(artifactId) && !tabs.some((tab) => tab.artifactId === artifactId)) tabs.push({ artifactId });
+    else log(`[panels] chat ${panelId}: dropping a malformed artifact tab`);
+  }
+  return tabs;
 }
 
 // relPath's length bound is isRelativeFilePath's; a malformed width, state or provenance drops only that field
@@ -218,7 +248,7 @@ function parseV2(file: Record<string, unknown>, log: Log): ParsedPanels {
     const rawHeld = field(entry, 'heldPrompt');
     const heldPrompt = parseHeldPrompt(rawHeld);
     if (rawHeld !== undefined && !heldPrompt) log(`[panels] chat ${panelId}: dropping a malformed held prompt`);
-    chats.push(chatEntry(panelId, parseState(field(entry, 'state'), panelId, log), pages, heldPrompt, parseDesignTabs(field(entry, 'designTabs'), panelId, log)));
+    chats.push(chatEntry(panelId, parseState(field(entry, 'state'), panelId, log), pages, heldPrompt, parseDesignTabs(field(entry, 'designTabs'), panelId, log), parseArtifactTabs(field(entry, 'artifactTabs'), panelId, log)));
   }
   return { chats, selected: parseSelection(field(file, 'selected'), chats, log), lastChats: parseLastChats(field(file, 'lastChats'), chats, log) };
 }
@@ -360,6 +390,16 @@ export class PanelStateStore {
     this.persist();
   }
 
+  // Ignored for a chat the store does not hold.
+  setArtifactTabs(panelId: string, artifactTabs: readonly PersistedArtifactTab[]): void {
+    if (this.sealed) return;
+    const chat = this.chats.get(panelId);
+    if (!chat) return;
+    const { artifactTabs: _replaced, ...rest } = chat;
+    this.chats.set(panelId, { ...rest, ...(artifactTabs.length > 0 ? { artifactTabs: artifactTabs.slice(0, MAX_ARTIFACT_TABS) } : {}) });
+    this.persist();
+  }
+
   // Ignored for a chat the store does not hold; undefined clears it once the next start put it back in the composer.
   setHeldPrompt(panelId: string, heldPrompt: readonly UserContentBlock[] | undefined): void {
     if (this.sealed) return;
@@ -482,6 +522,7 @@ export class PanelStateStore {
         ...(chat.browser.activePage !== undefined ? { activePage: chat.browser.activePage } : {}),
         ...(chat.heldPrompt ? { heldPrompt: chat.heldPrompt } : {}),
         ...(chat.designTabs ? { designTabs: chat.designTabs } : {}),
+        ...(chat.artifactTabs ? { artifactTabs: chat.artifactTabs } : {}),
       })),
     };
   }

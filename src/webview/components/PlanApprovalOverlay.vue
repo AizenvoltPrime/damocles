@@ -37,12 +37,16 @@ const contextTooltip = computed(() => {
   return base;
 });
 
-defineProps<{
+const props = defineProps<{
   /** The plan request this overlay answers; the footer is keyed by it. */
   requestId?: string | undefined;
   planContent: string;
   designLink?: PlanApprovalDesignLink | undefined;
+  /** One card per linked design; a core without it sends only the own design's `designLink`. */
+  designLinks?: PlanApprovalDesignLink[] | undefined;
 }>();
+
+const designCards = computed(() => props.designLinks ?? (props.designLink ? [props.designLink] : []));
 
 const emit = defineEmits<{
   (e: 'approve', options: { approvalMode: 'acceptEdits' | 'manual'; clearContext?: boolean }): void;
@@ -89,8 +93,9 @@ function handleSendFeedback() {
 
     <div class="flex flex-col gap-4 px-4.5 pt-4 pb-5">
       <DesignPlanStrip
-        v-if="designLink"
-        :link="designLink"
+        v-for="card in designCards"
+        :key="card.designId"
+        :link="card"
       />
       <MarkdownRenderer :content="planContent" />
     </div>

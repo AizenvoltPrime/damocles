@@ -1,6 +1,6 @@
 import { ASK_USER_QUESTION_LIMITS, type Question, type QuestionAnnotations, type QuestionOption, type QuestionPreview } from '../../../shared/types/permissions';
 import { parseQuestionPreview, QUESTION_PREVIEW_FORM } from '../../../shared/question-preview';
-import { statDesignFile } from '../../design/design-file-read';
+import { statFolderFile } from '../../page-folders/file-read';
 import { isDesignPreviewPath, MAX_SCREEN_BYTES } from '../../design/design-paths';
 import { MAX_REFERENCE_ROW_REF_CHARS, referenceRowFormatRefusal, referenceSourceRefusal } from '../../design/references';
 import { registerAbortablePrompt, type PermissionState } from '../state';
@@ -136,7 +136,7 @@ export async function designPreviewRefusal(questions: readonly Question[], folde
   for (const [i, question] of questions.entries()) {
     for (const [j, option] of question.options.entries()) {
       if (option.preview?.kind !== 'design') continue;
-      const file = await statDesignFile(folder, option.preview.path, MAX_SCREEN_BYTES);
+      const file = await statFolderFile(folder, option.preview.path, MAX_SCREEN_BYTES);
       if (file.kind !== 'file') return `questions[${i}].options[${j}].preview.path: ${option.preview.path} ${unpreviewableBecause[file.kind]}`;
     }
   }

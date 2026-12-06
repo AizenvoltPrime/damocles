@@ -29,7 +29,7 @@ const assistant = (text: string): Message =>
     timestamp: Date.now(),
   }) as unknown as Message;
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const role: DesignRole = { designId: DESIGN, folder: FOLDER, parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' };
 
@@ -86,7 +86,7 @@ describe('Fork from here in a design chat (PD-36)', () => {
     await linkTo(source.getSessionId());
     expect(await panel.prepareDesignFork(pi, { kind: 'fork', role, source: { kind: 'copy' } }, source, branchedPath, forkId)).toBe(true);
     const forkRole = designRoleOf(entriesOf(branchedPath));
-    expect(forkRole).toMatchObject({ designId: forkDesignId(DESIGN, forkId), parentSessionId: null, title: 'Contacts' });
+    expect(forkRole).toMatchObject({ designId: forkDesignId(forkId), parentSessionId: null, title: 'Contacts' });
     expect(pi.SessionManager.open(branchedPath, sessionDir).getSessionName()).toBe('Design · Contacts');
     expect(fs.readFileSync(path.join(forkRole!.folder, 'design.md'), 'utf8')).toBe('# Contacts\n');
     expect(await readDesignLink(designStateDirOf(forkRole!.designId))).toMatchObject({ parentSessionId: null, designSessionId: forkId });

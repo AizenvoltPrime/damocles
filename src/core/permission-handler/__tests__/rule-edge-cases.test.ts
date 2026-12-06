@@ -1,7 +1,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
+// This computer as a fixed table, so no rule check here asks Windows for its names or shares.
+vi.mock('../../mapped-drives', (importOriginal) => import('../../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
 import type { ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import { PermissionHandler } from '../index';
 import type { McpToolIdentity } from '../types';
@@ -10,7 +12,8 @@ import { runPermissionGate, type GatePermissionContext, type PanelGateContext } 
 import { ShellCancelStore } from '../../pi-session/tools/shell-cancel-registry';
 import { createDamoclesExtensionFactory } from '../../pi-session/damocles-extension';
 import { createMcpToolName } from '../../pi-session/mcp/naming';
-import { DAMOCLES_PLANS_DIR, isPlanFilePath } from '../../paths';
+import { DAMOCLES_PLANS_DIR } from '../../paths';
+import { isPlanFilePath } from '../../file-below';
 import { POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { getPiCodingAgent, initPiLoader } from '../../pi-session/pi-loader';

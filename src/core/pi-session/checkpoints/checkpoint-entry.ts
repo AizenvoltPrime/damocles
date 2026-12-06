@@ -69,7 +69,7 @@ function isSkippedSummary(value: unknown): value is SkippedSummary {
     isCount(value['totalCount']) &&
     isCount(value['totalBytes']) &&
     isRecord(byReason) &&
-    hasOnlyKeys(byReason, [], ['size', 'category', 'lfs']) &&
+    hasOnlyKeys(byReason, [], ['size', 'category', 'lfs', 'unreadable']) &&
     Object.values(byReason).every(isSkippedTally) &&
     Array.isArray(patterns) &&
     patterns.every(isSkippedPattern) &&

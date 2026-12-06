@@ -20,6 +20,7 @@ import type { PiCodingAgentModule } from './pi-loader';
 import { overrideGlobalContextFile, type ContextWorktree } from './context-files';
 import { agentConfigBases, configLinkPolicy, type ConfigNotices } from '../config/local-config-path';
 import { createDamoclesExtensionFactory, type PanelRegistryReader, type CheckpointRegistryReader } from './damocles-extension';
+import { bindSessionRegistry, ownDefinitions } from './tool-identity';
 import { assetSourceDirs, assetSources, type AssetSourceDir } from '../asset-sources';
 import { boundedLog, discoverCommands, isRunnable, LinkTargetWatchers, mergeAssets, skillLinkTargets, toPromptTemplate, type CommandAsset, type WatchTarget } from '../assets';
 import { HooksConfigService, type DispatchDeps } from './hooks';
@@ -1044,9 +1045,11 @@ export class FolderRuntime {
       ...(model ? { model } : {}),
       ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       tools: opts.tools,
-      customTools: opts.customTools,
+      customTools: ownDefinitions(opts.customTools),
       ...(opts.excludeTools ? { excludeTools: opts.excludeTools } : {}),
     });
+    // before its first tool call: the gate of `opts.extensionFactory` reads which tools are Damocles' from this registry
+    bindSessionRegistry(session);
 
     // Seed the deferred baseline: browser/compass/web AND this agent's frozen `mcp__*` set start
     // INACTIVE, ToolSearch loads them on demand.

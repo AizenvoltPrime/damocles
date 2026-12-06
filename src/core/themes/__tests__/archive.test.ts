@@ -310,8 +310,8 @@ describe('an archive over a size limit', () => {
   });
 
   it('refuses an entry past its kind\'s cap while it inflates', async () => {
-    expect(await bothVerdicts(zip([{ name: 'theme.json', data: hexText(MAX_THEME_FILE_BYTES + 1), deflate: true, declaredSize: 2 }]))).toBe('asset');
-    expect(await bothVerdicts(zip([theme(), { name: 'LICENSES/long.txt', data: hexText(MAX_LICENSE_BYTES + 1), deflate: true }]))).toBe('asset');
+    expect(await bothVerdicts(zip([{ name: 'theme.json', data: hexText(MAX_THEME_FILE_BYTES + 1), deflate: true, declaredSize: 2 }]))).toBe('entryTooLarge');
+    expect(await bothVerdicts(zip([theme(), { name: 'LICENSES/long.txt', data: hexText(MAX_LICENSE_BYTES + 1), deflate: true }]))).toBe('entryTooLarge');
   });
 
   it('refuses an asset past its own cap', async () => {
@@ -524,7 +524,7 @@ describe('an archive entry as it inflates', () => {
     expect(await verdict(zip([theme(), { name: 'LICENSES/bomb.txt', data: bomb, deflate: true }]))).toBe('ratio');
     expect(inflateRawSpy.mock.calls.at(-1)![1]).toEqual({ maxOutputLength: MAX_ENTRY_RATIO * stored.length });
 
-    expect(await verdict(zip([theme(), { name: 'LICENSES/long.txt', data: hexText(MAX_LICENSE_BYTES + 1), deflate: true }]))).toBe('asset');
+    expect(await verdict(zip([theme(), { name: 'LICENSES/long.txt', data: hexText(MAX_LICENSE_BYTES + 1), deflate: true }]))).toBe('entryTooLarge');
     expect(inflateRawSpy.mock.calls.at(-1)![1]).toEqual({ maxOutputLength: MAX_LICENSE_BYTES });
 
     const limits: ArchiveLimits = { ...ARCHIVE_LIMITS, uncompressedBytes: 128 * 1024 };

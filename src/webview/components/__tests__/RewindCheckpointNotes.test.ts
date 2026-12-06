@@ -123,6 +123,25 @@ describe('RewindConfirmModal checkpoint notes', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  it('lists what a checkpoint could not read or check, in English and Greek', async () => {
+    const unread: NonNullable<RewindHistoryItem['skipped']> = {
+      totalCount: 2,
+      totalBytes: 7,
+      byReason: { unreadable: { count: 2, bytes: 7 } },
+      patterns: [],
+      manifest: 'c0ffee'.padEnd(40, '0'),
+    };
+    await mountModal({ skipped: unread });
+    await expandNotRestored();
+    expect(qa('[data-testid="rewind-not-restored-reason"]').map(rowText)).toEqual(['could not be read or checked 2 files, 7 bytes']);
+    useUIStore().setSkippedFiles({ kind: 'turn', userEntryId: 'u1' }, [{ path: 'locked.db', bytes: 7, reason: 'unreadable' }, { path: 'private/', bytes: null, reason: 'unreadable' }]);
+    await flush();
+    expect(qa('[data-testid="rewind-not-restored-file"]').map(rowText)).toEqual(['locked.db 7 bytes could not be read or checked', 'private/ could not be read or checked']);
+    i18n.global.locale.value = 'el';
+    await flush();
+    expect(qa('[data-testid="rewind-not-restored-file"]').map(rowText)[1]).toBe('private/ δεν ήταν δυνατό να διαβαστεί ή να ελεγχθεί');
+  });
+
   it('shows nothing extra for a checkpoint that skipped no file', async () => {
     await mountModal({ skipped: { totalCount: 0, totalBytes: 0, byReason: {}, patterns: [], manifest: null } });
     expect(q('[data-testid="rewind-not-restored"]')).toBeNull();
@@ -163,6 +182,38 @@ describe('RewindConfirmModal checkpoint notes', () => {
     i18n.global.locale.value = 'el';
     await mountModal({ filesAffected: 0, files: undefined, notRewindable: { reason: 'no-project', params: {} } });
     expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('Αυτή η συνομιλία δεν έχει φάκελο έργου');
+  });
+
+  it('explains a home-wide project folder and offers only the fork, in English and Greek', async () => {
+    const wrapper = await mountModal({ filesAffected: 0, files: undefined, notRewindable: { reason: 'home-folder', params: {} } });
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('This project folder is your home folder, contains it, or is the root of a drive, so its files are not checkpointed.');
+    const disabled = qa('[role="alertdialog"] button[disabled]').map((b) => b.textContent ?? '');
+    expect(disabled.some((text) => text.includes('Rewind code to here'))).toBe(true);
+    expect(disabled.some((text) => text.includes('Fork conversation and rewind code'))).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
+    expect(wrapper.emitted('confirm')).toBeUndefined();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+    expect(wrapper.emitted('confirm')).toEqual([['fork-conversation']]);
+    mounted.pop()?.unmount();
+
+    i18n.global.locale.value = 'el';
+    await mountModal({ filesAffected: 0, files: undefined, notRewindable: { reason: 'home-folder', params: {} } });
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('Αυτός ο φάκελος έργου είναι ο αρχικός σας φάκελος');
+  });
+
+  it('explains a project folder inside a Damocles state folder and offers only the fork, in English and Greek', async () => {
+    const wrapper = await mountModal({ filesAffected: 0, files: undefined, notRewindable: { reason: 'state-folder', params: {} } });
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('This project folder is inside a folder where Damocles keeps its own data, so its files are not checkpointed.');
+    const disabled = qa('[role="alertdialog"] button[disabled]').map((b) => b.textContent ?? '');
+    expect(disabled.some((text) => text.includes('Rewind code to here'))).toBe(true);
+    expect(disabled.some((text) => text.includes('Fork conversation and rewind code'))).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+    expect(wrapper.emitted('confirm')).toEqual([['fork-conversation']]);
+    mounted.pop()?.unmount();
+
+    i18n.global.locale.value = 'el';
+    await mountModal({ filesAffected: 0, files: undefined, notRewindable: { reason: 'state-folder', params: {} } });
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('Αυτός ο φάκελος έργου βρίσκεται μέσα σε φάκελο όπου το Damocles κρατά τα δικά του δεδομένα');
   });
 
   it('renders in Greek, with the raw git error only as a parameter', async () => {

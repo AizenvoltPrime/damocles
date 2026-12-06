@@ -107,6 +107,28 @@ describe('RewindBrowser not-rewindable rows', () => {
     expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('This chat has no project folder');
   });
 
+  it('badges no row of a chat whose project folder is home-wide, and the selected row says checkpoints are off for that folder', async () => {
+    const homeFolder = { reason: 'home-folder', params: {} } as const;
+    mountWith([
+      { messageId: 'u2', content: 'second prompt', timestamp: Date.now(), filesAffected: 0, notRewindable: homeFolder },
+      { messageId: 'u1', content: 'first prompt', timestamp: Date.now(), filesAffected: 0, notRewindable: homeFolder },
+    ]);
+    await flush();
+    expect(badges()).toHaveLength(0);
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('This project folder is your home folder, contains it, or is the root of a drive');
+  });
+
+  it('badges no row of a chat whose project folder is inside a Damocles state folder, and the selected row says why', async () => {
+    const stateFolder = { reason: 'state-folder', params: {} } as const;
+    mountWith([
+      { messageId: 'u2', content: 'second prompt', timestamp: Date.now(), filesAffected: 0, notRewindable: stateFolder },
+      { messageId: 'u1', content: 'first prompt', timestamp: Date.now(), filesAffected: 0, notRewindable: stateFolder },
+    ]);
+    await flush();
+    expect(badges()).toHaveLength(0);
+    expect(q('[data-testid="rewind-not-rewindable"]')?.textContent).toContain('This project folder is inside a folder where Damocles keeps its own data');
+  });
+
   it('badges a row whose turn has no usable checkpoint', async () => {
     mountWith([
       { messageId: 'u2', content: 'second prompt', timestamp: Date.now(), filesAffected: 1 },

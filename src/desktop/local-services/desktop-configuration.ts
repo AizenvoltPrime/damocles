@@ -7,6 +7,8 @@ export const THEMES_DARK_SETTING = 'damocles.desktop.themes.dark';
 export const THEMES_LIGHT_SETTING = 'damocles.desktop.themes.light';
 // equals TOOL_GROUP_SETTINGS.theme in shared/types/tools.ts
 export const THEMES_AGENT_TOOLS_SETTING = 'damocles.desktop.themes.agentTools';
+// equals TOOL_GROUP_SETTINGS.artifacts in shared/types/tools.ts
+export const ARTIFACTS_ENABLED_SETTING = 'damocles.desktop.artifacts.enabled';
 // equals THEMES_APPLY_MODE_SETTING in core/pi-session/tools/theme-tools.ts, and THEME_APPLY_MODES in shared/themes/agent.ts
 export const THEMES_APPLY_MODE_SETTING = 'damocles.desktop.themes.applyMode';
 export const THEMES_APPLY_MODES = ['preview', 'onTheFly'] as const;
@@ -281,6 +283,12 @@ export const DESKTOP_CONFIGURATION: Readonly<Record<string, DesktopSettingProper
     default: true,
     scope: 'application',
     description: "The agent's theme tools: reading the desktop app's themes and proposing theme changes and schedules. The agent loads them when it needs them; a change reaches the window only through a card you answer or the keep-changes banner.",
+  },
+  [ARTIFACTS_ENABLED_SETTING]: {
+    type: 'boolean',
+    default: true,
+    scope: 'application',
+    description: "Artifact pages: the agent writes a page into ~/.damocles/artifacts when a page shows something better than text, and it opens in a tab beside the chat with the network off. Off: artifact tabs close, the agent is not told about artifacts, and no write tool may write under ~/.damocles/artifacts.",
   },
   [THEMES_APPLY_MODE_SETTING]: {
     type: 'string',

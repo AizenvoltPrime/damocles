@@ -47,7 +47,7 @@ describe('MemoryPanel global scope label', () => {
     expect(rowText(wrapper, 'm1')).toContain('Global (this server)');
     expect(rowText(wrapper, 'm2')).toContain('Project');
     expect(rowText(wrapper, 'm2')).not.toContain('this server');
-    expect(segments(wrapper, 'Filter by scope')).toEqual(['All scopes', 'Session', 'Project', 'Global (this server)']);
+    expect(segments(wrapper, 'Filter by scope')).toEqual(['All scopes', 'Chat', 'Project', 'Global (this server)']);
     expect(segments(wrapper, 'Where the new memory goes')).toContain('Global (this server)');
   });
 

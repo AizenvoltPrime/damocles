@@ -7,11 +7,15 @@ export const DESIGN_RENDERER_SWITCH = '--damocles-design-renderer';
 export const DESIGN_RENDERER_DATA_SWITCH = '--damocles-design-renderer-data=';
 export const DESIGN_RENDERER_DATA_PREFIX = 'damocles-design-renderer-';
 
-export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'screenshot' | 'cdp' | 'close';
+export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'screenshot' | 'pdf' | 'cdp' | 'axe' | 'close';
+
+/** design: a design screen on the design-preview partition; artifact: an artifact page on the artifact-preview partition with its preload in check mode. */
+export type PageKind = 'design' | 'artifact';
 
 /** Main to renderer. */
 export type MainToRenderer =
-  | { readonly t: 'open'; readonly id: number; readonly page: number; readonly origin: string; readonly width: number }
+  // state: an artifact check's saved state snapshot, `[key, json][]`, which the page's check-mode preload reads
+  | { readonly t: 'open'; readonly id: number; readonly page: number; readonly kind: PageKind; readonly origin: string; readonly width: number; readonly state?: readonly (readonly [string, string])[] }
   | { readonly t: 'page'; readonly id: number; readonly page: number; readonly op: PageOp; readonly args: readonly unknown[] }
   | { readonly t: 'ping'; readonly id: number }
   | { readonly t: 'read'; readonly id: number; readonly status: number; readonly headers: readonly (readonly [string, string])[]; readonly body: Uint8Array };
@@ -26,6 +30,7 @@ export type RendererToMain =
   | { readonly t: 'gone'; readonly page: number; readonly reason: string };
 
 export const MAX_SCREENSHOT_BYTES: number = 32 * 1024 * 1024;
+export const MAX_PDF_BYTES: number = 64 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 4096;
 export const MAX_URL_CHARS = 8192;
 export const MAX_METHOD_CHARS = 16;

@@ -117,6 +117,7 @@ export class PlanManager {
         planContent,
         ...(context.planVersion !== undefined ? { planVersion: context.planVersion } : {}),
         ...(context.designLink !== undefined ? { designLink: context.designLink } : {}),
+        ...(context.designLinks !== undefined ? { designLinks: context.designLinks } : {}),
         owner: this.state.promptOwner(context.parentToolUseId),
         ...(context.parentToolUseId !== undefined ? { parentToolUseId: context.parentToolUseId } : {}),
       };

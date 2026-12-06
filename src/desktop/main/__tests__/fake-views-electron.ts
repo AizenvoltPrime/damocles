@@ -37,6 +37,8 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     readonly removeInsertedCSS = vi.fn(async () => undefined);
     readonly executeJavaScriptInIsolatedWorld = vi.fn(async () => undefined);
     readonly setWebRTCIPHandlingPolicy = vi.fn();
+    // an artifact view's hung page ends with its view
+    readonly forcefullyCrashRenderer = vi.fn();
     // an evicted surface captures as an empty image; mockResolvedValueOnce(EMPTY_CAPTURE) gives one
     readonly capturePage = vi.fn(async () => ({ isEmpty: () => false, getSize: () => ({ width: 640, height: 400 }), resize: () => { throw new Error('no resize below the cap'); }, toJPEG: () => Buffer.from('jpeg'), toPNG: () => Buffer.from('png') }));
     zoom = 1;

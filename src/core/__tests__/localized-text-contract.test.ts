@@ -51,6 +51,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'MainRequests.user.forge.describe.result.answer.text': MODEL,
   'MainRequests.user.forge.describe.result.detail.content.text': MODEL,
   'MainRequests.user.forge.describe.result.detail.facts[].detail': THIRD_PARTY,
+  // a page's tool call's result: the GitHub or GitLab tool's text or the MCP server's, which the page gets as data
+  'MainRequests.artifacts.toolCall.result.text': THIRD_PARTY,
   // a CI job's log as the server serves it, which the job log tab shows as written
   'MainRequests.forge.ci.jobLog.result[status="ready"].text': THIRD_PARTY,
   // a repository's description as its server lists it
@@ -119,6 +121,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'MainRequests.themes.relay.stage.result[kind="change"].details.theme.description': THIRD_PARTY,
   'MainRequests.themes.relay.stage.result[kind="change"].summary.text': MODEL,
   'MainRequests.themes.relay.stage.result[kind="done"].content[][type="text"].text': MODEL,
+  // an artifact's title in the chat's note of an access answer: the page's own <title>
+  'ExtensionToWebviewMessage[type="artifactAccess"].note.title': NAME,
   // a remote chat's ThemeSet install through the relay: the chat's title as the install's author, and the same preview of the
   // theme file from outside this computer that a local install shows
   'CoreRequests.user.theme.installCommit.params.chat.title': NAME,
@@ -234,6 +238,24 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'ExtensionToWebviewMessage[type="requestPlanApproval"].designLink.title': MODEL,
   // The same DesignCheck findings the design result card shows, on the plan approval strip
   'ExtensionToWebviewMessage[type="requestPlanApproval"].designLink.warnings[].message': CODE,
+  // one card per linked design, the same fields as designLink
+  'ExtensionToWebviewMessage[type="requestPlanApproval"].designLinks[].title': MODEL,
+  'ExtensionToWebviewMessage[type="requestPlanApproval"].designLinks[].warnings[].message': CODE,
+  // an artifact's or a design's title: the page's own <title>, the design's or a bundle's
+  'ExtensionToWebviewMessage[type="artifactCheck"].note.pages[].title': NAME,
+  'ExtensionToWebviewMessage[type="artifactList"].list.rows[].title': NAME,
+  'ExtensionToWebviewMessage[type="assistantReplay"].tools[].metadata.artifact.title': NAME,
+  'ExtensionToWebviewMessage[type="terminalAttachmentsUpdate"].attachments[][kind="artifact"].title': NAME,
+  'ExtensionToWebviewMessage[type="toolMetadata"].metadata.artifact.title': NAME,
+  'ExtensionToWebviewMessage[type="userMessage"].terminalAttachments[][kind="artifact"].title': NAME,
+  'ExtensionToWebviewMessage[type="userReplay"].terminalAttachments[][kind="artifact"].title': NAME,
+  'MainRequests.artifacts.info.result.title': NAME,
+  'MainRequests.artifacts.list.result.rows[].title': NAME,
+  'MainRequests.bundles.importCommit.result.title': NAME,
+  'MainRequests.bundles.importPrepare.result[kind="artifact"].title': NAME,
+  'MainRequests.design.importCommit.result.title': NAME,
+  'MainRequests.design.importPrepare.result[kind="design"].title': NAME,
+  'MainRequests.design.versions.result.title': NAME,
   'ExtensionToWebviewMessage[type="queueBatchProcessed"].contentBlocks[][type="text"].text': USER,
   'ExtensionToWebviewMessage[type="relatedMemories"].entries[].title': NAME,
   'ExtensionToWebviewMessage[type="requestElicitation"].message': THIRD_PARTY,

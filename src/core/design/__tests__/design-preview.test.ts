@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesignPreviewHost } from '../../../platform/design-preview';
-import { designPreviewAnswer, designPreviewInfo, readPreviewFile } from '../design-preview';
+import { designPreviewAnswer, designPreviewInfo, readPreviewFile, readServedDesignFile } from '../design-preview';
 import { designFolderOf, designStateDirOf, MAX_SCREEN_BYTES } from '../design-paths';
 import { updateDesignLink } from '../design-state';
 import { readManifest } from '../design-files';
@@ -10,7 +10,7 @@ import { TOOL_EDIT } from '../../../shared/tool-names';
 import { SessionDesign } from '../session-design';
 import { clearDesigns, designHarness, fakeSession, type DesignHarness } from './design-harness';
 
-const DESIGN = 'contacts-1a2b3c4d';
+const DESIGN = 'contacts-1a2b3c4d.design';
 const role = (ruleSet: 'full' | 'reduced' = 'full') => ({ id: 'role', type: 'custom', customType: 'damocles.design', data: { v: 1, designId: DESIGN, parentSessionId: 'parent-1', ruleSet, title: 'Contacts' } });
 const link = () => ({ id: 'link', type: 'custom', customType: 'damocles.design-link', data: { v: 1, designId: DESIGN, folder: designFolderOf(DESIGN), parentSessionId: 'parent-1', title: 'Contacts' } });
 
@@ -113,7 +113,7 @@ describe('the design a core serves to main is one a chat of it holds', () => {
     const host = withPreview(parent);
     parent.design.publish();
     expect(SessionDesign.heldFolderOf(DESIGN)).toBe(designFolderOf(DESIGN));
-    expect(SessionDesign.heldFolderOf('billing-0c0c0c0c')).toBeUndefined();
+    expect(SessionDesign.heldFolderOf('billing-0c0c0c0c.design')).toBeUndefined();
     expect(host.changes).toEqual([[DESIGN, []]]);
     parent.design.dispose();
     expect(SessionDesign.heldFolderOf(DESIGN)).toBeUndefined();
@@ -209,7 +209,7 @@ describe('a design chat\'s writes open and refresh its previews (PD-33)', () => 
     withPreview(parent);
     // no link.json names a design chat yet
     expect(await parent.design.openPreview(DESIGN, 'screens/S1.html')).toEqual({ refused: expect.objectContaining({ message: 'Open the design chat to preview {0}.' }) });
-    expect(await parent.design.openPreview('billing-0c0c0c0c', 'screens/S1.html')).toEqual({ refused: expect.objectContaining({ message: 'Could not preview {0}.' }) });
+    expect(await parent.design.openPreview('billing-0c0c0c0c.design', 'screens/S1.html')).toEqual({ refused: expect.objectContaining({ message: 'Could not preview {0}.' }) });
     expect(parent.panels.showSession).not.toHaveBeenCalled();
     parent.design.dispose();
   });
@@ -240,5 +240,27 @@ describe('a design chat\'s writes open and refresh its previews (PD-33)', () => 
     const chat = designHarness({ session });
     expect(await chat.design.openPreview(DESIGN, 'screens/S1.html')).toEqual({ refused: expect.objectContaining({ message: 'This chat shows no design previews.' }) });
     chat.design.dispose();
+  });
+});
+
+describe('readServedDesignFile', () => {
+  const manifest = (fidelity: unknown): string => JSON.stringify({ schemaVersion: 1, designId: DESIGN, plan: null, fidelity, status: 'draft', version: null, screens: [], updatedAt: '2026-01-01T00:00:00.000Z' });
+
+  it('serves the manifest\'s fidelity, read at each request', async () => {
+    const folder = writeDesign({ 'screens/S1.html': '<script>x()</script>', 'manifest.json': manifest('interactive') });
+    expect(await readServedDesignFile(folder, DESIGN, 'screens/S1.html')).toMatchObject({ kind: 'file', fidelity: 'interactive' });
+    writeDesign({ 'manifest.json': manifest('static') });
+    expect(await readServedDesignFile(folder, DESIGN, 'screens/S1.html')).toMatchObject({ kind: 'file', fidelity: 'static' });
+  });
+
+  it('serves a design with no manifest, or one that does not parse, with no fidelity, which is static', async () => {
+    const folder = writeDesign({ 'screens/S1.html': 'x' });
+    expect(await readServedDesignFile(folder, DESIGN, 'screens/S1.html')).toMatchObject({ kind: 'file', fidelity: null });
+    writeDesign({ 'manifest.json': '{' });
+    expect(await readServedDesignFile(folder, DESIGN, 'screens/S1.html')).toMatchObject({ kind: 'file', fidelity: null });
+  });
+
+  it('passes a refusal through', async () => {
+    expect(await readServedDesignFile(writeDesign({}), DESIGN, '../x.html')).toEqual({ kind: 'outside' });
   });
 });

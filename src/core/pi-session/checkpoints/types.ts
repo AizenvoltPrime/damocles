@@ -4,7 +4,7 @@
  * of these shapes. Kept deliberately small so the public barrel can re-export the whole surface.
  */
 
-import type { NotRewindableParams, NotRewindableReason, PreRewindTarget, SkippedSummary } from '@shared/types/session';
+import type { CheckpointsOffReason, NotRewindableParams, NotRewindableReason, PreRewindTarget, SkippedSummary } from '@shared/types/session';
 
 export type {
   NotRewindableParams,
@@ -16,6 +16,9 @@ export type {
   SkippedTally,
   SkipReason,
 } from '@shared/types/session';
+
+/** Why a project folder takes no checkpoints (`projectCheckpointsOff`). */
+export type ProjectCheckpointsOff = Exclude<CheckpointsOffReason, 'no-project'>;
 
 /** Environment overrides handed to every spawned git process so it targets the private bare repo. */
 export interface ExecEnv {
@@ -116,11 +119,21 @@ export interface PreRewindRecord {
 export type StoredCheckpointRecord = CheckpointRecord | PreRewindRecord;
 
 /**
+ * A link or junction (with `unchecked`, a folder that could not be read), relative to the work tree, that stood on the way to or
+ * at a path a restore would write or delete, so the restore left each such path as it was.
+ */
+export interface LinkLeft {
+  readonly link: string;
+  readonly unchecked?: true;
+}
+
+/**
  * Outcome of restoring the work tree to an earlier commit. `checkout-failed` carries the git error
  * plus any secondary rollback error encountered while trying to undo a half-applied restore.
+ * `notDeleted`: files the restore was to delete that are still there, such as one another program holds open.
  */
 export type SafeCheckoutResult =
-  | { ok: true }
+  | { ok: true; linksLeft?: readonly LinkLeft[]; notDeleted?: readonly string[] }
   | { ok: false; reason: 'checkout-failed'; error: string; rollbackError?: string };
 
 /**
@@ -128,7 +141,7 @@ export type SafeCheckoutResult =
  * snapshot taken before the restore applied; `rollbackError` means the folder may be partly restored.
  */
 export type RestoreResult =
-  | { ok: true; preRewind: PreRewindRecord }
+  | { ok: true; preRewind: PreRewindRecord; linksLeft?: readonly LinkLeft[]; notDeleted?: readonly string[] }
   | { ok: false; reason: 'checkout-failed'; error: string; rollbackError?: string; preRewind: PreRewindRecord }
   | { ok: false; reason: 'snapshot-failed' | 'unavailable'; error: string; preRewind: null }
   | { ok: false; reason: 'aborted'; preRewind: null };

@@ -9,6 +9,7 @@ import {
   resolveToolSearchEntries,
 } from '../tools/deferred-tools';
 import { THEME_PI_TOOL_NAMES, THEME_TOOL_GUIDANCE } from '../tools/theme-tool-specs';
+import { ARTIFACT_GROUP_TOOL_NAMES, ARTIFACT_PI_TOOL_NAMES } from '../../artifacts/tools/artifact-tool-specs';
 import {
   createToolSearchTool,
   mcpGroupsOf,
@@ -292,12 +293,13 @@ describe('deferredToolNames / initialActiveToolNames — the deferral algebra', 
     expect(byGroup.image).toEqual(IMAGE_PI_TOOL_NAMES);
     expect(byGroup.forge).toEqual(FORGE_PI_TOOL_NAMES);
     expect(byGroup.theme).toEqual(THEME_PI_TOOL_NAMES);
+    expect(byGroup.artifacts).toEqual(ARTIFACT_GROUP_TOOL_NAMES);
     expect(byGroup.mcp_resources).toEqual(MCP_RESOURCE_TOOL_NAMES);
     // Pinned because it is the order the model reads. The claim is narrow: `web` comes after `browser`,
     // `image` after `web`, and `mcp_resources` comes last. NOT "mirrors `FULL_TOOL_CATALOG`" — that runs
     // compass → browser → web → image and already disagrees. A new group needs a deliberate position and
     // a deliberate edit here.
-    expect(BUILTIN_DEFERRED_GROUPS.map((g) => g.group)).toEqual(['browser', 'compass', 'web', 'image', 'forge', 'theme', 'mcp_resources']);
+    expect(BUILTIN_DEFERRED_GROUPS.map((g) => g.group)).toEqual(['browser', 'compass', 'web', 'image', 'forge', 'theme', 'artifacts', 'mcp_resources']);
   });
 
   it('the theme group carries its guidance line, is loadable only where this computer reaches the app, and never in a design chat or a nested agent', () => {
@@ -840,7 +842,7 @@ describe('ToolSearch tool definition — shape', () => {
     // becoming "derived into unreadable prose".
     const blurb = (tool.parameters as unknown as { properties: { tools: { description: string } } }).properties.tools.description;
     for (const g of BUILTIN_DEFERRED_GROUPS) expect(blurb, g.group).toContain(g.group);
-    expect(blurb).toBe('Group names (browser, compass, web, image, forge, theme, mcp_resources, an MCP server name listed in the description) and/or exact tool names to load.');
+    expect(blurb).toBe('Group names (browser, compass, web, image, forge, theme, artifacts, mcp_resources, an MCP server name listed in the description) and/or exact tool names to load.');
   });
 
   /**
@@ -1023,6 +1025,8 @@ describe('createToolSearchTool — names why a built-in group cannot load', () =
       mcpResourceExposure: 'deferred',
       disabled: new Set<string>(),
       designEnabled: false,
+      artifactsAvailable: false,
+      artifactsEnabled: true,
       designRole: false,
       ruleSet: designRuleSet({ designPreview: true }),
       ...overrides,
@@ -1142,6 +1146,8 @@ describe('createToolSearchTool — names why a built-in group cannot load', () =
       imageEnabled: false,
       forgeEnabled: false,
       themeEnabled: false,
+      artifactsAvailable: true,
+      artifactsEnabled: false,
       mcpEnabled: false,
     });
     const groups = BUILTIN_DEFERRED_GROUPS.map((g) => g.group);
@@ -1166,6 +1172,7 @@ describe('createToolSearchTool — names why a built-in group cannot load', () =
         {}, { webEnabled: false }, { browserEnabled: false }, { browserAvailable: false }, { imageEnabled: false },
         { imageAvailability: { available: false, reason: 'noOpenRouterKey' } }, { compassService: { isEnabled: false } as unknown as CompassService },
         { forgeEnabled: false }, { forgeAvailable: false }, { themeEnabled: false }, { themeAvailable: false },
+        { artifactsAvailable: true }, { artifactsAvailable: true, artifactsEnabled: false },
         { mcpEnabled: false }, { mcpResourceExposure: null },
       ] satisfies Array<Partial<ToolStatusDeps>>).map((flip) => [JSON.stringify(flip), (deps: ToolStatusDeps) => ({ ...deps, ...flip })] as const),
       ['no compass service', noCompass],
@@ -1183,6 +1190,16 @@ describe('createToolSearchTool — names why a built-in group cannot load', () =
         }
       }
     }
+  });
+
+  it('defers the artifact tools only where the host shows artifacts with the setting on, and never in a design chat', () => {
+    const deferredOf = (deps: ToolStatusDeps): string[] => deferredToolNames(fullActiveToolNames(deps), []);
+    expect(deferredOf(statusDeps({ artifactsAvailable: true }))).toEqual(expect.arrayContaining([...ARTIFACT_PI_TOOL_NAMES]));
+    for (const deps of [statusDeps({}), statusDeps({ artifactsAvailable: true, artifactsEnabled: false }), statusDeps({ artifactsAvailable: true, designRole: true })]) {
+      expect(deferredOf(deps).some((name) => ARTIFACT_PI_TOOL_NAMES.includes(name))).toBe(false);
+    }
+    expect(deferredGroupInert('artifacts', statusDeps({}), new Set())).toEqual({ kind: 'host' });
+    expect(deferredGroupInert('artifacts', statusDeps({ artifactsAvailable: true, artifactsEnabled: false }), new Set())).toEqual({ kind: 'off', setting: 'damocles.desktop.artifacts.enabled' });
   });
 
   it("says a nested agent's tool list leaves a group out when the panel has it", async () => {

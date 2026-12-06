@@ -94,10 +94,10 @@ export const FLUSH_TIMEOUT_MS = 2000;
 // (formatter-hosts.ts) plus the round trips.
 export const FORMAT_FLUSH_MS_PER_DOCUMENT: number = 2 * EDITOR_FORMAT_TIMEOUT_MS + 1000;
 
-type FileTabKind = Exclude<EditorTabKind, 'browser' | 'designPreview' | 'terminal'>;
+type FileTabKind = Exclude<EditorTabKind, 'browser' | 'designPreview' | 'artifact' | 'terminal'>;
 
 // Tabs that are no file, whatever document they hold.
-const NO_PATH_TAB_KINDS: ReadonlySet<EditorTabKind> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog']);
+const NO_PATH_TAB_KINDS: ReadonlySet<EditorTabKind> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog', 'artifactGallery']);
 
 // A side main never sends as text (a git blob that is missing, too large or binary), shown as its reason only.
 export interface NotShownSide {
@@ -178,6 +178,8 @@ interface Tab {
   textAuthority?: string;
   // an htmlPreview tab's file, which it shows through its HtmlPreviews view and no document
   htmlPreview?: FileRef;
+  // an artifactGallery tab's project, one tab per project, which the shell lists through main's gallery channels
+  artifactGallery?: { readonly projectKey: string };
   // a CI job's log, which main/forge/job-log-tabs.ts feeds and keeps current
   jobLog?: ShellJobLogTab;
 }
@@ -208,8 +210,10 @@ const EDITS_TEXT: Readonly<Record<EditorTabKind, boolean>> = {
   review: false,
   timeline: false,
   htmlPreview: false,
+  artifactGallery: false,
   browser: false,
   designPreview: false,
+  artifact: false,
   terminal: false,
   jobLog: false,
 };
@@ -223,6 +227,7 @@ export type PersistedTab =
   | { readonly kind: 'code' | 'markdownPreview' | 'image' | 'notDisplayed'; readonly authority: string; readonly path: string }
   | { readonly kind: 'settings'; readonly scope: SettingsFileScope; readonly backupId?: string }
   | { readonly kind: 'htmlPreview'; readonly file: FileRef }
+  | { readonly kind: 'artifactGallery'; readonly projectKey: string }
   // a file of the logs directory, by name
   | { readonly kind: 'log'; readonly name: string }
   | { readonly kind: 'untitled'; readonly backupId: string }
@@ -308,13 +313,15 @@ interface UserOpenOptions {
   readonly toSide?: boolean;
 }
 
-// The selected chat's browser pages and design previews, which the pane shows as tabs after its file tabs (D14, PD-33).
+// The selected chat's browser pages, design previews and artifact pages, which the pane shows as tabs after its file tabs
+// (D14, PD-33).
 export interface BrowserTabSource {
   tabs(): readonly ShellEditorTab[];
   close(tabId: string): void;
   // the active tab changed; a page tab's page becomes the only page view shown
   activeChanged(tabId: string | null): void;
-  // a design preview's file: its absolute path copied, or mentioned in its design chat; nothing for a browser page
+  // a design preview's file: its absolute path copied, or mentioned in its design chat; an artifact's index.html path
+  // copied; nothing for a browser page
   copyPath(tabId: string): Promise<void>;
   mention(tabId: string): Promise<void>;
   // keyboard focus into the tab's page view; false while that view is not shown
@@ -621,6 +628,30 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   /** An HTML preview's state changed (HtmlPreviewSource.state); nothing the layout file keeps. */
   htmlPreviewsChanged(): void {
     this.stateChanged(false);
+  }
+
+  /** The gallery tab of a listed project, opened or shown, active and focused; its id, or undefined for a project not listed. */
+  openArtifactGallery(projectKey: string): string | undefined {
+    if (this.liveProjectKey(projectKey) === undefined) return undefined;
+    const tab = this.galleryTab(projectKey) ?? this.addTab({ id: randomUUID(), kind: 'artifactGallery', artifactGallery: { projectKey } });
+    this.afterOpen(tab, { focus: true });
+    this.stateChanged();
+    return tab.id;
+  }
+
+  /** The project of gallery tab `tabId`; undefined for any other tab. */
+  artifactGalleryProject(tabId: string): string | undefined {
+    return this.tabs.find((tab) => tab.id === tabId)?.artifactGallery?.projectKey;
+  }
+
+  /** Every gallery tab, by its id and project. */
+  artifactGalleries(): ReadonlyArray<{ readonly tabId: string; readonly projectKey: string }> {
+    return this.tabs.flatMap((tab) => (tab.artifactGallery ? [{ tabId: tab.id, projectKey: tab.artifactGallery.projectKey }] : []));
+  }
+
+  /** Closes every gallery tab, as turning artifacts off does. */
+  closeArtifactGalleries(): void {
+    this.closeWhere(() => false, (tab) => tab.artifactGallery !== undefined, new Map());
   }
 
   /** The terminal tabs changed; TerminalService persists them. A gone active tab, or none, gives way as a closed tab's does. */
@@ -1183,7 +1214,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * document of it holds unsaved text no answer covers.
    */
   closeRoot(rootKey: string, answers: RootCloseAnswers): boolean {
-    return this.closeWhere(inRoot(rootKey), (tab) => tab.htmlPreview?.projectKey === rootKey, answers);
+    return this.closeWhere(inRoot(rootKey), (tab) => tab.htmlPreview?.projectKey === rootKey || tab.artifactGallery?.projectKey === rootKey, answers);
   }
 
   /**
@@ -1249,9 +1280,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     return true;
   }
 
-  /** The roots changed: an HTML preview of a root no longer listed closes, since nothing serves its files without the root. */
+  /** The roots changed: an HTML preview or gallery of a root no longer listed closes, since nothing serves it without the root. */
   rootsChanged(): void {
-    const gone = this.tabs.filter((tab) => tab.htmlPreview !== undefined && this.liveProjectKey(tab.htmlPreview.projectKey) === undefined);
+    const projectKey = (tab: Tab): string | undefined => tab.htmlPreview?.projectKey ?? tab.artifactGallery?.projectKey;
+    const gone = this.tabs.filter((tab) => projectKey(tab) !== undefined && this.liveProjectKey(projectKey(tab)) === undefined);
     if (gone.length === 0) return;
     this.tabs = this.tabs.filter((tab) => !gone.includes(tab));
     this.tabsRemoved();
@@ -1502,6 +1534,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     for (const tab of this.tabs) {
       if (tab.htmlPreview?.projectKey === fromKey) {
         tab.htmlPreview = { ...tab.htmlPreview, projectKey: toKey };
+        changed = true;
+      }
+      if (tab.artifactGallery?.projectKey === fromKey) {
+        tab.artifactGallery = { projectKey: toKey };
         changed = true;
       }
       const place = tab.diff && 'place' in tab.diff.subject ? tab.diff.subject.place : undefined;
@@ -1792,6 +1828,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       if (this.liveProjectKey(persisted.file.projectKey) === undefined) throw new Error('its project is no longer open');
       return this.tabs.find((tab) => this.previews(tab, persisted.file)) ?? this.addTab({ id: randomUUID(), kind: 'htmlPreview', htmlPreview: persisted.file }, false);
     }
+    if (persisted.kind === 'artifactGallery') {
+      if (this.liveProjectKey(persisted.projectKey) === undefined) throw new Error('its project is no longer open');
+      return this.galleryTab(persisted.projectKey) ?? this.addTab({ id: randomUUID(), kind: 'artifactGallery', artifactGallery: { projectKey: persisted.projectKey } }, false);
+    }
     if (persisted.kind === 'searchEditor' && !('file' in persisted)) {
       const projectKey = this.liveProjectKey(persisted.projectKey);
       const message: SearchEditorMessage | undefined = persisted.config.query !== '' ? { kind: 'stale' } : undefined;
@@ -2038,6 +2078,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     return existing ?? this.addTab({ id: randomUUID(), kind, documentId: document.id });
   }
 
+  private galleryTab(projectKey: string): Tab | undefined {
+    return this.tabs.find((tab) => tab.artifactGallery?.projectKey === projectKey);
+  }
+
   // The file's one preview tab, else a new one after the active tab.
   private showHtmlPreview(file: FileRef): Tab {
     return this.tabs.find((tab) => this.previews(tab, file)) ?? this.addTab({ id: randomUUID(), kind: 'htmlPreview', htmlPreview: { projectKey: file.projectKey, relativePath: file.relativePath } });
@@ -2278,6 +2322,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   // preview tab only once a publish told it.
   private projectKeyOf(tab: Tab): string | undefined {
     if (tab.htmlPreview) return tab.htmlPreview.projectKey;
+    if (tab.artifactGallery) return tab.artifactGallery.projectKey;
     if (tab.changes || tab.patch || tab.review || tab.timeline || tab.jobLog) return undefined;
     if (tab.diff) return 'place' in tab.diff.subject ? tab.diff.subject.place.projectKey : projectKeyOfDocument(this.deps.documents.get(tab.diff.subject.documentId));
     return projectKeyOfDocument(tab.documentId !== undefined ? this.deps.documents.get(tab.documentId) : undefined);
@@ -2307,6 +2352,13 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
         conflict: false,
         htmlPreview: this.deps.htmlPreviews.state(tab.id),
       };
+    }
+    if (tab.artifactGallery) {
+      const { projectKey } = tab.artifactGallery;
+      const projectName = this.deps.projects().find((project) => project.key === projectKey)?.name ?? projectKey;
+      const title = this.deps.t('Artifacts · {0}', projectName);
+      const artifactGallery = { projectKey, projectName, authority: authorityKeyOfProject(projectKey) };
+      return { id: tab.id, kind: 'artifactGallery', title, projectKey, displayPath: title, dirty: false, readOnly: true, conflict: false, artifactGallery };
     }
     if (tab.changes) {
       return { id: tab.id, kind: 'changes', title: tab.changes.title, displayPath: tab.changes.title, dirty: false, readOnly: true, conflict: false, changes: tab.changes.changes };
@@ -2454,6 +2506,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   // Diff tabs are not kept: a dirty side's buffer comes back from its backup as its own tab.
   private persistedTab(tab: Tab): PersistedTab | undefined {
     if (tab.kind === 'htmlPreview') return { kind: 'htmlPreview', file: tab.htmlPreview! };
+    if (tab.kind === 'artifactGallery') return { kind: 'artifactGallery', projectKey: tab.artifactGallery!.projectKey };
     if (tab.diff || tab.documentId === undefined) return undefined;
     const document = this.deps.documents.get(tab.documentId);
     if (!document) return undefined;

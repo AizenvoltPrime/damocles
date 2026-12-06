@@ -4,7 +4,7 @@ import { chatInput, postFromWebview } from './support/ui';
 import { NOTIFIER_URL, noticeAction, RELEASE_PAGE_ACTION, RESTART_ACTION, SHELL_URL } from './update/update-notice.mjs';
 
 // String from src/core/chat-panel/message-router/handlers/workspace-handlers.ts.
-const SESSION_LOG_NOTICE = 'No active session to view';
+const SESSION_LOG_NOTICE = 'No active chat to view';
 
 // drive-update.mjs answers the update notice only in the release workflow, against a packaged install. The updater is
 // off in a dev app, so a real notice opens the popup window, main sends its page the notice the updater's toast would

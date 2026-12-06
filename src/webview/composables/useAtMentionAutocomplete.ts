@@ -1,10 +1,36 @@
-import { ref, computed, onMounted, onUnmounted, nextTick, type Ref } from 'vue';
-import { Fzf, byLengthAsc } from 'fzf';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, type Ref } from 'vue';
+import { Fzf, byLengthAsc, type FzfResultItem } from 'fzf';
 import { usePlatformBridge } from './usePlatformBridge';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import { AVAILABLE_AGENTS, type WorkspaceFileInfo, type CustomAgentInfo, type AtMentionItem } from '@shared/types/commands';
+import { MAX_ARTIFACT_MENTIONS } from '@shared/types/artifacts';
+import { useArtifactsStore } from '@/stores/useArtifactsStore';
 
 const MAX_VISIBLE_ITEMS = 10;
+
+export type MentionGroup = 'artifacts' | 'files' | 'agents';
+
+// A bare @ shows the groups in this order; it also breaks a tie between equally scored groups.
+const GROUP_ORDER: readonly MentionGroup[] = ['artifacts', 'files', 'agents'];
+
+export function mentionGroupOf(item: AtMentionItem): MentionGroup {
+  if (item.type === 'artifact') return 'artifacts';
+  return item.type === 'file' ? 'files' : 'agents';
+}
+
+/** An item's identity across lists, which the highlight follows. */
+export function mentionItemKey(item: AtMentionItem): string {
+  switch (item.type) {
+    case 'file':
+      return `file:${item.data.relativePath}`;
+    case 'builtin-agent':
+      return `builtin-agent:${item.data.id}`;
+    case 'custom-agent':
+      return `custom-agent:${item.data.name}`;
+    case 'artifact':
+      return `artifact:${item.data.artifactId}`;
+  }
+}
 
 // Not widened to `AtMentionItem[]`: the dedupe below keys builtins on `data.id` and custom agents on
 // `data.name`, which only typecheck while each list keeps its own variant of the union.
@@ -24,7 +50,14 @@ function getItemSearchString(item: AtMentionItem): string {
       return `agent-${item.data.id} ${item.data.name} ${item.data.description}`;
     case 'custom-agent':
       return `agent-${item.data.name} ${item.data.description}`;
+    case 'artifact':
+      return item.data.title;
   }
+}
+
+// fzf's score depends only on the query and the item's text, so scores of separate searches compare.
+function fuzzy(items: AtMentionItem[], query: string, limit: number): FzfResultItem<AtMentionItem>[] {
+  return new Fzf(items, { selector: getItemSearchString, tiebreakers: [byLengthAsc], limit }).find(query);
 }
 
 export function useAtMentionAutocomplete(
@@ -32,6 +65,7 @@ export function useAtMentionAutocomplete(
   textareaRef: Ref<HTMLTextAreaElement | null>
 ) {
   const { postMessage, onMessage } = usePlatformBridge();
+  const artifactsStore = useArtifactsStore();
 
   const isOpen = ref(false);
   const query = ref('');
@@ -43,7 +77,12 @@ export function useAtMentionAutocomplete(
   const filesLoaded = ref(false);
   const customAgentsLoaded = ref(false);
 
-  const filteredItems = computed((): AtMentionItem[] => {
+  // The project's listing core pushes for this chat; matched here, so a keystroke asks core nothing.
+  const artifactItems = computed((): AtMentionItem[] => (artifactsStore.enabled
+    ? (artifactsStore.list?.rows ?? []).map((row) => ({ type: 'artifact' as const, data: row }))
+    : []));
+
+  const workspaceItems = computed((): AtMentionItem[] => {
     const customAgentItems = customAgents.value.map(a => ({
       type: 'custom-agent' as const,
       data: a,
@@ -63,24 +102,33 @@ export function useAtMentionAutocomplete(
       data: f,
     }));
 
-    const allItems = [...allAgents, ...fileItems];
+    return [...allAgents, ...fileItems];
+  });
 
+  // Each group stays contiguous so it can carry a header. A bare @ shows GROUP_ORDER; typed text orders the groups by their
+  // best score, so the top row is the best match (docs/usage.md "@ mentions").
+  const filteredItems = computed((): AtMentionItem[] => {
     if (!query.value) {
-      return allItems.slice(0, MAX_VISIBLE_ITEMS);
+      const shown = [...artifactItems.value.slice(0, MAX_ARTIFACT_MENTIONS), ...workspaceItems.value.slice(0, MAX_VISIBLE_ITEMS)];
+      return GROUP_ORDER.flatMap((group) => shown.filter((item) => mentionGroupOf(item) === group));
     }
+    const results = [...fuzzy(artifactItems.value, query.value, MAX_ARTIFACT_MENTIONS), ...fuzzy(workspaceItems.value, query.value, MAX_VISIBLE_ITEMS)];
+    const ofGroup = (group: MentionGroup) => results.filter((result) => mentionGroupOf(result.item) === group);
+    const best = (group: MentionGroup) => Math.max(...ofGroup(group).map((result) => result.score));
+    return GROUP_ORDER.filter((group) => ofGroup(group).length > 0)
+      .sort((a, b) => best(b) - best(a))
+      .flatMap((group) => ofGroup(group).map((result) => result.item));
+  });
 
-    const searchItems = allItems.map(item => ({
-      original: item,
-      searchStr: getItemSearchString(item),
-    }));
-
-    const fzf = new Fzf(searchItems, {
-      selector: item => item.searchStr,
-      tiebreakers: [byLengthAsc],
-      limit: MAX_VISIBLE_ITEMS,
-    });
-
-    return fzf.find(query.value).map(result => result.item.original);
+  // Rows that arrive while the query stands (files, agents, the artifact listing) keep the highlighted item, not its index.
+  let rankedFor = query.value;
+  watch(filteredItems, (next, prev) => {
+    const typed = rankedFor !== query.value;
+    rankedFor = query.value;
+    const held = prev[selectedIndex.value];
+    if (typed || held === undefined) return;
+    const at = next.findIndex((item) => mentionItemKey(item) === mentionItemKey(held));
+    selectedIndex.value = at >= 0 ? at : Math.min(selectedIndex.value, Math.max(0, next.length - 1));
   });
 
   function handleMessage(message: ExtensionToWebviewMessage) {
@@ -240,14 +288,27 @@ export function useAtMentionAutocomplete(
     });
   }
 
+  // A mention typed or picked mid-word would fuse with the word before it.
+  function spacerAt(caret: number): string {
+    return caret > 0 && !/\s/.test(inputText.value[caret - 1] ?? '') ? ' ' : '';
+  }
+
   /** A file mention core resolved (insertMention): inserted at the caret exactly as an autocomplete pick of that file. */
   function insertResolvedMention(display: string) {
     const textarea = textareaRef.value;
     if (!textarea) return;
-    // A mention typed or picked mid-word would fuse with the word before it.
     const caret = textarea.selectionStart;
-    const spacer = caret > 0 && !/\s/.test(inputText.value[caret - 1] ?? '') ? ' ' : '';
-    insertAt(spacer + fileMentionText(display), caret, textarea.selectionEnd);
+    insertAt(spacerAt(caret) + fileMentionText(display), caret, textarea.selectionEnd);
+  }
+
+  /** The composer's Mention button: an @ at the caret, then the picker opens as for a typed @. */
+  function startMention() {
+    const textarea = textareaRef.value;
+    if (!textarea) return;
+    const caret = textarea.selectionStart;
+    insertAt(`${spacerAt(caret)}@`, caret, textarea.selectionEnd);
+    // after insertAt's own nextTick, which puts the caret after the @
+    void nextTick(checkAndUpdateMention);
   }
 
   function insertMention(item: AtMentionItem) {
@@ -265,6 +326,12 @@ export function useAtMentionAutocomplete(
       case 'custom-agent':
         mention = `@agent-${item.data.name} `;
         break;
+      case 'artifact':
+        // An artifact joins the message as an attachment chip core adds, so its @ text leaves the composer.
+        insertAt('', atStartIndex.value, textarea.selectionStart);
+        close();
+        postMessage({ type: 'attachArtifact', artifactId: item.data.artifactId });
+        return;
     }
 
     insertAt(mention, atStartIndex.value, textarea.selectionStart);
@@ -283,6 +350,7 @@ export function useAtMentionAutocomplete(
     filteredItems,
     isLoading,
     checkAndUpdateMention,
+    startMention,
     handleKeyDown,
     selectItem,
     close,

@@ -22,6 +22,8 @@ import AuthFailureNotice from './AuthFailureNotice.vue';
 import ForgeRefusedNotice from './ForgeRefusedNotice.vue';
 import DesignResultCard from './design/DesignResultCard.vue';
 import DesignBriefNote from './design/DesignBriefNote.vue';
+import ArtifactCheckNotice from './artifacts/ArtifactCheckNotice.vue';
+import ArtifactAccessNote from './artifacts/ArtifactAccessNote.vue';
 import { errorRowText } from '@/composables/useLocalizedText';
 import { useForgeRefusalStore } from '@/stores/useForgeRefusalStore';
 import { IN_TRANSCRIPT } from '@/composables/transcript-scope';
@@ -64,7 +66,8 @@ const userMessageId = computed<string | null>(() => {
 });
 
 const animationClass = computed(() => {
-  if (!props.arriving) return '';
+  // The check notice and the access note slide their own blocks in with d-row-arrive.
+  if (!props.arriving || props.item.type === 'artifact-check' || props.item.type === 'artifact-access') return '';
   return props.item.isStreaming ? 'd-fade-in' : 'd-arrive';
 });
 
@@ -204,6 +207,18 @@ onUnmounted(() => {
         :entry-id="item.designCard.entryId"
       />
     </div>
+
+    <ArtifactCheckNotice
+      v-else-if="item.type === 'artifact-check' && item.message.artifactCheck"
+      :note="item.message.artifactCheck"
+      :arriving="arriving"
+    />
+
+    <ArtifactAccessNote
+      v-else-if="item.type === 'artifact-access' && item.message.artifactAccess"
+      :note="item.message.artifactAccess"
+      :arriving="arriving"
+    />
 
     <DesignBriefNote
       v-else-if="item.type === 'design-brief' && item.designCard?.kind === 'brief'"

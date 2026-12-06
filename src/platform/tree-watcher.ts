@@ -25,10 +25,17 @@ export interface TreeWatch extends Disposable {
   readonly enter?: (folder: string) => void;
 }
 
+/** Whose share of a bounded watch resource a tree takes: the open folders' link index, or the credential folders' tables. */
+export type WatchPool = 'trees' | 'credentials';
+
 /** Recursive watches that follow no link and leave nothing out. */
 export interface TreeWatcherFactory {
-  /** `root` is an absolute path, watched as its real path; every reported path lies below that real path. */
-  watchTree(root: string, changes: TreeChanges): TreeWatch;
+  /**
+   * `root` is an absolute path, watched as its real path; every reported path lies below that real path. `pool` is `trees` by
+   * default. `shallow`: the consumer needs only `root`'s own entries and the folders it enters, and enters only folders below
+   * those it needs (`TreeWatch.enter`), so the watch may see nothing else below `root`.
+   */
+  watchTree(root: string, changes: TreeChanges, pool?: WatchPool, shallow?: boolean): TreeWatch;
 }
 
 /** Watches that report every tree unwatched, so a link index on them walks each folder at the time of a check. */

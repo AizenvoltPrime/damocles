@@ -676,6 +676,7 @@ const SURFACES: Readonly<Record<string, 'trusted' | { readonly exempt: string }>
   'ConfirmDialogLayout.vue': { exempt: 'the layout of a confirmation, which the dialog that uses it answers for' },
   'CompactionRewindConfirm.vue': { exempt: OWN_ACTION },
   'DeleteSessionModal.vue': { exempt: OWN_ACTION },
+  'artifacts/ArtifactGalleryPanel.vue': { exempt: OWN_ACTION },
   'RewindConfirmModal.vue': { exempt: OWN_ACTION },
   'StopTeamConfirm.vue': { exempt: OWN_ACTION },
   'MemoryPanel.vue': { exempt: OWN_ACTION },

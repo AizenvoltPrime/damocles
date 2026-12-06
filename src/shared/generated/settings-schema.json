@@ -32,7 +32,7 @@
         ],
         "default": null,
         "minimum": 0,
-        "description": "Maximum budget in USD per session (null for unlimited)"
+        "description": "Maximum budget in USD per chat (null for unlimited)"
       },
       "damocles.taskBudget": {
         "type": [
@@ -73,7 +73,7 @@
         "type": "number",
         "default": 30,
         "minimum": 0,
-        "description": "Delete a session's file checkpoint (undo/rewind) history after this many days of inactivity to reclaim disk space. Checkpoint repos are always compacted; this setting controls only deletion. Set to 0 to keep checkpoint history forever."
+        "description": "Delete a chat's file checkpoint (undo/rewind) history after this many days of inactivity to reclaim disk space. Checkpoint repos are always compacted; this setting controls only deletion. Set to 0 to keep checkpoint history forever."
       },
       "damocles.checkpoints.baselineWaitSeconds": {
         "type": "number",
@@ -157,7 +157,7 @@
         "default": 2000,
         "minimum": 500,
         "maximum": 8000,
-        "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, session, preference and profile budgets)"
+        "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, chat, preference and profile budgets)"
       },
       "damocles.memory.rerank.enabled": {
         "type": "boolean",
@@ -925,6 +925,11 @@
         "type": "boolean",
         "default": true,
         "description": "The agent's theme tools: reading the desktop app's themes and proposing theme changes and schedules. The agent loads them when it needs them; a change reaches the window only through a card you answer or the keep-changes banner."
+      },
+      "damocles.desktop.artifacts.enabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Artifact pages: the agent writes a page into ~/.damocles/artifacts when a page shows something better than text, and it opens in a tab beside the chat with the network off. Off: artifact tabs close, the agent is not told about artifacts, and no write tool may write under ~/.damocles/artifacts."
       },
       "damocles.desktop.themes.applyMode": {
         "type": "string",
@@ -1930,7 +1935,7 @@
         ],
         "default": null,
         "minimum": 0,
-        "description": "Maximum budget in USD per session (null for unlimited)"
+        "description": "Maximum budget in USD per chat (null for unlimited)"
       },
       "damocles.taskBudget": {
         "type": [
@@ -1971,7 +1976,7 @@
         "not": {},
         "errorMessage": "damocles.checkpoints.retentionDays applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.checkpoints.retentionDays applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nDelete a session's file checkpoint (undo/rewind) history after this many days of inactivity to reclaim disk space. Checkpoint repos are always compacted; this setting controls only deletion. Set to 0 to keep checkpoint history forever."
+        "description": "damocles.checkpoints.retentionDays applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nDelete a chat's file checkpoint (undo/rewind) history after this many days of inactivity to reclaim disk space. Checkpoint repos are always compacted; this setting controls only deletion. Set to 0 to keep checkpoint history forever."
       },
       "damocles.checkpoints.baselineWaitSeconds": {
         "type": "number",
@@ -2057,7 +2062,7 @@
         "default": 2000,
         "minimum": 500,
         "maximum": 8000,
-        "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, session, preference and profile budgets)"
+        "description": "Token budget per prompt for the memories that pass the relevance gate (excludes mentioned ids, notices, and the pinned, chat, preference and profile budgets)"
       },
       "damocles.memory.rerank.enabled": {
         "not": {},
@@ -2675,6 +2680,12 @@
         "errorMessage": "damocles.desktop.themes.agentTools applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
         "description": "damocles.desktop.themes.agentTools applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nThe agent's theme tools: reading the desktop app's themes and proposing theme changes and schedules. The agent loads them when it needs them; a change reaches the window only through a card you answer or the keep-changes banner."
+      },
+      "damocles.desktop.artifacts.enabled": {
+        "not": {},
+        "errorMessage": "damocles.desktop.artifacts.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
+        "doNotSuggest": true,
+        "description": "damocles.desktop.artifacts.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nArtifact pages: the agent writes a page into ~/.damocles/artifacts when a page shows something better than text, and it opens in a tab beside the chat with the network off. Off: artifact tabs close, the agent is not told about artifacts, and no write tool may write under ~/.damocles/artifacts."
       },
       "damocles.desktop.themes.applyMode": {
         "not": {},

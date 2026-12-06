@@ -173,6 +173,7 @@ async function startCore(root: string, version: string, log: (line: string) => v
   } finally {
     connection.dispose();
     await core.shutdown();
+    await core.reaped();
   }
 }
 

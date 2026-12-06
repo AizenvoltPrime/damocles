@@ -210,7 +210,7 @@ describe('the numbered permission card', () => {
   });
 });
 
-describe('Yes, and accept all edits this session', () => {
+describe('Yes, and accept all edits in this chat', () => {
   const TEAM: PromptOwner = { kind: 'team', teamId: 'team-1', agentId: 'agent-1', teamTitle: 'Lockout', agentName: 'Mira' };
   const SUBAGENT: PromptOwner = { kind: 'subagent', agentId: 'sub-1' };
   const optionValues = (wrapper: VueWrapper) => wrapper.findAll('[role="option"]').map((o) => o.attributes('data-testid')!.replace('permission-option-', ''));

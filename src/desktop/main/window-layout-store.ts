@@ -450,6 +450,10 @@ export function parsePersistedTab(raw: unknown): PersistedTab | undefined {
     const ref = parseFileRef(field(raw, 'file'));
     return ref && backup.backupId === undefined ? { kind, file: ref } : undefined;
   }
+  if (kind === 'artifactGallery') {
+    const projectKey = field(raw, 'projectKey');
+    return typeof projectKey === 'string' && projectKey.length > 0 && projectKey.length <= MAX_ID_LENGTH && backup.backupId === undefined ? { kind, projectKey } : undefined;
+  }
   if (kind !== 'code' && kind !== 'markdownPreview' && kind !== 'image' && kind !== 'notDisplayed') return undefined;
   const file = field(raw, 'file');
   if (file !== undefined) {
@@ -882,7 +886,7 @@ export class WindowLayoutStore {
     const file = (ref: FileRef): FileRef => (ref.projectKey === from.key ? { ...ref, projectKey: to.key } : ref);
     const tab = (saved: PersistedTab): PersistedTab => {
       if ('file' in saved) return { ...saved, file: file(saved.file) };
-      return saved.kind === 'searchEditor' && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved;
+      return (saved.kind === 'searchEditor' || saved.kind === 'artifactGallery') && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved;
     };
     const pane = (saved: PersistedPane): PersistedPane => (saved.kind === 'local' && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved);
     // a repository root under the old folder, as source control names it: the same place under the new one

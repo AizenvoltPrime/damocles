@@ -137,6 +137,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
         planContent: msg.planContent,
         ...(msg.planVersion !== undefined && { planVersion: msg.planVersion }),
         ...(msg.designLink !== undefined && { designLink: msg.designLink }),
+        ...(msg.designLinks !== undefined && { designLinks: msg.designLinks }),
       });
     },
 

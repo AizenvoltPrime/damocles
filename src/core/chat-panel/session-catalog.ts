@@ -12,6 +12,7 @@ import { deletePiSession, renamePiSession, tagPiSession } from "../pi-session/se
 import { PiRuntime } from "../pi-session/pi-runtime";
 import { isSafeAgentPathId } from "../../shared/agent-path-id";
 import { whileSessionLeased } from "./session-ownership";
+import type { ArtifactDeleteResult } from "../../shared/types/artifacts";
 
 export const MAX_SESSION_NAME_CHARS = 200;
 export const MAX_SESSION_TAG_CHARS = 50;
@@ -33,7 +34,8 @@ export interface SessionCatalog {
   rename(sessionId: string, name: string): Promise<CatalogResult>;
   /** Null removes the tag. */
   tag(sessionId: string, tag: string | null): Promise<CatalogResult>;
-  delete(sessionId: string): Promise<CatalogResult>;
+  /** `deleteArtifacts`: the chat's artifacts folder goes too, after the session file and only once it is gone. */
+  delete(sessionId: string, options?: { readonly deleteArtifacts?: boolean }): Promise<CatalogResult>;
   /** A session was added or removed, or a listed field changed; not for timestamp-only writes. */
   onDidChange(listener: (change: StoredSessionsChange) => void): Disposable;
 }
@@ -43,6 +45,8 @@ export interface SessionCatalogDeps {
   getPanels: () => Map<string, HostInstance>;
   notifications: NotificationService;
   memoryService?: Pick<MemoryService, "deleteSessionMemories">;
+  /** Where chats have artifacts (desktop cores): told once a session file is gone (`chatDeletedArtifacts`). */
+  artifacts?: { chatDeleted(chatId: string, deleteArtifacts: boolean): Promise<ArtifactDeleteResult> };
 }
 
 const OK: CatalogResult = { ok: true };
@@ -67,7 +71,7 @@ function bounded(value: unknown, max: number): string | undefined {
 }
 
 export function createSessionCatalog(deps: SessionCatalogDeps): SessionCatalog {
-  const { storage, getPanels, notifications, memoryService } = deps;
+  const { storage, getPanels, notifications, memoryService, artifacts } = deps;
 
   /**
    * Rename and tag go through the live session when one holds the conversation: a second file writer
@@ -107,7 +111,7 @@ export function createSessionCatalog(deps: SessionCatalogDeps): SessionCatalog {
       if (!isSessionId(sessionId)) return MISSING;
       const newName = bounded(name, MAX_SESSION_NAME_CHARS);
       if (newName === undefined) {
-        return { ok: false, reason: "invalid", message: l("A session name must be 1 to {0} characters.", MAX_SESSION_NAME_CHARS) };
+        return { ok: false, reason: "invalid", message: l("A chat name must be 1 to {0} characters.", MAX_SESSION_NAME_CHARS) };
       }
       try {
         const { result, folderKey } = await mutate(
@@ -146,7 +150,7 @@ export function createSessionCatalog(deps: SessionCatalogDeps): SessionCatalog {
       }
     },
 
-    delete: async (sessionId) => {
+    delete: async (sessionId, options) => {
       if (!isSessionId(sessionId)) return MISSING;
       try {
         // Looked up before the lease, so no await separates the detach from the rm.
@@ -174,6 +178,15 @@ export function createSessionCatalog(deps: SessionCatalogDeps): SessionCatalog {
           log("[SessionCatalog] session %s deleted but its memory cleanup failed: %O", sessionId, err);
         }
         storage.removeSessionRow(sessionId, folder.key);
+        // after the row is gone, so the listings it announces mark the chat deleted
+        try {
+          if ((await artifacts?.chatDeleted(sessionId, options?.deleteArtifacts === true)) === "refused") {
+            void notifications.warn(l("The chat was deleted, but its artifacts were not: their folder holds a link."));
+          }
+        } catch (err) {
+          log("[SessionCatalog] session %s deleted but deleting its artifacts failed: %O", sessionId, err);
+          void notifications.warn(l("The chat was deleted, but its artifacts could not be: {0}", errorTextOf(err)));
+        }
         return OK;
       } catch (err) {
         return failed("delete", sessionId, err);

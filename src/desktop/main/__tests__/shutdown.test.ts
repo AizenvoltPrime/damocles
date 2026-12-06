@@ -18,7 +18,8 @@ function steps(overrides: Partial<ShutdownSteps> = {}): { steps: ShutdownSteps; 
     lines,
     steps: {
       closeWindows: step('closeWindows'),
-      disposeCore: step('disposeCore'),
+      stopCore: step('stopCore'),
+      reapCore: step('reapCore'),
       flushStores: step('flushStores'),
       disposeTerminals: step('disposeTerminals'),
       closeWatchers: step('closeWatchers'),
@@ -53,35 +54,82 @@ describe('shutDown', () => {
     closed.resolve();
     await done;
     expect(order.slice(0, 2)).toEqual(['closeWindows', 'windowsClosed']);
-    expect(order.slice(2).sort()).toEqual(['closeWalks', 'closeWatchers', 'disposeCore', 'disposeTerminals', 'flushStores']);
+    expect(order.slice(2).sort()).toEqual(['closeWalks', 'closeWatchers', 'disposeTerminals', 'flushStores', 'reapCore', 'stopCore']);
   });
 
-  it('flushes the stores only once the core has disposed, which can still write them', async () => {
+  it('flushes the stores and reaps the core only once the core has stopped, which can still write them', async () => {
     const core = deferred();
     const { steps: run, order } = steps({
-      disposeCore: async () => {
-        order.push('disposeCore');
+      stopCore: async () => {
+        order.push('stopCore');
         await core.promise;
-        order.push('coreDisposed');
+        order.push('coreStopped');
       },
     });
 
     const done = shutDown(run);
     await new Promise((resolve) => setImmediate(resolve));
     expect(order).not.toContain('flushStores');
+    expect(order).not.toContain('reapCore');
 
     core.resolve();
     await done;
-    expect(order.indexOf('flushStores')).toBeGreaterThan(order.indexOf('coreDisposed'));
+    expect(order.indexOf('flushStores')).toBeGreaterThan(order.indexOf('coreStopped'));
+    expect(order.indexOf('reapCore')).toBeGreaterThan(order.indexOf('coreStopped'));
   });
 
-  it('flushes the stores even when the core dispose fails', async () => {
+  it('flushes the stores and reaps the core even when the core stop fails', async () => {
     const { steps: run, order } = steps({
-      disposeCore: () => Promise.reject(new Error('dispose failed')),
+      stopCore: () => Promise.reject(new Error('stop failed')),
     });
 
-    await expect(shutDown(run)).rejects.toThrow('dispose failed');
+    await expect(shutDown(run)).rejects.toThrow('stop failed');
     expect(order).toContain('flushStores');
+    expect(order).toContain('reapCore');
+  });
+
+  it('flushes the stores of a core whose process never exits, and quits at the bound', async () => {
+    vi.useFakeTimers();
+    const { steps: run, order, lines } = steps({
+      reapCore: async () => {
+        order.push('reapCore');
+        await new Promise<void>(() => undefined);
+      },
+      flushStores: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('flushed');
+      },
+      closeTimeoutMs: 30,
+      timeoutMs: 100,
+    });
+
+    const done = shutDown(run);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(order).toContain('flushed');
+    await vi.advanceTimersByTimeAsync(80);
+    await done;
+    expect(order).toContain('reapCore');
+    expect(lines).toEqual(['[shutdown] teardown did not finish within 100 ms; quitting anyway']);
+  });
+
+  it('reaps the core alongside a flush still running, inside the same bound', async () => {
+    vi.useFakeTimers();
+    const { steps: run, order, lines } = steps({
+      reapCore: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('reaped');
+      },
+      flushStores: () => new Promise<void>(() => undefined),
+      closeTimeoutMs: 30,
+      timeoutMs: 100,
+    });
+
+    const done = shutDown(run);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(order).toContain('reaped');
+    await vi.advanceTimersByTimeAsync(80);
+    await done;
+    expect(lines).toEqual(['[shutdown] teardown did not finish within 100 ms; quitting anyway']);
   });
 
   it('settles only once the file watchers have closed, so no native watcher work outlives the quit', async () => {
@@ -109,13 +157,13 @@ describe('shutDown', () => {
     expect(order).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     await done;
-    expect(order.sort()).toEqual(['closeWalks', 'closeWatchers', 'disposeCore', 'disposeTerminals', 'flushStores']);
+    expect(order.sort()).toEqual(['closeWalks', 'closeWatchers', 'disposeTerminals', 'flushStores', 'reapCore', 'stopCore']);
     expect(lines).toEqual(['[shutdown] the window\'s requests did not settle within 30 ms; disposing anyway']);
   });
 
   it('gives up after the whole bound when the dispose hangs, so a hung teardown cannot block quitting', async () => {
     vi.useFakeTimers();
-    const { steps: run, lines } = steps({ disposeCore: () => new Promise<void>(() => undefined), closeTimeoutMs: 30, timeoutMs: 50 });
+    const { steps: run, lines } = steps({ stopCore: () => new Promise<void>(() => undefined), closeTimeoutMs: 30, timeoutMs: 50 });
 
     const done = shutDown(run);
     await vi.advanceTimersByTimeAsync(50);

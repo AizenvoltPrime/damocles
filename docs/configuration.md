@@ -92,6 +92,8 @@ The desktop app's themes add two user-only settings: `damocles.desktop.themes.da
 
 `damocles.desktop.themes.store` (user-only, default on) is Settings › Appearance › Community store: Browse lists the community theme store's signed list from GitHub, and while a store theme is installed the list is also checked beside the app's own update check. Off, Damocles makes no store request at all; a theme from a file or a link still installs. See docs/themes.md "When Damocles fetches the list".
 
+`damocles.desktop.artifacts.enabled` (user-only, default on) is Settings › Tools & integrations › Artifacts and the Artifacts group of the Tools panel. On, a desktop chat, local or on a remote host, may write artifact pages under `~/.damocles/artifacts` on its machine, which open in tabs beside it, and its prompt lists them. Off: the artifact tabs close, the prompt loses both artifacts sections, and no write tool may write under `~/.damocles/artifacts`. The VS Code extension has no artifacts and no such setting. See docs/artifacts.md.
+
 `damocles.desktop.textSize` (user-only, 11 to 20, default 13) is the desktop app's text size in pixels, from Settings › Appearance › Text size. Every renderer's rem scale follows it, so spacing and layout grow with the text. No theme sets it: a theme changes fonts, line spacing, corners, density and the chat column, never the size of text.
 
 ## Localization

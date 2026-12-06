@@ -167,6 +167,7 @@ function remote(daemon: ReturnType<typeof fakeDaemon>, lastEpoch: string | null,
   dirs.push(userData);
   const opened: Array<{ readonly rejoin: boolean; readonly kept: ReadonlyMap<string, ChatPermissions>; readonly core: RemoteHostedCore }> = [];
   const views: Array<{ viewId: string; panelToken: string }> = [];
+  let viewsFail = false;
   const reattached: Array<'server' | 'engine' | undefined> = [];
   let coresEnded = 0;
   // the title bar pill's state at each change
@@ -215,7 +216,10 @@ function remote(daemon: ReturnType<typeof fakeDaemon>, lastEpoch: string | null,
       await reopening;
       if (reopenFails) throw new Error('the window is closing');
     },
-    chatViews: () => views,
+    chatViews: () => {
+      if (viewsFail) throw new Error('the window is gone');
+      return views;
+    },
     retainTabStates: () => undefined,
     subscribe: () => [],
     sharedLoopback: true,
@@ -230,7 +234,10 @@ function remote(daemon: ReturnType<typeof fakeDaemon>, lastEpoch: string | null,
     log: () => undefined,
   });
   cleanups.push(() => core.dispose());
-  return { core, opened, views, main, holdReopens, reattached, coresEnded: () => coresEnded, relays, mcp, pills, serviceFeatures };
+  const failViews = (): void => {
+    viewsFail = true;
+  };
+  return { core, opened, views, main, holdReopens, reattached, coresEnded: () => coresEnded, relays, mcp, pills, serviceFeatures, failViews };
 }
 
 const chat = (viewId: string): ChatEntry => ({ panelId: 'host-1', viewId, hasConversation: true, folder: target, permissions: PLAN });
@@ -394,6 +401,19 @@ describe('RemoteCore', () => {
     daemon.reconnect();
     await tick();
     expect(coresEnded()).toBe(2);
+  });
+
+  it('ends an attach whose dispose throws reading the chat views, so its reap still settles and a reload goes ahead', async () => {
+    const daemon = fakeDaemon(EPOCH_A);
+    const { core, opened, failViews } = remote(daemon, EPOCH_A);
+    core.connected(daemon.connection);
+    await core.host.ready();
+    await tick();
+    const attached = opened[0]!.core;
+    failViews();
+    await expect(attached.dispose()).rejects.toThrow('the window is gone');
+    expect(attached.hasEnded()).toBe(true);
+    expect(await Promise.race([attached.reaped.then(() => 'reaped'), tick().then(() => 'waiting')])).toBe('reaped');
   });
 
   it('a restart the daemon reports first as restarting under the old epoch attaches again once the new epoch runs', async () => {

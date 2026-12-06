@@ -1,5 +1,6 @@
 // Design folder paths both core and desktop main read (docs/invariants.md "Design mode").
 import { isSafeAgentPathId } from './agent-path-id';
+import { parsePageFolderId } from './page-folder-id';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from './relative-path';
 
 /** A screen file relative to its design folder: `screens/<name>.html`, `screens/` exactly as spelled, the extension in any case. */
@@ -13,9 +14,23 @@ export function isDesignScreenFile(relPath: string): boolean {
 /** The longest design id: every design message on the core protocol carries one, and its parser refuses a longer one. */
 export const MAX_DESIGN_ID_CHARS = 128;
 
-/** A design id: one safe path segment of at most MAX_DESIGN_ID_CHARS. */
+/** A design id on the wire and in `panels.json`: one safe path segment of at most MAX_DESIGN_ID_CHARS. */
 export function isDesignId(id: string): boolean {
   return id.length <= MAX_DESIGN_ID_CHARS && isSafeAgentPathId(id);
+}
+
+/** The name of a chat's own design, the one StartDesign opens. */
+export const OWN_DESIGN_NAME = 'design';
+
+/** A design id that names a folder, `<chat id>.<name>` (`parsePageFolderId`); only these reach a path. */
+export function isDesignFolderId(id: string): boolean {
+  return parsePageFolderId(id) !== undefined;
+}
+
+/** The chat folder and design folder names below the designs folder, or undefined for an id that names no folder. */
+export function designFolderSegments(id: string): readonly [chatId: string, name: string] | undefined {
+  const parsed = parsePageFolderId(id);
+  return parsed && [parsed.chatId, parsed.name];
 }
 
 /** The design alphabet: a screen, state or breakpoint name. */

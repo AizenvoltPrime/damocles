@@ -11,9 +11,15 @@ import {
   designRoleEntryData,
   designRoleOf,
   finishedDesignVersion,
+  designChatVersion,
+  holdsOldLayoutDesignLink,
   inheritedDesignLink,
   MAX_DECISION_FIELD_CHARS,
   ownDesignLink,
+  ownDesignLinks,
+  planApprovalDesignLink,
+  planApprovalDesignLinks,
+  designVersionStamp,
   currentDecisions,
   replacedBy,
   userAuthoredQuoted,
@@ -31,41 +37,84 @@ const decision = (id: string, title: string, chosen: string) => ({ v: 1, id, tit
 describe('design branch readers', () => {
   it("reads the role from the latest role entry, a design fork's own, with the folder derived from the id, never the file", () => {
     // an earlier build wrote parentTitle, which a session file keeps and the reader ignores
-    const original = custom('damocles.design', { v: 1, designId: 'contacts-abcd1234', folder: '/etc', parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts', parentTitle: 'Add contacts' });
-    const fork = custom('damocles.design', { v: 1, designId: 'contacts-abcd1234-f0badf00', folder: '/x', parentSessionId: null, ruleSet: 'full', title: 'Contacts' });
+    const original = custom('damocles.design', { v: 1, designId: 'parent-1.design', folder: '/etc', parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts', parentTitle: 'Add contacts' });
+    const fork = custom('damocles.design', { v: 1, designId: 'fork-1.design', folder: '/x', parentSessionId: null, ruleSet: 'full', title: 'Contacts' });
     expect(designRoleOf([user('hi'), original])).toEqual({
-      designId: 'contacts-abcd1234',
-      folder: designFolderOf('contacts-abcd1234'),
+      designId: 'parent-1.design',
+      folder: designFolderOf('parent-1.design'),
       parentSessionId: 'parent-1',
       ruleSet: 'full',
       title: 'Contacts',
     });
-    expect(designRoleEntryData(designRoleOf([original])!)).toEqual({ v: 1, designId: 'contacts-abcd1234', folder: designFolderOf('contacts-abcd1234'), parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' });
-    expect(designRoleOf([user('hi'), original, user('more'), fork])).toMatchObject({ designId: 'contacts-abcd1234-f0badf00', folder: designFolderOf('contacts-abcd1234-f0badf00'), parentSessionId: null });
+    expect(designRoleEntryData(designRoleOf([original])!)).toEqual({ v: 1, designId: 'parent-1.design', folder: designFolderOf('parent-1.design'), parentSessionId: 'parent-1', ruleSet: 'full', title: 'Contacts' });
+    expect(designRoleOf([user('hi'), original, user('more'), fork])).toMatchObject({ designId: 'fork-1.design', folder: designFolderOf('fork-1.design'), parentSessionId: null });
   });
 
   it('fails closed on a latest role entry that does not parse, never falling back to an earlier design', () => {
-    const original = custom('damocles.design', { v: 1, designId: 'contacts-abcd1234', parentSessionId: 'parent-1', ruleSet: 'full' });
+    const original = custom('damocles.design', { v: 1, designId: 'parent-1.design', parentSessionId: 'parent-1', ruleSet: 'full' });
     expect(designRoleOf([original, custom('damocles.design', { v: 1, designId: '../x', parentSessionId: null, ruleSet: 'full' })])).toBeUndefined();
+  });
+
+  it('reads no role or link whose design id names no <chat id>.<name> folder, so a design chat of the old layout fails closed', () => {
+    for (const designId of ['contacts-abcd1234', 'contacts-abcd1234-f0badf00', 'parent-1.Design', 'a.b.design', 'x'.repeat(129)]) {
+      expect(designRoleOf([custom('damocles.design', { v: 1, designId, parentSessionId: 'parent-1', ruleSet: 'full' })]), designId).toBeUndefined();
+      expect(ownDesignLink([custom('damocles.design-link', { v: 1, designId, parentSessionId: 'parent-1', title: 'Contacts' })], 'parent-1'), designId).toBeUndefined();
+    }
+  });
+
+  it('finds the chat\'s own link of an old-layout design id: a safe id that names no folder, never another chat\'s or an unsafe one', () => {
+    const linkTo = (designId: string, parentSessionId = 'parent-1') => custom('damocles.design-link', { v: 1, designId, parentSessionId, title: 'Contacts' });
+    expect(holdsOldLayoutDesignLink([linkTo('contacts-abcd1234')], 'parent-1')).toBe(true);
+    expect(holdsOldLayoutDesignLink([linkTo('contacts-abcd1234'), linkTo('parent-1.design')], 'parent-1')).toBe(true);
+    expect(holdsOldLayoutDesignLink([linkTo('parent-1.design')], 'parent-1')).toBe(false);
+    expect(holdsOldLayoutDesignLink([linkTo('contacts-abcd1234', 'source-1')], 'parent-1')).toBe(false);
+    expect(holdsOldLayoutDesignLink([linkTo('../x')], 'parent-1')).toBe(false);
+    expect(holdsOldLayoutDesignLink([custom('damocles.design-link', { v: 2, designId: 'contacts-abcd1234', parentSessionId: 'parent-1' })], 'parent-1')).toBe(false);
   });
 
   it('ignores a role entry with an unsafe id, a bad rule set or another version', () => {
     for (const data of [
       { v: 1, designId: '../x', parentSessionId: null, ruleSet: 'full' },
-      { v: 1, designId: 'ok-12345678', parentSessionId: null, ruleSet: 'wide' },
-      { v: 2, designId: 'ok-12345678', parentSessionId: null, ruleSet: 'full' },
-      { v: 1, designId: 'ok-12345678', parentSessionId: '../p', ruleSet: 'full' },
+      { v: 1, designId: 'ok.design', parentSessionId: null, ruleSet: 'wide' },
+      { v: 2, designId: 'ok.design', parentSessionId: null, ruleSet: 'full' },
+      { v: 1, designId: 'ok.design', parentSessionId: '../p', ruleSet: 'full' },
     ]) {
       expect(designRoleOf([custom('damocles.design', data)])).toBeUndefined();
     }
   });
 
   it('takes a parent\'s own link and leaves a fork\'s inherited one inert (PD-37)', () => {
-    const branch = [custom('damocles.design-link', { v: 1, designId: 'contacts-abcd1234', folder: '/x', parentSessionId: 'parent-1', title: 'Contacts' })];
-    expect(ownDesignLink(branch, 'parent-1')?.designId).toBe('contacts-abcd1234');
+    const branch = [custom('damocles.design-link', { v: 1, designId: 'parent-1.design', folder: '/x', parentSessionId: 'parent-1', title: 'Contacts' })];
+    expect(ownDesignLink(branch, 'parent-1')?.designId).toBe('parent-1.design');
     expect(ownDesignLink(branch, 'fork-1')).toBeUndefined();
-    expect(inheritedDesignLink(branch, 'fork-1')?.folder).toBe(designFolderOf('contacts-abcd1234'));
+    expect(inheritedDesignLink(branch, 'fork-1')?.folder).toBe(designFolderOf('parent-1.design'));
     expect(inheritedDesignLink(branch, 'parent-1')).toBeUndefined();
+  });
+
+  it('reads every own link, own design and imports, while StartDesign\'s design stays the one named design', () => {
+    const own = (designId: string, title: string) => custom('damocles.design-link', { v: 1, designId, parentSessionId: 'parent-1', title });
+    const imported = 'parent-1.checkout-i0a1b2c3d';
+    const branch = [own(imported, 'Checkout'), own('parent-1.design', 'Contacts'), own(imported, 'Checkout again'), custom('damocles.design-link', { v: 1, designId: 'other-1.design', parentSessionId: 'other-1', title: 'x' })];
+    expect(ownDesignLinks(branch, 'parent-1').map((link) => [link.designId, link.title])).toEqual([[imported, 'Checkout again'], ['parent-1.design', 'Contacts']]);
+    expect(ownDesignLink(branch, 'parent-1')?.designId).toBe('parent-1.design');
+    expect(ownDesignLink([own(imported, 'Checkout')], 'parent-1')).toBeUndefined();
+    expect(ownDesignLinks(branch, 'fork-1')).toEqual([]);
+  });
+
+  it('stamps and shows every linked design with its delivered version, the own design\'s card kept on its own field', () => {
+    const imported = 'parent-1.checkout-i0a1b2c3d';
+    const card = (designId: string, version: number) => customMessage('damocles-design-result', { designId, version, title: designId, screens: ['S1'], decisions: [], check: { errors: 0, warnings: [] }, journeys: [] });
+    const branch = [
+      custom('damocles.design-link', { v: 1, designId: 'parent-1.design', parentSessionId: 'parent-1', title: 'Contacts' }),
+      custom('damocles.design-link', { v: 1, designId: imported, parentSessionId: 'parent-1', title: 'Checkout' }),
+      card('parent-1.design', 3), card(imported, 2),
+    ];
+    expect(designVersionStamp(branch, 'parent-1')).toEqual({ 'parent-1.design': 3, [imported]: 2 });
+    expect(designVersionStamp(branch.slice(0, 3), 'parent-1')).toEqual({ 'parent-1.design': 3, [imported]: null });
+    expect(planApprovalDesignLink(branch, 'parent-1')).toMatchObject({ designId: 'parent-1.design', version: 3 });
+    expect(planApprovalDesignLinks(branch, 'parent-1').map((link) => [link.designId, link.version])).toEqual([['parent-1.design', 3], [imported, 2]]);
+    expect(planApprovalDesignLinks(branch.slice(0, 3), 'parent-1').map((link) => link.designId)).toEqual(['parent-1.design']);
+    expect(designVersionStamp(branch, 'fork-1')).toEqual({});
   });
 
   it('reads decisions from successful AskUserQuestion and RecordDecision results in branch order', () => {
@@ -80,24 +129,36 @@ describe('design branch readers', () => {
 
   it('reads the highest version of its own design that a successful FinishDesign handed over', () => {
     const branch = [
-      toolResult('FinishDesign', { designId: 'contacts-abcd1234', version: 1 }),
-      toolResult('FinishDesign', { designId: 'contacts-abcd1234', version: 3 }, true),
+      toolResult('FinishDesign', { designId: 'parent-1.design', version: 1 }),
+      toolResult('FinishDesign', { designId: 'parent-1.design', version: 3 }, true),
       toolResult('FinishDesign', { designId: 'source-fork1234', version: 5 }),
-      toolResult('DesignCheck', { designId: 'contacts-abcd1234', version: 4 }),
-      toolResult('FinishDesign', { designId: 'contacts-abcd1234', version: 2 }),
-      toolResult('FinishDesign', { designId: 'contacts-abcd1234', version: 0 }),
+      toolResult('DesignCheck', { designId: 'parent-1.design', version: 4 }),
+      toolResult('FinishDesign', { designId: 'parent-1.design', version: 2 }),
+      toolResult('FinishDesign', { designId: 'parent-1.design', version: 0 }),
     ];
-    expect(finishedDesignVersion(branch, 'contacts-abcd1234')).toBe(2);
+    expect(finishedDesignVersion(branch, 'parent-1.design')).toBe(2);
     expect(finishedDesignVersion(branch, 'other-abcd1234')).toBeUndefined();
+  });
+
+  it('counts an imported design chat\'s bundle version as finished until its own FinishDesign passes it', () => {
+    const role = (data: Record<string, unknown>) => custom('damocles.design', { v: 1, designId: 'parent-1.dash-i0a1b2c3d', parentSessionId: 'parent-1', ruleSet: 'full', title: 'Dash', ...data });
+    const finished = (version: number) => toolResult('FinishDesign', { designId: 'parent-1.dash-i0a1b2c3d', version });
+    const imported = designRoleOf([role({ importedVersion: 2 })])!;
+    expect(imported.importedVersion).toBe(2);
+    expect(designRoleEntryData(imported)).toMatchObject({ importedVersion: 2 });
+    expect(designChatVersion([role({ importedVersion: 2 })], imported)).toBe(2);
+    expect(designChatVersion([role({ importedVersion: 2 }), finished(3)], imported)).toBe(3);
+    expect(designRoleOf([role({ importedVersion: 'x' })])?.importedVersion).toBeUndefined();
+    expect(designChatVersion([role({})], designRoleOf([role({})])!)).toBeUndefined();
   });
 
   it('reads D, the delivered results and briefs, from the branch', () => {
     const branch = [
-      customMessage('damocles-design-result', { designId: 'contacts-abcd1234', version: 1 }),
+      customMessage('damocles-design-result', { designId: 'parent-1.design', version: 1 }),
       customMessage('damocles-design-brief', { briefId: 'b1', text: 'x', reopened: false }),
       customMessage('other', { briefId: 'b2' }),
     ];
-    expect(deliveredDesignResults(branch)).toEqual(new Set([deliveredResultKey('contacts-abcd1234', 1)]));
+    expect(deliveredDesignResults(branch)).toEqual(new Set([deliveredResultKey('parent-1.design', 1)]));
     expect(deliveredBriefs(branch)).toEqual(new Set(['b1']));
     expect(designEntryMessage(branch[0], true)).toMatchObject({ type: 'designResult', entryId: branch[0]!['id'], replayed: true });
     expect(designEntryMessage(branch[1], false)).toEqual({ type: 'designBrief', entryId: branch[1]!['id'], brief: { briefId: 'b1', text: 'x', reopened: false } });
@@ -117,7 +178,7 @@ describe('design branch readers', () => {
       answers: { 'Which accent?': 'Taupe, but a little warmer' },
       annotations: { 'Which accent?': { notes: 'keep the contrast AA' } },
     }) }] } });
-    const changes = toolResult('FinishDesign', { designId: 'contacts-abcd1234', approval: 'changesRequested', feedback: 'Load more on scroll, no pager' }, true);
+    const changes = toolResult('FinishDesign', { designId: 'parent-1.design', approval: 'changesRequested', feedback: 'Load more on scroll, no pager' }, true);
     const steer = custom('damocles-steer', { agentId: 'a1', message: 'use the flipbook wallpaper' });
     const designerSteer = [
       entry({ type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 's1', name: 'SteerSubagent', arguments: { agentId: 'a1', message: 'make it glassy' } }] } }),

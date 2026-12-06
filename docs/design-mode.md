@@ -12,7 +12,7 @@ The designer reads your app before it draws. Inventory records its components, s
 
 ## The design folder
 
-Each design has a folder under `~/.damocles/designs/<design>/`. The designer writes only these files of its own folder:
+Each design has a folder under `~/.damocles/designs/<chat id>/<name>/`, named by the chat it belongs to: the design StartDesign opens is `designs/<chat id>/design/`, and a fork's is `designs/<fork chat id>/design/`. The design's id is `<chat id>.<name>`. The designer writes only these files of its own folder:
 
 - `design.md`, whose frontmatter names the app and the viewports (`primary`, `checked`, `journey`)
 - `screens/<name>.html`, one file per screen
@@ -21,7 +21,7 @@ Each design has a folder under `~/.damocles/designs/<design>/`. The designer wri
 
 RemoveDesignFile deletes a screen, a variant file or a shared file; for a screen it also deletes its journey files, its manifest entry and its check record. It never deletes `design.md`, `tokens.css` or another file Damocles writes. A rewind brings the files back.
 
-Damocles writes the rest: `manifest.json`, `decisions.md`, `inventory.json`, `tokens.css`, `assets/`, `references/`, `feedback/` and each screen's journey files. No chat's write tool writes those files, in any mode. Cross-chat state (the link to the main chat, finished versions, briefs, check records) lives in `~/.damocles/designs/.state/<design>/`, which checkpoints never capture.
+Damocles writes the rest: `manifest.json`, `decisions.md`, `inventory.json`, `tokens.css`, `assets/`, `references/`, `feedback/` and each screen's journey files. No tool of any chat writes those files, in any mode. All of `~/.damocles/designs` is Damocles' own data for every tool but Write, Edit, GenerateImage and ImportAsset ([Control files](permissions.md#control-files)): the shell, an MCP tool and any other tool only read it, so designer files are written with Write and Edit under the design write rule, and a shell command that writes, copies, links or removes anything there is refused, in every mode, YOLO included, with a reason naming Write, Edit and GenerateImage, and RemoveDesignFile, which deletes screens, variants and shared files, for a designer file and ImportAsset and ExtractTokens for a file below `assets/`. Designer names compare without case only on Windows and macOS, as their file systems do, never hold a `.`, `..` or `\` segment, and may start with `.` (`screens/.draft.html`, `shared/.base.css`). Cross-chat state (the link to the main chat, finished versions and their approvals, briefs, check records) lives in `~/.damocles/designs/<chat id>/.state/<name>/`, which checkpoints never capture.
 
 ## What a design chat may do
 
@@ -31,9 +31,9 @@ A design chat's permissions are fixed and hold in every mode, YOLO included, bef
 - Edit and Write of its own designer files run under your permission rules, and any other write is blocked.
 - A shell command runs only when it is proven read-only; any other is blocked, and the designer is told why.
 - It gets only the browser tools that read.
-- An MCP tool not annotated read-only asks every time, and a deny rule denies it.
+- A pi extension's tool and an MCP tool not annotated read-only ask every time, and a deny rule denies them.
 - GenerateImage asks.
-- ImportAsset of a file, whether a project path or another file on the chat's machine, runs as a Read of that file would, so Read rules apply to it (`Read(secrets/**)` covers both `path` and `file`); it names another file as Read does (an absolute path, `~/` or `file://`). From a URL it runs as a WebFetch of that URL would, so `WebFetch(domain:example.com)` deny and ask rules apply to it, and only while Web search is on in Settings. Your ImportAsset rules apply too, and the stricter rule wins. All run without asking unless a rule says ask or deny. A URL must be https, every redirect included, and private and local network addresses are refused; a redirect to another host that a deny or ask `WebFetch(domain:…)` rule matches is not followed, and the designer is told its URL to import as a call of its own. The file's bytes must be the type its name says: a `.png` URL that serves a web page is refused, and a URL with no extension takes the type of its bytes. ImportAsset takes PNG, JPEG, GIF, WebP, AVIF, ICO, SVG, WOFF, WOFF2, TTF and OTF, at most 5 MiB, and saves a JPEG as `.jpg`. A design that uses an AVIF image needs the updated app on every device that views it; an earlier app does not serve AVIF.
+- ImportAsset of a file, whether a project path or another file on the chat's machine, runs as a Read of that file would, so Read rules apply to it (`Read(secrets/**)` covers both `path` and `file`); it names another file as Read does (an absolute path, `~/` or `file://`), following a symbolic link as Read does and refusing a file with another hard link. A `path` is written as the project names it, relative to the working folder; one that the tool and the Read rules would read as different files (a space around it, a leading `@` or `~/`, a URL, a Unicode space, a `\` off Windows, a drive or any `:`) is refused. It writes only this design's own `assets/<name>`, as written and as it resolves, in the design folder's write lane, never through a link, never a file with another hard link and never in place of a file, reusing a file of the same name and bytes and numbering a name taken in any case, in the file system's own comparison or one Windows reads as a device. An `Assets/` folder a file system that ignores case takes for `assets/` is refused, since screens load and bundles carry only `assets/`. From a URL it runs as a WebFetch of that URL would, so `WebFetch(domain:example.com)` deny and ask rules apply to it, and only while Web search is on in Settings. Your ImportAsset rules apply too, and the stricter rule wins. All run without asking unless a rule says ask or deny. A URL must be https, every redirect included, and private and local network addresses are refused; a redirect to another host that a deny or ask `WebFetch(domain:…)` rule matches is not followed, and the designer is told its URL to import as a call of its own. The file's bytes must be the type its name says: a `.png` URL that serves a web page is refused, and a URL with no extension takes the type of its bytes. ImportAsset takes PNG, JPEG, GIF, WebP, AVIF, ICO, SVG, WOFF, WOFF2, TTF and OTF, at most 5 MiB, and saves a JPEG as `.jpg`. A design that uses an AVIF image needs the updated app on every device that views it; an earlier app does not serve AVIF. Outside a design chat the same tool copies into an artifact's `assets/` instead ([Artifacts](artifacts.md#writes)).
 - In the desktop app OpenPreview opens or shows a page's preview tab, a screen or a variant such as `variants/accent/b.html`, on the device that shows the design chat.
 - It delegates parallel work to subagents, never teams; a design chat has no team tools and no team guidance. A subagent that edits files writes the same designer files, and a read-only one (Explore, Plan) writes none. Its subagents verify with DesignCheck, and on the desktop with DesignScreenshot and PreviewJourney too, and one that can ask may ask you about choices inside their area. The question names the subagent. An option you choose is recorded as one of the design's decisions; words you type instead are kept on the design chat's record, and the designer records what you meant with RecordDecision, quoting you. The designer sees both with the subagent's result.
 
@@ -85,9 +85,29 @@ FinishDesign runs DesignCheck, and in the desktop app the width checks and the j
 - **Request changes** sends your note back to the designer, who keeps working and finishes again.
 - **Stop** ends the designer's turn with no version.
 
+Each version keeps its files: the commit stores every file of the design folder but `manifest.json` and `decisions.md` in the state folder's `versions/objects/` and names each by its SHA-256 and size in `versions/v<n>.json` (`files`), so an older version can be exported after the folder changed. A version finished before Damocles kept version files has none.
+
 A finished version reaches the main chat once as a "Design finished · v{n}" card, and the agent plans against it. An idle main chat starts a run in its current mode. A main chat that is closed gets the card when it opens, after a notification with Open chat.
 
-When a version is newer than the one you approved a plan against, the main chat stops after its current tool batch and asks: **Update the plan and re-approve** turns plan mode on so the agent submits the plan again, and **Finish v{n} first** lets it finish the approved version.
+A main chat can have several designs: its own, the one StartDesign opens, and each design imported into it. Each delivers its versions on its own, and a plan approval records the version of every one with a delivered version, showing one card per design. When a version of one design is newer than the one you approved the plan against for that design, the main chat stops after its current tool batch and asks: **Update the plan and re-approve** turns plan mode on so the agent submits the plan again, and **Finish v{n} first** lets it finish the approved version. A plan approved against your own design's v3 and an imported design's v2 pauses at the imported design's v3, never at your own v3.
+
+## Export and import
+
+Export design… (the design chat's sidebar row, its header's menu, the command palette) writes a `.damocles-design` bundle of one version (`src/core/design/design-bundle.ts`):
+
+```
+bundle.json                {kind: 'design', schemaVersion: 1, title, version, originalDesignId, exportedAt, appVersion}
+decisions.json             the version's current decisions
+files/**                   the version's files a design folder takes in
+versions/v<n>.json         every version's record up to it
+versions/objects/<sha256>  each of the version's files' raw bytes, once
+```
+
+- **Which versions.** A version that kept its files exports from them, whatever the folder holds now. The latest version finished before Damocles kept version files exports from the folder only while the folder still holds exactly its content; any other such version is offered disabled ("Finished before Damocles kept version files"), and so are an imported design's earlier versions, whose files the bundle did not carry. The dialog shows each version's size and the references and feedback that version holds, read from its record (from the folder for the latest version that predates version files); a version whose files pass the bundle's 256 MiB is refused before any is read.
+- **What it carries.** `design.md`, `screens/`, `shared/`, `variants/`, `tokens.css`, `inventory.json` and `assets/`; `references/` and `feedback/` only with "Include reference images and markup feedback", offered only for a version that has some. Never `manifest.json`, `decisions.md`, the journey files or the state folder's check records: Damocles makes them again, and a screen's journey runs again in the importing design.
+- **Nothing of the source chat.** Version records travel with no design, chat or call id, a reference's `R<n>.json` with its user message id emptied, journeys left out, and `originalDesignId` is an opaque hash of the design's id that names the design across its bundles, never the chat. The summary shows the export date and the Damocles version.
+- **Import.** Prepare reads the bundle whole within the bundle bounds (docs/artifacts.md "Limits") and checks every entry: names that cannot leave the folder (no `\`), only the files above, spelled exactly so on every host (`Screens/a.html` is refused, as a designer on Linux could not edit it), no two a file system may read as one file (`variants/é.html` beside `variants/É.html`, or the same name composed and decomposed), no file that is also a folder on another's path, none that is or lies below a settings, hooks, MCP or pi file the permission gate names in any folder (`variants/.mcp.json`) or a `.git` folder, each object against its hash, every record whole, its names, decision choices and warning texts read as one line of visible text, `files` only on the exported version and naming only objects present, `files/` equal to them at their sizes, `decisions.json` equal to the exported version's decisions, `inventory.json` an inventory, a reference or feedback note a JSON object with no user message id, and a reference's note naming its own image (`references/R<n>.<png|jpg|gif|webp>`). The summary shows the decision count, the version history and "Creates a design chat under <chat>". Import design writes the new design `<chat>.<slug>-i<8 hex>` into the importing chat's folder: its state folder first, whose `link.json` marks it `imported {file, originalDesignId}` and names the chat as its main chat, then the design folder, the objects and every record under its own number. A folder already there, or a chat folder that resolves elsewhere, is refused; a failed write removes both folders. The importing chat gets the link and the bundle's version as an "imported" card with no run, which names the bundle file and calls the check the bundle's; the agent reads every title, decision and warning the bundle gave quoted, as the bundle author's text. The design chat, stored as a chat before it opens so it is kept across a restart before its first message, opens nested under it holding the bundle's decisions, those approved unchecked still unchecked, with no brief and no run. Its empty transcript names the design and its version and offers design prompts (`EmptyState.vue`), none while design mode is off. Its sidebar row counts the bundle's version as finished, so Export design… is offered at once. Its next approved version numbers past the bundle's and goes to the importing chat. A design chat and a chat with design mode off take no import, and a busy chat is asked to wait.
+- **Remote chats.** `design.versions`, `design.exportStart`, `design.importPrepare` and `design.importCommit` are under the `FEATURES` name `design.bundles`; the bundle moves in the artifact transfers' chunks.
 
 ## Rewind and fork
 
@@ -97,7 +117,7 @@ A design chat's checkpoints capture its design folder, not your project. Its rew
 - **Files only**: puts the design files back. The conversation and decisions stay.
 - **Fork from here**: a separate design in a new chat, from the files at that point, with no main chat.
 
-A rewind in the main chat carries the design's link to the new chat.
+A rewind in the main chat carries its own design's link to the new chat; an imported design stays with the chat it was imported into.
 
 ## Desktop preview tab
 
@@ -129,3 +149,55 @@ The extension has design mode with the static checks only: no preview tab, Scree
 ## Comparing your app with a design
 
 DesignParity, in the main chat of the desktop app, opens your running app at an http or https address and compares it with a screen of the version the chat received, at the checked widths or up to 16 you name. For each width the Background model answers 12 fixed checks of layout, color, typography, content and components, and code computes the score and its status: verified at 12 of 12, needs review from 0.85, needs iteration from 0.6, else failed. It needs `damocles.browser.enabled`, a Background model that reads images (`damocles.background.model`), and no change to the screen since that version. It uses two images per width, so a model that keeps 12 images from one result compares at most 6 widths.
+
+## Moving designs to the per-chat layout
+
+Builds before the per-chat layout kept each design in `~/.damocles/designs/<design>/`, with its state in `designs/.state/<design>/`. The app reads only `designs/<chat id>/design/` and `designs/<chat id>/.state/design/`. `scripts/migrate-design-folders.mjs` moves existing designs once on each machine, and the release that changes the layout publishes it as a release asset. A design chat opened before its machine is migrated refuses messages and loses nothing; the script then migrates it.
+
+### Order for each user
+
+1. Install the release that changes the layout, and keep design chats closed. Until the machine is migrated, StartDesign in a chat that had a design refuses and names this migration, since a new design would take the folder the old one is moving to. An older app must never meet the new layout.
+2. Migrate every SSH host, WSL distro and container where design chats ran, ending its server first, so its next connection starts the new server on migrated data.
+3. Quit the app, and every VS Code window with Damocles, and migrate every computer with the desktop app. This also deletes that computer's stale mirror copies of remote chats.
+
+A VS Code window with no chat open holds no lock the script sees, yet it keeps the session list cache open, so quit VS Code on every machine you migrate. If the cache is held anyway, the script stops at its deletion and says so; run `--apply` again after quitting.
+
+### Running it
+
+It needs Node 18 or later and no packages: `node migrate-design-folders.mjs`. Download `migrate-design-folders.mjs` and `SHA256SUMS` from the release's assets and check the script before you run it: `sha256sum -c SHA256SUMS --ignore-missing` in the download folder.
+
+- With no flag it is a dry run: it changes nothing and lists every action, one line each (`design`, `skip`, `rewrite`, `write`, `mkdir`, `move`, `delete`), then a `summary` line.
+- `--apply` migrates. It prints `backup <folder>` before it changes anything, and a second `--apply` prints `nothing to do`. If a run stops part way (a crash, a file held open), run `--apply` again: it finishes the same run from its journal. A file it still has to rewrite or delete that changed in the meantime, for example because the app ran, is copied to the backup's `rebacked/` folder, reported with a `backup again` line, and rewritten or deleted as it is now. A folder it still has to move whose target now exists stops the run: move that target out of the way, then run `--apply` again, or undo the run with `--restore`.
+- `--restore <folder>` undoes a run exactly, from the folder `--apply` printed, also one that stopped part way; a file the run backed up again returns to the bytes it had then. It refuses, changing nothing, when a file the run touched changed since, or when something was added to a folder the run made.
+- `--home <path>` names the user home that holds `.damocles`, and `--user-data <path>` the app's data folder. `--home` needs `--user-data` too. The default data folder is the desktop app's, as Electron places it: `%APPDATA%\damocles` on Windows (`~\AppData\Roaming\damocles` when `APPDATA` is unset), `$XDG_CONFIG_HOME/damocles` (an absolute `XDG_CONFIG_HOME` only, as the XDG spec reads it; else `~/.config/damocles`) on Linux, and `~/Library/Application Support/damocles` on macOS. The run prints the folder it uses after its mode. A development build uses `damocles-dev`, and an app started with `--user-data-dir` uses that folder; pass either with `--user-data`.
+
+Exit codes: 0 done, 1 failed (stderr names why), 2 a usage error, 3 Damocles runs, 4 done, but a design was skipped or the scan after `--apply` printed a `left` line.
+
+`--apply` and `--restore` refuse, printing a `refuse:` line for each reason, while any of these holds, checked at the start and again before each phase:
+
+- a session lease in `~/.damocles/locks/sessions/` was touched in the last 20 seconds (VS Code or the desktop app has a chat loaded);
+- the desktop app runs: on Linux and macOS its `SingletonLock` names a live process; on Windows its `lockfile` cannot be opened for writing (Chromium shares it for reading only, so a read-only open does not tell). Any other error on that file refuses too, since it cannot be judged;
+- a server's `~/.damocles/server/run-*/daemon.lock.owner` names a live process on this machine. While its lock is fresh, the line prints the command that ends it, `kill <pid>`, or `taskkill /F /PID <pid>` on Windows, where a server has no window and `taskkill` without `/F` cannot end it. With a stale lock the process may be another program that reuses the number: check it before ending it, or delete the owner file. Ending the server is safe for terminals: they run in their own terminal host, which the next server adopts;
+- a design state folder's lock or a moved checkpoint repo's lock is fresh.
+
+### What it changes
+
+- **Owners.** Each old design goes to the chat that owns it: the chat whose session id hashes to the id's last 8 hex digits and holds its own link to it (a fork: its role entry), else `link.json`'s main chat, else its design chat. A design with no owner, two designs with one owner, or a design whose target folder already exists is reported with `skip` and left where it is, in the old layout, for you to move by hand; the script never guesses.
+- **Moves.** `designs/<old>` to `designs/<owner>/design`, `.state/<old>` to `<owner>/.state/design`, and the design folder's checkpoint repo to the id of its new path, whose `folder.json` then names the new folder. A move refuses when its target exists or the project relocation journal names the design folder.
+- **Rewrites.** In session files, `link.json`, the version, brief and check records, `manifest.json` and `panels.json` (never another file of the design folder, such as a screen, a journey file or an imported file, which the design's content hash covers; the scan reports an old path in one): every old design id held as a `designId`, every old checkpoint repo id held as a `folderId`, every old folder or state path anywhere in a string (either separator, any case on Windows; only a whole path, followed by a separator, a quote, a space or the end, so a tool result such as "Successfully wrote 120 bytes to <path>" follows the move while a bare id in chat prose stays), and each plan approval's design version recorded as `{ "designId": "<old id>", "version": <version> }`, which becomes `{ "<chat id>.design": <version> }`. A plan approval's `null` design version stays, since the app reads it as no version. A line that does not parse stays byte for byte, and each file keeps its modified time, so the chat list keeps its order. A file that cannot be rewritten without changing other bytes (one that is not valid UTF-8, or a line needing a change that is not in the form `JSON.stringify` writes) stays as it is, and each design it names is reported with `skip <id>: <file> cannot be rewritten (<why>)` and left in the old layout; the rest migrate.
+- **Deletes.** The session list cache, `~/.damocles/cache/session-meta/index.s*.db*`, when a session file changed, and each mirrored session file under `<user data>/remote/<host>/mirror/` that names an old design. The next connection copies a deleted mirror file in full.
+- **Backup.** `~/.damocles/backups/migrate-design-folders-<time>/` (its folders owner-only on Linux and macOS) holds `backup.json` (every step, with each file's sha256 before and after), the phase journal `journal.jsonl`, copies of `designs/`, each changed session file, each moved checkpoint repo, `panels.json` and each deleted file, and in `rebacked/` each file a resumed run backed up again.
+- **Scan.** After `--apply` it searches `~/.damocles` (the backups, git objects and each checkpoint repo's git index aside) and `panels.json` for old ids. A `left <file>: <id>` line names a place the app reads as an id: a name below `designs/` or the checkpoint repos, a checkpoint repo's `folder.json`, `panels.json`, or a design's JSON file (one that does not parse included) or a session entry with a string that is a whole old id or starts with an old path; it makes the exit code 4. A `mention <file>: <id>` line names any other hit, such as an id in chat prose, in `design.md`, in a brief's text naming its plan file, or a plan file named like its design; it is for review and changes nothing.
+
+### Each machine
+
+- **Windows.** Quit the app and VS Code. A rename that antivirus holds retries 5 times with backoff on `EPERM` and `EBUSY`, then stops naming the path; run `--apply` again once it is free.
+- **WSL, Ubuntu and Debian.** Run it inside each distro, on that distro's home. `sudo apt-get install nodejs` gives Node 18 on Ubuntu 24.04 and Debian 12.
+- **SSH hosts, WSL distros and containers that run a Damocles server.**
+  1. Quit the app on every device that uses the host.
+  2. End the host's server with the command the script prints.
+  3. Copy the script over and run it with Node 18 or later, or with the server package's own Node: `~/.damocles/server/<version>-<target>/node/node` (`node\node.exe` on Windows hosts).
+  4. Reconnect, which starts the server again.
+- **No Node at all.** The desktop app runs scripts as Node: `ELECTRON_RUN_AS_NODE=1 /opt/Damocles/damocles migrate-design-folders.mjs` on Linux.
+
+After both users confirm every machine ran it, a later change deletes the script.

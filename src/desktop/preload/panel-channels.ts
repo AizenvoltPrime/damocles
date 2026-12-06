@@ -73,6 +73,18 @@ export interface PanelInit {
   readonly hostNames?: PanelHostNames;
 }
 
+export interface PanelArtifactImport {
+  readonly path?: string;
+}
+
+export interface PanelArtifactExport {
+  readonly artifactId: string;
+}
+
+export interface PanelDesignExport {
+  readonly designId: string;
+}
+
 export const PANEL_CHANNELS = {
   // renderer → main (sendSync), answered with PanelInit, or null when main refused the sender
   init: 'damocles:panel:init',
@@ -103,4 +115,11 @@ export const PANEL_CHANNELS = {
   hostNames: 'damocles:panel:host-names',
   // renderer → main, ModalLayers: a chat page's modal layers, whose scrims the shell's chat gutter continues
   modal: 'damocles:panel:modal',
+  // renderer → main, PanelArtifactImport: the gallery panel's Import ({}: the Open dialog) or a bundle file dropped on the chat
+  // ({path}, checked again by main); the bundle imports into the page's own chat
+  artifactImport: 'damocles:panel:artifact-import',
+  // renderer → main, PanelArtifactExport: a gallery panel row's Export…, for the page's own chat
+  artifactExport: 'damocles:panel:artifact-export',
+  // renderer → main, PanelDesignExport: a design chat header's Export design…, which core checks the page's chat may open
+  designExport: 'damocles:panel:design-export',
 } as const;

@@ -57,6 +57,9 @@ import { buildForgeTools, type ForgeToolsPort } from './forge-tools';
 import { THEME_PI_TOOL_NAMES } from './theme-tool-specs';
 import { buildThemeToolsOn, type ThemeBackend, type ThemeFlowDeps } from './theme-tools';
 import { createBrowserRequestInputTool } from './browser-request-input-tool';
+import { createArtifactScreenshotTool, type ArtifactScreenshotDeps } from '../../artifacts/tools/artifact-screenshot';
+import { createOpenArtifactTool } from '../../artifacts/tools/open-artifact';
+import { ARTIFACT_PI_TOOL_NAMES } from '../../artifacts/tools/artifact-tool-specs';
 import { buildWebPiTools } from '../web-access';
 import { buildSubagentTools, NO_USER_INPUT, type UserInput } from './subagent-tools';
 import { buildTeamMainPiTools, type TeamServiceRef } from './team-tools';
@@ -132,6 +135,8 @@ export interface CustomToolDeps {
   forgeTools?: ForgeToolsPort;
   /** The desktop theme tools; only the primary session of this computer's desktop core passes it, never a nested agent. */
   themeTools?: ThemeFlowDeps & { readonly backend: ThemeBackend };
+  /** ArtifactScreenshot and OpenArtifact; only the primary session of a host that shows artifacts passes it, never a nested agent. */
+  artifactTools?: ArtifactScreenshotDeps;
   /** Whether the multi-agent Team feature is live (`teamService` present AND `damocles.team.enabled`).
    *  Selects whether the team rung appears in the EnterPlanMode guidance's delivery-mechanism ladder. */
   isTeamEnabled?: () => boolean;
@@ -193,6 +198,8 @@ export interface ModuleToolNameDeps {
   forgeEligible: boolean;
   /** The chat has the theme tools (this computer's desktop core) AND `damocles.desktop.themes.agentTools`, computed by the caller. */
   themeEligible: boolean;
+  /** The host shows artifacts (`Platform.artifactPages`) AND `damocles.desktop.artifacts.enabled`, computed by the caller. */
+  artifactsEligible: boolean;
 }
 
 /**
@@ -312,6 +319,11 @@ export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
     tools.push(...buildThemeToolsOn(deps.themeTools.backend, deps.themeTools));
   }
 
+  // Built while inert: whether they are active follows the setting. Their renders run in an app, so the turn's Stop must not wait on them.
+  if (deps.artifactTools) {
+    tools.push(abortableTool(createArtifactScreenshotTool(pi, deps.artifactTools)), createOpenArtifactTool(pi, deps.artifactTools));
+  }
+
   // Built while inert, like the web tools: whether they are active follows the resource servers.
   if (mcpResources) {
     tools.push(...createMcpResourceTools({
@@ -365,5 +377,6 @@ export function moduleToolNames(deps: ModuleToolNameDeps): string[] {
   if (deps.imageEligible) names.push(...IMAGE_PI_TOOL_NAMES);
   if (deps.forgeEligible) names.push(...FORGE_PI_TOOL_NAMES);
   if (deps.themeEligible) names.push(...THEME_PI_TOOL_NAMES);
+  if (deps.artifactsEligible) names.push(...ARTIFACT_PI_TOOL_NAMES);
   return names;
 }

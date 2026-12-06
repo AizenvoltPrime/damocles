@@ -155,6 +155,8 @@ import { isSwitchableToolGroup, type ToolGroup } from "@shared/types/tools";
 import type { WorktreeAction } from "@shared/types/messages";
 import type { SettingsAccountId } from "@shared/settings-sections";
 import { visibleText } from "@shared/visible-text";
+import ArtifactBundleDrop from "@/components/artifacts/ArtifactBundleDrop.vue";
+import { useArtifactsStore } from "@/stores/useArtifactsStore";
 import { isMcpToolName } from "@shared/tool-names";
 
 const { postMessage, getState, setState } = usePlatformBridge();
@@ -165,6 +167,7 @@ initLocaleMessaging(postMessage);
 
 const desktopBridge = window.damoclesBridge;
 if (desktopBridge) reportModalLayers((layers) => desktopBridge.setModalLayers(layers));
+const artifactsStore = useArtifactsStore();
 
 const uiStore = useUIStore();
 const connectionStore = useConnectionStore();
@@ -326,6 +329,12 @@ provideMessageListRef(messageListRef);
 const chatHeaderRef = ref<InstanceType<typeof ChatHeader> | null>(null);
 providePageHeading(() => chatHeaderRef.value?.title);
 const designStore = useDesignStore();
+// A system file dropped on a live desktop chat may be a bundle to import into it: an artifact while the chat writes artifacts,
+// a design while design mode is on in a chat that is no design chat.
+const bundleDrop = computed(() => {
+  const designImports = toolsSnapshot.value.groups.some((group) => group.group === "design" && group.enabled) && designStore.design === null;
+  return desktopBridge && (artifactsStore.enabled || designImports) && chatOffline() === undefined ? desktopBridge : undefined;
+});
 const themePromptStore = useThemePromptStore();
 const chatInputRef = ref<InstanceType<typeof ChatInput> | null>(null);
 
@@ -993,6 +1002,7 @@ const HEADER_ACTIONS: Record<HeaderAction, () => void> = {
   settings: () => handleOpenSettings(),
   terminal: () => postMessage({ type: "toggleTerminal" }),
   reviewChanges: () => postMessage({ type: "openChatReview", scope: "chat" }),
+  askForDashboard: () => chatInputRef.value?.appendPrompt(t("artifacts.gallery.dashboardPrompt")),
 };
 
 const isEmptyConversation = computed(() => messageListRef.value?.isEmpty === true);
@@ -1017,6 +1027,10 @@ provideSendPrompt(handleSuggestion);
   <!-- Scrolls when the dock outgrows the page: a dock card is at most 70dvh, so each one can always be brought whole into view.
        Its scrollbar takes no room: the narrowest host panel (170px) has no width to give one. -->
   <div class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-(--d-pane-chat) text-(--d-text) [scrollbar-width:none]">
+    <ArtifactBundleDrop
+      v-if="bundleDrop"
+      :bridge="bundleDrop"
+    />
     <ChatHeader
       ref="chatHeaderRef"
       :pinned-prompt="messageListRef?.hiddenPin ?? null"
@@ -1620,6 +1634,7 @@ provideSendPrompt(handleSuggestion);
         :request-id="`${pendingPlanApproval.toolUseId}:${pendingPlanApproval.planVersion ?? 0}`"
         :plan-content="pendingPlanApproval.planContent"
         :design-link="pendingPlanApproval.designLink"
+        :design-links="pendingPlanApproval.designLinks"
         @approve="handlePlanApprove"
         @feedback="handlePlanFeedback"
         @dismiss="handlePlanDismiss"

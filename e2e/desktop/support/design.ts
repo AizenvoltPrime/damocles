@@ -64,12 +64,16 @@ export async function designChatPage(app: ElectronApplication, known: readonly P
   return found!;
 }
 
-/** The one design folder StartDesign created under the home (`.state` is core's). */
+const subfolders = (dir: string): string[] =>
+  fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name);
+
+/** The one design folder StartDesign created under the home, `designs/<chat id>/design` (`<chat id>/.state` is core's). */
 export function designFolder(damoclesDir: string): string {
   const root = path.join(damoclesDir, 'designs');
-  const folders = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'));
-  expect(folders).toHaveLength(1);
-  return path.join(root, folders[0]!.name);
+  const chats = subfolders(root);
+  expect(chats).toHaveLength(1);
+  expect(subfolders(path.join(root, chats[0]!))).toEqual(['design']);
+  return path.join(root, chats[0]!, 'design');
 }
 
 /** Answers the designer's fidelity question. */
@@ -99,6 +103,8 @@ export async function approveDesign(design: Page): Promise<void> {
 
 export interface DesignChatOptions {
   readonly fidelity: Fidelity;
+  /** StartDesign's title; the design chat is titled "Design · <title>". */
+  readonly title?: string;
   /** The designer's run after the fidelity answer, given its design folder. */
   readonly script: (folder: string) => StubReply[];
   /** Where the design folder is; by default the one under the hermetic home. */
@@ -110,7 +116,7 @@ export interface DesignChatOptions {
  * is `fidelity` and the designer then runs `script`. Resolves once the answer is submitted.
  */
 export async function startDesignChat(app: ElectronApplication, parent: Page, stub: OpenAIStub, home: Pick<HermeticHome, 'damoclesDir'>, options: DesignChatOptions): Promise<{ design: Page; folder: string }> {
-  stub.replies.push(call('StartDesign', { title: 'Contacts list', brief: 'Design the contacts list page.' }), FIDELITY_QUESTION);
+  stub.replies.push(call('StartDesign', { title: options.title ?? 'Contacts list', brief: 'Design the contacts list page.' }), FIDELITY_QUESTION);
   await chatInput(parent).fill('Design the contacts page');
   await chatInput(parent).press('Enter');
   await awaitTurnEnd(parent);

@@ -191,7 +191,7 @@ test('sidebar edits: rename, tag and delete change the session files for loaded 
 
     // Delete the loaded chat: the dialog names it, Cancel keeps it, Delete removes the row and the file.
     await clickRowAction(shell, loaded, 'delete');
-    await expect(confirmDialog(overlay)).toContainText('Delete this session? This action cannot be undone.');
+    await expect(confirmDialog(overlay)).toContainText('Its conversation and checkpoints are deleted. This cannot be undone.');
     await expect(confirmDialog(overlay)).toContainText('Renamed while loaded');
     await answerConfirm(app, false);
     expect(sessionFiles(home.agentDir, loaded)).toHaveLength(1);

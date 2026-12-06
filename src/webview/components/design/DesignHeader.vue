@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch, type ComponentPublicInstance } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { FileText, Folder, Globe, Link, Monitor, Palette, PowerOff } from 'lucide-vue-next';
+import { FileText, Folder, Globe, Link, Monitor, Palette, PowerOff, Upload } from 'lucide-vue-next';
 import type { DesignChatStateView } from '@shared/types/design';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useOpenDesignInBrowser } from '@/composables/useOpenDesignInBrowser';
 import { useOpenDesignPreview } from '@/composables/useOpenDesignPreview';
@@ -19,7 +19,7 @@ import { decisionReplacements } from './decision-replacements';
 import { DESIGN_STRIP } from './design-strip';
 import { DESIGN_MENU_CONTENT, DESIGN_MENU_ITEM, DESIGN_MENU_LABEL, DESIGN_MENU_STATUS } from './design-menu';
 
-// The design chat's header: the way back to the main chat, the design folder's files, its screens in a preview tab (desktop)
+// The design chat's header: the way back to the main chat, the design folder's files and its export (desktop), its screens in a preview tab (desktop)
 // or the browser (VS Code), and the decisions so far. Its two rows never wrap, so it keeps DESIGN_STRIP's fixed height, which
 // the shell's gutter edge continues.
 const props = defineProps<{ design: DesignChatStateView }>();
@@ -52,6 +52,13 @@ function onFilesOpen(open: boolean): void {
 
 function openFile(file: string): void {
   postMessage({ type: 'openDesignFile', designId: props.design.designId, file });
+}
+
+// Desktop only, once a version is finished: main runs the export dialog and the Save dialog.
+const bridge = typeof window === 'undefined' ? undefined : window.damoclesBridge;
+const canExport = computed(() => bridge !== undefined && props.design.version !== null);
+function exportDesign(): void {
+  bridge?.exportDesign(props.design.designId);
 }
 
 // A new decision pops into the strip; scroll it into view so the user sees it land.
@@ -187,6 +194,19 @@ watch(() => props.design.decisions.length, async (count, previous) => {
                 <span class="flex-none text-10.5 text-(--d-faint-text)">{{ formatBytes(file.bytes, locale) }}</span>
               </DropdownMenuItem>
             </div>
+            <template v-if="canExport">
+              <DropdownMenuSeparator class="mx-1 my-1.25 bg-(--d-border)" />
+              <DropdownMenuItem
+                :class="DESIGN_MENU_ITEM"
+                data-testid="design-header-export"
+                @select="exportDesign"
+              >
+                <Upload
+                  class="text-(--d-design)"
+                  aria-hidden="true"
+                />{{ t('design.header.exportDesign') }}
+              </DropdownMenuItem>
+            </template>
           </DropdownMenuContent>
         </DropdownMenu>
 

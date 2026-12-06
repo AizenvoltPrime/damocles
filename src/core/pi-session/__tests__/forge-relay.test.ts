@@ -4,7 +4,7 @@ import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { installPlatform } from '../../platform-host';
 import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
-import type { ChatRepository, ForgeToolAnswer } from '../../../shared/forge/tools';
+import { USER_FORGE_PAGE_FEATURE, type ChatRepository, type ForgeToolAnswer } from '../../../shared/forge/tools';
 import { relayedForgeTools } from '../tools/forge-relay';
 import type { ForgeCall } from '../tools/forge-tools';
 import { userScopeReach, forgeUnreachableReason } from '../../user-scope';
@@ -71,6 +71,43 @@ describe('relayed GitHub and GitLab tools', () => {
     expect(vi.mocked(fake.remote.forgeTool).mock.calls[0]![2]).toMatchObject({ expected: { ...TARGET, sourceBranch: 'fix', targetBranch: 'main' } });
     await port.run({ ...CALL, tool: 'ForgeComment' }, new AbortController().signal);
     expect(vi.mocked(fake.remote.forgeTool).mock.calls[1]![2]).not.toHaveProperty('expected');
+  });
+
+  it("passes on the host the device names, raises no notice for a page's read, and lets go of a target that will not run", async () => {
+    const { fake, port, refused } = relay();
+    fake.set('clientFeatures', 'client-a', [USER_FORGE_PAGE_FEATURE]);
+    vi.mocked(fake.remote.forgeDescribe).mockResolvedValueOnce({ ok: true, project: 'gitlab.com/grp/app', forge: 'gitlab', target: TARGET });
+    await expect(port.target({ ...CALL, page: true }, new AbortController().signal)).resolves.toEqual({ ok: true, project: 'gitlab.com/grp/app', forge: 'gitlab' });
+    port.release(CALL.toolCallId);
+    await port.run({ ...CALL, page: true }, new AbortController().signal);
+    expect(vi.mocked(fake.remote.forgeTool).mock.calls[0]![2]).not.toHaveProperty('expected');
+    vi.mocked(fake.remote.forgeDescribe).mockResolvedValueOnce({ ok: false, answer: { text: 'no account', isError: true, refusal: { serverId: 'gitlab.com', serverLabel: 'gitlab.com', project: 'app', account: null, reason: 'noAccount' } } });
+    await port.target({ ...CALL, page: true }, new AbortController().signal);
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it("marks a page's read, and only a page's, to a device that lists user.forge.page", async () => {
+    const { fake, port } = relay();
+    fake.set('clientFeatures', 'client-a', [USER_FORGE_PAGE_FEATURE]);
+    await port.target({ ...CALL, page: true }, new AbortController().signal);
+    await port.run({ ...CALL, page: true }, new AbortController().signal);
+    await port.target(CALL, new AbortController().signal);
+    await port.run(CALL, new AbortController().signal);
+    expect(vi.mocked(fake.remote.forgeDescribe).mock.calls.map((args) => args[2].page)).toEqual([true, undefined]);
+    expect(vi.mocked(fake.remote.forgeTool).mock.calls.map((args) => args[2].page)).toEqual([true, undefined]);
+    expect(vi.mocked(fake.remote.forgeTool).mock.calls[1]![2]).not.toHaveProperty('page');
+  });
+
+  it("refuses a page's read toward a device that predates user.forge.page before anything crosses, and still relays the agent's", async () => {
+    const { fake, port, refused } = relay();
+    for (const answer of [(await port.target({ ...CALL, page: true }, new AbortController().signal)), { ok: false, answer: await port.run({ ...CALL, page: true }, new AbortController().signal) }]) {
+      expect(answer).toMatchObject({ ok: false, answer: { isError: true, text: expect.stringContaining('Update Damocles there') } });
+    }
+    expect(fake.remote.forgeDescribe).not.toHaveBeenCalled();
+    expect(fake.remote.forgeTool).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+    await port.run(CALL, new AbortController().signal);
+    expect(vi.mocked(fake.remote.forgeTool).mock.calls[0]![2]).not.toHaveProperty('page');
   });
 
   it('a refusal of the device is shown in the chat as its refused notice', async () => {

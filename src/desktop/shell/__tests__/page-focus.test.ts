@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import type { DamoclesShellApi, ShellBrowserPage, ShellDesignPreview, ShellEditorTab, ShellHtmlPreview } from '../../preload/shell-channels';
+import type { DamoclesShellApi, ShellArtifact, ShellBrowserPage, ShellDesignPreview, ShellEditorTab, ShellHtmlPreview } from '../../preload/shell-channels';
 import App from '../App.vue';
 import BrowserTab from '../editor/BrowserTab.vue';
 import DesignPreviewTab from '../editor/DesignPreviewTab.vue';
@@ -21,6 +21,10 @@ const htmlTab: ShellEditorTab & { htmlPreview: ShellHtmlPreview } = {
 const designTab: ShellEditorTab & { designPreview: ShellDesignPreview } = {
   id: 'd1', kind: 'designPreview', title: 'S1 · Contacts', displayPath: '/home/u/.damocles/designs/c-1a2b/screens/S1-contacts.html', dirty: false, readOnly: false, conflict: false,
   designPreview: { designId: 'c-1a2b', relPath: 'screens/S1-contacts.html', path: '/home/u/.damocles/designs/c-1a2b/screens/S1-contacts.html', status: 'ready', width: 1280, state: 'default', provenance: false, canGoBack: false, canGoForward: false },
+};
+const artifactTab: ShellEditorTab & { artifact: ShellArtifact } = {
+  id: 'artifact-0190a0b1-0000-7000-8000-00000000c001', kind: 'artifact', title: 'Release dashboard', displayPath: '/home/u/.damocles/artifacts/chat-1/release-dashboard/index.html',
+  dirty: false, readOnly: false, conflict: false, artifact: { artifactId: 'chat-1.release-dashboard', status: 'ready' },
 };
 const page: ShellBrowserPage = { url: 'https://docs.example/a', loading: false, canGoBack: false, canGoForward: false, picking: false };
 const browserTab: ShellEditorTab & { browser: ShellBrowserPage } = { id: 'b1', kind: 'browser', title: 'Docs', displayPath: page.url, dirty: false, readOnly: false, conflict: false, browser: page };
@@ -149,6 +153,20 @@ describe('F6 onto the editor part', () => {
     await flushPromises();
     expect(api.focusPage).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(stripTab(wrapper, tab));
+  });
+
+  it('enters the page of an active artifact tab, and lands on Deny instead while it asks for access', async () => {
+    const { api } = await mountApp(artifactTab, async () => true);
+    api.focusPart('editor');
+    await flushPromises();
+    expect(api.focusPage).toHaveBeenCalledExactlyOnceWith({ tabId: artifactTab.id });
+    const asking = { ...artifactTab, artifact: { ...artifactTab.artifact, accessAsk: { id: 1, access: { kind: 'model' } } } } as const;
+    const { wrapper, api: askingApi } = await mountApp(asking, async () => true);
+    (document.activeElement as HTMLElement | null)?.blur();
+    askingApi.focusPart('editor');
+    await flushPromises();
+    expect(askingApi.focusPage).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="artifact-access-deny"]').element);
   });
 
   it('lands in a browser page\'s address field, from which Tab reaches the page', async () => {

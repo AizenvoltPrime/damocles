@@ -4,9 +4,14 @@ import * as path from 'path';
 import { AutoCheckpointProducer } from '../../auto-checkpoint';
 import { installProcessLauncher } from '../../../../process-launcher';
 import { createInProcessLauncher } from '../../../../process-launcher/in-process';
+import { createWalkHost, installWalkHost } from '../../../../search-walk/walk-host';
+import { installFakePlatform } from '../../../../../__mocks__/fake-platform';
+import { InThreadWalkChild } from '../../../../../__mocks__/in-thread-walk-child';
 
-// A host installs its launcher before its first process start; this child is its own host.
+// A host installs its platform, its launcher and its walk host before its first process start or walk; this child is its own host.
+installFakePlatform();
 installProcessLauncher(createInProcessLauncher());
+installWalkHost(createWalkHost(() => new InThreadWalkChild(), () => undefined));
 
 const [cwd, sessionId, sessionFile, turnsArg, resultFile] = process.argv.slice(2);
 if (!cwd || !sessionId || !sessionFile || !turnsArg || !resultFile) {

@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PanelHost } from '../../../platform/window-service';
 import { fileUrlPath, MAX_SERVED_FOLDERS_PER_CHAT } from '../../../shared/served-file-url';
-import { servedCsp } from '../../design/serve-policy';
+import { servedCsp } from '../../page-folders/serve-policy';
+import { readPreviewFile } from '../../design/design-preview';
 import { ChatServedFiles, outsideRootsRefusal, type ServedFileRoots } from '../../browser/served-files';
 import { LocalServedRoots } from '../local-served-roots';
 import { previewCsp } from '../serve-policy';
@@ -81,7 +82,7 @@ beforeEach(async () => {
   // a folder link inside the project to a folder outside it
   await fs.symlink(outside, path.join(project, 'out'), 'junction');
   trusted = false;
-  roots = new LocalServedRoots({ isTrusted: () => trusted, refusalText: () => 'Open this preview from Damocles.', log: () => undefined });
+  roots = new LocalServedRoots({ isTrusted: () => trusted, refusalText: () => 'Open this preview from Damocles.', log: () => undefined, readDesignFile: readPreviewFile });
 });
 
 afterEach(async () => {
@@ -171,7 +172,7 @@ describe('a VS Code chat\'s served roots', () => {
 
   it('reads trust once per request, so a response\'s CSP and its read\'s link rule agree', async () => {
     let looks = 0;
-    const flipping = new LocalServedRoots({ isTrusted: () => ++looks % 2 === 0, refusalText: () => 'Open this preview from Damocles.', log: () => undefined });
+    const flipping = new LocalServedRoots({ isTrusted: () => ++looks % 2 === 0, refusalText: () => 'Open this preview from Damocles.', log: () => undefined, readDesignFile: readPreviewFile });
     onTestFinished(() => flipping.dispose());
     const answer = await flipping.url(fakeChat(), { kind: 'project', relPath: 'docs/index.html' }, project);
     if (!('url' in answer)) throw new Error(answer.refused);
@@ -269,7 +270,7 @@ describe('a VS Code chat\'s served roots', () => {
     const { page } = await open(answer.url);
     expect(page.status).toBe(200);
     expect(page.body).toBe('<p>S1</p>');
-    expect(page.headers['content-security-policy']).toBe(servedCsp(null));
+    expect(page.headers['content-security-policy']).toBe(servedCsp({ scripts: 'none' }));
   });
 
   it('closes a root\'s server with the last chat that holds it', async () => {

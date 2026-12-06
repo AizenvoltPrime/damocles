@@ -1,8 +1,8 @@
 import { access, constants as fsConstants } from "node:fs/promises";
 import * as path from "node:path";
-import { executablePathForm } from "../../executable-path";
+import { executablePathForm, windowsSystemDirectory } from "../../executable-path";
 import { runProcess } from "../../process-launcher";
-import { findOnAbsolutePath, windowsSystemDirectory } from "../../system-tools";
+import { findOnAbsolutePath } from "../../system-tools";
 
 export type CudaInfo = {
   kind: "cuda";

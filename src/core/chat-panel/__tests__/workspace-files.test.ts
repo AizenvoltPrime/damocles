@@ -221,6 +221,9 @@ describe("a panel's @ list", () => {
         });
         return { errors: [], modified: new Map(), [Symbol.asyncIterator]: () => ({ next: (): Promise<IteratorResult<readonly string[]>> => ended }) };
       },
+      tree: () => {
+        throw new Error('the @ list lists no tree');
+      },
       close: async () => undefined,
     };
     const previous = installWalkHost(hung);
@@ -272,6 +275,9 @@ describe("a panel's @ list", () => {
         await finished;
         yield ['x.ts'];
       } }),
+      tree: () => {
+        throw new Error('the @ list lists no tree');
+      },
       close: async () => undefined,
     };
     const previous = installWalkHost(late);
@@ -354,6 +360,9 @@ describe("a panel's @ list", () => {
           if (first) await finished;
           yield [first ? 'old.ts' : 'new.ts'];
         } };
+      },
+      tree: () => {
+        throw new Error('the @ list lists no tree');
       },
       close: async () => undefined,
     };

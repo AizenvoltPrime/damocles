@@ -20,7 +20,7 @@ beforeAll(async () => {
 });
 
 /**
- * "Yes, and accept all edits this session" posts `setPermissionMode` then `approveEdit` from any agent's edit
+ * "Yes, and accept all edits in this chat" posts `setPermissionMode` then `approveEdit` from any agent's edit
  * prompt. These route both through the real handlers into the real gate every nested agent shares.
  */
 

@@ -1,6 +1,9 @@
 import { promises as fsPromises } from 'node:fs';
 import * as path from 'node:path';
 import { ChatPanelProvider, flushCoreWrites } from '../../core/chat-panel';
+import { pageFolderId } from '../../shared/page-folder-id';
+import { TOOL_GROUP_SETTINGS } from '../../shared/types/tools';
+import { isToolAsk } from '../../shared/types/artifacts';
 import { announceLeaseRefusal, findStoredSessionHolder, leaseRefusalFor } from '../../core/chat-panel/session-ownership';
 import { listMirroredSessions, mirroredProjectFolder, mirroredSessionFile } from '../../core/chat-panel/transcript-view';
 import { sessionFileExistsFrom } from '../../core/chat-panel/session-file-presence';
@@ -15,7 +18,9 @@ import { setMcpSecretStorage } from '../../core/pi-session/mcp/mcp-auth';
 import { PiRuntime } from '../../core/pi-session/pi-runtime';
 import { withRecordedModelNames } from '../../core/pi-session/pi-models';
 import { createEndpointExecute } from '../../core/pi-session/user-models';
-import { SessionDesign } from '../../core/design/session-design';
+import { SessionDesign, type PreparedDesignImport } from '../../core/design/session-design';
+import { ArtifactWatches, chatArtifacts, flushArtifactStates, onArtifactListChanged, openPageFile, sendToChat, type PreparedArtifactImport } from '../../core/artifacts';
+import { BundleTransfers } from '../../core/bundles';
 import { designPreviewAnswer, readPreviewFile } from '../../core/design/design-preview';
 import type { DesignPreviewAnswer } from '../../shared/types/design';
 import type { StoredSession } from '../../shared/types/session';
@@ -40,6 +45,7 @@ import { holdsWorktreeSetup, isActiveActivity } from '../../shared/chat-retentio
 import { FOREIGN_VIEW_MESSAGES, FOREIGN_VIEW_NOT_ATTACHED } from '../../shared/remote-user';
 import type { WebviewToExtensionMessage, WorktreePhase } from '../../shared/types/messages';
 import type { ChatEntry, FolderTargetEntry } from '../core-protocol';
+import { CHAT_NOT_LOADED } from '../core-protocol/messages';
 import { currentActor } from '../core-protocol/actor';
 import { resolveChatTab } from './chat-tab-target';
 import type { ChatFolderSource } from './local';
@@ -237,7 +243,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   };
   const requireInstance = (panelId: string): HostInstance => {
     const instance = panelManager.getPanels().get(panelId);
-    if (!instance) throw new Error('The chat is not loaded');
+    if (!instance) throw new Error(CHAT_NOT_LOADED);
     return instance;
   };
 
@@ -294,7 +300,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
       finishHolds.dispose();
       platform.setChatPrompts(undefined);
       await settle(options.teardown());
-      await settle(flushCoreWrites());
+      await settle(flushCoreWrites(), flushArtifactStates());
       for (const err of failures) log(`[core] shutdown step failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
       log('Damocles core disposed');
       await options.flushLogs();
@@ -453,14 +459,14 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   endpoint.serve('catalog.search', async ({ projectKey, query }) => withModelNames(await catalog.search(projectKey, query)));
   endpoint.serve('catalog.rename', ({ sessionId, name }) => catalog.rename(sessionId, name));
   endpoint.serve('catalog.tag', ({ sessionId, tag }) => catalog.tag(sessionId, tag));
-  endpoint.serve('catalog.delete', ({ sessionId }) => catalog.delete(sessionId));
+  endpoint.serve('catalog.delete', ({ sessionId, deleteArtifacts }) => catalog.delete(sessionId, { deleteArtifacts: deleteArtifacts === true }));
   endpoint.serve('sessionFiles.write', ({ path: filePath, bytes, expectedSha256 }) => writeSessionFile(filePath, bytes, expectedSha256));
   endpoint.serve('folders.setDefault', async ({ key }) => {
     await registry.setDefault(key);
   });
   endpoint.serve('browser.newPage', ({ chatViewId, url }) => {
     const owner = pageOwner(chatViewId);
-    if (!owner) throw new Error('The chat is not loaded');
+    if (!owner) throw new Error(CHAT_NOT_LOADED);
     return owner.browser.openNewPageForChat(owner.host, url);
   });
   endpoint.serve('browser.useClientCertificate', ({ origin, filter }) => provider.getBrowserService().useClientCertificate(origin, filter));
@@ -484,6 +490,183 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   endpoint.serve('design.markup', ({ panelId, png, json }) => requireInstance(panelId).session.sendDesignMarkup(png, json));
   endpoint.serve('design.tweak', ({ panelId, tweakId, value }) => requireInstance(panelId).session.keepDesignTweak(tweakId, value));
   endpoint.serve('design.previewScreen', ({ path: screenPath }) => panelManager.previewDesignScreen(screenPath));
+  // main names a chat and an artifact, never a folder; the chat's own session decides what it may open
+  const artifactWatches = new ArtifactWatches({ fileWatchers: platform.fileWatchers, changed: (change) => endpoint.emit('artifacts.changed', change) });
+  const leaseHolders = new Set<string>();
+  subscriptions.push({ dispose: () => artifactWatches.dispose() });
+  // A restored chat claims its stored session, which names its artifacts, when its webview's first ready is handled (after
+  // chats.restore answered), so each check waits for that; a chat that closes first settles the wait and is refused.
+  const readiedInstance = async (panelId: string): Promise<HostInstance> => {
+    requireInstance(panelId);
+    await panelManager.whenReadied(panelId);
+    return requireInstance(panelId);
+  };
+  endpoint.serve('artifacts.read', async ({ panelId, artifactId, relPath }) => (await readiedInstance(panelId)).session.artifacts.read(artifactId, relPath));
+  endpoint.serve('artifacts.info', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.info(artifactId));
+  endpoint.serve('artifacts.thumbnailPut', async ({ panelId, artifactId, jpeg }) => (await readiedInstance(panelId)).session.artifacts.putThumbnail(artifactId, jpeg));
+  // an imported page's lines only fill the composer; the session decides which from meta.json
+  endpoint.serve('artifacts.fixWithAgent', async ({ panelId, artifactId, lines }) => {
+    const fix = await (await readiedInstance(panelId)).session.fixArtifactWithAgent(artifactId, lines);
+    if (!('composer' in fix)) return fix;
+    await panelManager.appendToComposer(panelId, fix.composer);
+    return { sent: 'composer' as const };
+  });
+  // a page's actions after a click main observed (docs/artifacts.md "Page actions"); the session reads meta.json and checks the chat may open the artifact
+  endpoint.serve('artifacts.sendToChat', async ({ panelId, artifactId, text }) => {
+    const { session } = await readiedInstance(panelId);
+    return sendToChat({
+      target: () => session.artifacts.fixTarget(artifactId),
+      composer: (composed) => panelManager.appendToComposer(panelId, composed),
+      queue: (title, prompt) => session.queuePagePrompt(title, prompt),
+    }, artifactId, text);
+  });
+  endpoint.serve('artifacts.openFile', async ({ panelId, artifactId, path: relPath, line }) => {
+    const instance = await readiedInstance(panelId);
+    return openPageFile({
+      mayOpen: () => instance.session.artifacts.mayOpen(artifactId),
+      chatFolder: instance.folder.fsPath,
+      mention: { folders: registry, confinement: platform.confinement, trust: platform.trust },
+      open: (file, line) => platform.editor.openFile(file, { line, preview: false }),
+    }, artifactId, relPath, line);
+  });
+  endpoint.serve('artifacts.model', async ({ panelId, artifactId, prompt, system, maxTokens }, signal) => {
+    const { session } = await readiedInstance(panelId);
+    const request = { prompt, ...(system !== undefined ? { system } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}) };
+    return session.artifactModelCall(artifactId, request, {
+      // a model call asks only for model calls
+      opened: (promptId) => endpoint.emit('artifacts.accessRequest', { panelId, artifactId, promptId, access: { kind: 'model' } }),
+      closed: (promptId) => endpoint.emit('artifacts.accessClosed', { panelId, artifactId, promptId }),
+    }, signal);
+  });
+  endpoint.serve('artifacts.toolCall', async ({ panelId, artifactId, callId, name, input }, signal) => {
+    const { session } = await readiedInstance(panelId);
+    return session.artifactToolCall(artifactId, callId, name, input, {
+      opened: (promptId, { artifactId: _artifact, title: _title, ...ask }) => {
+        // a tool call asks only for its tool
+        if (isToolAsk(ask)) endpoint.emit('artifacts.toolAccessRequest', { panelId, artifactId, promptId, callId, ...ask });
+      },
+      closed: (promptId) => endpoint.emit('artifacts.accessClosed', { panelId, artifactId, promptId }),
+    }, signal);
+  });
+  endpoint.serve('artifacts.accessAnswer', ({ panelId, promptId, allowed }) => {
+    if (!requireInstance(panelId).permissionHandler.answerArtifactAccess(promptId, allowed)) log('[CoreService] access answer %s of panel %s came after its prompt closed', promptId, panelId);
+  });
+  endpoint.serve('artifacts.accessReset', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.resetAccess(artifactId));
+  // model calls in `grants`, tools in `tools`, which an older client's parser drops
+  endpoint.serve('artifacts.access', async ({ panelId, artifactId }) => {
+    const { grants } = await (await readiedInstance(panelId)).session.artifacts.access(artifactId);
+    const tools = grants.filter((grant) => grant.kind === 'tool');
+    return { grants: grants.filter((grant) => grant.kind === 'model'), ...(tools.length > 0 ? { tools } : {}) };
+  });
+  endpoint.serve('artifacts.stateGet', async ({ panelId, artifactId, key }) => (await readiedInstance(panelId)).session.artifacts.stateGet(artifactId, key));
+  endpoint.serve('artifacts.stateSet', async ({ panelId, artifactId, key, json }) => (await readiedInstance(panelId)).session.artifacts.stateSet(artifactId, key, json));
+  endpoint.serve('artifacts.stateRemove', async ({ panelId, artifactId, key }) => (await readiedInstance(panelId)).session.artifacts.stateRemove(artifactId, key));
+  endpoint.serve('artifacts.stateKeys', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.stateKeys(artifactId));
+  endpoint.serve('artifacts.stateClear', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.stateClear(artifactId));
+  const artifactChatsOf = provider.artifactChats();
+  endpoint.serve('artifacts.list', async ({ panelId }) => (await readiedInstance(panelId)).session.artifacts.list(artifactChatsOf));
+  endpoint.serve('artifacts.thumbnail', async ({ panelId, artifactId }) => {
+    const jpeg = await (await readiedInstance(panelId)).session.artifacts.thumbnailBytes(artifactId);
+    return jpeg === undefined ? undefined : { jpeg };
+  });
+  endpoint.serve('artifacts.delete', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.delete(artifactId));
+  endpoint.serve('artifacts.attach', async ({ panelId, artifactId }) => {
+    const attachment = await (await readiedInstance(panelId)).session.artifacts.attachment(artifactId);
+    if (!attachment) throw new Error(`The chat may not open artifact ${artifactId}`);
+    panelManager.addArtifactAttachment(panelId, attachment);
+  });
+  endpoint.serve('artifacts.ofSession', async ({ sessionId }) => {
+    if (!platform.artifactPages || pageFolderId(sessionId, 'a') === undefined || platform.settings.get<boolean>(TOOL_GROUP_SETTINGS.artifacts, true) !== true) return { count: 0, titles: [] };
+    const { count, titles } = await chatArtifacts(sessionId);
+    return { count, titles };
+  });
+  endpoint.serve('artifacts.history', async ({ panelId, artifactId }) => (await readiedInstance(panelId)).session.artifacts.history(artifactId, artifactChatsOf));
+  endpoint.serve('artifacts.restore', async ({ panelId, artifactId, version }) => (await readiedInstance(panelId)).session.artifacts.restore(artifactId, version));
+  endpoint.serve('artifacts.pruneVersions', async ({ panelId, artifactId, olderThan }) => (await readiedInstance(panelId)).session.artifacts.pruneVersions(artifactId, olderThan));
+  endpoint.serve('artifacts.userSaved', async ({ panelId, path: savedPath }) => (await readiedInstance(panelId)).session.artifacts.userSaved(savedPath));
+  // bundles live in this core's memory between main's chunked calls; an import is checked for and committed to one chat
+  type HeldImport = { readonly panelId: string } & ({ readonly kind: 'artifact'; readonly prepared: PreparedArtifactImport } | { readonly kind: 'design'; readonly prepared: PreparedDesignImport });
+  const bundleTransfers = new BundleTransfers<HeldImport>();
+  // a commit takes only an import prepared for its own kind and chat, so one naming another chat leaves it held
+  const importFor = <K extends HeldImport['kind']>(kind: K, panelId: string) => (held: HeldImport): held is Extract<HeldImport, { readonly kind: K }> =>
+    held.kind === kind && held.panelId === panelId;
+  endpoint.serve('design.versions', async ({ panelId, designId }) => (await readiedInstance(panelId)).session.design.designVersions(designId));
+  endpoint.serve('design.exportStart', async ({ panelId, designId, version, includeReferences }) => {
+    const made = await (await readiedInstance(panelId)).session.design.exportDesign(designId, version, includeReferences, platform.init.appInfo.version);
+    if (!made || 'refused' in made) return made;
+    return { ...bundleTransfers.offer(made.bytes), fileName: made.fileName };
+  });
+  subscriptions.push({ dispose: () => bundleTransfers.dispose() });
+  endpoint.serve('artifacts.exportStart', async ({ panelId, artifactId, format, includeState, look }) => {
+    const { artifacts } = (await readiedInstance(panelId)).session;
+    const made = await artifacts.exportArtifact(artifactId, format === 'html' ? { format, ...(look ? { look } : {}) } : { format, includeState, appVersion: platform.init.appInfo.version });
+    if (!made || 'refused' in made) return made;
+    return { ...bundleTransfers.offer(made.bytes), fileName: made.fileName };
+  });
+  endpoint.serve('bundles.chunk', ({ transferId, index }) => {
+    const bytes = bundleTransfers.chunk(transferId, index);
+    return bytes === undefined ? undefined : { bytes };
+  });
+  endpoint.serve('bundles.end', ({ transferId }) => bundleTransfers.end(transferId));
+  endpoint.serve('bundles.importStart', ({ size }) => bundleTransfers.startImport(size));
+  endpoint.serve('bundles.importChunk', ({ importId, index, bytes }) => bundleTransfers.importChunk(importId, index, bytes));
+  endpoint.serve('bundles.importPrepare', async ({ importId, panelId, fileName }) => {
+    const bytes = bundleTransfers.takeReceived(importId);
+    if (!bytes) return undefined;
+    try {
+      const { summary, prepared } = await (await readiedInstance(panelId)).session.artifacts.prepareImport(bytes, fileName);
+      if (prepared) bundleTransfers.prepared(importId, { kind: 'artifact', prepared, panelId });
+      else bundleTransfers.cancel(importId);
+      return summary;
+    } catch (err) {
+      bundleTransfers.cancel(importId);
+      throw err;
+    }
+  });
+  endpoint.serve('bundles.importCommit', async ({ importId, panelId }) => {
+    const held = bundleTransfers.takePrepared(importId, importFor('artifact', panelId));
+    if (!held) return undefined;
+    return (await readiedInstance(panelId)).session.artifacts.commitImport(held.prepared);
+  });
+  endpoint.serve('design.importPrepare', async ({ importId, panelId, fileName }) => {
+    const bytes = bundleTransfers.takeReceived(importId);
+    if (!bytes) return undefined;
+    try {
+      const { summary, prepared } = await (await readiedInstance(panelId)).session.design.prepareImport(bytes, fileName);
+      if (prepared) bundleTransfers.prepared(importId, { kind: 'design', prepared, panelId });
+      else bundleTransfers.cancel(importId);
+      return summary;
+    } catch (err) {
+      bundleTransfers.cancel(importId);
+      throw err;
+    }
+  });
+  endpoint.serve('design.importCommit', async ({ importId, panelId }) => {
+    const held = bundleTransfers.takePrepared(importId, importFor('design', panelId));
+    if (!held) return undefined;
+    return (await readiedInstance(panelId)).session.design.commitImport(held.prepared);
+  });
+  endpoint.serve('bundles.importCancel', ({ importId }) => bundleTransfers.cancel(importId));
+  subscriptions.push(onArtifactListChanged((projectKey) => endpoint.emit('artifacts.listChanged', { projectKey })));
+  endpoint.serve('artifacts.watch', async ({ panelId, artifactId, lease }) => {
+    if (!lease) {
+      artifactWatches.lease(panelId, artifactId, false);
+      return;
+    }
+    const checked = await readiedInstance(panelId);
+    if (!(await checked.session.artifacts.mayOpen(artifactId))) throw new Error(`The chat may not open artifact ${artifactId}`);
+    // a chat closed during the check never runs a dispose listener added now, so it gets no lease
+    const instance = requireInstance(panelId);
+    if (instance !== checked) throw new Error(CHAT_NOT_LOADED);
+    if (!leaseHolders.has(panelId)) {
+      leaseHolders.add(panelId);
+      instance.host.onDispose(() => {
+        leaseHolders.delete(panelId);
+        artifactWatches.dropHolder(panelId);
+      });
+    }
+    artifactWatches.lease(panelId, artifactId, true);
+  });
   endpoint.serve('user.browser.tool', (params, signal) => remoteBrowsers.tool(params, signal));
   endpoint.serve('user.browser.release', ({ authority, agentScope }) => (agentScope ? remoteBrowsers.release(authority, agentScope) : remoteBrowsers.releaseAuthority(authority)));
   // this computer's user scope for remote chats: main asks only this core, and checks every answer before it leaves

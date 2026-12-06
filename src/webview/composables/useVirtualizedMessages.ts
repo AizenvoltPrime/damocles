@@ -19,7 +19,9 @@ export type VirtualItemType =
   | 'streaming-text'
   | 'background-label'
   | 'design-result'
-  | 'design-brief';
+  | 'design-brief'
+  | 'artifact-check'
+  | 'artifact-access';
 
 export interface VirtualItem {
   id: string;
@@ -146,6 +148,30 @@ export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
           sourceMessageId: msg.id,
           spacingLevel: 0,
           text: msg.content,
+        });
+        continue;
+      }
+
+      if (msg.artifactCheck) {
+        result.push({
+          id: `artifact-check-${msg.id}`,
+          type: 'artifact-check',
+          message: msg,
+          originalMessageIndex: i,
+          sourceMessageId: msg.id,
+          spacingLevel: 1,
+        });
+        continue;
+      }
+
+      if (msg.artifactAccess) {
+        result.push({
+          id: `artifact-access-${msg.id}`,
+          type: 'artifact-access',
+          message: msg,
+          originalMessageIndex: i,
+          sourceMessageId: msg.id,
+          spacingLevel: 1,
         });
         continue;
       }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { Brain, Folder, FolderX, GitBranch, Globe, MessageCircleQuestion, Settings, SquareTerminal } from 'lucide-vue-next';
@@ -15,6 +15,7 @@ import HeaderMoreMenu from './HeaderMoreMenu.vue';
 import ChatChangesCounter from './ChatChangesCounter.vue';
 import HandOffMenu from './HandOffMenu.vue';
 import WorktreeHeaderChip from './WorktreeHeaderChip.vue';
+import ArtifactGalleryPanel from '@/components/artifacts/ArtifactGalleryPanel.vue';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { chatOffline } from '@/composables/useChatHost';
 import type { ChatPlace } from '@shared/types/messages';
@@ -23,6 +24,7 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useBtwStore } from '@/stores/useBtwStore';
+import { useArtifactsStore } from '@/stores/useArtifactsStore';
 import type { HeaderAction } from './headerActions';
 import type { ChatMessage } from '@shared/types/session';
 
@@ -33,10 +35,11 @@ const emit = defineEmits<{ action: [action: HeaderAction]; restorePin: [] }>();
 const { t } = useI18n();
 const settingsStore = useSettingsStore();
 const { workspaceFolders, panelWorkspaceFolderKey, mcpServers, toolsSnapshot, hostCapabilities } = storeToRefs(settingsStore);
-const { selectedSessionDisplayName, isAwaitingUserAction } = storeToRefs(useSessionStore());
+const { selectedSessionDisplayName, selectedSessionId, isAwaitingUserAction } = storeToRefs(useSessionStore());
 const { isProcessing, terminalShown, toggleTerminalShortcut, chatChanges, worktree } = storeToRefs(useUIStore());
 const { postMessage } = usePlatformBridge();
 const btwStore = useBtwStore();
+const artifactsStore = useArtifactsStore();
 // A mirrored transcript's view answers nothing but ready, so its header keeps only the controls that work on the page itself.
 const transcript = chatOffline() !== undefined;
 
@@ -106,6 +109,11 @@ const handOff = computed(() => {
 const moveChat = (to: ChatPlace) => postMessage({ type: 'chatMove', to });
 // D60: only a host that opens the review tab shows the counter, and only once the chat changed a file
 const changes = computed(() => (hostCapabilities.value.chatReview && chatChanges.value.files > 0 ? chatChanges.value : null));
+// The header's Artifacts count follows the list core pushes; each chat, and the setting turning on, asks for it once.
+watch([() => artifactsStore.enabled, selectedSessionId], ([enabled]) => {
+  if (enabled && !transcript) postMessage({ type: 'requestArtifactList' });
+}, { immediate: true });
+const artifactList = computed(() => (artifactsStore.enabled && !transcript ? artifactsStore.list : null));
 const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHeader.toggleTerminalShortcut', { shortcut: toggleTerminalShortcut.value }) : t('chatHeader.toggleTerminal')));
 </script>
 
@@ -241,6 +249,12 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
           aria-hidden="true"
         />
       </button>
+      <ArtifactGalleryPanel
+        v-if="artifactList"
+        :list="artifactList"
+        :compact="!roomy"
+        @ask-for-dashboard="run('askForDashboard')"
+      />
       <template v-if="roomy && !transcript">
         <span
           class="mx-1.5 h-4 w-px bg-(--d-border2)"

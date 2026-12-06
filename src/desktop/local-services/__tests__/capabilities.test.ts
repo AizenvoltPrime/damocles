@@ -24,6 +24,7 @@ describe('desktop host capabilities', () => {
       bypassPermissions: true,
       globalMemoryOnServer: false,
       designPreview: true,
+      artifacts: true,
     });
   });
 });

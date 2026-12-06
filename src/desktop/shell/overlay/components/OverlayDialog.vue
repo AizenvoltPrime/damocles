@@ -74,8 +74,9 @@ export interface DialogButton {
 }
 
 // accent: a question with no risk to warn of (a hand-off, a merge); its badge shows the action's own icon. success: a flow
-// that finished, shown in the dialog that ran it.
-export type DialogSeverity = MessageSeverity | 'accent' | 'success';
+// that finished, shown in the dialog that ran it. artifact: a form about an artifact, in the artifacts' info tone; design: one
+// about a design, in the design hue.
+export type DialogSeverity = MessageSeverity | 'accent' | 'success' | 'artifact' | 'design';
 
 /**
  * Every desktop dialog (D41): a severity badge, a heading and the buttons, as a reka alert dialog on the overlay's modal
@@ -148,15 +149,19 @@ const BADGE: Readonly<Record<DialogSeverity, { readonly icon: Component; readonl
   warning: { icon: TriangleAlert, classes: 'bg-(--d-warning-fill)/15 text-(--d-warning)' },
   danger: { icon: OctagonAlert, classes: 'bg-(--d-danger-fill)/15 text-(--d-danger)' },
   success: { icon: Check, classes: 'bg-(--d-success-fill)/15 text-(--d-success)' },
+  artifact: { icon: Info, classes: 'bg-(--d-info-fill)/15 text-(--d-info)' },
+  design: { icon: Info, classes: 'bg-(--d-design-fill)/15 text-(--d-design)' },
 };
-// accent and success name no severity: the title says it all
-const named = computed(() => props.severity !== 'accent' && props.severity !== 'success');
+// accent, success, artifact and design name no severity: the title says it all
+const named = computed(() => props.severity !== 'accent' && props.severity !== 'success' && props.severity !== 'artifact' && props.severity !== 'design');
 const FILL: Readonly<Record<DialogSeverity, string>> = {
   accent: 'bg-(--d-accent-fill) text-(--d-on-accent)',
   info: 'bg-(--d-accent-fill) text-(--d-on-accent)',
   warning: 'bg-(--d-accent-fill) text-(--d-on-accent)',
   danger: 'bg-(--d-danger-fill) text-(--d-on-danger)',
   success: 'bg-(--d-accent-fill) text-(--d-on-accent)',
+  artifact: 'bg-(--d-accent-fill) text-(--d-on-accent)',
+  design: 'bg-(--d-accent-fill) text-(--d-on-accent)',
 };
 </script>
 

@@ -2,10 +2,9 @@
 // compares with the delivered version's.
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
-import { hashDesignFile, MAX_SERVED_DESIGN_BYTES, readDesignFile } from './design-file-read';
+import { hashFolderFile, MAX_SERVED_FILE_BYTES, pageRefPath, pageRefs, readFolderFile, stylesheetRefs } from '../page-folders';
 import { designContentHash, listDesignFiles } from './design-files';
 import { ASSETS_DIR, SHARED_DIR, TOKENS_FILE } from './design-paths';
-import { designRefPath, pageRefs, stylesheetRefs } from './design-refs';
 
 /**
  * The scheme every render input hash starts with. A hash without it was made by an earlier formula, so it matches no hash
@@ -39,8 +38,8 @@ function inputRead(folder: string, relPath: string, cache: InputCache): Promise<
   let read = cache.reads.get(relPath);
   if (!read) {
     read = CSS_FILE.test(relPath)
-      ? readDesignFile(folder, relPath, MAX_SERVED_DESIGN_BYTES).then((file) => (file.kind === 'file' ? { hash: sha256(file.bytes), text: file.bytes.toString('utf8') } : { hash: file.kind }))
-      : hashDesignFile(folder, relPath, MAX_SERVED_DESIGN_BYTES).then((file) => ({ hash: file.kind === 'file' ? file.hash : file.kind }));
+      ? readFolderFile(folder, relPath, MAX_SERVED_FILE_BYTES).then((file) => (file.kind === 'file' ? { hash: sha256(file.bytes), text: file.bytes.toString('utf8') } : { hash: file.kind }))
+      : hashFolderFile(folder, relPath, MAX_SERVED_FILE_BYTES).then((file) => ({ hash: file.kind === 'file' ? file.hash : file.kind }));
     cache.reads.set(relPath, read);
   }
   return read;
@@ -60,13 +59,13 @@ function scriptReachable(folder: string, cache: InputCache): Promise<readonly st
  */
 export async function screenRenderInputs(folder: string, page: string, cache: InputCache = { reads: new Map() }): Promise<ReadonlyMap<string, string>> {
   const inputs = new Map<string, string>();
-  const pageRead = await readDesignFile(folder, page, MAX_SERVED_DESIGN_BYTES);
+  const pageRead = await readFolderFile(folder, page, MAX_SERVED_FILE_BYTES);
   inputs.set(page, pageRead.kind === 'file' ? sha256(pageRead.bytes) : pageRead.kind);
   // a stylesheet's @imports are followed; any other file is an input only
   const queue: { readonly file: string; readonly sheet: boolean; readonly depth: number }[] = [{ file: TOKENS_FILE, sheet: true, depth: 0 }];
   const enqueue = (from: string, refs: readonly string[], sheet: boolean | undefined, depth: number): void => {
     for (const ref of refs) {
-      const file = designRefPath(from, ref);
+      const file = pageRefPath(from, ref);
       if (file !== undefined) queue.push({ file, sheet: sheet ?? CSS_FILE.test(file), depth });
     }
   };

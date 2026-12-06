@@ -26,13 +26,12 @@ import { MAX_RENDER_IMAGE_SIDE, MAX_RENDER_WIDTH, MIN_RENDER_WIDTH, pngSize } fr
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import { MAX_IMAGE_BASE64_LENGTH } from '../../shared/types/content';
 import { DAMOCLES_DESIGN_MARKUP_ENTRY } from '../pi-session/session-store/constants';
-import { readDesignFile } from './design-file-read';
-import { writeJsonAtomic, writeTextAtomic } from './design-state';
+import { readFolderFile, writeJsonAtomic, writeTextAtomic } from '../page-folders';
 
 export const FEEDBACK_DIR = 'feedback';
 /** The PNG is one image block of the prompt, so its base64 fits one (MAX_IMAGE_BASE64_LENGTH, under 8 MiB of bytes). */
 export const MAX_MARKUP_PNG_BASE64: number = MAX_IMAGE_BASE64_LENGTH;
-const MAX_MARKUP_JSON_BYTES: number = 1024 * 1024;
+export const MAX_MARKUP_JSON_BYTES: number = 1024 * 1024;
 const MAX_ZOOM = 16;
 const MAX_FILE_CHARS = 200;
 // control characters and line or paragraph separators, which an element name never holds
@@ -205,7 +204,7 @@ export async function markupSourceRefusal(folder: string, ref: string): Promise<
   const match = PIN_REF.exec(ref);
   if (!match) return `A markup source is F<n>#pin<k>, such as F1#pin1; ${JSON.stringify(ref.slice(0, 80))} is not one.`;
   const [, feedbackId, pin] = match;
-  const read = await readDesignFile(folder, feedbackJsonPath(feedbackId!), MAX_MARKUP_JSON_BYTES);
+  const read = await readFolderFile(folder, feedbackJsonPath(feedbackId!), MAX_MARKUP_JSON_BYTES);
   if (read.kind !== 'file') return `No markup ${feedbackId} is in this design.`;
   let markup: MarkupJsonInput;
   try {

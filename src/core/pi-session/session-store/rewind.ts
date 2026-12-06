@@ -1,4 +1,3 @@
-import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DAMOCLES_WORKTREE_ENTRY } from './constants';
@@ -7,12 +6,11 @@ import { entryTimeOf } from '../../worktrees/worktree-entry';
 import { currentPathOf } from '../../project-relocation/aliases';
 import { currentRelocations } from '../../project-relocation/current';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import type { RestorePoint, RewindHistoryItem, SkippedFile, SkippedFilesTarget, SkippedSummary } from '@shared/types/session';
+import type { CheckpointsOffReason, RestorePoint, RewindHistoryItem, SkippedFile, SkippedFilesTarget, SkippedSummary } from '@shared/types/session';
 import type { CheckpointEntry, FileChange, Result } from '../checkpoints';
 import { initPiLoader } from '../pi-loader';
+import { RESTORE_WAIT_MS } from '../checkpoint-service';
 import {
-  BULK_ADD_CONFIG,
-  PORTABLE_CONFIG,
   RepoManager,
   folderRepoIdsOf,
   getFolderRepoDir,
@@ -22,15 +20,9 @@ import {
   getRepoDir,
   getGitDir,
   getIndexPath,
-  parseDiffStats,
-  execSafe,
-  isHexCommit,
-  excludeLineForPath,
-  lstatFiles,
   readSkippedManifest,
 } from '../checkpoints';
 import { checkpointCommitFile } from '../checkpoints/blob-reader';
-import { gitExecutable } from '../../git-executable';
 import { log } from '../../logger';
 import { resolvePiSessionFile } from './reading';
 import { extractOriginalInputs } from './original-input';
@@ -44,69 +36,24 @@ import { rewindableCheckpoints } from '../../design/design-checkpoints';
  * The TRUE set of files a rewind to each `beforeCommit` would change: the live diff between the
  * current work tree and the target commit — not the turn's own `beforeCommit→afterCommit` diff.
  * This is what makes the preview honest about files the user deleted since (re-added on rewind) and
- * files created since (removed on rewind), matching what `safeCheckout` actually does.
- *
- * The work tree is staged once into a throwaway index (seeded from the live checkpoint index for a
- * warm stat cache, so the stage is cheap on large repos); each commit is then a fast tree-only
- * `diff --cached -R` (reversed → the rewind's own add/remove perspective). Returns null when the
- * repo/git is unavailable, so the caller falls back to the static per-turn counts.
+ * files created since (removed on rewind), matching what `safeCheckout` actually does
+ * (`RepoManager.previewDiffs`, under the folder lock, whose wait `signal` ends). Returns null when the repo is gone or the wait
+ * ended, so the caller falls back to the static per-turn counts.
  */
 async function computeLiveRewindDiffs(
   cwd: string,
   repoDir: string,
   beforeCommits: readonly string[],
   capBytes: number,
+  signal: AbortSignal,
 ): Promise<FileChange[][] | null> {
   if (beforeCommits.length === 0) return [];
   const gitDir = getGitDir(repoDir);
   if (!fs.existsSync(gitDir)) return null;
   // Only a folder repo captures the project's tracked files; a legacy repo is never widened.
-  const repo = new RepoManager(gitDir, getIndexPath(repoDir), cwd, { capturesTracked: path.dirname(repoDir) === getFolderReposBaseDir() });
-
-  // A unique temp DIR per call (mkdtemp is atomic) so concurrent rewind-history requests from two
-  // panels can never share an index path — each gets its own, and the cleanup only removes its own.
-  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'damocles-rewind-'));
-  const tmpIndex = path.join(tmpDir, 'index');
-  try {
-    await fs.promises.copyFile(getIndexPath(repoDir), tmpIndex);
-  } catch {
-    // No warm index to seed from — the stage still works, just re-hashes from scratch.
-  }
-  const env = { GIT_DIR: gitDir, GIT_WORK_TREE: cwd, GIT_INDEX_FILE: tmpIndex };
-  try {
-    // Files over the cap are kept out of the throwaway index, so the preview never hashes them.
-    const listed = await execSafe(gitExecutable, [...PORTABLE_CONFIG, 'ls-files', '-z', '--others', '--modified', '--exclude-standard'], env, cwd);
-    if (!listed.ok) return null;
-    const overCap = (await lstatFiles(cwd, listed.value.stdout.split('\0').filter(Boolean))).filter((f) => f.bytes > capBytes).map((f) => f.path);
-    const protectFile = path.join(tmpDir, 'over-cap').replace(/\\/g, '/');
-    await fs.promises.writeFile(protectFile, overCap.map(excludeLineForPath).join('\n') + '\n', 'utf8');
-    if (overCap.length > 0) {
-      const removed = await execSafe(gitExecutable, [...PORTABLE_CONFIG, 'update-index', '-z', '--force-remove', '--stdin'], env, cwd, overCap.map((p) => `${p}\0`).join(''));
-      if (!removed.ok) return null;
-    }
-    const staged = await execSafe(gitExecutable, [...PORTABLE_CONFIG, ...BULK_ADD_CONFIG, '-c', `core.excludesFile=${protectFile}`, 'add', '-A'], env, cwd);
-    if (!staged.ok) return null;
-    await repo.stageTrackedForPreview(env, capBytes);
-    const diffs: FileChange[][] = [];
-    for (const commit of beforeCommits) {
-      if (!isHexCommit(commit)) {
-        diffs.push([]);
-        continue;
-      }
-      const diff = await execSafe(gitExecutable, [...PORTABLE_CONFIG, 'diff', '-R', '--no-renames', '--numstat', '--cached', commit], env, cwd);
-      if (!diff.ok) {
-        diffs.push([]);
-        continue;
-      }
-      const changes = parseDiffStats(diff.value.stdout);
-      // A rewind never touches a protected file, so the preview does not list it either.
-      const kept = await repo.protectedAmong(commit, changes.map((c) => c.path), capBytes);
-      diffs.push(changes.filter((c) => !kept.has(c.path)));
-    }
-    return diffs;
-  } finally {
-    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  const folder = path.dirname(repoDir) === getFolderReposBaseDir();
+  const repo = new RepoManager(gitDir, getIndexPath(repoDir), cwd, { capturesTracked: folder, legacy: !folder });
+  return repo.previewDiffs(beforeCommits, capBytes, signal);
 }
 
 /** The user entry ids a `damocles-checkpoint` entry on `branch` references, first occurrence order. */
@@ -282,7 +229,7 @@ export function precedesHandOff(entries: readonly unknown[], messageId: string):
  * `fileChanges` (paths cwd-joined so the diff viewer can fetch before/after content). Compaction items
  * (`kind: 'compaction'`) carry the pi compaction entry id + summary and never restore files — selecting
  * one branches the tree at the compaction's parent to recover the full pre-compaction context.
- * `fileCheckpoints` is false for a chat with no project folder: every prompt is then a conversation-only
+ * `checkpointsOff` is set for a chat that takes no file checkpoints: every prompt is then a conversation-only
  * anchor and no checkpoint repo is read. `checkpointFolder` is the folder the checkpoints capture, a design chat's design folder
  * (PD-39); `cwd` finds the session file. A design chat's items also name the decisions each rewind removes.
  */
@@ -290,10 +237,11 @@ export async function getPiRewindHistory(
   cwd: string,
   sessionId: string,
   maxFileSizeBytes: number,
-  fileCheckpoints = true,
+  checkpointsOff: CheckpointsOffReason | undefined = undefined,
   checkpointFolder: string = cwd,
+  stop?: AbortSignal,
 ): Promise<{ items: RewindHistoryItem[]; restorePoints: RestorePoint[] }> {
-  const history = await rewindHistoryOf(cwd, sessionId, maxFileSizeBytes, fileCheckpoints, checkpointFolder);
+  const history = await rewindHistoryOf(cwd, sessionId, maxFileSizeBytes, checkpointsOff, checkpointFolder, stop);
   return { ...history, items: withDesignDecisionsAfter(history.items, history.branch) };
 }
 
@@ -312,8 +260,9 @@ async function rewindHistoryOf(
   cwd: string,
   sessionId: string,
   maxFileSizeBytes: number,
-  fileCheckpoints: boolean,
+  checkpointsOff: CheckpointsOffReason | undefined,
   checkpointFolder: string,
+  stop: AbortSignal | undefined,
 ): Promise<{ items: RewindHistoryItem[]; restorePoints: RestorePoint[]; branch: readonly unknown[] }> {
   const none = { items: [], restorePoints: [], branch: [] };
   const pi = await initPiLoader();
@@ -328,7 +277,7 @@ async function rewindHistoryOf(
     // a sidecar recorded it, so the rewind list matches the transcript/up-arrow/preview.
     const originalInputs = extractOriginalInputs(branch);
     const typedText = typedTextOf(branch);
-    if (!fileCheckpoints) return { items: markHandOffs(conversationOnlyRewindItems(branch, originalInputs, typedText), sm.getEntries(), cwd), restorePoints: [], branch };
+    if (checkpointsOff !== undefined) return { items: markHandOffs(conversationOnlyRewindItems(branch, originalInputs, typedText, checkpointsOff), sm.getEntries(), cwd), restorePoints: [], branch };
     // A checkpoint whose userEntryId matches a compaction entry is a compaction snapshot, not a prompt
     // turn: it must enrich the compaction anchor (below) instead of leaking a phantom empty-prompt row.
     const compactionIds = new Set<string>();
@@ -348,6 +297,7 @@ async function rewindHistoryOf(
         ...preRewinds.map((r) => ({ repoDir: getFolderRepoDir(r.folderId), commit: r.commit })),
       ],
       maxFileSizeBytes,
+      stop,
     );
 
     // Split checkpoints into prompt anchors and a compaction-diff map, preferring each turn's live diff.
@@ -405,6 +355,7 @@ function conversationOnlyRewindItems(
   branch: readonly SessionEntry[],
   originalInputs: ReadonlyMap<string, string>,
   typedText: (userEntryId: string, stored: string) => string,
+  reason: CheckpointsOffReason,
 ): RewindHistoryItem[] {
   const prompts = branch.filter(promptTest(branch)).map((entry): RewindHistoryItem => ({
     kind: 'prompt',
@@ -412,7 +363,7 @@ function conversationOnlyRewindItems(
     content: (originalInputs.get(entry.id) ?? typedText(entry.id, userEntryText(branch, entry.id))).slice(0, 200),
     timestamp: Date.parse(entry.timestamp) || 0,
     filesAffected: 0,
-    notRewindable: { reason: 'no-project', params: {} },
+    notRewindable: { reason, params: {} },
   }));
   return mergeRewindAnchorsNewestFirst(prompts.reverse(), getCompactionRewindItems(branch));
 }
@@ -446,21 +397,24 @@ export function repoDirOf(entry: CheckpointEntry, sessionFile: string): string {
 
 /**
  * Each target commit's live restore diff, computed once per repo the targets use; null where the repo or
- * git is unavailable, so the caller falls back to the static per-turn diff.
+ * git is unavailable, or once the user's wait (`RESTORE_WAIT_MS` for them all) is over or `stop` aborts, so the caller falls
+ * back to the static per-turn diff.
  */
 async function liveDiffsPerTarget(
   cwd: string,
   targets: ReadonlyArray<{ repoDir: string; commit: string }>,
   maxFileSizeBytes: number,
+  stop: AbortSignal | undefined,
 ): Promise<Array<FileChange[] | null>> {
   const out: Array<FileChange[] | null> = targets.map(() => null);
   const byRepo = new Map<string, number[]>();
   targets.forEach((t, i) => {
     byRepo.set(t.repoDir, [...(byRepo.get(t.repoDir) ?? []), i]);
   });
+  const signal = AbortSignal.any([AbortSignal.timeout(RESTORE_WAIT_MS), ...(stop ? [stop] : [])]);
   for (const [repoDir, indices] of byRepo) {
     try {
-      const diffs = await computeLiveRewindDiffs(cwd, repoDir, indices.map((i) => targets[i]!.commit), maxFileSizeBytes);
+      const diffs = await computeLiveRewindDiffs(cwd, repoDir, indices.map((i) => targets[i]!.commit), maxFileSizeBytes, signal);
       if (diffs) indices.forEach((i, k) => (out[i] = diffs[k] ?? null));
     } catch (err) {
       log('[session-store] live rewind diff for %s failed: %O', repoDir, err);

@@ -65,14 +65,18 @@ export interface FakePlatformInit {
    * Without it workers resolve under a folder that does not exist, so no test runs whatever the repository's `dist/` holds.
    */
   readonly appRoot?: string;
-  /** AppPaths.privateData, the desktop's userData and its logs folder; absent, as on VS Code. */
-  readonly privateData?: { readonly folder: string; readonly logs: string };
+  /** AppPaths.privateData, the desktop's userData, its logs folder and any crash dumps folder; absent, as on VS Code. */
+  readonly privateData?: AppPaths['privateData'];
   /** AppPaths.hostPermissionSettings; absent, as on desktop. */
   readonly hostPermissionSettings?: (folder: string) => readonly string[];
   /** AppPaths.programFolders; absent, as for a development build. */
   readonly programFolders?: readonly string[];
   /** AppPaths.credentialStores; absent, as on desktop. */
   readonly credentialStores?: readonly string[];
+  /** AppPaths.credentialFolders; absent, as on desktop. */
+  readonly credentialFolders?: readonly string[];
+  /** AppPaths.appData; absent, as on VS Code and a daemon. */
+  readonly appData?: string;
   readonly version?: string;
   /** Defaults to 'vscode'. */
   readonly host?: 'vscode' | 'desktop';
@@ -1030,6 +1034,8 @@ function createAppPaths(init: FakePlatformInit): AppPaths {
     ...(init.hostPermissionSettings !== undefined ? { hostPermissionSettings: init.hostPermissionSettings } : {}),
     ...(init.programFolders !== undefined ? { programFolders: init.programFolders } : {}),
     ...(init.credentialStores !== undefined ? { credentialStores: init.credentialStores } : {}),
+    ...(init.credentialFolders !== undefined ? { credentialFolders: init.credentialFolders } : {}),
+    ...(init.appData !== undefined ? { appData: init.appData } : {}),
   };
 }
 

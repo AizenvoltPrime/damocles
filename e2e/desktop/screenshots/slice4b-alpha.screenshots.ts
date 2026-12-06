@@ -259,7 +259,7 @@ test('alpha overlays beside the reference', async ({ home, launch }, testInfo) =
     await expect(tab.getByTestId('bind-plan-overlay')).toBeHidden();
     await shootOverlay('plan-view', async () => {
       await tab.getByTestId('chat-header-plan').click();
-      await tab.getByRole('menuitem', { name: /View session plan/ }).click();
+      await tab.getByRole('menuitem', { name: /View chat plan/ }).click();
     }, 'plan-view-overlay');
 
     // A system prompt row opens the prompt as a read-only Markdown preview in the editor pane, which shows the pane.

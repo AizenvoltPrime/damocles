@@ -6,6 +6,8 @@ import type { AuthFailure, ChatPlace } from './messages';
 import type { LocalizedText } from '../localized-text';
 import type { DesignDecisionView, DesignReferenceNote } from './design';
 import type { DesignMarkupNote } from '../design-markup';
+import type { ArtifactCheckNote } from '../artifact-check';
+import type { ArtifactAccessNote } from './artifacts';
 
 export interface SystemInitData {
   model: string;
@@ -116,19 +118,21 @@ export interface RewindHistoryItem {
   linesChanged?: { added: number; removed: number };
   /** Files this checkpoint left out; a rewind to it never modifies, deletes or restores them. */
   skipped?: SkippedSummary;
-  /** Set when the turn's files cannot be restored: it has no usable baseline, or the chat has no project folder and takes no checkpoints (`no-project`). */
-  notRewindable?: { reason: NotRewindableReason | "no-project"; params: NotRewindableParams };
+  /** Set when the turn's files cannot be restored: it has no usable baseline, or the chat takes no file checkpoints (`CheckpointsOffReason`). */
+  notRewindable?: { reason: NotRewindableReason | CheckpointsOffReason; params: NotRewindableParams };
   /** A hand-off (D61) came after this turn: its files are in the other folder, so a rewind restores the conversation only. */
   crossesHandOff?: boolean;
   /** Design chat only: the decisions on the branch recorded at or after this turn's user entry, which a conversation rewind removes. */
   designDecisionsAfter?: DesignDecisionView[];
 }
 
-export type SkipReason = "size" | "category" | "lfs";
+/** `unreadable`: a file that could not be read or checked for another name, a name that is not valid text, a folder that could not be listed. */
+export type SkipReason = "size" | "category" | "lfs" | "unreadable";
 
 /**
  * One row of a checkpoint's full skipped list. `path` is relative to the conversation's folder,
- * `/`-separated; a directory skipped as a whole ends in `/` and has `bytes: null`.
+ * `/`-separated; a directory skipped as a whole ends in `/` and has `bytes: null`, as has a file
+ * whose size was not read.
  */
 export interface SkippedFile {
   path: string;
@@ -157,12 +161,17 @@ export interface SkippedPattern {
 export interface SkippedSummary {
   totalCount: number;
   totalBytes: number;
-  byReason: { size?: SkippedTally; category?: SkippedTally; lfs?: SkippedTally };
+  byReason: { size?: SkippedTally; category?: SkippedTally; lfs?: SkippedTally; unreadable?: SkippedTally };
   patterns: SkippedPattern[];
   manifest: string | null;
 }
 
 export type NotRewindableReason = "baseline-timeout" | "baseline-failed";
+/**
+ * Why a chat takes no file checkpoints: it has no project folder, its project folder is the home folder, holds it or is a
+ * filesystem root, or its project folder lies in a folder where Damocles keeps its own state.
+ */
+export type CheckpointsOffReason = "no-project" | "home-folder" | "state-folder";
 
 /** Rendered by the webview in the user's language; `error` is raw git text. */
 export interface NotRewindableParams {
@@ -274,6 +283,10 @@ export interface ChatMessage {
   designMarkup?: DesignMarkupNote;
   /** A user message's images core saved as the design's references (PD-40). */
   designReferences?: DesignReferenceNote[];
+  /** An end-of-turn check's notice row (`artifactCheck` message), rendered from this data alone; its `content` is empty. */
+  artifactCheck?: ArtifactCheckNote;
+  /** An artifact access answer's note row (`artifactAccess` message), rendered from this data alone; its `content` is empty. */
+  artifactAccess?: ArtifactAccessNote;
   toolCalls?: ToolCall[];
   timestamp: number;
   isPartial?: boolean;

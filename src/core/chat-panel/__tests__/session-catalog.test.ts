@@ -15,6 +15,9 @@ import { DAMOCLES_TAG_ENTRY, DAMOCLES_USER_RENAMED_ENTRY } from '../../pi-sessio
 import { SESSION_LEASE_DIR, acquireSessionLease, releaseSessionLease, sessionLeasePath, type SessionLeaseHolder } from '../../pi-session/session-store/session-lease';
 import { deletePiSession, renamePiSession, tagPiSession } from '../../pi-session/session-store';
 import type { LiveSessionMutator } from '../../pi-session/pi-runtime';
+import { chatDeletedArtifacts } from '../../artifacts';
+import { chatArtifactsFolderOf } from '../../artifacts/artifact-paths';
+import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
 
 const H = vi.hoisted(() => ({ order: [] as string[], mutators: new Map<string, unknown>() }));
 
@@ -293,6 +296,56 @@ describe('SessionCatalog delete', () => {
     expect(await catalog.delete(ID_NEW)).toEqual({ ok: false, reason: 'failed', message: { message: '{0}', args: ['replacement cancelled'] } });
     expect(deletePiSession).not.toHaveBeenCalled();
     expect(fs.existsSync(newFile)).toBe(true);
+  });
+});
+
+// The chat's own artifacts folder goes only when asked, only after its session file, and never through a link.
+describe('SessionCatalog delete with artifacts', () => {
+  const artifact = (chatId: string, name: string): string => {
+    const dir = path.join(chatArtifactsFolderOf(chatId), name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.html'), '<title>Page</title>');
+    return dir;
+  };
+  const withArtifacts = (): SessionCatalog => createSessionCatalog({ storage, getPanels: () => panels, notifications: platform.notifications, artifacts: { chatDeleted: chatDeletedArtifacts } });
+
+  beforeEach(() => {
+    fs.rmSync(DAMOCLES_ARTIFACTS_DIR, { recursive: true, force: true });
+  });
+
+  it("keeps the folder when not asked, so its artifacts list as a deleted chat's", async () => {
+    const dir = artifact(ID_NEW, 'dashboard');
+    expect(await withArtifacts().delete(ID_NEW)).toEqual({ ok: true });
+    expect(fs.existsSync(newFile)).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'index.html'))).toBe(true);
+  });
+
+  it("removes only that chat's folder when asked, after its session file", async () => {
+    artifact(ID_NEW, 'dashboard');
+    artifact(ID_NEW, 'notes');
+    const other = artifact(ID_OLD, 'dashboard');
+    expect(await withArtifacts().delete(ID_NEW, { deleteArtifacts: true })).toEqual({ ok: true });
+    expect(fs.existsSync(chatArtifactsFolderOf(ID_NEW))).toBe(false);
+    expect(fs.existsSync(path.join(other, 'index.html'))).toBe(true);
+    expect(fs.readdirSync(DAMOCLES_ARTIFACTS_DIR)).toEqual([ID_OLD]);
+  });
+
+  it('refuses a folder holding a link, removing nothing and following nothing outside', async () => {
+    const dir = artifact(ID_NEW, 'dashboard');
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-outside-'));
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'mine');
+    fs.symlinkSync(outside, path.join(dir, 'assets'), 'junction');
+    expect(await withArtifacts().delete(ID_NEW, { deleteArtifacts: true })).toEqual({ ok: true });
+    expect(fs.existsSync(path.join(dir, 'index.html'))).toBe(true);
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('mine');
+    expect(platform.notifications.calls.map((call) => call.message)).toContain('The chat was deleted, but its artifacts were not: their folder holds a link.');
+  });
+
+  it('removes nothing when the session file stays', async () => {
+    const dir = artifact(ID_NEW, 'dashboard');
+    panels.set('p1', { session: { holdsSession: () => true, detachFromDeletedSession: async () => { throw new Error('replacement cancelled'); } } } as unknown as HostInstance);
+    expect((await withArtifacts().delete(ID_NEW, { deleteArtifacts: true })).ok).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'index.html'))).toBe(true);
   });
 });
 

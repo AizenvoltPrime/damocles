@@ -103,7 +103,7 @@ describe('PermissionPrompt for a path on another computer', () => {
       expect(wrapper.find('[data-testid="permission-open-diff"]').exists()).toBe(false);
       expect(withDiff.find('[data-testid="permission-open-diff"]').exists()).toBe(true);
       expect(kindIcon(wrapper)).toBe('lucide-pencil-line');
-      expect(optionLabels(withDiff)).toEqual(['Yes', 'Yes, and accept all edits this session', 'No']);
+      expect(optionLabels(withDiff)).toEqual(['Yes', 'Yes, and accept all edits in this chat', 'No']);
       expect(optionLabels(wrapper)).toEqual(['Yes', 'No']);
     }
   });

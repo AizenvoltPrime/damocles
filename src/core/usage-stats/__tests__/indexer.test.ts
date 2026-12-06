@@ -525,16 +525,20 @@ describe('indexUsage sub-call ledger', () => {
       ledgerRecord('11111111-0000-0000-0000-000000000002', at(2), 'btw', 0.02, { cwd: null, sessionId: null }),
     ]);
     await scan();
-    appendLines(env.ledgerPath, [ledgerRecord('11111111-0000-0000-0000-000000000003', at(3), 'memory-extract', 0.04, { cwd: CWD, sessionId: null })]);
+    appendLines(env.ledgerPath, [
+      ledgerRecord('11111111-0000-0000-0000-000000000003', at(3), 'memory-extract', 0.04, { cwd: CWD, sessionId: null }),
+      ledgerRecord('11111111-0000-0000-0000-000000000004', at(4), 'artifact-model', 0.08, { cwd: CWD, sessionId: 'sess-p' }),
+    ]);
     await scan();
 
     expect(rows().map((r) => ({ origin: r.origin, kind: r.kind, detail: r.detail, sessionId: r.sessionId, projectKey: r.projectKey, modelKey: r.modelKey }))).toEqual([
       { origin: 'background', kind: 'subcall', detail: 'session-title', sessionId: 'sess-p', projectKey: projectKeyOf(CWD), modelKey: 'anthropic/claude-haiku-4-5' },
       { origin: 'background', kind: 'subcall', detail: 'btw', sessionId: null, projectKey: NO_PROJECT_KEY, modelKey: 'anthropic/claude-haiku-4-5' },
       { origin: 'background', kind: 'subcall', detail: 'memory-extract', sessionId: null, projectKey: projectKeyOf(CWD), modelKey: 'anthropic/claude-haiku-4-5' },
+      { origin: 'background', kind: 'subcall', detail: 'artifact-model', sessionId: 'sess-p', projectKey: projectKeyOf(CWD), modelKey: 'anthropic/claude-haiku-4-5' },
     ]);
     expect(env.db.prepare('SELECT cwd FROM projects WHERE project_key = ?').get(NO_PROJECT_KEY)).toEqual({ cwd: null });
-    expect(totals().cost).toBeCloseTo(0.07, 10);
+    expect(totals().cost).toBeCloseTo(0.15, 10);
     expect(fileRow(env.ledgerPath)).toMatchObject({ parse_errors: 0, missing: 0 });
   });
 

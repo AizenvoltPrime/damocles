@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Check, CircleAlert, LoaderCircle, Lock, MessageSquare, MessageSquareCode, Palette, Pencil, Plus, Tag, Trash2, X } from 'lucide-vue-next';
+import { Check, CircleAlert, Ellipsis, LoaderCircle, Lock, MessageSquare, MessageSquareCode, Palette, Pencil, Plus, Tag, Trash2, X } from 'lucide-vue-next';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,10 +23,14 @@ const props = defineProps<{
   opensHere?: boolean;
   // a design chat listed under its parent's row: one line, joined to the parent by a tree line
   nested?: ChatNesting | undefined;
+  // the row's menu is open, so its hover actions stay shown
+  menuOpen?: boolean;
 }>();
 const emit = defineEmits<{
   select: [];
   menu: [event: MouseEvent];
+  // a design chat row's Actions button, which the menu hangs from
+  actions: [button: HTMLElement];
   rename: [];
   tag: [];
   delete: [];
@@ -41,7 +45,7 @@ const ROW_ACTION = 'size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-border2) 
 
 const title = computed(() => props.chat.title || t('chats.newChat'));
 // The hover actions take the status dot's place, so the dot hides only when there are actions to show.
-const offersActions = computed(() => (['rename', 'tag', 'delete'] as const).some((action) => chatOffers(props.chat, action)));
+const offersActions = computed(() => props.chat.design !== undefined || (['rename', 'tag', 'delete'] as const).some((action) => chatOffers(props.chat, action)));
 const model = computed(() => (props.chat.model ? modelLabel(props.chat.model) : undefined));
 const DESIGN_DOT = { running: 'd-pulsing bg-(--d-design-fill)', waiting: 'bg-(--d-warning-fill)', finished: 'bg-(--d-success-fill)' } as const;
 // A superseded design chat is read-only, so it has no state to show: its lock says so instead.
@@ -354,12 +358,14 @@ function onRenameKeydown(event: KeyboardEvent): void {
       data-testid="chat-design-dot"
       :data-state="designDot"
       class="me-1 size-1.5 shrink-0 rounded-full transition-colors duration-300 ease-out"
-      :class="[DESIGN_DOT[designDot], offersActions ? 'group-hover/row:hidden' : '']"
+      :class="[DESIGN_DOT[designDot], menuOpen ? 'hidden' : offersActions ? 'group-hover/row:hidden' : '']"
     />
-    <!-- Mouse shortcuts; keyboard users reach the same actions through the context menu, F2 and Delete. -->
+    <!-- Mouse shortcuts, out of the Tab order and hidden, since an option's children are presentational; keyboard and screen
+         reader users reach the same actions through the context menu, F2 and Delete. -->
     <span
       aria-hidden="true"
-      class="hidden shrink-0 d-actions-in items-center gap-px group-hover/row:flex"
+      class="shrink-0 d-actions-in items-center gap-px"
+      :class="menuOpen ? 'flex' : 'hidden group-hover/row:flex'"
     >
       <Button
         v-if="chatOffers(chat, 'rename')"
@@ -372,7 +378,10 @@ function onRenameKeydown(event: KeyboardEvent): void {
         :title="t('chats.rename')"
         @click.stop="emit('rename')"
       >
-        <Pencil class="size-3" />
+        <Pencil
+          aria-hidden="true"
+          class="size-3"
+        />
       </Button>
       <Button
         v-if="chatOffers(chat, 'tag')"
@@ -385,7 +394,10 @@ function onRenameKeydown(event: KeyboardEvent): void {
         :title="chat.tag ? t('chats.changeTag') : t('chats.tag')"
         @click.stop="emit('tag')"
       >
-        <Tag class="size-3" />
+        <Tag
+          aria-hidden="true"
+          class="size-3"
+        />
       </Button>
       <Button
         v-if="chatOffers(chat, 'delete')"
@@ -398,7 +410,28 @@ function onRenameKeydown(event: KeyboardEvent): void {
         :title="t('chats.delete')"
         @click.stop="emit('delete')"
       >
-        <Trash2 class="size-3" />
+        <Trash2
+          aria-hidden="true"
+          class="size-3"
+        />
+      </Button>
+      <Button
+        v-if="chat.design !== undefined"
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        tabindex="-1"
+        data-testid="chat-action-menu"
+        :class="[ROW_ACTION, menuOpen && 'bg-(--d-border2) text-(--d-accent)']"
+        :title="t('chats.more')"
+        aria-haspopup="menu"
+        :aria-expanded="menuOpen === true"
+        @click.stop="emit('actions', $event.currentTarget as HTMLElement)"
+      >
+        <Ellipsis
+          aria-hidden="true"
+          class="size-3"
+        />
       </Button>
     </span>
     <!-- In its own slot past the hover actions, so it never moves; it reveals by opacity and scale only. A mouse shortcut like

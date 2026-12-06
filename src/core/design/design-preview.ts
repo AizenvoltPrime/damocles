@@ -4,12 +4,13 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { parseHTML } from 'linkedom';
 import { parse as parseYaml } from 'yaml';
-import type { DesignBreakpoint, DesignPreviewAnswer, DesignPreviewFile, DesignPreviewInfo, JourneyViewport } from '../../shared/types/design';
+import type { DesignBreakpoint, DesignFidelity, DesignPreviewAnswer, DesignPreviewFile, DesignPreviewInfo, JourneyViewport } from '../../shared/types/design';
 import { log } from '../logger';
 import { MAX_PROBE_WIDTHS, MAX_RENDER_WIDTH, MIN_RENDER_WIDTH } from '../../shared/design-render';
 import { DESIGN_NAME, designStateTokens } from '../../shared/design-paths';
 import type { CheckedWidth } from './design-check';
-import { readServedDesignFile, readDesignFile } from './design-file-read';
+import { MAX_SERVED_FILE_BYTES, readFolderFile, type FolderFileRead } from '../page-folders';
+import { readManifest } from './design-files';
 import { DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES, MAX_SCREEN_BYTES } from './design-paths';
 import { readInventory } from './inventory';
 
@@ -48,7 +49,7 @@ export function viewportPresetNames(breakpoints: readonly DesignBreakpoint[]): s
 
 /** design.md's `viewports`, each a preset name or a width; undefined when the frontmatter is missing or does not parse. */
 async function viewportsOf(folder: string): Promise<Record<string, unknown> | undefined> {
-  const doc = await readDesignFile(folder, DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES);
+  const doc = await readFolderFile(folder, DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES);
   if (doc.kind !== 'file') return undefined;
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(doc.bytes.toString('utf8'));
   if (!match) return undefined;
@@ -130,7 +131,7 @@ export async function designPreviewInfo(folder: string, relPath: string): Promis
 
 /** `design.info`'s answer for screen `relPath` of design folder `folder`: the facts, missing, or nothing for a refused file. */
 export async function designPreviewAnswer(folder: string, relPath: string): Promise<DesignPreviewAnswer> {
-  const [file, widths] = await Promise.all([readDesignFile(folder, relPath, MAX_SCREEN_BYTES), designViewports(folder)]);
+  const [file, widths] = await Promise.all([readFolderFile(folder, relPath, MAX_SCREEN_BYTES), designViewports(folder)]);
   if (file.kind === 'missing') return { missing: true };
   if (file.kind !== 'file') return undefined;
   return {
@@ -173,6 +174,23 @@ export function journeyViewportsOf(viewports: DesignViewports): JourneyViewport[
   const widths = viewports.journey.length > 0 ? [...viewports.journey] : [...new Set([BASE_WIDTH, viewports.primary])];
   const nameOf = (width: number): string | null => (width === BASE_WIDTH ? 'base' : viewports.breakpoints.find((breakpoint) => breakpoint.width === width)?.name ?? null);
   return widths.sort((a, b) => a - b).slice(0, MAX_PROBE_WIDTHS).map((width) => ({ breakpoint: nameOf(width), width }));
+}
+
+/** The fidelity the design is served with: the manifest's, or null (served as static) when the manifest cannot be read. */
+async function servedFidelity(folder: string, designId: string): Promise<DesignFidelity | null> {
+  try {
+    return (await readManifest(folder, designId)).fidelity;
+  } catch (err) {
+    log('[DesignPreview] the manifest of design %s cannot be read, so it is served as static: %O', designId, err);
+    return null;
+  }
+}
+
+/** A design file as a server sends it: its bytes, and the fidelity read now, so a changed decision applies at once (PD-30). */
+export async function readServedDesignFile(folder: string, designId: string, relPath: string): Promise<Exclude<FolderFileRead, { kind: 'file' }> | { readonly kind: 'file'; readonly bytes: Buffer; readonly fidelity: DesignFidelity | null }> {
+  const file = await readFolderFile(folder, relPath, MAX_SERVED_FILE_BYTES);
+  if (file.kind !== 'file') return file;
+  return { kind: 'file', bytes: file.bytes, fidelity: await servedFidelity(folder, designId) };
 }
 
 /** A file of design folder `folder` for the preview, with the fidelity it is served with; undefined when missing or outside. */

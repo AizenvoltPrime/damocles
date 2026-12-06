@@ -28,7 +28,7 @@ export interface ErrorPageStrings {
 
 // The English source each host translates (desktop main's t, VS Code's l10n.t); no page shows it untranslated.
 export const ERROR_PAGE_STRINGS: ErrorPageStrings = {
-  title: 'Session failed to restore',
+  title: 'Chat failed to restore',
   detail: 'Close this tab and open a new Damocles panel.',
 };
 

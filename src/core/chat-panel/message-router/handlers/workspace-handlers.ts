@@ -126,13 +126,13 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       const sessionId = ctx.session.persistenceSessionId;
       const filePath = sessionId ? await resolveSessionFilePath(ctx.folder.fsPath, sessionId) : null;
       if (!filePath) {
-        void platform.notifications.info(l("No active session to view"));
+        void platform.notifications.info(l("No active chat to view"));
         return;
       }
       try {
         await platform.editor.openFile(filePath, { editor: "text", preview: false, panelId: ctx.panelId });
       } catch (err) {
-        void platform.notifications.warn(l("Could not open the session log: {0}", errorTextOf(err)));
+        void platform.notifications.warn(l("Could not open the chat log: {0}", errorTextOf(err)));
       }
     },
 
@@ -142,7 +142,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       if (hasPathTraversal(msg.agentId)) throw new Error("Invalid agent id");
       try {
         const sessionId = ctx.session.persistenceSessionId;
-        if (!sessionId) throw new LocalizedError(l("No active session"));
+        if (!sessionId) throw new LocalizedError(l("No active chat"));
         const filePath = await findAgentFile(subagentsDir(piSessionDirOf(ctx.folder.fsPath, sessionId), sessionId), msg.agentId);
         if (!filePath) {
           void platform.notifications.info(
@@ -159,7 +159,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
     openSessionPlan: async (_msg, ctx) => {
       const sessionId = ctx.session.persistenceSessionId;
       if (!sessionId) {
-        void platform.notifications.info(l("No active session"));
+        void platform.notifications.info(l("No active chat"));
         return;
       }
 
@@ -168,7 +168,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       const planPath = (await findSessionPlanFiles(sessionId))[0] ?? null;
 
       if (!planPath) {
-        void platform.notifications.info(l("No plan exists for this session"));
+        void platform.notifications.info(l("No plan exists for this chat"));
         return;
       }
 
@@ -177,7 +177,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
         postMessage(ctx.reply, { type: "showPlanContent", content, filePath: planPath });
       } catch (err) {
         log("[MessageRouter] Error reading plan file:", err);
-        void platform.notifications.info(l("No plan exists for this session"));
+        void platform.notifications.info(l("No plan exists for this chat"));
       }
     },
 
@@ -233,7 +233,7 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       if (msg.type !== "bindPlanToSession") return;
       const sessionId = ctx.session.persistenceSessionId;
       if (!sessionId) {
-        void platform.notifications.info(l("No active session"));
+        void platform.notifications.info(l("No active chat"));
         return;
       }
 

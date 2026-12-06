@@ -3,7 +3,7 @@ import { parsePatch } from 'diff';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { PendingPromptOwner, PromptOwner } from '../../shared/types/permissions';
 import { TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_WRITE, isShellTool } from '../../shared/tool-names';
-import type { PendingPrompt, RaisedPrompt } from './session-state';
+import type { PendingPrompt, RaisedPrompt, RaisedRequest } from './session-state';
 import { AGENT_NAME_MAX_CHARS, agentLabel } from './extension-ui-context';
 import { oneLine } from './untrusted-text';
 import { resolveToCwd } from './tools/search-tools';
@@ -102,7 +102,7 @@ const asked = (text: string): LocalizedText | undefined => {
 };
 
 /** One line naming what the prompt asks, or undefined when it names nothing (a plan, an untitled form). */
-function summaryOf(request: ExtensionToWebviewMessage, cwd: string): LocalizedText | undefined {
+function summaryOf(request: RaisedRequest, cwd: string): LocalizedText | undefined {
   switch (request.type) {
     case 'requestPermission':
       return approvalSummary(request, cwd);
@@ -134,13 +134,17 @@ function summaryOf(request: ExtensionToWebviewMessage, cwd: string): LocalizedTe
       const name = oneLine(request.preview.about.name, PROMPT_SUMMARY_MAX_CHARS);
       return name === undefined ? l('install a theme') : l('install the theme {0}', name);
     }
+    case 'artifactAccessRequest': {
+      const title = oneLine(request.title, PROMPT_SUMMARY_MAX_CHARS) ?? '';
+      return request.access.kind === 'tool' ? l('let the artifact {0} use the tool {1}', title, oneLine(request.access.name, PROMPT_SUMMARY_MAX_CHARS) ?? '') : l('let the artifact {0} ask the model', title);
+    }
     default:
       return undefined;
   }
 }
 
 /** A host dialog carries its own attribution; a permission prompt states its owner; an MCP elicitation names no agent. */
-function ownerOf(request: ExtensionToWebviewMessage): PromptOwner {
+function ownerOf(request: RaisedRequest): PromptOwner {
   if (request.type === 'extensionUiRequest') {
     const agentName = request.agentName !== undefined ? agentLabel(request.agentName) : undefined;
     if (request.teamId !== undefined && request.agentId !== undefined) return { kind: 'team', teamId: request.teamId, agentId: request.agentId, ...(agentName ? { agentName } : {}) };
@@ -155,7 +159,7 @@ export function pendingPromptOwners(raised: readonly RaisedPrompt[]): PendingPro
 }
 
 /** The prompt's summary, or none when building it throws: a display-only summary must never break the state publisher. */
-function guardedSummaryOf(id: string, request: ExtensionToWebviewMessage, cwd: string): LocalizedText | undefined {
+function guardedSummaryOf(id: string, request: RaisedRequest, cwd: string): LocalizedText | undefined {
   try {
     return summaryOf(request, cwd);
   } catch (err) {
@@ -172,7 +176,7 @@ function guardedSummaryOf(id: string, request: ExtensionToWebviewMessage, cwd: s
  * and its entry is dropped on the first call it is no longer raised in.
  */
 export function pendingPromptDescriber(cwd: string): (raised: readonly RaisedPrompt[]) => PendingPrompt[] {
-  const summaries = new Map<string, { readonly request: ExtensionToWebviewMessage; readonly summary: LocalizedText | undefined }>();
+  const summaries = new Map<string, { readonly request: RaisedRequest; readonly summary: LocalizedText | undefined }>();
   return (raised) => {
     const live = new Set(raised.map((prompt) => prompt.id));
     for (const id of summaries.keys()) if (!live.has(id)) summaries.delete(id);

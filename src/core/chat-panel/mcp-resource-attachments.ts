@@ -9,7 +9,8 @@ import type { McpUserResourcePort } from '../pi-session/mcp/tool-source';
 import { base64ByteLength } from '../pi-session/mcp/content';
 import { isMcpAppResource, type ServerItem } from '../pi-session/tools/mcp-resource-tools';
 import { oneLine } from '../pi-session/untrusted-text';
-import { formatAttachmentBlock, formatMcpResourceAttachmentBlock } from '../terminal-attachment';
+import { formatArtifactAttachmentBlock, formatAttachmentBlock, formatMcpResourceAttachmentBlock } from '../terminal-attachment';
+import type { ArtifactAttachmentRead } from '../artifacts';
 import { heldChars, MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, type TakenAttachment } from './terminal-attachment-manager';
 import { McpResourceServerGoneError } from '../pi-session/mcp/resource-errors';
 import { l, verbatim } from '../l10n';
@@ -196,7 +197,8 @@ function whenAborted(signal: AbortSignal): Promise<'stopped'> {
 }
 
 /**
- * Builds every taken attachment's block, reading each MCP resource now (D12). A failed read, a server other than the one
+ * Builds every taken attachment's block, reading each MCP resource and artifact now (D12); an artifact the chat can no longer
+ * open refuses the whole message. A failed read, a server other than the one
  * it was attached from, a deny rule that covers a resource, an MCP App, binary content, an image `classifyInlineImage` refuses, text past
  * MAX_PENDING_TERMINAL_ATTACHMENT_CHARS with the other attachments, or images past MAX_IMAGES_PER_MESSAGE with the
  * `typedImages` refuses the whole message. An image goes as the type its bytes carry. An abort of `signal` ends the
@@ -206,6 +208,7 @@ export async function attachmentContent(
   attached: readonly TakenAttachment[],
   typedImages: number,
   resources: () => Promise<{ port: McpUserResourcePort | null; filter: McpResourceRuleFilter }>,
+  artifacts: (artifactId: string) => Promise<ArtifactAttachmentRead | undefined>,
   signal: AbortSignal,
 ): Promise<AttachmentContent> {
   const resourceAttachments = attached.flatMap(({ attachment }) => (attachment.kind === 'mcpResource' ? [attachment] : []));
@@ -225,6 +228,13 @@ export async function attachmentContent(
   const images: ImageBlock[] = [];
   let chars = 0;
   for (const { attachment } of attached) {
+    if (attachment.kind === 'artifact') {
+      const read = await artifacts(attachment.artifactId);
+      if (signal.aborted) return { ok: false, stopped: true };
+      if (!read) return { ok: false, reason: l('The artifact {0} is gone, or this chat may not open it.', attachment.title) };
+      blocks.push(formatArtifactAttachmentBlock({ ...attachment, title: read.title }, read));
+      continue;
+    }
     if (attachment.kind !== 'mcpResource') {
       chars += heldChars(attachment);
       blocks.push(formatAttachmentBlock(attachment));

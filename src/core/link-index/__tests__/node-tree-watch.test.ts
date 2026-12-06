@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import * as path from 'node:path';
 import type { TreeChanges } from '../../../platform/tree-watcher';
-import { watchInotifyTree, watchRecursive } from '../node-tree-watch';
+import { nodeTreeWatchers, watchInotifyTree, watchRecursive } from '../node-tree-watch';
 
 type Listener = (eventType: string, filename: string | null | undefined) => void;
 
 /** Each fs.watch the code under test opened: its folder, listener, and whether it was closed and unref'd. */
-const opened = vi.hoisted(() => [] as Array<{ folder: string; listener: Listener; closed: boolean; unrefed: boolean }>);
+const opened = vi.hoisted(() => [] as Array<{ folder: string; recursive: boolean; listener: Listener; closed: boolean; unrefed: boolean }>);
 /** The error the next fs.watch throws. */
 const refusing = vi.hoisted(() => ({ code: undefined as string | undefined }));
 /** What /proc answers: a Linux system whose root is ext4, outside WSL. */
@@ -34,7 +34,8 @@ vi.mock('node:fs', async (importOriginal) => {
         throw Object.assign(new Error(code), { code });
       }
       const listener = (maybeListener ?? optionsOrListener) as Listener;
-      const record = { folder, listener, closed: false, unrefed: false };
+      const recursive = typeof optionsOrListener === 'object' && optionsOrListener !== null && (optionsOrListener as { recursive?: boolean }).recursive === true;
+      const record = { folder, recursive, listener, closed: false, unrefed: false };
       opened.push(record);
       return Object.assign(new EventEmitter(), {
         close: () => {
@@ -85,6 +86,37 @@ describe('watchInotifyTree', () => {
     watch.dispose();
   });
 
+  it('takes the credential folders\' watches from a pool of their own, an eighth of the limit, which leaves the project trees theirs', async () => {
+    proc.watches = '32\n';
+    const enterAll = (watch: ReturnType<typeof watchInotifyTree>, root: string, count: number): void => {
+      for (let k = 1; k < count; k++) watch.enter!(path.join(root, `f${k}`));
+    };
+    const credentialRoot = path.resolve('/profile');
+    const credentials = recorded();
+    const profile = watchInotifyTree(credentialRoot, credentials, () => undefined, 'credentials');
+    await profile.ready;
+    enterAll(profile, credentialRoot, 4);
+    expect(credentials.calls).toEqual([]);
+    profile.enter!(path.join(credentialRoot, 'f4'));
+    expect(credentials.calls).toEqual(['unwatchable']);
+    // the project trees still have three eighths: a quarter for one, the rest for another
+    const [first, second] = [recorded(), recorded()];
+    const one = watchInotifyTree(path.resolve('/one'), first, () => undefined);
+    const two = watchInotifyTree(path.resolve('/two'), second, () => undefined);
+    await Promise.all([one.ready, two.ready]);
+    enterAll(one, path.resolve('/one'), 8);
+    enterAll(two, path.resolve('/two'), 4);
+    expect([first.calls, second.calls]).toEqual([[], []]);
+    const credentialsAgain = recorded();
+    const again = watchInotifyTree(credentialRoot, credentialsAgain, () => undefined, 'credentials');
+    await again.ready;
+    enterAll(again, credentialRoot, 4);
+    expect(credentialsAgain.calls).toEqual([]);
+    two.enter!(path.resolve('/two/f4'));
+    expect(second.calls).toEqual(['unwatchable']);
+    for (const watch of [profile, one, two, again]) watch.dispose();
+  });
+
   it('goes unwatchable where a mount below the root is one inotify misses changes on', async () => {
     const root = path.resolve('/watched');
     for (const [type, source] of [['9p', 'drvfs'], ['nfs4', 'server:/x']] as const) {
@@ -117,6 +149,51 @@ describe('watchInotifyTree', () => {
     watch.enter!(path.join(root, 'e'));
     expect(changes.calls.at(-1)).toBe('unwatchable');
     expect(opened.every((record) => record.closed)).toBe(true);
+    watch.dispose();
+  });
+});
+
+// macOS cannot be run here: the plan of watches each platform opens is checked with the platform given
+describe('the watches of a tree whose consumer enters only the folders it needs', () => {
+  beforeEach(() => {
+    proc.mountinfo = ROOT_MOUNT;
+    proc.watches = '';
+    opened.length = 0;
+  });
+  const root = path.resolve('/home/u');
+
+  it.each(['darwin', 'win32'] as const)('watch on %s the root\'s own entries, and each folder entered directly in it with what lies below', (platform) => {
+    const changes = recorded();
+    const watch = nodeTreeWatchers(() => undefined, platform).watchTree(root, changes, 'credentials', true);
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false]]);
+    const held = path.join(root, 'auth.json.d');
+    for (const folder of [root, held, path.join(held, 'deep'), held]) watch.enter!(folder);
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false], [held, true]]);
+    opened[0]!.listener('change', '.npmrc');
+    opened[1]!.listener('rename', path.join('deep', 'part'));
+    opened[1]!.listener('change', null);
+    expect(changes.calls).toEqual([`changed ${path.join(root, '.npmrc')} false`, `changed ${path.join(held, 'deep', 'part')} true`, `changed ${held} true`]);
+    // a folder renamed or removed in the root loses its watch, which the consumer's walk of it opens anew
+    opened[0]!.listener('rename', 'auth.json.d');
+    expect(opened[1]!.closed).toBe(true);
+    expect(changes.calls.at(-1)).toBe(`changed ${held} true`);
+    watch.enter!(held);
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false], [held, true], [held, true]]);
+    watch.dispose();
+    expect(opened.every((record) => record.closed)).toBe(true);
+  });
+
+  it.each(['darwin', 'win32'] as const)('watch on %s a whole tree with one recursive watch', (platform) => {
+    const watch = nodeTreeWatchers(() => undefined, platform).watchTree(root, recorded(), 'credentials');
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, true]]);
+    watch.dispose();
+  });
+
+  it('watches on Linux each folder entered, whichever the tree', async () => {
+    const watch = nodeTreeWatchers(() => undefined, 'linux').watchTree(root, recorded(), 'credentials', true);
+    await watch.ready;
+    watch.enter!(path.join(root, 'auth.json.d'));
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false], [path.join(root, 'auth.json.d'), false]]);
     watch.dispose();
   });
 });

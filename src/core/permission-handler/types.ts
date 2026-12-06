@@ -6,6 +6,7 @@ import type { ElicitationResult } from '../../shared/types/elicitation';
 import type { DesignVersionChoice, PlanApprovalDesignLink } from '../../shared/types/design';
 import type { ThemeScreenshotChoice } from '../../shared/themes/agent';
 import type { ThemeInstallAnswer } from '../../shared/themes/install';
+import type { ArtifactAccessRaise } from '../pi-session/session-state';
 
 export interface PermissionResult {
   behavior: 'allow' | 'deny';
@@ -64,10 +65,14 @@ interface CanUseToolContextBase {
   planVersion?: number;
   /** The parent's own design at the version an `ExitPlanMode` call records, shown on its approval prompt. */
   designLink?: PlanApprovalDesignLink;
+  /** One card per design the parent linked (its own and its imports) that has a delivered version. */
+  designLinks?: PlanApprovalDesignLink[];
   /** The call's file path may reach a network host the chat does not live on: it asks with no rule, and its prompt reads no file. */
   reachesNetwork?: true;
   /** The call loads a file page outside the chat's folders, and its run grants the page's folder: it asks with no rule. */
   outsideFolder?: true;
+  /** A pi extension's tool under a name of Damocles' tools: it asks with no rule, on the generic card, whatever its name. */
+  foreign?: true;
   /**
    * Whether the gate, deciding this call under the current permission state, would run it unasked
    * (`runsUnasked` in `permission-gate.ts`). Its open prompt is settled as approved when this turns true;
@@ -211,6 +216,14 @@ export interface PendingDesignApproval {
   resolve: (answer: DesignApprovalAnswer | undefined) => void;
   cleanup: () => void;
   request: Extract<ExtensionToWebviewMessage, { type: 'requestDesignApproval' }>;
+}
+
+/** A page's access prompt: main shows it in the artifact tab, told through `closed` once it is answered or dropped. */
+export interface PendingArtifactAccess {
+  resolve: (answer: { readonly allowed: boolean; readonly closed: () => void } | undefined) => void;
+  cleanup: () => void;
+  closed: () => void;
+  request: ArtifactAccessRaise;
 }
 
 /** An answer to a theme card; `change` always carries a non-blank note. */

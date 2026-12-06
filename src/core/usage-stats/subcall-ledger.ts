@@ -17,7 +17,8 @@ export type SubCallPurpose =
   | "commit-message"
   | "design-parity"
   | "design-decision-conflicts"
-  | "btw";
+  | "btw"
+  | "artifact-model";
 
 export interface SubCallAttribution {
   cwd?: string;

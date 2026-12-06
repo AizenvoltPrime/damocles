@@ -905,7 +905,7 @@ export class McpClientManager implements McpToolSource {
     if (!descriptor) throw new Error(`Unknown MCP tool "${piName}"`);
     if (!this.serverManager) throw new Error('MCP client is not initialized');
     const servesExpected = (d: McpToolDescriptor | undefined): boolean =>
-      d !== undefined && (opts.expectedServerId === undefined || d.serverId === opts.expectedServerId);
+      d !== undefined && (opts.expectedServerId === undefined || d.serverId === opts.expectedServerId) && (opts.requireReadOnly !== true || d.readOnly);
     if (!servesExpected(descriptor)) throw new Error(`MCP tool "${piName}" is no longer available`);
 
     await this.ensureConnected(descriptor.serverName);

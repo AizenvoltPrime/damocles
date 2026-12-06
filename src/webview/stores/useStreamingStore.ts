@@ -563,6 +563,11 @@ export const useStreamingStore = defineStore("streaming", () => {
     });
   }
 
+  /** Whether a message with this SDK id is shown or queued to be. */
+  function hasMessage(sdkMessageId: string): boolean {
+    return messages.value.some((m) => m.sdkMessageId === sdkMessageId) || replayQueue.some((m) => m.sdkMessageId === sdkMessageId);
+  }
+
   function flushReplayQueue(): void {
     if (replayFrame !== null) {
       cancelAnimationFrame(replayFrame);
@@ -771,6 +776,7 @@ export const useStreamingStore = defineStore("streaming", () => {
     addMessage,
     queueReplayMessage,
     flushReplayQueue,
+    hasMessage,
     truncateFromSdkMessageId,
     removeMessageByCorrelationId,
     removeAssistantMessage,

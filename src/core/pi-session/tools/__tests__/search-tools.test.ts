@@ -13,7 +13,7 @@ import { BATCH_COMMAND_LINE, commandLineCost, walkedRgRuns } from '../../../sear
 import { processLauncher } from '../../../process-launcher';
 import { serverDirIn } from '../../../server-folder';
 import { PermissionHandler } from '../../../permission-handler';
-import { createFakePlatform } from '../../../../__mocks__/fake-platform';
+import { createFakePlatform, installFakePlatform } from '../../../../__mocks__/fake-platform';
 import { getPiCodingAgent, initPiLoader } from '../../pi-loader';
 
 // 8 logical CPUs, so walked Grep keeps 4 rg runs live on any machine.
@@ -272,7 +272,8 @@ describe('grep', () => {
       filesRead.length = 0;
       expect(await run(createGrepTool(pi, root, resolveRg, noReadRules, noHosts), { pattern: 'needle 3', path: 'pkg/window.txt', context: 1 }))
         .toBe('window.txt-2- x\nwindow.txt:3: needle 3\nwindow.txt-4- y');
-      expect(filesRead).toEqual([]);
+      // Linux's mount table places the credential entries before any is read
+      expect(filesRead.filter((file) => file !== '/proc/self/mountinfo')).toEqual([]);
     });
 
     it('shows a match inside the last allowed match\'s trailing context as context, and only a later match sets the notice', async () => {
@@ -861,6 +862,24 @@ describe('credential files under a search root', () => {
       expect(await run(createGrepTool(pi, root, resolveRg, coversLink, noHosts), { pattern: 'sk-hidden-word', path: 'creds' })).toBe('open.txt:1: sk-hidden-word in the open');
       expect(await run(createGrepTool(pi, root, resolveRg, coversLink, noHosts), { pattern: 'sk-hidden-word', path: 'creds/linked.json' })).toBe('No matches found');
     } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  // off Windows a file's other names are read from the tables of the credential folders, which a watch never ready keeps unread
+  it.skipIf(process.platform === 'win32')('leaves out a file with another name while a credential folder on its drive is read, and says so', async () => {
+    const folder = join(root, 'pnpm-like');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'store.js'), 'sk-hidden-word in a package\n');
+    linkSync(join(folder, 'store.js'), join(folder, 'linked.js'));
+    installFakePlatform({ treeWatchers: { watchTree: () => ({ ready: new Promise(() => undefined), dispose: () => undefined }) } });
+    try {
+      const grep = createGrepTool(pi, root, resolveRg, noReadRules, noHosts);
+      const notice = 'Some files with another name (a hard link) were left out because Damocles cannot tell yet whether they share their content with a file that holds the user\'s sign-ins';
+      expect(await run(grep, { pattern: 'sk-hidden-word', path: 'pnpm-like' })).toBe(`No matches found\n\n[${notice}]`);
+      expect(await run(grep, { pattern: 'sk-hidden-word', path: 'pnpm-like/linked.js' })).toBe(`No matches found\n\n[${notice}]`);
+    } finally {
+      installFakePlatform();
       rmSync(folder, { recursive: true, force: true });
     }
   });

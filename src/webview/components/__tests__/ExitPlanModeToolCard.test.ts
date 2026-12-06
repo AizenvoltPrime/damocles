@@ -86,25 +86,25 @@ describe('the design version an approval recorded', () => {
   });
 
   it('reads "approved · against design vN" on an approved plan, from the stamp a live result and a reload both carry', () => {
-    expect(stamped('completed', { designId: 'contacts-1a2b3c4d', version: 1 }).get('[data-testid="plan-card-design-version"]').text()).toBe('approved · against design v1');
+    expect(stamped('completed', { 'parent-1.design': 1 }).get('[data-testid="plan-card-design-version"]').text()).toBe('approved · against design v1');
   });
 
   it('names no design version on a plan that was sent back or exited, though core stamps every outcome', () => {
     for (const status of ['denied', 'abandoned', 'awaiting_approval'] as const) {
-      expect(stamped(status, { designId: 'contacts-1a2b3c4d', version: 1 }).find('[data-testid="plan-card-design-version"]').exists()).toBe(false);
+      expect(stamped(status, { 'parent-1.design': 1 }).find('[data-testid="plan-card-design-version"]').exists()).toBe(false);
     }
   });
 
   it('names none on a call that showed no plan ("Not in plan mode; proceeding."), which core does not count as an approval', () => {
     const card = mount(ExitPlanModeToolCard, {
-      props: { toolCall: { id: 'p1', name: TOOL_EXIT_PLAN_MODE, input: {}, status: 'completed', metadata: { planVersion: null, [DESIGN_VERSION_DETAIL_KEY]: { designId: 'contacts-1a2b3c4d', version: 1 } } } },
+      props: { toolCall: { id: 'p1', name: TOOL_EXIT_PLAN_MODE, input: {}, status: 'completed', metadata: { planVersion: null, [DESIGN_VERSION_DETAIL_KEY]: { 'parent-1.design': 1 } } } },
       global: { plugins: [i18n] },
     });
 
     expect(card.find('[data-testid="plan-card-design-version"]').exists()).toBe(false);
   });
 
-  it.each([null, undefined, { designId: 'x', version: 0 }, { designId: 'x' }, 'v1'])('names none for a stamp of %j', (stamp) => {
+  it.each([null, undefined, {}, { 'parent-1.design': null }, { 'parent-1.design': 0 }, { 'parent-1.design': 1.5 }, { designId: 'parent-1.design', version: 1 }, { 'contacts-1a2b3c4d': 1 }, { 'a.design': 1, 'b.design': 2 }, 'v1'])('names none for a stamp of %j', (stamp) => {
     expect(stamped('completed', stamp).find('[data-testid="plan-card-design-version"]').exists()).toBe(false);
   });
 });

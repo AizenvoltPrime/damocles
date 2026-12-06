@@ -397,7 +397,8 @@ export function buildDaemon(deps: DaemonDeps): Daemon {
       // clients leave before core stops, so a request in flight ends with its connection, never with a stopping core's error
       await step('ending the connections', () => connections.endAll(removalConnections));
       await step('stopping Damocles Core', () => core.shutdown());
-      await step('writing core\'s state', () => state.flush());
+      // core's channel is closed, so the flush holds every write it asked for; its exit can take until the forced kill
+      await Promise.all([step('writing core\'s state', () => state.flush()), step('waiting for Damocles Core to exit', () => core.reaped())]);
       if (fate === 'release') await step('releasing the terminal hosts', () => hub.release('the daemon is shutting down'));
       else await step('ending the terminals', () => hub.endTerminals(fate === 'remove' ? 'removal' : 'attached'));
       await step('stopping the formatter hosts', () => format.dispose());

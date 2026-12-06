@@ -36,6 +36,9 @@ import { extractMidStreamEntryIds } from './mid-stream';
 import { stoppedOnBranch } from './turn-stopped';
 import { isSteerData } from './steer';
 import { DAMOCLES_STEER_ENTRY } from './constants';
+import { artifactToolMetaOnBranch } from '../../artifacts/artifact-turns';
+import { artifactCheckMessage } from '../../artifacts/artifact-check';
+import { artifactAccessMessage } from '../../artifacts/artifact-access';
 import { designEntryMessage } from '../../design/design-entries';
 import { markupEntriesOnBranch } from '../../design/markup';
 import { referencesOnBranch } from '../../design/references';
@@ -112,7 +115,17 @@ interface ReplayDesign {
   kind: 'design';
   message: NonNullable<ReturnType<typeof designEntryMessage>>;
 }
-type ReplayMessage = ReplayUser | ReplayAssistant | ReplayError | ReplayCompaction | ReplaySteer | ReplayDesign;
+/** An end-of-turn check of artifact pages, replayed at its place in the branch. */
+interface ReplayArtifactCheck {
+  kind: 'artifactCheck';
+  message: NonNullable<ReturnType<typeof artifactCheckMessage>>;
+}
+/** An answer to a page's access prompt, replayed at its place in the branch. */
+interface ReplayArtifactAccess {
+  kind: 'artifactAccess';
+  message: NonNullable<ReturnType<typeof artifactAccessMessage>>;
+}
+type ReplayMessage = ReplayUser | ReplayAssistant | ReplayError | ReplayCompaction | ReplaySteer | ReplayDesign | ReplayArtifactCheck | ReplayArtifactAccess;
 
 /** A failed call's replay: the live card's account and the provider's text, else the live error card's text. */
 function replayedFailure(message: { provider?: unknown; model?: unknown } | undefined, text: string): ReplayError {
@@ -205,6 +218,7 @@ export function reconstructMessages(
   const references = referencesOnBranch(branch);
   const stopped = stoppedOnBranch(branch);
   const omitted = omittedEntryIds(branch);
+  const artifactTools = artifactToolMetaOnBranch(branch);
   const isPrompt = promptTest(branch);
   let promptCount = 0;
   const toolResults = new Map<string, PiToolResult>();
@@ -243,6 +257,16 @@ export function reconstructMessages(
         timestamp: typeof c.timestamp === 'string' ? Date.parse(c.timestamp) : 0,
         entryId: entry.id,
       });
+      continue;
+    }
+    const check = artifactCheckMessage(entry, true);
+    if (check) {
+      messages.push({ kind: 'artifactCheck', message: check });
+      continue;
+    }
+    const access = artifactAccessMessage(entry, true);
+    if (access) {
+      messages.push({ kind: 'artifactAccess', message: access });
       continue;
     }
     if (entry.type === 'custom' && entry.customType === DAMOCLES_STEER_ENTRY) {
@@ -370,6 +394,9 @@ export function reconstructMessages(
           tool.isError = result.isError;
           if (result.imageCount !== undefined) tool.imageCount = result.imageCount;
           if (result.details) tool.metadata = normalizeToolDetails(result.details);
+          // A live card got it as toolMetadata; the turn's entry carries it after a reload.
+          const artifact = artifactTools.get(b.id);
+          if (artifact) tool.metadata = { ...tool.metadata, artifact };
           if (result.durationMs !== undefined) tool.durationMs = result.durationMs;
         }
         tools.push(tool);
@@ -695,7 +722,7 @@ async function postReplayMessages(messages: readonly ReplayMessage[], post: (m: 
         },
         ...(msg.sentAt !== undefined ? { timestamp: msg.sentAt } : {}),
       });
-    } else if (msg.kind === 'design') {
+    } else if (msg.kind === 'design' || msg.kind === 'artifactCheck' || msg.kind === 'artifactAccess') {
       post(msg.message);
     } else if (msg.kind === 'error') {
       post({ type: 'errorReplay', content: msg.content, ...(msg.authFailure ? { authFailure: msg.authFailure } : {}) });

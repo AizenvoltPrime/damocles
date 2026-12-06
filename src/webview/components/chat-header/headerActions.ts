@@ -15,4 +15,5 @@ export type HeaderAction =
   | 'stats'
   | 'settings'
   | 'terminal'
-  | 'reviewChanges';
+  | 'reviewChanges'
+  | 'askForDashboard';

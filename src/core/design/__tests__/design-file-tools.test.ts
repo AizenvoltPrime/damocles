@@ -15,6 +15,7 @@ import { designRuleSetById } from '../rule-set';
 import type { DesignPreviewOpening } from '../session-design';
 import { clearDesigns } from './design-harness';
 import { LocalizedError } from '../../../shared/localized-text';
+import { withFolderWrite } from '../../page-folders/folder-writes';
 
 vi.mock('../../logger', () => ({ log: vi.fn() }));
 
@@ -34,7 +35,7 @@ vi.mock('../design-files', async (importOriginal) => {
   };
 });
 
-const DESIGN = 'files-abcd1234';
+const DESIGN = 'files-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
 type Tool = { name: string; executionMode?: string; execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: { type: string; text: string }[]; details: unknown }> };
@@ -288,6 +289,91 @@ describe('core\'s writes reload the open previews (D100)', () => {
     await expect(refused).rejects.toBeInstanceOf(LocalizedError);
     await expect(refused).rejects.toThrow('ImportAsset downloads a URL only while Web search is on, since this chat could not fetch it otherwise. Turn on Web search in Settings, or import the file from a path.');
     expect(changed).toEqual([]);
+  });
+
+  it('ImportAsset writes nothing through a design folder that leads out of the designs folder', async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-outside-'));
+    fs.writeFileSync(path.join(project, 'logo.png'), 'png');
+    fs.mkdirSync(path.dirname(FOLDER), { recursive: true });
+    fs.symlinkSync(outside, FOLDER, 'junction');
+    try {
+      const { d } = deps({ cwd: project });
+      const importAsset = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ImportAsset')!;
+      await expect(importAsset.execute('asset-5', { path: 'logo.png' })).rejects.toThrow('ImportAsset copied nothing');
+      expect(fs.readdirSync(outside)).toEqual([]);
+    } finally {
+      fs.rmSync(FOLDER, { force: true });
+      fs.rmSync(project, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('ExtractTokens copies no font through a design folder that leads out of the designs folder', async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-outside-'));
+    fs.writeFileSync(path.join(project, 'app.css'), '@font-face { font-family: Brand; src: url(brand.woff2); }\n:root { --space-1: 0.25rem; }\n');
+    fs.writeFileSync(path.join(project, 'brand.woff2'), 'wOF2');
+    fs.mkdirSync(path.dirname(FOLDER), { recursive: true });
+    fs.symlinkSync(outside, FOLDER, 'junction');
+    try {
+      const { d } = deps({ cwd: project });
+      const extract = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ExtractTokens')!;
+      const result = await extract.execute('tokens-2', { files: ['app.css'] });
+      expect(result.content[0]!.text).toContain('Font not copied: app.css: brand.woff2: assets/brand.woff2 does not lie in this design\'s own assets/ in the designs folder');
+      expect(fs.existsSync(path.join(outside, 'assets'))).toBe(false);
+    } finally {
+      fs.rmSync(FOLDER, { force: true });
+      fs.rmSync(project, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("ExtractTokens copies its fonts in the folder's write lane, after the writes queued before it", async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    fs.writeFileSync(path.join(project, 'app.css'), '@font-face { font-family: Brand; src: url(brand.woff2); }\n');
+    fs.writeFileSync(path.join(project, 'brand.woff2'), 'wOF2');
+    fs.mkdirSync(FOLDER, { recursive: true });
+    let release = (): void => undefined;
+    const held = withFolderWrite(FOLDER, () => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      const { d } = deps({ cwd: project });
+      const extract = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ExtractTokens')!;
+      const done = extract.execute('tokens-3', { files: ['app.css'] });
+      const first = await Promise.race([done.then(() => 'written'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 500))]);
+      expect(first).toBe('waiting');
+      expect(fs.existsSync(at('assets', 'brand.woff2'))).toBe(false);
+      release();
+      await done;
+      expect(fs.readFileSync(at('assets', 'brand.woff2'), 'utf8')).toBe('wOF2');
+    } finally {
+      release();
+      await held;
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("ImportAsset writes the design's assets/ in the folder's write lane, after the writes queued before it", async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    fs.writeFileSync(path.join(project, 'logo.png'), 'png');
+    fs.mkdirSync(FOLDER, { recursive: true });
+    let release = (): void => undefined;
+    const held = withFolderWrite(FOLDER, () => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      const { d } = deps({ cwd: project });
+      const importAsset = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ImportAsset')!;
+      const done = importAsset.execute('asset-6', { path: 'logo.png' });
+      const first = await Promise.race([done.then(() => 'written'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 500))]);
+      expect(first).toBe('waiting');
+      expect(fs.existsSync(at('assets', 'logo.png'))).toBe(false);
+      release();
+      await done;
+      expect(fs.readFileSync(at('assets', 'logo.png'), 'utf8')).toBe('png');
+    } finally {
+      release();
+      await held;
+      fs.rmSync(project, { recursive: true, force: true });
+    }
   });
 
   it('ImportAsset takes exactly one source', async () => {

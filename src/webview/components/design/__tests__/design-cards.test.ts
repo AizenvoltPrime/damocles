@@ -4,6 +4,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick } from 'vue';
 import type { WebviewToExtensionMessage } from '@shared/types/messages';
+import type { DamoclesBridge } from '@shared/damocles-bridge';
 import type { DesignChatStateView, DesignCheckSummary, DesignResultView, PlanApprovalDesignLink } from '@shared/types/design';
 import { DESIGN_DECISIONS_DETAIL_KEY } from '@shared/types/design';
 import { TOOL_DESIGN_CHECK, TOOL_DESIGN_SCREENSHOT, TOOL_EXTRACT_TOKENS, TOOL_FINISH_DESIGN, TOOL_INVENTORY, TOOL_LOAD_DESIGN_SKILL, TOOL_RECORD_DECISION, TOOL_START_DESIGN } from '@shared/tool-names';
@@ -88,6 +89,18 @@ describe('the Design finished card', () => {
     expect(card.get('[data-testid="design-result-subtitle"]').text()).toBe('2 screens · 2 decisions · check passed · 1 warning');
     expect(card.get('[data-testid="design-result-decisions"]').text()).toContain('D1 Fidelity · Interactive prototype');
     expect(card.get('[data-testid="design-result-changes"]').text()).toContain('Changed since v1');
+  });
+
+  it('titles an imported version as imported and words its check as the bundle\'s, in the view\'s language', async () => {
+    const card = track(mount(DesignResultCard, { props: { result: { ...RESULT, imported: { file: 'contacts.damocles-design' } }, entryId: 'e1' }, global: { plugins: [i18n] } }));
+
+    expect(card.attributes('data-imported')).toBe('true');
+    expect(card.get('[data-testid="design-result-title"]').text()).toBe('Design imported · v2');
+    expect(card.get('[data-testid="design-result-subtitle"]').text()).toBe('from contacts.damocles-design · 2 screens · 2 decisions · the bundle\'s check passed · 1 warning');
+    i18n.global.locale.value = 'el';
+    await nextTick();
+    expect(card.get('[data-testid="design-result-title"]').text()).toBe('Η σχεδίαση εισήχθη · v2');
+    expect(card.get('[data-testid="design-result-subtitle"]').text()).toBe('από το contacts.damocles-design · 2 οθόνες · 2 αποφάσεις · ο έλεγχος του πακέτου πέρασε · 1 προειδοποίηση');
   });
 
   it('names a warning by its rule and element in the view\'s language, never by the check\'s English message', async () => {
@@ -403,6 +416,44 @@ describe('the design chat header', () => {
     document.querySelectorAll<HTMLElement>('[data-testid="design-file"]')[1]!.click();
     expect(posted.at(-1)).toEqual({ type: 'openDesignFile', designId: DESIGN.designId, file: 'screens/S1.html' });
   });
+
+  describe('Export design…', () => {
+    const exportDesign = vi.fn();
+    beforeEach(() => {
+      exportDesign.mockClear();
+      window.damoclesBridge = { exportDesign } as unknown as DamoclesBridge;
+    });
+    afterEach(() => {
+      delete window.damoclesBridge;
+    });
+    const openFiles = async (wrapper: VueWrapper): Promise<HTMLElement | null> => {
+      const trigger = wrapper.get('[data-testid="design-header-folder"]').element as HTMLElement;
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await nextTick();
+      await nextTick();
+      return document.querySelector<HTMLElement>('[data-testid="design-header-export"]');
+    };
+
+    it('sits in the folder menu once a version is finished, and asks main to export this design', async () => {
+      const item = await openFiles(header({ ...DESIGN, status: 'finished', version: 3 }));
+      expect(item?.getAttribute('role')).toBe('menuitem');
+      expect(item?.textContent?.trim()).toBe('Export design…');
+      item!.click();
+      expect(exportDesign).toHaveBeenCalledExactlyOnceWith(DESIGN.designId);
+    });
+
+    it('stays while the designer edits a finished version', async () => {
+      expect(await openFiles(header({ ...DESIGN, status: 'draft', version: 3 }))).not.toBeNull();
+    });
+
+    it('is absent before the first finished version, and where no desktop app runs the export', async () => {
+      expect(await openFiles(header(DESIGN))).toBeNull();
+      for (const wrapper of mounted.splice(0)) wrapper.unmount();
+      delete window.damoclesBridge;
+      expect(await openFiles(header({ ...DESIGN, status: 'finished', version: 3 }))).toBeNull();
+    });
+  });
 });
 
 describe('the DesignCheck report', () => {
@@ -515,6 +566,34 @@ describe('the design tool cards', () => {
       expect(card.text(), name).toContain(title);
       expect(card.text(), name).toContain(arg);
     }
+  });
+
+  it("shows an artifact import's source and sha256, the hash cut with its full value in the title, and neither for a design's", () => {
+    const sha256 = 'a3f1c2d4e5b6978877665544332211ffeeddccbbaa99887766554433221100ff';
+    const source = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
+    const card = track(mount(DesignToolCard, { props: { toolCall: call('ImportAsset', { asset: 'assets/chart.umd.min.js', bytes: 205_000, source, sha256 }) }, global: { plugins: [i18n] } }));
+    const integrity = card.get('[data-testid="design-asset-integrity"]');
+    expect(integrity.text()).toContain('Source');
+    expect(integrity.text()).toContain(source);
+    const hash = card.get('[data-testid="design-asset-sha256"]');
+    expect(hash.text()).toBe('a3f1c2d4e5b6…');
+    expect(hash.attributes('title')).toBe(sha256);
+    const design = track(mount(DesignToolCard, { props: { toolCall: call('ImportAsset', { asset: 'assets/logo.png', bytes: 5, source: 'img/logo.png' }) }, global: { plugins: [i18n] } }));
+    expect(design.find('[data-testid="design-asset-integrity"]').exists()).toBe(false);
+  });
+
+  it('shows a replayed ImportAsset record with a field of the wrong type as the bare call, and no integrity block without a source', () => {
+    for (const details of [
+      { asset: 'assets/chart.js', bytes: 5, source: 'https://cdn.example.com/chart.js', sha256: 42 },
+      { asset: 'assets/chart.js', bytes: '5' },
+      { asset: 'assets/chart.js', bytes: 5, source: 7 },
+    ]) {
+      const card = track(mount(DesignToolCard, { props: { toolCall: call('ImportAsset', details) }, global: { plugins: [i18n] } }));
+      expect(card.find('[data-testid="design-asset"]').exists(), JSON.stringify(details)).toBe(false);
+    }
+    const sourceless = track(mount(DesignToolCard, { props: { toolCall: call('ImportAsset', { asset: 'assets/chart.js', bytes: 5, sha256: 'a3f1c2d4e5b6' }) }, global: { plugins: [i18n] } }));
+    expect(sourceless.find('[data-testid="design-asset"]').exists()).toBe(true);
+    expect(sourceless.find('[data-testid="design-asset-integrity"]').exists()).toBe(false);
   });
 
   it('runs a DesignCheck result through the report', () => {

@@ -269,9 +269,9 @@ describe('mirrored services', () => {
     ]) expect(parseCoreInit(withSystem(bad))).toBe(INVALID);
   });
 
-  it('parseCoreInit keeps the private data folder and the program folders the permission gate guards', () => {
+  it('parseCoreInit keeps the private data folder, its crash dumps folder and the program folders the permission gate guards', () => {
     const { host } = connect();
-    const privateData = { folder: path.resolve('/user-data'), logs: path.resolve('/user-data/logs') };
+    const privateData = { folder: path.resolve('/user-data'), logs: path.resolve('/user-data/logs'), crashDumps: path.resolve('/crashes') };
     const programFolders = [path.resolve('/app/resources')];
     const parsed = parseCoreInit(structuredClone({ ...host.init, paths: { ...host.init.paths, privateData, programFolders } }));
     expect(parsed !== INVALID && parsed.paths.privateData).toEqual(privateData);

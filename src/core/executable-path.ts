@@ -24,6 +24,12 @@ export function executablePathForm(value: string, platform: NodeJS.Platform): Ex
   return { kind: 'bare', name: value };
 }
 
+/** `%SystemRoot%\System32`; a root that is not a local absolute path falls back to C:\Windows. */
+export function windowsSystemDirectory(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const root = [env['SystemRoot'], env['windir'], env['WINDIR']].find((value) => value !== undefined && executablePathForm(value, 'win32').kind === 'absolute');
+  return path.win32.join(root ?? 'C:\\Windows', 'System32');
+}
+
 /**
  * The PATH folders an executable may be found in, normalized: only absolute local entries, since a relative entry resolves
  * against the spawning process's working folder (a repository, for git) and a UNC or device entry reaches another machine.

@@ -8,11 +8,17 @@ const H = vi.hoisted(() => ({
     onMessage(listener: (message: unknown) => void): () => void;
     getHost(): { name: string } | undefined;
     onHost(listener: (host: { name: string }) => void): () => void;
+    pathsForFiles(files: ArrayLike<File>): string[];
+    importBundle(path?: string): void;
+    exportArtifact(artifactId: string): void;
+    exportDesign(designId: string): void;
   },
   handlers: new Map<string, (event: unknown, payload: unknown) => void>(),
   initAnswers: [] as unknown[],
   invokeAnswers: new Map<string, unknown>(),
   sent: [] as Array<[string, unknown]>,
+  // the disk path Electron knows for a File the OS handed the page
+  diskPaths: new WeakMap<object, string>(),
 }));
 
 vi.mock('electron', () => ({
@@ -28,6 +34,7 @@ vi.mock('electron', () => ({
       H.handlers.set(channel, handler);
     },
   },
+  webUtils: { getPathForFile: (file: File) => H.diskPaths.get(file) ?? '' },
 }));
 
 // The preload runs in a page; only the listener registration touches the document here.
@@ -186,5 +193,25 @@ describe('panel preload', () => {
       vi.unstubAllGlobals();
       vi.stubGlobal('document', { addEventListener: () => undefined });
     }
+  });
+});
+
+describe("the chat page's bundle calls", () => {
+  it("answers each dropped File's disk path, '' for one with none or anything else, and sends import and export as exact payloads", async () => {
+    await import('../panel');
+    const bridge = H.exposed!;
+    const dropped = new File(['x'], 'a.damocles-artifact');
+    H.diskPaths.set(dropped, '/home/me/a.damocles-artifact');
+    expect(bridge.pathsForFiles([dropped, new File(['x'], 'made.damocles-artifact'), { name: 'forged', path: '/etc/passwd' } as unknown as File])).toEqual(['/home/me/a.damocles-artifact', '', '']);
+    bridge.importBundle();
+    bridge.importBundle('/home/me/a.damocles-artifact');
+    bridge.exportArtifact('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard');
+    bridge.exportDesign('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.design');
+    expect(H.sent).toEqual([
+      [PANEL_CHANNELS.artifactImport, {}],
+      [PANEL_CHANNELS.artifactImport, { path: '/home/me/a.damocles-artifact' }],
+      [PANEL_CHANNELS.artifactExport, { artifactId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard' }],
+      [PANEL_CHANNELS.designExport, { designId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.design' }],
+    ]);
   });
 });

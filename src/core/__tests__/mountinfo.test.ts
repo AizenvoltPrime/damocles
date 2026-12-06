@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mountRows, windowsDriveMounts } from '../mountinfo';
+import { mountRows, NETWORK_FS, remoteMountAt, windowsDriveMounts, type MountRow } from '../mountinfo';
 
 // /proc/self/mountinfo rows as WSL 2 (9p), WSL 1 (drvfs) and WSL's virtiofs mode write them
 const WSL2_DRIVE = '135 85 0:70 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6';
@@ -17,8 +17,10 @@ const MOUNTINFO = [
 ].join('\n');
 
 describe('mountinfo', () => {
-  it('reads each row\'s mount point, root, type, source and super options, unescaping octal escapes', () => {
-    expect(mountRows(WSL2_DRIVE)).toEqual([{ root: '/', mountPoint: '/mnt/c', type: '9p', source: 'C:\\', superOptions: 'rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6' }]);
+  it('reads each row\'s device, mount point, root, type, source and super options, unescaping octal escapes', () => {
+    // glibc makedev: 259:300 spreads minor's high bits above major's low twelve
+    expect(mountRows('70 59 259:300 / /data rw - ext4 /dev/nvme0n1p2 rw')[0]?.device).toBe(1114924n);
+    expect(mountRows(WSL2_DRIVE)).toEqual([{ device: 70n, root: '/', mountPoint: '/mnt/c', type: '9p', source: 'C:\\', superOptions: 'rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6' }]);
     expect(mountRows('no separator here\n\n').length).toBe(0);
   });
 
@@ -53,5 +55,40 @@ describe('mountinfo', () => {
 
   it('leaves WSL\'s drivers share, another 9p server and a virtiofs share of another tag', () => {
     expect(windowsDriveMounts([WSL2_DRIVERS, '142 85 0:82 / /mnt/share rw - virtiofs other rw', '143 85 0:83 / /x rw - 9p shadow rw,aname=drvfsx'].join('\n'))).toEqual([]);
+  });
+
+  it('counts the file systems served from elsewhere as network file systems, a FUSE client of one too, and no local one', () => {
+    const network = ['nfs', 'nfs4', 'cifs', 'smb3', 'smbfs', 'ncpfs', 'ncp', 'afs', 'ceph', 'glusterfs', 'gfs2', 'ocfs2', 'pvfs2', 'lustre', 'gpfs', 'beegfs', '9p', 'virtiofs', 'davfs',
+      'fuse.sshfs', 'fuse.rclone', 'fuse.s3fs', 'fuse.davfs', 'fuse.glusterfs', 'fuse.gcsfuse', 'fuse.juicefs', 'fuse.gvfsd-fuse', 'fuse.ceph-fuse', 'fuse.lustre'];
+    const local = ['ext4', 'xfs', 'btrfs', 'tmpfs', 'overlay', 'autofs', 'fuse.portal', 'fuse.lxcfs', 'fuse.nfsish', 'nfsd', 'fuse'];
+    expect(network.filter((type) => !NETWORK_FS.test(type))).toEqual([]);
+    expect(local.filter((type) => NETWORK_FS.test(type))).toEqual([]);
+  });
+});
+
+describe('where reaching a path may reach another computer', () => {
+  const rows = (...lines: string[]): MountRow[] => mountRows(['22 1 8:1 / / rw - ext4 /dev/sda1 rw', ...lines].join('\n'));
+  const INDIRECT_HOME = '30 22 0:40 / /home rw - autofs /etc/auto.home rw,fd=7,pgrp=1,timeout=300,minproto=5,maxproto=5,indirect';
+  const DIRECT_DATA = '31 22 0:41 / /data rw - autofs /etc/auto.direct rw,fd=8,pgrp=1,timeout=300,minproto=5,maxproto=5,direct';
+
+  it('reads an indirect map\'s own folder and a folder mounted below it as this computer\'s, by the mount holding each', () => {
+    const mounts = rows(INDIRECT_HOME, '40 30 8:17 / /home/u rw - ext4 /dev/sdb1 rw');
+    expect(remoteMountAt('/home', mounts)).toBeUndefined();
+    expect(remoteMountAt('/home/u', mounts)).toBeUndefined();
+    expect(remoteMountAt('/home/u/.damocles/ssh', mounts)).toBeUndefined();
+  });
+
+  it('reads a path below an automount that is not mounted, or a direct map\'s own folder, as maybe another computer\'s', () => {
+    const mounts = rows(INDIRECT_HOME, DIRECT_DATA);
+    expect(remoteMountAt('/home/v/.npmrc', mounts)).toEqual({ reason: 'on an autofs mount', device: 40n });
+    expect(remoteMountAt('/data', mounts)).toEqual({ reason: 'on an autofs mount', device: 41n });
+    expect(remoteMountAt('/data/x', mounts)).toEqual({ reason: 'on an autofs mount', device: 41n });
+  });
+
+  it('reads a path by the file system an automount mounted there, and a network mount\'s path as another computer\'s', () => {
+    const mounts = rows(DIRECT_DATA, '41 31 0:50 / /data rw - nfs4 srv:/export rw', INDIRECT_HOME, '42 30 0:51 / /home/w rw - nfs srv:/home/w rw');
+    expect(remoteMountAt('/data/x', mounts)).toEqual({ reason: 'on a nfs4 mount', device: 50n });
+    expect(remoteMountAt('/home/w/.npmrc', mounts)).toEqual({ reason: 'on a nfs mount', device: 51n });
+    expect(remoteMountAt('/srv', mounts)).toBeUndefined();
   });
 });

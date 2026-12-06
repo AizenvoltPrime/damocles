@@ -1674,6 +1674,7 @@ describe('lookupOnUpCore', () => {
       isReady: () => isReady && !ended,
       hasEnded: () => ended,
       dispose: async () => { ended = true; },
+      reaped: Promise.resolve(),
       end: () => { ended = true; },
       makeReady: () => ready(),
     };

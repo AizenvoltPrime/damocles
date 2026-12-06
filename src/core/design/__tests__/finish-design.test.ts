@@ -23,7 +23,7 @@ import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { designTurnEnds } from '../../pi-session/finish-turn';
 import { getPiCodingAgent } from '../../pi-session/pi-loader';
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const FIXTURES = path.join(__dirname, 'fixtures');
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
@@ -57,7 +57,8 @@ function deps(overrides: Partial<DesignChatToolDeps> = {}): Deps {
 }
 const finish = (d: DesignChatToolDeps, id = 'call-1', signal?: AbortSignal) => (createFinishDesignTool(pi, d) as unknown as Tool).execute(id, { summary: 'The contacts list.' }, signal);
 const answering = (answer: DesignApprovalAnswer | undefined) => ({ requestApproval: vi.fn(async () => answer) });
-const versionFiles = (): string[] => (fs.existsSync(path.join(designStateDirOf(DESIGN), 'versions')) ? fs.readdirSync(path.join(designStateDirOf(DESIGN), 'versions')) : []);
+// the version records; their files are in versions/objects/
+const versionFiles = (): string[] => (fs.existsSync(path.join(designStateDirOf(DESIGN), 'versions')) ? fs.readdirSync(path.join(designStateDirOf(DESIGN), 'versions')).filter((name) => name.endsWith('.json')) : []);
 
 /** FinishDesign with its approval raised on a real PermissionHandler, as a session wires it. */
 function onHandler(overrides: Partial<DesignChatToolDeps> = {}) {

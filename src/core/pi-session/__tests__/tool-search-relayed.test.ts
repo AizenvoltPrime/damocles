@@ -110,6 +110,8 @@ describe('ToolSearch for the theme group of a chat on a remote host', () => {
     mcpResourceExposure: null,
     disabled: new Set(),
     designEnabled: false,
+    artifactsAvailable: false,
+    artifactsEnabled: true,
     designRole: false,
     ruleSet: designRuleSet({ designPreview: true }),
   });

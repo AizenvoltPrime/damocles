@@ -40,6 +40,20 @@ describe('shell preload', () => {
     ]);
   });
 
+  it('sends an artifact access answer with the ask it answers, and any other artifact action without one', async () => {
+    await import('../shell');
+    const api = H.exposed!;
+    H.invoked.length = 0;
+    await api.artifactAction({ tabId: 't', action: 'allowAccess', askId: 3, extra: 1 } as never);
+    await api.artifactAction({ tabId: 't', action: 'denyAccess', askId: 4 });
+    await api.artifactAction({ tabId: 't', action: 'reload', askId: 5 } as never);
+    expect(H.invoked).toEqual([
+      [SHELL_CHANNELS.artifactAction, { tabId: 't', action: 'allowAccess', askId: 3 }],
+      [SHELL_CHANNELS.artifactAction, { tabId: 't', action: 'denyAccess', askId: 4 }],
+      [SHELL_CHANNELS.artifactAction, { tabId: 't', action: 'reload' }],
+    ]);
+  });
+
   it('sends the Projects section calls as plain copies on their own channels', async () => {
     await import('../shell');
     const api = H.exposed!;

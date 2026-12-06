@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { applyHostTheme } from './apply-theme';
 import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from './panel-channels';
 import type { DamoclesBridge, ModalLayers } from '../../shared/damocles-bridge';
@@ -157,6 +157,17 @@ const bridge: DamoclesBridge = {
   },
   setModalLayers: (layers: ModalLayers): void => {
     ipcRenderer.send(PANEL_CHANNELS.modal, { open: layers.open, scrims: layers.scrims });
+  },
+  // Main checks every path; anything that is not a File has no path, like a File made in the page.
+  pathsForFiles: (files: ArrayLike<File>): string[] => Array.from(files, (file) => (file instanceof File ? webUtils.getPathForFile(file) : '')),
+  importBundle: (path?: string): void => {
+    ipcRenderer.send(PANEL_CHANNELS.artifactImport, typeof path === 'string' ? { path } : {});
+  },
+  exportArtifact: (artifactId: string): void => {
+    ipcRenderer.send(PANEL_CHANNELS.artifactExport, { artifactId: String(artifactId) });
+  },
+  exportDesign: (designId: string): void => {
+    ipcRenderer.send(PANEL_CHANNELS.designExport, { designId: String(designId) });
   },
 };
 

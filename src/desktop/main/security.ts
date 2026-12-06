@@ -96,6 +96,15 @@ export function registerLockedContents(contents: WebContents, origin: string, op
   lockedContents.set(contents, opensLink ? { origin, opensLink } : { origin });
 }
 
+// A locked view's token is the key to its page's files, which the page can put anywhere in a URL it opens, in any spelling, so
+// the log names only the target's origin (a blob's inner one), the view's own as <view>, or a scheme with no origin.
+function lockedLoggable(url: string, origin: string): string {
+  const inner = /^blob:/i.test(url) ? url.slice(5) : url;
+  const target = originOf(inner);
+  const shown = target === origin ? '<view>' : target ?? (URL.canParse(inner) ? new URL(inner).protocol : '<not a URL>');
+  return loggableUrl(inner === url ? shown : `blob:${shown}`);
+}
+
 // A page's script can try to navigate away in a loop, so each locked view logs only its first blocked navigation.
 const lockedNavigationLogged = new WeakSet<WebContents>();
 
@@ -117,7 +126,7 @@ export function hardenWebContents(contents: WebContents, openExternal: (url: str
     const locked = lockedContents.get(contents);
     if (locked) {
       if (locked.opensLink && isHttpUrl(url) && locked.opensLink(url, 'popup')) openOutside(url);
-      else log(`[security] denied a locked view's window.open to ${loggableUrl(url)}`);
+      else log(`[security] denied a locked view's window.open to ${lockedLoggable(url, locked.origin)}`);
     } else if (isHttpUrl(url)) openOutside(url);
     else log(`[security] denied window.open to ${loggableUrl(url)}`);
     return { action: 'deny' };
@@ -138,7 +147,7 @@ export function hardenWebContents(contents: WebContents, openExternal: (url: str
       }
       if (lockedNavigationLogged.has(contents)) return;
       lockedNavigationLogged.add(contents);
-      log(`[security] blocked a locked view's navigation to ${loggableUrl(url)}; this view's further ones are not logged`);
+      log(`[security] blocked a locked view's navigation to ${lockedLoggable(url, locked.origin)}; this view's further ones are not logged`);
       return;
     }
     // contents.getURL() already reports the pending URL here, so it cannot be the reference.

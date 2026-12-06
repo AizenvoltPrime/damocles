@@ -36,7 +36,7 @@ vi.mock('electron', () => ({
 vi.mock('../security', () => ({
   registerLockedContents: (contents: { loaded?: boolean }, origin: string) => registered.push({ contents, origin, loadedAlready: contents.loaded === true }),
 }));
-vi.mock('../protocol', () => ({ DESIGN_SCHEME: 'damocles-design' }));
+vi.mock('../protocol', () => ({ DESIGN_SCHEME: 'damocles-design', ARTIFACT_SCHEME: 'damocles-artifact' }));
 
 import { DEFAULT_RENDER_MEDIA, imageSize, MAX_CONSOLE_ERRORS, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_WIDTHS, pngSize } from '../../../shared/design-render';
 import { MAX_JOURNEY_OUTLINE_CHARS } from '../../../shared/design-journey';
@@ -67,6 +67,8 @@ interface FakePage extends RunnerPage {
   readonly shots: [number, number, number][];
   readonly shotOptions: (ShotOptions | undefined)[];
   readonly media: Record<string, unknown>[];
+  readonly kind: string;
+  readonly state: unknown;
   closed: number;
   release(): void;
 }
@@ -97,6 +99,8 @@ interface HarnessOptions {
   contentHeightAt?: (windowHeight: number) => number;
   // the settle script's answer, as a click that replaced the document rejects it
   settle?: () => Promise<unknown>;
+  // the accessibility scan's answer
+  axe?: () => Promise<unknown>;
 }
 
 /** Pages whose load waits for `release` when `hold` is set; the content is `contentHeight` tall and `scrollWidth` wide per width. */
@@ -107,8 +111,9 @@ function harness(options: HarnessOptions = {}) {
   const runner = new DesignRunner({
     log: () => undefined,
     stableMs: 50,
+    checkSettleMs: 0,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    openPage: (origin, width, events) => {
+    openPage: (origin, width, events, kind, state) => {
       let release = (): void => undefined;
       const held = options.hold ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
       let size: [number, number] = [width, 900];
@@ -116,6 +121,8 @@ function harness(options: HarnessOptions = {}) {
       const page: FakePage = {
         origin,
         events,
+        kind,
+        state,
         sizes: [],
         shots: [],
         shotOptions: [],
@@ -149,6 +156,8 @@ function harness(options: HarnessOptions = {}) {
           if (scale === 0.25 && options.moving) return png(Math.round(w * scale), Math.round(h * scale) + page.shots.length);
           return png(Math.round(w * scale), Math.round(h * scale));
         },
+        pdf: async () => new TextEncoder().encode('%PDF-1.4 page'),
+        axe: () => options.axe?.() ?? Promise.resolve([]),
         cdp: (method, params) => {
           if (method === 'Emulation.setEmulatedMedia') {
             page.media.push(params);
@@ -535,7 +544,7 @@ describe('openOffscreenPage', () => {
   it('builds the window exactly as contained as a preview view, registered before its first load', async () => {
     windows.length = 0;
     registered.length = 0;
-    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined });
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
     const [window] = windows;
     expect(window!.options).toMatchObject({
       show: false,
@@ -568,7 +577,7 @@ describe('openOffscreenPage', () => {
 
   it('drives CDP through the debugger of its own window, attached once', async () => {
     windows.length = 0;
-    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined });
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
     let attached = false;
     const sendCommand = vi.fn(async () => ({ nodes: [] }));
     windows[0]!.contents['debugger'] = { isAttached: () => attached, attach: vi.fn(() => { attached = true; }), sendCommand };
@@ -582,7 +591,7 @@ describe('openOffscreenPage', () => {
 
   it('fails a load the design scheme refused', async () => {
     windows.length = 0;
-    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined });
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
     const contents = windows[0]!.contents;
     (contents['loadURL'] as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => contents.handlers.get('did-navigate')?.({}, 'x', 404));
     await expect(page.load('damocles-design://abc/screens/S9.html')).rejects.toThrow(/could not be read/);
@@ -625,6 +634,8 @@ describe('the runner\'s answers at every producer bound', () => {
             return MAXIMAL_PROBE;
           },
           screenshot: async (w, h, scale, shot) => (shot?.format === 'jpeg' ? jpeg(Math.round(w * scale), Math.round(h * scale)) : png(Math.round(w * scale), Math.round(h * scale))),
+          pdf: async () => new Uint8Array(),
+          axe: async () => [],
           cdp: (method, params) => (method === 'Emulation.setEmulatedMedia' ? Promise.resolve({}) : journeyPage.send(method, params)),
           close: () => undefined,
         };
@@ -653,4 +664,190 @@ describe('the runner\'s answers at every producer bound', () => {
     expect(journey.consoleErrors).toHaveLength(MAX_CONSOLE_ERRORS);
     expect(CORE_TO_MAIN.requests['design.journey'].result(journey)).not.toBe(INVALID);
   }, 30_000);
+});
+
+describe('the artifact target', () => {
+  const artifact = { authority: 'ssh+h1', panelId: 'chat-1', artifactId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard' };
+  const request = { width: 1280, css: ':root { --damocles-bg: #fff; }', media: { ...DEFAULT_RENDER_MEDIA, colorScheme: 'dark' as const } };
+
+  it("loads the artifact's index.html on its own scheme in an artifact page, names it only to the artifact handler while it runs, and prints it", async () => {
+    const { runner, pages, sheets } = harness({ hold: true });
+    const printed = runner.artifactPdf(artifact, request, new AbortController().signal);
+    await flush();
+    const page = pages[0]!;
+    expect(page.kind).toBe('artifact');
+    expect(page.origin).toMatch(/^damocles-artifact:\/\/[0-9a-f]{32}$/);
+    const token = page.origin.slice('damocles-artifact://'.length);
+    expect(runner.artifactTargetOf(token)).toEqual(artifact);
+    expect(runner.targetOf(token)).toBeUndefined();
+    // no media type override, so the PDF prints with the page's print styles; the window's color scheme pinned
+    expect(page.media[0]).toMatchObject({ media: '' });
+    expect(page.media[0]!['features']).toContainEqual({ name: 'prefers-color-scheme', value: 'dark' });
+    page.release();
+    expect(new TextDecoder().decode(await printed)).toBe('%PDF-1.4 page');
+    expect(sheets).toEqual([request.css]);
+    expect(page.closed).toBe(1);
+    expect(runner.artifactTargetOf(token)).toBeUndefined();
+  });
+
+  it('keeps a design run on the design scheme with the screen media type, never reachable as an artifact', async () => {
+    const { runner, pages } = harness({ hold: true });
+    const shot = runner.capture(target, capture, new AbortController().signal);
+    await flush();
+    const page = pages[0]!;
+    expect(page.kind).toBe('design');
+    expect(page.media[0]).toMatchObject({ media: 'screen' });
+    expect(runner.artifactTargetOf(page.origin.slice('damocles-design://'.length))).toBeUndefined();
+    page.release();
+    await shot;
+  });
+
+  it('captures a PNG at scale 1 up to 4000 CSS px high and names the height left out', async () => {
+    const tall = harness({ contentHeight: 6500 });
+    const image = await tall.runner.artifactPng(artifact, request, new AbortController().signal);
+    expect(image).toMatchObject({ cssWidth: 1280, cssHeight: 4000, contentHeight: 6500, leftOut: 2500 });
+    expect(tall.pages[0]!.shots).toEqual([[1280, 4000, 1]]);
+    expect(pngSize(image.png)).toEqual({ width: 1280, height: 4000 });
+    const short = harness({ contentHeight: 700 });
+    expect(await short.runner.artifactPng(artifact, request, new AbortController().signal)).toMatchObject({ cssHeight: 700, contentHeight: 700, leftOut: 0 });
+  });
+
+  it('refuses a width outside the render range before opening a page', async () => {
+    const { runner, pages } = harness();
+    await expect(runner.artifactPdf(artifact, { ...request, width: 100 }, new AbortController().signal)).rejects.toThrow(/Not a page width/);
+    await expect(runner.artifactPng(artifact, { ...request, width: 4000 }, new AbortController().signal)).rejects.toThrow(/Not a page width/);
+    expect(pages).toHaveLength(0);
+  });
+
+  it('checks a page with its saved state snapshot: the errors until the scan, a 404 by its path, the thumbnail frame and the scan', async () => {
+    const violations = [{ id: 'button-name', impact: 'critical', help: 'Buttons must have discernible text', selectors: ['#save'] }];
+    const { runner, pages, sheets } = harness({ hold: true, axe: async () => violations });
+    const state = [['filter', '"open"']] as const;
+    const checking = runner.artifactCheck(artifact, { css: request.css, media: request.media, state }, new AbortController().signal);
+    await flush();
+    const page = pages[0]!;
+    expect(page).toMatchObject({ kind: 'artifact', state });
+    expect(page.origin).toMatch(/^damocles-artifact:\/\/[0-9a-f]{32}$/);
+    page.events.consoleError('Uncaught Error: boom');
+    page.events.consoleError('Failed to load resource: the server responded with a status of 404 (Not Found)');
+    runner.missingAsset(new URL(`${page.origin}/assets/chart.js`));
+    runner.missingAsset(new URL('damocles-artifact://0123456789abcdef0123456789abcdef/assets/other.js'));
+    page.release();
+    const run = await checking;
+    expect(run).toEqual({ lines: ['Uncaught Error: boom', 'Failed to load assets/chart.js: not found (404)'], violations, frame: expect.any(Uint8Array) });
+    expect(pngSize(run.frame!)).toEqual({ width: 480, height: 300 });
+    expect(page.shots).toEqual([[1280, 800, 0.375]]);
+    expect(sheets).toEqual([request.css]);
+    expect(page.closed).toBe(1);
+    // the page's run is over, so a late 404 reaches nothing
+    runner.missingAsset(new URL(`${page.origin}/assets/late.js`));
+  });
+
+  it("keeps a check's lines and frame when the scan fails, logging only the error's name", async () => {
+    const logged: string[] = [];
+    const runner = new DesignRunner({
+      checkSettleMs: 0,
+      log: (line) => logged.push(line),
+      openPage: (_origin, _width, events) => {
+        return {
+          load: async () => events.consoleError('Uncaught Error: boom'),
+          resize: async () => undefined,
+          insertCss: async () => undefined,
+          evaluate: async () => true,
+          screenshot: async (w, h, scale) => png(Math.round(w * scale), Math.round(h * scale)),
+          pdf: async () => new Uint8Array(),
+          cdp: async () => ({}),
+          axe: async () => {
+            throw new DOMException('#secret-page-text is not a valid selector', 'SyntaxError');
+          },
+          close: () => undefined,
+        };
+      },
+    });
+    const run = await runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
+    expect(run).toEqual({ lines: ['Uncaught Error: boom'], frame: expect.any(Uint8Array) });
+    expect(logged).toEqual([`[artifacts] the accessibility scan of artifact ${artifact.artifactId} failed (SyntaxError)`]);
+  });
+
+  it('keeps at most 20 lines of a check', async () => {
+    const { runner, pages } = harness({ hold: true });
+    const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
+    await flush();
+    for (let index = 0; index < 30; index++) pages[0]!.events.consoleError(`error ${index}`);
+    pages[0]!.release();
+    expect((await checking).lines).toHaveLength(20);
+  });
+
+  it('answers what a check collected, timed out, when the page passes its bound', async () => {
+    const { runner, pages } = harness({ hold: true, timeoutMs: 50 });
+    const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, new AbortController().signal);
+    await flush();
+    pages[0]!.events.consoleError('Uncaught RangeError: too much recursion');
+    expect(await checking).toEqual({ lines: ['Uncaught RangeError: too much recursion'], timedOut: true });
+    expect(pages[0]!.closed).toBe(1);
+  });
+
+  it("fails a check whose request was aborted, rather than answering it timed out", async () => {
+    const { runner } = harness({ hold: true });
+    const controller = new AbortController();
+    const checking = runner.artifactCheck(artifact, { css: '', media: request.media, state: [] }, controller.signal);
+    await flush();
+    controller.abort(new Error('Stopped'));
+    await expect(checking).rejects.toThrow('Stopped');
+  });
+
+  it("renders the model's JPEG of the top frame at the width, with the request's media, quality and size", async () => {
+    const { runner, pages, sheets } = harness({ contentHeight: 1500 });
+    const state = [['filter', '"open"']] as const;
+    const frame = await runner.artifactFrame(artifact, { width: 390, css: request.css, media: request.media, maxSide: 1568, quality: 70, state }, new AbortController().signal);
+    expect(frame).toMatchObject({ cssWidth: 390, cssHeight: 900, contentHeight: 1500 });
+    expect(pages[0]).toMatchObject({ kind: 'artifact', state });
+    expect(imageSize(frame.image, 'image/jpeg')).toEqual({ width: 679, height: 1568 });
+    expect(pages[0]!.shotOptions.at(-1)).toMatchObject({ format: 'jpeg', quality: 70 });
+    expect(pages[0]!.media[0]!['features']).toContainEqual({ name: 'prefers-color-scheme', value: 'dark' });
+    expect(sheets).toEqual([request.css]);
+    await expect(runner.artifactFrame(artifact, { width: 100, css: '', media: request.media, maxSide: 1568, quality: 70, state: [] }, new AbortController().signal)).rejects.toThrow(/Not a page width/);
+  });
+
+  it('opens an artifact page on the artifact partition with the artifact preload in check mode, and prints through printToPDF', async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-artifact://abc', 1280, { consoleError: () => undefined, gone: () => undefined }, 'artifact');
+    const preferences = windows[0]!.options['webPreferences'] as Record<string, unknown>;
+    expect(preferences).toMatchObject({ partition: 'artifact-preview', sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, devTools: false, additionalArguments: ['--damocles-artifact-check'] });
+    expect(String(preferences['preload'])).toMatch(/preload-artifact\.js$/);
+    const printToPDF = vi.fn(async () => Buffer.from('%PDF-1.7'));
+    windows[0]!.contents['printToPDF'] = printToPDF;
+    expect(Buffer.from(await page.pdf()).toString()).toBe('%PDF-1.7');
+    expect(printToPDF).toHaveBeenCalledWith({ printBackground: true, preferCSSPageSize: true });
+    page.close();
+  });
+
+  it("scans in one script of a world of its own, axe-core's source then the scan, keeping serious and critical WCAG A and AA rules", async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-artifact://abc', 1280, { consoleError: () => undefined, gone: () => undefined }, 'artifact');
+    const scan = vi.fn(async () => [{ id: 'color-contrast' }]);
+    windows[0]!.contents['executeJavaScriptInIsolatedWorld'] = scan;
+    expect(await page.axe()).toEqual([{ id: 'color-contrast' }]);
+    const [world, scripts] = scan.mock.calls[0] as unknown as [number, { code: string }[]];
+    expect(world).toBe(1003);
+    expect(scripts).toHaveLength(1);
+    const { default: axe } = await import('axe-core');
+    expect(scripts[0]!.code.startsWith(axe.source)).toBe(true);
+    expect(scripts[0]!.code).toContain(`values: ["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22aa"]`);
+    // the scan after axe's source, run against a stand-in axe: kept impacts only, each answer bounded before it leaves the world
+    const run = vi.fn(async () => ({
+      violations: [
+        { id: 'button-name', impact: 'critical', help: 'Buttons must have discernible text', nodes: Array.from({ length: 8 }, (_, index) => ({ target: [`#b${index}`] })) },
+        { id: 'region', impact: 'moderate', help: 'All page content should be contained by landmarks', nodes: [{ target: ['main'] }] },
+        { id: 'x'.repeat(100), impact: 'serious', help: 'h'.repeat(1000), nodes: [{ target: [['my-widget', 'button']] }] },
+      ],
+    }));
+    const scanned = await (new Function('axe', 'document', `return ${scripts[0]!.code.slice(axe.source.length + 2)}`) as (axe: unknown, document: unknown) => Promise<unknown>)({ run }, 'the document');
+    expect(run).toHaveBeenCalledWith('the document', { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }, resultTypes: ['violations'], iframes: false, elementRef: false });
+    expect(scanned).toEqual([
+      { id: 'button-name', impact: 'critical', help: 'Buttons must have discernible text', selectors: ['#b0', '#b1', '#b2', '#b3', '#b4'] },
+      { id: 'x'.repeat(65), impact: 'serious', help: 'h'.repeat(400), selectors: ['my-widget button'] },
+    ]);
+    page.close();
+  });
 });

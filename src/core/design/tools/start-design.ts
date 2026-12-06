@@ -7,8 +7,8 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
 import { TOOL_START_DESIGN } from '../../../shared/tool-names';
 import type { DesignRuleSetId, StartDesignDetails } from '../../../shared/types/design';
-import { inheritedDesignLink, MAX_TITLE_CHARS, ownDesignLink, type DesignLink } from '../design-entries';
-import { designFolderOf, designStateDirOf, forkDesignId, newDesignId } from '../design-paths';
+import { holdsOldLayoutDesignLink, inheritedDesignLink, MAX_TITLE_CHARS, ownDesignLink, type DesignLink } from '../design-entries';
+import { designFolderOf, designStateDirOf, newDesignId } from '../design-paths';
 import { readDesignLink, updateDesignLink, writeBriefRecord, writeBriefToCurrentChat, type DesignBriefContext } from '../design-state';
 
 /** A new design chat's identity, written as its role entry at its first bind; `title` names the chat. */
@@ -41,8 +41,6 @@ export interface StartDesignDeps {
   designChat(): boolean;
   /** The parent's session id. */
   sessionId(): string;
-  /** The parent's first message, the plan file's slug source. */
-  firstMessage(): string;
   branch(): readonly unknown[];
   ruleSet(): DesignRuleSetId;
   appendLink(link: DesignLink): void;
@@ -51,6 +49,8 @@ export interface StartDesignDeps {
   panels(): DesignPanels | undefined;
   publish(): void;
 }
+
+const OLD_LAYOUT_REFUSAL = 'This chat\'s design is in the old layout of the designs folder, so StartDesign opens nothing until the user runs the design-folder migration (node scripts/migrate-design-folders.mjs, see docs/design-mode.md "Moving designs to the per-chat layout").';
 
 const startSchema = Type.Object({
   title: Type.String({ minLength: 1, maxLength: MAX_TITLE_CHARS, description: 'A short name for the design, such as "Contacts list".' }),
@@ -70,10 +70,12 @@ export function createStartDesignTool(pi: PiCodingAgentModule, deps: StartDesign
       if (!panels) throw new Error('This chat cannot open a design chat here.');
       const sessionId = deps.sessionId();
       const branch = deps.branch();
+      // A new `<chat>.design` would take the folder the migration moves the old design to.
+      if (holdsOldLayoutDesignLink(branch, sessionId)) throw new Error(OLD_LAYOUT_REFUSAL);
       const title = params.title.trim().slice(0, MAX_TITLE_CHARS);
       const own = ownDesignLink(branch, sessionId);
       const inherited = own ? undefined : inheritedDesignLink(branch, sessionId);
-      const designId = own?.designId ?? (inherited ? forkDesignId(inherited.designId, sessionId) : newDesignId(sessionId, deps.firstMessage()));
+      const designId = own?.designId ?? newDesignId(sessionId);
       const folder = designFolderOf(designId);
       const stateDir = designStateDirOf(designId);
       const existing = await readDesignLink(stateDir);

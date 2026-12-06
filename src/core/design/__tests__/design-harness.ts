@@ -20,7 +20,7 @@ export async function stampDesignVersion(
 ): Promise<{ record: DesignVersionRecord; reused: boolean }> {
   const probe = await probeDesignVersion(stateDir, chat, contentHash, decisions);
   if (probe.kind === 'reuse') return { record: probe.record, reused: true };
-  return { record: await commitDesignVersion(stateDir, chat, probe, async () => contentHash, build), reused: false };
+  return { record: await commitDesignVersion(stateDir, chat, probe, async () => ({ contentHash, files: {} }), build), reused: false };
 }
 
 /** A pi session as SessionDesign reads it: an id, a branch it appends to, and its event listeners. */

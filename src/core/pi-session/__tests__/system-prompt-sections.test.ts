@@ -260,9 +260,12 @@ describe('the design sections (PD-14, PD-17)', () => {
 
   it('adds damocles_design_link once a parent has its own link, and changes nothing else', () => {
     const before = assembleDamoclesSystemPrompt(inputs());
-    const after = assembleDamoclesSystemPrompt(inputs({ designLink: { folder } }));
+    const after = assembleDamoclesSystemPrompt(inputs({ designLinks: { own: folder, imported: [] } }));
     expect(diffSections(before.sections, after.sections)).toEqual({ added: ['damocles_design_link'], removed: [], changed: [] });
     expect(after.sections['damocles_design_link']).toMatch(/For a small change, implement it directly/);
+    const imported = assembleDamoclesSystemPrompt(inputs({ designLinks: { own: folder, imported: ['/designs/parent-1/checkout-i0a1b2c3d'] } }));
+    expect(diffSections(after.sections, imported.sections)).toEqual({ added: [], removed: [], changed: ['damocles_design_link'] });
+    expect(diffSections(before.sections, assembleDamoclesSystemPrompt(inputs({ designLinks: { imported: ['/designs/parent-1/checkout-i0a1b2c3d'] } })).sections)).toEqual({ added: ['damocles_design_link'], removed: [], changed: [] });
   });
 
   it('words the FinishDesign gate from the rule set', () => {

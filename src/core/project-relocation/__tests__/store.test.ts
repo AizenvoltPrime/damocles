@@ -72,6 +72,15 @@ describe('RelocationStore', () => {
     expect(read([worktree]).foreign).toHaveLength(1);
   });
 
+  it('reads a record written before the artifacts step existed with that step pending, or done once core finished it', () => {
+    const { artifacts: _, ...older } = stepsWith(['checkpoints', 'sessions']);
+    const read = (state: string) => parseJournal(JSON.stringify({ version: 1, relocations: [{ ...entry([{ kind: 'project', from: FROM, to: TO }], state), steps: older }] }), () => undefined).records[0]!.steps;
+    expect(read('running')).toMatchObject({ sessions: { state: 'done' }, artifacts: { state: 'pending' } });
+    expect(read('paused')).toMatchObject({ artifacts: { state: 'pending' } });
+    // a finished move predates the step, so a retry of its waiting memory step re-keys nothing created since
+    expect(read('coreDone')).toMatchObject({ artifacts: { state: 'done' } });
+  });
+
   it('reads an abandoned record, and an entry another version left that is not finished as pending', () => {
     const foreign = (seq: number, state: unknown): Record<string, unknown> => ({ seq, state, folders: [{ kind: 'project', from: path.resolve(`/f${seq}/old`), to: path.resolve(`/f${seq}/new`) }] });
     fs.writeFileSync(journalFile, JSON.stringify({ version: 1, relocations: [

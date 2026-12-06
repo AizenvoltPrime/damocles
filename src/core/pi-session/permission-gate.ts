@@ -13,13 +13,14 @@ import type { CompassService } from '../compass';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { ModelInfo } from '../../shared/types/settings';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../shared/types/constants';
-import { IGNORED_TOOLS, SUBAGENT_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_AGENT, TOOL_GENERATE_IMAGE, TOOL_GLOB, TOOL_GREP, TOOL_IMPORT_ASSET, TOOL_LS, TOOL_READ, TOOL_THEME_SET, TOOL_WEB_FETCH, LIVE_OUTPUT_TOOLS, SHELL_TOOLS, WRITE_TOOLS, FORGE_WRITE_TOOLS, THEME_TOOLS, isMcpResourceToolName } from '../../shared/tool-names';
+import { IGNORED_TOOLS, SUBAGENT_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_AGENT, TOOL_GENERATE_IMAGE, TOOL_GLOB, TOOL_GREP, TOOL_IMPORT_ASSET, TOOL_LS, TOOL_READ, TOOL_THEME_SET, TOOL_WEB_FETCH, LIVE_OUTPUT_TOOLS, SHELL_TOOLS, WRITE_TOOLS, FORGE_WRITE_TOOLS, THEME_TOOLS, ARTIFACT_TOOLS, isMcpResourceToolName } from '../../shared/tool-names';
 import { themeCallSource, themeImagePrompt, type ThemeAssetSource } from '../../shared/themes/asset-source';
-import { isPlanFilePath } from '../paths';
+import { isPlanFilePath } from '../file-below';
 import { networkReach } from '../local-links';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
 import type { ChatServedFiles } from '../browser/served-files';
-import { canonicalPath, localDrivePath } from '../canonical-path';
+import { canonicalPath, localDrivePath, placementThroughDrives } from '../canonical-path';
+import { placedReads } from '../mapped-drives';
 import { l } from '../l10n';
 import { mapPiToolName, normalizeToolInput, denormalizeToolInput, toolCategory } from './tool-normalization';
 import type { ReadOnlyVerdict } from './readonly-shell';
@@ -27,10 +28,16 @@ import { provenReadOnlyShell, type ChatMachine } from './proven-shell';
 import { readPathCandidates, resolveToCwd } from './tools/search-tools';
 import { rootPointerReach } from '../search-walk';
 import { browserUploadPath } from './tools/browser-tools';
-import { worktreeIsolationBlock, type WorktreeIsolation } from './worktree-isolation';
+import { worktreeIsolationBlock, worktreeWriteBlock, type WorktreeIsolation } from './worktree-isolation';
+import { writeTargetOf, type UnplacedWrite, type WriteTarget } from './write-target';
 import { GATEABLE_MODULE_NAMES } from './tools/tool-catalog';
 import { DESIGN_PI_TOOL_NAMES, DESIGN_TOOLS_WITHOUT_FOLDER_WRITES } from '../design/rule-set';
+import { IMPORT_ASSET_PATH_REFUSAL, importAssetProjectPath } from '../design/citations';
 import { designFilesWriteBlock, designShellRefusal, designWriteBlock, type DesignScope } from '../design/design-write-rule';
+import { agentArtifactFileOf } from '../artifacts/artifact-paths';
+import { recordApprovedWrite, type ApprovedArtifactWrite } from '../artifacts/approved-writes';
+import { artifactWriteBlock, type ArtifactGateScope } from '../artifacts/artifact-write-rule';
+import type { ArtifactPromptInputs } from '../artifacts/session-artifacts';
 import { log } from '../logger';
 import { userScopeToolNames } from './tools/deferred-tools';
 import { browserClosedReason, forgeUnreachableReason, relayedMcpUnreachableReason, themeUnreachableReason, userScopeReach } from '../user-scope';
@@ -133,6 +140,11 @@ export interface PanelGateContext {
    * rule spelling the exact pi name able to match it.
    */
   mcpToolIdentity?: (piToolName: string) => McpToolIdentity | undefined;
+  /**
+   * Whether the definition pi runs under `piToolName` in this session is Damocles' or pi's own (`ownedByDamocles`); a pi
+   * extension's tool is judged as an unknown tool whatever name it takes. Absent: decided by the name.
+   */
+  ownTool?: (piToolName: string) => boolean;
   /** This panel's deferrable universe for `ToolSearch`; absent for subagents (no deferral). */
   deferrableTools?: () => DeferrableSnapshot;
   /**
@@ -162,10 +174,14 @@ export interface PanelGateContext {
   worktreeIsolation?: () => WorktreeIsolation | undefined;
   /** A design chat's posture (PD-4, PD-25), for it and every agent it starts; read per call. */
   designScope?: () => DesignScope | undefined;
+  /** Which artifacts the chat and every agent it starts may write, or why none; read per call. Absent: none. */
+  artifactScope?: () => ArtifactGateScope;
   /** The chat's GitHub and GitLab tools: their target before rules match, a write's card before it asks. Absent: none run. */
   forgeTools?: ForgeToolsPort;
   /** The design sections' inputs (a design chat's folder and rule set, a parent's own link), read per turn. */
   designPrompt?: () => DesignPromptInputs;
+  /** The artifacts sections' inputs, read per turn from the chat's branch; undefined: the chat writes no artifacts. */
+  artifactsPrompt?: (branch: readonly unknown[]) => Promise<ArtifactPromptInputs | undefined>;
   /** The subagent types the session's Agent tool was described with and the ones it can spawn now, read per prompt. Absent: no note. */
   agentTypes?: () => AgentTypesNow;
   /**
@@ -223,7 +239,7 @@ export function formatPolicyBlockReason(message: string | undefined): string {
 
 /** The slice of a panel's context the gate actually reads. `PanelGateContext` satisfies it; a nested
  *  subagent supplies the same parent handler + a parent-mode reader (inherit-parent-mode). */
-export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' | 'isPlanMode' | 'isMcpReadOnly' | 'mcpToolIdentity' | 'checkpointBaseline' | 'shellCancel' | 'worktreeIsolation' | 'designScope' | 'machine' | 'forgeTools' | 'browserFiles' | 'themeSourceRefusal'> & {
+export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' | 'isPlanMode' | 'isMcpReadOnly' | 'mcpToolIdentity' | 'ownTool' | 'checkpointBaseline' | 'shellCancel' | 'worktreeIsolation' | 'designScope' | 'artifactScope' | 'machine' | 'forgeTools' | 'browserFiles' | 'themeSourceRefusal'> & {
   /**
    * Apply plan mode's shell rule to this caller in every mode: a command `provenReadOnlyShell` proves
    * read-only auto-runs, any other goes through `canUseTool` (prompt, settings rules, YOLO), and write
@@ -242,27 +258,31 @@ export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' |
 const SPAWN_TOOLS: ReadonlySet<string> = new Set<string>([TOOL_AGENT, 'create_team', 'resume_team', 'team_spawn_specialist', 'team_redispatch_specialist']);
 
 /**
- * Whether a call may change `folder` and so must wait for the turn's checkpoint baseline. Read-only
- * tools, read-only-annotated MCP tools, provably read-only shell commands, the in-process coordination
- * tools (none writes into the folder), and an Edit or Write of the plan file or of a path outside the
- * folder never wait; spawn tools, other writes, other shell and anything unknown do. A design tool waits unless it writes
- * nothing into a design folder (PD-42). `shellVerdict` is the call's `provenReadOnlyShell` verdict; a shell call without one waits.
+ * A write tool's target as the gate placed it (`writeTargetOf`): where it writes on this computer's drives, the artifact
+ * file that is, if any, and where it lands through links, 8.3 names and drive letters (`canonicalPath`).
  */
-export function waitsForCheckpointBaseline(piToolName: string, input: Record<string, unknown>, isMcpReadOnly: ((name: string) => boolean) | undefined, folder: string, shellVerdict?: ReadOnlyVerdict): boolean {
+export interface PlacedWrite {
+  readonly local: string;
+  readonly artifact: ApprovedArtifactWrite['file'] | undefined;
+  readonly canonical: string;
+}
+
+/** Whether a call may change `folder` and so must wait for the turn's checkpoint baseline (docs/invariants.md "Checkpoints"). */
+export function waitsForCheckpointBaseline(piToolName: string, input: Record<string, unknown>, isMcpReadOnly: ((name: string) => boolean) | undefined, folder: string | readonly string[], shellVerdict?: ReadOnlyVerdict, write?: PlacedWrite, designChat = false, foreign = false): boolean {
   const damoclesName = mapPiToolName(piToolName);
-  if (SPAWN_TOOLS.has(damoclesName)) return true;
-  if (damoclesName === TOOL_EDIT || damoclesName === TOOL_WRITE) {
+  if (foreign || SPAWN_TOOLS.has(damoclesName)) return true;
+  if (WRITE_TOOLS.has(damoclesName)) {
     const filePath = normalizeToolInput(piToolName, input)['file_path'];
     if (typeof filePath !== 'string' || !filePath) return true;
-    // Resolved against the folder, as the tools resolve it, so an unrecognised prefix reads as inside and waits.
-    const target = resolveToCwd(filePath, folder);
-    return !isPlanFilePath(target) && isInsideFolder(target, folder);
+    const folders = typeof folder === 'string' ? [folder] : folder;
+    return write !== undefined && !isPlanFilePath(write.local) && write.artifact === undefined && [write.local, write.canonical].some((target) => folders.some((at) => isInsideFolder(target, at)));
   }
+  if (damoclesName === TOOL_IMPORT_ASSET) return designChat;
   if (DESIGN_PI_TOOL_NAMES.has(damoclesName)) return !DESIGN_TOOLS_WITHOUT_FOLDER_WRITES.has(damoclesName);
   const category = toolCategory(damoclesName);
   if (category === 'read') return false;
   if (damoclesName.startsWith('mcp__')) return !(isMcpReadOnly?.(damoclesName) ?? false);
-  if (GATE_ALLOW_ALWAYS.has(damoclesName) || GATEABLE_MODULE_NAMES.has(damoclesName) || isForgeTool(damoclesName) || THEME_TOOLS.has(damoclesName)) return false;
+  if (GATE_ALLOW_ALWAYS.has(damoclesName) || GATEABLE_MODULE_NAMES.has(damoclesName) || isForgeTool(damoclesName) || THEME_TOOLS.has(damoclesName) || ARTIFACT_TOOLS.has(damoclesName)) return false;
   if (category === 'shell') return shellVerdict?.readOnly !== true;
   return true;
 }
@@ -327,8 +347,8 @@ function filePathsOf(name: string, input: Record<string, unknown>, cwd: () => st
   const tool = (written: string): string => resolveToCwd(written, cwd());
   if (name === TOOL_READ) return paths(true, tool, input['file_path']);
   if (name === TOOL_GREP || name === TOOL_GLOB || name === TOOL_LS) return paths(false, tool, named(input['path']) ?? '.');
-  // ImportAsset's `path` and `file` read as a Read of that path does; its `url` is no file.
-  if (name === TOOL_IMPORT_ASSET) return paths(true, tool, input['path'], input['file']);
+  // ImportAsset's `file` reads as a Read of that path does, its `path` the one project file `importAssetProjectPath` names; its `url` is no file.
+  if (name === TOOL_IMPORT_ASSET) return paths(true, tool, input['file']) ?? paths(false, (written) => importAssetProjectPath(written, cwd()), input['path']);
   if (name === TOOL_THEME_SET) {
     const source = themeCallSource(input);
     return source !== undefined && 'kind' in source && source.kind === 'file' ? paths(true, tool, source.file) : undefined;
@@ -354,7 +374,7 @@ function browserLoadUrl(name: string, input: Record<string, unknown>): string | 
  * (nothing is touched there before the user's answer), as its canonical path, so a link or an 8.3 name cannot lead a grant
  * into a folder the spelling hides.
  */
-function browserPageFacts(name: string, input: Record<string, unknown>, files: NonNullable<GatePermissionContext['browserFiles']>, reachesNetwork: boolean): Pick<CallFacts, 'outsidePage' | 'pageRefusal' | 'grantedPage'> | undefined {
+async function browserPageFacts(name: string, input: Record<string, unknown>, files: NonNullable<GatePermissionContext['browserFiles']>, reachesNetwork: boolean): Promise<Pick<CallFacts, 'outsidePage' | 'pageRefusal' | 'grantedPage'> | undefined> {
   const url = browserLoadUrl(name, input);
   if (url === undefined) return undefined;
   const granted = files.grantedFile(url);
@@ -362,9 +382,9 @@ function browserPageFacts(name: string, input: Record<string, unknown>, files: N
   const ask = files.folderAsk(name, url);
   if (ask === undefined) return undefined;
   if ('refused' in ask) return { pageRefusal: ask.refused };
-  const root = reachesNetwork ? ask.folder : canonicalPath(ask.folder);
-  const refused = reachesNetwork ? files.grantRefusal(localDrivePath(ask.folder), false) : files.grantRefusal(root, true);
-  return refused !== undefined ? { pageRefusal: refused } : { outsidePage: { file: ask.file, folder: ask.folder, root } };
+  const [judged] = await placedReads().settleInWaves([(queries) => (reachesNetwork ? localDrivePath(ask.folder, queries) : canonicalPath(ask.folder, queries))]);
+  const refused = files.grantRefusal(judged!, !reachesNetwork);
+  return refused !== undefined ? { pageRefusal: refused } : { outsidePage: { file: ask.file, folder: ask.folder, root: reachesNetwork ? ask.folder : judged! } };
 }
 
 /**
@@ -408,7 +428,7 @@ async function readReach(requested: string, allowed: ReadonlySet<string>): Promi
  */
 export async function callFactsOf(name: string, input: Record<string, unknown>, machine: ChatMachine, cwd: () => string, files?: GatePermissionContext['browserFiles']): Promise<CallFacts> {
   const facts = await networkFactsOf(name, input, machine, cwd);
-  const page = files === undefined ? undefined : browserPageFacts(name, input, files, facts.reachesNetwork);
+  const page = files === undefined ? undefined : await browserPageFacts(name, input, files, facts.reachesNetwork);
   return page === undefined ? facts : { ...facts, ...page };
 }
 
@@ -635,16 +655,18 @@ async function decideToolCall(
     return { block: true, reason, terminate: true };
   };
   const category = toolCategory(damoclesName);
+  // A pi extension's tool under a name of Damocles' is an unknown tool: its strings are checked and it takes the approval flow.
+  const foreign = panel.ownTool === undefined ? undefined : !panel.ownTool(event.toolName);
   // Read-only-annotated MCP tools auto-allow like reads; non-read MCP tools hit full approval (US-014.4).
   const isMcp = damoclesName.startsWith('mcp__');
-  const mcpReadOnly = isMcp && (panel.isMcpReadOnly?.(damoclesName) ?? false);
-  // A design chat's MCP call that is not read-only (PD-25): no hook, YOLO or allow rule approves it, and a deny rule denies it.
-  const onlyUserApproves = isMcp && !mcpReadOnly && panel.designScope?.() !== undefined;
+  const mcpReadOnly = isMcp && foreign !== true && (panel.isMcpReadOnly?.(damoclesName) ?? false);
+  // A design chat's extension tool and MCP call that is not read-only (PD-25): no hook, YOLO or allow rule approves it, and a deny rule denies it.
+  const onlyUserApproves = (foreign === true || (isMcp && !mcpReadOnly)) && panel.designScope?.() !== undefined;
 
   // PreToolUse hooks run INSIDE the single gate handler, before the gate decides (Section 3.3). `allow`
   // skips the gate entirely (force-allow); `deny`/exit-2 blocks; `updatedInput` mutates `event.input` in
   // place (denormalized to pi's shape) so the gate + the tool both see the rewrite; `ask`/none falls
-  // through. An infra failure (spawn/timeout) is fail-closed for write/shell only. All bounded to tools
+  // through. An infra failure (spawn/timeout) is fail-closed for write, shell, extension and non-read-only MCP tools. All bounded to tools
   // the user wrote a hook for; both force-allow and block raise the transparency notice.
   // A PreToolUse hook's `additionalContext` (when the tool will proceed) is delivered on the matching
   // tool result — pi's `tool_call` return can't inject context. Stamped on any "tool proceeds" path.
@@ -661,17 +683,36 @@ async function decideToolCall(
   // A wait `callSignal` ended blocks as an aborted approval prompt does: the user's Stop, else an unasked deny.
   const abortedWhileWaiting = (): ToolCallEventResult =>
     stoppedByUser() ?? { block: true, reason: formatPolicyBlockReason(ABORTED_BEFORE_RUN) };
+  // The chat's hosts, read once per decision for every check that places a path.
+  const machine = panel.machine ?? UNKNOWN_MACHINE;
+  let hosts: Promise<ReadonlySet<string>> | undefined;
+  const allowedHosts = (): Promise<ReadonlySet<string>> => (hosts ??= machine.allowedNetworkHosts());
   // Read first where every hook has run, so each check judges the input as it runs.
   let facts: Promise<CallFacts> | undefined;
   const callFacts = (): Promise<CallFacts> => (facts ??= callFactsOf(
-    damoclesName, normalizeToolInput(event.toolName, event.input as Record<string, unknown>), panel.machine ?? UNKNOWN_MACHINE, () => panel.permissionHandler.sessionCwd(), panel.browserFiles));
+    damoclesName, normalizeToolInput(event.toolName, event.input as Record<string, unknown>), { ...machine, allowedNetworkHosts: allowedHosts }, () => panel.permissionHandler.sessionCwd(), panel.browserFiles));
+  // A write tool's one target (`writeTargetOf`), placed once where every hook has run, for the write rules and the call's run.
+  let writing: Promise<WriteTarget | UnplacedWrite | undefined> | undefined;
+  const writeTarget = (): Promise<WriteTarget | UnplacedWrite | undefined> => (writing ??= WRITE_TOOLS.has(damoclesName)
+    ? callFacts().then((known) => writeTargetOf(normalizeToolInput(event.toolName, event.input as Record<string, unknown>), panel.permissionHandler.sessionCwd(), known.reachesNetwork, allowedHosts))
+    : Promise.resolve(undefined));
+  // A write tool's target as it runs, its artifact file and where it lands read off the host thread; undefined for one on another computer.
+  const placedWrite = async (): Promise<PlacedWrite | undefined> => {
+    const placed = await writeTarget();
+    if (placed === undefined || !('local' in placed)) return undefined;
+    const [artifact, canonical] = await placedReads().settle((queries) => [agentArtifactFileOf(placed.local, queries), canonicalPath(placed.local, queries, placementThroughDrives)] as const);
+    return { local: placed.local, artifact, canonical };
+  };
   // Every allow path funnels here, after approval, so the approval prompt's time counts toward the baseline.
   // A page outside the chat's folders is granted its folder here, whichever answer let it run: the user's, a rule's, YOLO's or a hook's.
   const proceed = async (): Promise<ToolCallEventResult | undefined> => {
     const page = BROWSER_URL_TOOLS.has(damoclesName) ? await callFacts() : undefined;
     if (page?.pageRefusal !== undefined) return { block: true, reason: formatPolicyBlockReason(page.pageRefusal) };
+    const write = WRITE_TOOLS.has(damoclesName) ? await placedWrite() : undefined;
     const checkpoint = panel.checkpointBaseline;
-    if (checkpoint && waitsForCheckpointBaseline(event.toolName, event.input as Record<string, unknown>, panel.isMcpReadOnly, checkpoint.folder, (await callFacts()).shellVerdict)) {
+    // as written and as it resolves, read only for a write that may land in it
+    const folder = checkpoint === undefined || write === undefined ? checkpoint?.folder : [checkpoint.folder, await placedReads().settle((queries) => canonicalPath(checkpoint.folder, queries, placementThroughDrives))];
+    if (checkpoint && folder !== undefined && waitsForCheckpointBaseline(event.toolName, event.input as Record<string, unknown>, panel.isMcpReadOnly, folder, (await callFacts()).shellVerdict, write, panel.designScope?.() !== undefined, foreign === true)) {
       await checkpoint.wait(callSignal ?? NEVER_ABORT, mapPiToolName(event.toolName));
       if (callSignal?.aborted) return abortedWhileWaiting();
     }
@@ -683,6 +724,7 @@ async function decideToolCall(
       if ('refused' in root) return { block: true, reason: formatPolicyBlockReason(root.refused) };
       panel.browserFiles?.grant(page.outsidePage.folder, root.root);
     }
+    if (write !== undefined && session !== undefined) await recordApprovedWrite(session.id, event.toolCallId, write.local, write.artifact);
     return undefined;
   };
   // A network folder is resolved only once the call may run, off the host thread, and judged again as the real path it serves from.
@@ -699,7 +741,7 @@ async function decideToolCall(
 
   // The control files (docs/permissions.md "Control files"), judged once on the input as the hooks left it.
   let control: Promise<ControlVerdict> | undefined;
-  const controlCheck = (): Promise<ControlVerdict> => (control ??= GATE_ALLOW_ALWAYS.has(damoclesName)
+  const controlCheck = (): Promise<ControlVerdict> => (control ??= GATE_ALLOW_ALWAYS.has(damoclesName) && foreign !== true
     ? Promise.resolve(undefined)
     : callFacts().then(async (facts) => {
       const bash = panel.machine?.shellPath?.();
@@ -709,7 +751,7 @@ async function decideToolCall(
         damoclesName,
         normalizeToolInput(event.toolName, event.input as Record<string, unknown>),
         panel.permissionHandler.sessionCwd(),
-        { ...(facts.shellVerdict ? { shellVerdict: facts.shellVerdict } : {}), ...(bash !== undefined ? { bash } : {}), ...(commandPrefix !== undefined ? { commandPrefix } : {}), ...(shellEnv !== undefined ? { shellEnv } : {}), mcpReadOnly },
+        { ...(facts.shellVerdict ? { shellVerdict: facts.shellVerdict } : {}), ...(bash !== undefined ? { bash } : {}), ...(commandPrefix !== undefined ? { commandPrefix } : {}), ...(shellEnv !== undefined ? { shellEnv } : {}), mcpReadOnly, ...(foreign !== undefined ? { foreign } : {}) },
       );
     }));
   const controlAsk = async (): Promise<ControlFilePrompt | undefined> => {
@@ -717,37 +759,42 @@ async function decideToolCall(
     return verdict !== undefined && 'ask' in verdict ? verdict.ask : undefined;
   };
 
-  // D62, a design chat's posture, one writer per design file and the theme tools' main-chat rule apply in every mode and before
-  // a hook's force-allow, to the input as a hook rewrote it. So do the credential and state files, reads of a credential included.
-  // A write whose target reaches a network host is in no design folder, designs folder or worktree, which all lie on the chat's own
-  // drives or hosts, so only the design rule judges it, and without touching it.
+  const artifactRefusal = async (target: WriteTarget): Promise<string | undefined> => {
+    const refused = await artifactWriteBlock(target, panel.artifactScope?.(), panel.readOnlyShell === true);
+    return refused === undefined ? undefined : englishText(refused);
+  };
+  // D62, a design chat's posture, one writer per design file and per artifact file (plan mode and a read-only agent writing none
+  // through ImportAsset either), and the theme tools' main-chat rule apply in
+  // every mode and before a hook's force-allow, to the input as a hook rewrote it. So do the credential and state files, reads of a
+  // credential included. The write rules judge one target (`writeTargetOf`): a write that lands on another host is in no design
+  // folder, artifact folder or worktree, so of them only the design chat's posture judges it, without touching it.
   const isolationBlock = async (): Promise<ToolCallEventResult | undefined> => {
     const controlled = await controlCheck();
     if (controlled !== undefined && 'reason' in controlled) {
       if (controlled.block !== undefined && session !== undefined) recordControlFileBlock(session.id, event.toolCallId, controlled.block);
       return { block: true, reason: formatPolicyBlockReason(controlled.reason) };
     }
+    const importBlocked = importAssetModeBlock(damoclesName, panel);
+    if (importBlocked !== undefined) return { block: true, reason: formatPolicyBlockReason(importBlocked) };
     const design = panel.designScope?.();
     const isolation = panel.worktreeIsolation?.();
     if (!design && parentToolUseId !== null && THEME_TOOLS.has(damoclesName)) return { block: true, reason: formatPolicyBlockReason(NESTED_THEME_REFUSAL) };
     if (!design && !isolation && category !== 'write') return undefined;
     const input = normalizeToolInput(event.toolName, event.input as Record<string, unknown>);
     const facts = await callFacts();
-    const networkPath = facts.reachesNetwork;
-    const blocked = (design ? designWriteBlock(damoclesName, input, design, { ...facts, mcpReadOnly }) : undefined)
-      ?? (category === 'write' && !networkPath ? designFilesWriteBlock(input, panel.permissionHandler.sessionCwd()) : undefined)
-      ?? (isolation && !networkPath ? worktreeIsolationBlock(damoclesName, input, isolation) : undefined);
+    const call = await writeTarget();
+    const target = call && 'local' in call ? call : undefined;
+    const blocked = (call && 'unplaced' in call ? call.refusal : undefined)
+      ?? (design ? designWriteBlock(damoclesName, input, design, { ...facts, mcpReadOnly }) : undefined)
+      ?? (target ? designFilesWriteBlock(target) : undefined)
+      ?? (target ? await artifactRefusal(target) : undefined)
+      ?? (isolation && target ? worktreeWriteBlock(target, isolation) : undefined)
+      ?? (isolation ? worktreeIsolationBlock(damoclesName, input, isolation) : undefined);
     return blocked === undefined ? undefined : { block: true, reason: formatPolicyBlockReason(blocked) };
   };
 
-  // a tool whose user-scope service this core cannot reach never runs, in any mode, before any hook
-  if (userScopeToolNames(userScopeReach()).has(event.toolName)) {
-    const relayedServer = relayedServerOfTool(event.toolName);
-    const reason = relayedServer !== undefined ? relayedMcpUnreachableReason(relayedServer)
-      : isForgeTool(event.toolName) ? forgeUnreachableReason()
-      : THEME_TOOLS.has(event.toolName) ? themeUnreachableReason() : browserClosedReason();
-    return { block: true, reason: formatPolicyBlockReason(englishText(reason)) };
-  }
+  const unreachable = userScopeRefusal(event.toolName);
+  if (unreachable !== undefined) return { block: true, reason: formatPolicyBlockReason(englishText(unreachable)) };
 
   if (preToolUse) {
     const result = await preToolUse.run(event, callSignal);
@@ -773,14 +820,14 @@ async function decideToolCall(
       // would have denied, and a force-allow skips the gate entirely (canUseTool, plan mode, the
       // read-only-shell classifier, settings deny rules). A surviving sibling's `allow` is not evidence
       // that the down hook would have agreed.
-      if (result.anyFailed && (category === 'write' || category === 'shell')) {
+      if (result.anyFailed && (category === 'write' || category === 'shell' || foreign === true || (isMcp && !mcpReadOnly))) {
         return gateErrorFallback();
       }
       if (result.additionalContext) pendingContext = result.additionalContext;
       if (result.decision === 'allow') {
         const isolated = await isolationBlock();
         if (isolated) return isolated;
-        // A hook's allow in a design chat still leaves a non-read-only MCP call to `gateVerdict`, which asks the user (PD-4, PD-25),
+        // A hook's allow in a design chat still leaves an extension's tool or a non-read-only MCP call to `gateVerdict`, which asks the user (PD-4, PD-25),
         // and so it does a write to an authority file.
         const authorityWrite = await controlAsk();
         if (!onlyUserApproves && authorityWrite === undefined) {
@@ -797,14 +844,15 @@ async function decideToolCall(
 
   const input = normalizeToolInput(event.toolName, event.input as Record<string, unknown>);
   // Read after the hooks, since a hook's `updatedInput` can change which server a resource call names.
-  const mcpTool = isMcp ? panel.mcpToolIdentity?.(damoclesName) : mcpResourceIdentity(damoclesName, input);
-  const decidedAs = permissionCallOf(damoclesName, input);
+  const mcpTool = foreign === true ? undefined : isMcp ? panel.mcpToolIdentity?.(damoclesName) : mcpResourceIdentity(damoclesName, input);
+  const decidedAs = foreign === true ? { name: damoclesName, input } : permissionCallOf(damoclesName, input, panel.permissionHandler.sessionCwd());
   if ('undecidable' in decidedAs) return { block: true, reason: formatPolicyBlockReason(decidedAs.undecidable) };
 
   // A GitHub or GitLab call: blocks no rule can lift come first, then its target, which project-scoped rules name.
-  const forge = isForgeTool(damoclesName) ? panel.forgeTools : undefined;
+  const forgeCall = isForgeTool(damoclesName) && foreign !== true;
+  const forge = forgeCall ? panel.forgeTools : undefined;
   let forgeProject: string | undefined;
-  if (isForgeTool(damoclesName)) {
+  if (forgeCall) {
     if (!forge) return { block: true, reason: formatPolicyBlockReason('The GitHub and GitLab tools are not available to this agent.') };
     const fixed = gateVerdict({ name: damoclesName, input, mcpReadOnly: false, rule: null }, panel);
     if (fixed.kind === 'block') return { block: true, reason: formatPolicyBlockReason(fixed.reason) };
@@ -853,10 +901,12 @@ async function decideToolCall(
         ...(forgeCard ?? {}),
         ...(pathCard ? { permissionDetail: pathCard } : {}),
         runsUnasked: () => runsUnasked(call, panel),
-        ...(call.controlFile !== undefined ? { controlFile: call.controlFile, blockedNow: () => blockedNow(call, panel) } : {}),
+        blockedNow: () => blockedNow(call, panel),
+        ...(call.controlFile !== undefined ? { controlFile: call.controlFile } : {}),
         ...(requiresUser ? { requiresUser: true as const, rule: call.rule } : { rule: call.rule }),
         ...(call.reachesNetwork ? { reachesNetwork: true as const } : {}),
         ...(call.outsideFolder ? { outsideFolder: true as const } : {}),
+        ...(call.foreign ? { foreign: true as const } : {}),
       },
     );
     // A Stop withdraws the prompt, which settles as an unasked deny, so this check must come first.
@@ -878,20 +928,19 @@ async function decideToolCall(
     return result.interrupt ? terminating(reason, 'user') : { block: true, reason };
   };
 
-  if (GATE_ALLOW_ALWAYS.has(damoclesName)) return proceed();
+  if (GATE_ALLOW_ALWAYS.has(damoclesName) && foreign !== true) return proceed();
 
   const { shellVerdict, reachesNetwork: networkPath, outsidePage, pageRefusal, grantedPage } = await callFacts();
   if (pageRefusal !== undefined) return { block: true, reason: formatPolicyBlockReason(pageRefusal) };
-  // A write to an authority file asks under YOLO too, where a deny rule still denies it, so its rules are read under YOLO.
+  // A write to an authority file and a call only the user approves ask under YOLO too, where a deny rule still denies them, so
+  // their rules are read under YOLO.
   const controlFile = await controlAsk();
   const ruleOptions = {
     ...(networkPath ? { pathsAsWritten: true as const } : {}),
     ...(forgeProject !== undefined ? { forgeProject } : {}),
-    ...(controlFile !== undefined ? { ignoreBypass: true as const } : {}),
+    ...(controlFile !== undefined || onlyUserApproves ? { ignoreBypass: true as const } : {}),
   };
-  let rule = onlyUserApproves
-    ? await panel.permissionHandler.matchRule(damoclesName, input, mcpTool, { ignoreBypass: true })
-    : await panel.permissionHandler.matchRule(decidedAs.name, decidedAs.input, mcpTool, ruleOptions);
+  let rule = await panel.permissionHandler.matchRule(decidedAs.name, decidedAs.input, mcpTool, ruleOptions);
   // A call decided as another tool's keeps its own tool's rule too, and the stricter of the two decides (D101). A theme tool's
   // allow rule approves its card's change only, never the read, fetch or generation of its source.
   if (decidedAs.name !== damoclesName) {
@@ -907,7 +956,7 @@ async function decideToolCall(
   const call: GatedCall = {
     name: decidedAs.name, input: decidedAs.input, mcpReadOnly, rule, ...(shellVerdict ? { shellVerdict } : {}), ...(networkPath ? { reachesNetwork: true as const } : {}), ...(outsidePage ? { outsideFolder: true as const } : {}),
     ...(parentToolUseId !== null ? { nested: true as const } : {}), ...(decidedAs.name !== damoclesName ? { tool: damoclesName } : {}),
-    ...(controlFile !== undefined ? { controlFile } : {}),
+    ...(controlFile !== undefined ? { controlFile } : {}), ...(foreign === true ? { foreign: true as const } : {}),
   };
   const verdict = gateVerdict(call, panel);
   if (verdict.kind === 'block') return { block: true, reason: formatPolicyBlockReason(verdict.reason) };
@@ -916,6 +965,47 @@ async function decideToolCall(
   const unusable = source !== undefined && 'kind' in source ? panel.themeSourceRefusal?.(source) : undefined;
   if (unusable !== undefined) return { block: true, reason: formatPolicyBlockReason(unusable) };
   return verdict.kind === 'run' ? proceed() : askUser(call, verdict.requiresUser === true);
+}
+
+/** Why a tool whose user-scope service this core cannot reach never runs, in any mode, before any hook; undefined while it can. */
+export function userScopeRefusal(piToolName: string): LocalizedText | undefined {
+  if (!userScopeToolNames(userScopeReach()).has(piToolName)) return undefined;
+  const relayedServer = relayedServerOfTool(piToolName);
+  return relayedServer !== undefined ? relayedMcpUnreachableReason(relayedServer)
+    : isForgeTool(piToolName) ? forgeUnreachableReason()
+    : THEME_TOOLS.has(piToolName) ? themeUnreachableReason() : browserClosedReason();
+}
+
+/** A page's tool call as the gate reads the agent's: its pi name and input, an MCP tool's identity, a forge call's resolved target. */
+export interface PageToolCall {
+  readonly name: string;
+  readonly input: Record<string, unknown>;
+  readonly mcpTool?: McpToolIdentity;
+  readonly forgeProject?: string;
+}
+
+/**
+ * A page's tool call as the gate judges the agent's (docs/artifacts.md "Live data"): first the control files, a read-only MCP
+ * tool's string inputs read as the files it opens; then the settings rules: a deny rule refuses it, an ask rule asks on every
+ * call, and otherwise the artifact's grant decides, since an allow rule, YOLO and a hook never answer a page's access prompt.
+ * Rules are matched as the gate matches the agent's call, under YOLO too, as for a call only the user approves.
+ */
+export async function pageToolVerdict(handler: Pick<PermissionHandler, 'matchRule' | 'sessionCwd'>, call: PageToolCall): Promise<{ readonly kind: 'refused'; readonly reason: LocalizedText } | { readonly kind: 'ask' } | { readonly kind: 'grant' }> {
+  // a GitHub or GitLab read opens no file of this computer
+  if (call.mcpTool !== undefined) {
+    const controlled = await controlFileVerdict(call.name, call.input, handler.sessionCwd(), { mcpReadOnly: true });
+    // a read-only call only blocks; any verdict but a credential's block is a check that could not decide
+    if (controlled !== undefined) return { kind: 'refused', reason: 'block' in controlled && controlled.block !== undefined ? controlled.block.reason : l(PAGE_CONTROL_UNCHECKED) };
+  }
+  let rule: PermissionBehavior | null;
+  try {
+    rule = await handler.matchRule(call.name, call.input, call.mcpTool, { ignoreBypass: true, ...(call.forgeProject !== undefined ? { forgeProject: call.forgeProject } : {}) });
+  } catch (err) {
+    if (err instanceof PermissionRulesUnreadable) return { kind: 'refused', reason: err.text };
+    throw err;
+  }
+  if (rule === 'deny') return { kind: 'refused', reason: l(SETTINGS_RULE_DENY) };
+  return rule === 'ask' ? { kind: 'ask' } : { kind: 'grant' };
 }
 
 /** The server an MCP resource tool call names, so `mcp__<server>` rules cover it as one of that server's tools. */
@@ -936,10 +1026,12 @@ const IMPORT_ASSET_SOURCES = ['path', 'file', 'url'] as const;
 
 /**
  * The call whose settings rules and defaults decide `name`'s permission (D101): an ImportAsset from `url` as the chat's WebFetch
- * of that URL, one from `file` or a project `path` as a Read of that path (`path` is cwd-relative, as Read resolves it), a
- * ThemeSet as its source's call (`themeSourceCall`), any other call as itself; the gate adds the tool's own rule to a mapped call's. An ImportAsset that names no single source cannot be decided.
+ * of that URL, one from `file` as a Read of that path, and one from a project `path` as a Read of the file every reader opens for
+ * it below `cwd` (`importAssetProjectPath`), a ThemeSet as its source's call (`themeSourceCall`), any other call as itself; the
+ * gate adds the tool's own rule to a mapped call's. An ImportAsset that names no single source, or a `path` the readers would
+ * open as different files, cannot be decided.
  */
-function permissionCallOf(name: string, input: Record<string, unknown>): { name: string; input: Record<string, unknown> } | { undecidable: string } {
+function permissionCallOf(name: string, input: Record<string, unknown>, cwd: string): { name: string; input: Record<string, unknown> } | { undecidable: string } {
   if (name === TOOL_THEME_SET) return themeSourceCall(input);
   if (name !== TOOL_IMPORT_ASSET) return { name, input };
   const named = IMPORT_ASSET_SOURCES.filter((source) => input[source] !== undefined);
@@ -948,7 +1040,10 @@ function permissionCallOf(name: string, input: Record<string, unknown>): { name:
   if (source === undefined || typeof value !== 'string' || value === '') {
     return { undecidable: 'ImportAsset takes exactly one of path, file and url, as a non-empty string, so this call could not be approved.' };
   }
-  return source === 'url' ? { name: TOOL_WEB_FETCH, input: { url: value } } : { name: TOOL_READ, input: { file_path: value } };
+  if (source === 'url') return { name: TOOL_WEB_FETCH, input: { url: value } };
+  if (source === 'file') return { name: TOOL_READ, input: { file_path: value } };
+  const project = importAssetProjectPath(value, cwd);
+  return project === undefined ? { undecidable: IMPORT_ASSET_PATH_REFUSAL } : { name: TOOL_READ, input: { file_path: project } };
 }
 
 /**
@@ -989,16 +1084,21 @@ export interface GatedCall {
   tool?: string;
   /** It writes to an authority file (`controlFileVerdict`): only the user's yes runs it, in every mode. */
   controlFile?: ControlFilePrompt;
+  /** A pi extension's tool under a name of Damocles' (`PanelGateContext.ownTool`), which is decided as an unknown tool. */
+  foreign?: true;
 }
 
-/** Whether a call asks when no settings rule decides it, in every mode: its path may reach a network host, or it grants a folder. */
+/**
+ * Whether a call asks when no settings rule decides it, in every mode: its path may reach a network host, it grants a folder, or
+ * it is a pi extension's tool under a name of Damocles' tools.
+ */
 function asksUnlessRuled(call: GatedCall): boolean {
-  return call.reachesNetwork === true || call.outsideFolder === true;
+  return call.reachesNetwork === true || call.outsideFolder === true || call.foreign === true;
 }
 
 /**
  * Run the call, block it with a policy reason, or hand it to the approval flow (`canUseTool`). `requiresUser`: only the user's
- * answer approves it, which YOLO does not give (a design chat's MCP call that is not read-only, PD-25).
+ * answer approves it, which YOLO does not give (a design chat's extension tool or MCP call that is not read-only, PD-25).
  */
 export type GateVerdict = { kind: 'run' } | { kind: 'block'; reason: string } | { kind: 'approval'; requiresUser?: true };
 
@@ -1006,6 +1106,7 @@ const RUN: GateVerdict = { kind: 'run' };
 const APPROVAL: GateVerdict = { kind: 'approval' };
 const USER_APPROVAL: GateVerdict = { kind: 'approval', requiresUser: true };
 const SETTINGS_RULE_DENY = 'Permission denied by a rule in your Damocles settings';
+const PAGE_CONTROL_UNCHECKED = 'Damocles could not check this call for sign-in and settings files, so the page cannot use it.';
 
 /**
  * The gate's decision on a call under the current permission state. Synchronous, so an open prompt is
@@ -1017,6 +1118,9 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
   const byRule = (): GateVerdict => (rule === 'deny' ? { kind: 'block', reason: SETTINGS_RULE_DENY }
     : rule === 'ask' || (asksUnlessRuled(call) && rule !== 'allow') ? APPROVAL : RUN);
 
+  // an unknown tool's path, whichever of Damocles' names it borrows; in a design chat only the user approves it (PD-25)
+  if (call.foreign === true) return call.controlFile === undefined && !panel.designScope?.() ? APPROVAL : rule === 'deny' ? { kind: 'block', reason: SETTINGS_RULE_DENY } : USER_APPROVAL;
+
   // In-process MCP module tools (memory/compass/browser, now PascalCase): auto-allow with exact SDK
   // parity — the SDK's `mcp__` rule never prompted, but a settings deny rule is still honored (FR-4)
   // and an ask rule prompts. Web tools are NOT here — they are in `READ_ONLY_TOOLS`, so they fall
@@ -1025,6 +1129,13 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
 
   // Design tools run by settings rule; they are not module tools, which never wait for the checkpoint baseline (PD-42).
   if (DESIGN_PI_TOOL_NAMES.has(name)) return byRule();
+
+  // The artifact tools only load and show a page the chat may open, so settings rules alone decide them, in every mode.
+  if (ARTIFACT_TOOLS.has(name)) return byRule();
+
+  // checked again here, so a mode change settles an open prompt as this block (`blockedNow`)
+  const importBlocked = importAssetModeBlock(call.tool ?? name, panel);
+  if (importBlocked !== undefined) return { kind: 'block', reason: importBlocked };
 
   // The theme tools raise their own cards in every mode, plan mode and YOLO included, so they get no generic card unless an ask
   // rule names them; only the main chat of a chat that is not a design chat runs them. A source is decided as the Read or
@@ -1123,9 +1234,17 @@ function writeModeBlock(call: GatedCall, panel: GatePermissionContext): GateVerd
     (name === TOOL_EDIT || name === TOOL_WRITE) &&
     panel.permissionHandler.isPlanFile(typeof input['file_path'] === 'string' ? (input['file_path'] as string) : '');
   if (isPlanFileEdit) return undefined;
-  return { kind: 'block', reason: planMode
-    ? 'Plan mode is active — only read-only tools are allowed until you exit the plan.'
-    : 'You are a read-only agent — only read-only tools are allowed.' };
+  return { kind: 'block', reason: planMode ? PLAN_MODE_WRITE_BLOCK : READ_ONLY_AGENT_WRITE_BLOCK };
+}
+
+const PLAN_MODE_WRITE_BLOCK = 'Plan mode is active — only read-only tools are allowed until you exit the plan.';
+const READ_ONLY_AGENT_WRITE_BLOCK = 'You are a read-only agent — only read-only tools are allowed.';
+
+/** Why plan mode or a read-only agent never runs ImportAsset outside a design chat, where it writes an artifact's file. */
+function importAssetModeBlock(tool: string, panel: GatePermissionContext): string | undefined {
+  if (tool !== TOOL_IMPORT_ASSET || panel.designScope?.()) return undefined;
+  if (panel.isPlanMode()) return PLAN_MODE_WRITE_BLOCK;
+  return panel.readOnlyShell === true ? READ_ONLY_AGENT_WRITE_BLOCK : undefined;
 }
 
 /** Why the gate would block `call` under the current permission state, for an open prompt a mode change settles. */

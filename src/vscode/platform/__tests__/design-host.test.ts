@@ -23,7 +23,7 @@ vi.mock('vscode', async (importOriginal) => {
 
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { createVsCodeDesignHost } from '../design-host';
-import { servedCsp } from '../../../core/design/serve-policy';
+import { servedCsp } from '../../../core/page-folders/serve-policy';
 
 function get(url: string, host: string): Promise<{ status: number; csp: string | undefined; body: string }> {
   const parsed = new URL(url);
@@ -38,15 +38,16 @@ function get(url: string, host: string): Promise<{ status: number; csp: string |
   });
 }
 
+const DESIGN = 'parent-1.design';
 let root: string;
 let folder: string;
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'design-host-'));
-  folder = path.join(root, 'contacts-1a2b3c4d');
+  folder = path.join(root, 'parent-1', 'design');
   fs.mkdirSync(path.join(folder, 'screens'), { recursive: true });
   fs.writeFileSync(path.join(folder, 'screens', 'S1-contacts.html'), '<h1>Contacts</h1><script>document.title = "ran"</script>');
-  fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ schemaVersion: 1, designId: 'contacts-1a2b3c4d', plan: null, fidelity: 'static', status: 'draft', version: null, screens: [], updatedAt: '2026-01-01T00:00:00.000Z' }));
+  fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ schemaVersion: 1, designId: DESIGN, plan: null, fidelity: 'static', status: 'draft', version: null, screens: [], updatedAt: '2026-01-01T00:00:00.000Z' }));
 });
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
@@ -57,7 +58,7 @@ describe('the VS Code design host', () => {
     const shell = createFakePlatform().shell;
     const host = createVsCodeDesignHost(shell);
     try {
-      const url = await host.openInBrowser('contacts-1a2b3c4d', folder, 'screens/S1-contacts.html');
+      const url = await host.openInBrowser(DESIGN, folder, 'screens/S1-contacts.html');
       expect(url).toMatch(/^http:\/\/localhost:54321\/d\/[A-Za-z0-9_-]{43}\/screens\/S1-contacts\.html$/);
       expect(shell.openedExternal).toHaveLength(1);
       const local = shell.openedExternal[0]!;
@@ -67,10 +68,10 @@ describe('the VS Code design host', () => {
       const served = await get(local, 'localhost:54321');
       expect(served).toMatchObject({ status: 200, body: '<h1>Contacts</h1><script>document.title = "ran"</script>' });
       // A static design's inline script never runs.
-      expect(served.csp).toBe(servedCsp('static'));
+      expect(served.csp).toBe(servedCsp({ scripts: 'none' }));
       expect((await get(local, 'elsewhere.example:54321')).status).toBe(421);
 
-      host.closeDesign('contacts-1a2b3c4d');
+      host.closeDesign(DESIGN);
       await expect(get(local, 'localhost:54321')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
     } finally {
       host.dispose();
@@ -85,7 +86,7 @@ describe('the VS Code design host', () => {
     const shell = createFakePlatform().shell;
     const host = createVsCodeDesignHost(shell);
     try {
-      expect(await host.openInBrowser('contacts-1a2b3c4d', folder, 'screens/S1-contacts.html')).toMatch(/^https:\/\/bücher-54321\.example:443\/d\//);
+      expect(await host.openInBrowser(DESIGN, folder, 'screens/S1-contacts.html')).toMatch(/^https:\/\/bücher-54321\.example:443\/d\//);
       const local = shell.openedExternal[0]!;
       expect((await get(local, 'xn--bcher-54321-thb.example')).status).toBe(200);
     } finally {
@@ -97,7 +98,7 @@ describe('the VS Code design host', () => {
     const shell = { ...createFakePlatform().shell, openExternal: async () => false };
     const host = createVsCodeDesignHost(shell);
     try {
-      expect(await host.openInBrowser('contacts-1a2b3c4d', folder, 'screens/S1-contacts.html')).toBeUndefined();
+      expect(await host.openInBrowser(DESIGN, folder, 'screens/S1-contacts.html')).toBeUndefined();
     } finally {
       host.dispose();
     }

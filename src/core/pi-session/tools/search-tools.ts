@@ -33,6 +33,7 @@ export type ReadRuleFilter = () => Promise<ReadRuleCover>;
 
 const LEFT_OUT_NOTICE = 'Some files were left out because a Read rule in the user\'s permission settings covers them';
 const OPENED_ELSEWHERE_NOTICE = 'Some files were left out because Windows programs open their names as other files or devices (a name ending in a dot or a space, or a device name such as NUL)';
+const UNDECIDED_LINK_NOTICE = 'Some files with another name (a hard link) were left out because Damocles cannot tell yet whether they share their content with a file that holds the user\'s sign-ins';
 
 /** Every parameter `runGrep` handles; a pi schema with any other fails `search-tools.test.ts`. */
 export const GREP_PARAMETER_NAMES = ['pattern', 'path', 'glob', 'ignoreCase', 'literal', 'context', 'limit'] as const;
@@ -61,7 +62,11 @@ export function normalizeWindowsShellPath(filePath: string): string {
   return `${drive.toUpperCase()}:\\${rest?.replaceAll('/', '\\') ?? ''}`;
 }
 
-function normalizeToolPath(input: string, stripPrefix: boolean): string {
+/** The text pi's file tools decode as a file: URL, through Node's URL parser. */
+export const TOOL_FILE_URL: RegExp = /^file:\/\//;
+
+/** A tool path as pi reads it before it decodes a file: URL (`TOOL_FILE_URL`): Unicode spaces as spaces, a leading `@` dropped, `~` expanded. */
+export function toolPathText(input: string, stripPrefix = true): string {
   let normalized = stripPrefix ? input.replace(UNICODE_SPACES, ' ') : input;
   if (stripPrefix && normalized.startsWith('@')) normalized = normalized.slice(1);
   if (process.platform === 'win32') normalized = normalizeWindowsShellPath(normalized);
@@ -69,8 +74,12 @@ function normalizeToolPath(input: string, stripPrefix: boolean): string {
   if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith('~\\'))) {
     return path.join(homedir(), normalized.slice(2));
   }
-  if (/^file:\/\//.test(normalized)) return fileURLToPath(normalized);
   return normalized;
+}
+
+function normalizeToolPath(input: string, stripPrefix: boolean): string {
+  const normalized = toolPathText(input, stripPrefix);
+  return TOOL_FILE_URL.test(normalized) ? fileURLToPath(normalized) : normalized;
 }
 
 /** pi's `resolveToCwd` (`utils/paths.js` `resolvePath`), which its package does not export; keep the two in step. */
@@ -133,7 +142,8 @@ async function runGrep(
   const credentials = await credentialExclusions(root, cwd);
   if (signal?.aborted) throw aborted();
   // A credential's matches (a hard link to one's included) are dropped with no notice, which would tell whether it matched.
-  if (!isDirectory && await credentials.hardLinked(searchPath)) return { content: [{ type: 'text', text: 'No matches found' }], details: undefined };
+  const named = isDirectory ? false : await credentials.hardLinked(searchPath);
+  if (named !== false) return { content: [{ type: 'text', text: named === 'undecided' ? `No matches found\n\n[${UNDECIDED_LINK_NOTICE}]` : 'No matches found' }], details: undefined };
   const readCovers = await readRules(searchPath);
   if (signal?.aborted) throw aborted();
   // each file's Read rules are settled before its events show (`admit`), so `isCovered` stays synchronous
@@ -144,6 +154,7 @@ async function runGrep(
   const coveredFiles = new Map<string, boolean>();
   let leftOut = false;
   let openedElsewhere = false;
+  let undecidedLinks = false;
   const credentialFiles = new Set<string>();
   const isCovered = (filePath: string): boolean => {
     let value = coveredFiles.get(filePath);
@@ -246,7 +257,9 @@ async function runGrep(
   // a walked file is checked for a hard link to a credential before rg's events for it show
   const admit = async (filePath: string): Promise<boolean> => {
     await settleRead(filePath);
-    return !(await credentials.hardLinked(path.resolve(searchPath, filePath)));
+    const linked = await credentials.hardLinked(path.resolve(searchPath, filePath));
+    if (linked === 'undecided') undecidedLinks = true;
+    return linked === false;
   };
 
   const engine = { rgPath, signal, onEvent, done: () => done, runEnded };
@@ -290,7 +303,7 @@ async function runGrep(
   const unreadableNotice = unreadable.length === 0 ? undefined : `ripgrep could not read ${unreadable.join(', ')}${unreadableMore ? ' and other files' : ''}`;
 
   if (matchCount === 0) {
-    const notices = [...(unreadableNotice ? [unreadableNotice] : []), ...(leftOut ? [LEFT_OUT_NOTICE] : []), ...(openedElsewhere ? [OPENED_ELSEWHERE_NOTICE] : [])];
+    const notices = [...(unreadableNotice ? [unreadableNotice] : []), ...(leftOut ? [LEFT_OUT_NOTICE] : []), ...(openedElsewhere ? [OPENED_ELSEWHERE_NOTICE] : []), ...(undecidedLinks ? [UNDECIDED_LINK_NOTICE] : [])];
     return { content: [{ type: 'text', text: notices.length > 0 ? `No matches found\n\n[${notices.join('. ')}]` : 'No matches found' }], details: undefined };
   }
 
@@ -311,6 +324,7 @@ async function runGrep(
   if (unreadableNotice) notices.push(unreadableNotice);
   if (leftOut) notices.push(LEFT_OUT_NOTICE);
   if (openedElsewhere) notices.push(OPENED_ELSEWHERE_NOTICE);
+  if (undecidedLinks) notices.push(UNDECIDED_LINK_NOTICE);
   if (linesTruncated) {
     notices.push(`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`);
     details.linesTruncated = true;

@@ -295,7 +295,7 @@
       "unknownModel": "{model} is not available for image generation. Choose another model."
     },
     "openVsCodeSettings": "Open VS Code Settings",
-    "settingsInfo": "Changes apply to the current session and persist in workspace settings.",
+    "settingsInfo": "Changes apply to the current chat and persist in workspace settings.",
     "permissionOptions": {
       "default": {
         "label": "Ask before edits"
@@ -322,23 +322,23 @@
   },
   "session": {
     "folderLabel": "Folder: {folder}",
-    "selectSession": "Select a session ({n})",
-    "renameSession": "Rename session",
-    "deleteSession": "Delete session",
+    "selectSession": "Select a chat ({n})",
+    "renameSession": "Rename chat",
+    "deleteSession": "Delete chat",
     "enterNewName": "Enter new name...",
-    "loadMore": "Load more sessions",
+    "loadMore": "Load more chats",
     "scrollToBottom": "Scroll to bottom",
     "loadingHistory": "Loading history...",
-    "noSearchResults": "No sessions found",
-    "noSessions": "No sessions yet",
-    "tagSession": "Tag session",
+    "noSearchResults": "No chats found",
+    "noSessions": "No chats yet",
+    "tagSession": "Tag chat",
     "removeTag": "Remove tag",
     "tagPlaceholder": "Enter tag..."
   },
   "deleteSession": {
-    "title": "Delete Session",
-    "warning": "Delete this session? This action cannot be undone.",
-    "sessionLabel": "Session:"
+    "title": "Delete chat?",
+    "warning": "This action cannot be undone.",
+    "sessionLabel": "Chat:"
   },
   "rewind": {
     "title": "Restore Options",
@@ -383,7 +383,8 @@
       "reason": {
         "size": "over the size limit",
         "category": "media, archive or build output",
-        "lfs": "Git LFS file"
+        "lfs": "Git LFS file",
+        "unreadable": "could not be read or checked"
       },
       "loading": "Loading the full list…",
       "loadFailed": "The full list could not be loaded."
@@ -394,7 +395,9 @@
       "reason": {
         "baselineTimeout": "A file-changing tool ran before this turn's checkpoint was ready.",
         "baselineFailed": "This turn's checkpoint could not be taken.",
-        "noProject": "This chat has no project folder, so its files are not checkpointed. You can still fork the conversation from here."
+        "noProject": "This chat has no project folder, so its files are not checkpointed. You can still fork the conversation from here.",
+        "homeFolder": "This project folder is your home folder, contains it, or is the root of a drive, so its files are not checkpointed. You can still fork the conversation from here.",
+        "stateFolder": "This project folder is inside a folder where Damocles keeps its own data, so its files are not checkpointed. You can still fork the conversation from here."
       },
       "detail": {
         "baselineTimeout": "{tool} waited {n} s for this turn's checkpoint and ran without it.",
@@ -843,6 +846,7 @@
       "subagents": "Subagents",
       "team": "Team",
       "design": "Design",
+      "artifacts": "Artifacts",
       "theme": "Theme",
       "core": "Core"
     },
@@ -960,7 +964,7 @@
       "outputTokens": "Output tokens",
       "cacheHitRate": "Cache hit rate",
       "netCacheSavings": "Net cache savings",
-      "sessions": "Sessions",
+      "sessions": "Chats",
       "activeDays": "Active days",
       "new": "new",
       "points": "{value} pp",
@@ -1065,7 +1069,8 @@
       "memory-audit": "Memory quality audit",
       "commit-message": "Commit messages",
       "design-parity": "Design parity checks",
-      "design-decision-conflicts": "Design decision checks"
+      "design-decision-conflicts": "Design decision checks",
+      "artifact-model": "Artifact model calls"
     },
     "heatmap": {
       "title": "Activity by weekday and hour (local time)",
@@ -1103,9 +1108,9 @@
     "soft": "Context usage very high",
     "critical": "Context nearly full",
     "autoCompacting": "Auto-compacting context...",
-    "sessionBusy": "Session is busy",
+    "sessionBusy": "Chat is busy",
     "sessionBusyHint": "Try again when the current request completes",
-    "noQuery": "No active session",
+    "noQuery": "No active chat",
     "noQueryHint": "Start a conversation first",
     "messageBreakdown": "Message Breakdown",
     "userMessages": "User Messages",
@@ -1182,7 +1187,7 @@
   },
   "stats": {
     "contextUsage": "Context window usage",
-    "tokensTooltip": "Session tokens\nUncached input: {input}\nCache read: {cacheRead}\nCache write: {cacheWrite}\nOutput: {output}",
+    "tokensTooltip": "Chat tokens\nUncached input: {input}\nCache read: {cacheRead}\nCache write: {cacheWrite}\nOutput: {output}",
     "cacheHit": "{pct}% cache",
     "cacheHitTooltip": "Cache hit rate: cache read / (uncached input + cache read + cache write)",
     "turns": "{n} turn | {n} turns",
@@ -1195,8 +1200,8 @@
     "cacheHitTooltip": "Cache hit rate: cache read / (uncached input + cache read + cache write)"
   },
   "planView": {
-    "title": "Session plan",
-    "subtitle": "Implementation plan for this session",
+    "title": "Chat plan",
+    "subtitle": "Implementation plan for this chat",
     "openInEditor": "Open in editor"
   },
   "contextInjection": {
@@ -1260,12 +1265,12 @@
       }
     },
     "formula": {
-      "tokensAdded": "memories + notices + profile + Compass status. The budget caps newly matched memories only; pinned, session and preference memories, notices and the profile have budgets of their own.",
-      "newMemories": "Memories whose text was sent for the first time with this prompt: matches that passed the relevance gate, plus pinned, session, preference and mentioned memories.",
+      "tokensAdded": "memories + notices + profile + Compass status. The budget caps newly matched memories only; pinned, chat and preference memories, notices and the profile have budgets of their own.",
+      "newMemories": "Memories whose text was sent for the first time with this prompt: matches that passed the relevance gate, plus pinned, chat, preference and mentioned memories.",
       "carried": "Memories sent with an earlier prompt that the model can still see. They are not sent again.",
       "notices": "Superseded, edited or forgotten memories announced to the model with this prompt, at most 10 per prompt.",
-      "storeSize": "session + project + global + observations: the live memories this conversation can draw on. Notes are not counted.",
-      "storeSizeGlobalServer": "session + project + global (this server) + observations: the live memories this conversation can draw on. Notes are not counted.",
+      "storeSize": "chat + project + global + observations: the live memories this conversation can draw on. Notes are not counted.",
+      "storeSizeGlobalServer": "chat + project + global (this server) + observations: the live memories this conversation can draw on. Notes are not counted.",
       "score": "score = ({relevance}·rel + {file}·file + {recency}·recency + {retrieval}·retrieval + sourceCountBoost) × stalenessPenalty",
       "relevance": "rel = matched idf / query idf = {matched} / {query}",
       "notRanked": "Not ranked: always included once per context",
@@ -1557,7 +1562,14 @@
     "indexing": "Indexing workspace...",
     "noMatches": "No matches found",
     "tryDifferent": "Try a different search term",
-    "builtin": "built-in"
+    "builtin": "built-in",
+    "artifact": "artifact",
+    "artifactSub": "{chat} · {age}",
+    "group": {
+      "artifacts": "Artifacts",
+      "files": "Files",
+      "agents": "Agents"
+    }
   },
   "codeBlock": {
     "copyCode": "Copy code"
@@ -1578,7 +1590,7 @@
     "rewindBefore": "Rewind to before compaction",
     "rewindBeforeConfirm": {
       "title": "Rewind to before compaction?",
-      "description": "A new panel opens with your full pre-compaction conversation. This session stays unchanged, and no files are touched. Any turns you took after this compaction are not carried over. The restored conversation may be near the context limit, so auto-compaction (if enabled) could re-trigger on your next message.",
+      "description": "A new panel opens with your full pre-compaction conversation. This chat stays unchanged, and no files are touched. Any turns you took after this compaction are not carried over. The restored conversation may be near the context limit, so auto-compaction (if enabled) could re-trigger on your next message.",
       "confirm": "Open restored panel",
       "cancel": "Cancel",
       "design": {
@@ -1689,7 +1701,7 @@
       "recurring": "Recurring",
       "oneShot": "One-shot",
       "durable": "Durable",
-      "sessionOnly": "Session-only",
+      "sessionOnly": "Chat-only",
       "created": "Scheduled: {schedule}",
       "deleted": "Job deleted",
       "jobCount": "{count} scheduled job(s)",
@@ -2332,7 +2344,7 @@
       "note": "Note"
     },
     "scope": {
-      "session": "Session",
+      "session": "Chat",
       "project": "Project",
       "global": "Global",
       "globalServer": "Global (this server)",
@@ -2340,7 +2352,7 @@
     },
     "toast": {
       "saved": {
-        "session": "Session memory saved",
+        "session": "Chat memory saved",
         "project": "Project memory saved",
         "global": "Global memory saved",
         "globalServer": "Global memory saved on this server",
@@ -2654,7 +2666,7 @@
     "queueEmpty": "No turns waiting, everything has been consolidated.",
     "user": "User",
     "assistant": "Assistant",
-    "noRunYet": "No consolidation has run yet this session.",
+    "noRunYet": "No consolidation has run yet in this chat.",
     "noRunHintBefore": "Click",
     "noRunHintAfter": "to consolidate the queued turns.",
     "stepper": {
@@ -2747,7 +2759,7 @@
     "onThisComputer": "this computer",
     "onThisComputerTitle": "Saved on this computer. Changes you make here stay on this computer.",
     "addPlaceholder": {
-      "session": "Add session memory...",
+      "session": "Add chat memory...",
       "project": "Add project memory...",
       "global": "Add global memory...",
       "globalServer": "Add global memory on this server...",
@@ -3401,6 +3413,10 @@
         "label": "Design mode",
         "description": "Let the agent open a linked design chat that drafts screens in ~/.damocles/designs before you plan. The design chat writes only its design folder."
       },
+      "artifacts": {
+        "label": "Artifacts",
+        "description": "Let the agent build web pages in ~/.damocles/artifacts that open in a tab beside the chat, sandboxed with the network off. Off closes their tabs and stops every write there."
+      },
       "imageGeneration": {
         "label": "Image generation",
         "description": "Let the agent create images with an OpenRouter model, billed to your OpenRouter key."
@@ -3691,15 +3707,15 @@
     },
     "bindPlan": {
       "title": "Bind a plan file",
-      "subtitle": "Inject your own plan into this session",
-      "intro": "Pick a markdown plan. It is copied to this session's plan file, which the system prompt names on every turn.",
+      "subtitle": "Inject your own plan into this chat",
+      "intro": "Pick a markdown plan. It is copied to this chat's plan file, which the system prompt names on every turn.",
       "listLabel": "Plan files in this folder",
       "edited": "Edited {time}",
       "loading": "Looking for plan files…",
       "listFailed": "Couldn't list this folder's plan files. Use Browse for another file… instead.",
       "empty": "No plan files in this folder. A plan file is a markdown file under a plans folder or with \"plan\" in its name.",
       "browse": "Browse for another file…",
-      "overwrite": "The session already has a plan file. Binding overwrites it in place.",
+      "overwrite": "The chat already has a plan file. Binding overwrites it in place.",
       "noTurnSpent": "No agent turn is spent.",
       "bind": "Bind plan"
     },
@@ -3804,7 +3820,7 @@
       "newLines": "{n} line | {n} lines",
       "openDiff": "Open diff",
       "unsavedChanges": "Has unsaved changes; this diff shows the file on disk.",
-      "yesAcceptAll": "Yes, and accept all edits this session",
+      "yesAcceptAll": "Yes, and accept all edits in this chat",
       "feedbackPlaceholder": "Or tell Damocles what to do instead…"
     }
   },
@@ -3817,13 +3833,13 @@
     "promptCount": "{n} prompt | {n} prompts",
     "consolidation": "Memory consolidation",
     "plan": "Plan",
-    "viewPlan": "View session plan",
+    "viewPlan": "View chat plan",
     "bindPlan": "Bind a plan file…",
     "memory": "Memory",
     "openBrowser": "Open browser",
     "mcp": "MCP servers · {n} connected | MCP servers · {n} connected",
     "tools": "Tools · {n} enabled | Tools · {n} enabled",
-    "history": "Session history",
+    "history": "Chat history",
     "more": "More",
     "viewAside": "Show side answer (/btw)",
     "mcpCount": "MCP servers · {n}",
@@ -3847,6 +3863,7 @@
   "composer": {
     "inputLabel": "Message Damocles",
     "modeCycle": "{mode} (Shift+Tab to cycle)",
+    "mention": "Mention",
     "attachImage": "Attach image",
     "send": "Send (Enter)",
     "stop": "Stop (Esc)",
@@ -3856,13 +3873,13 @@
     "contextMenuHeadingOff": "Context usage · auto-compact off",
     "viewDetails": "View details",
     "compactNow": "Compact now",
-    "openLog": "Open session log",
+    "openLog": "Open chat log",
     "backgroundRunning": "{n} background | {n} background",
     "backgroundFinished": "{n} finished | {n} finished",
     "acNavigate": "Navigate",
     "acSelect": "Select",
     "acClose": "Close",
-    "mentionList": "Files and agents to mention",
+    "mentionList": "Mention suggestions",
     "commandList": "Commands",
     "agentList": "Agents to steer",
     "dropToMention": "Drop to mention in chat",
@@ -3897,6 +3914,15 @@
     "title": "What should we work on in {project}?",
     "titleNoProject": "What should we work on?",
     "subtitle": "Type below, use {'@'} to mention files, or start from one of these.",
+    "design": {
+      "title": "Continue designing {title}",
+      "subtitle": "Describe a change to v{version}. Each new version waits for your approval.",
+      "subtitleNoVersion": "Describe the screens you want. Each version waits for your approval.",
+      "off": "Design mode is off, so this chat cannot send messages.",
+      "summarize": "Summarize this design",
+      "accessibility": "Review its accessibility",
+      "responsive": "Make it responsive"
+    },
     "explain": "Explain this codebase",
     "fixBug": "Find and fix a bug",
     "writeTests": "Write tests",
@@ -4145,6 +4171,9 @@
       "screens": "{n} screen | {n} screens",
       "decisions": "{n} decision | {n} decisions",
       "checkPassed": "check passed",
+      "importedTitle": "Design imported · v{version}",
+      "importedFrom": "from {file}",
+      "bundleCheckPassed": "the bundle's check passed",
       "warnings": "{n} warning | {n} warnings",
       "decisionsLabel": "Decisions",
       "warningsLabel": "Warnings",
@@ -4163,6 +4192,7 @@
     },
     "planStrip": {
       "label": "Linked design",
+      "labelNamed": "Linked design {title}",
       "records": "approval records v{version}"
     },
     "versionPrompt": {
@@ -4215,7 +4245,8 @@
       "draft": "Draft",
       "version": "v{version}",
       "off": "Design mode is off",
-      "edited": "v{version} · edited"
+      "edited": "v{version} · edited",
+      "exportDesign": "Export design…"
     },
     "browser": {
       "open": "Open in browser",
@@ -4263,6 +4294,8 @@
       "inventory": "Inventory",
       "extractTokens": "Extract tokens",
       "importAsset": "Import asset",
+      "assetSource": "Source",
+      "assetSha256": "SHA-256",
       "recordDecision": "Record decision",
       "screenshot": "Screenshot",
       "loadDesignSkill": "Load design skill",
@@ -4535,6 +4568,90 @@
       "screenChanged": "{screen} changed",
       "screenRemoved": "{screen} removed",
       "decisionAdded": "{id} {title} · {chosen}"
+    }
+  },
+  "artifacts": {
+    "card": {
+      "created": "Created artifact",
+      "updated": "Updated artifact",
+      "facts": "{file} · {size}",
+      "thumbnail": "Thumbnail of {title}",
+      "open": "Open",
+      "openAria": "Open {title}",
+      "openUpdatedAria": "Open {title}, updated",
+      "createdVersion": "Created artifact · v{n}",
+      "openVersionAria": "Open {title} v{n}",
+      "imported": "Imported"
+    },
+    "check": {
+      "errors": "{n} console error | {n} console errors",
+      "problems": "{n} accessibility problem | {n} accessibility problems",
+      "errorsAndProblems": "{errors} and {problems}",
+      "sentBack": "{what} sent back to the agent",
+      "round": "(check {round} of {rounds})",
+      "firstError": "First error",
+      "firstProblem": "First problem",
+      "more": "Show {n} more",
+      "less": "Show less",
+      "clean": "{title} loaded with no console errors",
+      "timedOut": "{title} did not finish loading in time, sent back to the agent",
+      "skipped": "The pages were not checked for console errors: no Damocles app is attached to load them"
+    },
+    "access": {
+      "allowedModel": "Allowed model calls for {title} · from the artifact tab",
+      "deniedModel": "Denied model calls for {title} · from the artifact tab",
+      "allowedTool": "Allowed {tool} for {title} · from the artifact tab",
+      "deniedTool": "Denied {tool} for {title} · from the artifact tab",
+      "allowedMcpTool": "Allowed the MCP tool {tool} ({server}) for {title} · from the artifact tab",
+      "deniedMcpTool": "Denied the MCP tool {tool} ({server}) for {title} · from the artifact tab"
+    },
+    "screenshot": {
+      "size": "{width} × {height}",
+      "sizeVersion": "{width} × {height} · v{n}",
+      "sent": "Sent to the agent | Sent to the agent"
+    },
+    "drop": {
+      "title": "Drop a Damocles bundle to import it into this chat"
+    },
+    "deletedChat": "deleted chat",
+    "untitledChat": "Untitled chat",
+    "chip": {
+      "remove": "Remove {title}",
+      "removeTitle": "Remove",
+      "added": "Artifact attached: {label}"
+    },
+    "gallery": {
+      "button": "Artifacts {count}",
+      "heading": "Artifacts",
+      "dialogLabel": "Artifacts in {project}",
+      "search": "Search artifacts",
+      "searchPlaceholder": "Search by title or chat",
+      "clearQuery": "Clear query",
+      "thisChat": "This chat",
+      "otherChats": "Other chats in {project}",
+      "attach": "Attach to chat",
+      "attachAria": "Attach {title} to chat",
+      "more": "More",
+      "moreAria": "More for {title}",
+      "open": "Open",
+      "delete": "Delete…",
+      "deleteTitle": "Delete {title}?",
+      "deleteBody": "Its saved state is deleted too. Chats that made it keep their transcript.",
+      "emptyTitle": "No artifacts yet",
+      "emptyBody": "Artifacts the agent builds in {project} appear here. Ask for a dashboard, a diagram or a checklist.",
+      "askForDashboard": "Ask for a dashboard",
+      "dashboardPrompt": "Make a dashboard of ",
+      "noResultsTitle": "No artifacts match “{query}”",
+      "noResultsBody": "Titles and chat names are searched. Check the spelling, or search the gallery tab with its chat filter.",
+      "clearSearch": "Clear search",
+      "openInEditor": "Open in editor tab",
+      "openedInEditor": "Opened Artifacts · {project} in the editor",
+      "import": "Import",
+      "importTitle": "Import a Damocles bundle (.damocles-artifact or .damocles-design)",
+      "importBundle": "Import a bundle",
+      "export": "Export…",
+      "imported": "Imported",
+      "truncated": "Showing the {n} most recently updated artifacts."
     }
   },
   "themeAgent": {

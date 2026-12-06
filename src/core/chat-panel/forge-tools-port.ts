@@ -23,6 +23,7 @@ export function localForgeTools(deps: LocalForgeToolsDeps, folder: () => string)
         tool: call.tool,
         input: call.input,
         authorityKey: 'local',
+        ...(call.page ? { forPage: true as const } : {}),
         ...(read.projectKey !== undefined ? { projectKey: read.projectKey } : {}),
         project,
         endpoints,
@@ -33,7 +34,7 @@ export function localForgeTools(deps: LocalForgeToolsDeps, folder: () => string)
   }
 
   const noticed = (call: ForgeCall, request: ForgeToolRequest, answer: ForgeToolAnswer): ForgeToolAnswer => {
-    deps.refused(call, answer, request.projectKey);
+    if (!call.page) deps.refused(call, answer, request.projectKey);
     return answer;
   };
 
@@ -55,7 +56,7 @@ export function localForgeTools(deps: LocalForgeToolsDeps, folder: () => string)
         return target;
       }
       decided.decided(call.toolCallId, target.target);
-      return { ok: true, project: target.project };
+      return { ok: true, project: target.project, forge: target.forge };
     },
 
     async approval(call, signal) {
@@ -68,6 +69,10 @@ export function localForgeTools(deps: LocalForgeToolsDeps, folder: () => string)
       }
       decided.decided(call.toolCallId, approval.target);
       return approval;
+    },
+
+    release(toolCallId) {
+      decided.take(toolCallId);
     },
   };
 }

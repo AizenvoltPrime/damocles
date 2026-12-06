@@ -156,6 +156,8 @@ describe('the original-fs redirect', () => {
       // dist/cli.js reads the app's package.json and l10n bundle inside app.asar
       'src/desktop/cli/cli.ts',
       'src/desktop/local-services/localization-service.ts',
+      // the app's packed fonts an artifact page's theme serves (artifact-theme.ts readResource)
+      'src/desktop/main/index.ts',
       'src/desktop/main/protocol.ts',
       'src/desktop/main/release-notes.ts',
       'src/desktop/main/remote/server-manifest.ts',

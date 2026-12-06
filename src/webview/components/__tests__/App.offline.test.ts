@@ -34,6 +34,10 @@ function page(offline: { hostId: string; hostName: string } | undefined): void {
     allowYolo: async () => false,
     queueAction: () => undefined,
     setModalLayers: () => undefined,
+    pathsForFiles: () => [],
+    importBundle: () => undefined,
+    exportArtifact: () => undefined,
+    exportDesign: () => undefined,
   };
 }
 

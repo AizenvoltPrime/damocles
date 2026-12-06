@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FuseState, FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
+import { parse as parseYaml } from 'yaml';
 import { CREDENTIAL_RELAY_SCRIPTS } from '../esbuild.config.ts';
 import { ASAR_UNPACK, asarUnpackFor } from '../src/desktop/main/platform/unpacked-assets.ts';
 import { parseServerManifest } from '../src/desktop/main/remote/server-manifest-format.ts';
@@ -19,12 +20,14 @@ import { SERVER_TARGETS } from './server-targets.ts';
 // Checks one electron-builder output (the unpacked app directory, or the .app on macOS) for everything the
 // packaged desktop app loads from disk, and reads the fuse wire back from its binary.
 
-const USAGE = `Usage: node scripts/verify-desktop-package.ts --platform <win32|darwin|linux> --arch <x64|arm64> --app <dir or .app> [--server-packages <dir>]
+const USAGE = `Usage: node scripts/verify-desktop-package.ts --platform <win32|darwin|linux> --arch <x64|arm64> --app <dir or .app> [--server-packages <dir>] [--installer-dir <dir>]
 
   --app              win32: dist-desktop/win-unpacked (or win-arm64-unpacked); linux: dist-desktop/linux-unpacked
                      (or linux-arm64-unpacked), with the version's deb and rpm beside it (read through dpkg-deb and
                      rpm2cpio); darwin: dist-desktop/mac-arm64/Damocles.app
-  --server-packages  the release's eight server packages, which the app's server manifest must name exactly`;
+  --server-packages  the release's eight server packages, which the app's server manifest must name exactly
+  --installer-dir    win32: the folder electron-builder wrote the installer and builder-debug.yml to (DEBUG=electron-builder);
+                     the app's parent folder by default`;
 
 export type PackagePlatform = 'win32' | 'darwin' | 'linux';
 export type PackageArch = 'x64' | 'arm64';
@@ -95,7 +98,8 @@ const FORBIDDEN_ASAR_PREFIXES = [
   'node_modules/@esbuild/',
   'node_modules/typescript/',
   'node_modules/vite/',
-  // bundled into the theme code, so devDependencies; a copy here means one moved back to dependencies
+  // bundled into main or the theme code, so devDependencies; a copy here means one moved back to dependencies
+  'node_modules/axe-core/',
   'node_modules/css-tree/',
   'node_modules/mdn-data/',
   'node_modules/fflate/',
@@ -386,20 +390,103 @@ export const LINUX_DESKTOP_ENTRY = 'usr/share/applications/damocles.desktop';
 export function checkLinuxDesktopEntry(packageName: string, entry: Buffer | undefined): CheckResult {
   const check = `${THEME_LINK_SCHEME}:// scheme ${packageName}`;
   if (entry === undefined) return fail(check, `/${LINUX_DESKTOP_ENTRY} is not in the package`);
+  const values = desktopEntryValues(entry);
+  const handler = `x-scheme-handler/${THEME_LINK_SCHEME}`;
+  const problems = [
+    ...(values === undefined ? ['has no [Desktop Entry] group'] : []),
+    ...((values?.get('MimeType') ?? '').split(';').includes(handler) ? [] : [`MimeType does not list ${handler}`]),
+    ...(/\s%[uU](\s|$)/.test(values?.get('Exec') ?? '') ? [] : ['Exec takes no %U or %u, so the link never reaches the app']),
+  ];
+  return problems.length === 0 ? pass(check, `/${LINUX_DESKTOP_ENTRY} handles ${handler}`) : fail(check, problems.join('; '));
+}
+
+/** The keys of a .desktop file's [Desktop Entry] group, never another group's; undefined without that group. */
+function desktopEntryValues(entry: Buffer): Map<string, string> | undefined {
   const lines = entry.toString('utf8').split(/\r?\n/);
   const start = lines.indexOf('[Desktop Entry]');
+  if (start === -1) return undefined;
   const end = lines.findIndex((line, index) => index > start && line.startsWith('['));
-  const values = new Map(lines.slice(start + 1, end === -1 ? undefined : end).flatMap((line) => {
+  return new Map(lines.slice(start + 1, end === -1 ? undefined : end).flatMap((line) => {
     const equals = line.indexOf('=');
     return equals > 0 ? [[line.slice(0, equals).trim(), line.slice(equals + 1).trim()] as const] : [];
   }));
-  const handler = `x-scheme-handler/${THEME_LINK_SCHEME}`;
+}
+
+// The bundle file associations of electron-builder.yml fileAssociations; verify-desktop-package.test.ts ties them to the yml
+// and the extensions to ARTIFACT_BUNDLE_EXTENSION and DESIGN_BUNDLE_EXTENSION (src/shared/types/bundles.ts).
+export interface BundleFileType {
+  readonly extension: string;
+  readonly mimeType: string;
+}
+export const BUNDLE_FILE_TYPES: readonly BundleFileType[] = [
+  { extension: 'damocles-artifact', mimeType: 'application/x-damocles-artifact' },
+  { extension: 'damocles-design', mimeType: 'application/x-damocles-design' },
+];
+// the shared-mime-info file FpmTarget writes from the associations' mimeType (packager.executableName)
+export const LINUX_MIME_PACKAGE = 'usr/share/mime/packages/damocles.xml';
+
+/** macOS opens a bundle file with the app only when Contents/Info.plist lists its extension under CFBundleDocumentTypes. */
+export function checkMacDocumentTypes(plist: string | undefined, { extension }: BundleFileType): CheckResult {
+  const check = `.${extension} files`;
+  if (plist === undefined) return fail(check, 'Contents/Info.plist is missing');
+  const types = plistArray(plist, 'CFBundleDocumentTypes');
+  if (types === undefined) return fail(check, 'Contents/Info.plist has no CFBundleDocumentTypes');
+  const extensions = [...types.matchAll(/<key>CFBundleTypeExtensions<\/key>\s*<array>([^]*?)<\/array>/g)]
+    .flatMap((match) => [...match[1]!.matchAll(/<string>([^<]*)<\/string>/g)].map((extension) => extension[1]!));
+  return extensions.includes(extension)
+    ? pass(check, 'Info.plist CFBundleDocumentTypes lists it')
+    : fail(check, `Info.plist CFBundleDocumentTypes lists [${extensions.join(', ')}], not ${extension}`);
+}
+
+/** The deb's or rpm's .desktop file takes the bundle type and passes the file to the app, and its shared-mime-info file names the type's glob. */
+export function checkLinuxBundleType(packageName: string, entry: Buffer | undefined, mimeInfo: Buffer | undefined, { extension, mimeType }: BundleFileType): CheckResult {
+  const check = `.${extension} files ${packageName}`;
+  if (entry === undefined) return fail(check, `/${LINUX_DESKTOP_ENTRY} is not in the package`);
+  if (mimeInfo === undefined) return fail(check, `/${LINUX_MIME_PACKAGE} is not in the package`);
+  const values = desktopEntryValues(entry);
+  const types = [...mimeInfo.toString('utf8').matchAll(/<mime-type\s+type="([^"]*)">([^]*?)<\/mime-type>/g)];
+  const declared = types.find((match) => match[1] === mimeType);
   const problems = [
-    ...(start === -1 ? ['has no [Desktop Entry] group'] : []),
-    ...((values.get('MimeType') ?? '').split(';').includes(handler) ? [] : [`MimeType does not list ${handler}`]),
-    ...(/\s%[uU](\s|$)/.test(values.get('Exec') ?? '') ? [] : ['Exec takes no %U or %u, so the link never reaches the app']),
+    ...(values === undefined ? ['has no [Desktop Entry] group'] : []),
+    ...((values?.get('MimeType') ?? '').split(';').includes(mimeType) ? [] : [`MimeType does not list ${mimeType}`]),
+    ...(/\s%[uU](\s|$)/.test(values?.get('Exec') ?? '') ? [] : ['Exec takes no %U or %u, so the file never reaches the app']),
+    ...(declared === undefined ? [`/${LINUX_MIME_PACKAGE} declares no ${mimeType}`] : declared[2]!.includes(`<glob pattern="*.${extension}"/>`) ? [] : [`/${LINUX_MIME_PACKAGE} gives ${mimeType} no *.${extension} glob`]),
   ];
-  return problems.length === 0 ? pass(check, `/${LINUX_DESKTOP_ENTRY} handles ${handler}`) : fail(check, problems.join('; '));
+  return problems.length === 0 ? pass(check, `/${LINUX_DESKTOP_ENTRY} and /${LINUX_MIME_PACKAGE} declare ${mimeType}`) : fail(check, problems.join('; '));
+}
+
+// electron-builder's debug log, which holds the installer's NSIS script as `nsis.script`; it writes the file into its output
+// folder only while its debug log is on (DEBUG=electron-builder), which every verified Windows packaging run sets
+export const NSIS_DEBUG_LOG = 'builder-debug.yml';
+
+/**
+ * NSIS writes the Windows association at install time, and the unpacked app carries none, so the check reads the installer's
+ * compiled script: its registerFileAssociations macro must associate the extension with the app's executable and the file.
+ */
+export function checkWindowsFileAssociation(debugLog: string | undefined, { extension }: BundleFileType): CheckResult {
+  const check = `.${extension} files`;
+  if (debugLog === undefined) return fail(check, `${NSIS_DEBUG_LOG} is not beside the installer; build it with DEBUG=electron-builder`);
+  const script = (parseYaml(debugLog) as { nsis?: { script?: unknown } } | null)?.nsis?.script;
+  if (typeof script !== 'string') return fail(check, `${NSIS_DEBUG_LOG} holds no nsis.script`);
+  const macro = /^\s*!macro registerFileAssociations\s*$([^]*?)^\s*!macroend\s*$/m.exec(script)?.[1] ?? '';
+  const associate = `!insertmacro APP_ASSOCIATE "${extension}" `;
+  const line = macro.split(/\r?\n/).map((text) => text.trim()).find((text) => text.startsWith(associate));
+  if (line === undefined) return fail(check, `the installer's registerFileAssociations does not associate ${extension}`);
+  return line.endsWith('"$appExe $\\"%1$\\""')
+    ? pass(check, `the installer's NSIS script associates it with the app, passing the file`)
+    : fail(check, `the installer associates ${extension} with another command: ${line}`);
+}
+
+// MPL-2.0 keeps axe-core's header in the file holding its code; esbuild.config.ts keeps it there with legalComments 'inline'
+const AXE_NOTICE = /\/\*! axe v\d+\.\d+\.\d+\s+\* Copyright \(c\) [^\n]*Deque Systems, Inc\./;
+
+/** axe-core ships only inside dist/desktop/main.js, so its notice must stay in that bundle. */
+export function checkAxeNotice(mainBundle: string | undefined): CheckResult {
+  const check = 'notice axe-core';
+  if (mainBundle === undefined) return fail(check, 'dist/desktop/main.js is not in app.asar');
+  return AXE_NOTICE.test(mainBundle)
+    ? pass(check, "dist/desktop/main.js keeps axe-core's MPL-2.0 header")
+    : fail(check, "dist/desktop/main.js lacks axe-core's MPL-2.0 header (/*! axe v...)");
 }
 
 /**
@@ -567,17 +654,26 @@ const readLinuxPackageFile: ReadLinuxPackageFile = (packageFile, name) => packag
   ? findInToolOutput('dpkg-deb', ['--fsys-tarfile', packageFile], (stream) => findTarEntry(stream, name))
   : findInToolOutput('rpm2cpio', [packageFile], (stream) => findCpioEntry(stream, name));
 
-/** The deb and rpm electron-builder wrote beside the unpacked app each hand damocles:// links to the app. */
-export async function checkLinuxSchemeHandlers(packageFiles: string[], read: ReadLinuxPackageFile): Promise<CheckResult[]> {
-  return Promise.all(packageFiles.map(async (file) => {
+/**
+ * The deb and rpm electron-builder wrote beside the unpacked app each hand damocles:// links and bundle files to the app. Each
+ * read streams the whole package, so each file is read once per package.
+ */
+export async function checkLinuxPackages(packageFiles: string[], read: ReadLinuxPackageFile): Promise<CheckResult[]> {
+  return (await Promise.all(packageFiles.map(async (file) => {
     const name = file.split(/[\\/]/).at(-1)!;
-    if (!existsSync(file)) return fail(`${THEME_LINK_SCHEME}:// scheme ${name}`, `${file} is missing; build the deb/rpm targets, not --dir`);
+    const failAll = (detail: string): CheckResult[] => [
+      fail(`${THEME_LINK_SCHEME}:// scheme ${name}`, detail),
+      ...BUNDLE_FILE_TYPES.map((type) => fail(`.${type.extension} files ${name}`, detail)),
+    ];
+    if (!existsSync(file)) return failAll(`${file} is missing; build the deb/rpm targets, not --dir`);
     try {
-      return checkLinuxDesktopEntry(name, await read(file, LINUX_DESKTOP_ENTRY));
+      const entry = await read(file, LINUX_DESKTOP_ENTRY);
+      const mimeInfo = await read(file, LINUX_MIME_PACKAGE);
+      return [checkLinuxDesktopEntry(name, entry), ...BUNDLE_FILE_TYPES.map((type) => checkLinuxBundleType(name, entry, mimeInfo, type))];
     } catch (error) {
-      return fail(`${THEME_LINK_SCHEME}:// scheme ${name}`, `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
+      return failAll(`cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }));
+  }))).flat();
 }
 
 function listFiles(dir: string): string[] {
@@ -769,12 +865,14 @@ export interface VerifyOptions {
   app: string;
   repoRoot: string;
   serverPackages?: string;
+  // win32: the folder electron-builder wrote the installer and its debug log to; the app's parent folder unless named
+  installerDir?: string;
   readFuseWire?: (fuseTarget: string) => Promise<FuseWire>;
   codesign?: (file: string) => CodesignResult;
   readLinuxPackage?: ReadLinuxPackageFile;
 }
 
-export async function verifyPackage({ platform, arch, app, repoRoot, serverPackages, readFuseWire = getCurrentFuseWire, codesign = codesignVerify, readLinuxPackage = readLinuxPackageFile }: VerifyOptions): Promise<CheckResult[]> {
+export async function verifyPackage({ platform, arch, app, repoRoot, serverPackages, installerDir, readFuseWire = getCurrentFuseWire, codesign = codesignVerify, readLinuxPackage = readLinuxPackageFile }: VerifyOptions): Promise<CheckResult[]> {
   const { binary, fuseTarget, resources } = layoutFor(platform, app);
   const asarPath = join(resources, 'app.asar');
   const unpacked = join(resources, 'app.asar.unpacked');
@@ -805,18 +903,24 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
     results.push(packedPaths.includes(notice) ? pass(`notice ${notice}`, 'in app.asar') : fail(`notice ${notice}`, 'not in app.asar'));
   }
   for (const notice of RESOURCE_NOTICES) results.push(checkFile(`notice ${notice}`, join(resources, notice)));
+  const mainEntry = entries.find(({ path, entry }) => path === 'dist/desktop/main.js' && !entry.unpacked);
+  const mainBundle = mainEntry === undefined ? undefined : readAsarFile(asarPath, dataOffset, mainEntry.entry);
+  results.push(checkAxeNotice(mainBundle));
   const changelogEntry = entries.find(({ path, entry }) => path === PACKED_CHANGELOG && !entry.unpacked);
   const packedChangelog = changelogEntry === undefined ? undefined : readAsarFile(asarPath, dataOffset, changelogEntry.entry);
   results.push(...checkChangelog(packedChangelog, readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8'), repoVersion, process.env.GITHUB_REF_TYPE === 'tag'));
   if (platform === 'win32') {
-    const mainEntry = entries.find(({ path, entry }) => path === 'dist/desktop/main.js' && !entry.unpacked);
-    results.push(checkWindowsSchemeRegistration(mainEntry === undefined ? undefined : readAsarFile(asarPath, dataOffset, mainEntry.entry)));
+    results.push(checkWindowsSchemeRegistration(mainBundle));
+    const debugLog = join(installerDir ?? dirname(app), NSIS_DEBUG_LOG);
+    const debugText = existsSync(debugLog) ? readFileSync(debugLog, 'utf8') : undefined;
+    results.push(...BUNDLE_FILE_TYPES.map((type) => checkWindowsFileAssociation(debugText, type)));
   } else if (platform === 'darwin') {
-    const plist = join(app, 'Contents', 'Info.plist');
-    results.push(checkMacUrlScheme(existsSync(plist) ? readFileSync(plist, 'utf8') : undefined));
+    const plistFile = join(app, 'Contents', 'Info.plist');
+    const plist = existsSync(plistFile) ? readFileSync(plistFile, 'utf8') : undefined;
+    results.push(checkMacUrlScheme(plist), ...BUNDLE_FILE_TYPES.map((type) => checkMacDocumentTypes(plist, type)));
   } else {
-    const packages = desktopArtifacts(`linux-${arch}`, repoVersion).filter((name) => /\.(deb|rpm)$/.test(name));
-    results.push(...await checkLinuxSchemeHandlers(packages.map((name) => join(dirname(app), name)), readLinuxPackage));
+    const packages = desktopArtifacts(`linux-${arch}`, repoVersion).filter((name) => /\.(deb|rpm)$/.test(name)).map((name) => join(dirname(app), name));
+    results.push(...await checkLinuxPackages(packages, readLinuxPackage));
   }
   if (serverPackages !== undefined) {
     const manifestFile = entries.find(({ path, entry }) => path === PACKED_SERVER_MANIFEST && !entry.unpacked);
@@ -950,7 +1054,8 @@ async function main(argv: string[]): Promise<number> {
   }
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
   const serverPackages = readArg(argv, 'server-packages');
-  const results = await verifyPackage({ platform, arch, app, repoRoot, ...(serverPackages !== undefined ? { serverPackages } : {}) });
+  const installerDir = readArg(argv, 'installer-dir');
+  const results = await verifyPackage({ platform, arch, app, repoRoot, ...(serverPackages !== undefined ? { serverPackages } : {}), ...(installerDir !== undefined ? { installerDir } : {}) });
   for (const result of results) console.log(`${result.ok ? 'PASS' : 'FAIL'}  ${result.check}  ${result.detail}`);
   const failed = results.filter((result) => !result.ok).length;
   console.log(failed === 0 ? `\nOK  ${platform}-${arch}  ${results.length} checks passed` : `\nFAILED  ${platform}-${arch}  ${failed} of ${results.length} checks failed`);

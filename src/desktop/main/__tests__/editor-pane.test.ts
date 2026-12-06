@@ -1435,6 +1435,56 @@ describe('terminal tabs', () => {
   });
 });
 
+describe('gallery tabs', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  it('opens one per project, titled Artifacts · <project>, naming its project and authority, focused', async () => {
+    const tabId = pane.openArtifactGallery(project.key);
+    expect(pane.openArtifactGallery(project.key)).toBe(tabId);
+    expect(pane.openArtifactGallery('not-a-project')).toBeUndefined();
+    expect(pane.state().tabs).toEqual([{
+      id: tabId,
+      kind: 'artifactGallery',
+      title: 'Artifacts · proj',
+      projectKey: project.key,
+      displayPath: 'Artifacts · proj',
+      dirty: false,
+      readOnly: true,
+      conflict: false,
+      artifactGallery: { projectKey: project.key, projectName: 'proj', authority: 'local' },
+    }]);
+    expect(events).toContain(`focus:${tabId}`);
+    expect(pane.artifactGalleryProject(tabId!)).toBe(project.key);
+    expect(pane.artifactGalleries()).toEqual([{ tabId, projectKey: project.key }]);
+  });
+
+  it('persists with the layout as its project and restores, dropping one whose project is gone', async () => {
+    const tabId = pane.openArtifactGallery(project.key);
+    await tick();
+    expect(persisted).toEqual({ tabs: [{ kind: 'artifactGallery', projectKey: project.key }], active: 0, recent: [] });
+    await pane.tabAction('close', tabId!);
+    await pane.restore({ tabs: [{ kind: 'artifactGallery', projectKey: project.key }, { kind: 'artifactGallery', projectKey: 'gone' }], active: 0, recent: [] }, []);
+    expect(pane.state().tabs.map((tab) => [tab.kind, tab.projectKey])).toEqual([['artifactGallery', project.key]]);
+    expect(paneLog.some((line) => line.includes('dropping a saved artifactGallery tab'))).toBe(true);
+  });
+
+  it("closes with its project, when its root leaves the list, and when artifacts turn off; follows its root's new key", async () => {
+    pane.openArtifactGallery(project.key);
+    expect(pane.closeRoot(project.key, new Map())).toBe(true);
+    expect(pane.state().tabs).toEqual([]);
+
+    pane.openArtifactGallery(project.key);
+    pane.relocateRoot(project.key, 'moved-key');
+    expect(pane.artifactGalleries()).toEqual([{ tabId: expect.any(String), projectKey: 'moved-key' }]);
+    pane.rootsChanged();
+    expect(pane.state().tabs).toEqual([]);
+
+    pane.openArtifactGallery(project.key);
+    pane.closeArtifactGalleries();
+    expect(pane.state().tabs).toEqual([]);
+  });
+});
+
 describe('HTML preview tabs', () => {
   const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
   const preview = (): ShellEditorTab => pane.state().tabs.find((tab) => tab.kind === 'htmlPreview')!;

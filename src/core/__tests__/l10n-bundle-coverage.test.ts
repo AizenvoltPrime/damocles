@@ -197,7 +197,7 @@ describe('extension l10n bundles', () => {
       'Merge into {0}',
       'Merge into branch',
       // t(ERROR_PAGE_STRINGS.title), a constant of shared/panel-html.ts
-      'Session failed to restore',
+      'Chat failed to restore',
       // t(BUILTIN_THEME_NAMES[id]) and l(BUILTIN_THEME_NAMES[id]), every string of a constant of shared/themes/builtin.ts
       'Damocles',
       'Aurora',

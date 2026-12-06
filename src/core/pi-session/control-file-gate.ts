@@ -8,7 +8,7 @@ import { l } from '../l10n';
 import { envSpellings } from '../../shared/env-spellings';
 import { SHELL_TOOLS, TOOL_BASH, TOOL_GENERATE_IMAGE, TOOL_GLOB, TOOL_GREP, TOOL_IMPORT_ASSET, TOOL_LS, TOOL_READ, TOOL_THEME_SET, isMcpResourceToolName } from '../../shared/tool-names';
 import { themeCallSource } from '../../shared/themes/asset-source';
-import { ControlIndex, controlFileBlock, controlFilePrompt, stricterMatch, type ControlEntry, type ControlMatch } from '../control-files';
+import { ControlIndex, controlFileBlock, controlFilePrompt, excepted, stricterMatch, type ControlEntry, type ControlMatch } from '../control-files';
 import { pathOpenerOf, type PathOpener, type PathQueries } from '../canonical-path';
 import { placedReads } from '../mapped-drives';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
@@ -21,7 +21,9 @@ import { psHasWildcard, psPathSegment } from './ps-wildcard';
 import { mayExpandWildcards, searchStringAt, WINDOWS_WILDCARD, windowsWildcard } from './windows-wildcard';
 import { cmdCommands, cmdSwitches, cmdTokens, parseCmdLine, type CmdCommand, type CmdSegment, type CmdVariable } from './cmd-structure';
 import { PS_REDIRECTION, psCommandLines, psCommandTokens, psEscapeForms, psExpression, scanPowershell, type PsSegment } from './ps-structure';
-import { normalizeWindowsShellPath, resolveToCwd } from './tools/search-tools';
+import { normalizeWindowsShellPath, readPathCandidates, resolveToCwd, TOOL_FILE_URL, toolPathText } from './tools/search-tools';
+import { importAssetProjectPath } from '../design/citations';
+import { FULL_TOOL_CATALOG, GATEABLE_MODULE_NAMES } from './tools/tool-catalog';
 import { toolCategory } from './tool-normalization';
 import { BASH_UNREAD, drivesOf, msysCommandLine, nativeArgumentReadings, onChatHosts, SHELL_SET_VARIABLE, toolShell } from './worktree-isolation';
 import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, type GitBashMounts, type GitBashNamespace, type GitBashUnreadable } from './git-bash-mounts';
@@ -29,7 +31,7 @@ import { argumentKept, msysArgument } from './git-bash-arguments';
 import { findBash } from '../system-tools';
 import { destinationOf, followsLinks, listsBelow, type Destination } from './link-following';
 import { personalConfigRoot } from '../worktrees/personal-config';
-import { linkIndexFor, LinkReads, type IndexedLink, type PlaceFolders } from '../link-index';
+import { credentialLinkReads, linkIndexFor, LinkReads, type IndexedLink, type PlaceFolders } from '../link-index';
 import { platform } from '../platform-host';
 
 /** A block (card data absent only when the check could not decide) with the agent's English reason, or a Yes/No ask. */
@@ -46,6 +48,11 @@ export interface ControlCallFacts {
   readonly shellEnv?: Readonly<Record<string, string | undefined>>;
   /** A read-only-annotated MCP tool, whose string inputs name files it reads. */
   readonly mcpReadOnly: boolean;
+  /**
+   * Whether the definition pi runs under the call's name is a pi extension's rather than Damocles' or pi's own, whatever the name;
+   * absent where no registry of the session's tools is at hand, which decides by the name.
+   */
+  readonly foreign?: boolean;
 }
 
 /** How a call reaches a path it names. `search` walks below it and leaves credentials out, `upload` sends all below it, `unknown` may read or write it. */
@@ -53,6 +60,10 @@ type Access = 'read' | 'write' | 'search' | 'upload' | 'unknown';
 
 // A value spelled as a path of this computer: a drive, a UNC path or `~`, and on POSIX any absolute path.
 const OS_PATH = process.platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|\\\\|~)/ : /^[/~]/;
+// An input key whose value an extension's tool reads as a path, compared without case, `_` or `-` (`file_path`, `outputDir`).
+const PATH_KEY = /(?:path|paths|file|files|filename|filenames|dir|dirs|directory|directories|folder|folders)$|^(?:target|targets|cwd|dest|destination|src|source|sources|output|out|root|location|url|uri)$/;
+// The longest path Windows opens; longer or multi-line text names no path whole.
+const MAX_PATH_CHARS = 32_767;
 const BROWSER_URL_TOOLS: ReadonlySet<string> = new Set(['BrowserOpen', 'BrowserNavigate', 'BrowserTabs']);
 // Bounds the file system reads of one decision; past them the check cannot decide, and the call is blocked.
 const MAX_PATH_CHECKS = 4096;
@@ -71,14 +82,16 @@ const UNREADABLE_CALL = l('Damocles could not tell which files this call opens, 
 const unreadLinks = (folder: string): LocalizedText => l('Damocles could not read every link below {0} that this call may follow, so it was blocked. Name the files it opens, or point it at a smaller folder.', folder);
 // An fstab of the chat's Git Bash that the runtime may read where the check could not, so no Git Bash path can be placed.
 const unreadFstab = (file: string, error: string): LocalizedText => l('Damocles could not read {0} ({1}), which decides where Git Bash\'s paths lead, so this command was blocked. Make the file readable.', file, error);
+// An extension's tool given a folder above a credential may open every file below it.
+const HOLDS_SIGN_INS = l('This call names a folder that holds your sign-ins and keys, and the tool may open any file below it, so it was blocked. Name the files it opens instead.');
 
 /** Reads nothing off this computer's drives but the session folder's and home's hosts: a word may name any server (docs/permissions.md "Control files"). */
 export async function controlFileVerdict(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts): Promise<ControlVerdict> {
+  const since = performance.now();
   // the entries' and the call's own paths' reads are made off the host thread, and share their answers
-  const local = placedReads();
+  const local = placedReads(credentialLinkReads(since));
   const hosts = [cwd, os.homedir()];
   const linkIndex = linkIndexFor(platform());
-  const since = performance.now();
   // the drives a verdict reads first, placed beside the index load, or its first run would guess them and read nothing; the link index's folders checked in place beside them
   const [loaded, gitBash] = await Promise.all([
     ControlIndex.load(cwd, { entries: local }),
@@ -125,16 +138,21 @@ async function shellMounts(bash: string | undefined): Promise<GitBashMounts | Gi
 }
 
 function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads, gitBash: GitBashMounts | GitBashUnreadable | undefined): Judged {
+  if (facts.foreign ?? (!name.startsWith('mcp__') && !damoclesTool(name))) return extensionVerdict(input, cwd, index, links);
   if (SHELL_TOOLS.has(name)) return shellVerdict(name, input, cwd, index, facts, links, gitBash);
   const named = namedPaths(name, input, cwd);
   if (named !== undefined) {
+    const judged = index.leftTo(name);
     let verdict: ControlVerdict;
-    for (const { target, access, spelled } of named) verdict = stricterVerdict(verdict, pathVerdict(index, target, access, cwd, spelled === true, pathOpenerOf(name)));
+    for (const { target, access, spelled, readName } of named) {
+      for (const opened of readName === true ? readCandidates(judged, target) : [target]) verdict = stricterVerdict(verdict, pathVerdict(judged, opened, access, cwd, spelled === true, pathOpenerOf(name)));
+    }
     return { verdict, settled: false };
   }
-  if (!name.startsWith('mcp__') && !isMcpResourceToolName(name) && !DESIGN_PI_TOOL_NAMES.has(name) && name !== TOOL_GENERATE_IMAGE) return { verdict: undefined, settled: false };
+  const readsStrings = isMcpResourceToolName(name) || DESIGN_PI_TOOL_NAMES.has(name) || name === TOOL_GENERATE_IMAGE;
+  if (!name.startsWith('mcp__') && !readsStrings) return { verdict: undefined, settled: false };
   // a tool that is no plain file tool: any string it is given may name a file it opens
-  const reads = facts.mcpReadOnly || isMcpResourceToolName(name) || DESIGN_PI_TOOL_NAMES.has(name) || name === TOOL_GENERATE_IMAGE;
+  const reads = facts.mcpReadOnly || readsStrings;
   const scan = new TextScan(index, cwd, 'bash', links);
   const strings = stringsOf(input);
   if (strings === undefined) return { verdict: { reason: UNDECIDED }, settled: true };
@@ -159,6 +177,63 @@ function unsureVerdict(scan: TextScan, possible: LocalizedText): ControlVerdict 
   return undefined;
 }
 
+/**
+ * A pi extension's tool, which may read or write what its strings name (docs/permissions.md "Control files"): a whole value
+ * written as a path of this computer, and one under a key named like a path, is a path it may open, walk and follow links below;
+ * every string is read for the control paths it spells out below the home, which spends none of the decision's bounds, so prose
+ * of any size names a file only by spelling it.
+ */
+function extensionVerdict(input: Record<string, unknown>, cwd: string, index: ControlIndex, links: LinkReads): Judged {
+  const scan = new TextScan(index, cwd, 'bash', links);
+  const values = keyedStringsOf(input);
+  if (values === undefined) return { verdict: { reason: UNDECIDED }, settled: true };
+  for (const { key, text } of values) {
+    scan.freeText(text);
+    if (text.length > MAX_PATH_CHARS || /[\r\n]/.test(text)) continue;
+    const keyed = PATH_KEY.test(key.replace(/[_-]/g, '').toLowerCase());
+    if (keyed || OS_PATH.test(text)) scan.word(text, { ancestors: true, bareIsName: !keyed, follows: true });
+  }
+  scan.finish();
+  const { match } = scan;
+  const [entry, named] = match === undefined ? [] : [match.entry, match.target].map((p) => comparable(index.canonical(p)));
+  const namesFolder = match?.class === 'credential' && match.undecided === undefined && match.indexing !== true && entry !== named && atOrBelowKey(entry!, named!);
+  const verdict: ControlVerdict = namesFolder ? { block: { kind: 'credential', reason: HOLDS_SIGN_INS }, reason: englishText(HOLDS_SIGN_INS) } : matchVerdict(match, 'unknown', false);
+  return { verdict: unsureVerdict(scan, UNREADABLE_CALL) ?? verdict, settled: scan.undecided };
+}
+
+/** Every string in an input with the key it is under, an array's items under the array's; undefined past MAX_INPUT_DEPTH. */
+function keyedStringsOf(value: unknown, key = '', depth = 0): { key: string; text: string }[] | undefined {
+  if (typeof value === 'string') return [{ key, text: value }];
+  if (value === null || typeof value !== 'object') return [];
+  if (depth > MAX_INPUT_DEPTH) return undefined;
+  const found: { key: string; text: string }[] = [];
+  for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
+    const strings = keyedStringsOf(item, Array.isArray(value) ? key : name, depth + 1);
+    if (strings === undefined) return undefined;
+    found.push(...strings);
+  }
+  return found;
+}
+
+let damoclesToolNames: ReadonlySet<string> | undefined;
+
+/** Whether `name` is one of Damocles' own tools, whose inputs the checks above read by role; any other comes from a pi extension. */
+function damoclesTool(name: string): boolean {
+  // built at the first call: the catalog's modules import this one through the permission gate
+  damoclesToolNames ??= new Set([...FULL_TOOL_CATALOG.map((entry) => entry.name), ...GATEABLE_MODULE_NAMES]);
+  return damoclesToolNames.has(name) || isMcpResourceToolName(name);
+}
+
+/** The names pi's Read tries for `resolved` (`readPathCandidates`), up to the first that exists, which it opens. */
+function readCandidates(index: ControlIndex, resolved: string): string[] {
+  const tried: string[] = [];
+  for (const candidate of readPathCandidates(resolved)) {
+    tried.push(candidate);
+    if (index.exists(index.canonical(candidate))) break;
+  }
+  return tried;
+}
+
 /** `queries` answering each path once, as `onChatHosts` walks a path's links again on every read. */
 function rememberedQueries(queries: PathQueries): PathQueries {
   const once = <T>(read: (p: string) => T): ((p: string) => T) => {
@@ -180,6 +255,8 @@ function rememberedQueries(queries: PathQueries): PathQueries {
     readlink: once(queries.readlink),
     readText: once(queries.readText),
     exists: once(queries.exists),
+    hardLinkNames: once(queries.hardLinkNames),
+    hostIdentity: queries.hostIdentity,
     dosDevice: queries.dosDevice,
     shareFolder: queries.shareFolder,
   };
@@ -187,17 +264,24 @@ function rememberedQueries(queries: PathQueries): PathQueries {
 
 /**
  * The paths a file tool opens, as the tool resolves them, each with how it opens it; undefined for a tool that is no file tool.
- * `spelled`: the target is text that names no path the tool resolves, so only what the text spells is matched.
+ * `spelled`: the target is text that names no path the tool resolves, so only what the text spells is matched. `readName`: the
+ * tool opens it as pi's Read does, the first of its names that exists (`readCandidates`).
  */
-function namedPaths(name: string, input: Record<string, unknown>, cwd: string): { target: string; access: Access; spelled?: true }[] | undefined {
+function namedPaths(name: string, input: Record<string, unknown>, cwd: string): { target: string; access: Access; spelled?: true; readName?: true }[] | undefined {
   const named = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
   const resolved = (value: unknown, access: Access): { target: string; access: Access }[] => {
     const written = named(value);
     return written === undefined ? [] : [{ target: resolveToCwd(written, cwd), access }];
   };
-  if (name === TOOL_READ) return resolved(input['file_path'], 'read');
+  const readNames = (value: unknown) => resolved(value, 'read').map((target) => ({ ...target, readName: true as const }));
+  if (name === TOOL_READ) return readNames(input['file_path']);
   if (name === TOOL_GREP || name === TOOL_GLOB || name === TOOL_LS) return resolved(named(input['path']) ?? '.', 'search');
-  if (name === TOOL_IMPORT_ASSET) return [...resolved(input['path'], 'read'), ...resolved(input['file'], 'read')];
+  if (name === TOOL_IMPORT_ASSET) {
+    // a project path the readers would open as different files is refused by the tool and by the rules, reading nothing
+    const project = named(input['path']);
+    const opened = project === undefined ? undefined : importAssetProjectPath(project, cwd);
+    return [...(opened === undefined ? [] : [{ target: opened, access: 'read' as const }]), ...readNames(input['file'])];
+  }
   if (name === TOOL_THEME_SET) {
     const source = themeCallSource(input);
     return source !== undefined && 'kind' in source && source.kind === 'file' ? resolved(source.file, 'read') : [];
@@ -217,8 +301,7 @@ function namedPaths(name: string, input: Record<string, unknown>, cwd: string): 
       return [{ target: path.resolve(fileURLToPath(file)), access: 'read' }];
     } catch (err) {
       // a path Node cannot give (`loadedFile` in permission-gate.ts): only its spelling is read
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ERR_INVALID_FILE_URL_PATH' || code === 'ERR_INVALID_FILE_URL_HOST' || err instanceof URIError) return [{ target: url!, access: 'read', spelled: true }];
+      if (refusedFileUrl(err)) return [{ target: url!, access: 'read', spelled: true }];
       throw err;
     }
   }
@@ -245,6 +328,8 @@ function pathVerdict(index: ControlIndex, target: string, access: Access, cwd: s
   // An upload of a folder above a credential sends it; a search leaves it out instead (search-tools.ts).
   const below = access === 'upload' && match === undefined ? index.below(target, 'credential', opener)[0] : undefined;
   if (below !== undefined) match = matchOfEntry(below.entry, target);
+  // a credential whose place could not be read may lie in any folder a search or an upload reads
+  if ((access === 'search' || access === 'upload') && match === undefined) match = index.unplacedIn(target);
   return matchVerdict(match, access === 'write' ? 'write' : 'read', false);
 }
 
@@ -297,7 +382,7 @@ function shellVerdict(name: string, input: Record<string, unknown>, cwd: string,
   const command = typeof input['command'] === 'string' ? input['command'] : '';
   const dialect = name === TOOL_BASH ? 'bash' : 'powershell';
   const environment = facts.shellEnv ?? process.env;
-  const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd, environment);
+  const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd, environment, facts.shellVerdict?.readOnly !== true);
   // a prefix or startup code may rename any command or set any variable, so no command name is known
   const opaque = (facts.commandPrefix ?? '') !== '' || Object.entries(environment).some(([key, value]) => STARTUP_CODE.test(key) && value !== undefined && value !== '');
   if (dialect === 'bash') bashText(command, scan, true, !opaque, 0);
@@ -2921,6 +3006,7 @@ class TextScan {
   /** Of `followed`, the folders a copy writes into by names, or below by folders, it cannot spell out, whose links count with what lies below them. */
   private readonly writtenInto = new Set<string>();
   private readonly links: LinkReads | undefined;
+  private readonly mayWrite: boolean;
   /** The absolute folders the command's words name, and the names of control files among its words, which `finish` joins. */
   private readonly folders = new Set<string>();
   private readonly entryNames = new Set<string>();
@@ -2960,8 +3046,9 @@ class TextScan {
    * `gitBash`: the mounts of the Git Bash that runs the scan's bash text, which places its `/`-separated words (`targetsOf`).
    * `driveFolder`: the folder the program starts in, whose drive a word rooted without one opens on: a shell's `cwd`, and this
    * process's folder for a tool that resolves such a word with `path.resolve`. `environment`: the one the program starts with.
+   * `mayWrite`: the command is not proven read-only, so it may make a file under any name it computes.
    */
-  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts | GitBashUnreadable, driveFolder = process.cwd(), environment: Readonly<Record<string, string | undefined>> = process.env) {
+  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts | GitBashUnreadable, driveFolder = process.cwd(), environment: Readonly<Record<string, string | undefined>> = process.env, mayWrite = false) {
     this.index = index;
     this.cwd = cwd;
     this.dialect = dialect;
@@ -2969,6 +3056,7 @@ class TextScan {
     this.gitBash = gitBash;
     this.driveFolder = driveFolder;
     this.inheritedEnvironment = environment;
+    this.mayWrite = mayWrite;
     this.bases = [cwd];
     this.baseSpellings.set(cwd, new Set([undefined]));
     this.homes = [this.home];
@@ -3104,6 +3192,8 @@ class TextScan {
       const physical = this.index.physical(posix, msys);
       placed(physical, physical === undefined ? undefined : msys.native(physical));
     }
+    // bash's own cd places its target through the runtime alone, so a folder it reaches keeps bash's spellings
+    if (cd) return found;
     // a native program's text keeps `..`, which Win32 collapses
     const readings = found.map((folder) => (cd ? folder : { path: path.win32.resolve(folder.path) }));
     if (receiver === 'msys') return [...(/^\/[A-Za-z](?:\/|$)/.test(word) ? [] : posixDrivePath(word)).map((native) => ({ path: native })), ...readings];
@@ -3769,7 +3859,7 @@ class TextScan {
   /** The folders a cd target may lead to from the folders known so far; none for a target the check cannot spell out. `builtin`: the shell's own cd. */
   private cdTargetsOf(written: string, home: string, builtin: boolean): ShellFolder[] {
     const targets: ShellFolder[] = [];
-    for (const expanded of this.expansions(written, home)) {
+    for (const expanded of this.expansions(written, home).flatMap((text) => this.pathForms(text))) {
       const plain = unmarked(expanded);
       const unexpanded = this.unexpanded.exec(plain);
       if (unexpanded !== null) {
@@ -3804,8 +3894,14 @@ class TextScan {
     return targets;
   }
 
+  /** `expanded`, and a PowerShell word off Windows also with each `\` a `/`, as pwsh's FileSystem provider opens it, while a native program it runs keeps a `\` in a name. */
+  private pathForms(expanded: string): string[] {
+    if (this.dialect !== 'powershell' || process.platform === 'win32' || !expanded.includes('\\')) return [expanded];
+    return [expanded, expanded.replace(/\\/g, (slash, at: number) => (expanded[at - 1] === ESCAPED ? slash : '/'))];
+  }
+
   private resolveWord(written: string, options: WordOptions, home: string): void {
-    const expansions = options.literal === true ? [this.spelling(written)] : this.expansions(written, home);
+    const expansions = (options.literal === true ? [this.spelling(written)] : this.expansions(written, home)).flatMap((expanded) => this.pathForms(expanded));
     const unresolved = options.glob === true || (options.literal !== true && expansions.some((expanded) => this.unexpanded.test(expanded)));
     const text = unmarked(written);
     // a word not resolved names a project-level control file by its text, which its prompt then shows
@@ -3815,6 +3911,8 @@ class TextScan {
       if (this.receiver === 'native') this.resolveArgument(expanded, options);
       else this.resolveExpanded(expanded, options);
     }
+    // a file: URL's decoded path spells what its encoding hides from the word's text
+    for (const expanded of expansions) for (const decoded of fileUrlPaths(toolPathText(unmarked(expanded))) ?? []) this.byTail(decoded, { free: options.text === true });
     // a command's relative path resolved against every folder it may be opened in is placed; its text names nothing more
     if (!options.text && !unresolved && !expansions.some(isAbsoluteSpelling) && !this.unknownFolder) return;
     // after the resolved paths, so a prompt names the file they resolve to
@@ -3885,11 +3983,14 @@ class TextScan {
 
   /** After a cd the check cannot follow: an entry whose path ends in the word, or a control folder ending in its leading folders. */
   private bySuffix(relative: string): void {
-    const segments = comparable(relative).split('/').filter((segment) => segment !== '' && segment !== '.' && segment !== '..');
+    const written = comparable(relative).split('/');
+    const segments = written.filter((segment) => segment !== '' && segment !== '.' && segment !== '..');
+    // a word that climbs may leave an excepted folder it names
+    const climbs = written.includes('..');
     for (const entry of this.entries) {
       const spelled = comparable(entry.path);
       for (let k = segments.length; k >= 1; k--) {
-        if ((k === segments.length || entry.extent === 'folder') && spelled.endsWith(`/${segments.slice(0, k).join('/')}`)) {
+        if ((k === segments.length || (entry.extent === 'folder' && (climbs || !excepted(entry, segments.slice(k).join('/'), { text: true })))) && spelled.endsWith(`/${segments.slice(0, k).join('/')}`)) {
           this.add(matchOfEntry(entry));
           break;
         }
@@ -4046,6 +4147,8 @@ class TextScan {
       this.linksNamed(folder, undefined, options);
       return;
     }
+    // a file a command that may write makes under a computed name lands in the folder the shell stands in
+    if (this.mayWrite || options.writes === true || options.destination === true) for (const base of this.bases) this.add(this.index.classify(base));
     if (options.follows === true) this.linksNamed('.', undefined, options);
     const rest = expanded.slice(lastUnknownEnd(expanded));
     const suffix = comparable(rest.replace(/^[\\/]+/, ''));
@@ -4212,6 +4315,8 @@ class TextScan {
   private basesFor(word: string): string[] {
     // a project-level control file's path in the word matches below any folder (`.claude/settings.json`, `.pi`), as may an 8.3 name
     if (this.index.startsName(word) || SHORT_NAME.test(word)) return this.bases;
+    // a file: URL's path may be absolute, and its climbs encoded
+    if (fileUrlPaths(toolPathText(word)) !== undefined) return this.bases;
     // on POSIX and in Git Bash a `..` leaves the folder a link before it leads to, which may be anywhere
     if ((process.platform !== 'win32' || this.msys !== undefined) && word.split('/').includes('..')) return this.bases;
     const climbs = word.split(/[\\/]/).filter((segment) => segment === '..').length;
@@ -4251,7 +4356,7 @@ class TextScan {
         const anchored = relative
           ? free || this.homeIsBase()
           : before.endsWith('/') && (loose || entry.class !== 'authority' || !/(?:^|\/)[\w .-]+\/$/.test(before)) && (tail.includes('/') || this.endsInHomeName(before));
-        if (bounded && anchored) {
+        if (bounded && anchored && !excepted(entry, text.slice(at + tail.length), { text: true })) {
           this.add(matchOfEntry(entry));
           break;
         }
@@ -4275,6 +4380,12 @@ class TextScan {
   /** Every control path spelled out below the home in a file tool's path; `loose`: an authority tail after a plain folder too. */
   spelledTails(text: string, loose: boolean): void {
     this.byTail(text, { loose });
+  }
+
+  /** Every control path spelled out below the home in free text, read with no file system call; a file: URL in it decoded. */
+  freeText(text: string): void {
+    this.byTail(text, { free: true });
+    for (const piece of text.split(SEPARATORS)) for (const decoded of fileUrlPaths(piece) ?? []) this.byTail(decoded, { free: true });
   }
 
   /**
@@ -4336,26 +4447,105 @@ const DRIVELESS_ROOT = /^[\\/](?![\\/])/;
 const DRIVE_FIXED = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/])/;
 
 /**
- * A shell word against folder `base`, the folder its program runs in, as the kernel opens it. On win32 a word rooted without a
- * drive is on `base`'s drive, and a `/cygdrive/c/x` or `/mnt/c/x` one also on drive C:, as Cygwin's programs and WSL place it,
- * and with `letterDrive` a `/c/x` one, as Git Bash's do; any other as the file tools resolve it. Elsewhere as written, with no `file:` URL or `@` read as the file tools read
- * them, and a word holding `..` keeps it, for the classifier to walk through the links before it (`ControlIndex.forms`).
+ * A shell word against folder `base`, the folder its program runs in, as programs open it: a path relative to `base`; on win32
+ * a word rooted without a drive on `base`'s drive, and a `/cygdrive/c/x` or `/mnt/c/x` one also on drive C:, as Cygwin's
+ * programs and WSL place it, and with `letterDrive` a `/c/x` one, as Git Bash's do; any other on win32 also as the file tools
+ * resolve it (a leading `@` dropped), while elsewhere the kernel reads no `@` or `file:` URL so; a file: URL as curl, urllib and
+ * Node read it (`fileUrlPaths`); and the path after the word's first `@`, which curl sends (`-d@file`, `--data-urlencode name@file`).
+ * Elsewhere than win32 a reading holding `..` keeps it, for the classifier to walk through the links before it
+ * (`ControlIndex.forms`).
  */
 function shellTargets(word: string, base: string, letterDrive = true): string[] {
-  if (process.platform === 'win32') {
-    if (!DRIVELESS_ROOT.test(word)) return [resolveToCwd(word, base)];
-    // `/c/x` names drive C: only to an msys2 runtime whose cygdrive prefix is `/`, never to a program given it as written
-    const drives = letterDrive || !/^\/[A-Za-z](?:\/|$)/.test(word) ? posixDrivePath(word) : [];
-    return [...new Set([path.win32.resolve(path.win32.parse(base).root, word), ...drives])];
-  }
-  if (!word.split('/').includes('..')) return [path.resolve(base, word)];
-  return [path.isAbsolute(word) ? word : `${base.replace(/\/+$/, '')}/${word}`];
+  const targets = [openedFrom(base, word)];
+  const text = toolPathText(word);
+  const driveless = process.platform === 'win32' && DRIVELESS_ROOT.test(word);
+  // `/c/x` names drive C: only to an msys2 runtime whose cygdrive prefix is `/`, never to a program given it as written
+  if (driveless && (letterDrive || !/^\/[A-Za-z](?:\/|$)/.test(word))) targets.push(...posixDrivePath(word));
+  // pi's tools hand only this text to Node's URL parser, which may refuse it; the decoding below reads it wider
+  if (process.platform === 'win32' && !driveless && !TOOL_FILE_URL.test(text)) targets.push(resolveToCwd(word, base));
+  for (const decoded of fileUrlPaths(text) ?? []) targets.push(openedFrom(base, decoded));
+  const sent = /^[^@]*@(.+)$/.exec(word)?.[1];
+  if (sent !== undefined) targets.push(openedFrom(base, sent));
+  return [...new Set(targets)];
 }
 
 /** A `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` word as the Windows path Git Bash's programs and WSL give it; none for another word. */
 function posixDrivePath(word: string): string[] {
   const converted = normalizeWindowsShellPath(word);
   return converted === word ? [] : [path.win32.resolve(converted)];
+}
+
+/** `written` opened relative to `base`; elsewhere than win32 a `..` in it kept for the kernel's walk through links. */
+function openedFrom(base: string, written: string): string {
+  if (process.platform === 'win32' || !written.split('/').includes('..')) return path.resolve(base, written);
+  return path.isAbsolute(written) ? written : `${base.replace(/\/+$/, '')}/${written}`;
+}
+
+/**
+ * The paths a file: URL names (docs/permissions.md "Control files"). Read first by hand, as curl and Python's urllib decode one,
+ * since Node's URL parser refuses an encoded separator and collapses a `..` before the links it follows are known; then also as
+ * Node's parser and `fileURLToPath` read it, where they take it. A drive after the slashes is a path on win32, as curl and Node
+ * read `file://C:\x`; the host ends at the first `/` or `\`, and an empty, `localhost` or `127.0.0.1` host, with or without one
+ * trailing dot, is this computer. On win32 any other host is a UNC host; elsewhere its path part is read, as urllib and a
+ * program's own parser may open it. Every `%XX` byte is decoded, an encoded separator and `.` included, and each `..` is kept. A
+ * query is read both as cut, as curl does, and as part of the path, as urllib does. Undefined for a word that is no file: URL.
+ */
+function fileUrlPaths(word: string): string[] | undefined {
+  if (!/^file:/i.test(word)) return undefined;
+  const url = word.slice('file:'.length).split('#', 1)[0]!;
+  const found = new Set<string>();
+  for (const whole of new Set([url, url.split('?', 1)[0]!])) {
+    const located = urlPathOf(whole);
+    // Node's parser reads a `\` as a `/`, curl as a name's character
+    for (const spelled of process.platform !== 'win32' && located.includes('\\') ? [located, located.replace(/\\/g, '/')] : [located]) {
+      const decoded = percentDecoded(spelled);
+      if (decoded !== undefined) found.add(process.platform === 'win32' ? decoded.replace(/^[\\/](?=[A-Za-z][:|](?:[\\/]|$))/, '').replace(/^([A-Za-z])\|/, '$1:') : decoded);
+    }
+  }
+  const parsed = nodeFileUrlPath(word);
+  if (parsed !== undefined) found.add(parsed);
+  return [...found];
+}
+
+/** The path part of a file: URL's text after `file:`, its host read as curl, urllib and the WHATWG parser read one. */
+function urlPathOf(url: string): string {
+  const unslashed = url.replace(/^[\\/]+/, '');
+  if (process.platform === 'win32' && /^[A-Za-z][:|](?:[\\/]|$)/.test(unslashed)) return unslashed;
+  if (!/^[\\/]{2}/.test(url)) return url;
+  const after = url.slice(2);
+  const split = after.search(/[\\/]/);
+  const host = split < 0 ? after : after.slice(0, split);
+  const rest = split < 0 ? '/' : after.slice(split);
+  if (host === '' || /^(?:localhost|127\.0\.0\.1)\.?$/i.test(host) || process.platform !== 'win32') return rest;
+  return `//${host}${rest}`;
+}
+
+/** The path Node's URL parser and `fileURLToPath` give a file: URL, as a Node program opens it; undefined where either refuses it. */
+function nodeFileUrlPath(word: string): string | undefined {
+  try {
+    return fileURLToPath(new URL(word));
+  } catch {
+    return undefined;
+  }
+}
+
+/** `text` with each `%XX` read as one byte of UTF-8; undefined where a decoded NUL makes curl refuse it. */
+function percentDecoded(text: string): string | undefined {
+  const parts: Buffer[] = [];
+  let at = 0;
+  for (const escape of text.matchAll(/%[0-9A-Fa-f]{2}/g)) {
+    parts.push(Buffer.from(text.slice(at, escape.index), 'utf8'), Buffer.from([Number.parseInt(escape[0].slice(1), 16)]));
+    at = escape.index + escape[0].length;
+  }
+  parts.push(Buffer.from(text.slice(at), 'utf8'));
+  const bytes = Buffer.concat(parts);
+  return bytes.includes(0) ? undefined : bytes.toString('utf8');
+}
+
+/** Whether `fileURLToPath` refused a file: URL as no path of this computer. */
+function refusedFileUrl(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'ERR_INVALID_FILE_URL_PATH' || code === 'ERR_INVALID_FILE_URL_HOST' || err instanceof URIError;
 }
 
 /** A brace word's unescaped `$NAME`, which bash reads once its braces are expanded (`$HO{ME,X}`), as `${NAME}`. */

@@ -16,7 +16,8 @@ import DesignDecisionList from './DesignDecisionList.vue';
 import DesignWarningList from './DesignWarningList.vue';
 import DesignJourneyList from './DesignJourneyList.vue';
 
-// The parent's "Design finished" card. Its text is a report from the design chat, never a request the user made.
+// The parent's "Design finished" card, or an imported version's. Its text is a report from the design chat, or of what the
+// bundle holds, never a request the user made.
 const props = defineProps<{
   result: DesignResultView;
   /** The card's `damocles-design-result` entry. */
@@ -33,11 +34,12 @@ const { available: canOpenPreview } = useOpenDesignPreview();
 const warningCount = computed(() => issueCount(props.result.check.warnings));
 
 const subtitle = computed(() => {
-  const { screens, decisions, journeys } = props.result;
+  const { screens, decisions, journeys, imported } = props.result;
   return [
+    ...(imported ? [t('design.result.importedFrom', { file: imported.file })] : []),
     t('design.result.screens', { n: screens.length }, screens.length),
     t('design.result.decisions', { n: decisions.length }, decisions.length),
-    t('design.result.checkPassed'),
+    imported ? t('design.result.bundleCheckPassed') : t('design.result.checkPassed'),
     // A finished version's journeys all passed (PD-21); a static design or REDUCED records none.
     ...(journeys.length > 0 ? [t('design.result.journeysPassed')] : []),
     ...(warningCount.value > 0 ? [t('design.result.warnings', { n: warningCount.value }, warningCount.value)] : []),
@@ -46,7 +48,8 @@ const subtitle = computed(() => {
 
 // A version that arrived after the plan's approval: the parent's version prompt decides how the run starts, never Continue.
 const title = computed(() => {
-  const { version, previousVersion, versionPause } = props.result;
+  const { version, previousVersion, versionPause, imported } = props.result;
+  if (imported) return t('design.result.importedTitle', { version });
   if (!versionPause) return t('design.result.title', { version });
   return previousVersion === null ? t('design.result.updatedTitleFirst', { version }) : t('design.result.updatedTitle', { from: previousVersion, version });
 });
@@ -84,6 +87,7 @@ function continueDesign(): void {
     :data-design-id="result.designId"
     :data-version="result.version"
     :data-version-pause="result.versionPause ? 'true' : undefined"
+    :data-imported="result.imported ? 'true' : undefined"
   >
     <div class="overflow-hidden rounded-11 bg-[linear-gradient(180deg,color-mix(in_srgb,var(--d-design-fill)_7%,var(--d-card)),var(--d-card)_4.5rem)]">
       <header class="flex items-center gap-3 px-3.5 pt-3 pb-2.5">

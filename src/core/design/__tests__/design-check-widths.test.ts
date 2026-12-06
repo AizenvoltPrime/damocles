@@ -21,7 +21,7 @@ import { createFinishDesignTool } from '../tools/finish-design';
 import { designRuleSetById } from '../rule-set';
 import { clearDesigns } from './design-harness';
 
-const DESIGN = 'contacts-abcd1234';
+const DESIGN = 'contacts-abcd1234.design';
 const FOLDER = designFolderOf(DESIGN);
 const FIXTURES = path.join(__dirname, 'fixtures');
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
@@ -100,6 +100,7 @@ function deps(overrides: Partial<DesignChatToolDeps> = {}): DesignChatToolDeps {
     openPreview: async () => ({ opened: true as const }),
     webToolsEnabled: () => true,
     webHostFilter: async () => () => false,
+    importArtifactAsset: () => Promise.reject(new Error('a design chat imports no artifact asset')),
     ...overrides,
   };
 }

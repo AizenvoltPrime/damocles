@@ -64,6 +64,23 @@ describe('hardenWebContents', () => {
     expect(lines).toHaveLength(2);
   });
 
+  it("never logs a locked view's token, which a page can put in the URL it opens in any spelling, logging only the target's origin", () => {
+    const token = 'c'.repeat(32);
+    const encoded = [...token].map((char) => `%${char.charCodeAt(0).toString(16)}`).join('');
+    const logged = (url: string): string[] => {
+      const web = contents();
+      const lines: string[] = [];
+      hardenWebContents(web as unknown as WebContents, async () => true, (line) => lines.push(line));
+      registerLockedContents(web as unknown as WebContents, `damocles-artifact://${token}`);
+      web.emit('will-navigate', { url, preventDefault: vi.fn() });
+      web.openHandler!({ url });
+      return lines.map((line) => line.replace(/^\[security\] (?:blocked a locked view's navigation|denied a locked view's window\.open) to /, '').replace(/; this view's further ones are not logged$/, ''));
+    };
+    expect(logged(`blob:damocles-artifact://${token.toUpperCase()}/x?${token}`)).toEqual(['"blob:<view>"', '"blob:<view>"']);
+    expect(logged(`https://example.com/steal?t=${encoded}#${token}`)).toEqual(['"https://example.com"', '"https://example.com"']);
+    expect(logged(`data:text/html,${encoded}`)).toEqual(['"data:"', '"data:"']);
+  });
+
   it('keeps an HTML preview within its root origin and opens a main-frame http(s) link outside only when the user clicked it', () => {
     const web = contents();
     const opened: string[] = [];

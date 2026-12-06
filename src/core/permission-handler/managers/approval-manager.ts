@@ -462,7 +462,7 @@ export class ApprovalManager {
     return { workspacePath: pending.workspacePath, savesRules: true };
   }
 
-  /** Settle an open prompt the gate now blocks (a control-file write once plan mode is on) as that unasked block. */
+  /** Settle an open prompt the gate now blocks (a write once plan mode is on) as that unasked block. */
   async settleBlocked(toolUseId: string, reason: string): Promise<void> {
     const pending = this.state.removePendingApproval(toolUseId);
     if (!pending) {

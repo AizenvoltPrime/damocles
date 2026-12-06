@@ -3,11 +3,10 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ExtractTokensDetails } from '../../shared/types/design';
-import { AssetRefusedError, importAsset } from './assets';
+import { AssetRefusedError, projectAsset, storeDesignAsset } from './assets';
 import type { ProjectFiles } from './citations';
-import { cssUrls, scanCss, type CssDeclaration } from './css-scan';
+import { cssUrls, scanCss, writeTextAtomic, type CssDeclaration } from '../page-folders';
 import { TOKENS_FILE } from './design-paths';
-import { writeTextAtomic } from './design-state';
 import { updateInventory, type InventoryBreakpoints } from './inventory';
 
 /** Tailwind's default breakpoints, used when the app imports Tailwind and overrides none. */
@@ -202,7 +201,7 @@ export async function extractTokens(input: ExtractTokensInput, files: ProjectFil
       }
       const source = path.posix.normalize(path.posix.join(path.posix.dirname(face.file.replace(/\\/g, '/')), withoutQuery(url)));
       try {
-        const imported = await importAsset(files, source, folder);
+        const imported = await storeDesignAsset(folder, await projectAsset(files, source));
         rewritten.set(url, imported.asset);
         if (!fonts.includes(imported.asset)) fonts.push(imported.asset);
       } catch (err) {

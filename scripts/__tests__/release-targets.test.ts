@@ -379,6 +379,17 @@ describe('the release attaches every desktop artifact', () => {
     expect(attest!.with!['subject-path']!.trim().split(/\r?\n/).map((line) => line.trim())).toEqual(releaseAssetGlobs());
   });
 
+  // docs/design-mode.md "Running it" tells users to take the script from the release and check it against SHA256SUMS.
+  it('attaches the design migration script', () => {
+    const upload = workflow.jobs['release-notes']!.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === 'design-migration');
+    expect(upload?.with?.path).toBe('scripts/migrate-design-folders.mjs');
+    for (const name of ['attest', 'release']) {
+      const download = workflow.jobs[name]!.steps.find((step) => step.uses?.startsWith('actions/download-artifact@') && step.with?.name === 'design-migration');
+      expect({ name, path: download?.with?.path }).toEqual({ name, path: 'dist-artifacts' });
+    }
+    expect(releaseAssetGlobs()).toContain('dist-artifacts/migrate-design-folders.mjs');
+  });
+
   it('waits for the desktop build, signing, end-to-end suites, install and update checks', () => {
     expect((workflow.jobs['remote-e2e'] as { uses?: string }).uses).toBe('./.github/workflows/remote-e2e-nightly.yml');
     const checks = ['package', 'package-desktop', 'sign-windows', 'e2e-desktop', 'remote-e2e', 'reference-e2e', 'verify-desktop-install', 'verify-desktop-install-windows', 'desktop-update-test', 'desktop-update-test-windows'];
@@ -459,9 +470,24 @@ describe('sign-windows signs the Windows legs (docs/desktop-signing.md)', () => 
 
   it('restores the grammars and wake models before the package check, which compares the apps with them', () => {
     const restore = job.steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@') && step.with?.name === 'fetched-assets');
-    const check = job.steps.findIndex((step) => step.run?.trim().startsWith('node scripts/verify-desktop-package.ts'));
+    const check = job.steps.findIndex((step) => step.run?.split('\n').some((line) => line.trim().startsWith('node scripts/verify-desktop-package.ts')));
     expect(restore).toBeGreaterThan(-1);
     expect(check).toBeGreaterThan(restore);
+  });
+
+  // electron-builder writes builder-debug.yml, the NSIS script the file association check reads, only with its debug log on,
+  // and each build replaces it, so each signed app is verified right after its own installer's build.
+  it("verifies each signed app with its installer's NSIS script, built with the debug log on", () => {
+    const build = job.steps.find((step) => step.run?.includes('--prepackaged signed/x64'))!;
+    expect(build.env?.['DEBUG']).toBe('electron-builder');
+    const lines = build.run!.split('\n').map((line) => line.trim()).filter(Boolean);
+    expect(lines.map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['npx electron-builder', 'node scripts/verify-desktop-package.ts', 'npx electron-builder', 'node scripts/verify-desktop-package.ts']);
+    expect(lines[0]).toContain('--x64 --prepackaged signed/x64');
+    expect(lines[1]).toBe('node scripts/verify-desktop-package.ts --platform win32 --arch x64 --app signed/x64 --installer-dir dist-desktop');
+    expect(lines[2]).toContain('--arm64 --prepackaged signed/arm64');
+    expect(lines[3]).toBe('node scripts/verify-desktop-package.ts --platform win32 --arch arm64 --app signed/arm64 --installer-dir dist-desktop');
+    const legBuild = workflow.jobs['package-desktop']!.steps.find((step) => step.name === 'Build unpacked Windows app');
+    expect(legBuild?.env?.['DEBUG']).toBe('electron-builder');
   });
 
   it('is waited on by every job that installs or attaches a Windows installer', () => {

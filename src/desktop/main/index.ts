@@ -4,7 +4,7 @@ import { connect as netConnect } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme, net, powerMonitor, screen, session, shell as electronShell, systemPreferences, webContents, WebContentsView, type WebContents } from 'electron';
+import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, screen, session, shell as electronShell, systemPreferences, webContents, WebContentsView, type WebContents } from 'electron';
 import { installLogSink, log, showLog } from '../../core/logger';
 import { processProfiler, StallMonitor } from '../local-services/stall-monitor';
 import type { WalkHost } from '../../core/search-walk/walk-host';
@@ -13,6 +13,7 @@ import { installPlatform } from '../../core/platform-host';
 import { l, verbatim } from '../../core/l10n';
 import type { ChatActivity } from '../../core/pi-session/session-state';
 import { clockFormatter } from '../../shared/clock';
+import { DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME, desktopLogsIn } from '../../shared/desktop-user-data';
 import { LANGUAGE_PREFERENCE_KEY } from '../../shared/language-preference';
 import type { CatalogResult } from '../../core/chat-panel/session-catalog';
 import { movePreferApiKeyFlagsToSettings, runLegacySettingsMigrations } from '../../core/config/legacy-settings-migrations';
@@ -84,18 +85,35 @@ import type { CoreClient } from './core-client';
 import { BrowserTabs } from './browser-tabs';
 import { createDesignSession, serveDesignRequest, type DesignViewTarget } from './design/design-session';
 import { DesignPreviews, markupPngForModel, type DesignSupport } from './design/design-previews';
+import { createArtifactSession, serveArtifactRequest, type ArtifactPagePolicyDeps, type ArtifactViewTarget } from './artifacts/artifact-session';
+import { ArtifactTabs, thumbnailJpeg, type ArtifactChat, type ArtifactSupport } from './artifacts/artifact-tabs';
+import { installArtifactBridge, requestStateSnapshot, type ArtifactActionCalls, type ArtifactBridge, type ArtifactStateCalls } from './artifacts/artifact-bridge';
+import { artifactCheckResult } from './artifacts/artifact-check-parse';
+import { ARTIFACTS_STATE_FEATURE } from '../../shared/artifact-page-api';
+import { ARTIFACTS_CHECK_FEATURE, type ArtifactCheckResult, type ArtifactStateSnapshot } from '../../shared/artifact-check';
+import { ArtifactTheme } from './artifacts/artifact-theme';
+import { ARTIFACT_EXPORT_WIDTH, ArtifactBundles, MAX_WAITING_BUNDLES, shownChatTitle, type BundleChat, type ExportFormat } from './artifacts/artifact-bundles';
+import { ArtifactServer } from './artifacts/artifact-server';
+import { ArtifactTransfer } from './artifacts/artifact-transfer';
+import { artifactExportRequest, bundleImportRequest, chatPickerRequest, designExportChoice, designExportRequest, exportChoice, importChoice } from './artifacts/bundle-overlays';
+import { ARTIFACT_BUNDLE_EXTENSION, ARTIFACTS_BUNDLES_FEATURE, BUNDLES_FEATURE, DESIGN_BUNDLE_EXTENSION, DESIGN_BUNDLES_FEATURE, type BundleImportCommit, type BundleSummary } from '../../shared/types/bundles';
+import { DesignBundles } from './design/design-bundles';
+import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_FEATURE, ARTIFACTS_GALLERY_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE, ARTIFACTS_VERSIONS_FEATURE, isArtifactId, type ArtifactModelAccess, type ArtifactToolAsk, type ArtifactDeleteResult, type ArtifactList, type SessionArtifactsSummary } from '../../shared/types/artifacts';
+import { galleryHostChat, shownArtifactList } from './artifacts/artifact-gallery';
+import { readFile as readResource } from '../../core/resource-fs';
 import { HtmlPreviews } from './html-preview/html-previews';
 import { servedPathRefusal } from '../../core/served-pages/root-files';
 import { ServedRoots } from './html-preview/served-roots';
 import { createPreviewSession } from './html-preview/preview-session';
-import { DesignRunner } from './design/design-runner';
+import { DesignRunner, type ArtifactRenderRequest } from './design/design-runner';
+import { DEFAULT_RENDER_MEDIA } from '../../shared/design-render';
 import { DesignRendererHost } from './design/design-renderer-host';
 import { startDesignRenderer } from './design/design-renderer-start';
 import { isDesignRendererLaunch, runDesignRenderer } from './design/design-renderer';
 import { DesignServer } from './design/design-server';
 import { authorityOfLocation, designScreenAuthority } from './design/design-screen-path';
 import type { BrowserTabSource } from './editor-pane';
-import { isDesignId, isDesignScreenFile } from '../../shared/design-paths';
+import { designFolderSegments, isDesignId, isDesignScreenFile } from '../../shared/design-paths';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import type { DesignPreviewFile, JourneyStep } from '../../shared/types/design';
 import { parseJourneySteps } from '../../shared/design-journey';
@@ -105,7 +123,7 @@ import { showHeldChat } from './held-chat';
 import { isActiveActivity } from '../../shared/chat-retention';
 import { chatTitle, panelTitle, storedTitle } from './chat-title';
 import { chatActions, refusesMirrored } from './chat-actions';
-import { END_OF_OPTIONS, isSafeThemeLaunch, optionArgs, parseCliPathAction, parseCrashReporterDirectory, parseUserDataDir, registersLinkScheme, relaunchArgs } from './cli';
+import { END_OF_OPTIONS, isSafeThemeLaunch, openedFileArgs, optionArgs, parseCliPathAction, parseCrashReporterDirectory, parseUserDataDir, registersLinkScheme, relaunchArgs } from './cli';
 import { CoreHost } from './core-host';
 import { bounded, createQuitJoins, detachRemotes, QuitLifecycle, shutDown } from './shutdown';
 import {
@@ -135,12 +153,13 @@ import {
   THEMES_LIGHT_SETTING,
   SHOW_WALLPAPERS_SETTING,
   WALLPAPER_CONTRAST_SETTING,
+  ARTIFACTS_ENABLED_SETTING,
   type DesktopLanguageSetting,
 } from '../local-services/desktop-configuration';
 import { BackupStore } from './documents/backups';
 import { followsLocalLinksOnly, type Project } from '../local-services/confine';
 import type { OpenFolder } from '../../platform/workspace-folders';
-import { DocumentService, RefusedPathError, type Location, type TextDocument } from './documents/document-service';
+import { DocumentService, locationAuthority, RefusedPathError, type Location, type TextDocument } from './documents/document-service';
 import { sessionFileEngines } from './documents/session-files';
 import { EditorPane, editorSettings, withoutHosts, type RemoteDiffTarget, type RootCloseAnswers } from './editor-pane';
 import { FormatService } from './formatting/format-service';
@@ -207,7 +226,7 @@ import { createAskpassBridge, type AskCredential } from './askpass-bridge';
 import { createCheckedMessageAsker, createMessageAsker, type AskCheckedMessage, type AskMessage } from './message-dialog';
 import { DO_NOT_DISTURB_KEY, handleCenterChannels, NotificationCenter, runEntryAction, type ChatKey, type ChatRef, type EntryActionDeps, type StickyNotice } from './notification-center';
 import { NotifierHost } from './notifier';
-import { closeRemoteResult, createForgeAccountAsker, createInputAsker, createQuickPickAsker, createQuickPickManyAsker, devcontainerTrustAccepted, gitCredentialConsentChoice, OverlayHost, overlayHtml, parseCloseRemoteRequest, parseDevcontainerTrustRequest, parseGitCredentialConsentRequest, parseRect } from './overlay';
+import { closeRemoteResult, createForgeAccountAsker, createInputAsker, createQuickPickAsker, createQuickPickManyAsker, devcontainerTrustAccepted, gitCredentialConsentChoice, OverlayHost, overlayHtml, parseCloseRemoteRequest, parseDevcontainerTrustRequest, parseGitCredentialConsentRequest, parseRect, registerArtifactHistoryChannels } from './overlay';
 import { hostAwayOf, hostCoreFacts, lookupOnUpCore, OverlaySettings, settingsPageChat, writeDesktopSetting, type SettingsAttachTarget, type SettingsScope, type SettingsScopes } from './overlay-settings';
 import { HiddenOpening } from './hidden-opening';
 import type { SettingsTarget } from '../../shared/settings-sections';
@@ -229,7 +248,7 @@ import { createDesktopNotificationService, type DesktopNotifications } from './p
 import { logUncaughtErrors } from '../local-services/process-errors';
 import { ProjectList } from './projects';
 import { announceInstalledVersion, ReleaseNotesSource } from './release-notes';
-import { appResourceUri, handleAppProtocol, registerAppScheme, THEME_RENDER_PAGE_URL, THEME_SHOT_URL_PREFIX } from './protocol';
+import { appResourceUri, ARTIFACT_SCHEME, handleAppProtocol, registerAppScheme, THEME_RENDER_PAGE_URL, THEME_SHOT_URL_PREFIX } from './protocol';
 import { AgentThemes, type AgentThemesDeps, type ScreenshotNoticeState } from './themes/agent-themes';
 import { THEME_APPLIED_TIMEOUT_MS, ThemeAcks } from './themes/theme-acks';
 import { pngSize, ThemeRenderer } from './themes/theme-renderer';
@@ -261,7 +280,7 @@ import {
   setWallpaperFlashReader, setWallpaperStatsReader, shownBackground, trustedBackground, wallpaperCycleChanged, currentCharacters, namedSpriteBlob, setProjectPins,
   projectLookOf, setProjectLooks, setSelectedProject,
   currentScheduleView, reevaluateTheme, renderAppearance, setAppearanceSchedule, setReportedTimeZone, setThemeClock, themeNow, themePreference,
-  heldLookSettled, onThemeInputsChange, setOsKindStandIn, readPreviewRecords,
+  heldLookSettled, onThemeInputsChange, setOsKindStandIn, readPreviewRecords, currentPageLook,
 } from './theme';
 import { APPEARANCE_FILE, parseAppearanceSchedule, THEME_TICK_MS } from '../../shared/themes/schedule';
 import { openThemeBlob, readStoreThumb, readThemeBlob, readThemeThumb, readWallpaperFlash, readWallpaperPalette, readWallpaperStats, type NamedBlob } from './themes/theme-blobs';
@@ -326,6 +345,7 @@ import type { OverlayQuickPickItem, WorktreeDialog } from '../preload/overlay-ch
 import { remoteSetupShell, setupShell } from './worktrees/setup-terminal';
 import { chatRowWorktree } from './worktrees/chat-rows';
 import { UsageWarningStore } from './usage-warning-store';
+import { ImportedNotices } from './artifacts/imported-notices';
 import { HostStore, type HostRecord, type SshHostRecord } from './remote/host-store';
 import { parseContent, RemoteState, type RemoteTerminalRecord } from './remote/remote-state';
 import { startLoopbackTransport } from './remote/loopback-transport';
@@ -468,8 +488,7 @@ import {
 const APP_ID = app.isPackaged ? 'io.github.aizenvoltprime.damocles' : 'io.github.aizenvoltprime.damocles.dev';
 // The packaged package.json name. The unpackaged app sets it too, or Electron names it "Electron" and it shares its
 // userData folder and safeStorage key with every other unpackaged Electron app.
-// The unpackaged app never shares userData, the safeStorage key or the single-instance lock with an installed copy.
-const APP_NAME = app.isPackaged ? 'damocles' : 'damocles-dev';
+const APP_NAME = app.isPackaged ? DESKTOP_APP_NAME : DESKTOP_DEV_APP_NAME;
 const DISPOSE_TIMEOUT_MS = 10_000;
 // within DISPOSE_TIMEOUT_MS: the wait for the window to close and its pages' requests to settle; also how long a close or quit
 // waits for the Settings page to take its question about unsaved edits
@@ -516,6 +535,11 @@ const TRANSFER_CANCEL_WAIT_MS = 3000;
 const VERIFIED_ERASE_FEATURE = 'askpass.credential.verifiedErase';
 // the preview reads a remote design only through these (design.read, design.info)
 const DESIGN_PREVIEW_FEATURES: readonly string[] = ['design.read', 'design.info'];
+
+// The key a remote chat's artifact tabs wait under while its core is replaced: the token its conversation reopens with.
+function keptArtifactTabsKey(chat: { readonly authority: string; readonly panelToken: string | undefined }): string | undefined {
+  return chat.panelToken === undefined ? undefined : `${chat.authority}\n${chat.panelToken}`;
+}
 
 // A remote chat's status in the close dialog, from its activity.
 function closeStatusOf(activity: ChatActivity): CloseRemoteStatus {
@@ -681,7 +705,7 @@ const resourceRoot = layout.packaged ? layout.asarPath : layout.repoRoot;
 class DesktopApp {
   private readonly userDataDir = app.getPath('userData');
   private readonly themesOwner = countdownOwnerOf(this.userDataDir);
-  private readonly logsDir = path.join(this.userDataDir, 'logs');
+  private readonly logsDir = desktopLogsIn(this.userDataDir);
   // D36: Show Log opens a log sink's file as a read-only editor tab.
   // account pictures of this computer's core's Git hosting accounts, served by the app protocol
   private readonly forgeAvatars = createAvatarCache(async (key) => (await this.client()?.forgeAvatar(key)) ?? undefined);
@@ -693,6 +717,7 @@ class DesktopApp {
   private readonly state: DesktopKeyValueState;
   private readonly trust: TrustStore;
   private readonly usageWarnings: UsageWarningStore;
+  private readonly importedNotices: ImportedNotices;
   // each look's wallpaper set (theme-state.json)
   private readonly themeState: ThemeState;
   // the e2e hooks' record of theme blob answers, and the motion inputs they pin
@@ -1228,6 +1253,24 @@ class DesktopApp {
   private browserTabs: BrowserTabs | undefined;
   // the window's design preview tabs, and the editor's page tabs: its browser pages, then its design previews
   private designPreviews: DesignPreviews | undefined;
+  // the window's artifact tabs, listed after the design previews; the artifact session and theme are built once per run
+  private artifactTabs: ArtifactTabs | undefined;
+  private artifactSessionReady: Promise<void> | undefined;
+  // the run's damocles-artifact-downloads-* folder, removed at quit; undefined when it could not be made
+  private artifactDownloads: Promise<string | undefined> | undefined;
+  private artifactBridge: ArtifactBridge | undefined;
+  private readonly artifactTheme = new ArtifactTheme({
+    look: () => currentPageLook(),
+    resourceRoot,
+    readResource: (file) => readResource(file),
+    readThemeFont: async (sha256, mime) => (await readThemeBlob(THEMES_DIR, sha256, () => ({ kind: 'font', mime }), (sha) => this.themeLibrary?.packedAsset(sha), this.themeNotices))?.bytes,
+  });
+  // artifact export and import, and the Open in browser server of artifacts, one each per run
+  private readonly artifactBundles = this.createArtifactBundles();
+  private readonly designBundles = this.createDesignBundles();
+  private artifactServer: ArtifactServer | undefined;
+  // bundle files the OS opened before the window and this computer's core were ready; undefined once they are
+  private waitingBundles: string[] | undefined = [];
   // the editor pane's HTML preview tabs' views; outlives a window, whose close drops the views and keeps the tabs
   private htmlPreviews: HtmlPreviews | undefined;
   private pageTabs: BrowserTabSource | undefined;
@@ -1436,7 +1479,10 @@ class DesktopApp {
     files: (rootKey) => this.requireWorkspaces().forProject(rootKey).files,
     isTrusted: (project) => this.isProjectTrusted(project),
     // core's designFolderOf, which a restored page's file:// address must resolve against
-    localDesignFolder: (designId) => path.join(DAMOCLES_DESIGNS_DIR, designId),
+    localDesignFolder: (designId) => {
+      const segments = designFolderSegments(designId);
+      return segments && path.join(DAMOCLES_DESIGNS_DIR, ...segments);
+    },
     designRead: (authority, designId, relPath) => this.designRead({ authority, designId }, relPath),
     refusalText: () => this.requireLocalization().t('Open this preview from Damocles.'),
     log: (line) => log(line),
@@ -1629,6 +1675,7 @@ class DesktopApp {
     this.state = createDesktopKeyValueState(this.userDataDir, (line) => log(line));
     this.trust = new TrustStore(this.userDataDir, this.ask, (message, ...args) => this.requireLocalization().t(message, ...args), (line) => log(line));
     this.usageWarnings = new UsageWarningStore(this.userDataDir, (line) => log(line));
+    this.importedNotices = new ImportedNotices(this.userDataDir, (line) => log(line), () => this.artifactTabs?.importedNoticesLoaded());
     this.themeState = new ThemeState(this.userDataDir);
   }
 
@@ -1651,20 +1698,30 @@ class DesktopApp {
     if (this.languageSetting !== 'system') app.commandLine.appendSwitch('lang', this.languageSetting);
     // dist/cli.js starts a second instance with its request, which this one handles
     // a damocles:// link arrives the same way on Windows and Linux, the OS starting the app with the link as an argument
+    // so does a bundle file the OS opened (an NSIS or desktop-entry file association)
     app.on('second-instance', (_event, argv) => {
       this.showWindow();
       this.takeCommandLine(argv);
       this.themeSharing.takeArgv(argv);
+      for (const file of openedFileArgs(argv)) this.takeOpenedBundle(file);
     });
     // macOS hands a link to the running app, and to one it launches before ready, so this listens from the start
     app.on('open-url', (event, url) => {
       event.preventDefault();
       this.themeSharing.takeOpenUrl(url);
     });
+    // and a file of a document type Info.plist declares, the same way
+    app.on('open-file', (event, filePath) => {
+      event.preventDefault();
+      // before ready the launch makes the window
+      if (app.isReady()) this.showWindow();
+      this.takeOpenedBundle(filePath);
+    });
     // a first launch's own request, from dist/cli.js; its wait marker is claimed now and the request handled once the window is ready
     this.takeCommandLine(process.argv);
     // a link that launched the app waits in the queue until the window and core are ready
     this.themeSharing.takeArgv(process.argv);
+    for (const file of openedFileArgs(process.argv)) this.takeOpenedBundle(file);
     this.disposables.push({ dispose: () => this.themeSharing.dispose() });
     app.on('web-contents-created', (_event, contents) => {
       // a remote chat page's links, and a remote project's HTML preview's, go through the link checks, as a click in a remote terminal does
@@ -1869,6 +1926,8 @@ class DesktopApp {
       divert: (view, message) => this.divertViewMessage(view, message),
       showSession: (sessionId) => this.showSessionOf('local', sessionId),
       openDesignPreview: (corePanelId, designId, relPath) => this.openDesignPreview('local', corePanelId, designId, relPath),
+      openArtifactTab: (corePanelId, artifactId) => this.openArtifactTab('local', corePanelId, artifactId),
+      openArtifactGallery: (corePanelId) => this.openArtifactGalleryOf('local', corePanelId),
       designRender: this.designRenderFor('local'),
       themes: {
         ...this.agentThemes.services(),
@@ -1901,7 +1960,8 @@ class DesktopApp {
         watchWorker: watchWorkerPath(appPaths),
         remoteMirrors: path.join(this.userDataDir, 'remote'),
         forge: path.join(this.userDataDir, 'forge'),
-        privateData: { folder: this.userDataDir, logs: this.logsDir },
+        privateData: { folder: this.userDataDir, logs: this.logsDir, ...(crashReporterDirectory !== undefined ? { crashDumps: app.getPath('crashDumps') } : {}) },
+        appData: app.getPath('appData'),
         ...(programFolders !== undefined ? { programFolders } : {}),
         // core's process.execPath is this same executable
         askpass: askpassPaths(appPaths, process.execPath),
@@ -2051,6 +2111,13 @@ class DesktopApp {
         this.endRelayedPreviewWhileOff();
       }),
       this.themeState.onDidChange(() => wallpaperCycleChanged()),
+      this.platform.settings.onDidChange(ARTIFACTS_ENABLED_SETTING, () => {
+        // Open Gallery and Import Bundle… follow the setting
+        this.refreshMenuState();
+        if (this.artifactsEnabled()) return;
+        this.artifactTabs?.closeAll();
+        this.editorPane?.closeArtifactGalleries();
+      }),
       onThemeInputsChange(() => this.agentThemes.inputsChanged()),
       wallpaperCycle,
       onThemeChange(() => {
@@ -2061,6 +2128,7 @@ class DesktopApp {
         this.overlay?.sendTheme(rootTheme);
         this.notifier.sendTheme(rootTheme);
         this.themeDock?.sendTheme(rootTheme);
+        this.artifactTabs?.themeChanged();
         this.overlaySettings?.themesChanged();
         this.shellStateChanged();
       }),
@@ -2397,6 +2465,10 @@ class DesktopApp {
     return this.requirePlatform().settings.get<boolean>(BROWSER_ENABLED_KEY, true);
   }
 
+  private artifactsEnabled(): boolean {
+    return this.requirePlatform().settings.get<boolean>(ARTIFACTS_ENABLED_SETTING, true) !== false;
+  }
+
   // Only for callers that cannot run while a reload replaces the core; a page's request runs through this.core.run instead.
   private requireCore(): DesktopCore {
     const core = this.core.current();
@@ -2552,6 +2624,8 @@ class DesktopApp {
     void core.ready.then(() => this.agentThemes.coreStarted(), () => undefined).catch(this.report('Reading the unsettled theme change'));
     // a theme link that launched the app opens once the window and this core are ready
     void Promise.all([this.windowReady, core.ready]).then(() => this.themeSharing.markReady(), () => undefined);
+    // a bundle file the OS opened waits for the same
+    void Promise.all([this.windowReady, core.ready]).then(() => this.bundlesReady(), () => undefined);
     // a finished move whose host part an earlier core's end cut short; the launch's core is asked before its chats reopen
     if (restarted) void core.ready.then(() => this.localRelocationsReached(hosted), () => undefined).catch(this.report('Looking for moved projects'));
     for (const key of [...this.catalogRows.keys()]) if (authorityKeyOfProject(key) === 'local') this.catalogRows.delete(key);
@@ -2601,6 +2675,12 @@ class DesktopApp {
         if (this.views) this.selectChat(sessionId, 'local').catch(this.report('Opening a conversation here'));
       }),
       client.onDesignChanged((designId, paths) => this.designPreviews?.designChanged('local', designId, paths)),
+      client.onArtifactsChanged((artifactId, removed) => this.artifactTabs?.artifactChanged('local', artifactId, removed)),
+      client.onArtifactVersionsChanged((artifactId, version) => this.artifactTabs?.versionsChanged('local', artifactId, version)),
+      client.onArtifactListChanged((projectKey) => this.artifactListChanged(projectKey)),
+      client.onArtifactAccessRequest((corePanelId, artifactId, promptId, access) => this.artifactAccessRequested('local', corePanelId, artifactId, promptId, access)),
+      client.onArtifactToolAccessRequest((corePanelId, artifactId, promptId, callId, ask) => this.artifactToolAccessRequested('local', corePanelId, artifactId, promptId, callId, ask)),
+      client.onArtifactAccessClosed((_corePanelId, artifactId, promptId) => this.artifactTabs?.accessClosed('local', artifactId, promptId)),
       // a pick or an undo changes the history and the settings, not only theme files, so Settings lists again either way
       client.onThemesChanged(() => {
         // core wrote the picked looks into the user settings before it said so, and a file watch can miss that write
@@ -2654,20 +2734,25 @@ class DesktopApp {
       ready: core.ready,
       isReady: () => core.isReady(),
       hasEnded: () => core.hasEnded(),
+      reaped: core.reaped,
       dispose: async () => {
-        this.overlaySettings?.coreEnded(client);
-        this.agentThemes.coreEnded();
-        // this core's cards end with it; a remote chat's draft capture is RelayedConsents' to end
-        clearCardThemes('local');
-        await this.beforeCoreDispose();
-        for (const subscription of subscriptions) subscription.dispose();
-        const views = (this.views?.chats() ?? []).filter((view) => view.authority === 'local');
-        this.keptPermissions.coreEnded(views.map((view) => view.panelId), (viewId) => client.chatOfView(viewId)?.permissions);
-        // A chat whose restore waits for a stale lease keeps that session as its restore target for the next core.
-        for (const chat of client.chats()) {
-          if (chat.restoring !== undefined) views.find((view) => view.panelId === chat.viewId)?.keepRestoreTarget(chat.restoring);
+        // a failure here must still end the process, or its reap, which the next core waits for, never comes
+        try {
+          this.overlaySettings?.coreEnded(client);
+          this.agentThemes.coreEnded();
+          // this core's cards end with it; a remote chat's draft capture is RelayedConsents' to end
+          clearCardThemes('local');
+          await this.beforeCoreDispose();
+          for (const subscription of subscriptions) subscription.dispose();
+          const views = (this.views?.chats() ?? []).filter((view) => view.authority === 'local');
+          this.keptPermissions.coreEnded(views.map((view) => view.panelId), (viewId) => client.chatOfView(viewId)?.permissions);
+          // A chat whose restore waits for a stale lease keeps that session as its restore target for the next core.
+          for (const chat of client.chats()) {
+            if (chat.restoring !== undefined) views.find((view) => view.panelId === chat.viewId)?.keepRestoreTarget(chat.restoring);
+          }
+        } finally {
+          await core.dispose();
         }
-        await core.dispose();
       },
     };
     return hosted;
@@ -2830,6 +2915,11 @@ class DesktopApp {
     registerConnectChannels(overlay, this.requireRemoteHosts());
     // the change pushes live as long as this window's overlay; macOS opens a new window after a close
     const unregisterForgeOverlay = registerForgeOverlayChannels(overlay, this.requireForgeHost());
+    registerArtifactHistoryChannels(overlay, {
+      historyOf: (tabId) => this.requireArtifactTabs().historyOf(tabId),
+      restoreVersion: (tabId, version) => this.requireArtifactTabs().restoreVersion(tabId, version),
+      pruneVersions: (tabId, olderThan) => this.requireArtifactTabs().pruneVersions(tabId, olderThan),
+    });
     // the New menu's options and the Merge dialog's Generate answer for the request open in this overlay
     overlay.handleWhileOpen(OVERLAY_CHANNELS.worktreeOptions, () => overlay.isOpen('newChatMenu'), () => {
       const open = overlay.openRequestOf('newChatMenu');
@@ -2884,17 +2974,19 @@ class DesktopApp {
       overlay.restack();
     };
     const designPreviews = this.createDesignPreviews(window, () => views.retainingStates, restack);
+    const artifactTabs = this.createArtifactTabs(window, () => views.retainingStates, restack);
     this.htmlPreviews?.attach(window, restack);
     const pageTabs: BrowserTabSource = {
-      tabs: () => [...browserTabs.tabs(), ...designPreviews.tabs()],
-      close: (tabId) => (designPreviews.holds(tabId) ? designPreviews.close(tabId) : browserTabs.close(tabId)),
+      tabs: () => [...browserTabs.tabs(), ...designPreviews.tabs(), ...artifactTabs.tabs()],
+      close: (tabId) => (designPreviews.holds(tabId) ? designPreviews.close(tabId) : artifactTabs.holds(tabId) ? artifactTabs.close(tabId) : browserTabs.close(tabId)),
       activeChanged: (tabId) => {
         browserTabs.activeChanged(tabId);
         designPreviews.activeChanged(tabId);
+        artifactTabs.activeChanged(tabId);
       },
-      copyPath: (tabId) => (designPreviews.holds(tabId) ? designPreviews.copyPath(tabId) : Promise.resolve()),
+      copyPath: (tabId) => (designPreviews.holds(tabId) ? designPreviews.copyPath(tabId) : artifactTabs.holds(tabId) ? artifactTabs.action({ tabId, action: 'copyPath' }) : Promise.resolve()),
       mention: (tabId) => (designPreviews.holds(tabId) ? designPreviews.mention(tabId) : Promise.resolve()),
-      focusPage: (tabId) => (designPreviews.holds(tabId) ? designPreviews.focusPage(tabId) : browserTabs.focusPage(tabId)),
+      focusPage: (tabId) => (designPreviews.holds(tabId) ? designPreviews.focusPage(tabId) : artifactTabs.holds(tabId) ? artifactTabs.focusPage(tabId) : browserTabs.focusPage(tabId)),
     };
     const views: PanelViews = new PanelViews(
       {
@@ -2921,6 +3013,12 @@ class DesktopApp {
         },
         connection: (panel) => this.panelConnection(panel),
         onQueueAction: (panel, action) => this.heldMessageAction(panel, action),
+        onArtifactImport: (panel, filePath) => {
+          const imported = filePath === undefined ? this.artifactBundles.importPicked(panel) : this.artifactBundles.importFile(panel, filePath);
+          imported.catch(this.report('Importing a bundle into a chat'));
+        },
+        onArtifactExport: (panel, artifactId) => this.artifactBundles.exportArtifact(panel, artifactId, {}).catch(this.report('Exporting an artifact')),
+        onDesignExport: (panel, designId) => this.designBundles.exportDesign(panel, designId).catch(this.report('Exporting a design')),
         takeCoreMessage: (panel, type, json) => {
           this.heldDelivery.flushes.coreMessage(panel, type, json);
           return this.takeHeldVerdict(panel, type, json) ? undefined : this.relayedConsents.card(panel, type, json);
@@ -2931,10 +3029,12 @@ class DesktopApp {
           pageRemoved: (page) => browserTabs.pageRemoved(page),
           pageChanged: (page) => browserTabs.pageChanged(page),
           pageRevealed: (page) => browserTabs.pageRevealed(page),
-          chatSelected: (chat) => designPreviews.chatSelected(chat, () => browserTabs.chatSelected(chat)),
+          chatSelected: (chat) => artifactTabs.chatSelected(chat, () => designPreviews.chatSelected(chat, () => browserTabs.chatSelected(chat))),
           chatClosed: (chat) => {
             browserTabs.chatClosed(chat);
             designPreviews.chatClosed(chat);
+            // a remote chat closed while its core is replaced reopens in a new view (openRemoteChats), which takes its tabs back
+            artifactTabs.chatClosed(chat, chat.authority !== 'local' && views.retaining(chat) ? keptArtifactTabsKey(chat) : undefined);
           },
         },
         log: (line) => log(line),
@@ -3064,6 +3164,8 @@ class DesktopApp {
         this.browserTabs = undefined;
         this.designPreviews?.dispose();
         this.designPreviews = undefined;
+        this.artifactTabs?.dispose();
+        this.artifactTabs = undefined;
         this.htmlPreviews?.detach();
         this.pageTabs = undefined;
         this.shell = undefined;
@@ -3115,6 +3217,7 @@ class DesktopApp {
     this.views = views;
     this.browserTabs = browserTabs;
     this.designPreviews = designPreviews;
+    this.artifactTabs = artifactTabs;
     this.pageTabs = pageTabs;
     this.shell = shell;
     this.overlay = overlay;
@@ -3509,6 +3612,7 @@ class DesktopApp {
     await this.restoreInCore(core, host, host.savedFolderKey, permissions);
     this.restorePages(core, host, saved.browser.pages, saved.browser.activePage);
     if (saved.designTabs) this.designPreviews?.restore(host, saved.designTabs);
+    if (saved.artifactTabs && this.artifactsEnabled()) this.artifactTabs?.restore(host, saved.artifactTabs);
     this.restoreHeldPrompt(core, host, saved.heldPrompt);
   }
 
@@ -3620,6 +3724,8 @@ class DesktopApp {
   private trackChat(panel: DesktopPanel, projectKey: string): void {
     this.openedInProject.set(panel, projectKey);
     panel.onDispose(() => this.chatClosed(panel));
+    // the project's gallery tabs list through a loaded chat of it, so one that found none lists now
+    this.artifactListChanged(projectKey);
   }
 
   // A chat core opens itself (Open Chat, a fork, a dialog with no chat loaded) lands in the selected project,
@@ -3947,6 +4053,8 @@ class DesktopApp {
   private async catalogList(core: ChatCore, projectKey: string): Promise<readonly StoredSession[]> {
     const rows = await core.client.listSessions(projectKey);
     this.catalogRows.set(projectKey, rows);
+    // Export Design… follows the selected row's finished version
+    this.refreshMenuState();
     return rows;
   }
 
@@ -4497,7 +4605,7 @@ class DesktopApp {
   }
 
   // Core deletes lease first and detaches every holder; the detached chat then unloads like any other.
-  private async deleteChat(chatId: string): Promise<ChatMutationResult> {
+  private async deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult> {
     const mirrored = this.mirroredChat(chatId);
     if (mirrored) return mirrored;
     if (chatId.startsWith(NEW_CHAT_ID_PREFIX)) {
@@ -4512,8 +4620,19 @@ class DesktopApp {
     const authority = this.chatAuthority(chatId);
     const deleted = await this.chatHost(authority).run('Delete Chat', (core) => this.chatWork.run(chatId, async () => {
       const holder = this.loadedChat(chatId);
-      const worktreeId = (holder ? this.worktreeEventOf(holder)?.worktreeId : undefined) ?? (await this.storedChat(core, chatId))?.session.worktree?.worktreeId;
-      const result = this.mutationResult(await core.client.deleteSession(chatId), 'delete');
+      // listing the stored chats is slow, so it runs only when the worktree or the toast's title needs it
+      let stored: Promise<{ readonly session: StoredSession } | undefined> | undefined;
+      const storedOnce = (): Promise<{ readonly session: StoredSession } | undefined> => (stored ??= this.storedChat(core, chatId));
+      const worktreeId = (holder ? this.worktreeEventOf(holder)?.worktreeId : undefined) ?? (await storedOnce())?.session.worktree?.worktreeId;
+      const served = this.galleryServed(core.authority);
+      // asked before the delete for the toast alone; core deletes what artifacts exist whatever it answered
+      const artifacts = served ? (await this.chatArtifactSummary(core.client, chatId))?.count : undefined;
+      let toast: { readonly count: number; readonly title: string } | undefined;
+      if (artifacts !== undefined && artifacts > 0) {
+        const named = await storedOnce();
+        toast = { count: artifacts, title: named ? storedTitle(named.session) : panelTitle(holder?.title ?? '') };
+      }
+      const result = this.mutationResult(await core.client.deleteSession(chatId, served ? deleteArtifacts : undefined), 'delete');
       if (result.ok) this.lastChats.forgetChat(chatId);
       if (result.ok && holder && !holder.isDisposed) {
         const key = this.chatKeyOf(holder);
@@ -4521,11 +4640,46 @@ class DesktopApp {
         this.forgetHeldMessages(holder);
         holder.close();
       }
-      return { result, worktreeId };
+      return { result, worktreeId, toast, client: core.client };
     }));
     // D33: deleting the last chat that uses a worktree asks whether to delete the worktree too
     if (deleted.result.ok && deleted.worktreeId !== undefined) this.worktreesOf(authority).afterChatDeleted(deleted.worktreeId).catch(this.report('Offering the worktree delete'));
+    if (deleted.result.ok && deleted.toast) await this.toastDeletedArtifacts(deleted.client, chatId, deleted.toast, deleteArtifacts);
     return deleted.result;
+  }
+
+  // The chat's own artifacts, for the delete's checkbox and toast only, so a failed count is logged and answers undefined.
+  private async chatArtifactSummary(client: CoreClient, chatId: string): Promise<SessionArtifactsSummary | undefined> {
+    try {
+      return await client.artifactsOfSession(chatId);
+    } catch (err) {
+      log(`[artifacts] counting the artifacts of chat ${chatId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  // The delete confirmation's checkbox: the chat's own artifacts, asked only of a core that serves the gallery.
+  private async chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined> {
+    if (chatId.startsWith(NEW_CHAT_ID_PREFIX)) return undefined;
+    const authority = this.chatAuthority(chatId);
+    const client = this.clientFor(authority);
+    if (this.refusesMirrored(authority) || !this.galleryServed(authority) || !client) return undefined;
+    const summary = await this.chatArtifactSummary(client, chatId);
+    return summary && { count: summary.count, titles: summary.titles.map((title) => visibleText(title)) };
+  }
+
+  // The delete's toast for a chat that had artifacts: deleted with it, or kept in the gallery (a refused delete keeps them). The
+  // chat is gone by now, so a failed count skips only the toast.
+  private async toastDeletedArtifacts(client: CoreClient, chatId: string, before: { readonly count: number; readonly title: string }, deleteArtifacts: true | undefined): Promise<void> {
+    const kept = deleteArtifacts ? (await this.chatArtifactSummary(client, chatId))?.count : before.count;
+    if (kept === undefined) return;
+    const { count, title } = before;
+    const localization = this.requireLocalization();
+    const name = visibleText(title);
+    const text = kept === 0
+      ? (count === 1 ? localization.t('Deleted {0} and its artifact.', name) : localization.t('Deleted {0} and its {1} artifacts.', name, count))
+      : (kept === 1 ? localization.t('Deleted {0}. Its artifact is in the gallery.', name) : localization.t('Deleted {0}. Its {1} artifacts are in the gallery.', name, kept));
+    void this.notifications.info(text);
   }
 
   // A chat the user deletes takes its held messages with it; every other close keeps them for the chat's next page.
@@ -4643,7 +4797,7 @@ class DesktopApp {
       return [{
         id: chat.panelId,
         selected: chat === selected || settingsHold || views.leaving(chat),
-        active: isActiveActivity(this.activityOf(chat)) || this.browserTabs?.holdsPages(chat) === true || this.designPreviews?.holdsTabs(chat) === true,
+        active: isActiveActivity(this.activityOf(chat)) || this.browserTabs?.holdsPages(chat) === true || this.designPreviews?.holdsTabs(chat) === true || this.artifactTabs?.holdsTabs(chat) === true,
         holdsMessages,
         holdsKeptPrompt: this.heldPrompts.startedWithPrompt(chat.panelId) && this.sessionIdOf(chat) === undefined,
         restoring: this.isRestoring(chat),
@@ -5761,9 +5915,11 @@ class DesktopApp {
       worktreeOptions: (key) => this.worktreeOptions(key),
       showFolder: reportFailure(async (request: ShowFolderRequest) => this.showFolder(request), this.shellFailure('Show Folder', 'Damocles could not switch the folder: {0}')),
       worktreeFinish: reportFailure((request: WorktreeFinishRequest) => this.worktreeFinish(request), this.shellFailure('Worktree Action', 'The worktree action failed: {0}')),
-      renameChat: reportFailure((id: string, name: string) => this.renameChat(id, name), this.shellFailure('Rename Chat', 'Damocles could not change the session: {0}'), CHAT_CHANGE_FAILED),
-      tagChat: reportFailure((id: string, tag: string | null) => this.tagChat(id, tag), this.shellFailure('Tag Chat', 'Damocles could not change the session: {0}'), CHAT_CHANGE_FAILED),
-      deleteChat: reportFailure((id: string) => this.deleteChat(id), this.shellFailure('Delete Chat', 'Damocles could not change the session: {0}'), CHAT_CHANGE_FAILED),
+      renameChat: reportFailure((id: string, name: string) => this.renameChat(id, name), this.shellFailure('Rename Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
+      tagChat: reportFailure((id: string, tag: string | null) => this.tagChat(id, tag), this.shellFailure('Tag Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
+      deleteChat: reportFailure((id: string, deleteArtifacts?: true) => this.deleteChat(id, deleteArtifacts), this.shellFailure('Delete Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
+      chatArtifacts: (id) => this.chatArtifacts(id),
+      exportDesign: (id) => this.exportDesignOfChat(id),
       // A popup the overlay could not show (no page loaded or loading, no acknowledgement, a crash or reload) answers as dismissed.
       requestOverlay: reportFailure(
         (request: OverlayRequest, returnFocus: WebContents) => this.requestFromShell(overlay, request, returnFocus),
@@ -6005,6 +6161,35 @@ class DesktopApp {
       htmlPreview: {
         action: (request) => this.requireHtmlPreviews().action(request),
         setBounds: (frame) => this.htmlPreviews?.setBounds(frame),
+      },
+      artifact: {
+        action: (request) => this.requireArtifactTabs().action(request),
+        galleryList: (tabId) => this.galleryList(tabId),
+        galleryThumbnail: async ({ tabId, artifactId }) => {
+          const thumbnail = await this.galleryCall(tabId, (client, corePanelId) => client.artifactsThumbnail(corePanelId, artifactId));
+          return thumbnail && `data:image/jpeg;base64,${Buffer.from(thumbnail.jpeg).toString('base64')}`;
+        },
+        galleryOpen: async ({ tabId, artifactId }) => {
+          const chat = this.requireGalleryHostChat(tabId);
+          this.requireArtifactTabs().open(chat, artifactId);
+          if (this.views?.selected() !== chat) this.showChat(chat, { focus: false });
+        },
+        // the chip goes to the gallery's host chat, which is shown, as an open is
+        galleryAttach: async ({ tabId, artifactId }) => {
+          const chat = this.requireGalleryHostChat(tabId);
+          await this.artifactCall(chat, (client, corePanelId) => client.artifactsAttach(corePanelId, artifactId));
+          if (this.views?.selected() !== chat) this.showChat(chat, { focus: false });
+        },
+        galleryDelete: async ({ tabId, artifactId }) => {
+          const result = await this.galleryCall(tabId, (client, corePanelId) => client.artifactsDelete(corePanelId, artifactId));
+          this.toastArtifactDelete(result);
+          return result;
+        },
+        galleryExport: ({ tabId, artifactId }) => this.artifactBundles.exportArtifact(this.requireGalleryHostChat(tabId), artifactId, {}),
+        galleryImport: (tabId) => this.artifactBundles.importPicked(this.requireGalleryHostChat(tabId)),
+        galleryImportFile: ({ tabId, path: filePath }) => this.artifactBundles.importFile(this.requireGalleryHostChat(tabId), filePath),
+        lastFrame: (tabId) => this.requireArtifactTabs().lastFrame(tabId),
+        setBounds: (frame) => this.artifactTabs?.setBounds(frame),
       },
       files: {
         list: (projectKey, relativeDir, report) => (report
@@ -6323,6 +6508,8 @@ class DesktopApp {
       lineDelimiter: process.platform === 'win32' ? '\r\n' : '\n',
     });
     documents.onDidChangeText((change) => search.documentChanged(change.documentId));
+    // a save of an artifact's file records the user's version on the chat's machine
+    documents.onDidSave((location) => this.artifactTabs?.saved(locationAuthority(location), location.path));
     // Source control (AD4) runs in Damocles Core, which writes the Git log (argv, duration and exit code, redacted as it is
     // written); Show Git Output opens it as a log tab (D36).
     const git = this.gitProbe;
@@ -6848,6 +7035,11 @@ class DesktopApp {
     return this.htmlPreviews;
   }
 
+  private requireArtifactTabs(): ArtifactTabs {
+    if (!this.artifactTabs) throw new Error('Artifact tabs used with no window open');
+    return this.artifactTabs;
+  }
+
   private requireDesignPreviews(): DesignPreviews {
     if (!this.designPreviews) throw new Error('Design previews used with no window open');
     return this.designPreviews;
@@ -6954,19 +7146,33 @@ class DesktopApp {
     return this.designSessionReady;
   }
 
+  // A run's page lives in the design renderer process, which asks main for each byte as the preview or the artifact tab does:
+  // a design's through its design.read, an artifact's through its chat's artifacts.read.
+  private renderRunner(): DesignRunner {
+    this.designRenderer ??= new DesignRendererHost({
+      start: () => startDesignRenderer(__filename, (line) => log(line)),
+      read: async (method, url) => {
+        if (!url.startsWith(`${ARTIFACT_SCHEME}:`)) return serveDesignRequest({ method, url }, { targetOf: (token) => this.designRunner?.targetOf(token), read: (target, relPath) => this.designRead(target, relPath), log: (line) => log(line) });
+        const response = await serveArtifactRequest({ method, url }, {
+          targetOf: (token) => this.designRunner?.artifactTargetOf(token),
+          read: (target, relPath) => this.artifactCall(target, (client, corePanelId) => client.artifactsRead(corePanelId, target.artifactId, relPath)),
+          font: (sha256, ext) => this.artifactTheme.font(sha256, ext),
+          log: (line) => log(line),
+        });
+        // a missing asset is one of a checked page's errors
+        if (response.status === 404) this.designRunner?.missingAsset(new URL(url));
+        return response;
+      },
+      log: (line) => log(line),
+    });
+    const host = this.designRenderer;
+    this.designRunner ??= new DesignRunner({ openPage: (origin, width, events, kind, state) => host.openPage(origin, width, events, kind, state), log: (line) => log(line) });
+    return this.designRunner;
+  }
+
   // design.capture, design.render and design.probe from the authority's core (PD-41): its own design only, read through its design.read.
   private designRenderFor(authority: string): HostServicesDeps['designRender'] {
-    const runner = (): DesignRunner => {
-      // a run's page lives in the design renderer process, which asks main for each design byte as the preview does
-      this.designRenderer ??= new DesignRendererHost({
-        start: () => startDesignRenderer(__filename, (line) => log(line)),
-        read: (method, url) => serveDesignRequest({ method, url }, { targetOf: (token) => this.designRunner?.targetOf(token), read: (target, relPath) => this.designRead(target, relPath), log: (line) => log(line) }),
-        log: (line) => log(line),
-      });
-      const host = this.designRenderer;
-      this.designRunner ??= new DesignRunner({ openPage: (origin, width, events) => host.openPage(origin, width, events), log: (line) => log(line) });
-      return this.designRunner;
-    };
+    const runner = (): DesignRunner => this.renderRunner();
     const target = (designId: string, relPath: string): DesignViewTarget => designTargetOf(authority, designId, relPath, 'page');
     return {
       capture: ({ designId, relPath, width, state, scale }, signal) => runner().capture(target(designId, relPath), { relPath, width, state, scale }, signal),
@@ -6974,7 +7180,35 @@ class DesktopApp {
       probe: ({ designId, relPath, widths, state, sweepTo }, signal) => runner().probe(target(designId, relPath), { relPath, widths, state, ...(sweepTo !== undefined ? { sweepTo } : {}) }, signal),
       journey: ({ designId, relPath, widths, state, steps, outline }, signal) => runner().journey(target(designId, relPath), { relPath, widths, state, steps, outline: outline === true }, signal),
       replay: ({ panelId, designId, relPath, state, steps, reducedMotion }, signal) => this.replayDesignJourney(authority, panelId, { designId, relPath, state, steps, reducedMotion }, signal),
+      artifactCheck: ({ panelId, artifactId, state }, signal) => this.checkArtifact(this.artifactRunTarget(authority, panelId, artifactId), state, signal),
+      artifactRender: async ({ panelId, artifactId, state: sent, ...request }, signal) => {
+        const target = this.artifactRunTarget(authority, panelId, artifactId);
+        const state = await this.artifactStateSnapshot(target, sent, signal);
+        return runner().artifactFrame(target, { ...request, css: (await this.artifactRenderRequest()).css, state }, signal);
+      },
     };
+  }
+
+  // A checked or rendered page reads its saved state as its core holds it now; nothing the page writes reaches the core.
+  private artifactStateSnapshot(target: ArtifactViewTarget, sent: ArtifactStateSnapshot | undefined, signal: AbortSignal): Promise<ArtifactStateSnapshot> {
+    return requestStateSnapshot(sent, this.artifactStateSupported(target.authority) ? this.artifactStateCalls() : undefined, target, signal);
+  }
+
+  // artifacts.check and artifacts.render name an artifact of the requesting core's own loaded chat, read through that chat.
+  private artifactRunTarget(authority: string, corePanelId: string, artifactId: string): ArtifactViewTarget {
+    if (!isArtifactId(artifactId)) throw new Error('Not an artifact id');
+    const chat = this.panelOfCore(chatKey(authority, corePanelId));
+    if (!chat || chat.kind !== 'chat') throw new Error('The chat is not loaded');
+    return { authority: chat.authority, panelId: chat.panelId, artifactId };
+  }
+
+  // The page loads as the window shows it, with a snapshot of its saved state.
+  private async checkArtifact(target: ArtifactViewTarget, sent: ArtifactStateSnapshot | undefined, signal: AbortSignal): Promise<ArtifactCheckResult> {
+    const state = await this.artifactStateSnapshot(target, sent, signal);
+    const { css, media } = await this.artifactRenderRequest();
+    const run = await this.renderRunner().artifactCheck(target, { css, media, state }, signal);
+    log(`[artifacts] checked artifact ${target.artifactId}${run.timedOut ? ': timed out' : ''}`);
+    return artifactCheckResult(run, (png) => thumbnailJpeg(nativeImage.createFromBuffer(Buffer.from(png))));
   }
 
   // design.replayJourney from a core: only the live preview of a screen of its own loaded design chat (D93), with the steps
@@ -7051,6 +7285,585 @@ class DesktopApp {
       return;
     }
     this.designPreviews.open(chat, designId, relPath);
+  }
+
+  // artifacts.openTab from a core: the artifact's tab in that core's own loaded chat, its host chat; core checked the chat may
+  // open it, and a remote core is checked again at every read.
+  private openArtifactTab(authority: string, corePanelId: string, artifactId: string): void {
+    if (!isArtifactId(artifactId)) throw new Error('Not an artifact id');
+    const chat = this.panelOfCore(chatKey(authority, corePanelId));
+    if (!chat || chat.kind !== 'chat') throw new Error('The chat is not loaded');
+    if (!this.artifactsEnabled()) {
+      log(`[artifacts] artifacts are off, so artifact ${artifactId} opens no tab`);
+      return;
+    }
+    if (!this.artifactTabs) {
+      log(`[artifacts] no window to open artifact ${artifactId} in`);
+      return;
+    }
+    this.artifactTabs.open(chat, artifactId);
+  }
+
+  // A core serves the gallery's messages only when artifacts are on and it names the feature; this computer's core always does.
+  private galleryServed(authority: string): boolean {
+    if (!this.artifactsEnabled() || this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_GALLERY_FEATURE) ?? false);
+  }
+
+  // artifacts.openGallery from a core: the gallery tab of that core's own loaded chat's project.
+  private openArtifactGalleryOf(authority: string, corePanelId: string): void {
+    const chat = this.panelOfCore(chatKey(authority, corePanelId));
+    if (!chat || chat.kind !== 'chat') throw new Error('The chat is not loaded');
+    this.openArtifactGallery(chat);
+  }
+
+  // The gallery tab of the chat's project, one per project; throws when artifacts are off or the chat's project is not listed.
+  private openArtifactGallery(chat: DesktopPanel): void {
+    if (!this.artifactsEnabled()) throw new Error('Artifacts are turned off');
+    const projectKey = this.projectOf(chat);
+    if (projectKey === undefined || this.requireEditorPane().openArtifactGallery(projectKey) === undefined) throw new Error("The chat's project is not open");
+  }
+
+  // Artifacts: Open Gallery, for the selected chat's project.
+  private openSelectedArtifactGallery(): void {
+    const chat = this.views?.selected();
+    if (!chat || chat.kind !== 'chat') {
+      void this.notifications.info(this.requireLocalization().t('Select a chat to open the gallery of its project.'));
+      return;
+    }
+    this.openArtifactGallery(chat);
+  }
+
+  // A gallery tab's calls go through a loaded chat of its project (galleryHostChat); undefined when none is loaded.
+  private galleryHostChat(tabId: string): DesktopPanel | undefined {
+    const projectKey = this.requireEditorPane().artifactGalleryProject(tabId);
+    if (projectKey === undefined) throw new Error('Not a gallery tab');
+    const chats = (this.views?.chats() ?? []).filter((panel) => panel.kind === 'chat' && !panel.isDisposed);
+    return galleryHostChat(projectKey, this.views?.selected(), chats, { projectOf: (panel) => this.projectOf(panel), lastViewed: (panel) => this.lastViewed.get(panel) ?? 0 });
+  }
+
+  private requireGalleryHostChat(tabId: string): DesktopPanel {
+    const chat = this.galleryHostChat(tabId);
+    if (!chat) throw new Error('No chat of the project is loaded');
+    return this.requireGalleryServed(chat);
+  }
+
+  // The gallery's calls, a tab's Attach and Delete among them, exist only on a core that names artifacts.gallery.
+  private requireGalleryServed<C extends ArtifactChat>(chat: C): C {
+    if (!this.galleryServed(chat.authority)) throw new Error(`The server of ${chat.authority} cannot serve the gallery`);
+    return chat;
+  }
+
+  private galleryCall<T>(tabId: string, call: (client: CoreClient, corePanelId: string) => Promise<T>): Promise<T> {
+    return this.artifactCall(this.requireGalleryHostChat(tabId), call);
+  }
+
+  private async galleryList(tabId: string): Promise<ArtifactList | 'noChat' | 'updateServer'> {
+    const chat = this.galleryHostChat(tabId);
+    if (!chat) return 'noChat';
+    // an offline host throws below, which the tab shows as failed with its retry
+    const support = this.artifactSupport(chat.authority);
+    if (this.artifactsEnabled() && (support === 'updateServer' || (support === 'yes' && !this.galleryServed(chat.authority)))) return 'updateServer';
+    return shownArtifactList(await this.galleryCall(tabId, (client, corePanelId) => client.artifactsList(corePanelId)));
+  }
+
+  // A delete core refused (a link in the folder, an artifact the chat may not open) changed nothing; the user hears why.
+  private toastArtifactDelete(result: ArtifactDeleteResult): void {
+    if (result === 'refused') void this.notifications.warn(this.requireLocalization().t('The artifact was not deleted: its chat cannot open it, or its folder holds a link.'));
+  }
+
+  // A core's artifacts of a project changed: every gallery tab of that project lists again.
+  private artifactListChanged(projectKey: string): void {
+    for (const gallery of this.editorPane?.artifactGalleries() ?? []) {
+      if (gallery.projectKey === projectKey) this.shell?.artifactGalleryChanged(gallery.tabId);
+    }
+  }
+
+  // The window's artifact tabs; the artifact session is built once per run, at the first view's load.
+  private createArtifactTabs(window: BrowserWindow, retainingStates: () => boolean, onRestack: () => void): ArtifactTabs {
+    return new ArtifactTabs({
+      editor: this.requireEditorPane(),
+      window: { isDestroyed: () => window.isDestroyed(), getContentBounds: () => window.getContentBounds(), contentView: window.contentView },
+      onRestack,
+      support: (authority) => this.artifactSupport(authority),
+      info: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsInfo(corePanelId, artifactId)),
+      watch: (chat, artifactId, lease) => this.artifactCall(chat, (client, corePanelId) => client.artifactsWatch(corePanelId, artifactId, lease)),
+      thumbnailPut: (chat, artifactId, jpeg) => this.artifactCall(chat, (client, corePanelId) => client.artifactsThumbnailPut(corePanelId, artifactId, jpeg)),
+      themeCss: () => this.artifactTheme.css(),
+      setTabs: (chatPanelId, tabs) => this.states.setArtifactTabs(chatPanelId, tabs),
+      retainingStates,
+      hostName: (authority) => (authority === 'local' ? undefined : this.hostName(authority)),
+      copy: (text) => this.requirePlatform().clipboard.writeText(text),
+      focusHost: (chat) => {
+        const panel = this.views?.panel(chat.panelId);
+        if (panel) this.showChat(panel, { focus: true });
+      },
+      updateServer: (authority) => this.updateServerFor(authority),
+      focusAway: () => this.focusAwayFromPage(),
+      focusPart: (step) => this.focusPart(step),
+      log: (line) => log(line),
+      sessionReady: () => this.artifactSession(),
+      preloadPath: path.join(__dirname, 'preload-artifact.js'),
+      stateSupported: (authority) => this.artifactStateSupported(authority),
+      stateKeys: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsStateKeys(corePanelId, artifactId)),
+      stateClear: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsStateClear(corePanelId, artifactId)),
+      clearStateFailed: () => void this.notifications.error(this.requireLocalization().t('The saved state could not be cleared.')),
+      showGallery: (chat) => {
+        const panel = this.views?.panel(chat.panelId);
+        if (!panel) throw new Error('The host chat is not loaded');
+        this.openArtifactGallery(panel);
+      },
+      attach: (chat, artifactId) => this.artifactCall(this.requireGalleryServed(chat), (client, corePanelId) => client.artifactsAttach(corePanelId, artifactId)),
+      delete: async (chat, artifactId) => this.toastArtifactDelete(await this.artifactCall(this.requireGalleryServed(chat), (client, corePanelId) => client.artifactsDelete(corePanelId, artifactId))),
+      versionsSupported: (authority) => this.artifactVersionsSupported(authority),
+      history: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsHistory(corePanelId, artifactId)),
+      restore: (chat, artifactId, version) => this.artifactCall(chat, (client, corePanelId) => client.artifactsRestore(corePanelId, artifactId, version)),
+      prune: (chat, artifactId, olderThan) => this.artifactCall(chat, (client, corePanelId) => client.artifactsPruneVersions(corePanelId, artifactId, olderThan)),
+      userSaved: (chat, filePath) => this.artifactCall(chat, (client, corePanelId) => client.artifactsUserSaved(corePanelId, filePath)),
+      restored: (from, to) => void this.notifications.info(this.requireLocalization().t('Restored v{0} as v{1}', String(from), String(to))),
+      editSource: async (authority, filePath) => {
+        await this.requireEditorPane().openNamedPath(authority, filePath, { focus: true });
+      },
+      exportArtifact: (chat, artifactId, known) => this.artifactBundles.exportArtifact(chat, artifactId, known),
+      openInBrowser: (chat, artifactId, title) => this.openArtifactInBrowser(chat, artifactId, title),
+      revoke: (authority, artifactId) => this.artifactServer?.revoke({ authority, artifactId }),
+      // a failed send keeps the bar's lines; the user hears it, since the shell shows no error of its own
+      fixWithAgent: async (chat, artifactId, lines) => {
+        try {
+          if (!this.artifactCheckSupported(chat.authority)) throw new Error(`The server of ${chat.authority} cannot take page errors`);
+          return await this.artifactCall(chat, (client, corePanelId) => client.artifactsFixWithAgent(corePanelId, artifactId, lines));
+        } catch (err) {
+          log(`[artifacts] sending the page errors of artifact ${artifactId} failed: ${err instanceof Error ? err.message : String(err)}`);
+          void this.notifications.error(this.requireLocalization().t('The page errors could not be sent to the chat.'));
+          throw err;
+        }
+      },
+      fixRefused: (text) => void this.notifications.error(this.requireLocalization().render(text)),
+      actionsSupported: (authority) => this.artifactActionsSupported(authority),
+      access: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsAccess(corePanelId, artifactId)),
+      accessAnswer: (chat, promptId, allowed) => this.artifactCall(chat, (client, corePanelId) => client.artifactsAccessAnswer(corePanelId, promptId, allowed)),
+      accessReset: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsAccessReset(corePanelId, artifactId)),
+      importedNoticeDismissed: (authority, artifactId) => this.importedNotices.has(authority, artifactId),
+      dismissImportedNotice: (authority, artifactId) => this.importedNotices.dismiss(authority, artifactId),
+    });
+  }
+
+  // A daemon serves page actions only when it names the feature; a page's calls answer unavailable otherwise.
+  private artifactActionsSupported(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_ACTIONS_FEATURE) ?? false);
+  }
+
+  // A core's access prompt shows only on the tab whose page made the model call this main has in flight for that chat and artifact.
+  private artifactAccessRequested(authority: string, corePanelId: string, artifactId: string, promptId: string, access: ArtifactModelAccess): void {
+    const chat = this.panelOfCore(chatKey(authority, corePanelId));
+    const call = this.artifactBridge?.modelCall(authority, artifactId);
+    if (!chat || !call || call.target.panelId !== chat.panelId || !this.artifactTabs?.accessRequested(call.contents, promptId, { access })) {
+      log(`[artifacts] no tab of this window asks for access prompt ${promptId} of artifact ${artifactId}`);
+    }
+  }
+
+  // A daemon serves a page's tool calls only when it names the feature; a page's calls answer unavailable otherwise.
+  private artifactLiveDataSupported(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_LIVE_DATA_FEATURE) ?? false);
+  }
+
+  // A core's tool access prompt shows only on the tab whose page made tool call `callId` in this main, for that chat and artifact.
+  private artifactToolAccessRequested(authority: string, corePanelId: string, artifactId: string, promptId: string, callId: string, ask: ArtifactToolAsk): void {
+    const chat = this.panelOfCore(chatKey(authority, corePanelId));
+    const call = this.artifactBridge?.toolCall(callId);
+    if (!chat || !call || call.target.authority !== authority || call.target.panelId !== chat.panelId || call.target.artifactId !== artifactId
+      || !this.artifactTabs?.accessRequested(call.contents, promptId, ask, callId)) {
+      log(`[artifacts] no tab of this window asks for access prompt ${promptId} of artifact ${artifactId}`);
+    }
+  }
+
+  // A daemon serves versions only when it names the feature; the pill and the history stay hidden otherwise.
+  private artifactVersionsSupported(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_VERSIONS_FEATURE) ?? false);
+  }
+
+  // A daemon serves saved state only when it names the feature; a page's calls answer unavailable otherwise.
+  private artifactStateSupported(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_STATE_FEATURE) ?? false);
+  }
+
+  // The artifact-preview session and the page bridge, built once per run: artifact views load only through them.
+  private artifactSession(): Promise<void> {
+    if (!this.artifactSessionReady) {
+      this.artifactBridge = installArtifactBridge({
+        ipcMain,
+        viewOf: (contents) => this.artifactTabs?.pageOf(contents),
+        stateSupported: (authority) => this.artifactStateSupported(authority),
+        state: this.artifactStateCalls(),
+        stateBytes: (target, bytes) => this.artifactTabs?.stateBytesChanged(target.authority, target.artifactId, bytes),
+        actionsSupported: (authority) => this.artifactActionsSupported(authority),
+        actions: this.artifactActionCalls(),
+        modelCallSettled: (call) => this.artifactTabs?.modelCallSettled(call.contents),
+        liveDataSupported: (authority) => this.artifactLiveDataSupported(authority),
+        toolCallSettled: (call) => this.artifactTabs?.toolCallSettled(call.contents, call.callId),
+        render: (text) => this.requireLocalization().render(text),
+        log: (line) => log(line),
+      });
+      // views load only once the staging folder is made or failed, so a download finds it; without it a download is cancelled
+      let staging: string | undefined;
+      this.artifactDownloads = fs.promises.mkdtemp(path.join(app.getPath('temp'), 'damocles-artifact-downloads-')).then((folder) => {
+        staging = folder;
+        return folder;
+      }, (err: unknown) => {
+        log(`[artifacts] the download folder could not be made: ${err instanceof Error ? err.message : String(err)}`);
+        return undefined;
+      });
+      const session = createArtifactSession(async (request) => {
+        const response = await serveArtifactRequest(request, {
+          targetOf: (token) => this.artifactTabs?.targetOf(token),
+          read: (target: ArtifactViewTarget, relPath) => this.artifactCall(target, (client, corePanelId) => client.artifactsRead(corePanelId, target.artifactId, relPath)),
+          font: (sha256, ext) => this.artifactTheme.font(sha256, ext),
+          log: (line) => log(line),
+        });
+        // a missing asset is one of the open page's errors
+        if (response.status === 404) this.artifactTabs?.missingAsset(new URL(request.url));
+        return response;
+      }, this.artifactPagePolicy(() => staging));
+      this.artifactSessionReady = Promise.all([session, this.artifactDownloads]).then(() => undefined);
+      // each view refuses to load on a failure; this line names it once
+      this.artifactSessionReady.catch((err: unknown) => log(`[artifacts] the artifact session's proxy could not be set up: ${err instanceof Error ? err.message : String(err)}`));
+    }
+    return this.artifactSessionReady;
+  }
+
+  // A page's clicked clipboard write and download: the download waits in main's own folder for the Save dialog's answer.
+  private artifactPagePolicy(staging: () => string | undefined): ArtifactPagePolicyDeps {
+    return {
+      viewOf: (contents) => this.artifactTabs?.pageOf(contents),
+      stagingPath: () => {
+        const folder = staging();
+        return folder === undefined ? undefined : path.join(folder, randomUUID());
+      },
+      askSavePath: async (suggestedName) => {
+        const window = this.window;
+        const options = { defaultPath: suggestedName };
+        const result = await (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options));
+        return result.canceled || !result.filePath ? undefined : result.filePath;
+      },
+      tooLarge: () => void this.notifications.warn(this.requireLocalization().t('The download was cancelled: it is larger than 50 MB.')),
+      log: (line) => log(line),
+    };
+  }
+
+  // Send to chat, open file and model calls on the host chat's own core, which resolves the artifact and checks the chat may open it.
+  private artifactActionCalls(): ArtifactActionCalls {
+    return {
+      sendToChat: (target, text) => this.artifactCall(target, (client, corePanelId) => client.artifactsSendToChat(corePanelId, target.artifactId, text)),
+      openFile: (target, filePath, line) => this.artifactCall(target, (client, corePanelId) => client.artifactsOpenFile(corePanelId, target.artifactId, filePath, line)),
+      model: (target, request, signal) => this.artifactCall(target, (client, corePanelId) => client.artifactsModel(corePanelId, target.artifactId, request, signal)),
+      toolCall: (target, callId, name, input, signal) => this.artifactCall(target, (client, corePanelId) => client.artifactsToolCall(corePanelId, target.artifactId, callId, name, input, signal)),
+    };
+  }
+
+  // artifacts.state* on the host chat's own core, which resolves the artifact and checks the chat may open it.
+  private artifactStateCalls(): ArtifactStateCalls {
+    return {
+      get: (target, key) => this.artifactCall(target, (client, corePanelId) => client.artifactsStateGet(corePanelId, target.artifactId, key)),
+      set: (target, key, json) => this.artifactCall(target, (client, corePanelId) => client.artifactsStateSet(corePanelId, target.artifactId, key, json)),
+      remove: (target, key) => this.artifactCall(target, (client, corePanelId) => client.artifactsStateRemove(corePanelId, target.artifactId, key)),
+      keys: (target) => this.artifactCall(target, (client, corePanelId) => client.artifactsStateKeys(corePanelId, target.artifactId)),
+    };
+  }
+
+  // A daemon takes page errors only when it names the feature; this computer's core always does.
+  private artifactCheckSupported(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    return authority === 'local' || (this.authorities?.connection(authority)?.features?.includes(ARTIFACTS_CHECK_FEATURE) ?? false);
+  }
+
+  // A daemon serves artifacts only when it names the feature; an older one shows its update card instead.
+  private artifactSupport(authority: string): ArtifactSupport {
+    if (!this.clientFor(authority)) return 'offline';
+    if (authority === 'local') return 'yes';
+    const features = this.authorities?.connection(authority)?.features;
+    if (!features) return 'offline';
+    return features.includes(ARTIFACTS_FEATURE) ? 'yes' : 'updateServer';
+  }
+
+  // Every artifact request names the host chat's panel on its own core, once that chat is restored there; main never names a folder.
+  private async artifactCall<T>(chat: ArtifactChat, call: (client: CoreClient, corePanelId: string) => Promise<T>): Promise<T> {
+    const support = this.artifactSupport(chat.authority);
+    if (support !== 'yes') throw new Error(support === 'offline' ? `The core of ${chat.authority} is not connected` : `The server of ${chat.authority} cannot serve artifacts`);
+    const panel = this.views?.panel(chat.panelId);
+    if (!panel || panel.kind !== 'chat') throw new Error('The host chat is not loaded');
+    const { corePanelId } = await this.restoredCorePanel(panel);
+    const client = this.clientFor(chat.authority);
+    if (corePanelId === undefined || !client) throw new Error('The host chat is not loaded');
+    return call(client, corePanelId);
+  }
+
+  // A core serves export and import only with both bundle features; this computer's core always does.
+  private bundlesServed(authority: string): boolean {
+    if (!this.artifactsEnabled() || this.artifactSupport(authority) !== 'yes') return false;
+    const features = authority === 'local' ? undefined : this.authorities?.connection(authority)?.features;
+    return authority === 'local' || (features?.includes(BUNDLES_FEATURE) === true && features.includes(ARTIFACTS_BUNDLES_FEATURE));
+  }
+
+  // A core serves design export and import only with the bundle transfers and design.bundles; this computer's core always does.
+  private designBundlesServed(authority: string): boolean {
+    if (this.artifactSupport(authority) !== 'yes') return false;
+    const features = authority === 'local' ? undefined : this.authorities?.connection(authority)?.features;
+    return authority === 'local' || (features?.includes(BUNDLES_FEATURE) === true && features.includes(DESIGN_BUNDLES_FEATURE));
+  }
+
+  // A design chat row's or the palette's Export design…: the row's design, through the design chat's panel, else its main
+  // chat's, else the design chat opened as a click on its row would.
+  private async exportDesignOfChat(chatId: string): Promise<void> {
+    const row = this.catalogRow(chatId);
+    const designId = row?.design?.designId;
+    if (designId === undefined || !isDesignId(designId)) {
+      void this.notifications.error(this.requireLocalization().t('Select a design chat to export its design.'));
+      return;
+    }
+    const parentId = row?.design?.parentSessionId;
+    let panel = this.loadedChat(chatId) ?? (parentId === undefined ? undefined : this.loadedChat(parentId));
+    if (!panel && (await this.selectChat(chatId)).ok) panel = this.loadedChat(chatId);
+    if (!panel || panel.kind !== 'chat' || panel.isDisposed) return;
+    await this.designBundles.exportDesign(panel, designId);
+  }
+
+  private catalogRow(chatId: string): StoredSession | undefined {
+    return [...this.catalogRows.values()].flat().find((candidate) => candidate.id === chatId);
+  }
+
+  // The sidebar row's rule: a design chat exports once it has a finished version.
+  private selectedDesignFinished(): boolean {
+    const selected = this.views?.selected();
+    const sessionId = selected && selected.kind === 'chat' && !selected.isDisposed ? this.sessionIdOf(selected) : undefined;
+    const projectKey = selected && sessionId !== undefined ? this.projectOf(selected) : undefined;
+    return projectKey !== undefined && this.catalogRows.get(projectKey)?.find((session) => session.id === sessionId)?.design?.finishedVersion !== undefined;
+  }
+
+  private createDesignBundles(): DesignBundles {
+    const t = (message: string, ...args: Array<string | number>): string => this.requireLocalization().t(message, ...args);
+    return new DesignBundles({
+      transfer: new ArtifactTransfer({ platform: process.platform, log: (line) => log(line) }),
+      served: (authority) => this.designBundlesServed(authority),
+      versions: (chat, designId) => this.artifactCall(chat, (client, corePanelId) => client.designVersions(corePanelId, designId)),
+      exportStart: (chat, designId, version, includeReferences) => this.artifactCall(chat, (client, corePanelId) => client.designExportStart(corePanelId, designId, version, includeReferences)),
+      exportWire: (chat) => ({
+        chunk: (transferId, index) => this.bundleClient(chat).bundlesChunk(transferId, index),
+        end: (transferId) => this.bundleClient(chat).bundlesEnd(transferId),
+      }),
+      askExport: async (list) => {
+        const request = designExportRequest(list, (text) => this.requireLocalization().render(text));
+        const overlay = this.overlay;
+        if (!request || !overlay) {
+          log(`[bundles] the design export dialog could not be shown: ${request ? 'no overlay' : 'its request is outside the overlay bounds'}`);
+          void this.notifications.error(t('The export dialog could not be shown. Try again.'));
+          return undefined;
+        }
+        return designExportChoice(await overlay.request(request, webContents.getFocusedWebContents() ?? undefined));
+      },
+      pickSavePath: async (defaultName) => {
+        const options = { title: t('Export Design'), defaultPath: defaultName, filters: [{ name: t('Damocles design bundle'), extensions: [DESIGN_BUNDLE_EXTENSION.slice(1)] }] };
+        const window = this.window;
+        const result = await (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options));
+        return result.canceled ? undefined : result.filePath;
+      },
+      notify: (severity, message, actions = []) => (severity === 'info' ? this.notifications.info(message, ...actions) : this.notifications.error(message, ...actions)),
+      hostName: (authority) => this.bundleHostName(authority),
+      updateServer: (authority) => this.updateServerFor(authority),
+      t,
+      render: (text) => this.requireLocalization().render(text),
+      log: (line) => log(line),
+    });
+  }
+
+  // An outdated server's toast names its host; this computer's core is never outdated.
+  private bundleHostName(authority: string): string | undefined {
+    return authority === 'local' ? undefined : visibleText(this.hostName(authority));
+  }
+
+  // The chunk and import calls name no chat; they go to the chat's authority's core, which holds the transfer.
+  private bundleClient(chat: BundleChat): CoreClient {
+    const client = this.clientFor(chat.authority);
+    if (!client) throw new Error(`The core of ${chat.authority} is not connected`);
+    return client;
+  }
+
+  private createArtifactBundles(): ArtifactBundles {
+    const t = (message: string, ...args: Array<string | number>): string => this.requireLocalization().t(message, ...args);
+    return new ArtifactBundles({
+      transfer: new ArtifactTransfer({ platform: process.platform, log: (line) => log(line) }),
+      bundlesServed: (authority) => this.bundlesServed(authority),
+      designBundlesServed: (authority) => this.designBundlesServed(authority),
+      info: (chat, artifactId) => this.artifactCall(chat, (client, corePanelId) => client.artifactsInfo(corePanelId, artifactId)),
+      exportStart: (chat, artifactId, format, includeState, look) => this.artifactCall(chat, (client, corePanelId) => client.artifactsExportStart(corePanelId, artifactId, format, includeState, look)),
+      exportWire: (chat) => ({
+        chunk: (transferId, index) => this.bundleClient(chat).bundlesChunk(transferId, index),
+        end: (transferId) => this.bundleClient(chat).bundlesEnd(transferId),
+      }),
+      importWire: (chat) => ({
+        importStart: (size) => this.bundleClient(chat).bundlesImportStart(size),
+        importChunk: (importId, index, bytes) => this.bundleClient(chat).bundlesImportChunk(importId, index, bytes),
+        importCancel: (importId) => this.bundleClient(chat).bundlesImportCancel(importId),
+      }),
+      importPrepare: (chat, importId, fileName, kind) => this.artifactCall<BundleSummary | undefined>(chat, (client, corePanelId) => (kind === 'design' ? client.designImportPrepare(importId, corePanelId, fileName) : client.bundlesImportPrepare(importId, corePanelId, fileName))),
+      importCommit: (chat, importId, kind) => this.artifactCall<BundleImportCommit>(chat, (client, corePanelId) => (kind === 'design' ? client.designImportCommit(importId, corePanelId) : client.bundlesImportCommit(importId, corePanelId))),
+      look: () => this.artifactTheme.exportLook(),
+      renderPdf: async (chat, artifactId) => this.renderRunner().artifactPdf({ ...chat, artifactId }, await this.artifactRenderRequest(), new AbortController().signal),
+      renderPng: async (chat, artifactId) => this.renderRunner().artifactPng({ ...chat, artifactId }, await this.artifactRenderRequest(), new AbortController().signal),
+      chatTitle: async (chat) => {
+        const panel = this.views?.panel(chat.panelId);
+        return panel && panel.kind === 'chat' && !panel.isDisposed ? shownChatTitle(await this.readTitleOf(panel), t) : undefined;
+      },
+      askExport: async (input) => {
+        const request = artifactExportRequest(input);
+        const overlay = this.overlay;
+        if (!request || !overlay) {
+          log(`[bundles] the export dialog could not be shown: ${request ? 'no overlay' : 'its request is outside the overlay bounds'}`);
+          void this.notifications.error(t('The export dialog could not be shown. Try again.'));
+          return undefined;
+        }
+        return exportChoice(await overlay.request(request, webContents.getFocusedWebContents() ?? undefined));
+      },
+      pickSavePath: (format, defaultName) => this.pickArtifactExportPath(format, defaultName),
+      pickBundle: () => this.pickArtifactBundle(),
+      askImport: async (summary, chatTitle, file) => {
+        const request = bundleImportRequest(summary, chatTitle, file, (text) => this.requireLocalization().render(text));
+        const overlay = this.overlay;
+        if (!request || !overlay) {
+          log(`[bundles] the import summary could not be shown: ${request ? 'no overlay' : 'its request is outside the overlay bounds'}`);
+          void this.notifications.error(t('The import summary could not be shown. Try again.'));
+          return 'cancel';
+        }
+        return importChoice(await overlay.request(request, webContents.getFocusedWebContents() ?? undefined));
+      },
+      pickChat: (fileName) => this.pickBundleChat(fileName),
+      openTab: (chat, artifactId) => {
+        const panel = this.views?.panel(chat.panelId);
+        if (!panel || panel.kind !== 'chat' || panel.isDisposed) return;
+        this.requireArtifactTabs().open(panel, artifactId);
+        if (this.views?.selected() !== panel) this.showChat(panel, { focus: false });
+      },
+      notify: (severity, message, actions = []) => (severity === 'info' ? this.notifications.info(message, ...actions) : this.notifications.error(message, ...actions)),
+      hostName: (authority) => this.bundleHostName(authority),
+      updateServer: (authority) => this.updateServerFor(authority),
+      t,
+      render: (text) => this.requireLocalization().render(text),
+      log: (line) => log(line),
+    });
+  }
+
+  // A PDF or PNG export renders the page as the window shows it: its theme sheet and color scheme, at a desktop width.
+  private async artifactRenderRequest(): Promise<ArtifactRenderRequest> {
+    return { width: ARTIFACT_EXPORT_WIDTH, css: await this.artifactTheme.css(), media: { ...DEFAULT_RENDER_MEDIA, colorScheme: this.artifactTheme.exportLook().kind === 'dark' ? 'dark' : 'light' } };
+  }
+
+  // Export's Save dialog, proposing the artifact's name with the format's extension in the folder the dialog last showed.
+  private async pickArtifactExportPath(format: ExportFormat, defaultName: string): Promise<string | undefined> {
+    const t = (message: string): string => this.requireLocalization().t(message);
+    const filter = {
+      bundle: { name: t('Damocles artifact bundle'), extensions: [ARTIFACT_BUNDLE_EXTENSION.slice(1)] },
+      html: { name: t('HTML page'), extensions: ['html'] },
+      pdf: { name: t('PDF document'), extensions: ['pdf'] },
+      png: { name: t('PNG image'), extensions: ['png'] },
+    }[format];
+    const options = { title: t('Export Artifact'), defaultPath: defaultName, filters: [filter] };
+    const window = this.window;
+    const result = await (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options));
+    return result.canceled ? undefined : result.filePath;
+  }
+
+  // Import's Open dialog: bundle files only.
+  private async pickArtifactBundle(): Promise<string | undefined> {
+    const t = (message: string): string => this.requireLocalization().t(message);
+    const options = { title: t('Import Bundle'), properties: ['openFile' as const], filters: [{ name: t('Damocles bundle'), extensions: [ARTIFACT_BUNDLE_EXTENSION.slice(1), DESIGN_BUNDLE_EXTENSION.slice(1)] }] };
+    const window = this.window;
+    const picked = await (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options));
+    return picked.canceled ? undefined : picked.filePaths[0];
+  }
+
+  // The chat a bundle the OS opened goes into: the open chats, the selected one first.
+  private async pickBundleChat(fileName: string): Promise<BundleChat | undefined> {
+    const { t } = this.requireLocalization();
+    const selected = this.views?.selected();
+    const chats = (this.views?.chats() ?? []).filter((panel) => panel.kind === 'chat' && !panel.isDisposed);
+    const named = await Promise.all(chats.map(async (panel) => {
+      const key = this.projectOf(panel);
+      return { panelId: panel.panelId, title: shownChatTitle(await this.readTitleOf(panel), t), project: key === undefined ? '' : this.remoteProject(key)?.name ?? this.listedFolder(key)?.name ?? '', selected: panel === selected };
+    }));
+    const { placeholder, items } = chatPickerRequest(fileName, named, t);
+    const ask = createQuickPickAsker({
+      overlay: () => this.overlay,
+      focused: () => webContents.getFocusedWebContents() ?? undefined,
+      unavailable: () => void this.notifications.error(t('The list could not be shown, so nothing was changed. Try again.')),
+      tooLarge: () => void this.notifications.error(t('The list has too many entries to show, so nothing was changed.')),
+      log: (line) => log(line),
+    });
+    const picked = await ask(placeholder, items);
+    return picked === undefined ? undefined : chats.find((panel) => panel.panelId === picked.id);
+  }
+
+  // Artifacts: Import Bundle…: the selected chat, else the chat picker once a file is chosen.
+  private async importBundleCommand(): Promise<void> {
+    const selected = this.views?.selected();
+    if (selected && selected.kind === 'chat' && !selected.isDisposed) {
+      await this.artifactBundles.importPicked(selected);
+      return;
+    }
+    const picked = await this.pickArtifactBundle();
+    if (picked !== undefined) await this.artifactBundles.importOpened(picked);
+  }
+
+  // A file the OS opened waits for the window and this computer's core; past the bound, the oldest waits on.
+  private takeOpenedBundle(filePath: string): void {
+    const waiting = this.waitingBundles;
+    if (waiting === undefined) {
+      this.artifactBundles.importOpened(filePath).catch(this.report('Importing an opened bundle'));
+      return;
+    }
+    if (waiting.length >= MAX_WAITING_BUNDLES) {
+      log('[bundles] ignored an opened bundle: too many wait for the window');
+      return;
+    }
+    waiting.push(filePath);
+  }
+
+  private bundlesReady(): void {
+    const waiting = this.waitingBundles ?? [];
+    this.waitingBundles = undefined;
+    void waiting.reduce((before, filePath) => before.then(() => this.artifactBundles.importOpened(filePath)).catch(this.report('Importing an opened bundle')), Promise.resolve());
+  }
+
+  // Open in browser, a user's click on an artifact tab: the standalone page from main's loopback server.
+  private async openArtifactInBrowser(chat: ArtifactChat, artifactId: string, title: string): Promise<void> {
+    const { t } = this.requireLocalization();
+    const failure = (reason: string): string => t('Could not open {0} in the browser: {1}', title, reason);
+    if (!this.artifactBundles.servesBundles(chat, failure)) return;
+    this.artifactServer ??= new ArtifactServer({
+      page: (target) => {
+        const holder = this.artifactTabs?.holderOf(target.authority, target.artifactId);
+        return holder ? this.artifactBundles.standalonePage(holder.chat, target.artifactId, holder.title) : Promise.resolve(undefined);
+      },
+      openExternal: (url) => this.requirePlatform().shell.openExternal(url),
+    });
+    let opened: boolean;
+    try {
+      opened = await this.artifactServer.open({ authority: chat.authority, artifactId });
+    } catch (err) {
+      log(`[bundles] opening ${artifactId} in the browser failed: ${errorText(err)}`);
+      opened = false;
+    }
+    if (!opened) void this.notifications.error(failure(t('The browser could not be opened.')));
+  }
+
+  // Update server on an artifact tab or an outdated server's toast: the host's waiting switch to this app's server, else the host card's Update section.
+  private async updateServerFor(authority: string): Promise<void> {
+    const hostId = this.savedHostIdOf(authority);
+    if (hostId === undefined) throw new Error('The chat\'s host is not a saved host');
+    if (this.pendingSwitches.has(authority)) await this.switchHostNow(hostId);
+    else await this.requireRemoteHosts().openConnect(hostId, { card: 'show' });
   }
 
   // A preview tab's @: the screen's real path, as its own core's design.info named it, so on the design chat's authority.
@@ -7481,6 +8294,12 @@ class DesktopApp {
         if (this.views) this.selectChat(sessionId, authority).catch(this.report('Opening a conversation here'));
       }),
       client.onDesignChanged((designId, paths) => this.designPreviews?.designChanged(authority, designId, paths)),
+      client.onArtifactsChanged((artifactId, removed) => this.artifactTabs?.artifactChanged(authority, artifactId, removed)),
+      client.onArtifactVersionsChanged((artifactId, version) => this.artifactTabs?.versionsChanged(authority, artifactId, version)),
+      client.onArtifactListChanged((projectKey) => this.artifactListChanged(projectKey)),
+      client.onArtifactAccessRequest((corePanelId, artifactId, promptId, access) => this.artifactAccessRequested(authority, corePanelId, artifactId, promptId, access)),
+      client.onArtifactToolAccessRequest((corePanelId, artifactId, promptId, callId, ask) => this.artifactToolAccessRequested(authority, corePanelId, artifactId, promptId, callId, ask)),
+      client.onArtifactAccessClosed((_corePanelId, artifactId, promptId) => this.artifactTabs?.accessClosed(authority, artifactId, promptId)),
       // the host's worktree chats: its registry, its chats' worktree states and its New Chat in This Worktree
       client.onWorktreeRecords((records) => this.remoteRecordsOf(authority).apply(records)),
       client.onWorktreeState((event) => this.onWorktreeState({ ...event, panelId: key(event.panelId) })),
@@ -7534,6 +8353,7 @@ class DesktopApp {
     this.saveRemoteChats(core.authority);
     this.flushReopenedHeldMessages(core.authority);
     this.designPreviews?.connectionChanged(core.authority, true);
+    this.artifactTabs?.connectionChanged(core.authority, true);
     this.scheduleRetention();
     await this.remoteSelection.coreOpened(core).catch(this.report('Opening the selected project\'s chat'));
   }
@@ -7571,15 +8391,24 @@ class DesktopApp {
       relayed,
       log,
     });
-    await reopenKeptChat(record, rejoin, {
-      join: (viewKey, sessionId) => core.rejoin(host, viewKey, sessionId),
-      restoreJoining: async () => {
-        if (host.isDisposed) return;
-        if (record.sessionId === undefined) await startNew(true);
-        else await core.client.restoreRelayed(host.panelId, permissions);
-      },
-      restore: () => (record.sessionId === undefined ? startNew(false) : core.client.restoreChat(host, undefined, permissions)),
-    });
+    try {
+      await reopenKeptChat(record, rejoin, {
+        join: (viewKey, sessionId) => core.rejoin(host, viewKey, sessionId),
+        restoreJoining: async () => {
+          if (host.isDisposed) return;
+          if (record.sessionId === undefined) await startNew(true);
+          else await core.client.restoreRelayed(host.panelId, permissions);
+        },
+        restore: () => (record.sessionId === undefined ? startNew(false) : core.client.restoreChat(host, undefined, permissions)),
+      });
+    } catch (err) {
+      // nothing reopens this chat's kept tabs once its restore failed
+      const keptAs = keptArtifactTabsKey(host);
+      if (keptAs !== undefined) this.artifactTabs?.forgetKept(host.authority, keptAs);
+      throw err;
+    }
+    const keptAs = keptArtifactTabsKey(host);
+    if (keptAs !== undefined && !host.isDisposed && this.artifactsEnabled()) this.artifactTabs?.reopened(host, keptAs);
   }
 
   // The skipped chats of a remote project whose folder is back, or that moved (saved under its new key by then), open again.
@@ -7958,6 +8787,8 @@ class DesktopApp {
         log: deps.log,
         showSession: (sessionId) => this.showSessionOf(authority, sessionId),
         openDesignPreview: (corePanelId, designId, relPath) => this.openDesignPreview(authority, corePanelId, designId, relPath),
+        openArtifactTab: (corePanelId, artifactId) => this.openArtifactTab(authority, corePanelId, artifactId),
+        openArtifactGallery: (corePanelId) => this.openArtifactGalleryOf(authority, corePanelId),
         designRender: this.designRenderFor(authority),
       },
       t: (message, ...args) => this.requireLocalization().t(message, ...args),
@@ -8302,6 +9133,7 @@ class DesktopApp {
         this.offlineQueue?.forgetAuthority(authority);
         this.lastChats.forgetAuthority(authority);
         this.forgetRelayedThemes(authority);
+        this.artifactTabs?.forgetKept(authority);
       },
       forgetForgeBindings: () => this.requireForgeHost().forgetHost(authority),
       forgetThemeLooks: () => this.core.run('Forget host', (core) => core.client.themesForgetHost(authority)),
@@ -8348,7 +9180,10 @@ class DesktopApp {
     if (event.kind === 'suspect' || event.kind === 'lost') {
       this.terminals?.connectionLost(authority);
       this.latency?.disconnected(authority);
-      if (event.kind === 'lost') this.designPreviews?.connectionChanged(authority, false);
+      if (event.kind === 'lost') {
+        this.designPreviews?.connectionChanged(authority, false);
+        this.artifactTabs?.connectionChanged(authority, false);
+      }
       this.offlineQueue?.hostLost(authority);
     }
     if (event.kind === 'permanent' && event.code === 'hostKeyChanged' && event.dropped) {
@@ -8359,6 +9194,7 @@ class DesktopApp {
     if (event.kind === 'gain') {
       this.connectionGained(event.gain);
       this.designPreviews?.connectionChanged(authority, true);
+      this.artifactTabs?.connectionChanged(authority, true);
     }
     this.overlaySettings?.authorityChanged(authority);
     this.shellStateChanged();
@@ -11569,7 +12405,7 @@ class DesktopApp {
     const views = this.views;
     if (!views) return undefined;
     if (this.notifier.focused) return 'toasts';
-    if (this.browserTabs?.focused() || this.designPreviews?.focused() || this.htmlPreviews?.focused()) return 'editor';
+    if (this.browserTabs?.focused() || this.designPreviews?.focused() || this.artifactTabs?.focused() || this.htmlPreviews?.focused()) return 'editor';
     if (views.chatFocused()) return 'chat';
     return this.shell?.focused ? (this.shellFocusedPart ?? undefined) : undefined;
   }
@@ -11579,6 +12415,7 @@ class DesktopApp {
     return {
       chat: selected !== undefined,
       liveChat: selected !== undefined && selected.offline === undefined,
+      artifacts: this.artifactsEnabled(),
       editor: this.editorPane?.hasTabs() === true,
       browser: this.browserEnabled(),
       page: this.browserTabs?.activePage() !== undefined,
@@ -11598,6 +12435,7 @@ class DesktopApp {
       editorDocument: this.editorPane?.activeDocument(),
       editorGit: this.editorPane?.activeGit() ?? null,
       selectedChatHasChanges: this.chatReviews.hasChanges(this.selectedChatKey()),
+      finishedDesign: this.selectedDesignFinished(),
       ...this.selectedWorktreeMenuState(),
       remoteHostConnected: this.selectedProjectKey !== undefined && this.remoteProject(this.selectedProjectKey) !== undefined && this.authorities?.connection(authorityKeyOfProject(this.selectedProjectKey)) !== undefined,
       remoteHostSaved: (this.hostStore?.hosts().length ?? 0) > 0,
@@ -11776,6 +12614,23 @@ class DesktopApp {
       forgeChooseAccount: () => this.scm?.paletteChooseAccount(),
       forgeShowPipeline: () => this.scm?.paletteShowPipeline(),
       forgeOpenAccounts: () => this.openSettings({ section: 'accounts' }),
+      importArtifactBundle: () => {
+        this.importBundleCommand().catch(this.report('Artifacts: Import Bundle'));
+      },
+      exportDesign: () => {
+        const selected = this.views?.selected();
+        const sessionId = selected && selected.kind === 'chat' && !selected.isDisposed ? this.sessionIdOf(selected) : undefined;
+        if (sessionId === undefined) return;
+        this.exportDesignOfChat(sessionId).catch(this.report('Design: Export Design'));
+      },
+      openArtifactGallery: () => {
+        try {
+          this.openSelectedArtifactGallery();
+        } catch (err) {
+          log(`[artifacts] opening the gallery failed: ${err instanceof Error ? err.message : String(err)}`);
+          void this.notifications.warn(this.requireLocalization().t('Could not open the gallery: {0}', visibleText(err instanceof Error ? err.message : String(err))));
+        }
+      },
       forgeOpenCommitOnServer: () => {
         const repoId = this.scm?.paletteRepoId();
         if (repoId !== undefined) this.runForgeLink({ action: 'openCommit', repoId }).catch(report('Open Commit on Server'));
@@ -12097,7 +12952,9 @@ class DesktopApp {
       },
       // core's own shutdown waits for its worktree temp folders (git apply must finish), within CLOSE_TIMEOUT_MS; a remote
       // core keeps running in its daemon, which the quit only detaches from
-      disposeCore: () => Promise.all([this.core.dispose(), ...[...this.remoteCores.values()].map((remote) => remote.dispose())]).then(() => undefined),
+      stopCore: () => Promise.all([this.core.dispose(), ...[...this.remoteCores.values()].map((remote) => remote.dispose())]).then(() => undefined),
+      // a remote core's process is its daemon's to reap
+      reapCore: () => this.core.reaped(),
       // The stores last: closing the chats can still change their saved state, and core writes the others.
       flushStores: () => this.flushStores(),
       // a remote host's terminals and its daemon outlive the app: the quit detaches from them
@@ -12131,6 +12988,11 @@ class DesktopApp {
     this.designRunner?.closeAll('Damocles is quitting.');
     this.designRenderer?.stop('Damocles is quitting');
     await this.designServer?.dispose();
+    await this.artifactServer?.dispose();
+    const downloads = await this.artifactDownloads;
+    if (downloads !== undefined) {
+      await fs.promises.rm(downloads, { recursive: true, force: true, maxRetries: 3 }).catch((err: unknown) => log(`[artifacts] removing ${downloads} failed: ${err instanceof Error ? err.message : String(err)}`));
+    }
     this.servedRoots.dispose();
     for (const disposable of this.disposables.reverse()) disposable.dispose();
     this.notificationCenter.dispose();
@@ -12155,6 +13017,7 @@ class DesktopApp {
       this.hostStore?.flush(),
       this.remoteState?.flush(),
       this.usageWarnings.flush(),
+      this.importedNotices.flush(),
       this.themeState.flush(),
       this.state.flush(),
       this.platform?.flush(),

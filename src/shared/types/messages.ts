@@ -74,8 +74,11 @@ import type {
   UserModelProviderDraft,
   UserModelsState,
 } from '../user-models';
+import type { ArtifactList } from './artifacts';
 import type { DesignApprovalChoice, DesignApprovalScreen, DesignBriefView, DesignChange, DesignChatStateView, DesignCheckIssue, DesignFileInfo, DesignLinkStateView, DesignPreviewImage, DesignReferenceNote, DesignResultDecision, DesignResultView, DesignVersionChoice, PlanApprovalDesignLink, UncheckedDecisionGroup } from './design';
 import type { DesignMarkupNote } from '../design-markup';
+import type { ArtifactCheckNote } from '../artifact-check';
+import type { ArtifactAccessNote } from './artifacts';
 import type { ThemeChangeAction, ThemeChangeChoice, ThemeChangeItem, ThemeChangeState, ThemeContrastIssue, ThemeScreenshotChoice, ThemeShowNote } from '../themes/agent';
 import type { ThemeInstallClashChoice, ThemeInstallPreview } from '../themes/install';
 import type { ThemeFile } from '../themes/schema';
@@ -414,6 +417,18 @@ export type WebviewToExtensionMessage =
   | { type: "requestToolResultImages"; requestId: string; toolUseId: string; owner: ToolResultOwner }
   /** A design-kind option preview's thumbnail (FULL): AskUserQuestion call `toolUseId`, its question and option by index. */
   | { type: "requestDesignPreviewImage"; requestId: string; toolUseId: string; questionIndex: number; optionIndex: number }
+  /** An artifact card's thumbnail; core answers `artifactThumbnail`. Only where `HostCapabilities.artifacts`. */
+  | { type: "requestArtifactThumbnail"; artifactId: string }
+  /** An artifact card's Open: core checks this chat may open it and opens its tab beside the chat. */
+  | { type: "openArtifactTab"; artifactId: string }
+  /** The gallery's messages, only where `HostCapabilities.artifacts` and the setting is on. Core answers `artifactList`. */
+  | { type: "requestArtifactList" }
+  /** Adds the artifact to this chat's composer as a pending attachment. */
+  | { type: "attachArtifact"; artifactId: string }
+  /** Deletes the artifact after the webview's own confirmation; core pushes `artifactList`. */
+  | { type: "deleteArtifact"; artifactId: string }
+  /** Opens the project's gallery tab in the editor; core answers `artifactGalleryOpened` once it is open. */
+  | { type: "openArtifactGallery" }
   | { type: "requestCompassReindex" }
   | { type: "compassSearch"; query: string; kind?: CompassNodeKind; limit?: number }
   | { type: "compassRequestGraph"; communityId?: number; maxNodes?: number }
@@ -573,6 +588,8 @@ export interface HostCapabilities {
   designPreview?: boolean;
   /** The local desktop core runs ForgeService: Settings › Models & accounts › Git hosting shows the Git hosting group. Absent or false elsewhere. */
   forgeAccounts?: boolean;
+  /** Artifact pages: a desktop core's chats (local and remote) write them, their cards and tabs show. Absent or false in VS Code. */
+  artifacts?: boolean;
 }
 
 /** Where a worktree-capable chat works (D61). */
@@ -823,6 +840,15 @@ export type ExtensionToWebviewMessage =
   | { type: "toolResultImages"; requestId: string; images: ImageBlock[] }
   /** Replies to `requestDesignPreviewImage`: the option's screen at the design's primary width, or why there is none. Kept in component state only. */
   | { type: "designPreviewImage"; requestId: string; image?: DesignPreviewImage; error?: LocalizedText }
+  /**
+   * An artifact's thumbnail as a JPEG data URL, absent while it has none; the answer to `requestArtifactThumbnail`, and sent unasked
+   * once the tab stored one. Kept only in `utils/result-image-cache.ts`.
+   */
+  | { type: "artifactThumbnail"; artifactId: string; dataUrl?: string }
+  /** The project's artifacts for this chat: the answer to `requestArtifactList`, and sent unasked whenever the list changes. */
+  | { type: "artifactList"; list: ArtifactList }
+  /** The gallery tab `openArtifactGallery` asked for is open. */
+  | { type: "artifactGalleryOpened" }
   /** Replies to `replayDesignJourney` once the replay ended, or with why it did not run. */
   | { type: "designJourneyReplayed"; toolCallId: string; ok: boolean; error?: LocalizedText }
   /** Desktop main's, never core's: an image for the chat's composer, from the design preview's Screenshot (PD-40). */
@@ -963,6 +989,8 @@ export type ExtensionToWebviewMessage =
       planVersion?: number;
       /** The parent's own design at the version the approval records under `DESIGN_VERSION_DETAIL_KEY`; absent without a link or a delivered version. */
       designLink?: PlanApprovalDesignLink;
+      /** One card per linked design (the own design and each import) with a delivered version, in link order; absent when none has one. A page without it shows `designLink`. */
+      designLinks?: PlanApprovalDesignLink[];
       owner: PromptOwner;
       parentToolUseId?: string | null;
     }
@@ -1157,6 +1185,10 @@ export type ExtensionToWebviewMessage =
   | { type: "designResult"; entryId: string; result: DesignResultView; replayed?: true }
   // Posted when the `damocles-design-brief` entry commits, and by the history replay at its place (`replayed`).
   | { type: "designBrief"; entryId: string; brief: DesignBriefView; replayed?: true }
+  // An end-of-turn check of artifact pages: posted when its `damocles.artifact-check` entry commits, and by the history replay at its place (`replayed`).
+  | { type: "artifactCheck"; entryId: string; note: ArtifactCheckNote; replayed?: true }
+  // An answer to a page's access prompt: posted when its `damocles.artifact-access` entry commits, and by the history replay at its place (`replayed`).
+  | { type: "artifactAccess"; entryId: string; note: ArtifactAccessNote; replayed?: true }
   // Replies to every `requestDesignFiles`, sorted by path; `failed`: the folder could not be listed, or is not this chat's design.
   | { type: "designFiles"; designId: string; files: DesignFileInfo[]; failed?: true }
   /**

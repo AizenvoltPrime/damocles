@@ -59,7 +59,7 @@ Responses render as they are generated. The text types out at least 200 characte
 
 Create, rename, tag, resume, delete, and search sessions with confirmation. Names and tags persist as in-tree session markers; tags show as badges in the chat header's session history in VS Code and in the sidebar's Chats list in the desktop app. A conversation is open in one panel at a time: opening one that another panel already shows switches to that panel. Deleting a session also removes its plan files and its subagent and team data.
 
-**Session logs.** The log button in the status strip, or Session log in the chat header's More menu, opens the raw JSONL session file. Each subagent and team member has its own pi session file in a folder named after the parent session, opened from its card's "Open agent log" or the team card's log link. An agent writes its file once it receives its task.
+**Chat logs.** The log button in the status strip, or Open chat log in the desktop app's Chat menu, opens the raw JSONL session file. Each subagent and team member has its own pi session file in a folder named after the parent session, opened from its card's "Open agent log" or the team card's log link. An agent writes its file once it receives its task.
 
 ## Context stats
 

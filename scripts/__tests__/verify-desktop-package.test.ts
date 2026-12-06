@@ -11,15 +11,21 @@ import {
   checkCliScripts,
   checkCredentialHelperScripts,
   checkAskpassTrampoline,
+  checkAxeNotice,
   checkChangelog,
   checkCoreHost,
   checkNoDaemon,
   checkNoThemeValidator,
   checkBuiltinThemes,
+  BUNDLE_FILE_TYPES,
+  checkLinuxBundleType,
   checkLinuxDesktopEntry,
-  checkLinuxSchemeHandlers,
+  checkLinuxPackages,
+  checkMacDocumentTypes,
   checkMacUrlScheme,
+  checkWindowsFileAssociation,
   checkWindowsSchemeRegistration,
+  LINUX_MIME_PACKAGE,
   findCpioEntry,
   findInToolOutput,
   findTarEntry,
@@ -42,13 +48,20 @@ import { buildLockName, packagesLockName, VOICE_RUNTIME_PLATFORMS, voiceLockVari
 import { ASAR_UNPACK } from '../../src/desktop/main/platform/unpacked-assets';
 import { CREDENTIAL_RELAY_SCRIPTS } from '../../esbuild.config.ts';
 import { desktopArtifacts } from '../release-targets.ts';
+import { ARTIFACT_BUNDLE_EXTENSION, DESIGN_BUNDLE_EXTENSION } from '../../src/shared/types/bundles';
 
 type Result = { check: string; ok: boolean; detail: string };
 
 const CHANGELOG = ['# Changelog', '', '## [2.36.0] - 2026-01-02', '- notes', ''].join('\n');
 
-// What esbuild writes for registerThemeLinkScheme (src/desktop/main/index.ts) into the unminified dist/desktop/main.js.
+// What esbuild writes for axe-core's header and registerThemeLinkScheme (src/desktop/main/index.ts) into the unminified dist/desktop/main.js.
 const MAIN_BUNDLE = [
+  '  "node_modules/axe-core/axe.js"(exports2, module2) {',
+  '    /*! axe v4.14.0',
+  '     * Copyright (c) 2015 - 2026 Deque Systems, Inc.',
+  '     *',
+  '     * Your use of this Source Code Form is subject to the terms of the Mozilla Public',
+  '     */',
   'var THEME_LINK_SCHEME = "damocles";',
   'var END_OF_OPTIONS = "--";',
   'function registerThemeLinkScheme() {',
@@ -73,6 +86,29 @@ const INFO_PLIST = [
   '      </array>',
   '    </dict>',
   '  </array>',
+  '  <key>CFBundleDocumentTypes</key>',
+  '  <array>',
+  '    <dict>',
+  '      <key>CFBundleTypeExtensions</key>',
+  '      <array>',
+  '        <string>damocles-artifact</string>',
+  '      </array>',
+  '      <key>CFBundleTypeName</key>',
+  '      <string>Damocles artifact bundle</string>',
+  '      <key>CFBundleTypeRole</key>',
+  '      <string>Editor</string>',
+  '    </dict>',
+  '    <dict>',
+  '      <key>CFBundleTypeExtensions</key>',
+  '      <array>',
+  '        <string>damocles-design</string>',
+  '      </array>',
+  '      <key>CFBundleTypeName</key>',
+  '      <string>Damocles design bundle</string>',
+  '      <key>CFBundleTypeRole</key>',
+  '      <string>Editor</string>',
+  '    </dict>',
+  '  </array>',
   '  <key>LSApplicationCategoryType</key>',
   '  <string>public.app-category.developer-tools</string>',
   '</dict>',
@@ -92,6 +128,44 @@ const DESKTOP_ENTRY = [
   'Categories=Development;',
   '',
 ].join('\n');
+
+// The same entry with the bundle type electron-builder adds from fileAssociations, and the shared-mime-info file FpmTarget writes.
+const BUNDLE_DESKTOP_ENTRY = DESKTOP_ENTRY.replace('MimeType=', 'MimeType=application/x-damocles-artifact;application/x-damocles-design;');
+const [ARTIFACT_TYPE, DESIGN_TYPE] = BUNDLE_FILE_TYPES as [typeof BUNDLE_FILE_TYPES[0], typeof BUNDLE_FILE_TYPES[0]];
+const MIME_INFO = [
+  '<?xml version="1.0" encoding="utf-8"?>',
+  '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">',
+  '<mime-type type="application/x-damocles-artifact">',
+  '  <glob pattern="*.damocles-artifact"/>',
+  '    <comment>Damocles artifact bundle</comment>',
+  '  <icon name="x-office-document" />',
+  '</mime-type>',
+  '<mime-type type="application/x-damocles-design">',
+  '  <glob pattern="*.damocles-design"/>',
+  '    <comment>Damocles design bundle</comment>',
+  '  <icon name="x-office-document" />',
+  '</mime-type>',
+  '</mime-info>',
+].join('\n');
+// An excerpt of the builder-debug.yml `npm run dist` wrote with DEBUG=electron-builder: the installer's NSIS script as compiled.
+const NSIS_DEBUG_LOG = String.raw`x64:
+  firstOrDefaultFilePatterns:
+    - dist/package.json
+nsis:
+  script: |-
+    !include "C:\a\damocles\node_modules\app-builder-lib\templates\nsis\include\StdUtils.nsh"
+    !addincludedir "C:\a\damocles\build"
+    !include "C:\a\damocles\build\win\installer.nsh"
+    !include "C:\a\damocles\node_modules\app-builder-lib\templates\nsis\include\FileAssociation.nsh"
+    !macro registerFileAssociations
+      !insertmacro APP_ASSOCIATE "damocles-artifact" "Damocles artifact bundle" "Damocles artifact bundle" "$appExe,0" "Open with Damocles" "$appExe $\"%1$\""
+      !insertmacro APP_ASSOCIATE "damocles-design" "Damocles design bundle" "Damocles design bundle" "$appExe,0" "Open with Damocles" "$appExe $\"%1$\""
+    !macroend
+
+    Var newStartMenuLink
+    Var oldStartMenuLink
+`;
+const linuxPackageFiles = (entry: string) => async (_file: string, name: string): Promise<Buffer> => Buffer.from(name === LINUX_MIME_PACKAGE ? MIME_INFO : entry);
 
 // FuseV1Options indexes and FuseState bytes from @electron/fuses 2.1.3.
 const ENABLE = 49;
@@ -178,9 +252,9 @@ describe('checkAsarEntries', () => {
     }
   });
 
-  it('fails a node_modules copy of a library the theme code bundles, which package.json keeps in devDependencies', () => {
+  it('fails a node_modules copy of a library main or the theme code bundles, which package.json keeps in devDependencies', () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
-    for (const name of ['css-tree', 'fflate', 'jsonc-parser', '@material/material-color-utilities']) {
+    for (const name of ['axe-core', 'css-tree', 'fflate', 'jsonc-parser', '@material/material-color-utilities']) {
       expect(Object.keys(manifest.dependencies), name).not.toContain(name);
       expect(Object.keys(manifest.devDependencies), name).toContain(name);
       expect(failures(checkAsarEntries([`node_modules/${name}/package.json`])), name).toEqual(['asar contents']);
@@ -256,6 +330,45 @@ describe('checkNoThemeValidator', () => {
   });
 });
 
+describe('bundle file associations', () => {
+  it('is what electron-builder.yml declares, with the extension imports read', () => {
+    const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { fileAssociations?: Array<{ ext?: string; mimeType?: string }> };
+    expect(config.fileAssociations).toEqual(BUNDLE_FILE_TYPES.map(({ extension, mimeType }) => expect.objectContaining({ ext: extension, mimeType })));
+    expect(BUNDLE_FILE_TYPES.map(({ extension }) => `.${extension}`)).toEqual([ARTIFACT_BUNDLE_EXTENSION, DESIGN_BUNDLE_EXTENSION]);
+  });
+
+  it('passes a macOS Info.plist whose CFBundleDocumentTypes lists the extension, and fails one without', () => {
+    expect(checkMacDocumentTypes(INFO_PLIST, ARTIFACT_TYPE).ok).toBe(true);
+    expect(checkMacDocumentTypes(INFO_PLIST, DESIGN_TYPE).ok).toBe(true);
+    expect(checkMacDocumentTypes(undefined, ARTIFACT_TYPE).detail).toBe('Contents/Info.plist is missing');
+    expect(checkMacDocumentTypes(INFO_PLIST.replace('<key>CFBundleDocumentTypes</key>', '<key>Other</key>'), ARTIFACT_TYPE).detail).toBe('Contents/Info.plist has no CFBundleDocumentTypes');
+    expect(checkMacDocumentTypes(INFO_PLIST.replace('<string>damocles-artifact</string>', '<string>zip</string>'), ARTIFACT_TYPE).detail).toBe('Info.plist CFBundleDocumentTypes lists [zip, damocles-design], not damocles-artifact');
+    expect(checkMacDocumentTypes(INFO_PLIST.replace('<string>damocles-design</string>', '<string>zip</string>'), DESIGN_TYPE).detail).toBe('Info.plist CFBundleDocumentTypes lists [damocles-artifact, zip], not damocles-design');
+  });
+
+  it('passes a deb or rpm whose .desktop file takes the type with %U and whose shared-mime-info file globs it, and names each gap', () => {
+    expect(checkLinuxBundleType('a.deb', Buffer.from(BUNDLE_DESKTOP_ENTRY), Buffer.from(MIME_INFO), ARTIFACT_TYPE).ok).toBe(true);
+    expect(checkLinuxBundleType('a.deb', Buffer.from(BUNDLE_DESKTOP_ENTRY), Buffer.from(MIME_INFO), DESIGN_TYPE).ok).toBe(true);
+    expect(checkLinuxBundleType('a.deb', Buffer.from(BUNDLE_DESKTOP_ENTRY.replace('application/x-damocles-design;', '')), Buffer.from(MIME_INFO), DESIGN_TYPE).detail).toBe('MimeType does not list application/x-damocles-design');
+    expect(checkLinuxBundleType('a.deb', Buffer.from(BUNDLE_DESKTOP_ENTRY), undefined, ARTIFACT_TYPE).detail).toBe('/usr/share/mime/packages/damocles.xml is not in the package');
+    expect(checkLinuxBundleType('a.deb', Buffer.from(DESKTOP_ENTRY.replace(' %U', '')), Buffer.from(MIME_INFO.replace('*.damocles-artifact', '*.zip')), ARTIFACT_TYPE).detail)
+      .toBe('MimeType does not list application/x-damocles-artifact; Exec takes no %U or %u, so the file never reaches the app; /usr/share/mime/packages/damocles.xml gives application/x-damocles-artifact no *.damocles-artifact glob');
+    expect(checkLinuxBundleType('a.deb', Buffer.from(BUNDLE_DESKTOP_ENTRY), Buffer.from(MIME_INFO.replace('"application/x-damocles-artifact"', '"application/zip"')), ARTIFACT_TYPE).detail).toBe('/usr/share/mime/packages/damocles.xml declares no application/x-damocles-artifact');
+  });
+
+  it("passes the installer's compiled NSIS script only when its registerFileAssociations hands the file to the app", () => {
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG, ARTIFACT_TYPE)).toEqual({ check: '.damocles-artifact files', ok: true, detail: "the installer's NSIS script associates it with the app, passing the file" });
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG, DESIGN_TYPE)).toEqual({ check: '.damocles-design files', ok: true, detail: "the installer's NSIS script associates it with the app, passing the file" });
+    expect(checkWindowsFileAssociation(undefined, ARTIFACT_TYPE).detail).toBe('builder-debug.yml is not beside the installer; build it with DEBUG=electron-builder');
+    expect(checkWindowsFileAssociation('x64:\n  firstOrDefaultFilePatterns: []\n', ARTIFACT_TYPE).detail).toBe('builder-debug.yml holds no nsis.script');
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG.replace('"damocles-artifact"', '"zip"'), ARTIFACT_TYPE).detail).toBe("the installer's registerFileAssociations does not associate damocles-artifact");
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG.replace('"damocles-design"', '"zip"'), DESIGN_TYPE).detail).toBe("the installer's registerFileAssociations does not associate damocles-design");
+    // the uninstaller's script unassociates in another macro, which never counts
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG.replace('!macro registerFileAssociations', '!macro unregisterFileAssociations'), ARTIFACT_TYPE).ok).toBe(false);
+    expect(checkWindowsFileAssociation(NSIS_DEBUG_LOG.replace(String.raw`"$appExe $\"%1$\""`, '"$appExe"'), ARTIFACT_TYPE).ok).toBe(false);
+  });
+});
+
 describe('damocles:// scheme', () => {
   it('is what electron-builder.yml declares, for the macOS Info.plist and the Linux .desktop file', () => {
     const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { protocols?: Array<{ schemes?: string[] }> };
@@ -308,6 +421,14 @@ describe('damocles:// scheme', () => {
     expect(bare.detail).toBe("dist/desktop/main.js never calls app.setAsDefaultProtocolClient('damocles', process.execPath, ['--'])");
     expect(checkWindowsSchemeRegistration('app.setAsDefaultProtocolClient("damocles", process.execPath, []);').ok).toBe(false);
     expect(checkWindowsSchemeRegistration(MAIN_BUNDLE.replace('"--"', '"--open"')).ok).toBe(false);
+  });
+
+  it("passes a main bundle that keeps axe-core's header and fails one whose header esbuild rewrote or dropped", () => {
+    expect(checkAxeNotice(MAIN_BUNDLE).ok).toBe(true);
+    expect(checkAxeNotice(undefined).detail).toBe('dist/desktop/main.js is not in app.asar');
+    // legalComments 'eof' or 'none'
+    expect(checkAxeNotice(MAIN_BUNDLE.replace('/*! axe', '(*! axe')).ok).toBe(false);
+    expect(checkAxeNotice(MAIN_BUNDLE.replace(/\/\*! axe[^]*?\*\//, '')).ok).toBe(false);
   });
 });
 
@@ -429,19 +550,18 @@ describe('package archive readers', () => {
     const [deb, rpm, missing] = ['damocles_2.36.0_amd64.deb', 'damocles-2.36.0.x86_64.rpm', 'damocles_2.36.0_arm64.deb'].map((name) => join(root, name));
     put(deb!);
     put(rpm!);
+    const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY);
     const read = async (file: string, name: string): Promise<Buffer | undefined> => {
-      expect(name).toBe(LINUX_DESKTOP_ENTRY);
       if (file === rpm) throw new Error('rpm2cpio exited with 1: not an rpm package');
-      return Buffer.from(DESKTOP_ENTRY);
+      return files(file, name);
     };
-    const results: Result[] = await checkLinuxSchemeHandlers([deb!, rpm!, missing!], read);
-    expect(results.map(({ check, ok }) => [check, ok])).toEqual([
-      ['damocles:// scheme damocles_2.36.0_amd64.deb', true],
-      ['damocles:// scheme damocles-2.36.0.x86_64.rpm', false],
-      ['damocles:// scheme damocles_2.36.0_arm64.deb', false],
-    ]);
-    expect(results[1]!.detail).toBe(`cannot read ${rpm}: rpm2cpio exited with 1: not an rpm package`);
-    expect(results[2]!.detail).toBe(`${missing} is missing; build the deb/rpm targets, not --dir`);
+    const results: Result[] = await checkLinuxPackages([deb!, rpm!, missing!], read);
+    expect(results.map(({ check, ok }) => [check, ok])).toEqual(['damocles_2.36.0_amd64.deb', 'damocles-2.36.0.x86_64.rpm', 'damocles_2.36.0_arm64.deb'].flatMap((name) => {
+      const ok = name.endsWith('amd64.deb');
+      return [[`damocles:// scheme ${name}`, ok], [`.damocles-artifact files ${name}`, ok], [`.damocles-design files ${name}`, ok]];
+    }));
+    expect(results.filter(({ check }) => check.endsWith('.rpm')).map(({ detail }) => detail)).toEqual(Array(3).fill(`cannot read ${rpm}: rpm2cpio exited with 1: not an rpm package`));
+    expect(results.filter(({ check }) => check.endsWith('arm64.deb')).map(({ detail }) => detail)).toEqual(Array(3).fill(`${missing} is missing; build the deb/rpm targets, not --dir`));
   });
 });
 
@@ -758,6 +878,8 @@ describe('verifyPackage', () => {
     for (const [file, text] of Object.entries(credentialHelper)) put(join(repoRoot, 'resources', 'git-credential', file), text);
     put(join(repoRoot, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'MODEL_MANIFEST.json'), WAKE_MANIFEST);
     put(binary, 'binary');
+    // the configuration electron-builder writes beside what it built
+    if (platform === 'win32') put(join(root, 'builder-debug.yml'), NSIS_DEBUG_LOG);
     put(join(resources, 'monaco-editor-ThirdPartyNotices.txt'), 'notices');
     put(join(resources, 'app-update.yml'), `owner: AizenvoltPrime\nrepo: damocles\nprovider: github\n${platform === 'win32' ? 'channel: latest-x64\npublisherName:\n  - SignPath Foundation\n' : ''}updaterCacheDirName: damocles-updater\n`);
     const target = { win32: 'win32-x64', darwin: 'darwin-arm64', linux: 'linux-x64' }[platform];
@@ -859,6 +981,15 @@ describe('verifyPackage', () => {
     expect(failures(results)).toEqual(['voice install locks']);
   });
 
+  it("reads the installer's NSIS script from the folder the installer was built in, which a prepackaged build names", async () => {
+    const { repoRoot, app } = fakeApp('win32');
+    const installers = join(dirname(app), 'dist-desktop');
+    put(join(installers, 'builder-debug.yml'), NSIS_DEBUG_LOG);
+    rmSync(join(dirname(app), 'builder-debug.yml'));
+    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['.damocles-artifact files', '.damocles-design files']);
+    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app, repoRoot, installerDir: installers, readFuseWire: async () => EXPECTED_WIRE }))).toEqual([]);
+  });
+
   // Electron loads main as ESM under "type": "module", which the repo's own package.json declares
   it('fails a packaged manifest that does not declare the bundles CommonJS', async () => {
     for (const type of ['module', undefined]) {
@@ -928,27 +1059,31 @@ describe('verifyPackage', () => {
   it('passes a complete Linux layout and reads the .desktop file of the deb and the rpm beside it', async () => {
     const { repoRoot, app } = fakeApp('linux');
     const read: string[] = [];
-    const readLinuxPackage = async (file: string, name: string): Promise<Buffer> => (read.push(`${file} ${name}`), Buffer.from(DESKTOP_ENTRY));
+    const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY);
+    const readLinuxPackage = async (file: string, name: string): Promise<Buffer> => (read.push(`${file} ${name}`), files(file, name));
     const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage });
     expect(failures(results)).toEqual([]);
     expect(LINUX_PACKAGES).toHaveLength(2);
-    expect(read).toEqual(LINUX_PACKAGES.map((name) => `${join(dirname(app), name)} ${LINUX_DESKTOP_ENTRY}`));
+    expect(read.sort()).toEqual(LINUX_PACKAGES.flatMap((name) => [LINUX_DESKTOP_ENTRY, LINUX_MIME_PACKAGE].map((entry) => `${join(dirname(app), name)} ${entry}`)).sort());
     expect(results.map(({ check }) => check).filter((check) => check.startsWith('damocles:// scheme'))).toEqual(LINUX_PACKAGES.map((name) => `damocles:// scheme ${name}`));
+    expect(results.map(({ check }) => check).filter((check) => check.startsWith('.damocles-artifact files'))).toEqual(LINUX_PACKAGES.map((name) => `.damocles-artifact files ${name}`));
+    expect(results.map(({ check }) => check).filter((check) => check.startsWith('.damocles-design files'))).toEqual(LINUX_PACKAGES.map((name) => `.damocles-design files ${name}`));
   });
 
   it('fails a Linux package whose .desktop file does not handle damocles://, one that cannot be read and one that is missing', async () => {
     const { repoRoot, app } = fakeApp('linux');
     const [deb, rpm] = [LINUX_PACKAGES.find((name) => name.endsWith('.deb'))!, LINUX_PACKAGES.find((name) => name.endsWith('.rpm'))!];
-    const readLinuxPackage = async (file: string): Promise<Buffer> => {
+    const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY.replace('x-scheme-handler/damocles;', ''));
+    const readLinuxPackage = async (file: string, name: string): Promise<Buffer> => {
       if (file.endsWith('.rpm')) throw new Error('not a newc cpio archive at offset 0');
-      return Buffer.from(DESKTOP_ENTRY.replace('MimeType=x-scheme-handler/damocles;\n', ''));
+      return files(file, name);
     };
     const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage });
-    expect(failures(results)).toEqual([`damocles:// scheme ${deb}`, `damocles:// scheme ${rpm}`]);
+    expect(failures(results)).toEqual([`damocles:// scheme ${deb}`, `damocles:// scheme ${rpm}`, `.damocles-artifact files ${rpm}`, `.damocles-design files ${rpm}`]);
     expect(results.find(({ check }) => check.endsWith(rpm))!.detail).toBe(`cannot read ${join(dirname(app), rpm)}: not a newc cpio archive at offset 0`);
     rmSync(join(dirname(app), deb));
-    const withoutDeb: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: async () => Buffer.from(DESKTOP_ENTRY) });
-    expect(failures(withoutDeb)).toEqual([`damocles:// scheme ${deb}`]);
+    const withoutDeb: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: linuxPackageFiles(BUNDLE_DESKTOP_ENTRY) });
+    expect(failures(withoutDeb)).toEqual([`damocles:// scheme ${deb}`, `.damocles-artifact files ${deb}`, `.damocles-design files ${deb}`]);
   });
 
   it('fails a Linux package without its sandbox helper, its package type or an AppArmor profile for the installed binary', async () => {
@@ -956,14 +1091,14 @@ describe('verifyPackage', () => {
     rmSync(join(app, 'chrome-sandbox'));
     rmSync(join(app, 'resources', 'package-type'));
     put(join(app, 'resources', 'apparmor-profile'), 'profile damocles /usr/bin/damocles flags=(unconfined) {\n  userns,\n}\n');
-    const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: async () => Buffer.from(DESKTOP_ENTRY) });
+    const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: linuxPackageFiles(BUNDLE_DESKTOP_ENTRY) });
     expect(failures(results)).toEqual(['chrome-sandbox', 'package-type', 'apparmor-profile']);
   });
 
   it.skipIf(process.platform === 'win32')('fails a Linux binary without the exec bit', async () => {
     const { repoRoot, app } = fakeApp('linux');
     chmodSync(join(app, 'damocles'), 0o644);
-    const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: async () => Buffer.from(DESKTOP_ENTRY) });
+    const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: linuxPackageFiles(BUNDLE_DESKTOP_ENTRY) });
     expect(failures(results)).toEqual(['binary']);
   });
 
@@ -977,7 +1112,7 @@ describe('verifyPackage', () => {
 
   it('fails a Windows main bundle that never registers damocles:// and a macOS app whose Info.plist does not claim it', async () => {
     const windows = fakeApp('win32', ['dist/desktop/main.js']);
-    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app: windows.app, repoRoot: windows.repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['damocles:// scheme']);
+    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app: windows.app, repoRoot: windows.repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['notice axe-core', 'damocles:// scheme']);
     const mac = fakeApp('darwin');
     put(join(mac.app, 'Contents', 'Info.plist'), INFO_PLIST.replace('<string>damocles</string>', '<string>other</string>'));
     const results: Result[] = await verifyPackage({ platform: 'darwin', arch: 'arm64', app: mac.app, repoRoot: mac.repoRoot, readFuseWire: async () => EXPECTED_WIRE, codesign: () => ({ ok: true, output: '' }) });

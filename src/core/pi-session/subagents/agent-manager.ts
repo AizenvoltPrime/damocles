@@ -26,6 +26,7 @@ import type { PiCreateSubagentSessionOptions } from '../folder-runtime';
 import type { CheckpointBaselineGate, GatePermissionContext } from '../permission-gate';
 import type { WorktreeIsolation } from '../worktree-isolation';
 import type { DesignScope } from '../../design/design-write-rule';
+import type { ArtifactGateScope } from '../../artifacts/artifact-write-rule';
 import type { ChatMachine } from '../proven-shell';
 import type { ShellCancelRegistry } from '../tools/shell-cancel-registry';
 import type { DispatchDeps } from '../hooks';
@@ -139,6 +140,8 @@ export interface SubagentEngine {
   worktreeIsolation?: () => WorktreeIsolation | undefined;
   /** A design chat's posture (PD-25), which its agents inherit: the write rule, the shell block, the browser read set. */
   designScope?: () => DesignScope | undefined;
+  /** The parent chat's artifact scope, which its agents write under: the parent's own folder and project. */
+  artifactScope?: () => ArtifactGateScope;
   /** The machine the parent chat's tools run on, which its agents' tools run on too. */
   machine?: ChatMachine;
   /** The chat's served roots and granted folders: its agents' browser opens use and add to the chat's grants. */
@@ -860,6 +863,7 @@ export class AgentManager {
       ...(this.engine.checkpointBaseline ? { checkpointBaseline: this.engine.checkpointBaseline } : {}),
       ...(this.engine.worktreeIsolation ? { worktreeIsolation: this.engine.worktreeIsolation } : {}),
       ...(this.engine.designScope ? { designScope: this.engine.designScope } : {}),
+      ...(this.engine.artifactScope ? { artifactScope: this.engine.artifactScope } : {}),
       ...(this.engine.machine ? { machine: this.engine.machine } : {}),
       ...(this.engine.browserFiles ? { browserFiles: this.engine.browserFiles } : {}),
       ...(this.engine.forgeTools ? { forgeTools: this.engine.forgeTools } : {}),

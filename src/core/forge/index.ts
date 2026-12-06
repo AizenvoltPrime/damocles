@@ -226,7 +226,7 @@ export interface ForgeService {
   /** A write's approval card and option 2's rule, resolved before its prompt shows. */
   agentToolApproval(request: ForgeToolRequest, signal: AbortSignal): Promise<ForgeApprovalAnswer>;
   /** The call's target as a settings rule names it, before the gate matches the rules. */
-  agentToolTarget(request: ForgeToolRequest, signal: AbortSignal): Promise<{ readonly ok: true; readonly project: string; readonly target: ForgeTarget } | { readonly ok: false; readonly answer: ForgeToolAnswer }>;
+  agentToolTarget(request: ForgeToolRequest, signal: AbortSignal): Promise<{ readonly ok: true; readonly project: string; readonly forge: ForgeKind; readonly target: ForgeTarget } | { readonly ok: false; readonly answer: ForgeToolAnswer }>;
   /** Whether any account exists: the agent tools are loadable only then. */
   hasAccount(): boolean;
   /** CI of projects' repositories: the chip, the job list, the job log tab and commit details (ci-watch.ts). */

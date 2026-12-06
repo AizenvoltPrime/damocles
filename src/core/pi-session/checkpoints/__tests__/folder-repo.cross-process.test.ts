@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { folderIdFor, getFolderRepoDir, getGitDir } from '../resolver';
 import type { CheckpointRecord } from '../types';
+import { REPO_ROOT } from '../../../../__mocks__/source-tree';
 
 const TURNS = 6;
 const SESSIONS = ['proc-a', 'proc-b'] as const;
@@ -25,13 +26,17 @@ beforeAll(async () => {
     format: 'cjs',
     target: 'node24',
     outfile: childBundle,
-    // koffi loads its native module beside its own files; the child's git calls need no job object
-    external: ['koffi'],
+    // koffi loads its native module beside its own files; the child's git calls need no job object. pi is ESM, which the
+    // child imports from the checkout's node_modules, as a host does, to read the control-file registry.
+    external: ['koffi', '@earendil-works/*'],
     logLevel: 'silent',
   });
+  fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(workDir, 'node_modules'), 'junction');
 });
 
 afterAll(() => {
+  // beforeAll may have failed before it made the junction
+  if (fs.existsSync(path.join(workDir, 'node_modules'))) fs.unlinkSync(path.join(workDir, 'node_modules'));
   fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 3 });
 });
 

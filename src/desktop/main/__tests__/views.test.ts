@@ -41,6 +41,7 @@ let hostActions: string[];
 let connectedHosts: string[];
 let allowYoloAsks: Array<{ authority: string; anchor: unknown; window: object }>;
 let queueActions: string[];
+let bundleCalls: string[];
 let remoteLinks: string[];
 
 // What PanelViews tells the browser tabs, in order; browser-tabs.test.ts covers what they do with it.
@@ -75,6 +76,9 @@ function views(width = 1200): PanelViews {
     },
     connection: (panel) => (panel.authority === 'local' ? undefined : { state: { phase: 'offline' }, queued: [] }),
     onQueueAction: (panel, action) => queueActions.push(`${panel.authority}:${action.action}:${action.id}`),
+    onArtifactImport: (panel, filePath) => bundleCalls.push(`${panel.authority}:import:${filePath ?? 'pick'}`),
+    onArtifactExport: (panel, artifactId) => bundleCalls.push(`${panel.authority}:export:${artifactId}`),
+    onDesignExport: (panel, designId) => bundleCalls.push(`${panel.authority}:design:${designId}`),
     takeCoreMessage: (_panel, type, json) => (type === 'promptReturned' ? undefined : type === 'requestThemeChange' ? JSON.stringify({ type, rebuilt: true }) : json),
     openRemoteLink: (authority, url) => remoteLinks.push(`${authority} ${url}`),
     states,
@@ -109,6 +113,7 @@ beforeEach(() => {
   connectedHosts = [];
   allowYoloAsks = [];
   queueActions = [];
+  bundleCalls = [];
   remoteLinks = [];
   gaveUp = [];
   lines = [];
@@ -723,6 +728,44 @@ describe('panel IPC', () => {
     send(local, { action: 'cancel', id: 'q1' });
     expect(queueActions).toEqual(['ssh+h1:cancel:q1', 'ssh+h1:discard:q2']);
     expect(lines.filter((line) => line.includes('dropped a malformed queue action'))).toHaveLength(4);
+  });
+
+  it("takes a chat page's bundle import and artifact export only with exactly their fields, for that page's own chat", () => {
+    const tabs = views();
+    const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
+    const send = (channel: string, payload: unknown): void => {
+      const contents = contentsOf(remote);
+      contents.ipc.emit(channel, { sender: contents, senderFrame: { url: remote.pageUrl, parent: null } }, payload);
+    };
+    const artifactId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard';
+    send(PANEL_CHANNELS.artifactImport, {});
+    send(PANEL_CHANNELS.artifactImport, { path: '/home/u/a.damocles-artifact' });
+    send(PANEL_CHANNELS.artifactImport, { path: '' });
+    send(PANEL_CHANNELS.artifactImport, { path: '/a', extra: 1 });
+    send(PANEL_CHANNELS.artifactImport, { path: 'x'.repeat(32_768) });
+    send(PANEL_CHANNELS.artifactExport, { artifactId });
+    send(PANEL_CHANNELS.artifactExport, { artifactId: '../etc' });
+    send(PANEL_CHANNELS.artifactExport, artifactId);
+    expect(bundleCalls).toEqual(['ssh+h1:import:pick', 'ssh+h1:import:/home/u/a.damocles-artifact', `ssh+h1:export:${artifactId}`]);
+    expect(lines.filter((line) => line.includes('dropped a malformed bundle import'))).toHaveLength(3);
+    expect(lines.filter((line) => line.includes('dropped a malformed artifact export'))).toHaveLength(2);
+  });
+
+  it("takes a chat page's design export only as exactly a design id of the wire's shape", () => {
+    const tabs = views();
+    const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
+    const contents = contentsOf(remote);
+    const send = (payload: unknown): void => {
+      contents.ipc.emit(PANEL_CHANNELS.designExport, { sender: contents, senderFrame: { url: remote.pageUrl, parent: null } }, payload);
+    };
+    const designId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.design';
+    send({ designId });
+    send({ designId: '../etc' });
+    send({ designId: 'x'.repeat(129) });
+    send({ designId, extra: 1 });
+    send(designId);
+    expect(bundleCalls).toEqual([`ssh+h1:design:${designId}`]);
+    expect(lines.filter((line) => line.includes('dropped a malformed design export'))).toHaveLength(4);
   });
 
   it("takes a page's theme acknowledgement as a non-negative safe integer from its own frame, and says when its document goes", () => {

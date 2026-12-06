@@ -19,6 +19,7 @@ export type {
   StoredCheckpointRecord,
   SafeCheckoutResult,
   RestoreResult,
+  LinkLeft,
   CheckpointExcludeSet,
   SkippedSummary,
   SkippedFile,
@@ -26,6 +27,7 @@ export type {
   SkippedTally,
   SkipReason,
   NotRewindableReason,
+  ProjectCheckpointsOff,
 } from './types';
 export {
   DEFAULT_CHECKPOINT_EXCLUDES,
@@ -62,8 +64,8 @@ export {
   isFolderId,
 } from './resolver';
 export { getCheckpointEntries, getCheckpointRecords, getNotRewindableEntries, getPreRewindEntries } from './checkpoint-entry';
-export { DEFAULT_MAX_FILE_SIZE_BYTES, excludeLineForPath, lstatFiles } from './exclusions';
-export { RepoManager, BULK_ADD_CONFIG, PORTABLE_CONFIG } from './repo-manager';
+export { DEFAULT_MAX_FILE_SIZE_BYTES, projectCheckpointsOff, type OwnFile } from './exclusions';
+export { RepoManager, PORTABLE_CONFIG } from './repo-manager';
 export {
   checkpointRefName,
   sessionRefPrefix,

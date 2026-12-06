@@ -74,14 +74,14 @@ function aiTitled(): SessionFileMeta {
 function designChat(): SessionFileMeta {
   clock = 0;
   const header = { type: 'session', version: 3, id: 'session-design', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/w' } as SessionHeader;
-  const role = custom('damocles.design', { v: 1, designId: 'contacts-abcd1234', folder: '/ignored', parentSessionId: 'session-parent', ruleSet: 'full', title: 'Contacts' });
-  return sessionFileMeta(manager(header, [role, custom('damocles-user-renamed', {}), user('design the contacts list'), toolResult('FinishDesign', { designId: 'contacts-abcd1234', version: 1 })], 'Design · Add contacts'), 1_767_225_900_000);
+  const role = custom('damocles.design', { v: 1, designId: 'contacts-abcd1234.design', folder: '/ignored', parentSessionId: 'session-parent', ruleSet: 'full', title: 'Contacts' });
+  return sessionFileMeta(manager(header, [role, custom('damocles-user-renamed', {}), user('design the contacts list'), toolResult('FinishDesign', { designId: 'contacts-abcd1234.design', version: 1 })], 'Design · Add contacts'), 1_767_225_900_000);
 }
 
 function forkedDesignChat(): SessionFileMeta {
   clock = 0;
   const header = { type: 'session', version: 3, id: 'session-design-fork', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/w' } as SessionHeader;
-  const role = custom('damocles.design', { v: 1, designId: 'contacts-fork5678', folder: '/ignored', parentSessionId: null, ruleSet: 'full', title: 'Contacts' });
+  const role = custom('damocles.design', { v: 1, designId: 'fork-5678.design', folder: '/ignored', parentSessionId: null, ruleSet: 'full', title: 'Contacts' });
   return sessionFileMeta(manager(header, [role, user('try a denser table')]), 1_767_225_950_000);
 }
 
@@ -123,7 +123,7 @@ describe('what the session metadata index stores', () => {
             preview: 'design the contacts list',
             messageCount: 1,
             customTitle: 'Design · Add contacts',
-            design: { designId: 'contacts-abcd1234', parentSessionId: 'session-parent', finishedVersion: 1 },
+            design: { designId: 'contacts-abcd1234.design', parentSessionId: 'session-parent', finishedVersion: 1 },
           },
           prompts: ['design the contacts list'],
         },
@@ -135,7 +135,7 @@ describe('what the session metadata index stores', () => {
             origin: { cwd: '/w', startedAt: 1_767_225_600_000 },
             preview: 'try a denser table',
             messageCount: 1,
-            design: { designId: 'contacts-fork5678' },
+            design: { designId: 'fork-5678.design' },
           },
           prompts: ['try a denser table'],
         },

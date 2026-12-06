@@ -1,3 +1,4 @@
+import * as os from "os";
 import type { PlatformWithWorktrees } from "../worktrees/host";
 import type { ChatSession } from "../chat-session";
 import { PiSession } from "../pi-session/pi-session";
@@ -18,6 +19,20 @@ import type { EffortLevel } from "../../shared/types/settings";
 import type { DesignPanels, DesignSeed } from "../design/tools/start-design";
 import type { ForgeToolsPort } from "../pi-session/tools/forge-tools";
 import type { ThemeToolsHost } from "../pi-session/tools/theme-tools";
+import { projectCheckpointsOff, type ProjectCheckpointsOff } from "../pi-session/checkpoints";
+
+/**
+ * Why `folder` takes no checkpoints. When the control-file registry cannot be read, checkpoints stay on: each operation reads it
+ * again and fails closed, and one that reads it leaves out whole a folder this would have turned off (`ownFilesIn`).
+ */
+async function checkpointsOffFor(folder: string): Promise<ProjectCheckpointsOff | undefined> {
+  try {
+    return await projectCheckpointsOff(folder, os.homedir());
+  } catch (err) {
+    log("[SessionManager] cannot tell whether %s takes checkpoints: %s", folder, err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}
 
 export interface SessionManagerConfig {
   getEnabledMcpServers: (folderKey: string) => McpScope;
@@ -103,6 +118,7 @@ export class SessionManager {
     if (!this.getMcpConfigLoaded()) await this.loadMcpConfig();
 
     const configuredModel = this.getConfiguredModelForPanel(panelId);
+    const checkpointsOff = folder.projectScope ? await checkpointsOffFor(folder.fsPath) : undefined;
 
     const piMemoryService = this.getMemoryService();
     const piCompassService = this.getCompassService(folder.key);
@@ -133,6 +149,7 @@ export class SessionManager {
       cwd: folder.fsPath,
       settingsFolder: settingsFolderOf(folder),
       projectScope: folder.projectScope,
+      ...(checkpointsOff !== undefined ? { projectCheckpointsOff: checkpointsOff } : {}),
       permissionHandler,
       // a give-back of a send reaches the view that sent it alone (send-senders.ts)
       onMessage: (message) => postToSenders(host, message, (target, routed, except) => this.postMessage(target, routed, except)),

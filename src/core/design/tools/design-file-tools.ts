@@ -9,10 +9,10 @@ import { TOOL_OPEN_PREVIEW, TOOL_REMOVE_DESIGN_FILE } from '../../../shared/tool
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../../shared/relative-path';
 import { englishText } from '../../../shared/localized-text';
 import type { OpenPreviewDetails, RemoveDesignFileDetails } from '../../../shared/types/design';
-import { readDesignFile } from '../design-file-read';
+import { readFolderFile, withFolderWrite } from '../../page-folders';
 import { dropManifestScreen, listScreenFiles, markDesignEdited, pageAsSpelled } from '../design-files';
-import { isDesignerFile, isDesignerRelative, isDesignPreviewPath, MAX_SCREEN_BYTES, SCREENS_DIR } from '../design-paths';
-import { withDesignWrite } from '../design-writes';
+import { isDesignerRelative, isDesignPreviewPath, MAX_SCREEN_BYTES, SCREENS_DIR } from '../design-paths';
+import { isDesignerFile } from '../design-places';
 import { journeyFilesOf } from '../journey';
 import { designRuleSetById, type DesignRuleSet } from '../rule-set';
 import { removeCheckRecord } from '../width-checks';
@@ -90,7 +90,7 @@ export function createDesignFileTools(pi: PiCodingAgentModule, deps: DesignChatT
         const journey = screen ? journeyFilesOf(file) : undefined;
         const records: string[] = [];
         // The page goes last, so a failure on the way leaves it in place and a second call removes what is left.
-        const pageRemoved = await withDesignWrite(role.folder, async () => {
+        const pageRemoved = await withFolderWrite(role.folder, async () => {
           for (const record of journey ? [journey.journeyFile, journey.specFile] : []) {
             if (await removeIfPresent(path.join(role.folder, ...record.split('/')))) records.push(record);
           }
@@ -123,7 +123,7 @@ export function createDesignFileTools(pi: PiCodingAgentModule, deps: DesignChatT
       // Each spelling would open its own tab with its own state, so only the one the folder holds opens.
       const spelled = await pageAsSpelled(role.folder, file);
       if (spelled !== undefined && spelled !== file) throw new Error(`${file} is not spelled as this design spells it; open ${spelled}.`);
-      if (spelled === undefined || (await readDesignFile(role.folder, file, MAX_SCREEN_BYTES)).kind !== 'file') throw new Error(`${file} is not a readable page of this design.`);
+      if (spelled === undefined || (await readFolderFile(role.folder, file, MAX_SCREEN_BYTES)).kind !== 'file') throw new Error(`${file} is not a readable page of this design.`);
       const opening = await deps.openPreview(role.designId, file);
       if ('refused' in opening) throw new Error(`The preview of ${file} did not open: ${englishText(opening.refused)}`);
       return { content: text(`The preview of ${file} is open beside the chat.`), details: { file } };

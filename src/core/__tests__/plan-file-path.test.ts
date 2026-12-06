@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as path from 'path';
-import { computePlanFilePath, isFileBelow, isPlanFilePath, planFileStem, DAMOCLES_PLANS_DIR } from '../paths';
+import { computePlanFilePath, planFileStem, DAMOCLES_PLANS_DIR } from '../paths';
+import { isFileBelow, isPlanFilePath } from '../file-below';
 import { slugify } from '@shared/utils';
 
 describe('slugify', () => {
@@ -103,7 +104,7 @@ describe('isFileBelow', () => {
 });
 
 describe('planFileStem', () => {
-  it('is the plan file name without .md, which a design folder of the same session takes', () => {
+  it('is the plan file name without .md', () => {
     const id = 'abcdef1234567890';
     expect(`${planFileStem(id, 'Add the feature')}.md`).toBe(path.basename(computePlanFilePath(id, 'Add the feature')));
   });

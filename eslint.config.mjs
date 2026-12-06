@@ -320,9 +320,6 @@ export const MAIN_CORE_IMPORTS = [
   'config/read-contributed-configuration',
   'config/retired-secrets',
   'config/settings-file',
-  // Open in browser on desktop (PD-35): main serves designs from its own loopback server, reading through the chat's core
-  'design/design-http-server',
-  'design/serve-policy',
   'executable-path',
   // the bounded regular-file reader main's editor and workspaces share with core's approval diff
   'file-bytes',
@@ -333,6 +330,10 @@ export const MAIN_CORE_IMPORTS = [
   'logger',
   // the error main's workspaces throw for a host that is away, which a served root's reader answers 503
   'not-connected-error',
+  // Open in browser on desktop (PD-35): main serves designs from its own loopback server, reading through the chat's core; and
+  // the design and artifact schemes' served policy
+  'page-folders/http-server',
+  'page-folders/serve-policy',
   'paths',
   // the user rules files main relays to remote chats are read, and their failures told, as a local chat's
   'permission-handler/rule-file-read',

@@ -1,5 +1,5 @@
-// What a chat's composer can hold as a pending attachment: terminal output or a commit the Graph attached (desktop only), or
-// an MCP resource the MCP panel attached (both hosts). All travel one path: core holds them, sends them as data blocks
+// What a chat's composer can hold as a pending attachment: terminal output, a commit the Graph attached or an artifact (desktop
+// only), or an MCP resource the MCP panel attached (both hosts). All travel one path: core holds them, sends them as data blocks
 // before the typed text, and the webview shows chips.
 import type { TerminalAttachmentInfo, TerminalAttachmentInput } from './terminal-attachment';
 
@@ -60,8 +60,28 @@ export interface McpResourceAttachmentInfo {
   readonly mimeType?: string;
 }
 
-export type ChatAttachmentInput = TerminalAttachmentInput | CommitAttachmentInput | McpResourceAttachmentInput;
-export type ChatAttachmentInfo = TerminalAttachmentInfo | CommitAttachmentInfo | McpResourceAttachmentInfo;
+/**
+ * An artifact by id, with the title core read at attach (desktop only). Core makes it itself, from an id the user named; at send
+ * it reads the title, paths and saved state size again.
+ */
+export interface ArtifactAttachmentInput {
+  readonly kind: 'artifact';
+  readonly artifactId: string;
+  readonly title: string;
+  // the artifact's newest version at attach; absent before its first version and from a core that reads none
+  readonly version?: number;
+}
+
+export interface ArtifactAttachmentInfo {
+  readonly id: string;
+  readonly kind: 'artifact';
+  readonly artifactId: string;
+  readonly title: string;
+  readonly version?: number;
+}
+
+export type ChatAttachmentInput = TerminalAttachmentInput | CommitAttachmentInput | McpResourceAttachmentInput | ArtifactAttachmentInput;
+export type ChatAttachmentInfo = TerminalAttachmentInfo | CommitAttachmentInfo | McpResourceAttachmentInfo | ArtifactAttachmentInfo;
 
 export const MAX_MCP_RESOURCE_LABEL_CHARS = 200;
 

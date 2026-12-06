@@ -1139,6 +1139,17 @@ describe('forge messages', () => {
     expect(CORE_TO_MAIN.requests['user.forge.tool'].params({ ...call, expected: { ...expected, contentHash: 'not-a-hash' } })).toBe(INVALID);
   });
 
+  it("carry a page's read as a page's from the daemon's core to this computer's core, and only as true", () => {
+    const call = { clientId: 'c1', toolCallId: 'call-1', folder: '/src/app', endpoints: [remote(0)], tool: 'ForgeIssues', input: {} };
+    expect(CORE_TO_MAIN.requests['user.forge.tool'].params({ ...call, page: true })).toEqual({ ...call, page: true });
+    expect(CORE_TO_MAIN.requests['user.forge.describe'].params({ ...call, approval: false, page: true })).toEqual({ ...call, approval: false, page: true });
+    expect(CORE_TO_MAIN.requests['user.forge.tool'].params({ ...call, page: false })).toBe(INVALID);
+    const request = { tool: 'ForgeIssues', input: {}, authorityKey: 'ssh+prod-1', project: 'app', endpoints: [remote(0)], forPage: true };
+    expect(MAIN_TO_CORE.requests['user.forge.tool'].params({ request, toolCallId: 'call-1' })).toEqual({ request, toolCallId: 'call-1' });
+    expect(MAIN_TO_CORE.requests['user.forge.describe'].params({ request, toolCallId: 'call-1', approval: false })).toEqual({ request, toolCallId: 'call-1', approval: false });
+    expect(MAIN_TO_CORE.requests['user.forge.tool'].params({ request: { ...request, forPage: false }, toolCallId: 'call-1' })).toBe(INVALID);
+  });
+
   it('carry the mirror of a forge service with a signed-in account and a server at its most git hosts', async () => {
     const harness = await createHarness();
     try {

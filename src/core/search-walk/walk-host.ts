@@ -1,5 +1,6 @@
 import { processLauncher, type ProcessExit } from '../process-launcher';
-import { lineReader, MAX_WALK_LINE_BYTES, maxBatchFiles, parseWalkReply, WALK_CREDIT, walkLine, type WalkReply, type WalkRequest, type WalkSpec } from './walk-protocol';
+import { treeKindOf, type TreeKind, type TreeSpec } from './tree-listing';
+import { lineReader, MAX_WALK_LINE_BYTES, maxBatchFiles, parseWalkReply, WALK_BATCH_FILES, WALK_CREDIT, walkLine, type WalkReply, type WalkRequest, type WalkSpec } from './walk-protocol';
 
 /**
  * What the host needs of a walk process, whatever carries its messages: startWalkChild starts one on the launcher, desktop main
@@ -25,9 +26,14 @@ export interface WalkStream extends AsyncIterable<readonly string[]> {
   readonly modified: ReadonlyMap<string, number>;
 }
 
+/** A checkpoint's listing (`listTree`) in batches; its iteration throws the listing's failure. */
+export type TreeStream = AsyncIterable<ReadonlyArray<{ readonly path: string; readonly kind: TreeKind }>>;
+
 export interface WalkHost {
   // an abort of signal, or leaving the iteration early, cancels the walk in its process
   walk(spec: WalkSpec, signal?: AbortSignal): WalkStream;
+  // a checkpoint's listing, run and cancelled as a walk is
+  tree(spec: TreeSpec, signal?: AbortSignal): TreeStream;
   // ends every running walk with an error and kills the processes, waiting at most WALK_CLOSE_WAIT_MS for them; a later walk starts a fresh one
   close(): Promise<void>;
 }
@@ -48,6 +54,8 @@ const MAX_STDERR_CHARS = 2000;
 
 interface Pending {
   readonly batchFiles: number;
+  // a tree listing, whose every batch carries its kinds and no other does
+  readonly tree: boolean;
   readonly batches: Array<Extract<WalkReply, { kind: 'files' }>>;
   ended: { readonly errors: readonly string[]; readonly error?: Error } | undefined;
   // settles the iteration waiting for a batch or the end
@@ -205,7 +213,7 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
       return;
     }
     if (reply.kind === 'files') {
-      if (reply.files.length > pending.batchFiles) {
+      if (reply.files.length > pending.batchFiles || pending.tree !== (reply.kinds !== undefined)) {
         fail(run, 'sent a malformed reply');
         return;
       }
@@ -247,56 +255,76 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
     return running.reduce<Running | undefined>((least, run) => (least === undefined || load(run) < load(least) ? run : least), undefined);
   };
 
+  type FilesReply = Extract<WalkReply, { kind: 'files' }>;
+  // One walk's batches as the process sends them, and its errors once the iteration ended.
+  const open = (request: (id: number) => WalkRequest, batchFiles: number, tree: boolean, signal: AbortSignal | undefined): { batches: AsyncGenerator<FilesReply, void, undefined>; errors: string[] } => {
+    const id = nextId++;
+    const pending: Pending = { batchFiles, tree, batches: [], ended: undefined, wake: undefined };
+    const errors: string[] = [];
+    const run = signal?.aborted ? undefined : pick();
+    if (signal?.aborted) {
+      settle(pending, { errors: [], error: new Error('Operation aborted') });
+    } else if (run === undefined) {
+      settle(pending, { errors: [], error: new Error(`The walk process failed ${MAX_WALK_FAILURES} times within ${WALK_FAILURE_WINDOW_MS / 60_000} minutes`) });
+    } else {
+      clearTimeout(run.idle);
+      run.idle = undefined;
+      run.walks.set(id, pending);
+      send(run, request(id));
+    }
+    // the process forgets the walk; whatever it sent before the cancel reached it is dropped here
+    const cancel = (): void => {
+      if (run !== undefined && run.walks.delete(id) && live(run)) {
+        run.held.add(id);
+        send(run, { kind: 'cancel', id });
+      }
+      pending.batches.length = 0;
+      settle(pending, { errors: [], error: new Error('Operation aborted') });
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    async function* batches(): AsyncGenerator<FilesReply, void, undefined> {
+      try {
+        for (;;) {
+          const batch = pending.batches.shift();
+          if (batch !== undefined) {
+            if (run !== undefined && live(run) && run.walks.has(id)) send(run, { kind: 'ack', id });
+            yield batch;
+          } else if (pending.ended) {
+            errors.push(...pending.ended.errors);
+            if (pending.ended.error) throw pending.ended.error;
+            return;
+          } else {
+            await new Promise<void>((resolve) => (pending.wake = resolve));
+          }
+        }
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+        if (!pending.ended) cancel();
+      }
+    }
+    return { batches: batches(), errors };
+  };
+
   return {
     walk: (spec, signal) => {
-      const id = nextId++;
-      const pending: Pending = { batchFiles: maxBatchFiles(spec), batches: [], ended: undefined, wake: undefined };
-      const errors: string[] = [];
+      const { batches, errors } = open((id) => ({ kind: 'walk', id, ...spec }), maxBatchFiles(spec), false, signal);
       const modified = new Map<string, number>();
-      const run = signal?.aborted ? undefined : pick();
-      if (signal?.aborted) {
-        settle(pending, { errors: [], error: new Error('Operation aborted') });
-      } else if (run === undefined) {
-        settle(pending, { errors: [], error: new Error(`The walk process failed ${MAX_WALK_FAILURES} times within ${WALK_FAILURE_WINDOW_MS / 60_000} minutes`) });
-      } else {
-        clearTimeout(run.idle);
-        run.idle = undefined;
-        run.walks.set(id, pending);
-        send(run, { kind: 'walk', id, ...spec });
-      }
-      // the process forgets the walk; whatever it sent before the cancel reached it is dropped here
-      const cancel = (): void => {
-        if (run !== undefined && run.walks.delete(id) && live(run)) {
-          run.held.add(id);
-          send(run, { kind: 'cancel', id });
-        }
-        pending.batches.length = 0;
-        settle(pending, { errors: [], error: new Error('Operation aborted') });
-      };
-      signal?.addEventListener('abort', cancel, { once: true });
-      async function* batches(): AsyncGenerator<readonly string[], void, undefined> {
-        try {
-          for (;;) {
-            const batch = pending.batches.shift();
-            if (batch !== undefined) {
-              if (run !== undefined && live(run) && run.walks.has(id)) send(run, { kind: 'ack', id });
-              for (const [index, time] of batch.times ?? []) modified.set(batch.files[index]!, time);
-              yield batch.files;
-            } else if (pending.ended) {
-              errors.push(...pending.ended.errors);
-              if (pending.ended.error) throw pending.ended.error;
-              return;
-            } else {
-              await new Promise<void>((resolve) => (pending.wake = resolve));
-            }
-          }
-        } finally {
-          signal?.removeEventListener('abort', cancel);
-          if (!pending.ended) cancel();
+      async function* files(): AsyncGenerator<readonly string[], void, undefined> {
+        for await (const batch of batches) {
+          for (const [index, time] of batch.times ?? []) modified.set(batch.files[index]!, time);
+          yield batch.files;
         }
       }
-      const iterator = batches();
+      const iterator = files();
       return { [Symbol.asyncIterator]: () => iterator, errors, modified };
+    },
+    tree: (spec, signal) => {
+      const { batches } = open((id) => ({ kind: 'tree', id, ...spec }), WALK_BATCH_FILES, true, signal);
+      async function* entries(): AsyncGenerator<ReadonlyArray<{ readonly path: string; readonly kind: TreeKind }>, void, undefined> {
+        for await (const batch of batches) yield batch.files.map((file, index) => ({ path: file, kind: treeKindOf(batch.kinds?.[index]) ?? 'file' }));
+      }
+      const iterator = entries();
+      return { [Symbol.asyncIterator]: () => iterator };
     },
     close: async () => {
       const killed = running;

@@ -5,8 +5,7 @@ import * as path from 'node:path';
 import { MAX_INVENTORY_REFS, type DesignInventoryCategoryKey, type InventoryDetails } from '../../shared/types/design';
 import type { ProjectFiles } from './citations';
 import { INVENTORY_FILE } from './design-paths';
-import { writeJsonAtomic } from './design-state';
-import { withDesignWrite } from './design-writes';
+import { withFolderWrite, writeJsonAtomic } from '../page-folders';
 
 export const MAX_INVENTORY_BYTES: number = 1024 * 1024;
 
@@ -90,15 +89,28 @@ export async function readInventory(folder: string): Promise<DesignInventory> {
     throw err;
   }
   const value = JSON.parse(text) as unknown;
-  if (!isRecord(value) || value['schemaVersion'] !== 1 || !Array.isArray(value['components']) || !Array.isArray(value['screens']) || !Array.isArray(value['types'])) {
-    throw new Error(`${file} is not a design inventory`);
-  }
+  if (!isInventory(value)) throw new Error(`${file} is not a design inventory`);
   return { ...EMPTY, ...(value as Partial<DesignInventory>) } as DesignInventory;
+}
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+const isStrings = (value: unknown): boolean => Array.isArray(value) && value.every(isString);
+const listOf = (value: unknown, entry: (item: Record<string, unknown>) => boolean): boolean => Array.isArray(value) && value.every((item) => isRecord(item) && entry(item));
+const isRef = (item: Record<string, unknown>): boolean => isString(item['name']) && isString(item['path']);
+
+/** Whether `value` is an inventory whose entries hold the fields DesignCheck and the tools read, of their types. */
+export function isInventory(value: unknown): boolean {
+  if (!isRecord(value) || value['schemaVersion'] !== 1) return false;
+  return listOf(value['components'], (item) => isRef(item) && (item['variants'] === undefined || isStrings(item['variants'])) && (item['props'] === undefined || isStrings(item['props'])))
+    && listOf(value['screens'], (item) => isString(item['id']) && isString(item['entry']))
+    && listOf(value['types'], (item) => isRef(item) && isStrings(item['fields']))
+    && (value['stores'] === undefined || listOf(value['stores'], isRef))
+    && (value['actions'] === undefined || listOf(value['actions'], isRef));
 }
 
 /** Replaces inventory.json with what `change` makes of it, in the folder's write lane; refuses one past 1 MiB. */
 export function updateInventory(folder: string, change: (current: DesignInventory) => DesignInventory): Promise<DesignInventory> {
-  return withDesignWrite(folder, async () => {
+  return withFolderWrite(folder, async () => {
     const next = change(await readInventory(folder));
     const bytes = Buffer.byteLength(JSON.stringify(next, null, 2));
     if (bytes > MAX_INVENTORY_BYTES) throw new Error(`The inventory would be ${bytes} bytes, more than the 1 MiB inventory.json may hold`);

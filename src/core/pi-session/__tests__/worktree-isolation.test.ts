@@ -6,7 +6,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { getShellConfig } from '@earendil-works/pi-coding-agent';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { nativeShellPath, worktreeIsolationBlock, WORKTREE_ISOLATION_REASON, type WorktreeIsolation } from '../worktree-isolation';
+// This computer as a fixed table, so no rule check here asks Windows for its names or shares.
+vi.mock('../../mapped-drives', (importOriginal) => import('../../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
+import { nativeShellPath, worktreeIsolationBlock, worktreeWriteBlock, WORKTREE_ISOLATION_REASON, type WorktreeIsolation } from '../worktree-isolation';
+import { writeTargetOf, type UnplacedWrite, type WriteTarget } from '../write-target';
+import { networkReach } from '../../local-links';
+import { resolveToCwd } from '../tools/search-tools';
 import { parseShellStructure } from '../readonly-shell';
 import { runPermissionGate, type GatePermissionContext } from '../permission-gate';
 import { initPiLoader } from '../pi-loader';
@@ -45,6 +50,18 @@ beforeAll(async () => {
 });
 
 const bash = (command: string): string | undefined => worktreeIsolationBlock('Bash', { command }, iso);
+const NO_HOSTS: ReadonlySet<string> = new Set();
+/** A write tool's target, placed as the gate places it, `networkReach` deciding whether it may reach a network host. */
+const placed = async (file_path: string): Promise<WriteTarget | UnplacedWrite | undefined> => {
+  const reachesNetwork = process.platform === 'win32' && (await networkReach(resolveToCwd(file_path, iso.workingFolder), NO_HOSTS)) !== null;
+  return writeTargetOf({ file_path }, iso.workingFolder, reachesNetwork, () => Promise.resolve(NO_HOSTS));
+};
+/** A write tool's verdict on `file_path`, whose target the gate places on this computer's drives. */
+const write = async (file_path: string): Promise<string | undefined> => {
+  const target = await placed(file_path);
+  if (target === undefined || 'unplaced' in target) throw new Error(`${file_path} is not placed on this computer's drives: ${JSON.stringify(target)}`);
+  return worktreeWriteBlock(target, iso);
+};
 const ps = (command: string): string | undefined => worktreeIsolationBlock('PowerShell', { command }, iso);
 const q = (p: string): string => JSON.stringify(p);
 /** A check whose starting environment adds `extra` to the test's own. */
@@ -62,22 +79,20 @@ const expectReaches = (result: string | undefined, command: string): void => {
 };
 
 describe('worktree isolation (D62)', () => {
-  it('blocks an Edit, Write or GenerateImage of the project folder\'s copy, and allows the worktree\'s', () => {
-    for (const tool of ['Edit', 'Write', 'GenerateImage']) {
-      expect(worktreeIsolationBlock(tool, { file_path: path.join(project, 'src', 'a.ts') }, iso)).toContain(WORKTREE_ISOLATION_REASON);
-      expect(worktreeIsolationBlock(tool, { file_path: path.join(worktree, 'src', 'a.ts') }, iso)).toBeUndefined();
-      expect(worktreeIsolationBlock(tool, { file_path: 'src/a.ts' }, iso)).toBeUndefined();
-    }
-    expect(worktreeIsolationBlock('Edit', { file_path: `../../../../../project/src/a.ts` }, iso)).toContain(WORKTREE_ISOLATION_REASON);
-    expect(worktreeIsolationBlock('Edit', { file_path: path.join(iso.otherWorktrees[0]!, 'x') }, iso)).toContain(WORKTREE_ISOLATION_REASON);
+  it('blocks a write tool\'s target in the project folder\'s copy, and allows the worktree\'s', async () => {
+    expect(await write(path.join(project, 'src', 'a.ts'))).toContain(WORKTREE_ISOLATION_REASON);
+    expect(await write(path.join(worktree, 'src', 'a.ts'))).toBeUndefined();
+    expect(await write('src/a.ts')).toBeUndefined();
+    expect(await write(`../../../../../project/src/a.ts`)).toContain(WORKTREE_ISOLATION_REASON);
+    expect(await write(path.join(iso.otherWorktrees[0]!, 'x'))).toContain(WORKTREE_ISOLATION_REASON);
   });
 
   // A junction needs no privilege on Windows; elsewhere the type is ignored and a directory symlink is made.
-  it('blocks a path that resolves through a link into the project folder, and `..` taken physically through it', () => {
+  it('blocks a path that resolves through a link into the project folder, and `..` taken physically through it', async () => {
     const linked = path.join(worktree, 'linked');
     fs.symlinkSync(path.join(project, 'src'), linked, 'junction');
     try {
-      expect(worktreeIsolationBlock('Write', { file_path: path.join(linked, 'a.ts') }, iso)).toContain(WORKTREE_ISOLATION_REASON);
+      expect(await write(path.join(linked, 'a.ts'))).toContain(WORKTREE_ISOLATION_REASON);
       expect(bash(`cd linked && git status`)).toContain(WORKTREE_ISOLATION_REASON);
       expect(bash('git -C linked/.. status')).toContain(WORKTREE_ISOLATION_REASON);
       expect(bash('git --work-tree=linked/.. status')).toContain(WORKTREE_ISOLATION_REASON);
@@ -88,16 +103,16 @@ describe('worktree isolation (D62)', () => {
     }
   });
 
-  it.runIf(process.platform === 'win32')('resolves no network path off the chat\'s hosts before any prompt, and still places a drive\'s device path', () => {
+  it.runIf(process.platform === 'win32')('resolves no network path off the chat\'s hosts before any prompt, and still places a drive\'s device path', async () => {
     const realpath = vi.spyOn(fs.realpathSync, 'native');
     onTestFinished(() => { realpath.mockRestore(); });
     expect(bash('git -C //evil/s status')).toBeUndefined();
     expect(ps('git -C \\\\evil\\s status')).toBeUndefined();
     expect(realpath.mock.calls.filter(([p]) => /evil/i.test(String(p)))).toEqual([]);
-    expect(worktreeIsolationBlock('Write', { file_path: `\\\\?\\${path.join(project, 'src', 'a.ts')}` }, iso)).toContain(WORKTREE_ISOLATION_REASON);
+    expect(await write(`\\\\?\\${path.join(project, 'src', 'a.ts')}`)).toContain(WORKTREE_ISOLATION_REASON);
   });
 
-  it.runIf(process.platform === 'win32')('reads nothing on a drive Windows maps to a share off the chat\'s hosts, in any spelling, before any prompt', () => {
+  it.runIf(process.platform === 'win32')('reads nothing on a drive Windows maps to a share off the chat\'s hosts, in any spelling, before any prompt', async () => {
     const lstat = vi.spyOn(nodeFs, 'lstatSync');
     const realpath = vi.spyOn(fs.realpathSync, 'native');
     syncBuiltinESMExports();
@@ -111,7 +126,7 @@ describe('worktree isolation (D62)', () => {
     expect(bash('git -C Q:/x status')).toBeUndefined();
     expect(ps('git -C Q:\\x status')).toBeUndefined();
     expect(ps('git -C \\\\?\\Q:\\x status')).toBeUndefined();
-    expect(worktreeIsolationBlock('Write', { file_path: 'Q:\\x\\a.ts' }, iso)).toBeUndefined();
+    expect(await placed('Q:\\x\\a.ts')).toBeUndefined();
     const onQ = [...lstat.mock.calls, ...realpath.mock.calls].map(([p]) => String(p)).filter((p) => /^(?:[\\/]{2}[?.][\\/])?q:/i.test(p));
     expect(onQ).toEqual([]);
   });
@@ -228,10 +243,10 @@ describe('worktree isolation (D62)', () => {
     expect(ps(`Get-ChildItem ${q(project)}`)).toBeUndefined();
   });
 
-  it('resolves write paths as the tools do: @, file:// and ~', () => {
+  it('resolves write paths as the tools do: @, file:// and ~', async () => {
     const file = path.join(project, 'a.ts');
-    expect(worktreeIsolationBlock('Write', { file_path: `@${file}` }, iso)).toContain(WORKTREE_ISOLATION_REASON);
-    expect(worktreeIsolationBlock('Write', { file_path: new URL(`file:///${file.split(path.sep).join('/').replace(/^\//, '')}`).href }, iso)).toContain(WORKTREE_ISOLATION_REASON);
+    expect(await write(`@${file}`)).toContain(WORKTREE_ISOLATION_REASON);
+    expect(await write(new URL(`file:///${file.split(path.sep).join('/').replace(/^\//, '')}`).href)).toContain(WORKTREE_ISOLATION_REASON);
   });
 
   it('keeps every directory a cd may leave the shell in, so a failed or subshell cd cannot hide the project folder', () => {
@@ -461,8 +476,8 @@ describe('worktree isolation (D62)', () => {
     expect(bash('GIT_DIR=(x) git log')).toContain('computed');
   });
 
-  it('names the area a block is about', () => {
-    expect(worktreeIsolationBlock('Edit', { file_path: path.join(iso.otherWorktrees[0]!, 'x') }, iso)).toContain('another worktree of the project');
+  it('names the area a block is about', async () => {
+    expect(await write(path.join(iso.otherWorktrees[0]!, 'x'))).toContain('another worktree of the project');
     expect(bash(`cd ${q(path.join(project, 'src'))}`)).toContain('in the project folder');
     const repo = path.join(base, 'repo');
     const app = path.join(repo, 'app');

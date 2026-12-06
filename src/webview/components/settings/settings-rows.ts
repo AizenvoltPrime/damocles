@@ -133,6 +133,7 @@ export const SETTINGS_ROWS: readonly SettingsRowMeta[] = [
   row('integrations', 'damocles.browser.uploadFolderMaxSize', 'browserUploadFolderMaxSize', ['damocles.browser.uploadFolderMaxSize']),
   row('integrations', 'damocles.pi.webSearch.enabled', 'webSearch', ['damocles.pi.webSearch.enabled']),
   row('integrations', 'damocles.design.enabled', 'design', ['damocles.design.enabled']),
+  row('integrations', 'damocles.desktop.artifacts.enabled', 'artifacts', ['damocles.desktop.artifacts.enabled']),
   row('integrations', 'damocles.imageGeneration.enabled', 'imageGeneration', ['damocles.imageGeneration.enabled']),
   row('integrations', 'damocles.imageGeneration.model', 'imageModel', ['damocles.imageGeneration.model']),
 

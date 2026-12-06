@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { chatById, expect, selectChatPage, test } from './support/fixtures';
+import { designFolderSegments } from '../../src/shared/design-paths';
+import { chatById, chatIdOf, expect, selectChatPage, test } from './support/fixtures';
 import { expectNoAxeViolations } from './support/axe';
 import { designChatPage } from './support/design';
 import { seedStubModel } from './support/hermetic';
@@ -33,7 +34,12 @@ const ASK_CARDS = 'Try contact cards instead';
 interface LinkFile { designSessionId: string | null; superseded: string[]; parentSessionId: string | null }
 
 const read = (file: string): string => fs.readFileSync(file, 'utf8');
-const readLink = (designsDir: string, designId: string): LinkFile => JSON.parse(read(path.join(designsDir, '.state', designId, 'link.json'))) as LinkFile;
+/** `designs/<chat id>/<name>` of a `<chat id>.<name>` design id. */
+const folderOf = (designsDir: string, designId: string): string => path.join(designsDir, ...designFolderSegments(designId)!);
+const readLink = (designsDir: string, designId: string): LinkFile => {
+  const [chatId, name] = designFolderSegments(designId)!;
+  return JSON.parse(read(path.join(designsDir, chatId, '.state', name, 'link.json'))) as LinkFile;
+};
 
 async function send(page: Page, text: string, reply: string): Promise<void> {
   await chatInput(page).fill(text);
@@ -75,9 +81,11 @@ test('in a design chat, Fork from here makes its own design from the fork point,
     await setPageSize(design, 900, 6000);
     await expect(design.getByText('Ready to design the contacts list.')).toBeVisible({ timeout: 30_000 });
     await awaitTurnEnd(design);
+    // The parent's own design is `<parent chat id>.design`, in `designs/<parent chat id>/design`.
     const designId = (await design.getByTestId('design-header').getAttribute('data-design-id'))!;
+    expect(designId).toBe(`${await chatIdOf(app, parent)}.design`);
     const designsDir = path.join(home.damoclesDir, 'designs');
-    const screen = (id: string): string => path.join(designsDir, id, 'screens', 'S1-contacts.html');
+    const screen = (id: string): string => path.join(folderOf(designsDir, id), 'screens', 'S1-contacts.html');
     const firstChatId = readLink(designsDir, designId).designSessionId!;
     expect(firstChatId).toBeTruthy();
 
@@ -126,13 +134,15 @@ test('in a design chat, Fork from here makes its own design from the fork point,
     await expect(dock.getByRole('option')).toHaveText([/^1\s*Cancel/, /^2\s*Fork from here/, /^3\s*Rewind/, /^4\s*Files only/]);
     await expectNoAxeViolations(design, '[role="alertdialog"]');
 
-    // Fork from here: a new design named <designId>-f<8 hex>, with the files from before the forked turn and no main chat.
+    // Fork from here: a new design `<fork chat id>.design`, with the files from before the forked turn and no main chat.
     await dock.getByRole('option', { name: /Fork from here/ }).click();
     const fork = await designChatPage(app, [parent, design]);
     const forkHeader = fork.getByTestId('design-header');
-    await expect(forkHeader).toHaveAttribute('data-design-id', new RegExp(`^${designId}-f[0-9a-f]{8}$`), { timeout: 30_000 });
+    await expect(forkHeader).toHaveAttribute('data-design-id', /^[A-Za-z0-9_-]+\.design$/, { timeout: 30_000 });
     const forkId = (await forkHeader.getAttribute('data-design-id'))!;
-    expect(fs.statSync(path.join(designsDir, forkId)).isDirectory()).toBe(true);
+    expect(forkId).toBe(`${await chatIdOf(app, fork)}.design`);
+    expect(forkId).not.toBe(designId);
+    expect(fs.statSync(folderOf(designsDir, forkId)).isDirectory()).toBe(true);
     expect(read(screen(forkId))).toBe(SCREEN_TABLE);
     expect(readLink(designsDir, forkId).parentSessionId).toBeNull();
     await expect(fork.getByTestId('design-header-parent')).toHaveText('No main chat');
@@ -158,7 +168,7 @@ test('in a design chat, Fork from here makes its own design from the fork point,
     await expect(current.getByTestId('design-decisions').locator('[data-decision-id="D1"]')).toContainText('Table');
     await expect(current.getByTestId('design-decisions').locator('[data-decision-id="D2"]')).toHaveCount(0);
     await expect.poll(() => read(screen(designId))).toBe(SCREEN_TABLE);
-    await expect.poll(() => read(path.join(designsDir, designId, 'decisions.md'))).not.toContain('Contact style');
+    await expect.poll(() => read(path.join(folderOf(designsDir, designId), 'decisions.md'))).not.toContain('Contact style');
 
     // The old chat is read-only behind the banner, which opens the current chat.
     await selectChatPage(app, design);

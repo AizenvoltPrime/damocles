@@ -1,6 +1,7 @@
 // The walk process's messages, shared by its hosts and the process: one JSON text a line on its stdin and stdout, or structured
 // clones over a utility process's parent port (walk-channels.ts).
 import { BATCH_COMMAND_LINE, commandLineCost } from './command-line';
+import { treeKindOf, type TreeSpec } from './tree-listing';
 import type { TimedFiles, WalkIgnore } from './walk';
 
 // Files in a batch the walk sends by count; quickOpen.files carries one such batch, so the wire's bound is this.
@@ -49,22 +50,24 @@ export interface WalkSpec {
 }
 
 /**
- * host → process. ack: the host took one of the walk's batches, which gives the walk one more. cancel: stop, and send nothing more
- * but the walk's released.
+ * host → process. tree: a checkpoint's listing (`listTree`), batched as a walk is. ack: the host took one of the walk's batches,
+ * which gives the walk one more. cancel: stop, and send nothing more but the walk's released.
  */
 export type WalkRequest =
   | ({ readonly kind: 'walk'; readonly id: number } & WalkSpec)
+  | ({ readonly kind: 'tree'; readonly id: number } & TreeSpec)
   | { readonly kind: 'ack'; readonly id: number }
   | { readonly kind: 'cancel'; readonly id: number };
 
 /**
  * process → host. files: listed files, '/'-separated paths below the root, and times: [index in files, modified time in ms] of
- * each timed one, in files' order. end: the walk is over, after its last batch; errors
+ * each timed one, in files' order, and under a tree request kinds: one `TREE_KIND_CODES` character a file. end: the walk is over,
+ * after its last batch; errors
  * names folders below the root it could not read (the walk went on), error the failure that ended it early, and reading that
  * folders it read ahead are still being read. released: a walk cancelled, or ended while reading, has no read left running.
  */
 export type WalkReply =
-  | { readonly kind: 'files'; readonly id: number; readonly files: readonly string[]; readonly times?: ReadonlyArray<readonly [number, number]> }
+  | { readonly kind: 'files'; readonly id: number; readonly files: readonly string[]; readonly times?: ReadonlyArray<readonly [number, number]>; readonly kinds?: string }
   | { readonly kind: 'end'; readonly id: number; readonly errors: readonly string[]; readonly error?: string; readonly reading?: true }
   | { readonly kind: 'released'; readonly id: number };
 
@@ -154,8 +157,10 @@ export function parseWalkReply(raw: unknown): WalkReply | undefined {
     if (!Array.isArray(files) || files.length === 0 || files.length > MAX_REPLY_FILES || !files.every((file) => isWalkedPath(file))) return undefined;
     if ((files as string[]).reduce((units, file) => units + file.length, 0) > WALK_BATCH_UNITS) return undefined;
     const times = own(value, 'times');
-    if (times === undefined) return { kind, id, files: files as string[] };
-    return isTimes(times, files.length) ? { kind, id, files: files as string[], times } : undefined;
+    if (times !== undefined && !isTimes(times, files.length)) return undefined;
+    const kinds = own(value, 'kinds');
+    if (kinds !== undefined && (typeof kinds !== 'string' || kinds.length !== files.length || [...kinds].some((code) => treeKindOf(code) === undefined))) return undefined;
+    return { kind, id, files: files as string[], ...(times !== undefined ? { times } : {}), ...(kinds !== undefined ? { kinds } : {}) };
   }
   if (kind === 'released') return { kind, id };
   if (kind !== 'end') return undefined;

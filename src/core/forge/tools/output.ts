@@ -57,10 +57,11 @@ export interface ForgeOutputHeader {
 
 /**
  * A tool's result: a header naming the server, project and account, then the server's text cleaned, its tags broken and
- * fenced by a per-call nonce the text cannot forge. Over FORGE_OUTPUT_MAX_BYTES the middle is cut; with saveFull the
- * whole framed text is kept in a temp file this process removes when it shuts down.
+ * fenced by a per-call nonce the text cannot forge. Over FORGE_OUTPUT_MAX_BYTES the middle is cut; `full` 'save' keeps the
+ * whole framed text in a temp file this process removes when it shuts down, and 'remote' (a remote chat's) and 'page' (an
+ * artifact page's) keep it nowhere.
  */
-export async function frameOutput(header: ForgeOutputHeader, body: string, saveFull: boolean): Promise<string> {
+export async function frameOutput(header: ForgeOutputHeader, body: string, full: 'save' | 'remote' | 'page'): Promise<string> {
   const fence = randomBytes(8).toString('hex');
   const framed = [
     `${header.kind} ${header.server}, project ${header.project}, as ${header.login}.`,
@@ -71,7 +72,8 @@ export async function frameOutput(header: ForgeOutputHeader, body: string, saveF
   ].join('\n');
   const truncation = truncateMiddle(framed, FORGE_OUTPUT_MAX_BYTES);
   if (!truncation.truncated) return framed;
-  if (!saveFull) return `${truncation.content}\n\n[The full output is not kept for a chat on a remote host. Ask for less, such as one section of a log.]`;
+  if (full === 'remote') return `${truncation.content}\n\n[The full output is not kept for a chat on a remote host. Ask for less, such as one section of a log.]`;
+  if (full === 'page') return `${truncation.content}\n\n[The full output is not kept for a page. Ask for less, such as one section of a log.]`;
   let where: string;
   try {
     where = `[Full output: ${await saveForgeOutputToTempFile(framed)} (read it with offset/limit)]`;

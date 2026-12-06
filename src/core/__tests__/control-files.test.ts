@@ -4,7 +4,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { controlFileBlock, controlFilePrompt, controlNames, ControlIndex, credentialExclusions, type ControlMatch } from '../control-files';
+import { controlEntries, controlFileBlock, controlFilePrompt, controlNames, ControlIndex, credentialExclusions, excepted, type ControlMatch } from '../control-files';
+import { controlFileVerdict } from '../pi-session/control-file-gate';
+import { DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME, electronUserData } from '../../shared/desktop-user-data';
+import { TOOL_READ } from '../../shared/tool-names';
 import type { ShareFolder } from '../net-shares';
 import { candidateOf, matchOverrides, overrideRules } from '../search-walk/rg-ignore';
 import { classifyControlPath, credentialPathsBelow } from '../../__mocks__/control-file-probes';
@@ -12,7 +15,7 @@ import { rememberedReads, type PathQueries } from '../canonical-path';
 import { placedReads } from '../mapped-drives';
 import { serverDirIn } from '../server-folder';
 import { initPiLoader } from '../pi-session/pi-loader';
-import { computePlanFilePath, DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, PROJECT_RELOCATIONS_PATH, SUBCALL_USAGE_LEDGER_PATH, THEMES_DIR, WORKTREES_ROOT_DIR } from '../paths';
+import { computePlanFilePath, DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, FOLDER_IDENTITIES_PATH, PROJECT_RELOCATIONS_PATH, SUBCALL_USAGE_LEDGER_PATH, THEMES_DIR, WORKTREES_ROOT_DIR } from '../paths';
 import { PI_AGENT_DIR } from '../pi-session/agent-dir';
 import { MCP_METADATA_CACHE_DIR, MCP_NPX_CACHE_PATH, MCP_OAUTH_DIR, MCP_PACKAGES_DIR } from '../pi-session/mcp/paths';
 import { getFolderRepoDir, getGitDir, getRepoDir } from '../pi-session/checkpoints/resolver';
@@ -23,6 +26,9 @@ import { CODEX_CONFIG_PATH, DAMOCLES_MCP_CONFIG_PATH, localMcpConfigPath, PI_MCP
 import { installFakePlatform } from '../../__mocks__/fake-platform';
 import { englishText } from '../../shared/localized-text';
 import type { ControlFileKind } from '../../shared/types/permissions';
+
+// This computer as a fixed table, so no classification here asks Windows for its names or shares.
+vi.mock('../mapped-drives', (importOriginal) => import('../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
 
 const windows = process.platform === 'win32';
 const HOME = os.homedir();
@@ -48,7 +54,8 @@ beforeEach(() => {
     privateData: { folder: PRIVATE_DATA, logs: path.join(PRIVATE_DATA, 'logs') },
     hostPermissionSettings: (folder) => [HOST_SETTINGS, path.join(folder, '.vscode', 'settings.json')],
     programFolders: [PROGRAMS],
-    credentialStores: [HOST_SECRETS, HOST_WORKSPACE_STATE, HOST_SECRETS_KEY],
+    credentialStores: [HOST_SECRETS, HOST_SECRETS_KEY],
+    credentialFolders: [HOST_WORKSPACE_STATE],
   });
 });
 
@@ -121,6 +128,111 @@ describe('state', () => {
     ['a legacy subagent transcript', path.join(DAMOCLES_HOME_DIR, 'pi', 'subagents', 'c-proj', 's1', 'a.jsonl')],
   ])('%s', async (_label, target) => {
     expect(await classify(target)).toMatchObject({ class: 'state' });
+  });
+});
+
+describe("each desktop build's userData, whose secrets any process of this user can decrypt", () => {
+  const config = tmp('dam-cf-config-');
+  afterAll(() => fs.rmSync(config, { recursive: true, force: true }));
+  beforeEach(() => {
+    vi.stubEnv('APPDATA', config);
+    vi.stubEnv('XDG_CONFIG_HOME', config);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  const userData = (name: string): string => electronUserData(name, { platform: process.platform, env: process.env, home: HOME });
+
+  it('is below the appData folder Electron gives main, whatever the environment of core says', async () => {
+    const appData = tmp('dam-cf-appdata-');
+    installFakePlatform({ appData });
+    for (const name of [DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME]) expect(await classify(path.join(appData, name, 'Cookies'))).toMatchObject({ class: 'credential' });
+    expect(await classify(path.join(config, DESKTOP_DEV_APP_NAME, 'Cookies'))).toBeUndefined();
+    fs.rmSync(appData, { recursive: true, force: true });
+  });
+
+  it.runIf(process.platform === 'linux')('is below ~/.config on a host with no Electron when XDG_CONFIG_HOME is relative, which the XDG spec ignores', async () => {
+    installFakePlatform({});
+    vi.stubEnv('XDG_CONFIG_HOME', 'relative-config');
+    expect(await classify(path.join(HOME, '.config', DESKTOP_DEV_APP_NAME, 'Cookies'))).toMatchObject({ class: 'credential' });
+    expect(await classify(path.join(process.cwd(), 'relative-config', DESKTOP_DEV_APP_NAME, 'Cookies'))).toBeUndefined();
+  });
+
+  it("is a credential, its logs state, for this host's own build and the other build", async () => {
+    const own = userData(DESKTOP_APP_NAME);
+    const other = userData(DESKTOP_DEV_APP_NAME);
+    installFakePlatform({ privateData: { folder: own, logs: path.join(own, 'logs') } });
+    for (const folder of [own, other]) {
+      expect(await classify(path.join(folder, 'Local Storage', 'leveldb', '000003.log'))).toMatchObject({ class: 'credential' });
+      expect(await classify(path.join(folder, 'logs', 'main.log'))).toMatchObject({ class: 'state' });
+    }
+    expect(await classify(path.join(path.dirname(other), 'notes.txt'))).toBeUndefined();
+    const verdict = await controlFileVerdict(TOOL_READ, { file_path: path.join(other, 'Local State') }, PROJECT, { mcpReadOnly: false });
+    expect(verdict).toMatchObject({ block: { kind: 'credential' } });
+    // this host's own userData is one of the two, named once
+    const entries = await controlEntries(PROJECT);
+    const owned = entries.filter((entry) => entry.path === path.resolve(own));
+    expect(owned).toEqual([{ path: path.resolve(own), class: 'credential', extent: 'folder', except: ['logs'] }]);
+    expect(['logs', 'logs/main.log', 'logs/a/b'].map((relative) => excepted(owned[0]!, relative))).toEqual([true, true, true]);
+    expect(['Local State', 'logs.old/x', '', 'logs/../Cookies'].map((relative) => excepted(owned[0]!, relative, { text: true }))).toEqual([false, false, false, false]);
+    expect(entries.filter((entry) => entry.path === path.resolve(other))).toHaveLength(1);
+  });
+
+  it('is a credential on a host with no userData of its own, and so is the crash dumps folder the desktop names', async () => {
+    const crashDumps = tmp('dam-cf-crashes-');
+    installFakePlatform({ privateData: { folder: PRIVATE_DATA, logs: path.join(PRIVATE_DATA, 'logs'), crashDumps } });
+    expect(await classify(path.join(crashDumps, 'reports', 'a.dmp'))).toMatchObject({ class: 'credential' });
+    installFakePlatform({});
+    for (const name of [DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME]) expect(await classify(path.join(userData(name), 'Cookies'))).toMatchObject({ class: 'credential' });
+    fs.rmSync(crashDumps, { recursive: true, force: true });
+  });
+});
+
+describe("VS Code's secret stores of each build's default user data, which any process of this user can decrypt", () => {
+  const config = tmp('dam-cf-vscode-config-');
+  afterAll(() => fs.rmSync(config, { recursive: true, force: true }));
+  beforeEach(() => {
+    vi.stubEnv('APPDATA', config);
+    vi.stubEnv('XDG_CONFIG_HOME', config);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  const userData = (name: string): string => electronUserData(name, { platform: process.platform, env: process.env, home: HOME });
+
+  it('are credentials on a host that is not VS Code, for the stable and the Insiders build', async () => {
+    installFakePlatform({});
+    for (const name of ['Code', 'Code - Insiders']) {
+      const folder = userData(name);
+      for (const store of [path.join(folder, 'User', 'globalStorage', 'state.vscdb'), path.join(folder, 'User', 'globalStorage', 'state.vscdb-wal'), path.join(folder, 'Local State'), path.join(folder, 'User', 'workspaceStorage', '0123abcd', 'state.vscdb')]) {
+        expect({ store, match: await classify(store) }).toMatchObject({ store, match: { class: 'credential' } });
+      }
+      expect(await classify(path.join(folder, 'User', 'globalStorage', 'other.json'))).toBeUndefined();
+    }
+  });
+
+  it('are credentials also in the app data folder VS Code takes from VSCODE_APPDATA, and on Windows from %APPDATA%, whatever folder Electron gives main', async () => {
+    const vscodeAppData = tmp('dam-cf-vscode-appdata-');
+    vi.stubEnv('VSCODE_APPDATA', vscodeAppData);
+    installFakePlatform({ appData: tmp('dam-cf-main-appdata-') });
+    const stores = (root: string): string[] => ['Code', 'Code - Insiders'].flatMap((name) => [path.join(root, name, 'User', 'globalStorage', 'state.vscdb'), path.join(root, name, 'Local State'), path.join(root, name, 'User', 'workspaceStorage', 'a', 'state.vscdb')]);
+    for (const store of [...stores(vscodeAppData), ...(windows ? stores(config) : [])]) {
+      expect({ store, match: await classify(store) }).toMatchObject({ store, match: { class: 'credential' } });
+    }
+    vi.stubEnv('VSCODE_APPDATA', 'relative-appdata');
+    expect(await classify(path.join(process.cwd(), 'relative-appdata', 'Code', 'Local State'))).toBeUndefined();
+    fs.rmSync(vscodeAppData, { recursive: true, force: true });
+  });
+
+  it("are named once beside a VS Code host's own stores of the same build, which stay where its user data lies elsewhere", async () => {
+    const own = path.join(userData('Code'), 'User', 'globalStorage', 'state.vscdb');
+    const elsewhere = path.join(tmp('dam-cf-user-data-dir-'), 'User', 'workspaceStorage');
+    installFakePlatform({ credentialStores: [own], credentialFolders: [elsewhere] });
+    const entries = await controlEntries(PROJECT);
+    expect(entries.filter((entry) => entry.path === path.resolve(own))).toHaveLength(1);
+    expect(entries.filter((entry) => entry.path === path.resolve(elsewhere))).toHaveLength(1);
+    expect(entries.filter((entry) => entry.path === path.resolve(userData('Code'), 'User', 'workspaceStorage'))).toHaveLength(1);
+    fs.rmSync(path.dirname(path.dirname(elsewhere)), { recursive: true, force: true });
   });
 });
 
@@ -355,7 +467,6 @@ describe('ordinary', () => {
     ['AGENTS.md', path.join(PROJECT, 'AGENTS.md')],
     ['pi\'s SYSTEM.md', path.join(PI_AGENT_DIR, 'SYSTEM.md')],
     ['a file in a chat worktree', path.join(WORKTREES_ROOT_DIR, 'proj-abc123', 'w1', 'src', 'a.ts')],
-    ['a design file', path.join(DAMOCLES_DESIGNS_DIR, 'd-abcd1234', 'design.md')],
     ['a sibling of the ssh folder that shares its prefix', path.join(DAMOCLES_HOME_DIR, 'sshkeys', 'a')],
     ['a sibling of the extensions folder that shares its prefix', path.join(PI_AGENT_DIR, 'extensions.bak', 'a.ts')],
     ['a sibling of the private data folder that shares its prefix', `${PRIVATE_DATA}-old${path.sep}a.json`],
@@ -615,6 +726,8 @@ describe('a hard link\'s identity', () => {
         const ino = id(p);
         return ino === undefined ? real.lstatBigint(p) : faked(real.lstatBigint(p), { dev: 7n, ino, nlink: 2n });
       },
+      // its other names lie in no folder entry
+      hardLinkNames: (p) => ({ names: [p] }),
     };
   };
   // the classifier reads a file's identity at its canonical path
@@ -636,6 +749,112 @@ describe('a hard link\'s identity', () => {
   });
 });
 
+describe('a hard link to a file in a credential folder', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const SSH_KEY = path.join(DAMOCLES_HOME_DIR, 'ssh', 'id_ed25519');
+  const TOKEN = path.join(MCP_OAUTH_DIR, 'sha256-abc', 'tokens.json');
+  const linkIn = (file: string, name: string): string => {
+    const link = path.join(PROJECT, 'links', name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.rmSync(link, { force: true });
+    fs.linkSync(file, link);
+    return link;
+  };
+
+  it('is classified by the file it shares, and a file with another name outside every credential folder is not', async () => {
+    const key = linkIn(make(SSH_KEY, 'PRIVATE KEY'), 'key-copy');
+    const token = linkIn(make(TOKEN, '{}'), 'token-copy.json');
+    expect(await classify(key)).toMatchObject({ class: 'credential', entry: path.join(DAMOCLES_HOME_DIR, 'ssh'), target: key });
+    expect(await classify(token)).toMatchObject({ class: 'credential' });
+    const pair = make(path.join(PROJECT, 'links', 'plain.txt'));
+    linkIn(pair, 'plain-copy.txt');
+    expect(await classify(pair)).toBeUndefined();
+  });
+
+  it('is decided exactly in a folder of any size and depth', async () => {
+    vi.stubEnv('APPDATA', tmp('dam-cf-appdata-'));
+    const deep = path.join(DAMOCLES_HOME_DIR, 'ssh', ...Array.from({ length: 12 }, (_, k) => `d${k}`));
+    const key = make(path.join(deep, 'key'));
+    for (let k = 0; k < 4200; k++) fs.writeFileSync(path.join(DAMOCLES_HOME_DIR, 'ssh', 'd0', `f${k}`), '');
+    const first = make(path.join(PROJECT, 'links', 'pair-a.txt'));
+    const second = linkIn(first, 'pair-b.txt');
+    const linked = linkIn(key, 'deep-key');
+    try {
+      expect(await classify(second)).toBeUndefined();
+      expect(await classify(linked)).toMatchObject({ class: 'credential', entry: path.join(DAMOCLES_HOME_DIR, 'ssh') });
+    } finally {
+      fs.rmSync(path.join(DAMOCLES_HOME_DIR, 'ssh', 'd0'), { recursive: true, force: true });
+    }
+  });
+
+  it('is classified by a name beside a credential file that starts with its name, and by a file in VS Code\'s workspace storage', async () => {
+    const lock = make(`${AUTH}.lock`);
+    try {
+      const links = [linkIn(make(`${HOST_SECRETS}-wal`), 'state-wal'), linkIn(lock, 'auth-lock'), linkIn(make(path.join(HOST_WORKSPACE_STATE, '0123abcd', 'state.vscdb')), 'workspace-state')];
+      for (const link of links) expect({ link, match: await classify(link) }).toMatchObject({ link, match: { class: 'credential', target: link } });
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  it('compares the other names a reader lists by their text, reading none of them', async () => {
+    const first = make(path.join(PROJECT, 'links', 'listed-a.txt'));
+    const second = linkIn(first, 'listed-b.txt');
+    // a reader lists names in their long, stored spelling
+    const sshName = path.join(fs.realpathSync.native(make(path.join(DAMOCLES_HOME_DIR, 'ssh', 'id_ed25519'))), '..', 'listed', 'id_rsa');
+    const projectName = path.join(PROJECT, 'links', 'nested', '.mcp.json');
+    const listed = [sshName, projectName];
+    const real = placedReads().queries;
+    const touched: string[] = [];
+    const counted = <T>(read: (p: string) => T) => (p: string): T => {
+      if (listed.some((name) => p.toLowerCase().startsWith(path.dirname(name).toLowerCase()))) touched.push(p);
+      return read(p);
+    };
+    const queries: PathQueries = { ...real, realpath: counted(real.realpath), lstat: counted(real.lstat), lstatBigint: counted(real.lstatBigint), readlink: counted(real.readlink), exists: counted(real.exists), hardLinkNames: (p) => ({ names: [p, ...listed] }) };
+    const index = (await ControlIndex.load(PROJECT, { entries: rememberedReads({ source: queries }) })).reading(queries);
+    touched.length = 0;
+    expect(index.classify(second)).toMatchObject({ class: 'credential', entry: path.join(DAMOCLES_HOME_DIR, 'ssh'), target: second });
+    expect(touched).toEqual([]);
+    const onlyProject: PathQueries = { ...queries, hardLinkNames: (p) => ({ names: [p, projectName.toUpperCase()] }) };
+    const caseless = (await ControlIndex.load(PROJECT, { entries: rememberedReads({ source: onlyProject }) })).reading(onlyProject).classify(second);
+    expect(caseless).toEqual(windows ? expect.objectContaining({ class: 'authority', kind: 'mcp', target: second }) : undefined);
+  });
+
+  it('says a file with another name counts as the credential while the folder\'s files are first read', () => {
+    const block = controlFileBlock({ class: 'credential', entry: path.join(DAMOCLES_HOME_DIR, 'ssh'), target: path.join(PROJECT, 'x'), indexing: true }, 'read');
+    expect(englishText(block.reason)).toBe('Damocles is still reading the files of a folder that holds your sign-ins, and this file has another name on its drive, so it counts as one of them until Damocles has read them all. Try again in a moment.');
+  });
+});
+
+describe.skipIf(windows)('a hard link while a credential folder\'s files are first read', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('is the folder\'s credential, marked so, for a file on its device, and nothing for a file with one name', async () => {
+    vi.stubEnv('APPDATA', tmp('dam-cf-appdata-'));
+    // a watch that never says it is ready, so the first walk of every folder waits
+    installFakePlatform({ treeWatchers: { watchTree: () => ({ ready: new Promise(() => undefined), dispose: () => undefined }) } });
+    make(path.join(DAMOCLES_HOME_DIR, 'ssh', 'id_ed25519'));
+    const pair = make(path.join(PROJECT, 'reading', 'a.txt'));
+    fs.linkSync(pair, path.join(PROJECT, 'reading', 'b.txt'));
+    expect(await classify(pair)).toMatchObject({ class: 'credential', indexing: true });
+    expect(await classify(make(path.join(PROJECT, 'reading', 'lone.txt')))).toBeUndefined();
+  });
+});
+
+describe('the artifacts and designs folders', () => {
+  const CHAT = '0190a0b1-0000-7000-8000-000000000901';
+  const entryAt = async (folder: string) => (await controlEntries(PROJECT)).find((found) => found.path === path.resolve(folder))!;
+
+  it('are state whole, leaving only the typed writers\' targets to the write rules', async () => {
+    for (const folder of [DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR]) {
+      expect(await entryAt(folder)).toEqual({ path: path.resolve(folder), class: 'state', extent: 'folder', writeRuleTools: ['Write', 'Edit', 'GenerateImage', 'ImportAsset'] });
+    }
+    for (const file of [path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'dash', 'index.html'), path.join(DAMOCLES_ARTIFACTS_DIR, CHAT, 'dash', 'assets', 'a.png'), path.join(DAMOCLES_DESIGNS_DIR, CHAT, 'design', 'screens', 'a.html')]) {
+      expect(await classify(file)).toMatchObject({ class: 'state' });
+    }
+  });
+});
+
 describe.runIf(windows)('a loopback share of a local folder (win32)', () => {
   // the gate's reads answer nothing for a network path (`onChatHosts`), so a test's never wait on a share
   type ShareLookup = (name: string) => ShareFolder;
@@ -649,6 +868,8 @@ describe.runIf(windows)('a loopback share of a local folder (win32)', () => {
       readlink: (p) => (unc(p) ? null : real.readlink(p)),
       readText: (p) => (unc(p) ? null : real.readText(p)),
       exists: (p) => !unc(p) && real.exists(p),
+      hardLinkNames: (p) => (unc(p) ? { names: [] } : real.hardLinkNames(p)),
+      hostIdentity: (host) => real.hostIdentity(host),
       dosDevice: (name) => real.dosDevice(name),
       shareFolder: shares,
     };
@@ -679,10 +900,27 @@ describe.runIf(windows)('a loopback share of a local folder (win32)', () => {
     expect(failed.classify('\\\\localhost\\docs\\notes\\auth.md')).toBeUndefined();
   });
 
-  it('leaves a share that holds no files as written, and an admin share as its drive', async () => {
-    const missing = await index(() => ({ missing: true }));
-    expect(missing.classify('\\\\localhost\\nosuch\\pi\\agent\\auth.json')).toBeUndefined();
-    expect(missing.classify(`\\\\localhost\\${AUTH[0]}$${AUTH.slice(2)}`)).toMatchObject({ class: 'credential' });
+  it('leaves a share that holds no files as written, and an admin share as the drive its share table gives', async () => {
+    const adminOnly = await index((name) => (/^[a-z]\$$/i.test(name) ? { folder: `${name[0]!.toUpperCase()}:\\` } : { missing: true }));
+    expect(adminOnly.classify('\\\\localhost\\nosuch\\pi\\agent\\auth.json')).toBeUndefined();
+    expect(adminOnly.classify(`\\\\localhost\\${AUTH[0]}$${AUTH.slice(2)}`)).toMatchObject({ class: 'credential' });
+  });
+
+  it('reads a drive\'s or a volume\'s device path with no separator after it, the raw volume, as every control file on that drive', async () => {
+    const placed = await index(() => ({ missing: true }));
+    const drive = AUTH.slice(0, 2).toUpperCase();
+    const volume = placedReads().queries.dosDevice(drive)!;
+    for (const raw of [`\\\\.\\${drive}`, `\\\\?\\${drive.toLowerCase()}`, `//./${drive}`, `\\\\.\\${drive}.`, `\\\\.\\${drive} `, `\\\\?\\GLOBALROOT${volume}`, `\\\\.\\GLOBALROOT${volume}`]) {
+      expect({ raw, match: placed.classify(raw) }).toMatchObject({ raw, match: { class: 'credential' } });
+    }
+    // a drive no control file lies on
+    expect(placed.classify('\\\\.\\Q:')).toBeUndefined();
+  });
+
+  it('reads a share on this computer\'s name under another domain, which may be another computer, as this computer\'s', async () => {
+    const placed = await index((name) => (name.toLowerCase() === 'dam' ? { folder: DAMOCLES_HOME_DIR } : { missing: true }));
+    expect(placed.classify(`\\\\${host}.elsewhere.example\\dam\\pi\\agent\\auth.json`)).toMatchObject({ class: 'credential' });
+    expect(placed.classify('\\\\elsewhere.example\\dam\\pi\\agent\\auth.json')).toBeUndefined();
   });
 });
 

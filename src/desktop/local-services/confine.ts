@@ -1,8 +1,9 @@
 import { promises as fs, type BigIntStats } from 'node:fs';
 import * as path from 'node:path';
-import { canonicalPath } from '../../core/canonical-path';
 import { errorTextOf } from '../../core/l10n';
 import { followsLocalLinksOnly, realpathOnOwnShare } from '../../core/local-links';
+import { canonicalPath, placementThroughDrives } from '../../core/canonical-path';
+import { placedReads } from '../../core/mapped-drives';
 import { folderKey } from '../../core/workspace-folders/folder-key';
 import { isInsideRealRoot, linkRootOf } from '../../core/workspace-folders/real-root';
 import type { HostLinkRefusal, LinkRefusal, LinkRoot, LinkRule } from '../../platform/file-confinement';
@@ -212,22 +213,22 @@ export async function confineEntry(project: Project, relativePath: string, rule:
 }
 
 /**
- * A path inside some open root, for a target that may not exist yet (Save As): its canonical path must lie under one. The
- * deepest root holding it wins, so a chat worktree inside a project folder names its own files.
+ * A path inside some open root, for a target that may not exist yet (Save As): its canonical path must lie under one, each
+ * root placed as the target is (a share of this computer as the folder it holds, a mapped or subst drive letter followed to the
+ * folder it opens). The deepest root holding it wins, so a chat worktree inside a project folder names its own files.
  */
 export async function projectOfPath(projects: readonly Project[], target: string): Promise<{ project: Project; relativePath: string; path: string } | undefined> {
   if (!path.isAbsolute(target)) return undefined;
-  const canonical = canonicalPath(target);
+  const reads = placedReads();
+  const canonical = await reads.settle((queries) => canonicalPath(target, queries, placementThroughDrives));
   let found: { project: Project; relativePath: string; path: string; depth: number } | undefined;
   for (const project of projects) {
-    let realRoot: string;
-    try {
-      realRoot = await realRootOf(project);
-    } catch (err) {
-      if (isMissing(err)) continue;
-      throw err;
-    }
-    if (!isInsideRealRoot(realRoot, canonical) || folderKey(realRoot) === folderKey(canonical)) continue;
+    // a root that is not there names no file
+    const realRoot = await reads.settle((queries) => {
+      const placed = canonicalPath(project.fsPath, queries, placementThroughDrives);
+      return queries.lstat(placed)?.isDirectory() === true ? placed : undefined;
+    });
+    if (realRoot === undefined || !isInsideRealRoot(realRoot, canonical) || folderKey(realRoot) === folderKey(canonical)) continue;
     const relativePath = path.relative(realRoot, canonical).split(path.sep).join('/');
     if (!isRelativeFilePath(relativePath)) continue;
     const depth = realRoot.length;

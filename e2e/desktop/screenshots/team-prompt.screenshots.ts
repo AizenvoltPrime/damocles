@@ -80,7 +80,7 @@ test('edit prompt options', async ({ home, launch }, testInfo) => {
     await chatInput(tab).press('Enter');
 
     const prompt = tab.getByTestId('permission-card');
-    await expect(prompt.getByRole('option', { name: 'Yes, and accept all edits this session' })).toBeVisible();
+    await expect(prompt.getByRole('option', { name: 'Yes, and accept all edits in this chat' })).toBeVisible();
     for (const theme of THEMES) {
       await showTheme(app, tab, theme);
       await settled(tab);

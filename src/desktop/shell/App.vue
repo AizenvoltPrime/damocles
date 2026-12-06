@@ -89,7 +89,8 @@ const stops: Array<() => void> = [];
 let stopBounds: (() => void) | undefined;
 
 // F6 landed on a part: the sidebar's current row, the active terminal, or the active editor tab's own focus target (its
-// editor, a browser tab's address field, a preview's page view), else that tab in the strip.
+// editor, a browser tab's address field, a preview's or an artifact's page view, an open access ask's Deny), else that tab
+// in the strip.
 function focusPart(part: ShellFocusPart): void {
   if (part === 'keepChanges') {
     keepBanner.value?.focus();
@@ -106,7 +107,7 @@ function focusPart(part: ShellFocusPart): void {
   }
   const active = editor.activeTab.value;
   if (part !== 'editor' || !active) return;
-  if (active.htmlPreview || active.designPreview) {
+  if (active.htmlPreview || active.designPreview || (active.artifact && !active.artifact.accessAsk)) {
     void enterPage(props.api, active.id).then((entered) => {
       if (!entered) editorTabElement(active.id)?.focus();
     });

@@ -1,7 +1,10 @@
 // Design renders for core (PD-14, PD-41, docs/invariants.md "Design mode" D85): main queues and bounds the runs; each is one
 // offscreen window of the design renderer process with an origin of its own, as contained as a preview view.
 import { randomBytes } from 'node:crypto';
+import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserWindow } from 'electron';
+import { ARTIFACT_CHECK_PAGE_MS, ARTIFACT_CHECK_SETTLE_MS, AXE_RULE_TAGS, KEPT_AXE_IMPACTS, MAX_AXE_HELP_CHARS, MAX_AXE_SELECTOR_CHARS, MAX_AXE_SELECTORS, MAX_AXE_VIOLATIONS, type ArtifactRender, type ArtifactRenderRequest as ArtifactFrameRequest } from '../../../shared/artifact-check';
 import {
   DEFAULT_RENDER_MEDIA,
   imageSize,
@@ -28,11 +31,16 @@ import {
 import { DESIGN_NAME } from '../../../shared/design-paths';
 import { visibleLines, visibleText } from '../../../shared/visible-text';
 import { MAX_IMAGE_BASE64_LENGTH } from '../../../shared/types/content';
+import { MAX_ARTIFACT_THUMBNAIL_HEIGHT, MAX_ARTIFACT_THUMBNAIL_WIDTH } from '../../../shared/types/artifacts';
 import { describeJourneyTarget, MAX_JOURNEY_OUTLINE_CHARS, parseJourneySteps } from '../../../shared/design-journey';
 import type { DesignCapture, DesignJourneyRun, DesignOverflowingElement, DesignProbeElement, DesignProbeResult, DesignProbeWidth, DesignRender, DesignRenderFrame, DesignRenderMedia, DesignRenderRequest, JourneyStep } from '../../../shared/types/design';
-import { DESIGN_SCHEME } from '../protocol';
+import { ARTIFACT_CHECK_SWITCH } from '../../preload/artifact-page-channels';
+import { keptConsoleError, missingAssetLine } from '../artifacts/artifact-console';
+import { ARTIFACT_PARTITION, type ArtifactViewTarget } from '../artifacts/artifact-session';
+import { ARTIFACT_SCHEME, DESIGN_SCHEME } from '../protocol';
 import { registerLockedContents } from '../security';
 import { runJourney, untilAborted, type JourneyCdpMethod } from './design-journey';
+import type { PageKind } from './design-renderer-protocol';
 import { DESIGN_PARTITION, type DesignViewTarget } from './design-session';
 
 export const MAX_CONCURRENT_RUNS = 2;
@@ -43,6 +51,8 @@ export const MAX_PROBE_OUTPUT_CHARS: number = 64 * 1024;
 const MAX_ATTRIBUTE_CHARS = 120;
 // a world of the runner's own, apart from Electron's (999) and the preview's (1001)
 const RUNNER_WORLD_ID = 1002;
+// the accessibility scan's own world, so nothing the page or the runner evaluates shares its globals or its result
+const AXE_WORLD_ID = 1003;
 
 /** The CDP methods a run sends: a journey's, and the media emulation every run pins. */
 export type RunnerCdpMethod = JourneyCdpMethod | 'Emulation.setEmulatedMedia';
@@ -66,8 +76,12 @@ export interface RunnerPage {
   evaluate(code: string): Promise<unknown>;
   /** An image of the clip, `scale` device px per CSS px; a PNG of the top left unless `options` says otherwise. */
   screenshot(width: number, height: number, scale: number, options?: ShotOptions): Promise<Uint8Array>;
+  /** The page printed by Chromium (webContents.printToPDF) with its print styles and backgrounds. */
+  pdf(): Promise<Uint8Array>;
   /** A CDP command on the page's own webContents, through its debugger; the answer is the page's. */
   cdp(method: RunnerCdpMethod, params: Record<string, unknown>): Promise<unknown>;
+  /** axe-core's serious and critical violations of the page, scanned in an isolated world of their own (AXE_SCAN). */
+  axe(): Promise<unknown>;
   close(): void;
 }
 
@@ -79,10 +93,15 @@ export interface RunnerPageEvents {
 
 export interface DesignRunnerDeps {
   // a page in the design renderer process (design-renderer-host.ts), whose session holds the preview's containment
-  readonly openPage: (origin: string, width: number, events: RunnerPageEvents) => RunnerPage;
+  // `state`: an artifact check's saved state snapshot, `[key, json][]`, which its check-mode preload reads; required, so no
+  // wrapper can drop it
+  readonly openPage: (origin: string, width: number, events: RunnerPageEvents, kind: PageKind, state: readonly (readonly [string, string])[] | undefined) => RunnerPage;
   readonly log: (line: string) => void;
+  // every run's bound, an artifact check's included
   readonly timeoutMs?: number;
   readonly stableMs?: number;
+  // an artifact check's wait after the load, ARTIFACT_CHECK_SETTLE_MS unless set
+  readonly checkSettleMs?: number;
 }
 
 export interface CaptureRequest {
@@ -104,6 +123,75 @@ export interface JourneyRequest {
 export interface RenderRequest extends DesignRenderRequest {
   readonly relPath: string;
 }
+
+/** An artifact page rendered for an export: at `width` CSS px with `css` (the window's page sheet) and `media` pinned. */
+export interface ArtifactRenderRequest {
+  readonly width: number;
+  readonly css: string;
+  readonly media: DesignRenderMedia;
+}
+
+/** A PNG of an artifact page: `cssHeight` of its `contentHeight` CSS px, `leftOut` the height below the image. */
+export interface ArtifactImage {
+  readonly png: Uint8Array;
+  readonly cssWidth: number;
+  readonly cssHeight: number;
+  readonly contentHeight: number;
+  readonly leftOut: number;
+}
+
+/** An artifact page checked with `css` (the window's page sheet) and `media` pinned, its check-mode preload reading `state`, `[key, json][]`. */
+export interface ArtifactCheckRequest {
+  readonly css: string;
+  readonly media: DesignRenderMedia;
+  readonly state: readonly (readonly [string, string])[];
+}
+
+/**
+ * What a check collected, all hostile until main's parse (artifact-check-parse.ts): the page's console errors, uncaught
+ * exceptions and scheme 404s; then, unless it timed out, the thumbnail's 480 × 300 PNG frame and the scan's answer, absent
+ * when the scan failed.
+ */
+export interface ArtifactCheckRun {
+  readonly lines: readonly string[];
+  readonly violations?: unknown;
+  readonly frame?: Uint8Array;
+  readonly timedOut?: true;
+}
+
+/** An artifact page rendered for the model: `css` (the window's page sheet) with the request's media and encoding, its check-mode preload reading `state`. */
+export interface ArtifactFrameRenderRequest extends ArtifactFrameRequest {
+  readonly css: string;
+  readonly state: readonly (readonly [string, string])[];
+}
+
+/** What a run loads: a design's file, or an artifact's page through its host chat. */
+export type RunTarget = { readonly kind: 'design'; readonly target: DesignViewTarget } | { readonly kind: 'artifact'; readonly target: ArtifactViewTarget };
+
+const ARTIFACT_PAGE = 'index.html';
+
+// Runs in AXE_WORLD_ID after axe-core's source: the page's scripts cannot reach this world's axe, its options or its answer.
+// The answer is bounded here and parsed as hostile in main.
+const AXE_SCAN = `(async () => {
+  const kept = ${JSON.stringify(KEPT_AXE_IMPACTS)};
+  const result = await axe.run(document, { runOnly: { type: 'tag', values: ${JSON.stringify(AXE_RULE_TAGS)} }, resultTypes: ['violations'], iframes: false, elementRef: false });
+  return result.violations.filter((rule) => kept.includes(rule.impact)).slice(0, ${4 * MAX_AXE_VIOLATIONS}).map((rule) => ({
+    id: String(rule.id).slice(0, 65),
+    impact: rule.impact,
+    help: String(rule.help).slice(0, ${2 * MAX_AXE_HELP_CHARS}),
+    selectors: rule.nodes.slice(0, ${MAX_AXE_SELECTORS}).map((node) => [node.target].flat(Infinity).map(String).join(' ').slice(0, ${2 * MAX_AXE_SELECTOR_CHARS})),
+  }));
+})()`;
+// The thumbnail's frame: the top of the check's window at a desktop width, scaled to the largest thumbnail core stores.
+const THUMBNAIL_FRAME_WIDTH = 1280;
+const THUMBNAIL_FRAME = {
+  width: THUMBNAIL_FRAME_WIDTH,
+  height: (THUMBNAIL_FRAME_WIDTH * MAX_ARTIFACT_THUMBNAIL_HEIGHT) / MAX_ARTIFACT_THUMBNAIL_WIDTH,
+  scale: MAX_ARTIFACT_THUMBNAIL_WIDTH / THUMBNAIL_FRAME_WIDTH,
+} as const;
+
+/** A run that passed its time bound; an artifact check answers what it collected instead of failing. */
+class RunTimedOut extends Error {}
 
 export interface ProbeRequest {
   readonly relPath: string;
@@ -360,7 +448,9 @@ export class DesignRunner {
   private readonly deps: DesignRunnerDeps;
   private running = 0;
   private readonly waiting: Array<{ readonly start: () => void; readonly authority: string }> = [];
-  private readonly tokens = new Map<string, DesignViewTarget>();
+  private readonly tokens = new Map<string, RunTarget>();
+  // a running artifact page's console sink by its token, which its scheme 404s reach too
+  private readonly sinks = new Map<string, (text: string) => void>();
   private readonly runs = new Set<Run>();
 
   constructor(deps: DesignRunnerDeps) {
@@ -369,7 +459,90 @@ export class DesignRunner {
 
   /** The design a running page's token names, for the design scheme's handler. */
   targetOf(token: string): DesignViewTarget | undefined {
-    return this.tokens.get(token);
+    const run = this.tokens.get(token);
+    return run?.kind === 'design' ? run.target : undefined;
+  }
+
+  /** The artifact a running page's token names, for the artifact scheme's handler. */
+  artifactTargetOf(token: string): ArtifactViewTarget | undefined {
+    const run = this.tokens.get(token);
+    return run?.kind === 'artifact' ? run.target : undefined;
+  }
+
+  /** An artifact page as Chromium prints it, once its fonts, images and animations settled. */
+  async artifactPdf(target: ArtifactViewTarget, request: ArtifactRenderRequest, signal: AbortSignal): Promise<Uint8Array> {
+    const { width } = request;
+    if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
+    return this.run({ kind: 'artifact', target }, ARTIFACT_PAGE, width, signal, async (page, abort) => {
+      await untilAborted(page.insertCss(request.css), abort);
+      await this.settle(page, abort);
+      return untilAborted(page.pdf(), abort);
+    }, undefined, request.media);
+  }
+
+  /** A PNG of an artifact page at W CSS px and scale 1, as tall as its content up to MAX_RENDER_HEIGHT; `leftOut` names the rest. */
+  async artifactPng(target: ArtifactViewTarget, request: ArtifactRenderRequest, signal: AbortSignal): Promise<ArtifactImage> {
+    const { width } = request;
+    if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
+    return this.run({ kind: 'artifact', target }, ARTIFACT_PAGE, width, signal, async (page, abort) => {
+      await untilAborted(page.insertCss(request.css), abort);
+      const { windowHeight, contentHeight } = await this.fit(page, width, abort);
+      const cssHeight = Math.max(1, Math.min(windowHeight, contentHeight));
+      const png = await untilAborted(page.screenshot(width, cssHeight, 1), abort);
+      return { png, cssWidth: width, cssHeight, contentHeight, leftOut: Math.max(0, contentHeight - cssHeight) };
+    }, undefined, request.media);
+  }
+
+  /** An artifact scheme request of a running page answered 404: its run collects the missing asset's line. */
+  missingAsset(url: URL): void {
+    this.sinks.get(url.host)?.(missingAssetLine(url));
+  }
+
+  /**
+   * An artifact page's end-of-turn check: loaded at THUMBNAIL_FRAME's width with its saved state's snapshot, left to settle
+   * ARTIFACT_CHECK_SETTLE_MS, then the thumbnail's frame and the scan. Past ARTIFACT_CHECK_PAGE_MS from its slot it answers the
+   * errors it collected until then, timed out.
+   */
+  async artifactCheck(target: ArtifactViewTarget, request: ArtifactCheckRequest, signal: AbortSignal): Promise<ArtifactCheckRun> {
+    const lines: string[] = [];
+    const collect = (text: string): void => {
+      if (lines.length < MAX_CONSOLE_ERRORS && keptConsoleError(text)) lines.push(text);
+    };
+    try {
+      return await this.run({ kind: 'artifact', target }, ARTIFACT_PAGE, THUMBNAIL_FRAME.width, signal, async (page, abort) => {
+        await untilAborted(page.insertCss(request.css), abort);
+        await untilAborted(delay(this.deps.checkSettleMs ?? ARTIFACT_CHECK_SETTLE_MS, undefined, { signal: abort }), abort);
+        const frame = await untilAborted(page.screenshot(THUMBNAIL_FRAME.width, THUMBNAIL_FRAME.height, THUMBNAIL_FRAME.scale), abort);
+        let violations: unknown;
+        try {
+          violations = await untilAborted(page.axe(), abort);
+        } catch (err) {
+          if (abort.aborted) throw err;
+          // the page's DOM can break the scan; its errors still count. The message may quote the page, so only the name is logged.
+          this.deps.log(`[artifacts] the accessibility scan of artifact ${target.artifactId} failed (${err instanceof Error ? err.name : typeof err})`);
+          return { lines: [...lines], frame };
+        }
+        return { lines: [...lines], violations, frame };
+      }, collect, request.media, { timeoutMs: ARTIFACT_CHECK_PAGE_MS, state: request.state });
+    } catch (err) {
+      if (err instanceof RunTimedOut) return { lines: [...lines], timedOut: true };
+      throw err;
+    }
+  }
+
+  /** A model-facing JPEG of an artifact page's top frame, W × min(RENDER_FRAME_HEIGHT, content) CSS px, fit and settled as `render`'s. */
+  async artifactFrame(target: ArtifactViewTarget, request: ArtifactFrameRenderRequest, signal: AbortSignal): Promise<ArtifactRender> {
+    const { width } = request;
+    if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
+    return this.run({ kind: 'artifact', target }, ARTIFACT_PAGE, width, signal, async (page, abort) => {
+      await untilAborted(page.insertCss(request.css), abort);
+      const { windowHeight, contentHeight } = await this.fit(page, width, abort);
+      const clip: Clip = { x: 0, y: 0, width, height: Math.max(1, Math.min(RENDER_FRAME_HEIGHT, windowHeight, contentHeight)) };
+      await this.stable(page, clip, abort);
+      const { frames } = await this.encode(page, [clip], { format: 'jpeg', quality: request.quality, maxSide: request.maxSide, maxBytes: request.maxBytes }, abort);
+      const frame = frames[0]!;
+      return { image: frame.image, cssWidth: frame.cssWidth, cssHeight: frame.cssHeight, contentHeight };
+    }, undefined, request.media, { state: request.state });
   }
 
   /** Runs and queued runs, for tests. */
@@ -382,7 +555,7 @@ export class DesignRunner {
     const { width } = request;
     if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a design width');
     const sheet = runSheet(request.state);
-    return this.run(target, request.relPath, width, signal, async (page, abort) => {
+    return this.run({ kind: 'design', target }, request.relPath, width, signal, async (page, abort) => {
       await untilAborted(page.insertCss(sheet), abort);
       const { windowHeight, contentHeight } = await this.fit(page, width, abort);
       // a page of fixed-position content alone measures 0 high, and a frame is at least 1 px
@@ -418,9 +591,7 @@ export class DesignRunner {
     }
     const sheet = runSheet(request.state);
     const format = request.format === 'jpeg' ? 'jpeg' : 'png';
-    const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
-    const maxBytes = Math.min(request.maxBytes ?? Infinity, Math.floor(MAX_IMAGE_BASE64_LENGTH / 4) * 3);
-    return this.run(target, request.relPath, width, signal, async (page, abort) => {
+    return this.run({ kind: 'design', target }, request.relPath, width, signal, async (page, abort) => {
       await untilAborted(page.insertCss(sheet), abort);
       const { windowHeight } = await this.fit(page, width, abort);
       if (steps) {
@@ -437,22 +608,7 @@ export class DesignRunner {
       const frames = framesOf(clip);
       const covered = frames.at(-1)!.y + frames.at(-1)!.height - clip.y;
       const moving = !(await this.stable(page, { ...clip, height: covered }, abort));
-      const tallest = Math.max(...frames.map((frame) => frame.height));
-      let scale = renderScale(clip.width, tallest, MAX_RENDER_SCALE, request.maxSide);
-      const shoot = (frame: Clip, at: number): Promise<Uint8Array> => untilAborted(page.screenshot(frame.width, frame.height, at, { x: frame.x, y: frame.y, format, ...(format === 'jpeg' ? { quality: request.quality } : {}) }), abort);
-      let images = await Promise.all(frames.map((frame) => shoot(frame, scale)));
-      // a busy page can make an image too large for the model's limit, so the frames are taken again smaller
-      for (let retry = 0; retry < MAX_SHRINKS && images.some((image) => image.byteLength > maxBytes); retry++) {
-        scale = Math.floor(scale * 700) / 1000;
-        images = await Promise.all(frames.map((frame) => shoot(frame, scale)));
-      }
-      if (images.some((image) => image.byteLength > maxBytes)) throw new Error(`The capture stays over ${maxBytes} bytes, too large for one image`);
-      const rendered: DesignRenderFrame[] = images.map((image, index) => {
-        const size = imageSize(image, mimeType);
-        if (Math.max(size.width, size.height) > request.maxSide) throw new Error(`The capture is ${size.width} × ${size.height} px, over ${request.maxSide} px`);
-        const frame = frames[index]!;
-        return { image, mimeType, cssWidth: Math.max(1, Math.round(frame.width)), cssHeight: Math.max(1, Math.round(frame.height)), top: Math.round(frame.y) };
-      });
+      const { frames: rendered, scale } = await this.encode(page, frames, { format, quality: request.quality, maxSide: request.maxSide, maxBytes: request.maxBytes }, abort);
       return { frames: rendered, contentHeight, scale, moving, ...(box ? { boxBottom: Math.round(box.bottom) } : {}) };
     }, undefined, request.media);
   }
@@ -464,7 +620,7 @@ export class DesignRunner {
     if (widths.length === 0 || widths.length > MAX_PROBE_WIDTHS || !widths.every(valid) || (request.sweepTo !== undefined && !valid(request.sweepTo))) throw new Error('Not design widths');
     const sheet = runSheet(request.state);
     const consoleErrors: string[] = [];
-    return this.run(target, request.relPath, widths[0]!, signal, async (page, abort) => {
+    return this.run({ kind: 'design', target }, request.relPath, widths[0]!, signal, async (page, abort) => {
       await untilAborted(page.insertCss(sheet), abort);
       const measured: DesignProbeWidth[] = [];
       for (const width of widths) {
@@ -500,7 +656,7 @@ export class DesignRunner {
     const consoleErrors: string[] = [];
     const results: DesignJourneyRun['widths'][number][] = [];
     for (const width of widths) {
-      results.push(await this.run(target, request.relPath, width, signal, async (page, abort) => {
+      results.push(await this.run({ kind: 'design', target }, request.relPath, width, signal, async (page, abort) => {
         await untilAborted(page.insertCss(sheet), abort);
         await untilAborted(page.resize(width, RENDER_FRAME_HEIGHT), abort);
         await this.settle(page, abort);
@@ -531,6 +687,30 @@ export class DesignRunner {
     const windowHeight = runHeight(first.height);
     await untilAborted(page.resize(width, windowHeight), abort);
     return { windowHeight, contentHeight: parseMeasure(await untilAborted(page.evaluate(MEASURE), abort)).height };
+  }
+
+  // The frames at the largest scale within `maxSide`, taken again smaller while one is over `maxBytes` or one image block.
+  private async encode(page: RunnerPage, frames: readonly Clip[], encoding: { readonly format: 'png' | 'jpeg'; readonly quality: number; readonly maxSide: number; readonly maxBytes: number | undefined }, abort: AbortSignal): Promise<{ readonly frames: DesignRenderFrame[]; readonly scale: number }> {
+    const { format } = encoding;
+    const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const maxBytes = Math.min(encoding.maxBytes ?? Infinity, Math.floor(MAX_IMAGE_BASE64_LENGTH / 4) * 3);
+    const tallest = Math.max(...frames.map((frame) => frame.height));
+    let scale = renderScale(frames[0]!.width, tallest, MAX_RENDER_SCALE, encoding.maxSide);
+    const shoot = (frame: Clip, at: number): Promise<Uint8Array> => untilAborted(page.screenshot(frame.width, frame.height, at, { x: frame.x, y: frame.y, format, ...(format === 'jpeg' ? { quality: encoding.quality } : {}) }), abort);
+    let images = await Promise.all(frames.map((frame) => shoot(frame, scale)));
+    // a busy page can make an image too large for the model's limit, so the frames are taken again smaller
+    for (let retry = 0; retry < MAX_SHRINKS && images.some((image) => image.byteLength > maxBytes); retry++) {
+      scale = Math.floor(scale * 700) / 1000;
+      images = await Promise.all(frames.map((frame) => shoot(frame, scale)));
+    }
+    if (images.some((image) => image.byteLength > maxBytes)) throw new Error(`The capture stays over ${maxBytes} bytes, too large for one image`);
+    const rendered = images.map((image, index): DesignRenderFrame => {
+      const size = imageSize(image, mimeType);
+      if (Math.max(size.width, size.height) > encoding.maxSide) throw new Error(`The capture is ${size.width} × ${size.height} px, over ${encoding.maxSide} px`);
+      const frame = frames[index]!;
+      return { image, mimeType, cssWidth: Math.max(1, Math.round(frame.width)), cssHeight: Math.max(1, Math.round(frame.height)), top: Math.round(frame.y) };
+    });
+    return { frames: rendered, scale };
   }
 
   // Fonts, images and Web Animations, within SETTLE_TIMEOUT_MS (the script's own bound); a page that holds its renderer longer
@@ -564,13 +744,15 @@ export class DesignRunner {
   }
 
   private async run<T>(
-    target: DesignViewTarget,
+    loads: RunTarget,
     relPath: string,
     width: number,
     signal: AbortSignal,
     body: (page: RunnerPage, abort: AbortSignal) => Promise<T>,
     consoleError: (text: string) => void = () => undefined,
     media: DesignRenderMedia = DEFAULT_RENDER_MEDIA,
+    // timeoutMs: the run's bound from its slot, which fails it with RunTimedOut; state: an artifact check's saved state snapshot
+    options: { readonly timeoutMs?: number; readonly state?: readonly (readonly [string, string])[] } = {},
   ): Promise<T> {
     const run: Run = { controller: new AbortController(), page: undefined };
     const abort = run.controller.signal;
@@ -582,25 +764,31 @@ export class DesignRunner {
     let token: string | undefined;
     let started = false;
     try {
-      await this.slot(abort, target.authority);
+      await this.slot(abort, loads.target.authority);
       started = true;
-      timer = setTimeout(() => run.controller.abort(new Error(`The design render took longer than ${Math.round((this.deps.timeoutMs ?? RUN_TIMEOUT_MS) / 1000)} s`)), this.deps.timeoutMs ?? RUN_TIMEOUT_MS);
+      const timeoutMs = this.deps.timeoutMs ?? options.timeoutMs ?? RUN_TIMEOUT_MS;
+      timer = setTimeout(() => run.controller.abort(new RunTimedOut(`The design render took longer than ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
       token = randomBytes(16).toString('hex');
-      const origin = `${DESIGN_SCHEME}://${token}`;
-      this.tokens.set(token, target);
+      const origin = `${loads.kind === 'artifact' ? ARTIFACT_SCHEME : DESIGN_SCHEME}://${token}`;
+      this.tokens.set(token, loads);
+      if (loads.kind === 'artifact') this.sinks.set(token, consoleError);
       run.page = this.deps.openPage(origin, width, {
         consoleError,
         gone: (reason) => run.controller.abort(new Error(`The design's page ended: ${reason}`)),
-      });
-      // pinned before the load, so the page's first script and style already see it, never the system's or the app's theme
-      await untilAborted(run.page.cdp('Emulation.setEmulatedMedia', { media: 'screen', features: mediaFeatures(media) }), abort);
+      }, loads.kind, options.state);
+      // pinned before the load, so the page's first script and style already see it, never the system's or the app's theme;
+      // an artifact keeps no media type override, so its PDF prints with the page's print styles
+      await untilAborted(run.page.cdp('Emulation.setEmulatedMedia', { media: loads.kind === 'artifact' ? '' : 'screen', features: mediaFeatures(media) }), abort);
       await untilAborted(run.page.load(`${origin}/${relPath.split('/').map(encodeURIComponent).join('/')}`), abort);
       return await untilAborted(body(run.page, abort), abort);
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       run.page?.close();
-      if (token !== undefined) this.tokens.delete(token);
+      if (token !== undefined) {
+        this.tokens.delete(token);
+        this.sinks.delete(token);
+      }
       this.runs.delete(run);
       if (started) this.release();
     }
@@ -642,9 +830,11 @@ export class DesignRunner {
 /**
  * A page of the design renderer process: a hidden offscreen window on its design-preview partition, built exactly as a preview
  * view (design-previews.ts buildView) is, at device scale 1; a capture is CDP `Page.captureScreenshot` with the clip's scale
- * (docs/invariants.md "Design mode" D85 records why).
+ * (docs/invariants.md "Design mode" D85 records why). An artifact page is on the artifact-preview partition with the artifact
+ * preload in check mode, whose `window.damocles` starts from the run's saved state snapshot (installCheckStateSnapshot) and
+ * keeps every write in the page's memory.
  */
-export function openOffscreenPage(origin: string, width: number, events: RunnerPageEvents): RunnerPage {
+export function openOffscreenPage(origin: string, width: number, events: RunnerPageEvents, kind: PageKind): RunnerPage {
   const window = new BrowserWindow({
     show: false,
     width,
@@ -653,7 +843,8 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
     skipTaskbar: true,
     focusable: false,
     webPreferences: {
-      partition: DESIGN_PARTITION,
+      partition: kind === 'artifact' ? ARTIFACT_PARTITION : DESIGN_PARTITION,
+      ...(kind === 'artifact' ? { preload: path.join(__dirname, 'preload-artifact.js'), additionalArguments: [ARTIFACT_CHECK_SWITCH] } : {}),
       offscreen: { deviceScaleFactor: 1 },
       sandbox: true,
       contextIsolation: true,
@@ -708,11 +899,14 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
       if (typeof shot.data !== 'string') throw new Error('The capture returned no image');
       return Buffer.from(shot.data, 'base64');
     },
+    pdf: () => contents.printToPDF({ printBackground: true, preferCSSPageSize: true }),
     cdp: async (method, params) => {
       await commit();
       if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
       return contents.debugger.sendCommand(method, params);
     },
+    // one script, so no navigation can come between axe's source and the scan
+    axe: async () => contents.executeJavaScriptInIsolatedWorld(AXE_WORLD_ID, [{ code: `${(await import('axe-core')).default.source}\n;${AXE_SCAN}` }]),
     close: () => {
       if (!window.isDestroyed()) window.destroy();
     },

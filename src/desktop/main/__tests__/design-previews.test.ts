@@ -8,7 +8,8 @@ vi.mock('electron', async () => (await import('./fake-views-electron')).fakeView
 
 import { nativeImage } from 'electron';
 import { MAX_DESIGN_TABS } from '../../preload/shell-channels';
-import { DesignPreviews, markupPngForModel, MAX_FREEZE_ELEMENTS, MAX_LIVE_DESIGN_VIEWS, parseFreezeOutput, restoredHistory, savedHistory, type DesignChat, type DesignPreviewsDeps, type DesignSupport } from '../design/design-previews';
+import { MAX_LIVE_PAGE_VIEWS } from '../page-views';
+import { DesignPreviews, markupPngForModel, MAX_FREEZE_ELEMENTS, parseFreezeOutput, restoredHistory, savedHistory, type DesignChat, type DesignPreviewsDeps, type DesignSupport } from '../design/design-previews';
 import { EMPTY_CAPTURE, fakeWindow, type FakeContents, type FakeView } from './fake-views-electron';
 import { contactsPage, type FakeJourneyPage } from './fake-journey-page';
 import type { JourneyStep } from '../../../shared/types/design';
@@ -188,13 +189,13 @@ describe('design preview views (PD-7)', () => {
 
   it('keeps at most four live views and rebuilds the least recently shown one when it shows again (PD-31)', async () => {
     const tabs: string[] = [];
-    for (let index = 1; index <= MAX_LIVE_DESIGN_VIEWS + 1; index++) tabs.push((await shown(h, `screens/S${index}.html`)).tabId);
-    expect(views(h)).toHaveLength(MAX_LIVE_DESIGN_VIEWS);
+    for (let index = 1; index <= MAX_LIVE_PAGE_VIEWS + 1; index++) tabs.push((await shown(h, `screens/S${index}.html`)).tabId);
+    expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
     expect(views(h).some((view) => view.webContents.getURL().endsWith('S1.html'))).toBe(false);
     h.deps.editor.activateBrowserTab(tabs[0]!);
     h.previews.setBounds(frame(tabs[0]!));
     await flush();
-    expect(views(h)).toHaveLength(MAX_LIVE_DESIGN_VIEWS);
+    expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
     expect(views(h).some((view) => view.webContents.getURL().endsWith('S1.html'))).toBe(true);
     // S2 was shown least recently of the others
     expect(views(h).some((view) => view.webContents.getURL().endsWith('S2.html'))).toBe(false);
@@ -692,6 +693,21 @@ describe('links between screens', () => {
     expect(rebuilt.navigationHistory.restore).toHaveBeenCalledWith({ entries: [{ url: `${after}/screens/S1.html`, title: '' }, { url: `${after}/screens/S2.html?step=2`, title: '' }], index: 1 });
     expect(rebuilt.loadURL).not.toHaveBeenCalled();
     expect(published(h).designPreview).toMatchObject({ relPath: 'screens/S2.html', canGoBack: true });
+  });
+
+  it('fails a view whose page closed itself, touching nothing of it after, and builds it again at its next activation', async () => {
+    const { tabId, contents } = await shown(h, 'screens/S1.html');
+    contents.isDestroyed = () => true;
+    contents.emit('destroyed');
+    expect(views(h)).toHaveLength(0);
+    expect(published(h).designPreview).toMatchObject({ status: 'failed', canGoBack: false });
+    h.previews.setBounds(frame(tabId));
+    expect(h.previews.focused()).toBe(false);
+    expect(contents.close).not.toHaveBeenCalled();
+    h.previews.activeChanged(tabId);
+    await flush();
+    expect(views(h)).toHaveLength(1);
+    expect(views(h)[0]!.webContents).not.toBe(contents);
   });
 
   it('keeps only entries of the view\'s own origin by path, and no history of a single page', () => {

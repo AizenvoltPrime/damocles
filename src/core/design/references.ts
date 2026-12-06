@@ -9,9 +9,8 @@ import type { UserContentBlock } from '../../shared/types/content';
 import type { DesignReferenceNote, MapReferenceDetails, ReferenceRow, ReferenceRowStatus } from '../../shared/types/design';
 import { TWEAK_TOKEN_NAME } from '../../shared/design-tweaks';
 import { DAMOCLES_DESIGN_REFERENCES_ENTRY } from '../pi-session/session-store/constants';
-import { readDesignFile } from './design-file-read';
+import { readFolderFile, writeJsonAtomic, writeTextAtomic } from '../page-folders';
 import { REFERENCES_DIR } from './design-paths';
-import { writeJsonAtomic, writeTextAtomic } from './design-state';
 import type { DesignInventory } from './inventory';
 
 /** At most this many images of one message are saved, R1 to R<MAX_REFERENCES> per design, each at most MAX_REFERENCE_BYTES. */
@@ -21,7 +20,7 @@ export const MAX_REFERENCE_BYTES: number = 4 * 1024 * 1024;
 export const MAX_REFERENCE_ROWS = 64;
 export const MAX_REFERENCE_ELEMENT_CHARS = 120;
 const MAX_MAPS_TO_CHARS = 200;
-const MAX_REFERENCE_JSON_BYTES: number = 256 * 1024;
+export const MAX_REFERENCE_JSON_BYTES: number = 256 * 1024;
 const REFERENCE_ID = /^R([1-9][0-9]{0,5})$/;
 const REFERENCE_FILE = /^R([1-9][0-9]{0,5})\.(?:png|jpg|gif|webp|json)$/i;
 // control characters and line or paragraph separators, which an element name never holds
@@ -149,7 +148,7 @@ function rowOf(value: unknown): ReferenceRow | undefined {
 /** R<n>.json of design folder `folder`, through the confined read (D74); undefined when it is missing or not core's shape. */
 export async function readReference(folder: string, id: string): Promise<ReferenceFile | undefined> {
   if (!REFERENCE_ID.test(id)) return undefined;
-  const read = await readDesignFile(folder, jsonPath(id), MAX_REFERENCE_JSON_BYTES);
+  const read = await readFolderFile(folder, jsonPath(id), MAX_REFERENCE_JSON_BYTES);
   if (read.kind !== 'file') return undefined;
   let value: unknown;
   try {

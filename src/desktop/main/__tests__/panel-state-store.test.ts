@@ -4,9 +4,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_BROWSER_URL_LENGTH } from '../../../shared/typed-address';
 import { MAX_DESIGN_ID_CHARS } from '../../../shared/design-paths';
-import { MAX_DESIGN_TABS } from '../../preload/shell-channels';
+import { MAX_ARTIFACT_TABS, MAX_DESIGN_TABS } from '../../preload/shell-channels';
 import { NO_PAGES, PANEL_STATE_FILE, PanelStateStore } from '../panel-state-store';
 import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
+
+const CHAT = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+const ARTIFACT = `${CHAT}.release-dashboard`;
 
 let dir: string;
 let lines: string[];
@@ -157,7 +160,8 @@ describe('PanelStateStore v2', () => {
   it('keeps a chat\'s design tabs and held prompt across a state update, and its tabs across a reopen', async () => {
     const store = new PanelStateStore(dir, log);
     store.set({ panelId: 'a', state: null });
-    const tabs = [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html', width: 1280, state: 'empty', provenance: true }, { designId: 'contacts-1a2b3c4d', relPath: 'screens/S2.html' }];
+    // any one-segment id persists: a core's <chat id>.<name> and an older core's id alike
+    const tabs = [{ designId: 'parent-1.design', relPath: 'screens/S1.html', width: 1280, state: 'empty', provenance: true }, { designId: 'contacts-1a2b3c4d', relPath: 'screens/S2.html' }];
     const held = [{ type: 'text' as const, text: 'Fix the login' }];
     store.setDesignTabs('a', tabs);
     store.setHeldPrompt('a', held);
@@ -216,6 +220,45 @@ describe('PanelStateStore v2', () => {
       { ...tab, relPath: 'screens/S4.html', width: 390, state: 'empty', provenance: true },
     ]);
     expect(lines).toEqual(Array.from({ length: dropped.length }, () => '[panels] chat a: dropping a malformed design tab'));
+  });
+
+  it("keeps a chat's artifact tabs across a state update and a reopen, at most MAX_ARTIFACT_TABS of them", async () => {
+    const store = new PanelStateStore(dir, log);
+    store.setArtifactTabs('missing', [{ artifactId: ARTIFACT }]);
+    expect(store.get('missing')).toBeUndefined();
+    store.set({ panelId: 'a', state: null });
+    const many = Array.from({ length: MAX_ARTIFACT_TABS + 1 }, (_, index) => ({ artifactId: `${CHAT}.page-${index}` }));
+    store.setArtifactTabs('a', many);
+    store.set({ panelId: 'a', state: { sessionId: 's' } });
+    expect(store.get('a')).toEqual({ panelId: 'a', state: { sessionId: 's' }, browser: NO_PAGES, artifactTabs: many.slice(0, MAX_ARTIFACT_TABS) });
+    await store.flush();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, PANEL_STATE_FILE), 'utf8')).chats[0].artifactTabs).toEqual(many.slice(0, MAX_ARTIFACT_TABS));
+    writeFile({ version: 2, chats: [{ panelId: 'b', state: null, pages: [], artifactTabs: many }] });
+    expect(new PanelStateStore(dir, log).get('b')?.artifactTabs).toEqual(many.slice(0, MAX_ARTIFACT_TABS));
+    store.setArtifactTabs('a', []);
+    await store.flush();
+    expect(new PanelStateStore(dir, log).get('a')?.artifactTabs).toBeUndefined();
+  });
+
+  it('drops malformed artifact tabs, and a tab that repeats an earlier artifact, as it drops design tabs', () => {
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [], artifactTabs: { artifactId: ARTIFACT } }] });
+    expect(new PanelStateStore(dir, log).get('a')?.artifactTabs).toBeUndefined();
+    expect(lines).toContain('[panels] chat a: dropping malformed artifact tabs');
+    lines.length = 0;
+    const dropped = [
+      ARTIFACT,
+      {},
+      { artifactId: 'release-dashboard' },
+      { artifactId: `${CHAT}.Release` },
+      { artifactId: `${CHAT}.con` },
+      { artifactId: `${CHAT}.a/b` },
+      { artifactId: `../${ARTIFACT}` },
+      { artifactId: `${CHAT}.${'a'.repeat(65)}` },
+      { artifactId: ARTIFACT },
+    ];
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [], artifactTabs: [{ artifactId: ARTIFACT }, ...dropped] }] });
+    expect(new PanelStateStore(dir, log).get('a')?.artifactTabs).toEqual([{ artifactId: ARTIFACT }]);
+    expect(lines).toEqual(Array.from({ length: dropped.length }, () => '[panels] chat a: dropping a malformed artifact tab'));
   });
 
   it('keeps the selected project and session when the selected chat unloads', async () => {

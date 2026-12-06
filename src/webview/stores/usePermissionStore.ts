@@ -12,6 +12,7 @@ interface PendingPlanApproval {
   planContent: string;
   planVersion?: number;
   designLink?: PlanApprovalDesignLink;
+  designLinks?: PlanApprovalDesignLink[];
 }
 
 interface ApprovedPlanInfo {

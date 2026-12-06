@@ -4,7 +4,8 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createVsCodeFileConfinement } from '../../../vscode/platform/file-confinement';
 import { ProjectFiles } from '../citations';
-import { scanCss } from '../css-scan';
+import { designFolderOf } from '../design-paths';
+import { scanCss } from '../../page-folders/css-scan';
 import { readInventory } from '../inventory';
 import { extractTokens, lengthPx, readTokenNames, TAILWIND_DEFAULT_BREAKPOINTS, TokensRefusedError } from '../tokens';
 
@@ -13,9 +14,12 @@ const folders: string[] = [];
 afterEach(() => {
   for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
 });
+let designs = 0;
+// A design folder in place below the designs folder, the only place ExtractTokens copies a font into.
 function designFolder(): string {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'design-tokens-'));
-  folders.push(folder);
+  const folder = designFolderOf(`tokens-${++designs}.design`);
+  fs.mkdirSync(folder, { recursive: true });
+  folders.push(path.dirname(folder));
   return folder;
 }
 function projectWith(files: Record<string, string>): string {

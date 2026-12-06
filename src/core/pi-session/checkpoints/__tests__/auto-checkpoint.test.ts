@@ -198,8 +198,8 @@ describe('AutoCheckpointProducer (real git, folder repo)', { timeout: 60_000 }, 
     const producer = makeProducer();
     await producer.turnStart({ userEntryId: 'u0', prompt: 'p0' });
     write('a.txt', 'two\n');
-    // every snapshot, baseline or after-state, prepares the work tree once
-    const prepared = vi.spyOn(RepoManager.prototype, 'prepareSnapshot');
+    // every snapshot, baseline or after-state, stages the work tree once
+    const prepared = vi.spyOn(RepoManager.prototype, 'stageSnapshot');
     const started = await producer.turnStartBatch(['u1', 'u2', 'u3'].map((id) => ({ userEntryId: id, prompt: id })));
     // u0's after-state and the one baseline of u1, u2 and u3
     expect(prepared).toHaveBeenCalledTimes(2);

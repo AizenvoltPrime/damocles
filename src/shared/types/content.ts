@@ -2,6 +2,7 @@ import type { AgentUsageTotals } from '../usage-accounting';
 import type { CONTROL_FILE_BLOCK_DETAIL_KEY, ToolAbandonReason } from './session';
 import type { LocalizedText } from '../localized-text';
 import type { ControlFileBlock } from './permissions';
+import type { ArtifactToolMeta } from './artifacts';
 
 export interface TextBlock {
   type: "text";
@@ -141,6 +142,8 @@ export type ToolResultMetadata = Record<string, unknown> & {
   widthChecks?: { skipped: LocalizedText };
   /** Why the gate refused the call on a control file. */
   [CONTROL_FILE_BLOCK_DETAIL_KEY]?: ControlFileBlock;
+  /** A Write or Edit of an artifact file: the card the artifact's write shows. */
+  artifact?: ArtifactToolMeta;
 };
 
 export interface HistoryMessage {

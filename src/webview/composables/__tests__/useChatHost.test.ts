@@ -33,6 +33,10 @@ function bridge(initial: Label | undefined, hostNames?: Record<string, { name: s
     allowYolo: vi.fn(async () => false),
     queueAction: vi.fn(),
     setModalLayers: vi.fn(),
+    pathsForFiles: () => [],
+    importBundle: vi.fn(),
+    exportArtifact: vi.fn(),
+    exportDesign: vi.fn(),
   };
   return { answer: (host: Label) => listener?.(host) };
 }

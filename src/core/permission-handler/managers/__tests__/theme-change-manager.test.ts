@@ -260,7 +260,7 @@ describe('ThemeScreenshotManager', () => {
     expect(byDevice['device-a']!.map((m) => m.type)).toEqual(['requestThemeScreenshot']);
     expect(byDevice['device-b']).toEqual([]);
     const [request] = state.pendingPromptRequests;
-    state.postPrompt(request![0], request![1]);
+    state.postPrompt(request![0], request![1] as ExtensionToWebviewMessage);
     expect(byDevice['device-a']).toHaveLength(2);
     expect(byDevice['device-b']).toEqual([]);
 

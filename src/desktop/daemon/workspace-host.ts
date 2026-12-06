@@ -64,7 +64,7 @@ export const SESSION_FILE_REFUSAL_FEATURE = 'files.sessionFileRefusal';
 export const NOT_RESPONDING_FEATURE = 'terminals.notResponding';
 
 // sessionFile as a client without SESSION_FILE_REFUSAL_FEATURE reads it: an existing reason with the refusal's words
-const SESSION_FILE_FAILED = { ok: false, reason: 'failed', message: englishText(l('Chat session files are kept there, and only Damocles changes them.')) } as const;
+const SESSION_FILE_FAILED = { ok: false, reason: 'failed', message: englishText(l('Chat files are kept there, and only Damocles changes them.')) } as const;
 
 type SessionFileRefusable = EntryResult<HostLinkRefusal> | DeleteResult<HostLinkRefusal> | TransferResult<HostLinkRefusal> | MoveResult<HostLinkRefusal>;
 

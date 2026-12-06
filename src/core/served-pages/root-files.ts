@@ -1,6 +1,6 @@
 // What a served root answers for one of its files, the same for every host that serves roots (docs/invariants.md "Ports and the
 // remote browser", "Design mode"): a project's files by the preview policy, a design's by the design's own.
-import { servedContentType, servedHeaders } from '../design/serve-policy';
+import { designServePolicy, servedContentType, servedHeaders } from '../page-folders/serve-policy';
 import { NotConnectedError } from '../not-connected-error';
 import type { DesignPreviewFile } from '../../shared/types/design';
 import { loggablePath, type PreviewAnswer, type PreviewRequest } from './preview-reader';
@@ -18,7 +18,7 @@ export function servedPathRefusal(root: ServedRoot, relPath: string): string | u
 
 /** GET or HEAD of one design file: the design's bytes with its fidelity CSP, 404 with no bytes for anything refused. */
 export async function answerDesign(request: Pick<PreviewRequest, 'method' | 'pathname'>, read: (relPath: string) => Promise<DesignPreviewFile | 'tooLarge' | undefined>, log: (line: string) => void): Promise<PreviewAnswer> {
-  const empty = (status: number, extra: Record<string, string> = {}): PreviewAnswer => ({ status, headers: { ...servedHeaders(null), ...extra } });
+  const empty = (status: number, extra: Record<string, string> = {}): PreviewAnswer => ({ status, headers: { ...servedHeaders({ scripts: 'none' }), ...extra } });
   if (request.method !== 'GET' && request.method !== 'HEAD') return empty(405, { Allow: 'GET, HEAD' });
   const path = previewRequestPath(request.pathname);
   const type = path === undefined ? undefined : servedContentType(path.relativePath);
@@ -27,12 +27,12 @@ export async function answerDesign(request: Pick<PreviewRequest, 'method' | 'pat
   try {
     file = await read(path.relativePath);
   } catch (err) {
-    if (err instanceof NotConnectedError) return { status: 503, headers: { ...servedHeaders(null), 'Content-Type': 'text/plain; charset=utf-8' }, body: err.message };
+    if (err instanceof NotConnectedError) return { status: 503, headers: { ...servedHeaders({ scripts: 'none' }), 'Content-Type': 'text/plain; charset=utf-8' }, body: err.message };
     log(`[served-roots] reading the design file ${loggablePath(path.relativePath)} failed: ${err instanceof Error ? err.message : String(err)}`);
     return empty(500);
   }
   if (file === undefined || file === 'tooLarge') return empty(404);
   const bytes = file.bytes;
-  const headers = { ...servedHeaders(file.fidelity), 'Content-Type': type, 'Content-Length': String(bytes.byteLength) };
+  const headers = { ...servedHeaders(designServePolicy(file.fidelity)), 'Content-Type': type, 'Content-Length': String(bytes.byteLength) };
   return request.method === 'HEAD' ? { status: 200, headers } : { status: 200, headers, body: (async function* () { yield bytes; })() };
 }

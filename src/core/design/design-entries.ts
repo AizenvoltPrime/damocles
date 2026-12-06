@@ -1,5 +1,7 @@
 // Branch readers for design mode (PD-23). Pure: they take parsed entries, possibly untrusted, and validate every field.
 import { isSafeAgentPathId } from '../../shared/agent-path-id';
+import { isDesignFolderId, OWN_DESIGN_NAME } from '../../shared/design-paths';
+import { parsePageFolderId } from '../../shared/page-folder-id';
 import { TOOL_ASK_USER_QUESTION, TOOL_EXIT_PLAN_MODE, TOOL_FINISH_DESIGN, TOOL_RECORD_DECISION } from '../../shared/tool-names';
 import {
   DESIGN_DECISIONS_DETAIL_KEY,
@@ -41,6 +43,8 @@ export interface DesignRole {
   readonly ruleSet: DesignRuleSetId;
   /** StartDesign's title for the design, which the design chat's name repeats. */
   readonly title: string;
+  /** An imported design's chat: the bundle's version it starts at, which counts as finished until its own FinishDesign passes it. */
+  readonly importedVersion?: number;
 }
 
 /** A parent's link entry; `folder` is always derived from `designId`. */
@@ -82,18 +86,18 @@ function customData(entry: unknown, customType: string): Record<string, unknown>
 function roleOf(entry: unknown): DesignRole | undefined {
   const data = customData(entry, DAMOCLES_DESIGN_ENTRY);
   if (!data) return undefined;
-  const { designId, parentSessionId, ruleSet, title } = data;
-  if (typeof designId !== 'string' || !isSafeAgentPathId(designId)) return undefined;
+  const { designId, parentSessionId, ruleSet, title, importedVersion } = data;
+  if (typeof designId !== 'string' || !isDesignFolderId(designId)) return undefined;
   if (parentSessionId !== null && (typeof parentSessionId !== 'string' || !isSafeAgentPathId(parentSessionId))) return undefined;
   if (ruleSet !== 'full' && ruleSet !== 'reduced') return undefined;
-  return { designId, folder: designFolderOf(designId), parentSessionId, ruleSet, title: titleOf(title, designId) };
+  return { designId, folder: designFolderOf(designId), parentSessionId, ruleSet, title: titleOf(title, designId), ...(isVersion(importedVersion) ? { importedVersion } : {}) };
 }
 
 function linkOf(entry: unknown): DesignLink | undefined {
   const data = customData(entry, DAMOCLES_DESIGN_LINK_ENTRY);
   if (!data) return undefined;
   const { designId, parentSessionId, title } = data;
-  if (typeof designId !== 'string' || !isSafeAgentPathId(designId)) return undefined;
+  if (typeof designId !== 'string' || !isDesignFolderId(designId)) return undefined;
   if (typeof parentSessionId !== 'string' || !isSafeAgentPathId(parentSessionId)) return undefined;
   return { designId, folder: designFolderOf(designId), parentSessionId, title: titleOf(title, designId) };
 }
@@ -117,7 +121,7 @@ export function hasDesignRoleEntry(entries: readonly unknown[]): boolean {
 
 /** The role entry's data as core appends it. */
 export function designRoleEntryData(role: DesignRole): Record<string, unknown> {
-  return { v: 1, designId: role.designId, folder: role.folder, parentSessionId: role.parentSessionId, ruleSet: role.ruleSet, title: role.title };
+  return { v: 1, designId: role.designId, folder: role.folder, parentSessionId: role.parentSessionId, ruleSet: role.ruleSet, title: role.title, ...(role.importedVersion !== undefined ? { importedVersion: role.importedVersion } : {}) };
 }
 
 /** The link entry's data as core appends it. */
@@ -125,21 +129,42 @@ export function designLinkEntryData(link: DesignLink): Record<string, unknown> {
   return { v: 1, designId: link.designId, folder: link.folder, parentSessionId: link.parentSessionId, title: link.title };
 }
 
-/** The latest link on `branch` that `sessionId` made itself; a fork's inherited link is inert (PD-37). */
+/** The own design StartDesign addresses, `<chat>.design`: the latest link of it on `branch` that `sessionId` made itself; a fork's inherited link is inert (PD-37). */
 export function ownDesignLink(branch: readonly unknown[], sessionId: string): DesignLink | undefined {
-  return ownDesignLinkAt(branch, sessionId)?.link;
+  return ownDesignLinksAt(branch, sessionId).find(({ link }) => parsePageFolderId(link.designId)?.name === OWN_DESIGN_NAME)?.link;
+}
+
+/** Every design `sessionId` linked itself on `branch` (its own design and its imports), each by its latest link, in first-link order. */
+export function ownDesignLinks(branch: readonly unknown[], sessionId: string): DesignLink[] {
+  return ownDesignLinksAt(branch, sessionId).map(({ link }) => link);
+}
+
+/** The link of design `designId` among `sessionId`'s own links on `branch`. */
+export function ownDesignLinkOf(branch: readonly unknown[], sessionId: string, designId: string): DesignLink | undefined {
+  return ownDesignLinks(branch, sessionId).find((link) => link.designId === designId);
 }
 
 // `index` is the design's first link on the branch: a conversation rewind's new chat re-links the design it carries (D70),
 // and the plan approvals before that re-link still follow the design's start.
-function ownDesignLinkAt(branch: readonly unknown[], sessionId: string): { readonly link: DesignLink; readonly index: number } | undefined {
-  for (let i = branch.length - 1; i >= 0; i--) {
-    const link = linkOf(branch[i]);
-    if (!link || link.parentSessionId !== sessionId) continue;
-    const index = branch.findIndex((entry) => linkOf(entry)?.designId === link.designId);
-    return { link, index };
+function ownDesignLinksAt(branch: readonly unknown[], sessionId: string): { readonly link: DesignLink; readonly index: number }[] {
+  const latest = new Map<string, DesignLink>();
+  for (const entry of branch) {
+    const link = linkOf(entry);
+    if (link && link.parentSessionId === sessionId) latest.set(link.designId, link);
   }
-  return undefined;
+  return [...latest.values()].map((link) => ({ link, index: branch.findIndex((entry) => linkOf(entry)?.designId === link.designId) }));
+}
+
+/**
+ * Whether `sessionId` linked a design of the old layout on `branch`: a link entry it made whose id is a safe id naming no design
+ * folder, which `linkOf` reads as no link. StartDesign refuses then, as a design chat with such a role fails closed.
+ */
+export function holdsOldLayoutDesignLink(branch: readonly unknown[], sessionId: string): boolean {
+  return branch.some((entry) => {
+    const data = customData(entry, DAMOCLES_DESIGN_LINK_ENTRY);
+    const designId = data?.['designId'];
+    return data?.['parentSessionId'] === sessionId && typeof designId === 'string' && isSafeAgentPathId(designId) && !isDesignFolderId(designId);
+  });
 }
 
 /** Whether `branch` holds a link entry of design `designId`, whichever chat made it. */
@@ -161,7 +186,7 @@ function boundedString(value: unknown): value is string {
 }
 
 const DECISION_ID = /^D[1-9][0-9]{0,5}$/;
-const isDecisionId = (value: unknown): value is string => typeof value === 'string' && DECISION_ID.test(value);
+export const isDecisionId = (value: unknown): value is string => typeof value === 'string' && DECISION_ID.test(value);
 const isDecisionIdList = (value: unknown): value is string[] => Array.isArray(value) && value.length <= MAX_DECISION_REFS && value.every(isDecisionId);
 
 /** A decision names at most this many others in `replaces` or `stillHolds`, and stores at most this many flags. */
@@ -342,6 +367,11 @@ export function finishedDesignVersion(branch: readonly unknown[], designId: stri
   return finished;
 }
 
+/** The highest version design chat `role` holds finished: its own FinishDesign results, or the bundle's version an import started at. */
+export function designChatVersion(branch: readonly unknown[], role: DesignRole): number | undefined {
+  return Math.max(finishedDesignVersion(branch, role.designId) ?? 0, role.importedVersion ?? 0) || undefined;
+}
+
 function customMessageDetails(entry: unknown, customType: string): Record<string, unknown> | undefined {
   if (!isRecord(entry) || entry['type'] !== 'custom_message' || entry['customType'] !== customType) return undefined;
   const details = entry['details'];
@@ -394,20 +424,30 @@ export function resultAwaitingContinue(branch: readonly unknown[], designId: str
   return null;
 }
 
-/** What `ExitPlanMode` records under `DESIGN_VERSION_DETAIL_KEY` now: the latest version of the own link's design delivered on `branch`. */
-export function designVersionStamp(branch: readonly unknown[], sessionId: string): DesignVersionStamp | null {
-  const link = ownDesignLink(branch, sessionId);
-  const latest = link ? latestDesignResult(branch, link.designId) : undefined;
-  return link && latest ? { designId: link.designId, version: latest.version } : null;
+/**
+ * What `ExitPlanMode` records under `DESIGN_VERSION_DETAIL_KEY` now: each own link's design id mapped to its latest version
+ * delivered on `branch`, null for none; empty without an own link.
+ */
+export function designVersionStamp(branch: readonly unknown[], sessionId: string): DesignVersionStamp {
+  return Object.fromEntries(ownDesignLinks(branch, sessionId).map((link) => [link.designId, latestDesignResult(branch, link.designId)?.version ?? null]));
 }
 
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-/** The plan approval's linked design: the card of the version `designVersionStamp` records; undefined without one. */
+/** The plan approval's own design (`<chat>.design`): the card of the version `designVersionStamp` records; undefined without one. */
 export function planApprovalDesignLink(branch: readonly unknown[], sessionId: string): PlanApprovalDesignLink | undefined {
   const link = ownDesignLink(branch, sessionId);
-  const view = link ? latestDesignResult(branch, link.designId) : undefined;
-  if (!link || !view) return undefined;
+  return link ? approvalCardOf(branch, link) : undefined;
+}
+
+/** One plan approval card per own link whose design has a version delivered on `branch`, in first-link order. */
+export function planApprovalDesignLinks(branch: readonly unknown[], sessionId: string): PlanApprovalDesignLink[] {
+  return ownDesignLinks(branch, sessionId).flatMap((link) => approvalCardOf(branch, link) ?? []);
+}
+
+function approvalCardOf(branch: readonly unknown[], link: DesignLink): PlanApprovalDesignLink | undefined {
+  const view = latestDesignResult(branch, link.designId);
+  if (!view) return undefined;
   const check: unknown = view.check;
   return {
     designId: link.designId,
@@ -428,15 +468,17 @@ function journeysPassedOf(value: unknown): boolean | null {
   return journeys.every((journey) => isRecord(journey) && (journey['waiver'] === true || journey['passed'] === true));
 }
 
-function stampOf(value: unknown): DesignVersionStamp | null {
-  if (!isRecord(value) || typeof value['designId'] !== 'string' || !isSafeAgentPathId(value['designId']) || !isVersion(value['version'])) return null;
-  return { designId: value['designId'], version: value['version'] };
+// Only a map's design folder ids with a version or null count, so any other shape reads as an empty stamp.
+function stampOf(value: unknown): DesignVersionStamp {
+  if (!isRecord(value) || Array.isArray(value)) return {};
+  const entries = Object.entries(value).filter((entry): entry is [string, number | null] => isDesignFolderId(entry[0]) && (entry[1] === null || isVersion(entry[1])));
+  return Object.fromEntries(entries);
 }
 
 /** An approved plan on a branch: where its `ExitPlanMode` result sits, and the design version it recorded. */
 export interface DesignApproval {
   readonly index: number;
-  readonly stamp: DesignVersionStamp | null;
+  readonly stamp: DesignVersionStamp;
 }
 
 /**
@@ -457,14 +499,14 @@ export function approvedDesignVersion(branch: readonly unknown[]): DesignApprova
 }
 
 /**
- * The design version the latest plan approval after the own link recorded (0: none, or another design's), or undefined when no
- * approval follows the link, so a new version is an ordinary delivery (PD-51).
+ * The version of design `designId`, one of `sessionId`'s own links, that the latest plan approval after its link recorded (0: none,
+ * or no entry for it), or undefined when no approval follows that link, so a new version is an ordinary delivery (PD-51).
  */
-export function approvedVersionAfterLink(branch: readonly unknown[], sessionId: string): { readonly designId: string; readonly fromVersion: number } | undefined {
-  const own = ownDesignLinkAt(branch, sessionId);
+export function approvedVersionAfterLink(branch: readonly unknown[], sessionId: string, designId: string): { readonly designId: string; readonly fromVersion: number } | undefined {
+  const own = ownDesignLinksAt(branch, sessionId).find(({ link }) => link.designId === designId);
   const approval = approvedDesignVersion(branch);
   if (!own || !approval || approval.index < own.index) return undefined;
-  return { designId: own.link.designId, fromVersion: approval.stamp?.designId === own.link.designId ? approval.stamp.version : 0 };
+  return { designId, fromVersion: approval.stamp[designId] ?? 0 };
 }
 
 /** A version pause (PD-29): design `toVersion` arrived after the plan was approved against `fromVersion`. */
@@ -488,16 +530,18 @@ export function versionChoiceEntryData(pause: DesignVersionPause, choice: Design
 }
 
 /**
- * The version pause `branch` still owes an answer: the latest card of the own link's design was appended by the pause, has no
- * choice entry, and is still newer than the latest approval after the link. Undefined when there is nothing to ask.
+ * The first version pause `branch` still owes an answer, in first-link order: the latest card of an own link's design was appended
+ * by the pause, has no choice entry, and is still newer than what the latest approval after that link recorded for that design.
+ * Undefined when there is nothing to ask.
  */
 export function unansweredVersionPause(branch: readonly unknown[], sessionId: string): DesignVersionPause | undefined {
-  const approved = approvedVersionAfterLink(branch, sessionId);
-  if (!approved) return undefined;
-  const latest = latestDesignResult(branch, approved.designId);
-  if (!latest || !isRecord(latest.versionPause) || latest.version <= approved.fromVersion) return undefined;
-  if (versionChoiceMade(branch, approved.designId, latest.version)) return undefined;
-  return { designId: approved.designId, fromVersion: approved.fromVersion, toVersion: latest.version };
+  for (const link of ownDesignLinks(branch, sessionId)) {
+    const approved = approvedVersionAfterLink(branch, sessionId, link.designId);
+    const latest = approved ? latestDesignResult(branch, link.designId) : undefined;
+    if (!approved || !latest || !isRecord(latest.versionPause) || latest.version <= approved.fromVersion) continue;
+    if (!versionChoiceMade(branch, link.designId, latest.version)) return { designId: link.designId, fromVersion: approved.fromVersion, toVersion: latest.version };
+  }
+  return undefined;
 }
 
 /** The brief ids already appended to `branch`. */

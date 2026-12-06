@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import { applyHostTheme } from './apply-theme';
 import type { PanelTheme } from './panel-channels';
 import type { OverlayAnswer } from './overlay-channels';
+import type { ArtifactDeleteResult, ArtifactList, SessionArtifactsSummary } from '../../shared/types/artifacts';
 import {
   SHELL_CHANNELS,
   type ChatMutationResult,
@@ -346,7 +347,9 @@ const api: DamoclesShellApi = {
   worktreeFinish: (request) => ipcRenderer.invoke(SHELL_CHANNELS.worktreeFinish, { projectKey: request.projectKey, worktreeId: request.worktreeId, action: request.action }) as Promise<void>,
   renameChat: (chatId, name) => ipcRenderer.invoke(SHELL_CHANNELS.chatsRename, chatId, name) as Promise<ChatMutationResult>,
   tagChat: (chatId, tag) => ipcRenderer.invoke(SHELL_CHANNELS.chatsTag, chatId, tag) as Promise<ChatMutationResult>,
-  deleteChat: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.chatsDelete, chatId) as Promise<ChatMutationResult>,
+  deleteChat: (chatId, deleteArtifacts) => ipcRenderer.invoke(SHELL_CHANNELS.chatsDelete, chatId, ...(deleteArtifacts === true ? [true] : [])) as Promise<ChatMutationResult>,
+  chatArtifacts: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.chatArtifacts, chatId) as Promise<SessionArtifactsSummary | undefined>,
+  exportDesign: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.designExport, chatId) as Promise<void>,
   requestOverlay: (request) => ipcRenderer.invoke(SHELL_CHANNELS.overlayRequest, request) as Promise<OverlayAnswer>,
   openAppMenu: (anchor) => ipcRenderer.invoke(SHELL_CHANNELS.appMenu, { x: anchor.x, y: anchor.y }) as Promise<void>,
   toggleTheme: () => ipcRenderer.invoke(SHELL_CHANNELS.toggleTheme) as Promise<void>,
@@ -502,6 +505,24 @@ const api: DamoclesShellApi = {
   designTweakKeep: (request) => ipcRenderer.invoke(SHELL_CHANNELS.designTweakKeep, { tabId: request.tabId, tweakId: request.tweakId, value: request.value }) as Promise<void>,
   designLastFrame: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.designLastFrame, tabId) as Promise<string | null>,
   onDesignPreviewClosed: (listener) => subscribe<DesignPreviewClosed>(SHELL_CHANNELS.designClosed, (closed) => listener(closed.tabId)),
+  artifactAction: (request) =>
+    ipcRenderer.invoke(
+      SHELL_CHANNELS.artifactAction,
+      request.action === 'allowAccess' || request.action === 'denyAccess' ? { tabId: request.tabId, action: request.action, askId: request.askId } : { tabId: request.tabId, action: request.action },
+    ) as Promise<void>,
+  reportArtifactBounds: (area) => {
+    ipcRenderer.send(SHELL_CHANNELS.artifactBounds, area ? { tabId: area.tabId, x: area.x, y: area.y, width: area.width, height: area.height, radius: area.radius } : null);
+  },
+  artifactLastFrame: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactLastFrame, tabId) as Promise<string | null>,
+  artifactGalleryList: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryList, tabId) as Promise<ArtifactList | 'noChat' | 'updateServer'>,
+  artifactGalleryThumbnail: (tabId, artifactId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryThumbnail, { tabId, artifactId }) as Promise<string | undefined>,
+  artifactGalleryOpen: (tabId, artifactId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryOpen, { tabId, artifactId }) as Promise<void>,
+  artifactGalleryAttach: (tabId, artifactId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryAttach, { tabId, artifactId }) as Promise<void>,
+  artifactGalleryDelete: (tabId, artifactId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryDelete, { tabId, artifactId }) as Promise<ArtifactDeleteResult>,
+  artifactGalleryExport: (tabId, artifactId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryExport, { tabId, artifactId }) as Promise<void>,
+  artifactGalleryImport: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryImport, { tabId }) as Promise<void>,
+  artifactGalleryImportFile: (tabId, path) => ipcRenderer.invoke(SHELL_CHANNELS.artifactGalleryImportFile, { tabId, path }) as Promise<void>,
+  onArtifactGalleryChanged: (listener) => subscribe<string>(SHELL_CHANNELS.artifactGalleryChanged, listener),
   listFiles: (request) => ipcRenderer.invoke(SHELL_CHANNELS.filesList, { projectKey: request.projectKey, relativeDir: request.relativeDir, report: request.report === true }) as Promise<FilesListResult>,
   filesCollapsed: (folder) => {
     ipcRenderer.send(SHELL_CHANNELS.filesCollapsed, { projectKey: folder.projectKey, relativePath: folder.relativePath });

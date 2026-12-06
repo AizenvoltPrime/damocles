@@ -1,7 +1,7 @@
 // The operating system tools Damocles spawns, as absolute paths: docs/invariants.md "Source control", the git spawn bullet.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { executablePathForm, searchPathEntries } from './executable-path';
+import { executablePathForm, searchPathEntries, windowsSystemDirectory } from './executable-path';
 import { log } from './logger';
 import { runProcess } from './process-launcher';
 
@@ -244,12 +244,6 @@ export async function resolveGitShell(git: string | undefined, platform: NodeJS.
 export async function resolveSshKeygenExecutable(env: Env = process.env, platform: NodeJS.Platform = process.platform, choice: SshClientChoice = {}): Promise<string | undefined> {
   const ssh = await resolveSshExecutable(env, platform, choice);
   return ssh === undefined ? undefined : openSshToolBeside(ssh, 'ssh-keygen', env, platform);
-}
-
-/** `%SystemRoot%\System32`; a root that is not a local absolute path falls back to C:\Windows. */
-export function windowsSystemDirectory(env: Env = process.env): string {
-  const root = [env['SystemRoot'], env['windir'], env['WINDIR']].find((value) => value !== undefined && executablePathForm(value, 'win32').kind === 'absolute');
-  return path.win32.join(root ?? 'C:\\Windows', 'System32');
 }
 
 /** `%SystemRoot%\System32\<name>.exe`, as VS Code's killTree names taskkill. */

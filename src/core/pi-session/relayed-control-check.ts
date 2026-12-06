@@ -25,8 +25,9 @@ const UNCHECKED = 'This call runs on the computer that shows this chat, which co
 export async function relayedControlRefusal(name: string, input: Record<string, unknown>, mcpReadOnly: boolean): Promise<RelayedRefusal | undefined> {
   let verdict: ControlVerdict;
   try {
-    // no chat folder of this computer holds a relayed call, so a relative path it names resolves against the home folder
-    verdict = await controlFileVerdict(name, input, os.homedir(), { mcpReadOnly });
+    // no chat folder of this computer holds a relayed call, so a relative path it names resolves against the home folder; only
+    // this computer's own definitions run a relayed call
+    verdict = await controlFileVerdict(name, input, os.homedir(), { mcpReadOnly, foreign: false });
   } catch (err) {
     log('[RelayedControlCheck] %s could not be checked: %O', name, err);
     return { text: formatPolicyBlockReason(UNCHECKED) };

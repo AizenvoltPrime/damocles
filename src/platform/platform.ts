@@ -2,6 +2,7 @@ import type { ServedFile, ServedFileAnswer } from '../shared/served-file-url';
 import type { EndpointRelayCalls, ViaHostEndpointTarget } from '../shared/endpoint-relay';
 import type { HostCapabilities } from '../shared/types/messages';
 import type { AppInfo } from './app-info';
+import type { ArtifactPagesHost } from './artifact-pages';
 import type { AppPaths } from './app-paths';
 import type { ClipboardService } from './clipboard-service';
 import type { DesignHost } from './design-host';
@@ -56,6 +57,8 @@ export interface Platform {
   readonly design?: DesignHost;
   // set only where a design opens in a preview tab (desktop, a daemon's core included)
   readonly designPreview?: DesignPreviewHost;
+  // set only where artifact pages open in tabs (desktop, a daemon's core included); a chat elsewhere writes no artifact
+  readonly artifactPages?: ArtifactPagesHost;
   // set where a chat's browser runs beside its core (desktop's local core, VS Code): the loopback servers of a chat's project and
   // design roots, for its browser tools; never on a daemon's core, whose chats' roots the client serves
   readonly browserServedFiles?: BrowserServedFiles;

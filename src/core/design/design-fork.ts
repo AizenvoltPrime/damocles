@@ -9,7 +9,8 @@ import { materializeCheckpoint, type FolderRepoHandle } from '../pi-session/chec
 import type { DesignRole } from './design-entries';
 import { listDesignFiles, readManifest } from './design-files';
 import { designFolderOf, designStateDirOf, forkDesignId, MANIFEST_FILE } from './design-paths';
-import { createForkDesignLink, writeJsonAtomic } from './design-state';
+import { createForkDesignLink } from './design-state';
+import { writeJsonAtomic } from '../page-folders';
 
 /** Where a design fork's files come from: the fork point's before-commit, or the original folder as it is now. */
 export type DesignForkSource = { readonly kind: 'checkpoint'; readonly handle: FolderRepoHandle; readonly commit: string } | { readonly kind: 'copy' };
@@ -18,7 +19,7 @@ export type DesignForkSource = { readonly kind: 'checkpoint'; readonly handle: F
 async function copyDesignFolder(source: string, target: string): Promise<void> {
   const files = await listDesignFiles(source);
   const parent = path.dirname(target);
-  // A leading dot keeps the staging folder from ever reading as a design id (`isSafeAgentPathId`).
+  // A leading dot keeps the staging folder from ever reading as a design folder (PAGE_NAME).
   const staging = path.join(parent, `.copy-${randomUUID()}`);
   await fs.mkdir(staging, { recursive: true });
   try {
@@ -44,9 +45,9 @@ async function exists(target: string): Promise<boolean> {
   }
 }
 
-/** Fork `forkSessionId`'s role: `<designId>-f<id8>`, no parent. Throws for an id that is not one safe path segment (PD-23). */
+/** Fork `forkSessionId`'s role: `<fork>.design`, no parent. Throws for a fork id that cannot name a design folder (PD-23). */
 export function forkDesignRole(role: DesignRole, forkSessionId: string): DesignRole {
-  const designId = forkDesignId(role.designId, forkSessionId);
+  const designId = forkDesignId(forkSessionId);
   return { designId, folder: designFolderOf(designId), parentSessionId: null, ruleSet: role.ruleSet, title: role.title };
 }
 

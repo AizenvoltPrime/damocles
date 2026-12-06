@@ -7,8 +7,8 @@ import type { PanelHost } from "../../platform/window-service";
 import type { BrowserChatOwners } from "../browser";
 import { PermissionHandler, type ChatPermissions } from "../permission-handler";
 import { IdeContextManager } from "./ide-context-manager";
-import { MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, TerminalAttachmentManager } from "./terminal-attachment-manager";
-import type { ChatAttachmentInput } from "../../shared/types/chat-attachment";
+import { artifactAttachNotice, MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, TerminalAttachmentManager } from "./terminal-attachment-manager";
+import type { ArtifactAttachmentInput, ChatAttachmentInput } from "../../shared/types/chat-attachment";
 import { log } from "../logger";
 import { mentionInChat, type MentionTarget } from "./mention-resolver";
 import { errorTextOf, l } from "../l10n";
@@ -27,9 +27,9 @@ import { failureNotice } from "../pi-session/folder-presence";
 import { getPiCodingAgent } from "../pi-session/pi-loader";
 import type { DesignSeed, SessionShown } from "../design/tools/start-design";
 import { designChatName } from "../../shared/types/design";
-import { designScreenOf } from "../design/design-paths";
+import { designScreenOf } from "../design/design-places";
 import type { DesignPreviewOpening } from "../design/session-design";
-import { isFileBelow } from "../paths";
+import { isFileBelow } from "../file-below";
 import { folderContains } from "../worktrees/records";
 import type { ChatPlace, WorktreeAction, WorktreeFinishAction } from "../../shared/types/messages";
 import type { UserContentBlock } from "../../shared/types/content";
@@ -302,6 +302,14 @@ export class PanelManager {
     return false;
   }
 
+  /** Adds an artifact to a loaded chat's composer; one attached there already is told to the chat. */
+  addArtifactAttachment(panelId: string, attachment: ArtifactAttachmentInput): void {
+    const instance = this.panels.get(panelId);
+    if (!instance) throw new Error('The chat is not loaded');
+    const notice = artifactAttachNotice(instance.terminalAttachments.addArtifact(attachment, true), attachment.title);
+    if (notice) this.postMessage(instance.host, { type: "notification", message: notice, notificationType: "info" });
+  }
+
   /** Puts text in a loaded chat's composer after its draft, which it never replaces; nothing is sent. */
   async appendToComposer(panelId: string, text: string): Promise<void> {
     const instance = this.panels.get(panelId);
@@ -538,7 +546,7 @@ export class PanelManager {
     if (!screen) return { refused: l("{0} is not a screen of a design.", name) };
     const instances = [...this.panels.values()];
     const designChat = instances.find(({ session }) => session.design.role()?.designId === screen.designId && session.design.standing().kind === "current");
-    const owner = designChat ?? instances.find(({ session }) => session.design.ownLink()?.designId === screen.designId);
+    const owner = designChat ?? instances.find(({ session }) => session.design.ownLinkOf(screen.designId) !== undefined);
     if (!owner) return { refused: l("Open the design chat of {0} to preview it.", name) };
     try {
       if ((await designChat?.host.reveal()) === false) return { refused: l("The design chat could not be shown on this device, so {0} did not open.", name) };
@@ -1235,7 +1243,7 @@ export class PanelManager {
     if (this.panels.get(panelId) !== instance) return;
     this.postMessage(instance.host, {
       type: "error",
-      message: failureNotice(err, (detail) => l("Damocles could not start a session in {0}: {1}", folder.label, detail)),
+      message: failureNotice(err, (detail) => l("Damocles could not start a chat in {0}: {1}", folder.label, detail)),
     });
   }
 

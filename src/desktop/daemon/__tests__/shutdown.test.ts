@@ -74,6 +74,7 @@ function stubbornCore(): { fork: () => ForkedChild; posted: unknown[]; started: 
           killed = true;
           exit({ code: 1, signal: null, error: null });
         },
+        forceKill: () => undefined,
       };
     },
   };
@@ -94,6 +95,7 @@ function answeringCore(): { fork: () => ForkedChild } {
         onMessage: (listener) => { receive = listener; },
         onExit: (listener) => { exit = listener; },
         kill: () => exit({ code: 0, signal: null, error: null }),
+        forceKill: () => undefined,
       };
     },
   };
