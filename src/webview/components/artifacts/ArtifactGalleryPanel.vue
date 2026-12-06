@@ -340,8 +340,9 @@ function onDeleteCloseAutoFocus(event: Event): void {
                 </span>
               </span>
               <span class="relative col-start-2 row-start-1 grid items-center justify-items-end pe-1.5">
+                <!-- At opacity 0 the age paints above the buttons it shares a cell with, so it must take no pointer. -->
                 <span
-                  class="col-start-1 row-start-1 text-11 whitespace-nowrap text-(--d-faint) transition-opacity group-focus-within/row:opacity-0 group-hover/row:opacity-0"
+                  class="pointer-events-none col-start-1 row-start-1 text-11 whitespace-nowrap text-(--d-faint) transition-opacity group-focus-within/row:opacity-0 group-hover/row:opacity-0"
                   :class="menuFor === row.artifactId && 'opacity-0'"
                   aria-hidden="true"
                 >{{ artifactAge(row.updatedAt, locale) }}</span>

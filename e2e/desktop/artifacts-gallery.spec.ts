@@ -367,6 +367,17 @@ test('the panel\'s row menu attaches, deletes and opens; arrow keys move between
     await expect(search).toHaveValue('');
     await expect(panel.getByRole('button', { name: /^More for / })).toHaveCount(5);
 
+    // Once a hovered row's fades end, its buttons take the pointer, not the faded age sharing their cell.
+    const more = panel.getByRole('button', { name: 'More for Onboarding checklist', exact: true });
+    await more.hover();
+    for (const button of [more, panel.getByRole('button', { name: 'Attach Onboarding checklist to chat', exact: true })]) {
+      expect(await button.evaluate(async (element) => {
+        await Promise.all(element.closest('li')!.getAnimations({ subtree: true }).map((animation) => animation.finished));
+        const box = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+    }
+
     // More > Attach to chat adds the chip and keeps the panel open.
     await panel.getByRole('button', { name: 'More for Onboarding checklist', exact: true }).click();
     await tab.getByRole('menuitem', { name: 'Attach to chat', exact: true }).click();
