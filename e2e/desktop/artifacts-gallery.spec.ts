@@ -114,9 +114,12 @@ async function seedGallery(home: HermeticHome, launch: Launch, stub: OpenAIStub,
   const now = Date.now();
   const write = (chatId: string, seed: Seed): void => {
     const folder = path.join(artifacts, chatId, seed.name);
+    const at = new Date(now - seed.hoursAgo * 3_600_000);
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, 'index.html'), artifactPage(seed.title));
-    fs.writeFileSync(path.join(folder, 'meta.json'), artifactMeta(project, chatId, seed.title, new Date(now - seed.hoursAgo * 3_600_000)));
+    // a page modified within MTIME_SLACK_MS of a run's start is that run's change, which its end-of-turn check loads
+    fs.utimesSync(path.join(folder, 'index.html'), at, at);
+    fs.writeFileSync(path.join(folder, 'meta.json'), artifactMeta(project, chatId, seed.title, at));
   };
   for (const chat of chats) for (const seed of chat.artifacts) write(ids[chat.title]!, seed);
   for (const seed of deleted) write(DELETED_CHAT, seed);
