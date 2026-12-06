@@ -606,6 +606,19 @@ describe('migrate-design-folders.mjs', { timeout: 120_000 }, () => {
     expect(applied.lines).toContain(`mention ${path.join(designStateDirOf(own(P1)), 'briefs', 'b1.json')}: ${PLAIN}`);
   });
 
+  it('leaves chat worktrees and the voice runtime out of the scan', async () => {
+    const inWorktree = path.join(DAMOCLES, 'worktrees', 'project-abc123', 'w1', 'notes.md');
+    const inVoice = path.join(DAMOCLES, 'voice', 'runtime', 'notes.md');
+    for (const file of [inWorktree, inVoice]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `See ${PLAIN}.\n`);
+    }
+    const applied = await run('--apply');
+    expect(applied.code, applied.stdout + applied.stderr).toBe(0);
+    expect(applied.stdout).not.toContain(inWorktree);
+    expect(applied.stdout).not.toContain(inVoice);
+  });
+
   it('reports an old id held as a whole value in a design JSON file the run does not rewrite as left', async () => {
     writeJson(path.join(oldFolder(PLAIN), 'screens', 'data.json'), { designId: PLAIN });
     const applied = await run('--apply');

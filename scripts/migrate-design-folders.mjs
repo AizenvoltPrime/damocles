@@ -340,8 +340,13 @@ function textOf(bytes, file) {
  */
 function rewriteJsonl(bytes, rw, file) {
   const lines = textOf(bytes, file).split('\n');
+  // Every id, stamp and path a rewrite replaces holds an old id or repo id; win32 paths match in any ASCII case.
+  const fold = (/** @type {string} */ text) => (win32 ? text.toLowerCase() : text);
+  const needles = [...rw.ids.keys(), ...rw.repos.keys()].map(fold);
   let changes = 0;
   const next = lines.map((line, index) => {
+    const folded = fold(line);
+    if (!needles.some((needle) => folded.includes(needle))) return line;
     const entry = parseJson(line);
     if (!isRecord(entry)) return line;
     const details = stampDetails(entry);
@@ -864,11 +869,16 @@ function leftovers(roots, designs) {
     return held === undefined ? [] : [`${readAsId(file, bytes) ? 'left' : 'mention'} ${file}: ${held}`];
   };
   const serverDir = path.join(roots.damocles, 'server');
+  const worktreesDir = folderKey(path.join(roots.damocles, 'worktrees'));
+  const programTrees = ['voice', 'browser-profile', 'browser-profiles', path.join('mcp', 'packages')].map((name) => folderKey(path.join(roots.damocles, name)));
   /** @param {string} dir */
   const skipped = (dir) => folderKey(dir) === folderKey(roots.backups)
-    // Compressed git objects hide every string; the server packages hold no user data.
+    // Compressed git objects hide every string. The server packages, the voice runtime, browser profiles, MCP packages and chat
+    // worktrees (worktrees/<project>/<chat>, project checkouts) hold no design reference, and reading them takes minutes.
     || (path.basename(dir) === 'objects' && path.basename(path.dirname(dir)) === '.git')
-    || (folderKey(path.dirname(dir)) === folderKey(serverDir) && !path.basename(dir).startsWith('run-'));
+    || (folderKey(path.dirname(dir)) === folderKey(serverDir) && !path.basename(dir).startsWith('run-'))
+    || programTrees.includes(folderKey(dir))
+    || folderKey(path.dirname(path.dirname(dir))) === worktreesDir;
   /** @param {string} dir @returns {string[]} */
   const walk = (dir) => readdirOrNone(dir).flatMap((entry) => {
     const full = path.join(dir, entry.name);
