@@ -41,18 +41,37 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     readonly forcefullyCrashRenderer = vi.fn();
     // an evicted surface captures as an empty image; mockResolvedValueOnce(EMPTY_CAPTURE) gives one
     readonly capturePage = vi.fn(async () => ({ isEmpty: () => false, getSize: () => ({ width: 640, height: 400 }), resize: () => { throw new Error('no resize below the cap'); }, toJPEG: () => Buffer.from('jpeg'), toPNG: () => Buffer.from('png') }));
-    // CDP over the page: Page.captureScreenshot answers with a frame the page presents; mockReturnValueOnce(new Promise(() => {})) presents none
+    // CDP over the page's compositor. While it presents, Page.captureScreenshot copies a frame and a screencast sends one at once;
+    // while it presents nothing (presenting = false, as across a GPU process restart) the copy fails and a screencast waits for present()
+    presenting = true;
     private attached = false;
-    readonly debugger = {
+    private screencasting = false;
+    readonly debugger = Object.assign(new EventEmitter(), {
       isAttached: (): boolean => this.attached,
       attach: vi.fn(() => {
+        if (this.attached) throw new Error('Debugger is already attached to the target');
         this.attached = true;
       }),
       detach: vi.fn(() => {
         this.attached = false;
+        this.screencasting = false;
       }),
-      sendCommand: vi.fn(async (_method: string, _params?: object): Promise<unknown> => ({ data: Buffer.from('png').toString('base64') })),
-    };
+      sendCommand: vi.fn(async (method: string, _params?: object): Promise<unknown> => {
+        if (method === 'Page.captureScreenshot') {
+          if (!this.presenting) throw new Error('Unable to capture screenshot');
+          return { data: Buffer.from('png').toString('base64') };
+        }
+        if (method === 'Page.startScreencast') {
+          this.screencasting = true;
+          if (this.presenting) queueMicrotask(() => this.present());
+        }
+        return {};
+      }),
+    });
+    present(): void {
+      this.presenting = true;
+      if (this.screencasting) this.debugger.emit('message', {}, 'Page.screencastFrame', { data: Buffer.from('png').toString('base64'), metadata: {}, sessionId: 1 });
+    }
     zoom = 1;
     getZoomFactor(): number {
       return this.zoom;
@@ -197,6 +216,8 @@ export type FakeContents = DesktopPanel['webContents'] & {
   loadURL: ReturnType<typeof vi.fn>;
   mainFrame: { url: string; parent: null };
   followLink(url: string, status?: number): void;
+  presenting: boolean;
+  present(): void;
 };
 
 export type FakeView = {

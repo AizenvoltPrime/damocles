@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const webPreferences: unknown[] = vi.hoisted(() => []);
 vi.mock('electron', async () => (await import('./fake-views-electron')).fakeViewsElectron(webPreferences));
 
+import { nativeImage } from 'electron';
 import { MAX_ARTIFACT_TABS } from '../../preload/shell-channels';
 import { ArtifactTabs, thumbnailJpeg, type ArtifactChat, type ArtifactSupport, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
 import { MAX_LIVE_PAGE_VIEWS } from '../page-views';
@@ -130,6 +131,9 @@ async function shown(h: Harness, artifactId = ARTIFACT, chat = local): Promise<{
 }
 
 const artifactOf = (h: Harness) => h.tabs.tabs()[0]!.artifact!;
+
+// a presented frame within the thumbnail's size, whose JPEG is `jpeg`
+const presented = (jpeg: string) => ({ isEmpty: () => false, getSize: () => ({ width: 480, height: 300 }), toJPEG: () => Buffer.from(jpeg) }) as never;
 
 let h: Harness;
 beforeEach(() => {
@@ -382,7 +386,7 @@ describe('page states', () => {
     h.tabs.open(local, ARTIFACT);
     await flush();
     const contents = views(h)[0]!.webContents;
-    vi.mocked(contents.capturePage).mockResolvedValue({ isEmpty: () => false, getSize: () => ({ width: 480, height: 300 }), toJPEG: () => Buffer.from('jpeg') } as never);
+    vi.mocked(nativeImage.createFromBuffer).mockReturnValueOnce(presented('jpeg'));
     h.tabs.setBounds({ tabId: h.active!, bounds: { x: 300, y: 100, width: 640, height: 400 }, radius: 6, zoomFactor: 1 });
     contents.emit('did-finish-load');
     await flush();
@@ -400,16 +404,30 @@ describe('page states', () => {
     h.tabs.open(local, ARTIFACT);
     await flush();
     const contents = views(h)[0]!.webContents;
-    let frame = 'v1';
-    vi.mocked(contents.capturePage).mockImplementation(async () => ({ isEmpty: () => false, getSize: () => ({ width: 480, height: 300 }), toJPEG: () => Buffer.from(frame) }) as never);
+    vi.mocked(nativeImage.createFromBuffer).mockReturnValueOnce(presented('v1')).mockReturnValueOnce(presented('v2'));
     h.tabs.setBounds({ tabId: h.active!, bounds: { x: 300, y: 100, width: 640, height: 400 }, radius: 6, zoomFactor: 1 });
     contents.emit('did-finish-load');
     await flush();
-    frame = 'v2';
     h.tabs.artifactChanged('local', ARTIFACT, false);
     await flush();
     expect(contents.reload).toHaveBeenCalledOnce();
     expect(h.thumbnails).toEqual([Buffer.from('v1'), Buffer.from('v2')]);
+  });
+
+  it('takes the thumbnail from the first frame the compositor presents', async () => {
+    h.tabs.open(local, ARTIFACT);
+    await flush();
+    const contents = views(h)[0]!.webContents;
+    contents.presenting = false;
+    vi.mocked(nativeImage.createFromBuffer).mockReturnValueOnce(presented('jpeg'));
+    h.tabs.setBounds({ tabId: h.active!, bounds: { x: 300, y: 100, width: 640, height: 400 }, radius: 6, zoomFactor: 1 });
+    contents.emit('did-finish-load');
+    await flush();
+    expect(h.thumbnails).toEqual([]);
+    contents.present();
+    await flush();
+    expect(h.thumbnails).toEqual([Buffer.from('jpeg')]);
+    expect(contents.debugger.isAttached()).toBe(false);
   });
 });
 
@@ -823,24 +841,55 @@ describe('access asks', () => {
     expect(contents.debugger.sendCommand).not.toHaveBeenCalled();
     contents.emit('did-finish-load');
     await flush();
-    // capturePage of a view that only now shows copies nothing on Linux; CDP waits for a frame the page presents
-    expect(contents.debugger.sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', expect.objectContaining({ fromSurface: true }));
+    expect(contents.debugger.sendCommand).toHaveBeenCalledWith('Page.startScreencast', expect.anything());
     expect(artifactOf(h)).toMatchObject({ status: 'ready', accessAsk: { access: { kind: 'model' } }, lastFrameId: expect.any(Number) });
     expect(h.tabs.lastFrame(tabId)).toMatch(/^data:image\/jpeg;base64,/);
     expect(view.getVisible()).toBe(false);
     expect(contents.debugger.isAttached()).toBe(false);
   });
 
-  it('shows the bar with no frame when the page presents none in time, and ends the capture', async () => {
-    (h.deps as { askFrameMs?: number }).askFrameMs = 5;
+  // while the GPU process restarts the view has no presented surface, so a single copy fails with "Unable to capture screenshot"
+  it('waits for the compositor to present a frame when it has none as the ask shows, and hides the page behind it', async () => {
     const { tabId, contents } = await shown(h);
-    vi.mocked(contents.debugger.sendCommand).mockReturnValueOnce(new Promise(() => undefined));
+    contents.presenting = false;
+    h.tabs.accessRequested(contents as never, 'artifactaccess-10', { access: { kind: 'model' } });
+    await flush();
+    expect(artifactOf(h).accessAsk).toBeUndefined();
+    expect(views(h)[0]!.getVisible()).toBe(true);
+    contents.present();
+    await flush();
+    expect(artifactOf(h)).toMatchObject({ accessAsk: { access: { kind: 'model' } }, lastFrameId: expect.any(Number) });
+    expect(h.tabs.lastFrame(tabId)).toMatch(/^data:image\/jpeg;base64,/);
+    expect(views(h)[0]!.getVisible()).toBe(false);
+    expect(contents.debugger.isAttached()).toBe(false);
+    expect(contents.debugger.listenerCount('message')).toBe(0);
+  });
+
+  it('shows the bar with no frame when the page presents none in time, and ends the capture', async () => {
+    (h.deps as { frameMs?: number }).frameMs = 5;
+    const { tabId, contents } = await shown(h);
+    contents.presenting = false;
     h.tabs.accessRequested(contents as never, 'artifactaccess-9', { access: { kind: 'model' } });
     await vi.waitFor(() => expect(artifactOf(h).accessAsk).toBeDefined());
     expect(artifactOf(h).lastFrameId).toBeUndefined();
     expect(h.tabs.lastFrame(tabId)).toBeNull();
     expect(views(h)[0]!.getVisible()).toBe(false);
     expect(contents.debugger.isAttached()).toBe(false);
+    expect(contents.debugger.listenerCount('message')).toBe(0);
+  });
+
+  it('shows the bar with no frame when the page goes during the capture, and stops listening to its debugger', async () => {
+    const { tabId, contents } = await shown(h);
+    contents.presenting = false;
+    h.tabs.accessRequested(contents as never, 'artifactaccess-11', { access: { kind: 'model' } });
+    await flush();
+    contents.debugger.emit('detach', {}, 'target closed');
+    await flush();
+    expect(artifactOf(h).accessAsk).toBeDefined();
+    expect(h.tabs.lastFrame(tabId)).toBeNull();
+    expect(contents.debugger.isAttached()).toBe(false);
+    expect(contents.debugger.listenerCount('message')).toBe(0);
+    expect(contents.debugger.listenerCount('detach')).toBe(0);
   });
 
   it('shows no ask for a page no tab holds, ignores an answer with no ask, and clears an ask when its call settles', async () => {

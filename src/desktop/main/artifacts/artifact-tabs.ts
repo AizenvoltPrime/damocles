@@ -11,7 +11,7 @@ import { ARTIFACT_ALLOW_PROTECTION_MS, MAX_ARTIFACT_TABS, type ArtifactActionReq
 import type { BrowserTabsEditor } from '../browser-tabs';
 import { GestureGrant, isActivationKey, isPrimaryClick } from '../clipboard-gestures';
 import type { PartStep } from '../page-focus';
-import { buildPageView, captureLastFrame, evictedViews, frameArea, layViews, newViewToken, presentedLastFrame, type LastFrame, type ViewFrame } from '../page-views';
+import { buildPageView, captureLastFrame, evictedViews, frameArea, lastFrameOf, layViews, newViewToken, presentedImage, type ViewFrame } from '../page-views';
 import type { PersistedArtifactTab } from '../panel-state-store';
 import { ARTIFACT_SCHEME } from '../protocol';
 import { mainFrameLoadFailed } from '../security';
@@ -30,8 +30,8 @@ export type ArtifactSupport = 'yes' | 'updateServer' | 'offline';
 
 // after the first load, so the page has painted what its scripts draw first
 const THUMBNAIL_DELAY_MS = 1_000;
-// how long an asking page has to present its last frame before its view hides with none
-const ASK_FRAME_MS = 3_000;
+// how long a shown page has to present a frame for an ask or a thumbnail before the capture ends with none
+const FRAME_MS = 3_000;
 
 export interface ArtifactTabsDeps {
   readonly editor: Pick<BrowserTabsEditor, 'activeTabId' | 'activateBrowserTab' | 'leaveBrowserTab' | 'browserTabsChanged'>;
@@ -107,7 +107,7 @@ export interface ArtifactTabsDeps {
   // milliseconds on a clock that never goes back
   readonly now?: () => number;
   readonly thumbnailDelayMs?: number;
-  readonly askFrameMs?: number;
+  readonly frameMs?: number;
 }
 
 interface LiveView {
@@ -132,8 +132,8 @@ interface LiveView {
   readonly grant: GestureGrant<true>;
   // aborted when the current document goes, which cancels its model call
   document: AbortController;
-  // the asks' frame capture under way, which a later ask joins, since one debugger session at a time captures
-  askFrame: Promise<LastFrame> | undefined;
+  // the capture of a presented frame under way, which a later ask or thumbnail joins, since one debugger session at a time captures
+  frame: Promise<NativeImage | undefined> | undefined;
 }
 
 // The page's model or tool call asks the user: the bar shows once the view's last frame was taken (framed), and the view hides.
@@ -507,14 +507,19 @@ export class ArtifactTabs {
     const live = tab.live;
     if (!ask || ask.capturing || ask.framed || !live?.view.getVisible()) return;
     ask.capturing = true;
-    live.askFrame ??= presentedLastFrame(live.contents, this.deps.askFrameMs ?? ASK_FRAME_MS).finally(() => {
-      live.askFrame = undefined;
-    });
-    live.askFrame.then((frame) => {
+    this.presentedFrame(live).then((image) => {
       if (tab.access !== ask) return;
+      const frame = image ? lastFrameOf(image) : { none: `was not presented within ${this.deps.frameMs ?? FRAME_MS} ms` };
       if ('none' in frame) this.deps.log(`[artifacts] the last frame of artifact ${tab.artifactId} ${frame.none}; none is kept`);
       else tab.lastFrame = { id: ++this.frameIds, url: frame.url };
     }, (err: unknown) => this.deps.log(`[artifacts] capturing the last frame of artifact ${tab.artifactId} failed: ${errorText(err)}`)).finally(() => this.showBar(tab, ask));
+  }
+
+  private presentedFrame(live: LiveView): Promise<NativeImage | undefined> {
+    live.frame ??= presentedImage(live.contents, this.deps.frameMs ?? FRAME_MS).finally(() => {
+      live.frame = undefined;
+    });
+    return live.frame;
   }
 
   private showBar(tab: ArtifactTab, ask: AccessAsk): void {
@@ -953,7 +958,7 @@ export class ArtifactTabs {
     const view = buildPageView({ partition: ARTIFACT_PARTITION, origin, preload: this.deps.preloadPath, focusPart: this.deps.focusPart });
     const contents = view.webContents;
     const grant = new GestureGrant<true>();
-    const live: LiveView = { view, contents, token, loaded: false, failed: false, hung: false, doc: 0, documentReady: false, sheet: Promise.resolve(undefined), grant, document: new AbortController(), askFrame: undefined };
+    const live: LiveView = { view, contents, token, loaded: false, failed: false, hung: false, doc: 0, documentReady: false, sheet: Promise.resolve(undefined), grant, document: new AbortController(), frame: undefined };
     this.tokens.set(token, tab);
     // A page's window.close() destroys its own WebContents (measured on Electron 45): the tab stops, as for a crash.
     contents.on('destroyed', () => {
@@ -1119,10 +1124,10 @@ export class ArtifactTabs {
         return;
       }
       tab.thumbnail = 'taken';
-      live.contents.capturePage().then((image) => {
-        const jpeg = thumbnailJpeg(image);
+      this.presentedFrame(live).then((image) => {
+        const jpeg = image && thumbnailJpeg(image);
         if (!jpeg) {
-          this.deps.log(`[artifacts] the thumbnail of artifact ${tab.artifactId} was empty or too large; none is sent`);
+          this.deps.log(`[artifacts] the thumbnail of artifact ${tab.artifactId} ${image ? 'was empty or too large' : `was not presented within ${this.deps.frameMs ?? FRAME_MS} ms`}; none is sent`);
           return undefined;
         }
         return this.deps.thumbnailPut(tab.chat, tab.artifactId, jpeg);
