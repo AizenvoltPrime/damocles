@@ -9,6 +9,9 @@ import type { DesignMarkupNote } from '../design-markup';
 import type { ArtifactCheckNote } from '../artifact-check';
 import type { ArtifactAccessNote } from './artifacts';
 
+// A chat's state as the sidebar, the chat header and their theme hooks show it; waiting = the chat needs the user (requires_action)
+export type ChatStatus = 'running' | 'waiting' | 'idle';
+
 export interface SystemInitData {
   model: string;
   tools: string[];

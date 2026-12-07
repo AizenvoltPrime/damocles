@@ -24,6 +24,7 @@ const retryText = computed(() =>
 
 <template>
   <TranscriptNotice
+    kind="compaction-aborted"
     tone="warning"
     :icon="CircleStop"
     :title="t('compactionAborted.title')"

@@ -4965,7 +4965,8 @@
         "editorChrome": "Editor chrome",
         "terminalChrome": "Terminal chrome",
         "titlebar": "Title bar",
-        "composerStatus": "Status strip"
+        "composerStatus": "Status strip",
+        "chatChrome": "Chat chrome"
       },
       "regionCss": "{region} CSS",
       "regionRemoved": "{region}, {n} part removed | {region}, {n} parts removed",
@@ -5156,6 +5157,11 @@
     "warnings": "Contrast warnings",
     "warning": "{color} on {surface} {ratio}, needs {need}",
     "allPass": "All colors pass",
+    "overrideErrors": "{count} override breaks the contrast or opacity rules. Until it is fixed, menus, dialogs and Settings keep the Damocles colors. | {count} overrides break the contrast or opacity rules. Until they are fixed, menus, dialogs and Settings keep the Damocles colors.",
+    "overrideWarnings": "{count} override leaves a fill or control below {need}. This is only a warning. | {count} overrides leave a fill or control below {need}. This is only a warning.",
+    "derivedErrors": "{count} color derived from the main colors fails contrast. Until it passes, menus, dialogs and Settings keep the Damocles colors. | {count} colors derived from the main colors fail contrast. Until they pass, menus, dialogs and Settings keep the Damocles colors.",
+    "derivedWarnings": "{count} fill or control color derived from the main colors is below {need}. This is only a warning. | {count} fill or control colors derived from the main colors are below {need}. This is only a warning.",
+    "showOverride": "Show in Advanced",
     "fix": "Fix: lightness to {ratio}",
     "fixLabel": "Fix: lightness to {ratio}, {color} on {surface}",
     "fixStatus": "Color fix",
@@ -5194,9 +5200,13 @@
       "warning": "Override kept. {token} on {surface} is {ratio}, needs {need}.",
       "groups": {
         "surfaces": "Surfaces",
+        "panes": "Panel backgrounds",
+        "headers": "Panel headers and toolbars",
         "text": "Text",
         "tones": "Accent and status",
         "status": "Status strip above the message box",
+        "run": "Run status above the status strip",
+        "thinking": "Thinking blocks",
         "tints": "Tints and shadow",
         "syntax": "Syntax",
         "ansi": "Terminal ANSI"

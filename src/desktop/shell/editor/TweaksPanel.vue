@@ -284,7 +284,7 @@ const BUTTON = 'd-press h-7 flex-1 gap-1.5 rounded-7 px-2 text-12 aria-disabled:
         </Button>
         <Button
           data-testid="design-tweaks-keep"
-          :class="cn(BUTTON, 'bg-(--d-design-fill) font-medium text-(--d-on-design) hover:bg-[color-mix(in_srgb,var(--d-design-fill)_88%,var(--d-text))] focus-visible:ring-2 focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-1 focus-visible:ring-offset-(--d-panel) aria-disabled:hover:bg-(--d-design-fill)')"
+          :class="cn(BUTTON, 'bg-(--d-design-fill) font-medium text-(--d-on-design) hover:bg-[color-mix(in_srgb,var(--d-design-fill)_88%,var(--d-text))] focus-visible:ring-2 focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-1 focus-visible:ring-offset-(--d-pane-editor-header) aria-disabled:hover:bg-(--d-design-fill)')"
           :title="keepTitle"
           :aria-disabled="busy || paused || changed.length === 0 || undefined"
           :aria-busy="keeping || undefined"

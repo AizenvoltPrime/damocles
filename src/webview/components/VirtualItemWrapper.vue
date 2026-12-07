@@ -105,7 +105,8 @@ onUnmounted(() => {
     />
 
     <!-- Each content block is a transcript scope root (data-theme-scope), never this row or the list: a tool card that is
-         trusted UI (ExitPlanModeToolCard) must have no scoped ancestor. -->
+         trusted UI (ExitPlanModeToolCard) must have no scoped ancestor. A block's hook (data-block, data-thinking, data-tool-card)
+         sits inside its root, never on it: theme CSS reaches only a root's descendants. -->
     <div
       v-else-if="item.type === 'compact-marker' && item.marker"
       data-theme-scope="transcript"
@@ -144,45 +145,58 @@ onUnmounted(() => {
       <CacheWarmingNotice :notice="item.cacheWarming" />
     </div>
 
-    <ThinkingIndicator
+    <div
       v-else-if="item.type === 'thinking-block'"
       data-theme-scope="transcript"
-      :thinking="item.message.thinking || item.message.thinkingContent"
-      :is-streaming="item.message.isThinkingPhase"
-      :duration="item.message.thinkingDuration"
-      :effort="item.effort"
-    />
+    >
+      <ThinkingIndicator
+        :thinking="item.message.thinking || item.message.thinkingContent"
+        :is-streaming="item.message.isThinkingPhase"
+        :duration="item.message.thinkingDuration"
+        :effort="item.effort"
+      />
+    </div>
 
     <div
       v-else-if="item.type === 'text-block'"
       data-theme-scope="transcript"
     >
-      <EffortBadge
-        v-if="item.effort"
-        :effort="item.effort"
-        class="mb-1"
-      />
-      <MessageContent
-        :content="item.text ?? ''"
-        :is-streaming="false"
-        :is-thinking-phase="false"
-      />
+      <div
+        data-block="reply"
+        data-reply="done"
+      >
+        <EffortBadge
+          v-if="item.effort"
+          :effort="item.effort"
+          class="mb-1"
+        />
+        <MessageContent
+          :content="item.text ?? ''"
+          :is-streaming="false"
+          :is-thinking-phase="false"
+        />
+      </div>
     </div>
 
     <div
       v-else-if="item.type === 'streaming-text'"
       data-theme-scope="transcript"
     >
-      <EffortBadge
-        v-if="item.effort"
-        :effort="item.effort"
-        class="mb-1"
-      />
-      <MessageContent
-        :content="item.text ?? ''"
-        :is-streaming="true"
-        :is-thinking-phase="item.message.isThinkingPhase ?? false"
-      />
+      <div
+        data-block="reply"
+        data-reply="streaming"
+      >
+        <EffortBadge
+          v-if="item.effort"
+          :effort="item.effort"
+          class="mb-1"
+        />
+        <MessageContent
+          :content="item.text ?? ''"
+          :is-streaming="true"
+          :is-thinking-phase="item.message.isThinkingPhase ?? false"
+        />
+      </div>
     </div>
 
     <div v-else-if="item.type === 'tool-call' && item.toolCall">
@@ -244,6 +258,7 @@ onUnmounted(() => {
     <TranscriptNotice
       v-else-if="item.type === 'error-message'"
       data-theme-scope="transcript"
+      kind="error"
       tone="danger"
       :icon="CircleAlert"
       :title="t('common.error')"
@@ -266,7 +281,10 @@ onUnmounted(() => {
       class="mb-1 flex items-center gap-2"
       data-theme-scope="transcript"
     >
-      <span class="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--d-info-fill)_14%,transparent)] px-2.5 py-1 text-xs font-medium text-(--d-info-text)">
+      <span
+        data-block="background"
+        class="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--d-info-fill)_14%,transparent)] px-2.5 py-1 text-xs font-medium text-(--d-info-text)"
+      >
         <Loader
           class="size-3"
           aria-hidden="true"

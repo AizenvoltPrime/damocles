@@ -221,7 +221,7 @@ describe('ThemeRead', () => {
     let length = MAX_READ_CHARS;
     while (sized(length) > MAX_READ_CHARS - 200) length--;
     const big = 'b'.repeat(41_000);
-    writeTheme(OWN, { name: 'Mine', origin: { kind: 'created', installedAt: 1 }, css: { transcript: 'a'.repeat(length), sidebar: big, editorChrome: big, terminalChrome: big, titlebar: big, composerStatus: big } });
+    writeTheme(OWN, { name: 'Mine', origin: { kind: 'created', installedAt: 1 }, css: { transcript: 'a'.repeat(length), sidebar: big, editorChrome: big, terminalChrome: big, titlebar: big, composerStatus: big, chatChrome: big } });
     const { themes, settings } = setup();
     const answer = text(await run(chat(themes, settings, 'chat-a'), 'ThemeRead', { about: 'css', theme: OWN }));
     expect(answer.length).toBeLessThanOrEqual(MAX_READ_CHARS);

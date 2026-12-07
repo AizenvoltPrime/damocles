@@ -23,6 +23,7 @@ const titleId = useId();
 
 <template>
   <TranscriptNotice
+    kind="auth-failure"
     tone="danger"
     :icon="KeyRound"
     :title="title"

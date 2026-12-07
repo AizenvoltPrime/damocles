@@ -24,6 +24,7 @@ const accessibleName = computed(() => t('effortBadge.ariaLabel', { level: label.
     role="note"
     :aria-label="accessibleName"
     :title="accessibleName"
+    :data-effort="effort"
     data-testid="effort-badge"
     :class="cn('text-10 px-1.5 py-0 gap-1 font-medium shrink-0', props.class)"
   >

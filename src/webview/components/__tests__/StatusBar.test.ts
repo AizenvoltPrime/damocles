@@ -232,6 +232,28 @@ describe("a stopped run's wind-down, as core published it", () => {
   });
 });
 
+// A look's run tokens pass the contrast check only for the text that paints them.
+describe('the run status tokens', () => {
+  it('paints the working label, both hints and the time with the run tokens', () => {
+    const bar = mount(StatusBar, {
+      props: { isProcessing: true, awaitingUserAction: false, activeHooks: new Map([['h1', { hookName: 'lint', hookEvent: 'PreToolUse' }]]) },
+      global: { plugins: [i18n] },
+    });
+    const activity = bar.get('[data-part="activity"]');
+
+    expect(bar.get('[data-testid="status-label"]').classes()).toContain('text-(--d-run-label)');
+    expect(activity.findAll('span').filter((span) => span.text().includes('PreToolUse')).map((span) => span.classes())).toEqual([expect.arrayContaining(['text-(--d-run-hint)'])]);
+    expect(bar.get('[data-part="interrupt"]').classes()).toContain('text-(--d-run-hint)');
+    expect(bar.get('[data-testid="status-elapsed"]').classes()).toContain('text-(--d-run-time)');
+  });
+
+  it('paints the wind-down\'s Esc hint with the run hint token', () => {
+    const bar = mount(StatusBar, { props: { isProcessing: true, awaitingUserAction: false, windDown: 'Stopping Bash' }, global: { plugins: [i18n] } });
+
+    expect(bar.get('[data-part="interrupt"]').classes()).toContain('text-(--d-run-hint)');
+  });
+});
+
 describe('the parked label in Greek', () => {
   it('renders the translated string, not the key', () => {
     applyLocale('el');

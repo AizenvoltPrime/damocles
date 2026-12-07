@@ -11,6 +11,7 @@ const { t } = useI18n();
 
 <template>
   <TranscriptNotice
+    kind="design-brief"
     tone="design"
     :icon="Link"
     :title="brief.reopened ? t('design.brief.reopened') : t('design.brief.title')"

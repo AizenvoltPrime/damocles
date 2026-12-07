@@ -37,7 +37,7 @@ import { CLIENT_MODELS_FEATURE } from '../../shared/remote-user';
 import type { HostActionResult } from '../../shared/connect-failure';
 import { NO_MODAL_LAYERS } from '../../shared/damocles-bridge';
 import type { RelayView } from './core-services/host-services';
-import type { StoredSession } from '../../shared/types/session';
+import type { ChatStatus, StoredSession } from '../../shared/types/session';
 import type { ChatAttachmentInput } from '../../shared/types/chat-attachment';
 import { MAX_OVERLAY_TAGS, OVERLAY_CHANNELS, type HostNotice, type HostUpdateAction, type OverlayHostActionResult, type OverlaySettingsHost, type OverlayUpdateHostResult, type OverlayAnswer, type OverlayRect, type OverlayRequest, type OverlaySettingsAwayState, type OverlayState, type OverlayThemesResult, type ThemeEditorResult } from '../preload/overlay-channels';
 import { characterAssets, characterState, parseProjectsFile, PROJECTS_FILE, type PinEdit } from '../../shared/themes/characters';
@@ -55,7 +55,6 @@ import {
   hostAttention,
   type HostAttention,
   type ChatMutationResult,
-  type ChatStatus,
   type FileRef,
   type FilesDeleteResult,
   type FilesListResult,

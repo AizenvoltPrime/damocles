@@ -68,7 +68,7 @@ export function trustedCss(palette: ThemePalette, kind: LookKind, scope: Trusted
 // The regions whose scope roots each page has; the overlay, the notifier and the editor dock have none.
 export type CustomCssPage = 'chat' | 'shell';
 const PAGE_REGIONS: Readonly<Record<CustomCssPage, readonly CssRegion[]>> = {
-  chat: ['transcript', 'composerStatus'],
+  chat: ['transcript', 'composerStatus', 'chatChrome'],
   shell: ['sidebar', 'editorChrome', 'terminalChrome', 'titlebar'],
 };
 

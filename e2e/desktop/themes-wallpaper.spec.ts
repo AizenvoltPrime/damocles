@@ -61,6 +61,16 @@ async function background(page: Page, selector: string): Promise<string> {
 
 const bodyAlpha = async (page: Page): Promise<number> => alpha(await background(page, 'body'));
 
+/** An opaque background as `#rrggbb`, read from a pixel, since a relative color and a hex one serialize apart. */
+async function opaqueBackground(page: Page, selector: string): Promise<string> {
+  return page.locator(selector).first().evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    context.fillStyle = getComputedStyle(element).backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    return `#${[...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+  });
+}
+
 /**
  * Starts recording from a ResizeObserver made after the layer's. The layer keeps the one observer it made at mount for its
  * whole life, and observers are told in the order they were made, so this runs after the layer placed its regions in the
@@ -298,7 +308,7 @@ test('pane headers and toolbars show the wallpaper, and active tabs keep the sur
   for (const selector of ['[data-editor-tab][aria-selected="true"]', '[data-testid="terminal-tab"]']) {
     await expect.poll(async () => alpha(await background(shell, selector)), { message: selector }).toBeCloseTo(0.7, 2);
   }
-  // the window controls paint the trusted --d-panel at the alpha main computed for the title bar's dim, below opaque;
+  // the window controls paint the trusted --d-pane-titlebar at the alpha main computed for the title bar's dim, below opaque;
   // macOS draws native traffic lights instead, so the shell renders no window controls there
   if (process.platform === 'darwin') {
     await expect(shell.getByTestId('title-bar')).toHaveClass(/title-bar-darwin/);
@@ -316,6 +326,39 @@ test('pane headers and toolbars show the wallpaper, and active tabs keep the sur
   // without a wallpaper every header is its opaque panel color again
   await clickMenu(app, 'damocles.themes.toggleWallpapers');
   for (const [page, selector] of clear) await expect.poll(async () => alpha(await background(page, selector)), { message: selector }).toBe(1);
+});
+
+test('a fitted image leaves its region on the opaque pane color, and the editor\'s focus card is opaque over its wallpaper', async ({ home, launch }) => {
+  fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const answer = 42;\n');
+  const image = NIGHT();
+  // overrides apart from --d-bg and --d-panel, between the two so every pair checkPalette holds on them passes
+  const editor = '#0c1222';
+  const editorHeader = '#0f1628';
+  useWallpaper(home, image, { panels: { editor: { asset: image.sha, fit: 'fit', dim: 0.3, blur: 0 } } }, { tokens: { '--d-pane-editor': editor, '--d-pane-editor-header': editorHeader } });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  expect(await openInEditor(app, { projectKey: await selectedProjectKey(app), relativePath: 'notes.ts' })).toMatchObject({ ok: true });
+  await expect.poll(() => regions(app)).toBe(1);
+  const pane = '[data-testid="editor-pane"]';
+  const header = '[data-testid="editor-pane"] > header';
+  await expect.poll(async () => alpha(await background(shell, pane))).toBe(0);
+  // the pane token is alpha 00 here, and the ground the fitted image leaves uncovered states its own alpha
+  await expect.poll(async () => alpha(await background(shell, '[data-wallpaper-region="editor"]'))).toBe(1);
+  expect(await opaqueBackground(shell, '[data-wallpaper-region="editor"]')).toBe(editor);
+
+  await shell.getByTestId('editor-focus-toggle').click();
+  await expect(shell.getByTestId('editor-pane')).toHaveAttribute('data-focus-overlay', 'on');
+  await expect.poll(async () => alpha(await background(shell, pane))).toBe(1);
+  expect(alpha(await background(shell, header))).toBe(1);
+  // the card shows its pane's own color, an override included, never --d-bg or --d-panel
+  expect(await opaqueBackground(shell, pane)).toBe(editor);
+  expect(await opaqueBackground(shell, header)).toBe(editorHeader);
+  await shell.keyboard.press('Escape');
+  await expect(shell.getByTestId('editor-pane')).not.toHaveAttribute('data-focus-overlay', /.+/);
+  await expect.poll(async () => alpha(await background(shell, pane))).toBe(0);
 });
 
 test('raiseDim dims the image until the chat\'s plain text reads at 4.5:1 over its luminance percentiles; warn keeps the dim', async ({ home, launch }) => {

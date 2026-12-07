@@ -17,7 +17,7 @@ import SampleWindow from '../SampleWindow.vue';
 import SampleTranscript from '../SampleTranscript.vue';
 import { createRenderBridge, inertTitleBarApi } from '../render-bridge';
 import { RENDER_HIGHLIGHTER } from '../render-highlighter';
-import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_PROJECT, sampleChats, sampleMessages } from '../sample-window';
+import { SAMPLE_DRAFT, SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_NAME, SAMPLE_SELECTED_PROJECT, SAMPLE_SELECTED_TITLE, sampleChats, sampleMessages } from '../sample-window';
 
 // The theme render page's sample window: the shell's and the chat view's own components with sample content, mounted with no
 // preload and no host bridge, laid out in the job's arrangement, its code block highlighted with nothing loaded lazily.
@@ -80,6 +80,9 @@ describe('the sample window', () => {
     expect(document.querySelectorAll('[data-testid="sample-sidebar"] [data-project-row]')).toHaveLength(4);
     expect(document.querySelectorAll('[data-testid="sample-sidebar"] [data-chat-row]')).toHaveLength(3);
     expect(document.querySelector('[data-testid="sample-transcript"] [data-tool-card][data-tool="Read"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sample-transcript"] [data-thinking="done"] [data-effort="high"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sample-transcript"] [data-theme-scope] [data-block="user"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sample-transcript"] [data-theme-scope] [data-block="reply"][data-reply="done"]')).not.toBeNull();
     // a click is the only way a sample component sends, and the page takes none
     expect(() => usePlatformBridge().postMessage({ type: 'log', message: 'x' })).toThrow('sends no messages');
   });
@@ -92,6 +95,26 @@ describe('the sample window', () => {
   it('carries every region\'s scope root', async () => {
     await sampleWindow();
     for (const region of CSS_REGIONS) expect(document.querySelector(`[data-theme-scope~="${region}"]`), region).not.toBeNull();
+    // the terminal pane's header as the shell draws it for one terminal, which shows no list: the heading and the one tab
+    const terminalRoots = document.querySelectorAll('[data-testid="sample-pane-terminal"] [data-theme-scope="terminalChrome"]');
+    expect(terminalRoots).toHaveLength(1);
+    expect(terminalRoots[0]!.querySelector('[data-part="title"]')?.textContent?.trim()).toBe('Terminal');
+    const tab = terminalRoots[0]!.querySelector('[data-terminal-tab]')!;
+    expect([tab.hasAttribute('data-active'), tab.getAttribute('data-status'), tab.textContent]).toEqual([true, 'running', expect.stringContaining('pwsh')]);
+    expect(tab.classList).toContain('bg-(--surface-terminal)');
+    // the chat header's root, in its clip box of ChatHeader.vue's class, with the title's hooks; its place line is a safety mark
+    const [chrome, ...buttons] = document.querySelectorAll('[data-theme-scope~="chatChrome"]');
+    expect([...chrome!.parentElement!.classList]).toEqual(expect.arrayContaining(['header-box', 'overflow-clip']));
+    expect(chrome!.querySelector('[data-chat-state="idle"] [data-part="title"]')?.textContent?.trim()).toBe(SAMPLE_SELECTED_TITLE);
+    const place = chrome!.querySelector('[data-testid="sample-chat-place"]')!;
+    expect([place.parentElement, place.hasAttribute('data-trusted-mark'), place.textContent]).toEqual([chrome, true, expect.stringContaining(SAMPLE_SELECTED_NAME)]);
+    // and the message box's mention and attach buttons, each alone in its root and its box; the send button, a run control, has
+    // a box and no root
+    expect(buttons.map((root) => [root.parentElement!.classList.contains('control-box'), root.querySelectorAll('button').length, root.querySelector('button')!.getAttribute('data-part')]))
+      .toEqual([[true, 1, 'mention'], [true, 1, 'attach']]);
+    const send = document.querySelector('[data-testid="sample-send-box"]')!;
+    expect([send.classList.contains('control-box'), send.querySelectorAll('button').length, send.querySelector('[data-theme-scope], [data-part]'), send.closest('[data-theme-scope]')]).toEqual([true, 1, null, null]);
+    expect(document.querySelector('[data-testid="sample-composer"]')?.textContent).toContain(SAMPLE_DRAFT);
     // the sidebar crop's region
     expect(document.querySelector('[data-render-region="sidebar"]')?.getAttribute('data-wallpaper-panel')).toBe('sidebar');
   });

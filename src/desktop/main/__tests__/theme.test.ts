@@ -156,6 +156,19 @@ describe('the color a trusted view paints before its page', () => {
   });
 });
 
+describe('the color a chat view paints before its page', () => {
+  it('is the chat pane\'s opaque color: the look\'s override of it, else its background', async () => {
+    const t = await freshTheme();
+    t.followThemeSettings(settings({ 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': AFTER_ID }), library(theme(AFTER_ID, COLORS)));
+    expect(t.shownChatBackground()).toBe('#1a1033');
+
+    const paned = theme(AFTER_ID, COLORS, { looks: { dark: { colors: COLORS, tokens: { '--d-pane-chat': '#241a40' } } } });
+    t.followThemeSettings(settings({ 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': AFTER_ID }), library(paned));
+    expect(t.shownChatBackground()).toBe('#241a40');
+    expect(t.shownBackground()).toBe('#1a1033');
+  });
+});
+
 describe('a moving wallpaper\'s flash check', () => {
   const moving = theme(AFTER_ID, COLORS, {
     looks: { dark: { colors: COLORS, wallpapers: [{ panels: { chat: { asset: VIDEO, fit: 'fill', dim: 0.3, blur: 0 } } }] } },

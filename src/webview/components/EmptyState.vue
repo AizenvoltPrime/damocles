@@ -53,46 +53,52 @@ const suggestions = computed(() => {
 </script>
 
 <template>
+  <!-- The root is the transcript scope root, so the welcome's hook sits on the column inside it. -->
   <div
-    class="chat-column flex flex-col items-center gap-3.5 pt-[12vh] pb-8 text-center"
+    class="chat-column pt-[12vh] pb-8"
     data-theme-scope="transcript"
     data-testid="empty-state"
   >
-    <img
-      v-if="logoUri"
-      :src="logoUri"
-      alt=""
-      class="size-14 d-rise drop-shadow-[0_6px_24px_color-mix(in_srgb,var(--d-accent-fill)_35%,transparent)]"
-    >
-    <h2 class="d-rise [--enter-delay:60ms] text-[1.25rem] font-semibold tracking-[-.015em] text-(--d-text)">
-      {{ title }}
-    </h2>
-    <p
-      v-if="subtitle"
-      class="max-w-105 d-rise [--enter-delay:110ms] text-pretty text-(--d-muted)"
-    >
-      {{ subtitle }}
-    </p>
     <div
-      v-if="suggestions.length > 0"
-      class="mt-1 flex flex-wrap justify-center gap-2"
+      class="flex flex-col items-center gap-3.5 text-center"
+      data-block="empty"
     >
-      <button
-        v-for="(suggestion, index) in suggestions"
-        :key="suggestion.label"
-        type="button"
-        class="d-press flex items-center gap-1.75 rounded-full border border-(--d-border2) bg-(--d-card) px-3.25 py-2 text-(--d-text) transition-colors hover:border-(--d-accent-fill) hover:text-(--d-accent) d-rise"
-        :style="{ animationDelay: `${160 + index * 50}ms` }"
-        data-testid="empty-state-suggestion"
-        @click="emit('pick', suggestion.label)"
+      <img
+        v-if="logoUri"
+        :src="logoUri"
+        alt=""
+        class="size-14 d-rise drop-shadow-[0_6px_24px_color-mix(in_srgb,var(--d-accent-fill)_35%,transparent)]"
       >
-        <component
-          :is="suggestion.icon"
-          class="size-3.25"
-          aria-hidden="true"
-        />
-        {{ suggestion.label }}
-      </button>
+      <h2 class="d-rise [--enter-delay:60ms] text-[1.25rem] font-semibold tracking-[-.015em] text-(--d-text)">
+        {{ title }}
+      </h2>
+      <p
+        v-if="subtitle"
+        class="max-w-105 d-rise [--enter-delay:110ms] text-pretty text-(--d-muted)"
+      >
+        {{ subtitle }}
+      </p>
+      <div
+        v-if="suggestions.length > 0"
+        class="mt-1 flex flex-wrap justify-center gap-2"
+      >
+        <button
+          v-for="(suggestion, index) in suggestions"
+          :key="suggestion.label"
+          type="button"
+          class="d-press flex items-center gap-1.75 rounded-full border border-(--d-border2) bg-(--d-card) px-3.25 py-2 text-(--d-text) transition-colors hover:border-(--d-accent-fill) hover:text-(--d-accent) d-rise"
+          :style="{ animationDelay: `${160 + index * 50}ms` }"
+          data-testid="empty-state-suggestion"
+          @click="emit('pick', suggestion.label)"
+        >
+          <component
+            :is="suggestion.icon"
+            class="size-3.25"
+            aria-hidden="true"
+          />
+          {{ suggestion.label }}
+        </button>
+      </div>
     </div>
   </div>
 </template>

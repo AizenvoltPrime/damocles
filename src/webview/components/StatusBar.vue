@@ -26,6 +26,9 @@ const isVisible = computed(() => props.isProcessing || props.awaitingUserAction 
 // The bar can be up before the first sessionStateChanged lands, so anything not parked draws as working.
 const treatment = computed(() => sessionStateTreatment(props.awaitingUserAction ? 'requires_action' : 'running'));
 
+// The data-run-status theme hook, in the template's branch order.
+const runStatus = computed(() => (props.awaitingUserAction ? 'waiting' : props.windDown ? 'stopping' : 'working'));
+
 const startTime = ref<number | null>(null);
 const elapsedSeconds = ref(0);
 let timerInterval: ReturnType<typeof setInterval> | null = null;
@@ -101,69 +104,107 @@ onUnmounted(() => {
   </span>
 
   <Transition name="t-up">
+    <!-- Unscoped and sized by its own class (.run-status-box), so a theme growing the content inside the scope root never
+         moves the dock's trusted cards. -->
     <div
       v-if="isVisible"
-      class="flex items-center gap-2.5 px-1"
-      data-testid="status-row"
+      class="run-status-box overflow-clip"
+      data-testid="run-status-box"
     >
-      <template v-if="awaitingUserAction">
-        <span
-          class="size-2 flex-none rounded-full"
-          :class="treatment.iconClass"
-          aria-hidden="true"
-        />
-        <!-- Hidden from a reader because the live region above already carries this exact string. -->
-        <span
-          class="min-w-0 flex-1 truncate"
-          :class="treatment.labelClass"
-          aria-hidden="true"
-          data-testid="status-label"
-        >{{ t('status.requiresAction') }}</span>
-      </template>
-      <template v-else-if="windDown">
-        <LoaderCircle
-          class="size-3.75 flex-none"
-          :class="treatment.iconClass"
-          aria-hidden="true"
-        />
-        <!-- Hidden from a reader because the live region above already carries this exact string. -->
-        <span
-          class="min-w-0 flex-1 truncate text-xs text-(--d-accent) italic"
-          :title="windDown"
-          aria-hidden="true"
-          data-testid="status-wind-down"
-        >{{ windDown }}</span>
-        <span
-          v-if="isProcessing"
-          class="flex-none text-11 text-(--d-faint)"
-        >{{ t('status.escToInterrupt') }}</span>
-      </template>
-      <template v-else>
-        <LoaderCircle
-          class="size-3.75 flex-none"
-          :class="treatment.iconClass"
-          aria-hidden="true"
-        />
-        <span class="flex min-w-0 flex-1 items-baseline gap-1">
+      <!-- A composerStatus scope root: its data-run-status and data-part hooks are CSS_HOOKS' (docs/themes.md "Hooks"). -->
+      <div
+        class="h-full"
+        data-theme-scope="composerStatus"
+      >
+        <div
+          class="flex h-full items-center gap-2.5 px-1"
+          :data-run-status="runStatus"
+          data-testid="status-row"
+        >
+          <template v-if="awaitingUserAction">
+            <span
+              class="size-2 flex-none rounded-full"
+              :class="treatment.iconClass"
+              aria-hidden="true"
+              data-part="indicator"
+            />
+            <!-- Hidden from a reader because the live region above already carries this exact string. -->
+            <span
+              class="min-w-0 flex-1 truncate"
+              :class="treatment.labelClass"
+              aria-hidden="true"
+              data-part="activity"
+              data-testid="status-label"
+            >{{ t('status.requiresAction') }}</span>
+          </template>
+          <template v-else-if="windDown">
+            <LoaderCircle
+              class="size-3.75 flex-none"
+              :class="treatment.iconClass"
+              aria-hidden="true"
+              data-part="indicator"
+            />
+            <!-- Hidden from a reader because the live region above already carries this exact string. -->
+            <span
+              class="min-w-0 flex-1 truncate text-xs text-(--d-accent) italic"
+              :title="windDown"
+              aria-hidden="true"
+              data-part="activity"
+              data-testid="status-wind-down"
+            >{{ windDown }}</span>
+            <span
+              v-if="isProcessing"
+              class="flex-none text-11 text-(--d-run-hint)"
+              data-part="interrupt"
+            >{{ t('status.escToInterrupt') }}</span>
+          </template>
+          <template v-else>
+            <LoaderCircle
+              class="size-3.75 flex-none"
+              :class="treatment.iconClass"
+              aria-hidden="true"
+              data-part="indicator"
+            />
+            <span
+              class="flex min-w-0 flex-1 items-baseline gap-1"
+              data-part="activity"
+            >
+              <span
+                class="d-glint min-w-0 truncate"
+                :class="treatment.labelClass"
+                data-testid="status-label"
+              >{{ label }}<span
+                class="d-glint-window text-(--d-text)"
+                aria-hidden="true"
+              ><span>{{ label }}</span></span></span>
+              <span
+                v-if="hookLabel"
+                class="flex-none text-11 text-(--d-run-hint)"
+              >· {{ t('status.hook', { event: hookLabel }) }}</span>
+            </span>
+            <span
+              class="flex-none text-11 text-(--d-run-hint)"
+              data-part="interrupt"
+            >{{ t('status.escToInterrupt') }}</span>
+          </template>
           <span
-            class="d-glint min-w-0 truncate"
-            :class="treatment.labelClass"
-            data-testid="status-label"
-          >{{ label }}<span
-            class="d-glint-window text-(--d-text)"
-            aria-hidden="true"
-          ><span>{{ label }}</span></span></span>
-          <span
-            v-if="hookLabel"
-            class="flex-none text-11 text-(--d-faint)"
-          >· {{ t('status.hook', { event: hookLabel }) }}</span>
-        </span>
-        <span class="flex-none text-11 text-(--d-faint)">{{ t('status.escToInterrupt') }}</span>
-      </template>
-      <span
-        class="flex-none font-mono text-11.5 text-(--d-faint) tabular-nums"
-        data-testid="status-elapsed"
-      >{{ formattedTime }}</span>
+            class="flex-none font-mono text-11.5 text-(--d-run-time) tabular-nums"
+            data-part="elapsed"
+            data-testid="status-elapsed"
+          >{{ formattedTime }}</span>
+        </div>
+      </div>
     </div>
   </Transition>
 </template>
+
+<style scoped>
+@layer app {
+  /* The row's tallest content, a line of its text or the spinner (size-3.75). The clip margin equals the scope roots' in
+     style.css. */
+  .run-status-box {
+    height: max(calc(var(--spacing) * 3.75), 1lh);
+    overflow-clip-margin: 4px;
+  }
+}
+</style>

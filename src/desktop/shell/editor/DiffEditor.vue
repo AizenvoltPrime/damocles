@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
     <LoadFailedNotice
       v-if="failed"
       :tab="tab"
-      class="absolute inset-0 bg-(--d-bg)"
+      class="absolute inset-0 bg-[rgb(from_var(--d-pane-editor)_r_g_b/1)]"
     />
   </div>
 </template>

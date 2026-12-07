@@ -32,50 +32,75 @@ export const OPACITY_TOKEN = '--d-opacity-disabled';
 // What each window panel paints its background with: its opaque color, or that color at alpha 00 while the panel shows a
 // wallpaper (wallpapers.ts), so a contrast check that ignores alpha still reads the right color. Must match PANELS in schema.ts.
 type PanePanel = 'sidebar' | 'chat' | 'editor' | 'terminal' | 'titlebar';
-export const PANE_TOKENS: Readonly<Record<PanePanel, TokenName>> = {
+type PaneToken = '--d-pane-sidebar' | '--d-pane-chat' | '--d-pane-editor' | '--d-pane-terminal' | '--d-pane-titlebar';
+type HeaderToken = '--d-pane-chat-header' | '--d-pane-editor-header' | '--d-pane-terminal-header';
+export const PANE_TOKENS: Readonly<Record<PanePanel, PaneToken>> = {
   sidebar: '--d-pane-sidebar',
   chat: '--d-pane-chat',
   editor: '--d-pane-editor',
   terminal: '--d-pane-terminal',
   titlebar: '--d-pane-titlebar',
 };
-// The surface each panel's pane token takes its color from: the sidebar and title bar are panel, the rest background.
-export const PANE_SURFACES: Readonly<Record<PanePanel, '--d-panel' | '--d-bg'>> = {
+// The surface each panel's pane token takes its color from until a look overrides it: the sidebar and title bar are panel,
+// the rest background.
+const PANE_SURFACES: Readonly<Record<PanePanel, '--d-panel' | '--d-bg'>> = {
   sidebar: '--d-panel',
   chat: '--d-bg',
   editor: '--d-bg',
   terminal: '--d-bg',
   titlebar: '--d-panel',
 };
-// What a pane's header and toolbars paint: --d-panel, and at alpha 00 whenever their panel's pane token is.
-export const HEADER_TOKENS: Readonly<Partial<Record<PanePanel, TokenName>>> = {
+// What a pane's header and toolbars paint: --d-panel unless a look sets it, and at alpha 00 whenever their panel's pane token is.
+export const HEADER_TOKENS: Readonly<Partial<Record<PanePanel, HeaderToken>>> = {
   chat: '--d-pane-chat-header',
   editor: '--d-pane-editor-header',
   terminal: '--d-pane-terminal-header',
+};
+// Each pane and header token's surface, which it shows opaque until a look overrides it (derive.ts).
+export const PANE_SOURCES: Readonly<Record<PaneToken | HeaderToken, '--d-panel' | '--d-bg'>> = {
+  ...(Object.fromEntries((Object.keys(PANE_TOKENS) as PanePanel[]).map((panel) => [PANE_TOKENS[panel], PANE_SURFACES[panel]])) as Record<PaneToken, '--d-panel' | '--d-bg'>),
+  ...(Object.fromEntries(Object.values(HEADER_TOKENS).map((token) => [token, '--d-panel'])) as Record<HeaderToken, '--d-panel'>),
 };
 // The background alpha of bubbles, the composer, code blocks and cards over a wallpaper, 0.6 to 1; never an `opacity`.
 export const SURFACE_ALPHA_TOKEN = '--d-surface-alpha';
 // The background alpha of tinted status strips over a wallpaper: the surface alpha, raised until their text reads (stripAlpha).
 export const STRIP_ALPHA_TOKEN = '--d-strip-alpha';
-export const WALLPAPER_TOKENS: readonly TokenName[] = [...Object.values(PANE_TOKENS), ...Object.values(HEADER_TOKENS), SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN];
 // The tints and the scrim, which a palette paints translucent.
 const TINT_TOKENS: readonly TokenName[] = ['--d-accent-soft', '--d-add', '--d-del', '--d-scrim'];
 // Color tokens that can be translucent: the tints and the scrim, and a pane or its header at alpha 00 under a wallpaper.
 export const TRANSLUCENT_TOKENS: ReadonlySet<string> = new Set([...TINT_TOKENS, ...Object.values(PANE_TOKENS), ...Object.values(HEADER_TOKENS)]);
-// The text of the status strip above the composer (ComposerStatusStrip.vue), each the token it follows until overridden.
-export type StatusToken = '--d-status-text' | '--d-status-value' | '--d-status-cache';
+// The text of the status strip above the composer (ComposerStatusStrip.vue). In this map and the two below, each token follows
+// the token it names until overridden.
+type StatusToken = '--d-status-text' | '--d-status-value' | '--d-status-cache';
 export const STATUS_TOKENS: Readonly<Record<StatusToken, TokenName>> = {
   '--d-status-text': '--d-muted',
   '--d-status-value': '--d-text',
   '--d-status-cache': '--d-info',
 };
+// The text of the run status row above the status strip (StatusBar.vue) while the run works.
+type RunToken = '--d-run-label' | '--d-run-hint' | '--d-run-time';
+export const RUN_TOKENS: Readonly<Record<RunToken, TokenName>> = {
+  '--d-run-label': '--d-muted',
+  '--d-run-hint': '--d-faint',
+  '--d-run-time': '--d-faint',
+};
+// The text of a thinking block in the transcript (ThinkingIndicator.vue).
+type ThinkingToken = '--d-thinking-label' | '--d-thinking-time' | '--d-thinking-text';
+export const THINKING_TOKENS: Readonly<Record<ThinkingToken, TokenName>> = {
+  '--d-thinking-label': '--d-muted',
+  '--d-thinking-time': '--d-faint',
+  '--d-thinking-text': '--d-muted',
+};
+export type FollowingToken = StatusToken | RunToken | ThinkingToken | PaneToken | HeaderToken;
+// Every token that shows the token it names until a look overrides it; tokens.css aliases each the same way.
+export const FOLLOWING_TOKENS: Readonly<Record<FollowingToken, TokenName>> = { ...STATUS_TOKENS, ...RUN_TOKENS, ...THINKING_TOKENS, ...PANE_SOURCES };
 
-// The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes or safety tokens.
+// The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes, safety tokens or --d-danger-press.
 export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
   ...SURFACE_TOKENS,
   '--d-text', '--d-muted', '--d-faint', '--d-faint-text',
   ...TONES.flatMap((tone) => [toneToken(tone), fillToken(tone), onToken(tone), toneTextToken(tone)]),
-  ...(Object.keys(STATUS_TOKENS) as StatusToken[]),
+  ...(Object.keys(FOLLOWING_TOKENS) as FollowingToken[]),
   ...TINT_TOKENS, SHADOW_TOKEN,
   ...SYNTAX_TOKENS,
   ...ANSI_TOKENS,
@@ -83,10 +108,13 @@ export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
 
 export const SAFETY_TOKENS: readonly TokenName[] = SEED_TONES.flatMap((tone) => [safetyToken(tone), safetyOnToken(tone), safetyTextToken(tone)]);
 
-// Every token a palette carries, in no particular order.
-export const PALETTE_TOKENS: readonly TokenName[] = [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...OVERRIDABLE_TOKENS, ...SAFETY_TOKENS, ...WALLPAPER_TOKENS];
+// The pressed window close button's opaque fill, derived from the final palette so --d-on-danger reads at AA on it; never overridable.
+export const DANGER_PRESS_TOKEN = '--d-danger-press';
 
-const COLOR_TOKENS: ReadonlySet<string> = new Set([...OVERRIDABLE_TOKENS.filter((token) => token !== SHADOW_TOKEN), ...SAFETY_TOKENS, ...Object.values(PANE_TOKENS), ...Object.values(HEADER_TOKENS)]);
+// Every token a palette carries, in no particular order.
+export const PALETTE_TOKENS: readonly TokenName[] = [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...OVERRIDABLE_TOKENS, ...SAFETY_TOKENS, DANGER_PRESS_TOKEN, SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN];
+
+const COLOR_TOKENS: ReadonlySet<string> = new Set([...OVERRIDABLE_TOKENS.filter((token) => token !== SHADOW_TOKEN), ...SAFETY_TOKENS, DANGER_PRESS_TOKEN]);
 /** Whether a palette token's value is a color: never a font, a size, a style multiplier, the shadow or an alpha. */
 export const isColorToken = (name: string): boolean => COLOR_TOKENS.has(name);
 

@@ -6,9 +6,9 @@ import { colorMix, formatHex, over, parseHex, TRANSPARENT, withAlpha } from '../
 import { AA, contrast, NON_TEXT, STATUS_STRIP_TINT } from '../../../../shared/themes/contrast';
 import { deriveLook } from '../../../../shared/themes/derive';
 import { PANELS, type Look } from '../../../../shared/themes/schema';
-import { PANE_SURFACES, type ThemePalette } from '../../../../shared/themes/tokens';
+import type { ThemePalette } from '../../../../shared/themes/tokens';
 import {
-  contrastOverImage, dimmedBackdrop, paneTexts, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
+  contrastOverImage, dimmedBackdrop, paneColor, paneTexts, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
 } from '../../../../shared/themes/wallpapers';
 import { shownWallpapers, wallpapersOff, type WallpaperFlags } from '../wallpapers';
 import type { ShownTheme } from '../appearance';
@@ -75,7 +75,7 @@ describe('readableDim', () => {
     for (const [name, shownPalette] of looks) {
       for (const stats of [BRIGHT, DARK_IMAGE, { p10: 0.1, p90: 0.45, mean: 0.25 }]) {
         for (const panel of PANELS) {
-          const pane = shownPalette[PANE_SURFACES[panel]]!;
+          const pane = paneColor(shownPalette, panel);
           expect(readableDim(paneTexts(shownPalette, panel), pane, 0, stats), `${name} ${panel}`).toBe(readableDim([shownPalette['--d-muted']!], pane, 0, stats));
         }
       }
@@ -142,10 +142,10 @@ describe('shownWallpapers', () => {
     expect(shownNow.lowContrast).toEqual([]);
   });
 
-  it('raises the chat\'s dim, and no other panel\'s, for a status strip color a theme sets weaker than muted', () => {
+  it.each(['--d-status-value', '--d-run-label', '--d-thinking-label', '--d-thinking-text'] as const)('raises the chat\'s dim, and no other panel\'s, for a %s a theme sets weaker than muted', (token) => {
     const faint = palette['--d-faint']!;
     expect(contrast(faint, palette['--d-bg']!)).toBeGreaterThanOrEqual(AA);
-    const strip = { ...palette, '--d-status-value': faint };
+    const strip = { ...palette, [token]: faint };
     const dims = (shownPalette: typeof palette, flags = FLAGS) => Object.fromEntries(shownWallpapers(shown, shownPalette, flags, () => BRIGHT, url)!.regions.map((region) => [region.panel, region.dim]));
     expect(dims(strip)['sidebar']).toBe(dims(palette)['sidebar']);
     expect(dims(strip)['chat']).toBeGreaterThan(dims(palette)['chat']!);
@@ -185,6 +185,27 @@ describe('shownWallpapers', () => {
     expect(Number(trustedAlpha)).toBe(TRUSTED_SURFACE_FLOOR);
   });
 
+  it('dims each region in its pane token\'s color, a look\'s own included, and keeps an overridden header see-through over its wallpaper', () => {
+    const [sidebarPane, chatHeader] = ['#1e2836', '#2a2232'];
+    const overridden = deriveLook(COLORS, 'dark', { '--d-pane-sidebar': sidebarPane, '--d-pane-chat-header': chatHeader, '--d-pane-editor-header': chatHeader });
+    expect(paneColor(overridden, 'sidebar')).toBe(sidebarPane);
+    expect(paneTexts(overridden, 'sidebar')).toContain(overridden['--d-muted']);
+    const regionsOf = (shownPalette: ThemePalette) => shownWallpapers(shown, shownPalette, FLAGS, () => BRIGHT, url)!;
+    const sidebarDim = (shownPalette: ThemePalette) => regionsOf(shownPalette).regions.find((region) => region.panel === 'sidebar')!.dim;
+    expect(sidebarDim(overridden)).toBe(readableDim(paneTexts(overridden, 'sidebar'), sidebarPane, 0.2, BRIGHT));
+    expect(sidebarDim(overridden)).not.toBe(sidebarDim(palette));
+    const warned = shownWallpapers(shown, overridden, { ...FLAGS, contrast: 'warn' }, () => BRIGHT, url)!;
+    expect(warned.lowContrast.find((low) => low.panel === 'sidebar')!.ratio).toBe(contrastOverImage(paneTexts(overridden, 'sidebar'), sidebarPane, 0.2, BRIGHT));
+    const { regions, tokens } = regionsOf(overridden);
+    expect(tokens['--d-pane-sidebar']).toBe(`${sidebarPane}00`);
+    expect(tokens['--d-pane-chat-header']).toBe(`${chatHeader}00`);
+    // no wallpaper in the editor: its header keeps its own color
+    expect(tokens['--d-pane-editor-header']).toBeUndefined();
+    const alpha = Number(tokens['--d-strip-alpha']);
+    const fill = formatHex(over(withAlpha(parseHex(overridden['--d-danger-fill']!)!, STATUS_STRIP_TINT), parseHex(overridden['--d-bg']!)!));
+    for (const region of regions) expect(worstOver(overridden['--d-danger-text']!, fill, alpha, paneColor(overridden, region.panel), region.dim), region.panel).toBeGreaterThanOrEqual(AA);
+  });
+
   it('gives the title bar\'s window controls the least trusted backdrop that keeps their glyphs at 3:1 over any image', () => {
     const titled = { ...shown, look: { colors: COLORS, wallpapers: [{ panels: { titlebar: { asset: SHA, fit: 'fit', dim: 0.3, blur: 0 }, sidebar: { asset: SHA, fit: 'fill', dim: 0.3, blur: 0 } } }] } } as const;
     const trusted = BUILTIN_PALETTES.light;
@@ -192,15 +213,22 @@ describe('shownWallpapers', () => {
       Object.fromEntries(shownWallpapers(theme, palette, flags, stats, url, { trusted })!.regions.map((region) => [region.panel, [region.trustedBackdrop, region.dim]]));
     const [backdrop, dim] = backdrops(titled)['titlebar'] as [number, number];
     expect(backdrops(titled)['sidebar']).toEqual([undefined, dim]);
-    // checked with the trusted palette's own muted and panel over the shown panel's dim, a trusted look of the other kind included
-    expect(worstOver(trusted['--d-muted']!, trusted['--d-panel']!, backdrop, palette['--d-panel']!, dim)).toBeGreaterThanOrEqual(NON_TEXT);
-    expect(worstOver(trusted['--d-muted']!, trusted['--d-panel']!, backdrop - 0.01, palette['--d-panel']!, dim)).toBeLessThan(NON_TEXT);
+    // checked with the trusted palette's own muted and title bar color over the shown panel's dim, a trusted look of the other kind included
+    expect(worstOver(trusted['--d-muted']!, trusted['--d-pane-titlebar']!, backdrop, palette['--d-panel']!, dim)).toBeGreaterThanOrEqual(NON_TEXT);
+    expect(worstOver(trusted['--d-muted']!, trusted['--d-pane-titlebar']!, backdrop - 0.01, palette['--d-panel']!, dim)).toBeLessThan(NON_TEXT);
     // nothing about the image is read: an unmeasured or a moving one gets a backdrop at its dim too
-    expect(backdrops(titled, FLAGS, () => undefined)['titlebar']![0]).toBe(protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-panel']!, dimColor: palette['--d-panel']!, dim: 0.3 }], NON_TEXT));
+    expect(backdrops(titled, FLAGS, () => undefined)['titlebar']![0]).toBe(protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-pane-titlebar']!, dimColor: palette['--d-panel']!, dim: 0.3 }], NON_TEXT));
     const video = { ...titled, assets: { [SHA]: { kind: 'video', mime: 'video/mp4', bytes: 1000, width: 1920, height: 1080, durationMs: 4000, license: {} } } } as const;
     expect(backdrops(video)['titlebar']![0]).toBeTypeOf('number');
     expect(backdrops(titled, { ...FLAGS, reducedTransparency: true })['titlebar']![0]).toBe(1);
     expect(shownWallpapers(titled, palette, FLAGS, () => BRIGHT, url)!.regions.find((region) => region.panel === 'titlebar')!.trustedBackdrop).toBeUndefined();
+    // the shown look's title bar color is the dim the backdrop is checked over; the backdrop is the trusted look's title bar color
+    const titlebarPane = '#26303c';
+    const trustedPane = '#ffffff';
+    const own = shownWallpapers(titled, { ...palette, '--d-pane-titlebar': titlebarPane }, FLAGS, () => BRIGHT, url, { trusted: { ...trusted, '--d-pane-titlebar': trustedPane } })!
+      .regions.find((region) => region.panel === 'titlebar')!;
+    expect(own.trustedBackdrop).toBe(protectionAlpha([{ color: trusted['--d-muted']!, fill: trustedPane, dimColor: titlebarPane, dim: own.dim }], NON_TEXT));
+    expect(own.trustedBackdrop).not.toBe(protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-panel']!, dimColor: titlebarPane, dim: own.dim }], NON_TEXT));
   });
 
   it('raises the strip alpha from the surface alpha until every tone\'s text reads at 4.5:1 on its strip over any image', () => {
@@ -211,7 +239,7 @@ describe('shownWallpapers', () => {
     for (const region of regions) {
       for (const tone of ['warning', 'danger', 'success', 'info'] as const) {
         const fill = formatHex(over(withAlpha(parseHex(palette[`--d-${tone}-fill`]!)!, STATUS_STRIP_TINT), bg));
-        expect(worstOver(palette[`--d-${tone}-text`]!, fill, alpha, palette[PANE_SURFACES[region.panel]]!, region.dim), `${region.panel} ${tone}`).toBeGreaterThanOrEqual(AA);
+        expect(worstOver(palette[`--d-${tone}-text`]!, fill, alpha, paneColor(palette, region.panel), region.dim), `${region.panel} ${tone}`).toBeGreaterThanOrEqual(AA);
       }
     }
     expect(stripAlpha(palette, regions, 1)).toBe(1);

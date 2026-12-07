@@ -163,7 +163,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
     :aria-label="t('editor.label')"
     :data-focus-overlay="focusPhase !== 'off' ? focusPhase : undefined"
     class="editor-pane flex size-full min-h-0 min-w-0 flex-col overflow-hidden"
-    :class="focusPhase === 'off' ? 'bg-(--d-pane-editor)' : focusPhase === 'on' ? 'editor-focus bg-(--d-bg)' : 'editor-focus editor-focus-leave bg-(--d-bg)'"
+    :class="focusPhase === 'off' ? 'bg-(--d-pane-editor)' : focusPhase === 'on' ? 'editor-focus bg-[rgb(from_var(--d-pane-editor)_r_g_b/1)]' : 'editor-focus editor-focus-leave bg-[rgb(from_var(--d-pane-editor)_r_g_b/1)]'"
     :style="focusPhase === 'off' ? undefined : { zIndex: focusLayer.zIndex.value }"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
@@ -172,7 +172,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
     <!-- The chat header's height (h-11.5), background and border, so the pane tops read as one row across the grid. -->
     <header
       class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border)"
-      :class="focusPhase === 'off' ? 'bg-(--d-pane-editor-header)' : 'bg-(--d-panel)'"
+      :class="focusPhase === 'off' ? 'bg-(--d-pane-editor-header)' : 'bg-[rgb(from_var(--d-pane-editor-header)_r_g_b/1)]'"
     >
       <span class="flex w-4 shrink-0 items-center justify-center">
         <PaneGrip

@@ -4824,7 +4824,8 @@
       "editorChrome": "πλαίσιο επεξεργαστή",
       "terminalChrome": "πλαίσιο τερματικού",
       "titlebar": "γραμμή τίτλου",
-      "composerStatus": "γραμμή κατάστασης"
+      "composerStatus": "γραμμή κατάστασης",
+      "chatChrome": "πλαίσιο συνομιλίας"
     },
     "dropped": {
       "title": "Αφαιρέθηκε από το CSS",

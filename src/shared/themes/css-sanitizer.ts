@@ -65,7 +65,7 @@ export function sanitizeThemeCss(css: Partial<Record<CssRegion, string | null>>,
   for (const region of CSS_REGIONS) {
     const source = css[region];
     if (typeof source !== 'string' || source.trim() === '') continue;
-    const result = sanitizeRegion(source, families, rules, CSS_TOTAL_LIMIT_BYTES - total);
+    const result = sanitizeRegion(source, { families, properties: allowlistOf(region) }, rules, CSS_TOTAL_LIMIT_BYTES - total);
     for (const part of result.drops) {
       if (dropped.length < CSS_MAX_DROPPED) dropped.push({ region, ...part });
       else droppedMore += 1;
@@ -83,21 +83,21 @@ interface Drop { readonly reason: CssDropReason; readonly text: string; readonly
 interface Edit { readonly start: number; readonly end: number; readonly text: string }
 type RegionResult = { readonly drops: readonly Drop[]; readonly kept?: undefined } | { readonly drops: readonly Drop[]; readonly kept: string; readonly css: string; readonly rules: number };
 
-function sanitizeRegion(source: string, families: ReadonlySet<string>, rules: number, room: number): RegionResult {
+function sanitizeRegion(source: string, allowed: Allowed, rules: number, room: number): RegionResult {
   const whole = (reason: CssDropReason): RegionResult => ({ drops: [{ reason, text: excerpt(source) }] });
   if (utf8Bytes(source) > CSS_REGION_LIMIT_BYTES) return whole('regionTooLarge');
   if (tooDeep(source)) return whole('parseError');
   try {
-    const first = analyze(source, families, rules);
+    const first = analyze(source, allowed, rules);
     const cleaned = applyEdits(source, first.edits);
     if (cleaned.trim() === '') return { drops: first.drops };
     const bytes = utf8Bytes(cleaned);
     if (bytes > CSS_REGION_LIMIT_BYTES) return whole('regionTooLarge');
     if (bytes > room) return whole('totalTooLarge');
-    const second = first.edits.length === 0 ? first : analyze(cleaned, families, Number.POSITIVE_INFINITY);
+    const second = first.edits.length === 0 ? first : analyze(cleaned, allowed, Number.POSITIVE_INFINITY);
     if (second.drops.length > 0 || second.edits.length > 0) return whole('parseError');
     // The painted text must read back as the checked nodes and can never close its style element.
-    const painted = analyze(second.plain, families, Number.POSITIVE_INFINITY);
+    const painted = analyze(second.plain, allowed, Number.POSITIVE_INFINITY);
     const same = painted.drops.length === 0 && painted.edits.length === 0 && painted.plain === second.plain && painted.signature === second.signature;
     if (!same || painted.scoped.includes('</')) return whole('parseError');
     return { drops: first.drops, kept: cleaned, css: painted.scoped, rules: second.rules };
@@ -132,17 +132,19 @@ function tooDeep(source: string): boolean {
 interface Painted { readonly plain: string; readonly scoped: string; readonly signature: unknown }
 interface Analysis { readonly drops: Drop[]; readonly edits: Edit[]; readonly plain: string; readonly scoped: string; readonly signature: string; readonly rules: number }
 
-function analyze(source: string, families: ReadonlySet<string>, budget: number): Analysis {
+// The theme's font families and the region's property allowlist.
+interface Allowed { readonly families: ReadonlySet<string>; readonly properties: ReadonlyMap<string, ValueCheck> }
+
+function analyze(source: string, allowed: Allowed, budget: number): Analysis {
   // css-tree does not throw on bad input: it keeps what it could not read as Raw nodes, which are dropped
   const ast = parse(source, { positions: true, parseCustomProperty: false });
-  const ctx: Ctx = { source, families, rulesLeft: budget, rules: 0, drops: [], edits: [] };
+  const ctx: Ctx = { source, ...allowed, rulesLeft: budget, rules: 0, drops: [], edits: [] };
   const out = ast.type === 'StyleSheet' ? block(ctx, ast.children.toArray(), undefined) : { plain: '', scoped: '', signature: [] };
   return { drops: ctx.drops, edits: ctx.edits, plain: out.plain, scoped: out.scoped, signature: JSON.stringify(out.signature), rules: ctx.rules };
 }
 
-interface Ctx {
+interface Ctx extends Allowed {
   readonly source: string;
-  readonly families: ReadonlySet<string>;
   rulesLeft: number;
   // the style rules kept
   rules: number;
@@ -447,7 +449,7 @@ const ATTRIBUTE_FLAGS: ReadonlySet<string> = new Set(['i', 's']);
 
 function declaration(ctx: Ctx, node: Declaration): Canonical | undefined {
   const property = asciiLower(decodeCssEscapes(node.property));
-  const check = PROPERTIES.get(property);
+  const check = ctx.properties.get(property);
   // css-tree keeps any other spelling of `!important` as the word itself; Chromium folds its case and drops anything else
   const important = node.important === true || (typeof node.important === 'string' && asciiLower(decodeCssEscapes(node.important)) === 'important');
   const nodes = node.value.type === 'Raw' ? [] : node.value.children.toArray().filter((child) => child.type !== 'WhiteSpace');
@@ -957,6 +959,21 @@ const PROPERTIES: ReadonlyMap<string, ValueCheck> = new Map<string, ValueCheck>(
 
 /** Every property the allowlist admits, for docs and the editor. */
 export const ALLOWED_CSS_PROPERTIES: readonly string[] = [...PROPERTIES.keys()];
+
+// The allowed properties that change no box's size or position: all a paint-only region may set.
+const PAINT_PROPERTIES: ReadonlySet<string> = new Set([
+  'color', ...ALLOWED_CSS_PROPERTIES.filter((name) => name.startsWith('background') || (name.startsWith('border') && (name.endsWith('-color') || name.endsWith('-radius')))),
+  'outline', 'outline-width', 'outline-style', 'outline-color', 'outline-offset', 'box-shadow', 'text-shadow', 'text-decoration', 'text-decoration-line',
+  'text-decoration-style', 'text-decoration-color', 'text-decoration-thickness', 'text-decoration-skip-ink', 'text-align', 'cursor', 'caret-color',
+  'accent-color', 'scrollbar-color', 'transition',
+]);
+const PAINT_ALLOWLIST: ReadonlyMap<string, ValueCheck> = new Map([...PROPERTIES].filter(([name]) => PAINT_PROPERTIES.has(name)));
+/** The allowed properties a paint-only region keeps. */
+export const PAINT_CSS_PROPERTIES: readonly string[] = [...PAINT_ALLOWLIST.keys()];
+// Regions whose themed content shares room with trusted UI, so no themed size there may decide a trusted element's room
+// (docs/themes.md "Custom CSS").
+const PAINT_ONLY_REGIONS: ReadonlySet<CssRegion> = new Set(['chatChrome']);
+const allowlistOf = (region: CssRegion): ReadonlyMap<string, ValueCheck> => (PAINT_ONLY_REGIONS.has(region) ? PAINT_ALLOWLIST : PROPERTIES);
 
 /** A CSS name or string with its escapes decoded as CSS Syntax 3 consumes them (4.3.7), so `\64 isplay` reads as display. */
 export function decodeCssEscapes(raw: string): string {

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { shallowRef } from 'vue';
+import { computed, shallowRef } from 'vue';
 import { KEEP_CHANGES_MS } from '@shared/themes/agent';
 import { canonicalHostColor } from '@shared/host-colors';
 import { BUILTIN_PALETTES } from '@shared/themes/builtin';
-import { checkPalette } from '@shared/themes/contrast';
+import { AA, checkPalette, contrastPairs } from '@shared/themes/contrast';
 import type { ShellWallpaper } from '@shared/themes/wallpapers';
 import type { ShellEditorTab, ShellHost, ShellProject, ShellState } from '../../preload/shell-channels';
 import type { TerminalGroupInfo, TerminalInfo } from '../../preload/terminal-channels';
@@ -13,6 +13,7 @@ import App from '../App.vue';
 import Breadcrumbs from '../editor/Breadcrumbs.vue';
 import EditorTabs from '../editor/EditorTabs.vue';
 import TerminalList from '../terminal/TerminalList.vue';
+import TerminalPane from '../layout/TerminalPane.vue';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
 import { createTerminalStore, TERMINAL_STORE, type TerminalStore } from '../terminal/terminal-store';
@@ -199,8 +200,6 @@ describe('the shell window', () => {
     expect(api.endThemeDockPeek).toHaveBeenCalledTimes(1);
   });
 
-  // The title bar is a wallpaper panel whose own background is see-through under a wallpaper; trusted text there needs an
-  // opaque trusted surface of its own, and checkPalette refuses a translucent --d-panel, so the trusted one is always opaque.
   it('paints nothing on the theme dock\'s slot, which main\'s own view covers', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...STATE, dockInset: 26 })) });
     mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
@@ -216,7 +215,9 @@ describe('the shell window', () => {
     expect(source.default).not.toMatch(/animate-\[/);
   });
 
-  it('paints each trusted title bar control on the trusted --d-panel, opaque without a title bar wallpaper', async () => {
+  // The title bar is a wallpaper panel whose own background is see-through under a wallpaper; trusted text there needs an
+  // opaque trusted surface of its own. A pane override must be opaque and its text is checked, so the trusted one always is.
+  it('paints each trusted title bar control on the trusted --d-pane-titlebar, opaque without a title bar wallpaper', async () => {
     const { color: _hostColor, ...plainHost } = HOST;
     const { color: _authorityColor, ...plainAuthority } = PROD;
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [plainHost], projects: [...STATE.projects, { ...REMOTE, authority: plainAuthority }] })) });
@@ -228,14 +229,16 @@ describe('the shell window', () => {
     const host = titleBar.querySelector('[data-testid="title-bar-host"]')!;
     const controls = titleBar.querySelector<HTMLElement>('[data-testid="window-controls"]')!;
     expect(host.hasAttribute('data-trusted')).toBe(true);
-    expect(host.classList.contains('bg-(--d-panel)')).toBe(true);
+    expect(host.classList.contains('bg-(--d-pane-titlebar)')).toBe(true);
     expect(controls.hasAttribute('data-trusted')).toBe(true);
-    expect(controls.classList.contains('bg-[rgb(from_var(--d-panel)_r_g_b/var(--backdrop-alpha))]')).toBe(true);
+    expect(controls.classList.contains('bg-[rgb(from_var(--d-pane-titlebar)_r_g_b/var(--backdrop-alpha))]')).toBe(true);
     expect(controls.style.getPropertyValue('--backdrop-alpha')).toBe('1');
-    // the plain host name is --d-text, which the trusted palette holds at AA on --d-panel
+    // the host name is --d-text, the glyphs --d-muted, an offline dot --d-faint and the update tag --d-warning-text, each held at AA there
     expect(titleBar.querySelector('[data-testid="title-bar-host-name"]')!.classList.contains('text-(--d-text)')).toBe(true);
+    const onTitleBar = contrastPairs('dark').filter((pair) => 'token' in pair.bg && pair.bg.token === '--d-pane-titlebar' && pair.min === AA).map((pair) => pair.fg);
+    expect(onTitleBar).toEqual(expect.arrayContaining(['--d-text', '--d-muted', '--d-faint', '--d-warning-text']));
     expect(checkPalette(BUILTIN_PALETTES.dark, 'dark').filter((issue) => issue.severity === 'error')).toEqual([]);
-    expect(checkPalette({ ...BUILTIN_PALETTES.dark, '--d-panel': `${BUILTIN_PALETTES.dark['--d-panel']!.slice(0, 7)}00` }, 'dark')).toContainEqual(expect.objectContaining({ rule: 'format', fg: '--d-panel', severity: 'error' }));
+    expect(checkPalette({ ...BUILTIN_PALETTES.dark, '--d-pane-titlebar': `${BUILTIN_PALETTES.dark['--d-panel']!.slice(0, 7)}00` }, 'dark')).toContainEqual(expect.objectContaining({ rule: 'format', fg: '--d-pane-titlebar', severity: 'error' }));
   });
 
   it('paints the window controls\' backdrop at the alpha main gives the title bar region; the host chip stays opaque', async () => {
@@ -247,7 +250,7 @@ describe('the shell window', () => {
       await flushPromises();
       return {
         controls: wrapper.get<HTMLElement>('[data-testid="window-controls"]').element.style.getPropertyValue('--backdrop-alpha'),
-        host: wrapper.get('[data-testid="title-bar-host"]').classes().includes('bg-(--d-panel)'),
+        host: wrapper.get('[data-testid="title-bar-host"]').classes().includes('bg-(--d-pane-titlebar)'),
       };
     };
     expect(await backdrops([region])).toEqual({ controls: '1', host: true });
@@ -255,15 +258,15 @@ describe('the shell window', () => {
     expect(await backdrops([{ ...region, trustedBackdrop: 0.37 }])).toEqual({ controls: '0.37', host: true });
   });
 
-  it('presses a window control onto an opaque --d-panel, whatever the backdrop\'s alpha', async () => {
+  it('presses a window control onto an opaque --d-pane-titlebar, whatever the backdrop\'s alpha', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
     const wrapper = mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body });
     mounted.push(wrapper);
     await flushPromises();
     for (const testId of ['window-minimize', 'window-maximize']) {
-      expect(wrapper.get(`[data-testid="${testId}"]`).classes(), testId).toContain('active:[background:linear-gradient(var(--d-border2),var(--d-border2))_var(--d-panel)]');
+      expect(wrapper.get(`[data-testid="${testId}"]`).classes(), testId).toContain('active:[background:linear-gradient(var(--d-border2),var(--d-border2))_var(--d-pane-titlebar)]');
     }
-    expect(wrapper.get('[data-testid="window-close"]').classes()).toContain('active:bg-[color-mix(in_srgb,var(--d-danger-fill)_80%,var(--d-panel))]');
+    expect(wrapper.get('[data-testid="window-close"]').classes()).toContain('active:bg-(--d-danger-press)');
   });
 
   it('scopes the title bar\'s brand and breadcrumb, and every sidebar section body, never a section header', async () => {
@@ -350,5 +353,35 @@ describe('the editor and terminal chrome', () => {
     expect(scope.attributes('data-theme-scope')).toBe('terminalChrome');
     expect(scope.attributes('role')).toBe('tablist');
     expect(list.get('[data-testid="terminal-list-sash"]').element.closest('[data-theme-scope]')).toBeNull();
+  });
+
+  // The header sizes the root, so nothing inside it changes the header's height or moves the actions.
+  it('scopes the terminal header\'s heading and tab as terminalChrome, leaving the header, its grip and its actions outside', () => {
+    const terminal: TerminalInfo = {
+      id: 't1', title: 't1', name: null, profileId: 'cmd', icon: 'cmd', customIcon: null, color: null, projectKey: 'p1', projectName: 'alpha', status: 'running', exitCode: null, description: null, running: null, integrated: false, restoring: false, windowsBuild: null, pathFlavor: 'posix', placement: 'panel',
+    };
+    const state = shallowRef({ ...TERMINAL_STATE, terminals: [terminal], groups: [{ id: 'g1', paneIds: ['t1'], activePaneId: 't1', sizes: [1] }], activeId: 't1' });
+    const store = { renaming: shallowRef(null), state, active: computed(() => terminal), requestFocus: vi.fn(), moved: shallowRef(null), move: vi.fn() } as unknown as TerminalStore;
+    const pane = mount(TerminalPane, {
+      props: { api: fakeShellApi(), state: STATE, maximized: false, hideShortcut: 'Ctrl+`' },
+      global: { plugins: [shellI18n], provide: { [TERMINAL_STORE as symbol]: store }, stubs: { transition: true, TerminalPanel: true, PaneGrip: true } },
+      attachTo: document.body,
+    });
+    mounted.push(pane);
+
+    const header = pane.get('[data-testid="terminal-header"]').element;
+    const scopes = [...header.querySelectorAll('[data-theme-scope]')];
+    expect(scopes.map((scope) => scope.getAttribute('data-theme-scope'))).toEqual(['terminalChrome']);
+    expect(header.hasAttribute('data-theme-scope')).toBe(false);
+    expect(scopes[0]!.parentElement).toBe(header);
+    expect(scopes[0]!.classList).toContain('flex-1');
+    expect(scopes[0]!.classList).toContain('min-w-0');
+    expect(header.classList).toContain('h-11.5');
+    expect(scopes[0]!.querySelector('[data-testid="terminal-tab"]')).not.toBeNull();
+    expect(header.querySelector('pane-grip-stub')!.closest('[data-theme-scope]')).toBeNull();
+    for (const outside of ['terminal-new', 'terminal-split', 'terminal-maximize', 'terminal-hide']) {
+      expect(pane.get(`[data-testid="${outside}"]`).element.closest('[data-theme-scope]'), outside).toBeNull();
+    }
+    expect(crossings(document)).toEqual([]);
   });
 });

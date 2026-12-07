@@ -22,22 +22,28 @@ const text = computed(() => {
 </script>
 
 <template>
-  <p
+  <!-- The root is the transcript scope root, so the note's hook sits on the line inside it. -->
+  <div
     data-testid="artifact-access-note"
     :data-allowed="note.allowed"
     data-theme-scope="transcript"
-    :class="['m-0 flex items-center gap-1.5 text-11 text-(--d-faint-text) after:h-px after:flex-[1_1_1rem] after:bg-(--d-border)', arriving && 'd-row-arrive']"
+    :class="arriving && 'd-row-arrive'"
   >
-    <Shield
-      v-if="note.allowed"
-      aria-hidden="true"
-      class="size-3 flex-none text-(--d-success-text)"
-    />
-    <ShieldOff
-      v-else
-      aria-hidden="true"
-      class="size-3 flex-none"
-    />
-    <span class="min-w-0">{{ text }}</span>
-  </p>
+    <p
+      data-block="artifact-access"
+      class="m-0 flex items-center gap-1.5 text-11 text-(--d-faint-text) after:h-px after:flex-[1_1_1rem] after:bg-(--d-border)"
+    >
+      <Shield
+        v-if="note.allowed"
+        aria-hidden="true"
+        class="size-3 flex-none text-(--d-success-text)"
+      />
+      <ShieldOff
+        v-else
+        aria-hidden="true"
+        class="size-3 flex-none"
+      />
+      <span class="min-w-0">{{ text }}</span>
+    </p>
+  </div>
 </template>

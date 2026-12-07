@@ -41,11 +41,11 @@ const removed = (wrapper: VueWrapper) => wrapper.get('[data-testid="theme-editor
 const count = (wrapper: VueWrapper, region: string) => wrapper.find(`[data-testid="theme-editor-css-region-${region}"] [data-testid="theme-editor-css-count"]`);
 
 describe('the theme editor\'s CSS section', () => {
-  it('lists the six regions in one segmented control, counting each region\'s removed parts in the warning tint', async () => {
+  it('lists the seven regions in one segmented control, counting each region\'s removed parts in the warning tint', async () => {
     const wrapper = section();
     await flushPromises();
     const tabs = wrapper.findAll('[role="tab"]');
-    expect(tabs.map((tab) => tab.text().replace(/\d+.*$/, '').trim())).toEqual(['Transcript', 'Sidebar', 'Editor chrome', 'Terminal chrome', 'Title bar', 'Status strip']);
+    expect(tabs.map((tab) => tab.text().replace(/\d+.*$/, '').trim())).toEqual(['Transcript', 'Sidebar', 'Editor chrome', 'Terminal chrome', 'Title bar', 'Status strip', 'Chat chrome']);
     expect(wrapper.get('[role="tablist"]').attributes('aria-label')).toBe('CSS region');
     expect(count(wrapper, 'transcript').text()).toBe('1');
     expect(count(wrapper, 'transcript').classes()).toContain('text-(--d-warning-text)');

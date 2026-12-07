@@ -20,6 +20,7 @@ import type { DamoclesPortsApi } from './ports-channels';
 import type { DamoclesForgeShellApi } from './forge-channels';
 import type { CiState } from '../../shared/forge/ci';
 import type { KeepChangesState, ThemeProposalStrip } from '../../shared/themes/agent';
+import type { ChatStatus } from '../../shared/types/session';
 import type { ShellWallpaper } from '../../shared/themes/wallpapers';
 import type { ShownCharacters } from '../../shared/themes/characters';
 import type { RelocationStepName } from '../../core/project-relocation/types';
@@ -430,9 +431,6 @@ export type ShellPlatform = 'win32' | 'darwin' | 'linux';
 export const WINDOW_CONTROLS = ['minimize', 'toggleMaximize', 'close'] as const;
 export type WindowControl = (typeof WINDOW_CONTROLS)[number];
 export type ShellWindowState = 'normal' | 'maximized' | 'fullScreen';
-
-// waiting = the chat needs the user (requires_action)
-export type ChatStatus = 'running' | 'waiting' | 'idle';
 
 // How main reaches a project's authority; a local project is always connected.
 export const PROJECT_CONNECTIONS = ['connecting', 'connected', 'failed', 'offline'] as const;

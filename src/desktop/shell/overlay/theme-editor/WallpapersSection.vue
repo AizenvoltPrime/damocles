@@ -12,9 +12,9 @@ import { lookPalette } from '@/components/theme/theme-view';
 import { AA } from '@shared/themes/contrast';
 import { MAX_THEME_NAME_CHARS } from '@shared/themes/limits';
 import { FITS, LOOK_SEEDS, PANELS, type Fit, type Look, type LookColors, type Panel, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
-import { PANE_SURFACES, type LookKind } from '@shared/themes/tokens';
+import type { LookKind } from '@shared/themes/tokens';
 import {
-  contrastOverImage, DEFAULT_PANEL_LOOK, DIM_RANGE, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, paneTexts, readableDim, SURFACE_OPACITY_RANGE, surfaceOpacityOf,
+  contrastOverImage, DEFAULT_PANEL_LOOK, DIM_RANGE, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, paneColor, paneTexts, readableDim, SURFACE_OPACITY_RANGE, surfaceOpacityOf,
   thumbUrl, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats, type WallpaperPalette,
 } from '@shared/themes/wallpapers';
 import type { EditorImports, KnownImage } from './editor-imports';
@@ -272,7 +272,7 @@ const readability = computed<{ readonly ok: boolean; readonly text: string } | u
   if (!current || !stats || !palette) return undefined;
   const panels = mode.value === 'span' ? spanPanels.value : [selected.value];
   const ratios = panels
-    .map((panel) => ({ texts: paneTexts(palette, panel), color: palette[PANE_SURFACES[panel]]!.slice(0, 7) }))
+    .map((panel) => ({ texts: paneTexts(palette, panel), color: paneColor(palette, panel) }))
     .filter(({ texts }) => texts.length > 0)
     .map(({ texts, color }) => ({ texts, color, ratio: contrastOverImage(texts, color, current.dim, stats) }));
   if (ratios.length === 0) return undefined;

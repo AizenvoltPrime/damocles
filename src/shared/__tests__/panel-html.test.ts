@@ -64,6 +64,11 @@ describe('page strings', () => {
     expect(html).toContain('<p>a&#39;b&amp;c</p>');
   });
 
+  it('paints the error page in the chat pane\'s color, which a chat view paints before its page', () => {
+    const html = errorPageHtml({ cspSource: ORIGIN, logoUri: 'x', themeCss: '', strings: ERROR_PAGE_STRINGS });
+    expect(html).toContain('background: var(--d-pane-chat, var(--d-bg, var(--vscode-editor-background)));');
+  });
+
   it('escapes the browser strings it puts into title and placeholder attributes', () => {
     const html = browserPageHtml({ nonce: 'n', toolbar: true, themeCss: '', strings: { ...STRINGS, back: 'a" onclick="x', urlPlaceholder: "'><img src=x>" } });
     expect(html).toContain('<button id="btn-back" title="a&quot; onclick=&quot;x">');

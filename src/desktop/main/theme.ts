@@ -16,7 +16,7 @@ import type { CycleLook } from './themes/theme-state';
 import { opaqueBackground, pageCss, pageCustomCss, type CustomCssPage, type TrustedScope } from './themes/theme-css';
 import type { CssRegion } from '../../shared/themes/schema';
 import { wallpapersOff, type ShownWallpapers, type WallpaperContrast, type WallpapersOff } from './themes/wallpapers';
-import { isMoving, isWallpaperAsset, panelWallpapers, shownSet, themeBlobUrl, type FlashRecord, type ImageStats, type WallpaperKind } from '../../shared/themes/wallpapers';
+import { isMoving, isWallpaperAsset, paneColor, panelWallpapers, shownSet, themeBlobUrl, type FlashRecord, type ImageStats, type WallpaperKind } from '../../shared/themes/wallpapers';
 import type { ThemeFile } from '../../shared/themes/schema';
 import { CHARACTER_MOTIONS, characterAssets, characterChoice, EMPTY_PROJECTS, shownCharacters, type CharacterChoiceBy, type CharacterMotion, type ProjectsFile, type ShownCharacters } from '../../shared/themes/characters';
 import { checkProjectLook, type ProjectLook } from '../../shared/themes/project-looks';
@@ -601,9 +601,14 @@ export function currentPageLook(): { readonly kind: LookKind; readonly palette: 
   return { kind: theme.kind, palette, fonts: bundledFonts(theme) };
 }
 
-/** The color the window and every view paint before their page does. */
+/** The color the window and every view but a chat paint before their page does. */
 export function shownBackground(): string {
   return opaqueBackground(current().palette);
+}
+
+/** The color a chat view paints before its page does while the chat panel shows no wallpaper: the chat pane's opaque color. */
+export function shownChatBackground(): string {
+  return paneColor(current().palette, 'chat');
 }
 
 /** The color an opaque trusted view (the theme editor dock) paints before its page does: the trusted palette's --d-bg. */

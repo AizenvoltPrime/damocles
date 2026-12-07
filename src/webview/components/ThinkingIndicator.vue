@@ -98,10 +98,15 @@ onUnmounted(() => {
     v-if="isStreaming || hasContent || duration"
     v-model:open="isExpanded"
     class="flex flex-col text-13"
+    :data-thinking="isStreaming ? 'streaming' : 'done'"
   >
-    <div class="flex items-center gap-2">
+    <!-- data-thinking, data-thinking-part and the badge's data-effort are CSS_HOOKS' theme hooks (docs/themes.md "Hooks"). -->
+    <div
+      class="flex items-center gap-2"
+      data-thinking-part="header"
+    >
       <CollapsibleTrigger
-        class="inline-flex items-center gap-1.75 self-start rounded-full py-0.75 pr-2.25 pl-1.75 text-xs text-(--d-muted) transition-colors enabled:hover:bg-(--d-hover) disabled:cursor-default"
+        class="inline-flex items-center gap-1.75 self-start rounded-full py-0.75 pr-2.25 pl-1.75 text-xs text-(--d-thinking-label) transition-colors enabled:hover:bg-(--d-hover) disabled:cursor-default"
         :disabled="!hasContent"
         data-testid="thinking-trigger"
       >
@@ -120,7 +125,7 @@ onUnmounted(() => {
         <span v-else>{{ t('thinking.thought') }}</span>
         <span
           v-if="isStreaming || displaySeconds > 0"
-          class="tabular-nums text-(--d-faint)"
+          class="tabular-nums text-(--d-thinking-time)"
         >{{ displaySeconds }}s</span>
         <ChevronRight
           v-if="hasContent"
@@ -139,7 +144,8 @@ onUnmounted(() => {
       <div
         v-if="hasContent"
         ref="contentScroll"
-        class="thinking-content mt-1.5 mb-0.5 ml-3.5 max-h-64 overflow-y-auto border-l-2 border-(--d-border2) py-1 pl-3.5 text-12.5 text-(--d-muted) italic"
+        class="thinking-content mt-1.5 mb-0.5 ml-3.5 max-h-64 overflow-y-auto border-l-2 border-(--d-border2) py-1 pl-3.5 text-12.5 text-(--d-thinking-text) italic"
+        data-thinking-part="text"
       >
         <MarkdownRenderer :content="(isStreaming ? displayedContent : thinking) ?? ''" />
       </div>
@@ -150,7 +156,7 @@ onUnmounted(() => {
 <style scoped>
 @layer app {
   .thinking-content :deep(.markdown-renderer) {
-    color: var(--d-muted);
+    color: var(--d-thinking-text);
   }
 
   .thinking-content :deep(.markdown-p) {

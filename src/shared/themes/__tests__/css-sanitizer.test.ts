@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CSS_REGIONS, type CssRegion } from '../schema';
 import {
   ALLOWED_CSS_PROPERTIES, ALLOWED_CSS_PSEUDO_CLASSES, CSS_MAX_DATA_URL_CHARS, CSS_MAX_DROPPED, CSS_MAX_LAYERS, CSS_MAX_NESTING, CSS_MAX_RULES, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
-  decodeCssEscapes, sanitizeThemeCss, themeCssFamilies,
+  decodeCssEscapes, PAINT_CSS_PROPERTIES, sanitizeThemeCss, themeCssFamilies,
   type CssDropReason, type SanitizedThemeCss,
 } from '../css-sanitizer';
 import { avif, gif, jpeg, png, webpExtended, webpLossy } from '../testing/image-fixtures';
@@ -646,6 +646,59 @@ describe('sanitizeThemeCss: properties', () => {
     const result = sanitizeThemeCss({ transcript: 'p { background: a\\</b }', sidebar: 'p { color: red }' }, { families: [] });
     expect(result.dropped).toEqual([{ region: 'transcript', reason: 'parseError', text: 'p { background: a\\</b }' }]);
     expect(Object.keys(result.scoped)).toEqual(['sidebar']);
+  });
+});
+
+// chatChrome's themed content shares a grid track with a trusted mark and sits beside run controls, so no themed size there may
+// decide a trusted element's room.
+describe('sanitizeThemeCss: chatChrome takes paint properties only', () => {
+  const chrome = (css: string): { kept: string | undefined; drops: Array<[CssDropReason, string]> } => {
+    const result = checked(sanitizeThemeCss({ chatChrome: css }, { families: FAMILIES }));
+    return { kept: result.kept.chatChrome, drops: result.dropped.map((part) => [part.reason, part.text]) };
+  };
+
+  it('lists as paint properties only those that change no box\'s size or position', () => {
+    const corners = ['border-radius', 'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius',
+      'border-start-start-radius', 'border-start-end-radius', 'border-end-start-radius', 'border-end-end-radius'];
+    const borderColors = ['border-color', ...['top', 'right', 'bottom', 'left', 'block', 'inline', 'block-start', 'block-end', 'inline-start', 'inline-end'].map((side) => `border-${side}-color`)];
+    expect([...PAINT_CSS_PROPERTIES].sort()).toEqual([
+      'color', ...ALLOWED_CSS_PROPERTIES.filter((name) => name.startsWith('background')), ...borderColors, ...corners,
+      'outline', 'outline-width', 'outline-style', 'outline-color', 'outline-offset', 'box-shadow', 'text-shadow',
+      'text-decoration', 'text-decoration-line', 'text-decoration-style', 'text-decoration-color', 'text-decoration-thickness', 'text-decoration-skip-ink',
+      'text-align', 'cursor', 'caret-color', 'accent-color', 'scrollbar-color', 'transition',
+    ].sort());
+    expect(PAINT_CSS_PROPERTIES.every((name) => ALLOWED_CSS_PROPERTIES.includes(name))).toBe(true);
+  });
+
+  it.each([
+    'margin: 0 1rem', 'margin-inline-start: 4rem', 'padding: 4rem', 'padding-top: 1px', 'gap: 1rem', 'row-gap: 1rem', 'column-gap: 1rem',
+    'border: 1px solid red', 'border-top: 4px solid', 'border-width: 4px', 'border-left-width: thin', 'border-style: solid', 'border-bottom-style: none',
+    'border-collapse: collapse', 'border-spacing: 2px', 'font-weight: 700', 'font-style: italic', 'font-variant: small-caps', 'font-variant-numeric: tabular-nums',
+    "font-feature-settings: 'liga' 0", 'font-family: var(--d-mono)', 'letter-spacing: 0.2em', 'line-height: 2', 'text-transform: uppercase',
+    'list-style-type: square', 'scrollbar-width: none',
+  ])('drops %s, which other regions keep', (declaration) => {
+    expect(chrome(`p { ${declaration} }`)).toEqual({ kept: 'p { }', drops: [['property', declaration]] });
+    expect(verdict(declaration)).toBeUndefined();
+  });
+
+  it.each([
+    'color: red', 'background: linear-gradient(red, blue)', 'background-size: 10px', 'border-color: red', 'border-inline-start-color: red', 'border-radius: 2rem',
+    'border-top-left-radius: 1rem', 'outline: 2px solid red', 'outline-offset: 2px', 'box-shadow: 0 0 1.5rem red', 'text-shadow: 1px 1px red',
+    'text-decoration: underline 2px', 'text-decoration-thickness: 4px', 'text-align: center', 'cursor: pointer', 'caret-color: red', 'accent-color: red',
+    'scrollbar-color: red blue', 'transition: color 100ms',
+  ])('keeps %s', (declaration) => {
+    expect(chrome(`p { ${declaration} }`)).toEqual({ kept: `p { ${declaration} }`, drops: [] });
+  });
+
+  it('cuts the geometry out of a rule and keeps its paint, in chatChrome only', () => {
+    const css = '* { margin: 4rem !important; padding: 4rem !important; color: rgb(255, 0, 255) !important; }';
+    expect(chrome(css)).toEqual({
+      kept: '* { color: rgb(255, 0, 255) !important; }',
+      drops: [['property', 'margin: 4rem !important'], ['property', 'padding: 4rem !important']],
+    });
+    const result = checked(sanitizeThemeCss({ chatChrome: css, composerStatus: css }, { families: [] }));
+    expect(result.kept.composerStatus).toBe(css);
+    expect(result.dropped.map((part) => part.region)).toEqual(['chatChrome', 'chatChrome']);
   });
 });
 

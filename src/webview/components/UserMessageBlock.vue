@@ -160,6 +160,7 @@ onUnmounted(() => {
   >
     <div
       ref="cardRef"
+      data-block="user"
       class="group relative min-w-0 border bubble-fade-transitions"
       :class="[
         surfaceClass,

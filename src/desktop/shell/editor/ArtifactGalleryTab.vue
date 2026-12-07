@@ -258,7 +258,7 @@ const STATE_BUTTON = 'd-press h-8 rounded-9 border-(--d-border2) bg-transparent 
       data-testid="artifact-gallery"
       :data-state="answer === undefined ? (failed ? 'failed' : 'loading') : typeof answer === 'string' ? answer : rows.length === 0 ? 'empty' : shownCount === 0 ? 'noResults' : 'ready'"
       :data-dropping="dropDepth > 0 || undefined"
-      class="@container/gallery absolute inset-0 overflow-auto bg-(--d-bg) [scrollbar-width:thin]"
+      class="@container/gallery absolute inset-0 overflow-auto bg-(--d-pane-editor) [scrollbar-width:thin]"
     >
       <div class="mx-auto flex max-w-360 flex-col gap-4 px-6 pt-5 pb-10 @max-[30rem]/gallery:px-4 @max-[30rem]/gallery:pt-4 @max-[30rem]/gallery:pb-8">
         <header class="flex flex-col gap-3">

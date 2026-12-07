@@ -92,7 +92,7 @@ export function errorPageHtml(parts: ErrorPageParts): string {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${escapeHtml(parts.cspSource)};">
   <title>Damocles</title>
   <style>
-    body { display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: var(--d-bg, var(--vscode-editor-background)); color: var(--d-text, var(--vscode-foreground)); font-family: var(--d-font, var(--vscode-font-family, system-ui, sans-serif)); }
+    body { display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: var(--d-pane-chat, var(--d-bg, var(--vscode-editor-background))); color: var(--d-text, var(--vscode-foreground)); font-family: var(--d-font, var(--vscode-font-family, system-ui, sans-serif)); }
     .error-container { text-align: center; max-width: 360px; }
     img { width: 48px; height: 48px; opacity: 0.5; margin-bottom: 16px; }
     h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }

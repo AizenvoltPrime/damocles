@@ -83,6 +83,7 @@ function continueDesign(): void {
   <article
     class="rounded-xl bg-linear-135 from-(--d-design-fill) via-[color-mix(in_srgb,var(--d-design-fill)_30%,var(--d-border2))] to-[color-mix(in_srgb,var(--d-design-fill)_70%,var(--d-accent-fill))] p-px shadow-[0_0.5rem_1.75rem_-0.75rem_color-mix(in_srgb,var(--d-design-fill)_55%,transparent),0_0_0_1px_color-mix(in_srgb,var(--d-design-fill)_10%,transparent)]"
     :aria-label="title"
+    data-block="design-result"
     data-testid="design-result-card"
     :data-design-id="result.designId"
     :data-version="result.version"

@@ -794,3 +794,19 @@ describe('an image the design preview captured', () => {
     wrapper.unmount();
   });
 });
+
+// The send button's box clips what its button paints, so a shadow on the button would be cut there.
+describe('the send button\'s glow', () => {
+  it('sits on the unscoped box while the button can send, never on the button', async () => {
+    const wrapper = composer();
+    const button = wrapper.get('[data-testid="composer-send"]').element;
+    const box = wrapper.get('[data-testid="composer-send-box"]').element;
+    expect(button.parentElement).toBe(box);
+    const shadows = (element: Element): string[] => [...element.classList].filter((token) => /(^|:)shadow-/.test(token));
+    expect(shadows(box)).toEqual([]);
+    await type(wrapper, 'hello');
+    expect(shadows(box)).toEqual(['shadow-[0_4px_14px_var(--d-accent-soft)]']);
+    expect(shadows(button)).toEqual([]);
+    wrapper.unmount();
+  });
+});

@@ -15,7 +15,7 @@
 
   /* A character sheet's cell: the sidebar pane color without the alpha a wallpaper gives it, as the wallpaper layer paints a region's ground. */
   .sheet-cell {
-    background-color: rgb(from var(--d-pane-sidebar) r g b);
+    background-color: rgb(from var(--d-pane-sidebar) r g b / 1);
   }
 
   /* Two shades of the text color over the background, so clear pixels show in either look. */

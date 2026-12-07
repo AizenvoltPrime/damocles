@@ -179,6 +179,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
         :aria-label="t('artifacts.gallery.button', { count })"
         :title="t('artifacts.gallery.dialogLabel', { project })"
         data-testid="chat-header-artifacts"
+        data-part="action"
         @click="open = !open"
       >
         <AppWindow

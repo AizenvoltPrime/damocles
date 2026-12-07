@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ChevronRight, Cloud, GitBranch, GitMerge, Tag, Target } from 'lucide-vue-next';
 import type { Component } from 'vue';
@@ -64,6 +64,17 @@ const radius = (base: number): number => (base * props.lane.width) / 11;
 
 const lit = (id: string): boolean => props.lit === null || props.lit.has(id) || (props.hovered && props.row.row.parents.includes(id));
 const nodeLit = computed(() => props.lit === null || props.lit.has(props.row.row.id));
+// the lanes' mask cuts them off at the node's outer edge, so a hollow node shows the row behind it, not a lane
+const cutId = useId();
+const cut = computed(() => {
+  switch (node.value.kind) {
+    case 'head': return radius(5.5);
+    case 'merge': return radius(5.5) + props.lane.ring / 2;
+    case 'incoming':
+    case 'outgoing': return radius(5) + props.lane.ring / 2;
+    default: return radius(4) + props.lane.stroke / 2;
+  }
+});
 
 const subject = computed(() => (commit.value ? visibleText(commit.value.subject) : t(props.row.kind === 'changes' && props.row.direction === 'incoming' ? 'graph.incoming' : 'graph.outgoing')));
 const author = computed(() => (commit.value ? visibleText(commit.value.author) : ''));
@@ -192,16 +203,40 @@ function onClick(): void {
       :viewBox="`0 0 ${geometry.width} ${height}`"
     >
       <g :transform="`translate(${lane.offset} 0)`">
-        <path
-          v-for="(path, index) in geometry.paths"
-          :key="index"
-          :d="path.d"
-          fill="none"
-          stroke-linecap="round"
-          :stroke-width="lane.stroke"
-          class="transition-opacity duration-150 ease-out"
-          :style="{ stroke: laneColor(path.color), opacity: lit(path.id) ? 1 : 0.3 }"
-        />
+        <mask
+          :id="cutId"
+          maskUnits="userSpaceOnUse"
+          x="-50%"
+          y="-50%"
+          width="200%"
+          height="200%"
+        >
+          <rect
+            x="-50%"
+            y="-50%"
+            width="200%"
+            height="200%"
+            fill="white"
+          />
+          <circle
+            :cx="node.x"
+            :cy="node.y"
+            :r="cut"
+            fill="black"
+          />
+        </mask>
+        <g :mask="`url(#${cutId})`">
+          <path
+            v-for="(path, index) in geometry.paths"
+            :key="index"
+            :d="path.d"
+            fill="none"
+            stroke-linecap="round"
+            :stroke-width="lane.stroke"
+            class="transition-opacity duration-150 ease-out"
+            :style="{ stroke: laneColor(path.color), opacity: lit(path.id) ? 1 : 0.3 }"
+          />
+        </g>
         <g
           data-testid="graph-node"
           :data-node="node.kind"
@@ -217,26 +252,21 @@ function onClick(): void {
             fill="currentColor"
             class="pointer-events-none [--ring-scale:2.4] transform-fill origin-center d-ring-once"
           />
-          <template v-if="node.kind === 'head'">
-            <circle
-              :cx="node.x"
-              :cy="node.y"
-              :r="radius(5.5)"
-              fill="currentColor"
-            />
-            <circle
-              :cx="node.x"
-              :cy="node.y"
-              :r="radius(2)"
-              fill="var(--d-panel)"
-            />
-          </template>
+          <circle
+            v-if="node.kind === 'head'"
+            :cx="node.x"
+            :cy="node.y"
+            :r="(radius(5.5) + radius(2)) / 2"
+            fill="none"
+            stroke="currentColor"
+            :stroke-width="radius(5.5) - radius(2)"
+          />
           <template v-else-if="node.kind === 'merge'">
             <circle
               :cx="node.x"
               :cy="node.y"
               :r="radius(5.5)"
-              fill="var(--d-panel)"
+              fill="none"
               stroke="currentColor"
               :stroke-width="lane.ring"
             />
@@ -252,7 +282,7 @@ function onClick(): void {
               :cx="node.x"
               :cy="node.y"
               :r="radius(5)"
-              fill="var(--d-panel)"
+              fill="none"
               stroke="currentColor"
               :stroke-width="lane.ring"
               :stroke-dasharray="`${radius(2.6)} ${radius(1.6)}`"
@@ -269,7 +299,7 @@ function onClick(): void {
             :cx="node.x"
             :cy="node.y"
             :r="radius(4)"
-            fill="var(--d-panel)"
+            fill="none"
             stroke="currentColor"
             :stroke-width="lane.stroke"
           />

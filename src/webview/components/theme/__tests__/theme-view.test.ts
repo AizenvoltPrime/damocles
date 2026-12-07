@@ -65,9 +65,9 @@ describe('what the miniature puts into a style', () => {
   });
 
   it('leaves out every palette value that is not a lowercase hex color', () => {
-    const style = miniatureStyle({ ...BUILTIN_PALETTES.dark, '--d-bg': 'url(https://example.com/a.png)', '--d-text': 'red', '--d-accent-fill': '#E0A030', '--d-card': '#101820' });
+    const style = miniatureStyle({ ...BUILTIN_PALETTES.dark, '--d-pane-chat': 'url(https://example.com/a.png)', '--d-text': 'red', '--d-accent-fill': '#E0A030', '--d-card': '#101820' });
     expect(style['--m-card']).toBe('#101820');
-    expect(Object.keys(style)).not.toEqual(expect.arrayContaining(['--m-bg', '--m-text', '--m-accent']));
+    expect(Object.keys(style)).not.toEqual(expect.arrayContaining(['--m-chat', '--m-text', '--m-accent']));
     expect(Object.values(style).every((value) => /^#[0-9a-f]{6,8}$/.test(value))).toBe(true);
   });
 
@@ -78,6 +78,48 @@ describe('what the miniature puts into a style', () => {
       expect(styled({ ui })).toContain(`font-family:${BUILTIN_UI_STACK};`);
       expect(styled({ ui })).not.toContain('all:u');
     }
+  });
+});
+
+describe('the miniature\'s panes and headers', () => {
+  const PANES = {
+    '--d-pane-titlebar': '#201018', '--d-pane-sidebar': '#102018', '--d-pane-chat': '#181020', '--d-pane-editor': '#101820',
+    '--d-pane-terminal': '#182010', '--d-pane-chat-header': '#281018', '--d-pane-editor-header': '#102818', '--d-pane-terminal-header': '#181028',
+  } as const;
+  const FILLS = {
+    titlebar: '--d-pane-titlebar', sidebar: '--d-pane-sidebar', chat: '--d-pane-chat', editor: '--d-pane-editor', terminal: '--d-pane-terminal',
+    'chat-header': '--d-pane-chat-header', 'editor-header': '--d-pane-editor-header', 'terminal-header': '--d-pane-terminal-header',
+  } as const;
+  const own: ThemeFile = { ...THEME, looks: { dark: { ...THEME.looks.dark!, tokens: PANES } } };
+  const fills = (nodes: readonly MiniNode[]): string[] => all(nodes).flatMap((n) => (n.tag === 'rect' ? [String(n.attrs['class'])] : []));
+
+  it('paints each panel and header in the look\'s own color for it, as the window does', () => {
+    const nodes = miniatureNodes(own, 'dark', 'm1');
+    const style = String(nodes[0]!.attrs['style']);
+    for (const [name, token] of Object.entries(FILLS)) {
+      expect(style, name).toContain(`--m-${name}:${PANES[token]};`);
+      expect(fills(nodes), name).toContain(`fill-(--m-${name})`);
+    }
+    expect(fills(nodes)).not.toContain('fill-(--m-panel)');
+    // the active editor tab joins its pane, as --surface-editor does in the window
+    const tab = all(nodes).find((n) => n.tag === 'rect' && n.attrs['x'] === 208 && n.attrs['y'] === 12 && n.attrs['width'] === 38);
+    expect(String(tab?.attrs['class'])).toBe('fill-(--m-editor)');
+  });
+
+  it('follows each panel\'s surface while the look sets none', () => {
+    const style = miniatureStyle(lookPalette(THEME, 'dark')!);
+    const palette = lookPalette(THEME, 'dark')!;
+    expect(style['--m-titlebar']).toBe(palette['--d-panel']!.slice(0, 7));
+    expect(style['--m-chat']).toBe(palette['--d-bg']!.slice(0, 7));
+    expect(style['--m-editor-header']).toBe(palette['--d-panel']!.slice(0, 7));
+  });
+
+  it('draws no header over its panel\'s wallpaper, which the window shows through it', () => {
+    const walled: ThemeFile = { ...own, looks: { dark: { ...own.looks.dark!, wallpapers: [{ panels: { chat: { asset: SHA(3), fit: 'fill', dim: 0.4, blur: 0 } } }] } } };
+    const drawn = fills(miniatureNodes(walled, 'dark', 'm1'));
+    expect(drawn).not.toContain('fill-(--m-chat-header)');
+    expect(drawn).toContain('fill-(--m-editor-header)');
+    expect(drawn).toContain('fill-(--m-terminal-header)');
   });
 });
 

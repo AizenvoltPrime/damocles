@@ -27,6 +27,7 @@ const label = computed(() => t('chatHeader.tools', { n: enabled.value }, enabled
     :aria-label="label"
     :disabled="disabled"
     data-testid="chat-header-tools"
+    data-part="action"
     @click="$emit('click')"
   >
     <Wrench

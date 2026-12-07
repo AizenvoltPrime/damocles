@@ -59,6 +59,8 @@
   --d-danger-fill: var(--d-danger);
   --d-info-fill: var(--d-info);
   --d-design-fill: var(--d-design);
+  /* Desktop's pressed window close button; VS Code draws none, and --d-on-danger is picked against this fill. */
+  --d-danger-press: var(--d-danger-fill);
   /* A host's safety colors; desktop pins them to its built-in tones whatever the theme. */
   --d-safety-accent: var(--d-accent);
   --d-safety-success: var(--d-success);
@@ -89,6 +91,13 @@
   --d-status-text: var(--d-muted);
   --d-status-value: var(--d-text);
   --d-status-cache: var(--d-info);
+  /* The run status row and thinking blocks, the same way (RUN_TOKENS and THINKING_TOKENS in src/shared/themes/tokens.ts). */
+  --d-run-label: var(--d-muted);
+  --d-run-hint: var(--d-faint);
+  --d-run-time: var(--d-faint);
+  --d-thinking-label: var(--d-muted);
+  --d-thinking-time: var(--d-faint);
+  --d-thinking-text: var(--d-muted);
   /* A near-black taken from the background, so a light theme gets a softer shadow and scrim than a dark one. */
   --d-shadow: 0 12px 32px color-mix(in srgb, color-mix(in srgb, var(--d-bg) 30%, black) 40%, transparent);
   --d-scrim: color-mix(in srgb, color-mix(in srgb, var(--d-bg) 30%, black) 55%, transparent);

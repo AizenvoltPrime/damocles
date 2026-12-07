@@ -3,16 +3,19 @@ import { BLACK, colorMix, formatHex, fromOklch, parseHex, quantize, toOklch, WHI
 import { AA, BACKGROUND_ANSI, backdropColor, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
 import type { LookColors } from './schema';
 import {
-  ANSI_TOKENS, fillToken, FONT_TOKENS, HEADER_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SURFACES, PANE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN,
-  STATUS_TOKENS, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type SeedTone, type StatusToken, type ThemePalette, type Tone,
-  type TokenName,
+  ANSI_TOKENS, DANGER_PRESS_TOKEN, fillToken, FOLLOWING_TOKENS, FONT_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SOURCES, SAFETY_TOKENS, SEED_TONES,
+  SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type FollowingToken, type LookKind, type SeedTone, type ThemePalette,
+  type Tone, type TokenName,
 } from './tokens';
+import { paneColor } from './wallpapers';
 
 // deriveLook: a look's 8 colors to every token of its kind (plan section 5.6). Offsets, mix ratios and alphas come
 // from the built-in palette of the kind, so the built-in seeds derive close to it; its overrides make it exact.
 
 const DERIVED_SURFACES = ['--d-card', '--d-hover', '--d-border', '--d-border2', '--d-input', '--d-code'] as const;
 const SURFACE_CHROMA_CAP = 0.1;
+// The danger fill's share in the close button's press shade over the title bar, before its lightness moves.
+const DANGER_PRESS_SHARE = 0.8;
 // Lightness steps of the search for the first passing value, in OKLCH L.
 const L_STEP = 0.001;
 const MIX_STEP = 0.005;
@@ -230,6 +233,21 @@ export interface LookDerivation {
   readonly moved: readonly SeedMove[];
 }
 
+/**
+ * What a following token shows in `palette` while no override sets it: its source's value, opaque for a pane or header, which
+ * turns see-through only while it shows a wallpaper (wallpaperTokens).
+ */
+export function followedValue(palette: Readonly<Partial<Record<TokenName, string>>>, token: FollowingToken): string | undefined {
+  const source = palette[FOLLOWING_TOKENS[token]];
+  return Object.hasOwn(PANE_SOURCES, token) ? source?.slice(0, 7) : source;
+}
+
+/** The close button's press: the danger fill's press shade over the opaque title bar, its lightness moved until `--d-on-danger` reads at AA. */
+function dangerPress(palette: Readonly<Record<TokenName, string>>): string {
+  const [fill, titlebar] = [parseHex(palette[fillToken('danger')]!.slice(0, 7))!, parseHex(paneColor(palette, 'titlebar'))!];
+  return formatHex(adjustLightness(colorMix(fill, DANGER_PRESS_SHARE, titlebar), [{ against: parseHex(palette[onToken('danger')]!)!, min: AA }]));
+}
+
 /** deriveLook's palette with the palette before overrides and the seed colors it moved. */
 export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: Readonly<Partial<Record<TokenName, string>>>, options: DeriveOptions = {}): LookDerivation {
   const pairs = contrastPairs(kind);
@@ -242,8 +260,8 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
   derived[SHADOW_TOKEN] = `${REFERENCES[kind].shadowGeometry} ${formatHex(withAlpha(stepped(toOklch(colorsOut.get('--d-bg')!), REFERENCES[kind].shadow), REFERENCES[kind].shadowAlpha))}`;
   const fixed: readonly TokenName[] = [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...SAFETY_TOKENS];
   for (const token of fixed) derived[token] = BUILTIN_PALETTES[kind][token]!;
-  const statusTokens = Object.entries(STATUS_TOKENS) as [StatusToken, TokenName][];
-  for (const [token, source] of statusTokens) derived[token] = derived[source]!;
+  const following = Object.keys(FOLLOWING_TOKENS) as FollowingToken[];
+  for (const token of following) derived[token] = followedValue(derived, token)!;
 
   const palette: Record<TokenName, string> = { ...derived };
   const overridable = new Set<TokenName>(OVERRIDABLE_TOKENS);
@@ -254,13 +272,11 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
     palette[token] = lower;
     overridden.add(token);
   }
-  for (const [token, source] of statusTokens) if (!overridden.has(token)) palette[token] = palette[source]!;
+  for (const token of following) if (!overridden.has(token)) palette[token] = followedValue(palette, token)!;
   for (const out of [derived, palette]) {
-    // opaque: a pane turns transparent only while it shows a wallpaper (wallpaperTokens)
-    for (const [pane, token] of Object.entries(PANE_TOKENS) as [keyof typeof PANE_TOKENS, TokenName][]) out[token] = out[PANE_SURFACES[pane]]!.slice(0, 7);
-    for (const token of Object.values(HEADER_TOKENS)) out[token] = out['--d-panel']!.slice(0, 7);
     out[SURFACE_ALPHA_TOKEN] = '1';
     out[STRIP_ALPHA_TOKEN] = '1';
+    out[DANGER_PRESS_TOKEN] = dangerPress(out);
   }
 
   const moved = SEED_TONES.flatMap((tone) => {

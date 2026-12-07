@@ -64,3 +64,15 @@ describe('ThinkingIndicator scrolling', () => {
     expect(box.scrollTop).toBe(0);
   });
 });
+
+// A look's thinking tokens pass the contrast check only for the text that paints them.
+describe('ThinkingIndicator tokens', () => {
+  it('paints the label, the seconds and the thought with the thinking tokens', async () => {
+    const box = await expanded(true);
+    const trigger = document.querySelector<HTMLElement>('[data-testid="thinking-trigger"]')!;
+
+    expect(trigger.classList).toContain('text-(--d-thinking-label)');
+    expect(trigger.querySelector('.tabular-nums')?.classList).toContain('text-(--d-thinking-time)');
+    expect(box.classList).toContain('text-(--d-thinking-text)');
+  });
+});

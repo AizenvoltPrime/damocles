@@ -1,10 +1,10 @@
 // Which wallpapers the window draws and how (docs/invariants.md "Desktop themes"). Pure: main runs it on every input change.
 import {
-  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, panelWallpapers, paneTexts, protectionAlpha, readableDim, shownSet, stillUrl, stripAlpha, surfaceOpacityOf,
+  blurFor, contrastOverImage, flashPlayable, isMoving, isWallpaperAsset, paneColor, panelWallpapers, paneTexts, protectionAlpha, readableDim, shownSet, stillUrl, stripAlpha, surfaceOpacityOf,
   trustedSurfaceAlpha, wallpaperTokens, type FlashRecord, type ImageStats, type ShellWallpaper,
 } from '../../../shared/themes/wallpapers';
 import { AA, NON_TEXT } from '../../../shared/themes/contrast';
-import { PANE_SURFACES, type ThemePalette, type TokenName } from '../../../shared/themes/tokens';
+import type { ThemePalette, TokenName } from '../../../shared/themes/tokens';
 import type { Panel } from '../../../shared/themes/schema';
 import type { ShownTheme } from './appearance';
 
@@ -54,8 +54,9 @@ export interface ShownWallpapersOptions {
  * The regions and tokens of the shown look's wallpapers; undefined when none shows. `url` is the blob's app:// URL; a region
  * whose asset names no size is left out, a moving one blurs at most MAX_MOVING_BLUR_PX and plays only once its flash check
  * passed or this computer's user allowed it, and its dim is raised until its plain text (paneTexts) reaches AA when `contrast`
- * is raiseDim and the image's luminance is known. The title bar's region carries the window controls' backdrop alpha: the least that keeps the
- * trusted muted glyphs at 3:1 over any image at that dim, or 1 when the OS asks for reduced transparency.
+ * is raiseDim and the image's luminance is known. The title bar's region carries the window controls' backdrop alpha: the least at
+ * which the trusted --d-pane-titlebar keeps the trusted muted glyphs at 3:1 over any image at that dim, or 1 when the OS asks for
+ * reduced transparency.
  */
 export function shownWallpapers(
   shown: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'>,
@@ -72,18 +73,18 @@ export function shownWallpapers(
     if (!isWallpaperAsset(asset) || asset?.width === undefined || asset.height === undefined) return [];
     const moving = isMoving(asset.kind) ? { kind: asset.kind, still: stillUrl(wallpaper.asset), playable: flashPlayable(flash(wallpaper.asset)) } : undefined;
     const image = stats(wallpaper.asset);
-    const paneColor = palette[PANE_SURFACES[wallpaper.panel]]?.slice(0, 7);
+    const dimColor = paneColor(palette, wallpaper.panel);
     const texts = paneTexts(palette, wallpaper.panel);
     let dim = wallpaper.dim;
-    if (image && paneColor && texts.length > 0) {
-      if (flags.contrast === 'raiseDim') dim = readableDim(texts, paneColor, dim, image);
+    if (image && texts.length > 0) {
+      if (flags.contrast === 'raiseDim') dim = readableDim(texts, dimColor, dim, image);
       else {
-        const ratio = contrastOverImage(texts, paneColor, dim, image);
+        const ratio = contrastOverImage(texts, dimColor, dim, image);
         if (ratio < AA) lowContrast.push({ panel: wallpaper.panel, ratio });
       }
     }
-    const trustedBackdrop = wallpaper.panel === 'titlebar' && trusted && paneColor
-      ? (flags.reducedTransparency ? 1 : protectionAlpha([{ color: trusted['--d-muted']!, fill: trusted['--d-panel']!, dimColor: paneColor, dim }], NON_TEXT))
+    const trustedBackdrop = wallpaper.panel === 'titlebar' && trusted
+      ? (flags.reducedTransparency ? 1 : protectionAlpha([{ color: trusted['--d-muted']!, fill: paneColor(trusted, 'titlebar'), dimColor, dim }], NON_TEXT))
       : undefined;
     return [{
       ...wallpaper, dim, blur: blurFor(asset.kind, wallpaper.blur), url: url(wallpaper.asset), width: asset.width, height: asset.height,

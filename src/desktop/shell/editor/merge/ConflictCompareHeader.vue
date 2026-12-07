@@ -11,7 +11,7 @@ const { t } = useI18n();
 </script>
 
 <template>
-  <div class="flex h-full items-center gap-2 border-b border-(--d-border) bg-(--d-panel) pr-1.5 pl-3 text-12">
+  <div class="flex h-full items-center gap-2 border-b border-(--d-border) bg-(--d-pane-editor-header) pr-1.5 pl-3 text-12">
     <span class="shrink-0 font-medium text-(--d-text)">{{ t('conflict.compareHeading') }}</span>
     <span class="flex min-w-0 items-center gap-1.5 truncate text-11.5">
       <span class="truncate text-(--d-success-text)">{{ t('conflict.current') }}<template v-if="current"> · {{ visibleText(current) }}</template></span>

@@ -266,7 +266,7 @@ describe('Browse entries', () => {
     const minis = [...browse().querySelectorAll('[data-testid="theme-miniature"]')].map((element) => element.getAttribute('aria-label'));
     expect(minis).toEqual(['Synthwave Sunset, dark and light looks', 'Ocean Depths, dark look', 'Golden Hour, light look', 'Neon Grid, dark look', '<img src=x onerror=alert(1)>Pixel Pals, dark and light looks']);
     const sunset = browse().querySelectorAll('[data-testid="theme-miniature"]')[0]!;
-    expect(sunset.querySelector('g')!.getAttribute('style')).toContain(`--m-bg: ${DARK.background};`);
+    expect(sunset.querySelector('g')!.getAttribute('style')).toContain(`--m-chat: ${DARK.background};`);
     expect(sunset.querySelector('image')).toBeNull();
     const pals = browse().querySelectorAll('[data-testid="theme-miniature"]')[4]!;
     expect([...pals.querySelectorAll('image')].map((image) => image.getAttribute('href'))).toEqual([`app://damocles/store-thumb/${'a'.repeat(64)}`]);

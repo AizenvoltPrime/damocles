@@ -17,6 +17,7 @@ const emit = defineEmits<{ action: [action: HeaderAction] }>();
       :title="t('chatHeader.plan')"
       :aria-label="t('chatHeader.plan')"
       data-testid="chat-header-plan"
+      data-part="action"
     >
       <ClipboardList
         class="size-3.75"

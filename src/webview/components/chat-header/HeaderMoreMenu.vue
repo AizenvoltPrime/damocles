@@ -105,6 +105,7 @@ const always = computed<MoreItem[]>(() => [
       :title="t('chatHeader.more')"
       :aria-label="t('chatHeader.more')"
       data-testid="chat-header-more"
+      data-part="action"
     >
       <Ellipsis
         class="size-4"

@@ -22,6 +22,7 @@ const body = computed(() => props.explanation?.trim() || t('refusal.noExplanatio
 
 <template>
   <TranscriptNotice
+    kind="refusal"
     tone="warning"
     :icon="ShieldAlert"
     :title="t('refusal.title')"

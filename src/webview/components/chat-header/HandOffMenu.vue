@@ -32,6 +32,7 @@ const title = computed(() => (props.state.canHandOff ? t('worktree.handOffTitle'
         class="d-tool-btn gap-1.5 px-2 text-xs"
         :aria-label="state.canHandOff ? t('worktree.handOff') : `${t('worktree.handOff')}, ${t('worktree.handOffDisabled')}`"
         data-testid="chat-header-hand-off"
+        data-part="action"
       >
         <ArrowLeftRight
           class="size-3.5"

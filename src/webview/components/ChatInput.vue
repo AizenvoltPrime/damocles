@@ -901,32 +901,57 @@ onUnmounted(() => {
           >{{ ideContextLabel }}</span>
         </button>
 
-        <button
-          type="button"
-          class="d-tool-btn size-7 min-w-7 rounded-full px-0"
-          :title="t('composer.mention')"
-          :aria-label="t('composer.mention')"
-          data-testid="composer-mention"
-          @click="startMention"
+        <!-- Each chatChrome scope root of the message box holds one button, in an unscoped box of that button's own size
+             (.control-box), so nothing a theme does inside it moves a control of this wrapping row or changes the box's height.
+             Its data-part hook is CSS_HOOKS' (docs/themes.md "Hooks"). -->
+        <span
+          class="control-box flex flex-none size-7 overflow-clip"
+          data-testid="composer-mention-box"
         >
-          <AtSign
-            class="size-3.5"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          type="button"
-          class="d-tool-btn size-7 min-w-7 rounded-full px-0"
-          :title="t('composer.attachImage')"
-          :aria-label="t('composer.attachImage')"
-          data-testid="composer-attach"
-          @click="fileInputRef?.click()"
+          <span
+            class="flex size-full"
+            data-theme-scope="chatChrome"
+          >
+            <button
+              type="button"
+              class="d-tool-btn size-7 min-w-7 rounded-full px-0"
+              :title="t('composer.mention')"
+              :aria-label="t('composer.mention')"
+              data-testid="composer-mention"
+              data-part="mention"
+              @click="startMention"
+            >
+              <AtSign
+                class="size-3.5"
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </span>
+        <span
+          class="control-box flex flex-none size-7 overflow-clip"
+          data-testid="composer-attach-box"
         >
-          <Paperclip
-            class="size-3.5"
-            aria-hidden="true"
-          />
-        </button>
+          <span
+            class="flex size-full"
+            data-theme-scope="chatChrome"
+          >
+            <button
+              type="button"
+              class="d-tool-btn size-7 min-w-7 rounded-full px-0"
+              :title="t('composer.attachImage')"
+              :aria-label="t('composer.attachImage')"
+              data-testid="composer-attach"
+              data-part="attach"
+              @click="fileInputRef?.click()"
+            >
+              <Paperclip
+                class="size-3.5"
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </span>
         <input
           ref="fileInputRef"
           type="file"
@@ -951,6 +976,7 @@ onUnmounted(() => {
 
           <ModelEffortPopover />
 
+          <!-- No scope root: its recording pulse (d-ring) grows past the button, which a root's paint clip would cut. -->
           <button
             v-if="settingsStore.voiceControlsAvailable && (!isProcessing || isWakeMode)"
             type="button"
@@ -974,31 +1000,39 @@ onUnmounted(() => {
             />
           </button>
 
-          <button
-            type="button"
-            class="d-press flex size-8 shrink-0 items-center justify-center rounded-10 transition-colors duration-200"
-            :class="isProcessing && !canSend
-              ? 'bg-(--d-danger-fill) text-(--d-on-danger)'
-              : canSend
-                ? 'bg-(--d-accent-fill) text-(--d-on-accent) shadow-[0_4px_14px_var(--d-accent-soft)]'
-                : 'bg-(--d-hover) text-(--d-faint)'"
-            :disabled="canSend ? settingsStore.workspaceFolderSwitchPending || sendBlocked !== undefined : !isProcessing"
-            :title="isProcessing && !canSend ? t('composer.stop') : canSend && sendBlocked ? sendBlocked : t('composer.send')"
-            :aria-label="isProcessing && !canSend ? t('composer.stop') : t('composer.send')"
-            data-testid="composer-send"
-            @click="handleButtonClick"
+          <!-- A run control like the mode and model controls, so no scope root; its glow is the box's, which the box's clip
+               would cut on the button. -->
+          <span
+            class="control-box flex flex-none size-8 overflow-clip rounded-10"
+            :class="canSend && 'shadow-[0_4px_14px_var(--d-accent-soft)]'"
+            data-testid="composer-send-box"
           >
-            <span
-              v-if="isProcessing && !canSend"
-              class="size-2.75 rounded-[calc(0.1875rem*var(--d-radius-scale,1))] bg-current"
-              aria-hidden="true"
-            />
-            <ArrowUp
-              v-else
-              class="size-4"
-              aria-hidden="true"
-            />
-          </button>
+            <button
+              type="button"
+              class="d-press flex size-8 shrink-0 items-center justify-center rounded-10 transition-colors duration-200"
+              :class="isProcessing && !canSend
+                ? 'bg-(--d-danger-fill) text-(--d-on-danger)'
+                : canSend
+                  ? 'bg-(--d-accent-fill) text-(--d-on-accent)'
+                  : 'bg-(--d-hover) text-(--d-faint)'"
+              :disabled="canSend ? settingsStore.workspaceFolderSwitchPending || sendBlocked !== undefined : !isProcessing"
+              :title="isProcessing && !canSend ? t('composer.stop') : canSend && sendBlocked ? sendBlocked : t('composer.send')"
+              :aria-label="isProcessing && !canSend ? t('composer.stop') : t('composer.send')"
+              data-testid="composer-send"
+              @click="handleButtonClick"
+            >
+              <span
+                v-if="isProcessing && !canSend"
+                class="size-2.75 rounded-[calc(0.1875rem*var(--d-radius-scale,1))] bg-current"
+                aria-hidden="true"
+              />
+              <ArrowUp
+                v-else
+                class="size-4"
+                aria-hidden="true"
+              />
+            </button>
+          </span>
         </div>
       </div>
     </div>

@@ -347,7 +347,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
       role="group"
       :aria-label="t('editor.artifact.toolbar')"
       data-testid="artifact-toolbar"
-      class="flex min-h-8 shrink-0 items-center gap-1 border-b border-(--d-border) bg-(--d-panel) py-0.75 ps-2 pe-2"
+      class="flex min-h-8 shrink-0 items-center gap-1 border-b border-(--d-border) bg-(--d-pane-editor-header) py-0.75 ps-2 pe-2"
     >
       <!-- The tab strip shows the title; the heading keeps it for screen readers' heading navigation. -->
       <h1
@@ -460,7 +460,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
         :aria-labelledby="askTitleId"
         :aria-describedby="askDetailId"
         data-testid="artifact-access-ask"
-        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-warning-fill)_35%,transparent)] bg-[color-mix(in_srgb,var(--d-warning-fill)_10%,var(--d-bg))] py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
+        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-warning-fill)_35%,transparent)] bg-(--strip-warning) py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
       >
         <div class="flex min-w-0 flex-[1_1_18rem] items-center gap-2.5">
           <component
@@ -509,7 +509,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
         ref="errorBar"
         role="alert"
         data-testid="artifact-errors"
-        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-danger-fill)_35%,transparent)] bg-[color-mix(in_srgb,var(--d-danger-fill)_10%,var(--d-bg))] py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
+        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-danger-fill)_35%,transparent)] bg-(--strip-danger) py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
       >
         <div class="flex min-w-0 flex-[1_1_18rem] items-center gap-2.5">
           <CircleAlert
@@ -583,7 +583,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
         ref="noticeBar"
         role="note"
         data-testid="artifact-imported-notice"
-        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-info-fill)_35%,transparent)] bg-[color-mix(in_srgb,var(--d-info-fill)_9%,var(--d-bg))] py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
+        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-info-fill)_35%,transparent)] bg-(--strip-info) py-2 ps-3.5 pe-2.5 text-12 text-(--d-text)"
       >
         <div class="flex min-w-0 flex-[1_1_18rem] items-center gap-2.5">
           <Package
@@ -609,7 +609,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
     <div
       ref="stage"
       data-testid="artifact-stage"
-      class="relative min-h-0 flex-1 bg-(--d-bg)"
+      class="relative min-h-0 flex-1 bg-(--d-pane-editor)"
     >
       <PageStandIn
         :api="api"
@@ -771,7 +771,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
 
     <div
       data-testid="artifact-statusline"
-      class="flex h-6 shrink-0 items-center gap-3 overflow-hidden border-t border-(--d-border) bg-(--d-panel) px-3 text-11 whitespace-nowrap text-(--d-faint-text)"
+      class="flex h-6 shrink-0 items-center gap-3 overflow-hidden border-t border-(--d-border) bg-(--d-pane-editor-header) px-3 text-11 whitespace-nowrap text-(--d-faint-text)"
     >
       <span class="inline-flex items-center gap-1.25">
         <span

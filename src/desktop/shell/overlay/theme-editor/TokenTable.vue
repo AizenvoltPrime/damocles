@@ -4,9 +4,9 @@ import { useI18n } from 'vue-i18n';
 import { RotateCcw } from 'lucide-vue-next';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import type { ContrastIssue } from '@shared/themes/contrast';
-import { isValidTokenValue, SHADOW_TOKEN, STATUS_TOKENS, type LookKind, type StatusToken, type ThemePalette, type TokenName } from '@shared/themes/tokens';
-import { issueBackdrop, TOKEN_GROUPS } from './colors';
+import { followedValue } from '@shared/themes/derive';
+import { FOLLOWING_TOKENS, isValidTokenValue, SHADOW_TOKEN, type FollowingToken, type LookKind, type ThemePalette, type TokenName } from '@shared/themes/tokens';
+import { TOKEN_GROUPS, tokenFieldId, type TokenFailure } from './colors';
 import { useEditorFormat } from './format';
 
 // Every overridable token of the look: its derived value, its override and what an override breaks, which is listed, never
@@ -15,7 +15,8 @@ const props = defineProps<{
   derived: ThemePalette;
   shown: ThemePalette;
   overrides: Readonly<Partial<Record<TokenName, string>>>;
-  issues: readonly ContrastIssue[];
+  // paletteFailures' overrides, which the Colors list counts too
+  failures: ReadonlyMap<TokenName, TokenFailure>;
   kind: LookKind;
   readOnly: boolean;
 }>();
@@ -27,25 +28,12 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const format = useEditorFormat();
 
-const inputId = (token: TokenName): string => `theme-token-${token.slice(2)}`;
-// What the token shows without an override of its own: a status token follows its source, overridden or not.
-const unset = (token: TokenName): string => (Object.hasOwn(STATUS_TOKENS, token) ? props.shown[STATUS_TOKENS[token as StatusToken]] : props.derived[token]) ?? '';
-// The first failure each overridden token takes part in: as the text, or as a surface behind it.
-const warningOf = computed(() => {
-  const out = new Map<TokenName, string>();
-  const note = (token: TokenName, text: string): void => {
-    if (props.overrides[token] !== undefined && !out.has(token)) out.set(token, text);
-  };
-  for (const issue of props.issues) {
-    if (issue.rule === 'format') {
-      note(issue.fg, t('themeEditor.tokens.format', { token: issue.fg }));
-      continue;
-    }
-    const text = t('themeEditor.tokens.warning', { token: issue.fg, surface: issue.bg, ratio: format.ratio(issue.ratio), need: format.need(issue.min) });
-    for (const token of [issue.fg, ...issueBackdrop(issue, props.kind)]) note(token, text);
-  }
-  return out;
-});
+const inputId = tokenFieldId;
+// What the token shows without an override of its own: a following token shows its source, overridden or not, as deriveLook does.
+const unset = (token: TokenName): string => (Object.hasOwn(FOLLOWING_TOKENS, token) ? followedValue(props.shown, token as FollowingToken) : props.derived[token]) ?? '';
+const warningOf = computed(() => new Map([...props.failures].map(([token, { issue }]) => [token, issue.rule === 'format'
+  ? t('themeEditor.tokens.format', { token: issue.fg })
+  : t('themeEditor.tokens.warning', { token: issue.fg, surface: issue.bg, ratio: format.ratio(issue.ratio), need: format.need(issue.min) })])));
 
 // A value typed that is no value of its token: said under the field, which takes its stored value back when it is left.
 const invalid = ref<Partial<Record<TokenName, boolean>>>({});

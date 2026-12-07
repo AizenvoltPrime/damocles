@@ -9189,6 +9189,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -9210,6 +9211,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -9551,6 +9553,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -10801,6 +10807,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -10822,6 +10829,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -11163,6 +11171,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -12310,6 +12322,7 @@
               "optional": true,
               "type": {
                "union": [
+                "\"chatChrome\"",
                 "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
@@ -12775,6 +12788,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -14214,6 +14231,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -14685,6 +14703,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -14913,6 +14932,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -16211,6 +16234,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -16686,6 +16710,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -17537,6 +17562,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -19462,6 +19491,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -19937,6 +19967,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -20788,6 +20819,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -37175,6 +37210,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -37196,6 +37232,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -37537,6 +37574,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -38819,6 +38860,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -38840,6 +38882,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -39181,6 +39224,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -41965,6 +42012,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -41986,6 +42034,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -42327,6 +42376,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -43573,6 +43626,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -43594,6 +43648,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -43935,6 +43990,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -45093,6 +45152,7 @@
               "optional": true,
               "type": {
                "union": [
+                "\"chatChrome\"",
                 "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
@@ -45722,6 +45782,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -46193,6 +46254,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -46421,6 +46483,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -47719,6 +47785,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -48194,6 +48261,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -49045,6 +49113,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -50970,6 +51042,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -51445,6 +51518,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -52296,6 +52370,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -54897,6 +54975,7 @@
                         "optional": false,
                         "type": {
                          "union": [
+                          "\"chatChrome\"",
                           "\"composerStatus\"",
                           "\"editorChrome\"",
                           "\"sidebar\"",
@@ -54918,6 +54997,7 @@
                     "optional": false,
                     "type": {
                      "union": [
+                      "\"chatChrome\"",
                       "\"composerStatus\"",
                       "\"editorChrome\"",
                       "\"sidebar\"",
@@ -55259,6 +55339,10 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "chatChrome": {
+                      "optional": true,
+                      "type": "string"
+                     },
                      "composerStatus": {
                       "optional": true,
                       "type": "string"
@@ -60870,6 +60954,7 @@
                       "optional": false,
                       "type": {
                        "union": [
+                        "\"chatChrome\"",
                         "\"composerStatus\"",
                         "\"editorChrome\"",
                         "\"sidebar\"",
@@ -60891,6 +60976,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"chatChrome\"",
                     "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
@@ -61268,6 +61354,10 @@
                  "optional": true,
                  "type": {
                   "object": {
+                   "chatChrome": {
+                    "optional": true,
+                    "type": "string"
+                   },
                    "composerStatus": {
                     "optional": true,
                     "type": "string"
@@ -64977,6 +65067,7 @@
                    "optional": false,
                    "type": {
                     "union": [
+                     "\"chatChrome\"",
                      "\"composerStatus\"",
                      "\"editorChrome\"",
                      "\"sidebar\"",
@@ -64998,6 +65089,7 @@
                "optional": false,
                "type": {
                 "union": [
+                 "\"chatChrome\"",
                  "\"composerStatus\"",
                  "\"editorChrome\"",
                  "\"sidebar\"",
@@ -65438,6 +65530,10 @@
               "optional": true,
               "type": {
                "object": {
+                "chatChrome": {
+                 "optional": true,
+                 "type": "string"
+                },
                 "composerStatus": {
                  "optional": true,
                  "type": "string"
@@ -98005,6 +98101,7 @@
              "optional": false,
              "type": {
               "union": [
+               "\"chatChrome\"",
                "\"composerStatus\"",
                "\"editorChrome\"",
                "\"sidebar\"",
@@ -98476,6 +98573,7 @@
            "optional": false,
            "type": {
             "union": [
+             "\"chatChrome\"",
              "\"composerStatus\"",
              "\"editorChrome\"",
              "\"sidebar\"",
@@ -98898,6 +98996,10 @@
           "optional": true,
           "type": {
            "object": {
+            "chatChrome": {
+             "optional": true,
+             "type": "string"
+            },
             "composerStatus": {
              "optional": true,
              "type": "string"
@@ -100364,6 +100466,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"chatChrome\"",
                     "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
@@ -100385,6 +100488,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"chatChrome\"",
                 "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
@@ -100825,6 +100929,10 @@
              "optional": true,
              "type": {
               "object": {
+               "chatChrome": {
+                "optional": true,
+                "type": "string"
+               },
                "composerStatus": {
                 "optional": true,
                 "type": "string"
@@ -102485,6 +102593,10 @@
                "optional": true,
                "type": {
                 "object": {
+                 "chatChrome": {
+                  "optional": true,
+                  "type": "string"
+                 },
                  "composerStatus": {
                   "optional": true,
                   "type": "string"
@@ -109720,6 +109832,7 @@
                   "optional": false,
                   "type": {
                    "union": [
+                    "\"chatChrome\"",
                     "\"composerStatus\"",
                     "\"editorChrome\"",
                     "\"sidebar\"",
@@ -109741,6 +109854,7 @@
               "optional": false,
               "type": {
                "union": [
+                "\"chatChrome\"",
                 "\"composerStatus\"",
                 "\"editorChrome\"",
                 "\"sidebar\"",
@@ -110181,6 +110295,10 @@
              "optional": true,
              "type": {
               "object": {
+               "chatChrome": {
+                "optional": true,
+                "type": "string"
+               },
                "composerStatus": {
                 "optional": true,
                 "type": "string"

@@ -79,6 +79,7 @@ const subtitle = computed(() =>
   <Collapsible
     v-model:open="isExpanded"
     :disabled="!hasSummary"
+    data-block="compaction"
     class="flex flex-col gap-2 pt-1 pb-3"
   >
     <div

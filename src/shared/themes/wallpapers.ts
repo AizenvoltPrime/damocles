@@ -4,7 +4,7 @@ import { colorMix, formatHex, fromLinear, over, parseHex, TRANSPARENT, withAlpha
 import { AA, contrast, luminance, STATUS_STRIP_TINT } from './contrast';
 import { LOOK_SEEDS, PANELS, type AssetKind, type AssetMeta, type Fit, type Look, type LookColors, type Panel, type WallpaperSet } from './schema';
 import { MAX_BLUR_PX, MAX_VIDEO_MS, SURFACE_OPACITY_RANGE } from './limits';
-import { fillToken, HEADER_TOKENS, PANE_SURFACES, PANE_TOKENS, STRIP_ALPHA_TOKEN, SURFACE_ALPHA_TOKEN, toneTextToken, type TokenName } from './tokens';
+import { fillToken, HEADER_TOKENS, PANE_TOKENS, STRIP_ALPHA_TOKEN, SURFACE_ALPHA_TOKEN, toneTextToken, type TokenName } from './tokens';
 
 export { DIM_RANGE, MAX_ANIMATION_FRAMES, MAX_BLUR_PX, MAX_MOVING_BYTES, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, SURFACE_OPACITY_RANGE } from './limits';
 
@@ -74,7 +74,7 @@ export interface PanelWallpaper {
 /**
  * A panel's wallpaper as the shell draws it: the image's URL and natural size, and the dim it shows at (raised for readability).
  * A moving one carries its still frame, shown while it may not play, and whether its flash check lets it play at all.
- * `trustedBackdrop`, on the title bar's region only: the alpha of the trusted --d-panel under the window controls
+ * `trustedBackdrop`, on the title bar's region only: the alpha of the trusted --d-pane-titlebar under the window controls
  * (protectionAlpha); without it they paint it opaque.
  */
 export interface ShellWallpaper extends PanelWallpaper {
@@ -293,17 +293,20 @@ const PLAIN_TEXT: readonly TokenName[] = ['--d-text', '--d-muted'];
 export const PANE_TEXT: Readonly<Record<Panel, readonly TokenName[]>> = {
   titlebar: PLAIN_TEXT,
   sidebar: PLAIN_TEXT,
-  chat: [...PLAIN_TEXT, '--d-status-text', '--d-status-value'],
+  chat: [...PLAIN_TEXT, '--d-status-text', '--d-status-value', '--d-run-label', '--d-thinking-label', '--d-thinking-text'],
   editor: PLAIN_TEXT,
   terminal: PLAIN_TEXT,
 };
+
+/** The opaque color of `panel`'s pane in a palette deriveLook gives: its dim overlay's color and the ground of its plain text. */
+export const paneColor = (palette: Readonly<Record<TokenName, string>>, panel: Panel): string => palette[PANE_TOKENS[panel]]!.slice(0, 7);
 
 /**
  * The colors of `panel`'s PANE_TEXT that read at AA on its plain pane. One below AA there is the palette's contrast error
  * (checkPalette), which no dim fixes, so it raises none.
  */
 export function paneTexts(palette: Readonly<Record<TokenName, string>>, panel: Panel): string[] {
-  const pane = palette[PANE_SURFACES[panel]]!;
+  const pane = paneColor(palette, panel);
   return PANE_TEXT[panel].map((token) => palette[token]!).filter((color) => contrast(color, pane) >= AA);
 }
 
@@ -347,5 +350,5 @@ export function stripAlpha(palette: Readonly<Record<TokenName, string>>, regions
     color: palette[toneTextToken(tone)]!,
     fill: formatHex(over(withAlpha(parseHex(palette[fillToken(tone)]!) ?? bg, STATUS_STRIP_TINT), withAlpha(bg, 1))),
   }));
-  return protectionAlpha(regions.flatMap((region) => strips.map((strip) => ({ ...strip, dimColor: palette[PANE_SURFACES[region.panel]]!, dim: region.dim }))), AA, surfaceAlpha);
+  return protectionAlpha(regions.flatMap((region) => strips.map((strip) => ({ ...strip, dimColor: paneColor(palette, region.panel), dim: region.dim }))), AA, surfaceAlpha);
 }

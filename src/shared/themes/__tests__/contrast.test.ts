@@ -78,6 +78,67 @@ describe.each(LOOK_KINDS)('checkPalette on the %s palette', (kind) => {
     expect(issues.filter((issue) => issue.fg === '--d-status-text').map((issue) => `${issue.rule} ${issue.bg}`)).toContain('hover-text --d-hover');
   });
 
+  it('checks the run status row\'s and thinking block\'s text on the chat background, and the thinking button\'s on its hover', () => {
+    const run = checkPalette({ ...builtin, '--d-run-hint': builtin['--d-bg']!, '--d-thinking-text': builtin['--d-bg']! }, kind);
+    expect(run.filter((issue) => issue.fg === '--d-run-hint' || issue.fg === '--d-thinking-text').map((issue) => `${issue.fg} ${issue.rule} ${issue.bg}`))
+      .toEqual(expect.arrayContaining(['--d-run-hint text --d-bg', '--d-thinking-text text --d-bg']));
+    const hovered = checkPalette({ ...builtin, '--d-thinking-label': builtin['--d-hover']!, '--d-thinking-time': builtin['--d-hover']! }, kind);
+    expect(hovered.filter((issue) => issue.rule === 'hover-text').map((issue) => issue.fg).sort()).toEqual(['--d-thinking-label', '--d-thinking-time']);
+  });
+
+  it('checks what each pane and header draws on it once a look sets it, and nothing more while it shows its surface', () => {
+    const muted = builtin['--d-muted']!;
+    const following = checkPalette({ ...builtin, '--d-muted': builtin['--d-bg']! }, kind);
+    expect(following.length).toBeGreaterThan(0);
+    expect(following.filter((issue) => issue.bg.includes('--d-pane-'))).toEqual([]);
+    const set = checkPalette({ ...builtin, '--d-pane-sidebar': muted, '--d-pane-editor': builtin['--s-kw']!, '--d-pane-terminal': builtin['--d-ansi-2']!, '--d-pane-chat': builtin['--d-status-cache']!, '--d-pane-chat-header': muted }, kind);
+    const named = set.map((issue) => `${issue.fg} ${issue.rule} ${issue.bg}`);
+    expect(named).toEqual(expect.arrayContaining([
+      '--d-muted text --d-pane-sidebar', '--s-kw text --d-pane-editor', '--d-ansi-2 ansi --d-pane-terminal', '--d-status-cache text --d-pane-chat', '--d-muted text --d-pane-chat-header',
+    ]));
+    expect(named.filter((name) => name.endsWith(' --d-pane-titlebar'))).toEqual([]);
+    expect(set.every((issue) => issue.severity === 'error')).toBe(true);
+  });
+
+  // plain --d-faint-text and the host chip's --d-warning-text on a plain panel are drawn only on panes and headers
+  it('checks a pane\'s pair that no surface has on the surface the pane shows, once for every pane that shows it', () => {
+    const named = (palette: ThemePalette): string[] => checkPalette(palette, kind).map((issue) => `${issue.fg} ${issue.rule} ${issue.bg}`);
+    const faint = named({ ...builtin, '--d-faint-text': builtin['--d-bg']! });
+    expect(faint.filter((name) => name.startsWith('--d-faint-text text ')).sort()).toEqual(['--d-faint-text text --d-bg', '--d-faint-text text --d-panel']);
+    expect(faint.filter((name) => name.includes('--d-pane-'))).toEqual([]);
+    const warning = named({ ...builtin, '--d-warning-text': builtin['--d-panel']! });
+    expect(warning.filter((name) => name.startsWith('--d-warning-text text '))).toEqual(['--d-warning-text text --d-panel']);
+    expect(warning.filter((name) => name.includes('--d-pane-'))).toEqual([]);
+  });
+
+  it('checks the host chip\'s and window controls\' text on an overridden title bar, their trusted backdrop', () => {
+    const issues = checkPalette({ ...builtin, '--d-pane-titlebar': builtin['--d-warning-text']! }, kind);
+    const named = issues.filter((issue) => issue.bg === '--d-pane-titlebar').map((issue) => `${issue.fg} ${issue.rule}`);
+    expect(named).toEqual(expect.arrayContaining(['--d-warning-text text', '--d-muted text']));
+  });
+
+  it('checks a pressed minimize or maximize label on its press color over the title bar\'s', () => {
+    const named = (palette: ThemePalette): string[] => checkPalette(palette, kind).filter((issue) => issue.bg.startsWith('--d-border2 over ')).map((issue) => `${issue.fg} ${issue.bg}`);
+    expect(named(builtin)).toEqual([]);
+    // a see-through press color lets the title bar's own color decide what the label reads on
+    expect(named({ ...builtin, '--d-border2': `${builtin['--d-border2']}20`, '--d-pane-titlebar': builtin['--d-text']! })).toEqual(['--d-text --d-border2 over --d-pane-titlebar']);
+    // a title bar showing its panel color is checked as the panel
+    expect(named({ ...builtin, '--d-border2': `${builtin['--d-border2']}20`, '--d-panel': builtin['--d-text']!, '--d-pane-titlebar': builtin['--d-text']! })).toEqual(['--d-text --d-border2 over --d-panel']);
+  });
+
+  it('checks the pressed close button\'s label on its press color, and reports a palette without one', () => {
+    const named = (palette: ThemePalette): string[] => checkPalette(palette, kind).filter((issue) => issue.fg === '--d-on-danger').map((issue) => `${issue.rule} ${issue.bg}`);
+    expect(named(builtin)).toEqual([]);
+    expect(named({ ...builtin, '--d-danger-press': builtin['--d-on-danger']! })).toEqual(['on-fill --d-danger-press']);
+    const rest = Object.fromEntries(Object.entries(builtin).filter(([token]) => token !== '--d-danger-press')) as ThemePalette;
+    expect(checkPalette(rest, kind).filter((issue) => issue.rule === 'format').map((issue) => issue.fg)).toEqual(['--d-danger-press']);
+  });
+
+  it('reports a translucent pane or header override as a format error, as a translucent card', () => {
+    const issues = checkPalette({ ...builtin, '--d-pane-sidebar': `${builtin['--d-panel']}80`, '--d-pane-terminal-header': `${builtin['--d-panel']}80` }, kind);
+    expect(issues.filter((issue) => issue.rule === 'format').map((issue) => issue.fg).sort()).toEqual(['--d-pane-sidebar', '--d-pane-terminal-header']);
+  });
+
   it('describes an issue with its ratio and need', () => {
     const issue = checkPalette({ ...builtin, '--d-muted': builtin['--d-bg']! }, kind).find((i) => i.fg === ('--d-muted' as TokenName))!;
     expect(describeIssue(issue)).toMatch(/^--d-muted on --d-\w+: 1\.\d\d \(needs 4\.5\)$/);

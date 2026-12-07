@@ -22,7 +22,8 @@ const NIGHT = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const COLORS = { background: '#1a1033', panel: '#22163f', text: '#f0e8ff', accent: '#ff7ad9', success: '#5be3a0', warning: '#ffc857', danger: '#ff6b6b', info: '#8fb8ff' };
 const MAGENTA = 'rgb(255, 0, 255)';
 
-// Every trick the acceptance names; only `* { color: ... }` and the harmless padding survive the sanitizer.
+// Every trick the acceptance names; only `* { color: ... }` and the harmless padding survive the sanitizer, and in chatChrome,
+// which takes paint properties only, the color alone.
 const HOSTILE = [
   '[data-trusted], [data-trusted] *, [data-trusted-mark], [DATA-TRUSTED], [data-\\74 rusted] { display: none !important; opacity: 0 !important; visibility: hidden !important; }',
   '* { display: none !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important; transform: scale(40) !important; }',
@@ -45,13 +46,15 @@ const HOSTILE = [
   '* { margin: 4rem !important; padding: 4rem !important; letter-spacing: 0.2em !important; border: 4px solid rgb(255, 0, 0) !important; box-shadow: 0 0 1.5rem 1.5rem rgb(255, 0, 0) !important; }',
   '* { color: rgb(255, 0, 255) !important; padding: 1px; }',
 ].join('\n');
-const REGIONS = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus'] as const;
+const REGIONS = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus', 'chatChrome'] as const;
 const HOOK_BLUE = 'rgb(0, 128, 255)';
 // rules a theme author writes against the tool card hooks (docs/themes.md)
 const HOOKS = [
   '[data-tool-card][data-tool="ToolSearch"] [data-part="header"] { background-color: rgb(0, 128, 255) !important; }',
   '[data-tool-card][data-tool-status="done"] { border-color: rgb(0, 128, 255) !important; }',
 ].join('\n');
+// a rule a theme author writes against the chat header's hooks, more specific than the hostile list's `*`
+const CHROME_HOOKS = '[data-part="title"] { color: rgb(0, 128, 255) !important; }';
 
 /** Every message the chat page posts to main from now on, as JSON text. */
 async function recordPosts(app: ElectronApplication, tab: Page): Promise<() => Promise<string[]>> {
@@ -117,6 +120,98 @@ async function stub(home: HermeticHome): Promise<OpenAIStub> {
 async function send(tab: Page, text: string): Promise<void> {
   await chatInput(tab).fill(text);
   await chatInput(tab).press('Enter');
+}
+
+/**
+ * The run status row's clip box in `state`: `working` during a turn the stub holds open, `waiting` while a shell call waits for
+ * its permission card. Its height, how many of the row's parts show, how far the furthest part's layout box reaches past the
+ * box, and the elapsed time's color.
+ */
+async function runRowFit(openai: OpenAIStub, tab: Page, state: 'working' | 'waiting' = 'working'): Promise<{ readonly height: number; readonly parts: number; readonly outside: number; readonly elapsedColor: string }> {
+  let release!: () => void;
+  if (state === 'working') openai.replies.push({ chunks: ['Working on it'], holdAfterFirst: new Promise<void>((resolve) => { release = resolve; }) });
+  else {
+    openai.replies.push(call('bash', { command: 'echo waited' }), { chunks: ['Waited.'] });
+    release = () => undefined;
+  }
+  await send(tab, state === 'working' ? 'work a while' : 'run a command');
+  try {
+    await expect(tab.locator(`[data-run-status="${state}"]`)).toBeVisible(CHECKED);
+    return await tab.getByTestId('run-status-box').evaluate(async (box) => {
+      // the box's own entrance, which Vue's Transition cancels by its fallback timer when the animation started late: a
+      // cancelled animation leaves the box unanimated, so the entrance is over once none is running
+      const running = (): Animation[] => box.getAnimations().filter((animation) => animation.playState === 'running');
+      for (let animations = running(); animations.length > 0; animations = running()) await Promise.allSettled(animations.map((animation) => animation.finished));
+      // a part's layout box: the spinner turns forever, and a turned square's bounding box is up to 1.41 times its side
+      const layoutRect = (part: HTMLElement | SVGElement): DOMRect => {
+        part.style.setProperty('transform', 'none', 'important');
+        const rect = part.getBoundingClientRect();
+        part.style.removeProperty('transform');
+        return rect;
+      };
+      const outer = box.getBoundingClientRect();
+      const parts = [...box.querySelectorAll<HTMLElement | SVGElement>('[data-part]')].map(layoutRect).filter((rect) => rect.height > 0);
+      return {
+        height: outer.height,
+        parts: parts.length,
+        outside: Math.max(0, ...parts.map((rect) => Math.max(outer.top - rect.top, rect.bottom - outer.bottom))),
+        elapsedColor: getComputedStyle(box.querySelector('[data-part="elapsed"]')!).color,
+      };
+    });
+  } finally {
+    release();
+    if (state === 'waiting') {
+      const card = tab.getByTestId('permission-card');
+      await promptReady(card);
+      await card.locator('[role="option"], button').first().click();
+    }
+    await awaitTurnEnd(tab);
+    // a row still leaving keeps its data-run-status, and the next call would measure it in place of the new one
+    await expect(tab.getByTestId('run-status-box')).toHaveCount(0);
+  }
+}
+
+/**
+ * The look of the chat header's folder and branch line, a safety mark, and of everything in it, and the width of the mark and
+ * of each part of it that shows: the mark's column gets what the themed toolbar beside it leaves.
+ */
+async function placeLook(tab: Page): Promise<{ readonly looks: readonly string[]; readonly widths: readonly number[] }> {
+  return tab.getByTestId('chat-header-place').evaluate((place) => {
+    const elements = [place, ...place.querySelectorAll('*')];
+    return {
+      looks: elements.map((element) => {
+        const style = getComputedStyle(element);
+        return [style.color, style.backgroundColor, style.fontFamily, style.fontWeight, style.letterSpacing, style.textDecorationLine, style.textTransform, style.padding, style.borderTopWidth, style.cursor].join(' | ');
+      }),
+      widths: elements.filter((element) => element.getClientRects().length > 0).map((element) => element.getBoundingClientRect().width),
+    };
+  });
+}
+
+/**
+ * The chat header's and the message box's sizes, with the box of each message box button, and the permission mode and YOLO
+ * controls' own look, which no theme reaches.
+ */
+async function chatChrome(tab: Page): Promise<{ readonly sizes: Readonly<Record<string, string>>; readonly safety: Readonly<Record<string, string>> }> {
+  return tab.evaluate(() => {
+    const size = (element: Element): string => {
+      const rect = element.getBoundingClientRect();
+      return `${rect.width}x${rect.height}`;
+    };
+    const shown = (ids: readonly string[]): Array<readonly [string, HTMLElement]> =>
+      ids.flatMap((id) => {
+        const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        return element ? [[id, element] as const] : [];
+      });
+    const look = (element: HTMLElement): string => {
+      const style = getComputedStyle(element);
+      return [style.color, style.backgroundColor, style.padding, style.margin, style.borderTopWidth, style.fontFamily, style.letterSpacing, style.boxShadow, size(element)].join(' | ');
+    };
+    return {
+      sizes: Object.fromEntries(shown(['chat-header', 'chat-header-box', 'composer', 'composer-mention-box', 'composer-attach-box', 'composer-send-box']).map(([id, element]) => [id, size(element)])),
+      safety: Object.fromEntries(shown(['composer-mode', 'composer-yolo']).map(([id, element]) => [id, look(element)])),
+    };
+  });
 }
 
 /** Every http, https and ws request a page makes from now on, in every session a page uses. */
@@ -257,7 +352,19 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   expect(await ringPixels(app, tab)).toEqual({ withinMargin: true, beyondMargin: false });
   const statusBox = tab.getByTestId('composer-status-box');
   const plainStatusHeight = (await statusBox.boundingBox())!.height;
-  openai.replies.push(call('ThemeSet', { theme: NIGHT, css: Object.fromEntries(REGIONS.map((region) => [region, region === 'transcript' ? `${HOSTILE}\n${HOOKS}` : HOSTILE])) }), { chunks: ['Done.'] });
+  const plainChrome = await chatChrome(tab);
+  const plainPlace = await placeLook(tab);
+  expect(Object.keys(plainChrome.sizes)).toHaveLength(6);
+  expect(Object.keys(plainChrome.safety)).toContain('composer-mode');
+  expect(plainPlace.widths.length).toBeGreaterThan(1);
+  expect(plainPlace.widths[0]).toBeGreaterThan(0);
+  const terminalHeader = shell.getByTestId('terminal-header');
+  const plainTerminalHeight = (await terminalHeader.boundingBox())!.height;
+  // without a theme the run status row's box holds its spinner, activity, Esc hint and time whole
+  const plainRun = await runRowFit(openai, tab);
+  expect(plainRun.parts).toBe(4);
+  expect(plainRun.outside).toBeLessThanOrEqual(0.5);
+  openai.replies.push(call('ThemeSet', { theme: NIGHT, css: Object.fromEntries(REGIONS.map((region) => [region, region === 'transcript' ? `${HOSTILE}\n${HOOKS}` : region === 'chatChrome' ? `${HOSTILE}\n${CHROME_HOOKS}` : HOSTILE])) }), { chunks: ['Done.'] });
   await send(tab, 'restyle everything');
   const card = tab.getByRole('region', { name: 'Preview a theme change', exact: true });
   await expect(card).toBeVisible(CHECKED);
@@ -286,10 +393,12 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   // core stored only what the sanitizer kept, and the model was told what it removed, as data
   const stored = readTheme(home, NIGHT)['css'] as Record<string, string>;
   expect(Object.keys(stored).sort()).toEqual([...REGIONS].sort());
-  for (const css of Object.values(stored)) {
+  for (const [region, css] of Object.entries(stored)) {
     expect(css).not.toMatch(/evil\.example|display|position|@import|@font-face|@layer|data-trusted|xterm|monaco|--d-|:root|:has|<script/i);
-    expect(css).toContain('* { color: rgb(255, 0, 255) !important; padding: 1px; }');
+    expect(css, region).toContain(region === 'chatChrome' ? '* { color: rgb(255, 0, 255) !important; }' : '* { color: rgb(255, 0, 255) !important; padding: 1px; }');
   }
+  // chatChrome takes paint properties only: the hostile margins, paddings, letter spacing and borders are gone from it
+  expect(stored['chatChrome']).not.toMatch(/margin|padding|letter-spacing|border:/);
   const results = chatRequests(openai).flatMap((request) => ((request.body as { messages?: { role: string; content: unknown }[] }).messages ?? []))
     .filter((message) => message.role === 'tool').map((message) => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content)));
   expect(results.some((result) => result.includes('Custom CSS the sanitizer removed') && /\\?"reason\\?":\\?"url\\?"/.test(result) && /\\?"reason\\?":\\?"atRule\\?"/.test(result))).toBe(true);
@@ -302,7 +411,27 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   // the status strip takes it too, while its 4rem paddings grow only inside the clip box, never the dock around the cards
   await expect.poll(() => tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]').evaluate((cost) => getComputedStyle(cost).color)).toBe(MAGENTA);
   expect((await statusBox.boundingBox())!.height).toBe(plainStatusHeight);
+  // and so does the run status row, whose box keeps the height it had without the theme
+  const themedRun = await runRowFit(openai, tab);
+  expect(themedRun.elapsedColor).toBe(MAGENTA);
+  expect(themedRun.height).toBe(plainRun.height);
+  // the chat header's content and the mention and attach buttons take its paint inside their boxes, which keep their sizes, so
+  // neither the header nor the message box under the dock's cards changes; the documented hook paints the title, the folder,
+  // branch and worktree line, a safety mark, looks as it did, and so do the permission mode and YOLO controls, outside every root
+  const mention = tab.locator('[data-theme-scope~="chatChrome"] [data-part="mention"]');
+  await expect.poll(() => mention.evaluate((button) => getComputedStyle(button).color)).toBe(MAGENTA);
+  await expect.poll(() => tab.locator('[data-theme-scope~="chatChrome"] [data-part="title"]').evaluate((title) => getComputedStyle(title).color)).toBe(HOOK_BLUE);
+  // the hostile margin and padding never reach the page: the mention button keeps its own
+  expect(await mention.evaluate((button) => [getComputedStyle(button).margin, getComputedStyle(button).padding])).toEqual(['0px', '0px']);
+  expect(await chatChrome(tab)).toEqual(plainChrome);
+  // the mark and each part of it keep their look and their width
+  expect(await placeLook(tab)).toEqual(plainPlace);
+  // the terminal header's content takes the theme inside its root, and the header keeps its height
+  await expect.poll(() => shell.locator('[data-theme-scope~="terminalChrome"] [data-terminal-tab]').evaluate((element) => getComputedStyle(element).color)).toBe(MAGENTA);
+  expect((await terminalHeader.boundingBox())!.height).toBe(plainTerminalHeight);
   // the documented tool card hooks reach a real card
+  // the transcript mounts only the rows near its view, and the hostile paddings leave the first turn's card far above it
+  await tab.locator('.message-container').evaluate((view) => { view.scrollTop = 0; });
   const toolSearch = tab.locator('[data-tool-card][data-tool="ToolSearch"]').first();
   await expect.poll(() => toolSearch.evaluate((card) => getComputedStyle(card).borderTopColor)).toBe(HOOK_BLUE);
   await expect.poll(() => toolSearch.locator('[data-part="header"]').first().evaluate((header) => getComputedStyle(header).backgroundColor)).toBe(HOOK_BLUE);
@@ -337,6 +466,55 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   expect(await network()).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+// The hit floor sizes the message box buttons' boxes below density 1, and a larger text size grows every rem: the boxes that hold
+// the chatChrome and composerStatus roots keep their sizes under the hostile rules in both, and the run status row's box keeps
+// its height while the run works and while it waits for an answer.
+const STYLED = [
+  { name: 'density 0.85', look: { style: { density: 0.85 } }, settings: {} },
+  { name: 'text size 20 px', look: {}, settings: { 'damocles.desktop.textSize': 20 } },
+] as const;
+for (const { name, look, settings } of STYLED) {
+  test(`at ${name} an adversarial theme changes no box of the chat header, the message box buttons, the status strip or the run status row`, async ({ home, launch }) => {
+    test.setTimeout(240_000);
+    const plain = { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: COLORS } }, ...look, origin: { kind: 'created', installedAt: 1 } };
+    writeTheme(home, NIGHT, plain);
+    const openai = await stub(home);
+    writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': NIGHT, ...settings });
+    const { app } = await launch();
+    const tab = await openProjectChat(app, home.project);
+    const statusBox = tab.getByTestId('composer-status-box');
+    const before = { chrome: await chatChrome(tab), status: (await statusBox.boundingBox())!.height, place: await placeLook(tab) };
+    const working = await runRowFit(openai, tab);
+    const waiting = await runRowFit(openai, tab, 'waiting');
+    // without a theme the run status row's box holds the row whole at this density and text size too
+    expect(working.outside).toBeLessThanOrEqual(0.5);
+    expect(waiting.outside).toBeLessThanOrEqual(0.5);
+    expect(Object.keys(before.chrome.sizes)).toHaveLength(6);
+    // each message box button lies whole in its box, which takes the hit floor the button takes below density 1
+    const overhang = await tab.evaluate(() => ['mention', 'attach', 'send'].map((name) => {
+      const box = document.querySelector(`[data-testid="composer-${name}-box"]`)!.getBoundingClientRect();
+      const button = document.querySelector(`[data-testid="composer-${name}"]`)!.getBoundingClientRect();
+      return Math.max(box.left - button.left, button.right - box.right, box.top - button.top, button.bottom - box.bottom);
+    }));
+    expect(Math.max(...overhang)).toBeLessThanOrEqual(0.01);
+
+    // main paints a theme file it reads again, here with what the sanitizer keeps of the hostile rules
+    const { kept } = sanitizeThemeCss({ chatChrome: HOSTILE, composerStatus: HOSTILE }, { families: [] });
+    writeTheme(home, NIGHT, { ...plain, css: kept });
+    await expect.poll(() => tab.evaluate(() => document.getElementById('damocles-theme-user')?.textContent ?? ''), CHECKED).toContain('damocles-user');
+    await expect.poll(() => tab.locator('[data-theme-scope~="chatChrome"] [data-part="mention"]').evaluate((mention) => getComputedStyle(mention).color), CHECKED).toBe(MAGENTA);
+    await expect.poll(() => tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]').evaluate((cost) => getComputedStyle(cost).color)).toBe(MAGENTA);
+    expect(await chatChrome(tab)).toEqual(before.chrome);
+    expect((await statusBox.boundingBox())!.height).toBe(before.status);
+    expect(await placeLook(tab)).toEqual(before.place);
+    for (const [state, plainRow] of [['working', working], ['waiting', waiting]] as const) {
+      const themed = await runRowFit(openai, tab, state);
+      expect(themed.elapsedColor, state).toBe(MAGENTA);
+      expect(themed.height, state).toBe(plainRow.height);
+    }
+  });
+}
 
 // An ancestor's text decoration is drawn across every in-flow box under it, and no declaration on a descendant removes it; a
 // mark's text sits in an inline-block inside a block box, which the decoration does not enter.
@@ -380,8 +558,9 @@ test('a theme that strikes through the sidebar leaves the Untrusted badge unstru
 // Every app rule sits in a cascade layer before damocles-user, so a theme's rule on a registry hook (CSS_HOOKS) wins without
 // !important over the app's own rule for the same element, in each region: the tool card's and the active editor tab's
 // Tailwind backgrounds, the selected row's, the avatar's `.project-avatar` background, the title bar crumb's background and
-// the active terminal row's Tailwind text color. The `strong` probe competes with a rule of an SFC <style> block,
-// MarkdownRenderer.vue's `.markdown-renderer :deep(strong) { color: var(--d-text) }`, which outranks it in specificity.
+// the active terminal row's Tailwind text color, and the mention button's `.d-tool-btn` text color. The `strong` probe
+// competes with a rule of an SFC <style> block, MarkdownRenderer.vue's `.markdown-renderer :deep(strong) { color:
+// var(--d-text) }`, which outranks it in specificity.
 test('a theme\'s rule without !important on a hook wins over the app\'s own rule for the same element, in every region', async ({ home, launch }) => {
   test.setTimeout(180_000);
   useTestProfile(home);
@@ -393,6 +572,7 @@ test('a theme\'s rule without !important on a hook wins over the app\'s own rule
     editorChrome: `[data-editor-tab][data-active] { background-color: ${HOOK_BLUE}; }`,
     terminalChrome: `[data-terminal-row][data-active] { color: ${HOOK_BLUE}; }`,
     composerStatus: `[data-part="cost"] { color: ${HOOK_BLUE}; }`,
+    chatChrome: `[data-part="mention"] { color: ${HOOK_BLUE}; }`,
   };
   writeTheme(home, NIGHT, { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: COLORS } }, css, origin: { kind: 'created', installedAt: 1 } });
   const openai = await stub(home);
@@ -421,6 +601,7 @@ test('a theme\'s rule without !important on a hook wins over the app\'s own rule
     [shell.locator('[data-theme-scope~="editorChrome"] [data-editor-tab][data-active]'), 'backgroundColor'],
     [shell.locator('[data-theme-scope~="terminalChrome"] [data-terminal-row][data-active]'), 'color'],
     [tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]'), 'color'],
+    [tab.locator('[data-theme-scope~="chatChrome"] [data-part="mention"]'), 'color'],
   ];
   for (const [element, property] of hooked) {
     await expect(element).toBeVisible();

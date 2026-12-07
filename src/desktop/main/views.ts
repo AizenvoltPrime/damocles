@@ -21,7 +21,7 @@ import { GestureGrant, isActivationKey, isPrimaryClick } from './clipboard-gestu
 import type { PanelStateStore } from './panel-state-store';
 import { APP_ORIGIN, isPanelId, panelPageUrl } from './protocol';
 import { loadAppPage, loggableUrl, mainFrameLoadFailed, registerPanelContents } from './security';
-import { chatSeeThrough, currentTheme, shownBackground } from './theme';
+import { chatSeeThrough, currentTheme, shownBackground, shownChatBackground } from './theme';
 import { parkedBounds, revealAfterPaint } from './chat-reveal';
 
 export interface SenderEvent {
@@ -639,9 +639,11 @@ export class DesktopPanel implements PanelHost {
     if (!this.disposed) this.messages.fire(message);
   }
 
-  // A chat view is see-through over its slot while the chat panel shows a wallpaper, which the shell draws under it.
+  // A chat view is see-through over its slot while the chat panel shows a wallpaper, which the shell draws under it. A browser
+  // page paints --d-bg (browser-page-html.ts), so its view does too.
   private background(): string {
-    return this.kind === 'chat' && chatSeeThrough() ? SEE_THROUGH : shownBackground();
+    if (this.kind === 'browser') return shownBackground();
+    return chatSeeThrough() ? SEE_THROUGH : shownChatBackground();
   }
 
   // A chat page gets the transcript's custom CSS; a browser page gets none.

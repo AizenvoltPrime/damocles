@@ -19,7 +19,7 @@ import { MENU_CONTENT, MENU_ITEM } from '@/components/chat-header/menuStyles';
 import { canonicalHexColor, type HexColor } from '@shared/hex-color';
 import type { ThemeShowRefusal } from '@shared/themes/agent';
 import { BUILTIN_THEME, SYSTEM_THEME_ID } from '@shared/themes/builtin';
-import { AA, checkPalette } from '@shared/themes/contrast';
+import { AA, checkPalette, NON_TEXT } from '@shared/themes/contrast';
 import { themeCssFamilies } from '@shared/themes/css-sanitizer';
 import { deriveLookDetails, type SeedMove } from '@shared/themes/derive';
 import { MAX_THEME_AUTHOR_CHARS, MAX_THEME_DESCRIPTION_CHARS, MAX_THEME_LICENSE_CHARS, MAX_THEME_NAME_CHARS, MAX_THEME_VERSION_CHARS } from '@shared/themes/limits';
@@ -29,7 +29,7 @@ import { LOOK_KINDS, type LookKind, type TokenName } from '@shared/themes/tokens
 import type { DamoclesOverlayApi, ThemeEditorOutside, ThemeEditorSession } from '../../../preload/overlay-channels';
 import { failureText } from '../settings/themes/theme-text';
 import { heldSet, withCharacterSet, type HeldSet } from './character-edits';
-import { colorWarnings, type ColorWarning, type Seed } from './colors';
+import { colorWarnings, paletteFailures, TOKEN_GROUPS, tokenFieldId, type ColorWarning, type Seed, type TokenFailure } from './colors';
 import { createEditorImports } from './editor-imports';
 import { stableStringify, useEditorFormat } from './format';
 import { forgetInstalledFonts } from './installed-fonts';
@@ -299,6 +299,37 @@ const derived = computed(() => derivation.value?.derived);
 const shownPalette = computed(() => (currentLook.value ? lookPalette(draft.value, look.value) : undefined));
 const issues = computed(() => (shownPalette.value ? checkPalette(shownPalette.value, look.value) : []));
 const overrideCount = computed(() => Object.keys(currentLook.value?.tokens ?? {}).length);
+async function showOverride(token: TokenName): Promise<void> {
+  advancedOpen.value = true;
+  await nextTick();
+  const field = document.getElementById(tokenFieldId(token));
+  field?.scrollIntoView({ block: 'center' });
+  field?.focus({ preventScroll: true });
+}
+
+// The Colors list judges the palette trustedPalette judges, so it passes only where trusted UI keeps the theme's colors.
+const failures = computed(() => paletteFailures(issues.value, currentLook.value?.tokens ?? {}, warnings.value, look.value));
+const allPass = computed(() => warnings.value.length === 0 && issues.value.length === 0);
+const TABLE_ORDER = TOKEN_GROUPS.flatMap(([, tokens]) => tokens);
+interface FailureRow {
+  readonly key: string;
+  readonly text: string;
+  // the failing override the Advanced table shows first
+  readonly show?: TokenName;
+}
+function failureRow(failing: ReadonlyMap<TokenName, TokenFailure>, error: boolean, key: string, overrides: boolean): FailureRow[] {
+  const tokens = [...failing].filter(([, failure]) => failure.error === error).map(([token]) => token);
+  if (tokens.length === 0) return [];
+  const show = overrides ? TABLE_ORDER.find((token) => tokens.includes(token)) : undefined;
+  return [{ key, text: t(`themeEditor.${key}`, { count: tokens.length, need: format.need(NON_TEXT) }, tokens.length), ...(show !== undefined ? { show } : {}) }];
+}
+// Only an error makes trusted UI take the Damocles colors, so errors and warnings get rows of their own.
+const failureRows = computed<FailureRow[]>(() => [
+  ...failureRow(failures.value.overrides, true, 'overrideErrors', true),
+  ...failureRow(failures.value.overrides, false, 'overrideWarnings', true),
+  ...failureRow(failures.value.derived, true, 'derivedErrors', false),
+  ...failureRow(failures.value.derived, false, 'derivedWarnings', false),
+]);
 
 // Looks
 function addLook(kind: LookKind): void {
@@ -790,7 +821,7 @@ const arrangementFacts = computed(() => {
               data-testid="theme-editor-warnings"
             >
               <li
-                v-if="warnings.length === 0"
+                v-if="allPass"
                 class="flex items-center gap-2 rounded-8 bg-(--d-success-fill)/10 px-2 py-1.5 text-(--d-success-text)"
               >
                 <Check
@@ -810,20 +841,38 @@ const arrangementFacts = computed(() => {
                 />
                 <span class="min-w-0 flex-1">{{ warningText(warning) }}</span>
                 <button
-                  v-if="warning.fixedRatio !== undefined"
+                  v-if="warning.fixedRatio !== undefined && !readOnly"
                   type="button"
                   class="sm-button"
-                  :disabled="readOnly"
                   :aria-label="t('themeEditor.fixLabel', { ratio: format.ratio(warning.fixedRatio), color: seedLabel(warning.seed), surface: surfaceLabel(warning.on) })"
                   @click="applyFix(warning)"
                 >
                   {{ t('themeEditor.fix', { ratio: format.ratio(warning.fixedRatio) }) }}
                 </button>
                 <span
-                  v-else
+                  v-else-if="warning.fixedRatio === undefined"
                   class="basis-full text-11"
                   data-testid="theme-editor-no-fix"
                 >{{ t('themeEditor.noFix', { background: surfaceLabel('background'), panel: surfaceLabel('panel') }) }}</span>
+              </li>
+              <li
+                v-for="row in failureRows"
+                :key="row.key"
+                class="flex flex-wrap items-center gap-2 rounded-8 bg-(--d-warning-fill)/10 px-2 py-1.5 text-(--d-warning-text)"
+              >
+                <AlertTriangle
+                  class="size-3.5"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1">{{ row.text }}</span>
+                <button
+                  v-if="row.show !== undefined"
+                  type="button"
+                  class="sm-button"
+                  @click="showOverride(row.show)"
+                >
+                  {{ t('themeEditor.showOverride') }}
+                </button>
               </li>
             </ul>
             <div
@@ -958,7 +1007,7 @@ const arrangementFacts = computed(() => {
                 :derived="derived"
                 :shown="shownPalette"
                 :overrides="currentLook?.tokens ?? {}"
-                :issues="issues"
+                :failures="failures.overrides"
                 :kind="look"
                 :read-only="readOnly"
                 @set="setToken"

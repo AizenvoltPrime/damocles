@@ -266,6 +266,25 @@ describe('theme service', () => {
     expect(await themes.saveTheme(ID, { ...edited, name: 'Again' })).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
+  it('keeps the CSS of a region a newer Damocles added through a save, a rename and a copy, also once no region it knows has CSS', async () => {
+    const future = '[data-future] { color: #ff0000; }';
+    const known = '[data-block] { color: #00ff00; }';
+    writeTheme(ID, { ...userTheme(ID), css: { transcript: known, futureRegion: future } });
+    const themes = service();
+    const plain = { schemaVersion: 1, id: ID, name: 'Night', looks: { dark: { colors: COLORS } } };
+    const css = (id: string): Record<string, unknown> | undefined => (JSON.parse(fs.readFileSync(themeFile(id), 'utf8')) as { css?: Record<string, unknown> }).css;
+
+    await themes.saveTheme(ID, { ...plain, css: { transcript: known } });
+    expect(css(ID)).toEqual({ transcript: known, futureRegion: future });
+    await themes.rename(ID, 'Dusk');
+    expect(css(ID)?.['futureRegion']).toBe(future);
+    const copy = await themes.duplicate(ID, 'Copy');
+    expect(css(copy)?.['futureRegion']).toBe(future);
+    // the editor deletes all the CSS it shows; what it cannot show stays
+    await themes.saveTheme(ID, plain);
+    expect(css(ID)).toEqual({ futureRegion: future });
+  });
+
   it('keeps an unknown key whose name holds a slash, a tilde or is __proto__', async () => {
     const colors = JSON.stringify(COLORS);
     writeTheme(ID, `{"schemaVersion":1,"id":"${ID}","name":"Night","a/b":1,"x~y":2,"__proto__":{"kept":true},"looks":{"dark":{"colors":${colors},"p/q":3}}}`);

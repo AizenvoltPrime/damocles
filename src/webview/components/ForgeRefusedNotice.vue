@@ -105,6 +105,7 @@ watch(() => choice.value?.state, (state) => {
 
 <template>
   <TranscriptNotice
+    kind="forge-refused"
     tone="warning"
     :icon="KeyRound"
     :title="title"

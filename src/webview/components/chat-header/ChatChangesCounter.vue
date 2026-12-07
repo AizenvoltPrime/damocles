@@ -16,6 +16,7 @@ const { t } = useI18n();
     :title="t('chatHeader.reviewChanges', { n: files }, files)"
     :aria-label="t('chatHeader.reviewChangesLabel', { added, removed, n: files }, files)"
     data-testid="chat-header-changes"
+    data-part="action"
     @click="emit('open')"
   >
     <FileDiff

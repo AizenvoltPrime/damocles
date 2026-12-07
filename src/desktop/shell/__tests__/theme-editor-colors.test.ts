@@ -17,14 +17,15 @@ const mounted: VueWrapper[] = [];
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   shellI18n.global.locale.value = 'en';
 });
 
-async function editor(colors: LookColors, tokens?: Look['tokens'], light?: LookColors): Promise<VueWrapper> {
+async function editor(colors: LookColors, tokens?: Look['tokens'], light?: LookColors, builtin = false): Promise<VueWrapper> {
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   const theme: ThemeFile = { schemaVersion: 1, id: ID, name: 'Dusk', looks: { dark: { colors, ...(tokens ? { tokens } : {}) }, ...(light ? { light: { colors: light } } : {}) } };
   const api = fakeOverlayApi();
-  vi.mocked(api.themeEditor.getSession).mockResolvedValue({ sessionId: 1, themeId: ID, builtin: false, theme, kind: 'dark', nextWallpaperShortcut: '' });
+  vi.mocked(api.themeEditor.getSession).mockResolvedValue({ sessionId: 1, themeId: ID, builtin, theme, kind: 'dark', nextWallpaperShortcut: '' });
   const wrapper = mount(ThemeEditor, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body });
   mounted.push(wrapper);
   await flushPromises();
@@ -36,6 +37,7 @@ const warnings = (wrapper: VueWrapper) => wrapper.get('[data-testid="theme-edito
 const fixStatus = (wrapper: VueWrapper) => wrapper.get('[data-testid="theme-editor-fix-status"]');
 const hex = (wrapper: VueWrapper, seed: string) => wrapper.get<HTMLInputElement>(`#theme-hex-${seed}`);
 const button = (wrapper: VueWrapper, name: string | RegExp) => wrapper.findAll('button').find((candidate) => (typeof name === 'string' ? candidate.text() === name : name.test(candidate.text())))!;
+const rows = (wrapper: VueWrapper): string[] => warnings(wrapper).findAll('li').map((item) => item.text());
 
 describe('the theme editor Colors section', () => {
   it('shows the text color an accent moved to for 4.5:1 beside it, and describes its hex field with it', async () => {
@@ -138,5 +140,60 @@ describe('the theme editor Colors section', () => {
     await field.trigger('blur');
     expect(field.attributes('aria-invalid')).toBeUndefined();
     expect(hex(wrapper, 'accent').element.value).toBe('#123456');
+  });
+});
+
+// Trusted UI takes the Damocles colors whenever checkPalette finds an error in the look's whole palette, overrides included
+// (trustedPalette), so the list judges that palette, and lists each failure once.
+describe('the theme editor contrast list', () => {
+  it('says how many overrides fail text contrast instead of all colors pass, and shows the first failing row in Advanced', async () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const wrapper = await editor(DARK, { '--d-muted': '#30363d', '--d-pane-terminal-header': '#4a5260' });
+    expect(rows(wrapper)).toEqual([expect.stringMatching(/^2 overrides break the contrast or opacity rules\. Until they are fixed, menus, dialogs and Settings keep the Damocles colors\./)]);
+    const disclosure = wrapper.get('[aria-controls="theme-editor-advanced"]');
+    expect(disclosure.attributes('aria-expanded')).toBe('false');
+    await button(wrapper, 'Show in Advanced').trigger('click');
+    await flushPromises();
+    expect(disclosure.attributes('aria-expanded')).toBe('true');
+    // the header comes before --d-muted in the table, though --d-muted fails first in checkPalette's order
+    const field = wrapper.get('#theme-token-d-pane-terminal-header').element;
+    expect(document.activeElement).toBe(field);
+    expect(scroll.mock.contexts).toContain(field);
+    expect(wrapper.find('#theme-token-d-pane-terminal-header-warning').exists()).toBe(true);
+  });
+
+  it('counts a translucent override where an opaque color is needed', async () => {
+    const wrapper = await editor(DARK, { '--d-pane-terminal-header': '#15203080' });
+    expect(rows(wrapper)).toEqual([expect.stringMatching(/^1 override breaks the contrast or opacity rules\. Until it is fixed, menus, dialogs and Settings keep the Damocles colors\./)]);
+  });
+
+  it('words an override that fails only non-text contrast as a warning, which keeps the theme in trusted UI', async () => {
+    const wrapper = await editor(DARK, { '--d-on-accent': '#3a4250' });
+    expect(rows(wrapper)).toEqual([expect.stringMatching(/^1 override leaves a fill or control below 3:1\. This is only a warning\./)]);
+  });
+
+  it('lists a tone below 3:1 once, on its own row, though the derived palette fails its fill too', async () => {
+    const wrapper = await editor({ ...DARK, accent: '#2a3b55' });
+    expect(rows(wrapper)).toEqual([expect.stringMatching(/^Accent on Panel 1\.6:1, needs 3:1/)]);
+  });
+
+  it('reports the derived colors that fail where no override is set and no row names them', async () => {
+    const wrapper = await editor({ ...DARK, background: '#000000', panel: '#999999' });
+    const texts = rows(wrapper);
+    expect(texts.filter((text) => /^\d+ colors derived from the main colors fail contrast\. Until they pass, menus, dialogs and Settings keep the Damocles colors\.$/.test(text))).toHaveLength(1);
+    // the design tone has no row of its own, and its fill only warns
+    expect(texts).toContain('1 fill or control color derived from the main colors is below 3:1. This is only a warning.');
+    expect(texts).not.toContain('All colors pass');
+  });
+
+  it('reports in a built-in theme opened to view, with no fix to apply', async () => {
+    const wrapper = await editor({ ...DARK, text: '#6b7280' }, { '--d-pane-terminal-header': '#15203080' }, undefined, true);
+    const texts = rows(wrapper);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toMatch(/^Text on Panel [\d.]+:1, needs 4\.5:1$/);
+    expect(texts[1]).toMatch(/^1 override breaks the contrast or opacity rules\./);
+    await button(wrapper, 'Show in Advanced').trigger('click');
+    await flushPromises();
+    expect(document.activeElement?.id).toBe('theme-token-d-pane-terminal-header');
   });
 });

@@ -19,8 +19,9 @@ import ChatRow from '../components/ChatRow.vue';
 import ChatGroupLabel from '../components/ChatGroupLabel.vue';
 import Sash from '../layout/Sash.vue';
 import WallpaperLayer from '../themes/WallpaperLayer.vue';
+import { glyphLook } from '../terminal/terminal-icons';
 import { inertTitleBarApi } from './render-bridge';
-import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_PROJECT, sampleChats, sampleProjects, sampleTitleBarState } from './sample-window';
+import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_NAME, SAMPLE_SELECTED_PROJECT, sampleChats, sampleProjects, sampleTerminal, sampleTitleBarState } from './sample-window';
 
 // The drawn preview's window: the shell's own title bar, sidebar, wallpaper layer and grid, with sample content, laid out in
 // the appearance's arrangement (geometry only). The editor and terminal panes are their themed surfaces; the chat pane's
@@ -37,6 +38,10 @@ const titleBarState = computed(() => ({
 }));
 
 const titleBarApi = inertTitleBarApi(props.appearance.platform);
+const terminal = computed(() => {
+  const sample = sampleTerminal(props.appearance.platform);
+  return { ...sample, glyph: glyphLook(sample.icon) };
+});
 
 const pageCharacters = createPageCharacters({
   shown: props.appearance.characters,
@@ -235,12 +240,44 @@ defineExpose({
           class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--d-pane-terminal)"
           :style="{ gridArea: area('terminal') }"
         >
-          <div class="flex h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-terminal-header)" />
-          <div class="flex min-h-0 flex-1 justify-end">
+          <div class="flex h-11.5 shrink-0 items-stretch border-b border-(--d-border) bg-(--d-pane-terminal-header)">
+            <span class="w-4 shrink-0" />
+            <!-- TerminalPane.vue's header root with its heading and the one terminal's tab, with their hooks. -->
             <div
               data-theme-scope="terminalChrome"
-              class="terminal-list relative min-h-0 w-[11.875rem] shrink-0 border-l border-(--d-border) bg-(--d-pane-terminal-header) p-1"
-            />
+              class="flex min-w-0 flex-1 items-stretch"
+            >
+              <h2
+                data-part="title"
+                class="flex shrink-0 items-center pr-1.5 pl-0.5 text-11 font-semibold tracking-[.07em] text-(--d-muted) uppercase"
+              >
+                {{ t('grid.terminal.title') }}
+              </h2>
+              <div class="relative flex min-w-0 flex-1 items-stretch">
+                <div class="flex min-w-0 items-stretch">
+                  <div
+                    data-testid="sample-terminal-tab"
+                    data-terminal-tab
+                    data-active
+                    data-status="running"
+                    class="relative flex max-w-60 min-w-0 items-center gap-1.75 border-x border-(--d-border) bg-(--surface-terminal) pr-1.5 pl-3 text-(--d-text) select-none"
+                  >
+                    <span
+                      aria-hidden="true"
+                      class="absolute inset-x-0 top-0 h-0.5 bg-(--d-accent-fill)"
+                    />
+                    <component
+                      :is="terminal.glyph.icon"
+                      aria-hidden="true"
+                      class="terminal-glyph size-3.25 shrink-0"
+                      :style="{ color: terminal.glyph.color }"
+                    />
+                    <span class="truncate text-12.5">{{ terminal.title }}</span>
+                    <span class="shrink-0 truncate font-mono text-10.5 text-(--d-faint-text)">{{ SAMPLE_SELECTED_NAME }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       </div>

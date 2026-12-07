@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
 import { AA, checkPalette, contrast, NON_TEXT } from '@shared/themes/contrast';
 import { deriveLook } from '@shared/themes/derive';
-import { colorWarnings, floorRatio, issueBackdrop, lightnessFix } from '../overlay/theme-editor/colors';
+import { colorWarnings, floorRatio, issueBackdrop, lightnessFix, paletteFailures } from '../overlay/theme-editor/colors';
 import { durationParts, stableStringify } from '../overlay/theme-editor/format';
 
 // The theme editor's pure parts: the contrast warnings on a look's 8 colors and their lightness fix, which surfaces a
@@ -80,6 +80,26 @@ describe('issueBackdrop', () => {
     const [format] = checkPalette({ ...deriveLook(DARK, 'dark'), '--d-card': '#15203080' }, 'dark').filter((issue) => issue.rule === 'format');
     expect(format).toMatchObject({ fg: '--d-card' });
     expect(issueBackdrop(format!, 'dark')).toEqual([]);
+  });
+});
+
+describe('paletteFailures', () => {
+  it('puts a failure on the override it involves, also where a token that follows the override is the one that fails', () => {
+    const overrides = { '--d-muted': '#30363d' } as const;
+    const issues = checkPalette(deriveLook(DARK, 'dark', overrides), 'dark');
+    expect(issues.some((issue) => issue.fg === '--d-status-text')).toBe(true);
+    const failures = paletteFailures(issues, overrides, [], 'dark');
+    expect([...failures.overrides.keys()]).toEqual(['--d-muted']);
+    expect(failures.overrides.get('--d-muted')).toMatchObject({ error: true, issue: { fg: '--d-muted' } });
+    expect(failures.derived.size).toBe(0);
+  });
+
+  it('leaves out a tone fill that a seed warning reports, and keeps it where none does', () => {
+    const colors = { ...DARK, accent: '#2a3b55' };
+    const issues = checkPalette(deriveLook(colors, 'dark'), 'dark');
+    expect(issues.map((issue) => [issue.rule, issue.fg])).toEqual([['fill', '--d-accent-fill'], ['fill', '--d-accent-fill']]);
+    expect(paletteFailures(issues, {}, colorWarnings(colors), 'dark').derived.size).toBe(0);
+    expect([...paletteFailures(issues, {}, [], 'dark').derived]).toEqual([['--d-accent-fill', { issue: issues[0], error: false }]]);
   });
 });
 

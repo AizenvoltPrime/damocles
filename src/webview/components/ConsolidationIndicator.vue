@@ -30,6 +30,7 @@ const label = computed(() => {
     :title="label"
     :aria-label="label"
     data-testid="chat-header-consolidation"
+    data-part="action"
     @click="$emit('click')"
   >
     <Sparkles

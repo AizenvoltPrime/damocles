@@ -141,6 +141,17 @@ async function call(entry: ScmRowCall): Promise<void> {
 const { pixelRatio } = useDevicePixelRatio();
 const rowHeight = computed(() => Math.round(remPx(ROW_REM)));
 const lane = computed(() => laneMetrics(remPx(1), pixelRatio.value));
+const skeletonRadius = computed(() => (lane.value.width * 4) / 11);
+
+/** A skeleton row's lane, stopped at its hollow node's outer edge so the node shows the row behind it. */
+function skeletonLane(index: number): string {
+  const { width, stroke } = lane.value;
+  const middle = rowHeight.value / 2;
+  const edge = skeletonRadius.value + stroke / 2;
+  const above = index > 1 ? `M ${width} 0 V ${middle - edge}` : '';
+  const below = index < SKELETON_ROWS ? `M ${width} ${middle + edge} V ${rowHeight.value}` : '';
+  return `${above} ${below}`.trim();
+}
 
 // The message block's lines as they wrap in the card (CommitDetails.vue's 12.5px text beside the commit's lanes), so a long
 // one-line message gets the lines it needs before the block scrolls.
@@ -1140,7 +1151,7 @@ const raw = <T,>(value: T): T => toRaw(value);
           >
             <g :transform="`translate(${lane.offset} 0)`">
               <path
-                :d="`M ${lane.width} ${index === 1 ? rowHeight / 2 : 0} V ${index === SKELETON_ROWS ? rowHeight / 2 : rowHeight}`"
+                :d="skeletonLane(index)"
                 fill="none"
                 :stroke-width="lane.stroke"
                 stroke="var(--d-border2)"
@@ -1148,8 +1159,8 @@ const raw = <T,>(value: T): T => toRaw(value);
               <circle
                 :cx="lane.width"
                 :cy="rowHeight / 2"
-                :r="(lane.width * 4) / 11"
-                fill="var(--d-panel)"
+                :r="skeletonRadius"
+                fill="none"
                 stroke="var(--d-border2)"
                 :stroke-width="lane.stroke"
               />

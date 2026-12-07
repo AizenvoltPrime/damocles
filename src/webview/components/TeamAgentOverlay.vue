@@ -335,6 +335,7 @@ watch(() => selectedAgent.value?.status, (newStatus, oldStatus) => {
           </div>
           <TranscriptNotice
             v-else-if="msg.role === 'error'"
+            kind="error"
             tone="danger"
             :icon="CircleAlert"
             :title="t('common.error')"

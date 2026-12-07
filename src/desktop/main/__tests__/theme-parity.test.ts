@@ -9,7 +9,7 @@ import { DARK_THEME, LIGHT_THEME } from '../../theme-palettes';
 import { themeCss } from '../theme';
 import { FONT_FACE_CSS } from '../themes/shown-appearance';
 import { HOST_TONES } from '../../../shared/host-colors';
-import { TONES } from '../../../shared/themes/tokens';
+import { FOLLOWING_TOKENS, TONES, type TokenName } from '../../../shared/themes/tokens';
 
 const SRC = path.resolve(__dirname, '..', '..', '..');
 const REPO = path.resolve(SRC, '..');
@@ -115,19 +115,10 @@ describe('design token parity', () => {
     expect(referenced.has(token)).toBe(true);
   });
 
-  // A wallpaper makes its pane token transparent; built in, every pane is its surface and opaque, and VS Code shows no wallpaper.
-  it.each([
-    ['--d-pane-sidebar', '--d-panel'],
-    ['--d-pane-chat', '--d-bg'],
-    ['--d-pane-editor', '--d-bg'],
-    ['--d-pane-terminal', '--d-bg'],
-    ['--d-pane-titlebar', '--d-panel'],
-    ['--d-pane-chat-header', '--d-panel'],
-    ['--d-pane-editor-header', '--d-panel'],
-    ['--d-pane-terminal-header', '--d-panel'],
-  ] as const)('defines %s in both palettes as its opaque %s, in tokens.css as var() of it, and a renderer reads it', (token, surface) => {
-    for (const palette of [DARK_THEME, LIGHT_THEME]) expect(palette[token]).toBe(palette[surface]);
-    expect(tokensCss).toContain(`${token}: var(${surface});`);
+  // A wallpaper makes a pane token transparent; built in, every following token is its opaque source, and VS Code shows no wallpaper.
+  it.each(Object.entries(FOLLOWING_TOKENS))('defines %s in both palettes as its %s, in tokens.css as var() of it, and a renderer reads it', (token, source) => {
+    for (const palette of [DARK_THEME, LIGHT_THEME]) expect(palette[token as TokenName]).toBe(palette[source]);
+    expect(tokensCss).toContain(`${token}: var(${source});`);
     expect(referenced.has(token)).toBe(true);
   });
 

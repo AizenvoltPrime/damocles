@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { CircleAlert, LoaderCircle, MessageSquare } from 'lucide-vue-next';
-import type { ChatStatus } from '../../preload/shell-channels';
+import type { ChatStatus } from '@shared/types/session';
 
 // AD1 focus overlay: main hides the chat view while the editor covers the window, so the chat slot shows this card under the
 // shell's scrim, naming the chat and what it is doing.

@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { DESKTOP_FONT_FILES } from '../../desktop-fonts';
 import { BUILTIN_PALETTES } from '../../../../shared/themes/builtin';
 import { BUILTIN_FONT_FAMILIES, BUILTIN_MONO_STACK, BUILTIN_UI_STACK, fontFaceCss, fontStack } from '../../../../shared/themes/fonts';
-import { themeErrorEnglish, validateTheme, type ThemeFile } from '../../../../shared/themes/schema';
+import { CSS_REGIONS, themeErrorEnglish, validateTheme, type ThemeFile } from '../../../../shared/themes/schema';
 import { systemTheme } from '../../../../shared/themes/system-theme';
 import { isValidTokenValue, LOOK_KINDS } from '../../../../shared/themes/tokens';
+import { wallpaperTokens } from '../../../../shared/themes/wallpapers';
 import { pageCss, pageCustomCss, pagePalette, scopedThemeCss, shownPalette, trustedCss, trustedPalette } from '../theme-css';
 
 const ID = '3f1c2a4e-9b7d-4c1e-8a2f-5d6e7f809a1b';
@@ -99,6 +100,16 @@ describe('a page\'s theme CSS', () => {
     expect(css.startsWith(':root {')).toBe(true);
   });
 
+  it('gives trusted UI an opaque palette\'s --d-pane-titlebar, and the built-in palette\'s for a palette with a see-through pane token', () => {
+    const pane = look['--d-bg']!.slice(0, 7);
+    const own = { ...look, '--d-pane-titlebar': pane };
+    expect(trustedCss(own, 'light', 'region')).toContain(`--d-pane-titlebar: ${pane};`);
+    const seeThrough = { ...own, ...wallpaperTokens(own, ['titlebar'], 1, 1) };
+    expect(pageCss({ kind: 'light' }, seeThrough, 13)).toContain(`--d-pane-titlebar: ${pane}00;`);
+    // a palette carrying a see-through pane fails checkPalette, so trusted UI takes the built-in one
+    expect(trustedCss(seeThrough, 'light', 'region')).toContain(`--d-pane-titlebar: ${BUILTIN_PALETTES.light['--d-pane-titlebar']};`);
+  });
+
   it('names the built-in families the desktop fonts declare', () => {
     expect([...BUILTIN_FONT_FAMILIES].sort()).toEqual([...new Set(DESKTOP_FONT_FILES.map((font) => font.family))].sort());
   });
@@ -142,6 +153,13 @@ describe('the custom CSS main paints', () => {
     expect(declared.transcript).toBe(`${WRAP}:where(:scope) p{font-family:"Fixture Sans"} } }`);
     expect(scopedThemeCss({ css }).transcript).toBe(`${WRAP}:where(:scope) p{} } }`);
     expect(scopedThemeCss({ css, style: { fonts: { ui: { installed: 'Fixture Sans' } } } })).toBe(declared);
+  });
+
+  it('gives the chat page the transcript, composerStatus and chatChrome regions and the shell the other four', () => {
+    const scoped = scopedThemeCss({ css: Object.fromEntries(CSS_REGIONS.map((region) => [region, 'p { color: red }'])) });
+    const regionsIn = (css: string | undefined): string[] => [...(css ?? '').matchAll(/data-theme-scope~="(\w+)"/g)].map((match) => match[1]!);
+    expect(regionsIn(pageCustomCss(scoped, 'chat'))).toEqual(['transcript', 'composerStatus', 'chatChrome']);
+    expect(regionsIn(pageCustomCss(scoped, 'shell'))).toEqual(['sidebar', 'editorChrome', 'terminalChrome', 'titlebar']);
   });
 
   it('paints nothing for a theme with no CSS', () => {

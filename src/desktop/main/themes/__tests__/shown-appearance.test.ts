@@ -83,6 +83,15 @@ describe('shownAppearance', () => {
     expect(appearance.wallpapers!.every((region) => region.dim > 0.1)).toBe(true);
   });
 
+  it('keeps each pane token opaque in trusted CSS while the page paints it see-through over a wallpaper', async () => {
+    await showTheme();
+    const window = currentTheme();
+    const pane = /--d-pane-sidebar: (#[0-9a-f]+);/;
+    expect(window.css.match(pane)?.[1]).toMatch(/^#[0-9a-f]{6}00$/);
+    // the look's own panel color, never the built-in palette trusted UI falls back to
+    expect(window.trustedCss.match(pane)?.[1]).toBe('#151a20');
+  });
+
   it('serves only what the preview draws: the still image, the video\'s still frame, the still sprite and only the animated one\'s still frame', async () => {
     await showTheme();
     const { appearance, served } = await renderAppearance(THEME, 'dark', DEFAULT_SHELL_LAYOUT);

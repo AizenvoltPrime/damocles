@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { BUILTIN_PALETTES, BUILTIN_THEME } from '../builtin';
-import { deltaE, formatHex, fromOklch, over, parseHex, toOklch } from '../color';
+import { colorMix, deltaE, formatHex, fromOklch, over, parseHex, toOklch } from '../color';
 import { AA, BACKGROUND_ANSI, checkPalette, contrast, describeIssue, NON_TEXT, TINTED_SURFACES } from '../contrast';
 import { deriveLook, deriveLookDetails } from '../derive';
 import { paletteCss } from '../palette-css';
 import type { LookColors } from '../schema';
 import {
-  FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
+  FOLLOWING_TOKENS, FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, PANE_SOURCES, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
   type LookKind, type ThemePalette, type TokenName,
 } from '../tokens';
 
@@ -130,17 +130,44 @@ describe('deriveLook', () => {
     expect(derived['--d-font']).toBe(BUILTIN_PALETTES.dark['--d-font']);
   });
 
-  it('keeps each status strip token on the token it follows, overridden or not, until the theme sets the status token itself', () => {
+  it('keeps each following token on the token it follows, overridden or not, until the theme sets the following token itself', () => {
     const colors = BUILTIN_THEME.looks.dark!.colors;
     const plain = deriveLookDetails(colors, 'dark');
-    for (const [token, source] of Object.entries(STATUS_TOKENS)) expect(plain.palette[token as TokenName], token).toBe(plain.palette[source]);
-    const { derived, palette } = deriveLookDetails(colors, 'dark', { '--d-muted': '#abcdef', '--d-text': '#fafafa', '--d-status-cache': '#00ccff' });
+    for (const [token, source] of Object.entries(FOLLOWING_TOKENS)) expect(plain.palette[token as TokenName], token).toBe(plain.palette[source]);
+    const { derived, palette } = deriveLookDetails(colors, 'dark', {
+      '--d-muted': '#abcdef', '--d-text': '#fafafa', '--d-faint': '#909090', '--d-status-cache': '#00ccff', '--d-run-time': '#a0a0a0', '--d-thinking-text': '#c0c0c0',
+    });
     expect(palette['--d-status-text']).toBe('#abcdef');
     expect(palette['--d-status-value']).toBe('#fafafa');
     expect(palette['--d-status-cache']).toBe('#00ccff');
+    expect(palette['--d-run-label']).toBe('#abcdef');
+    expect(palette['--d-run-hint']).toBe('#909090');
+    expect(palette['--d-run-time']).toBe('#a0a0a0');
+    expect(palette['--d-thinking-label']).toBe('#abcdef');
+    expect(palette['--d-thinking-time']).toBe('#909090');
+    expect(palette['--d-thinking-text']).toBe('#c0c0c0');
     // what the theme's 8 colors give before any override
     expect(derived['--d-status-text']).toBe(plain.palette['--d-muted']);
     expect(derived['--d-status-cache']).toBe(plain.palette['--d-info']);
+    expect(derived['--d-run-hint']).toBe(plain.palette['--d-faint']);
+    expect(derived['--d-thinking-text']).toBe(plain.palette['--d-muted']);
+  });
+
+  it('shows each pane and header token as its surface without alpha until the look sets it, and keeps what the look sets', () => {
+    const colors = BUILTIN_THEME.looks.dark!.colors;
+    const plain = deriveLookDetails(colors, 'dark');
+    for (const [token, source] of Object.entries(PANE_SOURCES)) expect(plain.palette[token as TokenName], token).toBe(plain.palette[source]);
+    const { derived, palette } = deriveLookDetails(colors, 'dark', { '--d-bg': '#10161e80', '--d-panel': '#141c26', '--d-pane-editor': '#1A1024', '--d-pane-chat-header': '#20283080' });
+    expect(palette['--d-pane-chat']).toBe('#10161e');
+    expect(palette['--d-pane-terminal']).toBe('#10161e');
+    expect(palette['--d-pane-sidebar']).toBe('#141c26');
+    expect(palette['--d-pane-terminal-header']).toBe('#141c26');
+    expect(palette['--d-pane-editor']).toBe('#1a1024');
+    // kept as set, for checkPalette to report
+    expect(palette['--d-pane-chat-header']).toBe('#20283080');
+    // what the theme's 8 colors give before any override
+    expect(derived['--d-pane-editor']).toBe(plain.palette['--d-bg']);
+    expect(derived['--d-pane-chat-header']).toBe(plain.palette['--d-panel']);
   });
 
   it.each(LOOK_KINDS)('writes the built-in and derived %s palettes as CSS, and refuses a value that could break out of it', (kind) => {
@@ -160,5 +187,27 @@ describe('deriveLook', () => {
       return issues.length === 0 ? [] : [`${JSON.stringify(colors)}: ${issues.map(describeIssue).join('; ')}`];
     });
     expect(failures).toEqual([]);
+  });
+
+  // The close button's plain press, the danger fill at 80% over the title bar, gives its label 3.97:1 in the built-in dark look.
+  it.each(LOOK_KINDS)('derives an opaque %s --d-danger-press that --d-on-danger reads at AA on, for the built-in look and random seeds', (kind) => {
+    const next = random(kind === 'dark' ? 0x5eed : 0x11647);
+    const builtin = BUILTIN_THEME.looks[kind]!;
+    const looks = [deriveLook(builtin.colors, kind, builtin.tokens), ...Array.from({ length: 150 }, () => deriveLook(randomSeeds(next, kind), kind))];
+    const failures = looks.flatMap((palette) => {
+      const [press, label] = [palette['--d-danger-press'], palette['--d-on-danger']!];
+      const ratio = press === undefined ? 0 : contrast(label, press);
+      return press !== undefined && parseHex(press)?.[3] === 1 && ratio >= AA ? [] : [`${label} on ${press}: ${ratio.toFixed(2)}`];
+    });
+    expect(failures).toEqual([]);
+  });
+
+  it('starts --d-danger-press from the danger fill at 80% over the opaque title bar, follows overrides and takes none itself', () => {
+    const colors = BUILTIN_THEME.looks.dark!.colors;
+    const tokens = { '--d-danger-fill': '#8b0000', '--d-on-danger': '#ffffff', '--d-pane-titlebar': '#202830' };
+    const palette = deriveLook(colors, 'dark', { ...tokens, '--d-danger-press': '#000000' });
+    expect(palette['--d-danger-press']).toBe(formatHex(colorMix(parseHex('#8b0000')!, 0.8, parseHex('#202830')!)));
+    // the press reads the title bar's rgb only, as paneColor does, so it stays opaque whatever the pane's alpha
+    expect(deriveLook(colors, 'dark', { ...tokens, '--d-pane-titlebar': '#20283000' })['--d-danger-press']).toBe(palette['--d-danger-press']);
   });
 });

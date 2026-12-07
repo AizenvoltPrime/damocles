@@ -2,6 +2,7 @@
 // main sends none of it, and the page draws it in English.
 import type { ChatMessage, SessionStats } from '@shared/types/session';
 import type { ShellChat, ShellPlatform, ShellProject } from '../../preload/shell-channels';
+import type { TerminalIcon } from '../../preload/terminal-channels';
 import type { TitleBarState } from '../components/title-bar-api';
 import type { Arrangement } from '@shared/themes/schema';
 
@@ -9,6 +10,14 @@ export const SAMPLE_SELECTED_PROJECT = 'local:/work/damocles';
 // its name, whose hue marks the selected project's character
 export const SAMPLE_SELECTED_NAME = 'damocles';
 export const SAMPLE_SELECTED_CHAT = 'sample-chat-theme';
+export const SAMPLE_SELECTED_TITLE = 'Tune the sidebar theme';
+// the message box's draft, so its send button shows as it does with text to send
+export const SAMPLE_DRAFT = 'Make the status strip calmer too';
+
+/** The terminal panel's one terminal, in the shell the platform opens first. */
+export function sampleTerminal(platform: ShellPlatform): { readonly icon: TerminalIcon; readonly title: string } {
+  return platform === 'win32' ? { icon: 'powershell', title: 'pwsh' } : platform === 'darwin' ? { icon: 'zsh', title: 'zsh' } : { icon: 'bash', title: 'bash' };
+}
 
 const local = { key: 'local', kind: 'local', name: 'This computer' } as const;
 
@@ -49,7 +58,7 @@ export function sampleChats(now: number): readonly ShellChat[] {
   const chat = (id: string, title: string, timestamp: number, status: ShellChat['status']): ShellChat =>
     ({ id, title, timestamp, status, loaded: true, readOnly: false, actions: [], model: { provider: 'anthropic', id: 'claude-sonnet-4-5' } });
   return [
-    chat(SAMPLE_SELECTED_CHAT, 'Tune the sidebar theme', minutes(2), 'idle'),
+    chat(SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_TITLE, minutes(2), 'idle'),
     chat('sample-chat-tests', 'Fix the flaky upload test', minutes(18), 'running'),
     chat('sample-chat-docs', 'Write the release notes', minutes(95), 'idle'),
   ];
@@ -95,7 +104,7 @@ export const SAMPLE_STATS: SessionStats = {
   contextWindowSize: 1_000_000,
 };
 
-/** A user message, then a reply that read a file with a completed Read and answers with a code block. */
+/** A user message, then a reply that thought at high effort, read a file with a completed Read and answers with a code block. */
 export function sampleMessages(now: number): ChatMessage[] {
   const readId = 'sample-read';
   return [
@@ -111,6 +120,9 @@ export function sampleMessages(now: number): ChatMessage[] {
       role: 'assistant',
       content: '',
       timestamp: now - 110_000,
+      thinking: 'The muted color is derived from the background alone, so the wallpaper dim never enters the contrast check.',
+      thinkingDuration: 3,
+      effort: 'high',
       contentBlocks: [
         { type: 'tool_use', id: readId, name: 'Read', input: { file_path: SAMPLE_FILE } },
         { type: 'text', text: `The palette darkens muted text but never checks it against the wallpaper's dim. This lifts its lightness until it reads at 4.5:1:\n\n\`\`\`ts\n${SAMPLE_CODE}\n\`\`\`` },

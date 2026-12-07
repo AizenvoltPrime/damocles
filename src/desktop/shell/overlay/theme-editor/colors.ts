@@ -1,8 +1,11 @@
-// The theme editor's contrast warnings on a look's 8 colors and their lightness fixes. Pure.
+// The theme editor's contrast warnings: on a look's 8 colors with their lightness fixes, and on its whole palette. Pure.
 import { formatHex, fromOklab, parseHex, quantize, toOklab } from '@shared/themes/color';
 import { AA, backdropLabel, backdropTokens, contrast, contrastPairs, NON_TEXT, type ContrastIssue } from '@shared/themes/contrast';
 import type { LookColors } from '@shared/themes/schema';
-import { ANSI_TOKENS, fillToken, onToken, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type TokenName } from '@shared/themes/tokens';
+import {
+  ANSI_TOKENS, fillToken, FOLLOWING_TOKENS, HEADER_TOKENS, onToken, PANE_TOKENS, RUN_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken,
+  type FollowingToken, type LookKind, type TokenName,
+} from '@shared/themes/tokens';
 
 export type Seed = keyof LookColors;
 export type Surface = 'background' | 'panel';
@@ -72,14 +75,58 @@ export function issueBackdrop(issue: ContrastIssue, kind: LookKind): readonly To
   return pairs.get(pairKey(issue.rule, issue.fg, issue.bg)) ?? [];
 }
 
-export type TokenGroup = 'surfaces' | 'text' | 'tones' | 'status' | 'tints' | 'syntax' | 'ansi';
+/** A token's part in a palette's failures: the first issue it takes part in, and whether any issue it takes part in is an error. */
+export interface TokenFailure {
+  readonly issue: ContrastIssue;
+  readonly error: boolean;
+}
 
-/** Every overridable token of a look, in the Advanced table's seven groups. */
+export interface PaletteFailures {
+  /** Each override a failure involves: as the text, as a surface behind it, or as the token a failing following token shows. */
+  readonly overrides: ReadonlyMap<TokenName, TokenFailure>;
+  /** Each token failing with no override involved, but for a tone fill its seed warning already reports. */
+  readonly derived: ReadonlyMap<TokenName, TokenFailure>;
+}
+
+const overriddenAs = (token: TokenName, overrides: Readonly<Partial<Record<TokenName, string>>>): TokenName | undefined => {
+  if (overrides[token] !== undefined) return token;
+  const source = Object.hasOwn(FOLLOWING_TOKENS, token) ? FOLLOWING_TOKENS[token as FollowingToken] : undefined;
+  return source !== undefined && overrides[source] !== undefined ? source : undefined;
+};
+
+/** Sorts a palette's checkPalette issues into the overrides they involve and the derived tokens that fail, each failure once. */
+export function paletteFailures(issues: readonly ContrastIssue[], overrides: Readonly<Partial<Record<TokenName, string>>>, warnings: readonly ColorWarning[], kind: LookKind): PaletteFailures {
+  // a seed warning's row is its tone's fill below 3:1 on Background or Panel, which derivation keeps at the seed
+  const reported = new Set(SEED_TONES.filter((tone) => warnings.some((warning) => warning.seed === tone)).map(fillToken));
+  const out = { overrides: new Map<TokenName, TokenFailure>(), derived: new Map<TokenName, TokenFailure>() };
+  const note = (into: Map<TokenName, TokenFailure>, token: TokenName, issue: ContrastIssue): void => {
+    const known = into.get(token);
+    into.set(token, { issue: known?.issue ?? issue, error: known?.error === true || issue.severity === 'error' });
+  };
+  for (const issue of issues) {
+    const involved = issue.rule === 'format' ? [issue.fg] : [issue.fg, ...issueBackdrop(issue, kind)];
+    const overridden = new Set(involved.flatMap((token) => overriddenAs(token, overrides) ?? []));
+    for (const token of overridden) note(out.overrides, token, issue);
+    if (overridden.size === 0 && !(issue.rule === 'fill' && reported.has(issue.fg))) note(out.derived, issue.fg, issue);
+  }
+  return out;
+}
+
+/** The id of a token's override field in the Advanced table. */
+export const tokenFieldId = (token: TokenName): string => `theme-token-${token.slice(2)}`;
+
+export type TokenGroup = 'surfaces' | 'panes' | 'headers' | 'text' | 'tones' | 'status' | 'run' | 'thinking' | 'tints' | 'syntax' | 'ansi';
+
+/** Every overridable token of a look, in the Advanced table's groups. */
 export const TOKEN_GROUPS: ReadonlyArray<readonly [TokenGroup, readonly TokenName[]]> = [
   ['surfaces', SURFACE_TOKENS],
+  ['panes', Object.values(PANE_TOKENS)],
+  ['headers', Object.values(HEADER_TOKENS)],
   ['text', ['--d-text', '--d-muted', '--d-faint', '--d-faint-text']],
   ['tones', TONES.flatMap((tone) => [fillToken(tone), toneToken(tone), onToken(tone), toneTextToken(tone)])],
   ['status', Object.keys(STATUS_TOKENS) as TokenName[]],
+  ['run', Object.keys(RUN_TOKENS) as TokenName[]],
+  ['thinking', Object.keys(THINKING_TOKENS) as TokenName[]],
   ['tints', ['--d-accent-soft', '--d-add', '--d-del', '--d-scrim', SHADOW_TOKEN]],
   ['syntax', SYNTAX_TOKENS],
   ['ansi', ANSI_TOKENS],

@@ -151,7 +151,7 @@ defineExpose({
       <Button
         data-testid="design-markup-send"
         :class="cn(
-          'd-press h-6.5 gap-1.5 rounded-7 bg-(--d-design-fill) px-2.5 text-12 font-medium text-(--d-on-design) hover:bg-[color-mix(in_srgb,var(--d-design-fill)_88%,var(--d-text))] focus-visible:ring-2 focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-1 focus-visible:ring-offset-(--d-panel) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) aria-disabled:hover:bg-(--d-design-fill) [&_svg]:size-3.5',
+          'd-press h-6.5 gap-1.5 rounded-7 bg-(--d-design-fill) px-2.5 text-12 font-medium text-(--d-on-design) hover:bg-[color-mix(in_srgb,var(--d-design-fill)_88%,var(--d-text))] focus-visible:ring-2 focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-1 focus-visible:ring-offset-(--d-pane-editor-header) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) aria-disabled:hover:bg-(--d-design-fill) [&_svg]:size-3.5',
           shaking && 'd-shake',
         )"
         :aria-disabled="sending || count === 0 || undefined"

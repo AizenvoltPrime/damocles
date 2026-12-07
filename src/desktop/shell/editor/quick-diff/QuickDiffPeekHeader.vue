@@ -25,7 +25,7 @@ const ICON_BUTTON = 'd-press size-6 rounded-md text-(--d-muted) hover:bg-(--d-bo
 </script>
 
 <template>
-  <div class="flex h-full items-center gap-2 border-b border-(--d-border) bg-(--d-panel) pr-1.5 pl-3 text-12">
+  <div class="flex h-full items-center gap-2 border-b border-(--d-border) bg-(--d-pane-editor-header) pr-1.5 pl-3 text-12">
     <!-- The change's gutter mark in small: its kind's colour, hollow when staged. -->
     <span
       class="size-2 shrink-0 rounded-full border-[1.5px]"

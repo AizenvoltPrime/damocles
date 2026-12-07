@@ -95,7 +95,7 @@ defineExpose({
       data-testid="project-group-header"
       :data-group="groupKey"
       :data-flip="`g:${groupKey}`"
-      class="group/header mt-1 flex min-h-7 d-fade-in cursor-pointer items-center gap-1.5 rounded-7 pr-1 pl-1.5 text-11 font-semibold text-(--d-muted) select-none hover:bg-(--d-hover) hover:text-(--d-text)"
+      class="mt-1 flex min-h-7 d-fade-in cursor-pointer items-center gap-1.5 rounded-7 pr-1 pl-1.5 text-11 font-semibold text-(--d-muted) select-none hover:bg-(--d-hover) hover:text-(--d-text)"
       :class="active ? 'group-focus-visible/list:outline group-focus-visible/list:-outline-offset-1 group-focus-visible/list:outline-(--d-accent-fill)' : ''"
       @click="renaming || emit('toggle')"
     >
@@ -115,14 +115,14 @@ defineExpose({
           aria-hidden="true"
           data-testid="project-group-icon"
           class="size-3"
-          :class="iconLook?.class"
+          :class="[iconLook?.class, dotLook && 'mask-[radial-gradient(circle_at_right_--spacing(0.125)_bottom_--spacing(0.375),transparent_calc(var(--spacing)*0.875+0.125rem),black_calc(var(--spacing)*0.875+0.15625rem))]']"
         />
-        <!-- the ring matches the header's background, so the dot reads apart from the icon's strokes -->
+        <!-- The icon's mask cuts a hole at the dot's center, its radius plus a 2px gap, so the dot reads on any header background. -->
         <span
           v-if="dotLook"
           aria-hidden="true"
           data-testid="project-group-color"
-          class="absolute -right-0.75 -bottom-0.5 size-1.75 rounded-full bg-(--tone) ring-2 ring-(--d-panel) transition-[background-color] duration-300 ease-out group-hover/header:ring-(--d-hover)"
+          class="absolute -right-0.75 -bottom-0.5 size-1.75 rounded-full bg-(--tone) transition-[background-color] duration-300 ease-out"
           :class="dotLook.class"
           :style="dotLook.style"
         />

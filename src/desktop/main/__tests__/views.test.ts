@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const H = vi.hoisted(() => ({ webContentsOptions: [] as unknown[], seeThrough: false }));
 
 vi.mock('electron', async () => (await import('./fake-views-electron')).fakeViewsElectron(H.webContentsOptions));
-// the chat panel shows a wallpaper only in the see-through cases
-vi.mock('../theme', async (original) => ({ ...(await original<typeof import('../theme')>()), chatSeeThrough: () => H.seeThrough }));
+// the chat panel shows a wallpaper only in the see-through cases; the chat pane's color differs from the window's
+vi.mock('../theme', async (original) => ({
+  ...(await original<typeof import('../theme')>()), chatSeeThrough: () => H.seeThrough, shownBackground: () => '#101820', shownChatBackground: () => '#241a40',
+}));
 
 import type { PanelOptions } from '../../../platform/window-service';
 import { PANEL_CHANNELS } from '../../preload/panel-channels';
@@ -204,6 +206,18 @@ describe('PanelViews pages', () => {
     const page = tabs.create({ options: pageOptions(chat) });
     page.showPage({ kind: 'browser', toolbar: false });
     expect(csp(tabs.htmlFor(page.panelId))).toBe("default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-NONCE';");
+  });
+
+  it('paints a chat view in the chat pane\'s color before its page does, see-through over a chat wallpaper, and a browser page in the window\'s, as the page does', () => {
+    const tabs = views();
+    const chat = open(tabs);
+    const page = tabs.create({ options: pageOptions(chat) });
+    expect(viewOf(chat).setBackgroundColor).toHaveBeenLastCalledWith('#241a40');
+    expect(viewOf(page).setBackgroundColor).toHaveBeenLastCalledWith('#101820');
+    H.seeThrough = true;
+    tabs.broadcastTheme();
+    expect(viewOf(chat).setBackgroundColor).toHaveBeenLastCalledWith('#00000000');
+    expect(viewOf(page).setBackgroundColor).toHaveBeenLastCalledWith('#101820');
   });
 
   it('refuses a page of another panel kind, and loads no HTML a core produced', () => {

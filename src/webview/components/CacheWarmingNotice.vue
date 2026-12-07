@@ -19,6 +19,7 @@ const title = computed(() => (props.notice.note ? t('cacheWarmed.titleNote', { n
 
 <template>
   <TranscriptNotice
+    kind="cache-warming"
     tone="info"
     :icon="Flame"
     :title="title"

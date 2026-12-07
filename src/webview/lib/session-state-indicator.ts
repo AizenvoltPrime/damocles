@@ -16,7 +16,7 @@ export function sessionStateTreatment(state: SessionState): SessionStateTreatmen
     case 'running':
       return {
         iconClass: 'text-(--d-accent) d-spinning',
-        labelClass: 'text-(--d-muted) italic',
+        labelClass: 'text-(--d-run-label) italic',
       };
     case 'requires_action':
       return {

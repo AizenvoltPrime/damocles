@@ -30,6 +30,7 @@ const reasonText = computed(() => {
 
 <template>
   <TranscriptNotice
+    kind="thinking-dropped"
     tone="warning"
     :icon="Brain"
     :title="title"

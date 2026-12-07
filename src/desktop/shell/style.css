@@ -837,11 +837,6 @@
   box-shadow: inset 0 0 0 1px var(--d-accent-fill);
 }
 
-/* The status dot keeps a ring of the list's background, so it reads against the shell icon it sits on. */
-.terminal-status-dot {
-  box-shadow: 0 0 0 1.5px var(--d-panel);
-}
-
 /* Split and Kill are always in the row, so revealing them on hover or focus changes only their opacity and nothing moves. */
 .terminal-row-action {
   opacity: 0;
@@ -1084,7 +1079,7 @@
   border-block: 1px solid var(--d-border2);
   border-inline-start: 2px solid var(--qd-peek-color, var(--d-info-fill));
   /* Over a see-through editor it keeps the floor of Monaco's floating grounds (FLOATING in useMonaco.ts). */
-  background: rgb(from var(--d-bg) r g b / max(0.92, var(--d-surface-alpha, 1)));
+  background: rgb(from var(--d-pane-editor) r g b / max(0.92, var(--d-surface-alpha, 1)));
   box-shadow: var(--d-shadow);
   transform-origin: top;
 }

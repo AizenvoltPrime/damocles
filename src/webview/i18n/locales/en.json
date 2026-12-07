@@ -4824,7 +4824,8 @@
       "editorChrome": "editor chrome",
       "terminalChrome": "terminal chrome",
       "titlebar": "title bar",
-      "composerStatus": "status strip"
+      "composerStatus": "status strip",
+      "chatChrome": "chat chrome"
     },
     "dropped": {
       "title": "Removed from the CSS",

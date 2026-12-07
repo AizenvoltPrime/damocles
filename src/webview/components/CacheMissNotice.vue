@@ -43,6 +43,7 @@ const idleMinutes = computed(() => Math.round(props.notice.idleMs / 60000));
 
 <template>
   <TranscriptNotice
+    kind="cache-miss"
     tone="info"
     :icon="Database"
     :title="title"

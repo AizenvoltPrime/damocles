@@ -84,10 +84,12 @@ the schema cannot state are listed after it.
 | `license` | Optional SPDX id, or `LicenseRef-...`. |
 | `looks` | A `dark` look, a `light` look, or both; at least one. |
 | `looks.<kind>.colors` | The 8 main colors, each an opaque `#rrggbb`: `background`, `panel`, `text`, `accent`, `success`, `warning`, `danger`, `info`. |
-| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales and the host safety tokens cannot be overridden. The status strip above the message box has its own text tokens, `--d-status-text` (context, tokens, turns and the log button), `--d-status-value` (cost) and `--d-status-cache` (cache rate), which follow `--d-muted`, `--d-text` and `--d-info` until overridden and must read at 4.5:1 on `--d-bg`, and `--d-status-text` also on `--d-hover`, which the strip's Compass and background-task pills paint; over a chat wallpaper the first two count as plain text ("Wallpapers"). |
+| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales, the host safety tokens and `--d-danger-press` (the pressed close button, "How the colors are used") cannot be overridden. Some tokens follow another until overridden; the next two rows list them. |
+| `looks.<kind>.tokens` (chat text) | The status strip above the message box has its own text tokens, `--d-status-text` (context, tokens, turns and the log button), `--d-status-value` (cost) and `--d-status-cache` (cache rate), which follow `--d-muted`, `--d-text` and `--d-info` until overridden and must read at 4.5:1 on `--d-bg`, and `--d-status-text` also on `--d-hover`, which the strip's Compass and background-task pills paint; over a chat wallpaper the first two count as plain text ("Wallpapers"). The run status row above the strip has `--d-run-label` (what the run is doing), `--d-run-hint` (Esc to interrupt and a running hook) and `--d-run-time` (its time), which follow `--d-muted`, `--d-faint` and `--d-faint`. A thinking block has `--d-thinking-label` (Thinking or Thought), `--d-thinking-time` (its seconds) and `--d-thinking-text` (the thought), which follow `--d-muted`, `--d-faint` and `--d-muted`. All six must read at 4.5:1 on `--d-bg`, and the thinking label and time also on `--d-hover`, which the block's button paints on hover; over a chat wallpaper the run label and the thinking label and text count as plain text. |
+| `looks.<kind>.tokens` (panel backgrounds) | Each window panel's background has its own token: `--d-pane-titlebar` and `--d-pane-sidebar` follow `--d-panel`, and `--d-pane-chat`, `--d-pane-editor` and `--d-pane-terminal` follow `--d-bg`. The headers and toolbars of the chat, the editor and the terminal have `--d-pane-chat-header`, `--d-pane-editor-header` and `--d-pane-terminal-header`, which follow `--d-panel`. Custom CSS cannot color a panel's own background; these tokens can. Every ground, toolbar and status line inside a panel takes its color or its header's (an artifact's toolbar, page area and status line, the artifact gallery, a quick diff or conflict peek, the notice over a file that failed to load), while cards, inputs and icon boxes keep their own. Each must be an opaque `#rrggbb`; a translucent one is a format error, listed with the contrast errors. What a panel draws on its color must read at 4.5:1 there: `--d-text`, `--d-muted`, `--d-faint`, `--d-faint-text`, the tone colors and their text shades on a tint, and text on a selected, added or deleted row; also the syntax colors on the editor's, the terminal's ANSI colors on the editor's and the terminal's, the status strip, run status row, thinking block and design strip colors on the chat's, and on the title bar's `--d-warning-text`, where the host chip shows an update, and `--d-text` on `--d-border2`, a pressed minimize or maximize button. A panel left at its usual color is checked as that color, so every look, with overrides or without, must also meet the pairs only panels draw: `--d-faint-text` on `--d-bg` and `--d-panel`, `--d-warning-text` on `--d-panel`, and `--d-text` on `--d-border2` over `--d-panel`. The title bar's host chip and window controls paint `--d-pane-titlebar` too, in the Damocles colors while the look fails a text rule. While a panel shows a wallpaper, the image still shows through and its dim takes the panel's color (Wallpapers). |
 | `looks.<kind>.wallpapers`, `looks.<kind>.cycle`, `looks.<kind>.surfaceOpacity` | Optional; see Wallpapers below. |
 | `style` | Optional; see Style below. |
-| `css` | Optional custom CSS per region (`transcript`, `sidebar`, `editorChrome`, `terminalChrome`, `titlebar`, `composerStatus`); see Custom CSS below. |
+| `css` | Optional custom CSS per region (`transcript`, `sidebar`, `editorChrome`, `terminalChrome`, `titlebar`, `composerStatus`, `chatChrome`); see Custom CSS below. An older Damocles that does not know a region ignores its CSS, as any key it does not know, and keeps it in the file whenever it writes the theme (a save, a rename, a copy or an agent's edit), also once no region it knows has CSS left. |
 | `characters` | Optional set of project characters; see Characters below. |
 | `assets` | The files a theme bundles, at most 512, keyed by their SHA-256 (any other key is refused): `kind` (`font`, `image`, `animated`, `video` or `sprite`), `mime`, `bytes`, `family` (a font), `width` and `height` (a wallpaper or sprite), `frames` (an animated image, or a sprite strip's frames), `durationMs` (a video, or one loop of a sprite strip), `flash` (a moving wallpaper's or sprite's flash check, below) and `license` (`spdx`, `text`, `author`, `source`). Every bundled font the style names, every wallpaper a set names and every sprite a character names must be listed here. |
 
@@ -168,9 +170,9 @@ image wins over a spanning one.
 | `span` | One image (`asset`) across `panels`, each at most once, laid out with `fit`. `spanLook` gives each spanned panel its `dim` and `blur` (default 0.55 and 4). |
 | `panels.<panel>` | A panel's own image: `asset`, `fit`, `dim` and `blur`. |
 | `fit` | `fill` covers the panel (or the spanned panels' box), `fit` shows the whole image, `center` keeps its size, `tile` repeats it from the corner. |
-| `dim` | 0 to 0.9: an overlay in the panel's own color over the image. |
+| `dim` | 0 to 0.9: an overlay in the panel's own color over the image: its `--d-pane-*` token, the look's override of it included. |
 | `blur` | 0 to 24 px; a moving wallpaper shows at most 8 px, since blurring every frame costs battery. |
-| `surfaceOpacity` | 0.6 to 1 (default 1): how opaque bubbles, the composer, code blocks, quotes, tables and tool cards are over a wallpaper. It is their background's alpha, never an `opacity`. Only the block that touches the wallpaper lets it through: a pane inside one (a tool card's diff or live output) stays opaque, so each block shows exactly the opacity you set. Cards that ask for your answer stay at 0.92 or more, and the title bar's host chip keeps an opaque backdrop of the panel color over its image. Status strips (a connection or update warning, a conflict, a save error) follow this opacity but never drop below the least that keeps their colored text at 4.5:1 over any image. The window controls sit on the panel color at the least opacity that keeps their glyphs at 3:1 over any image under the title bar's dim: about 72% with no dim, 37% at the default 0.55, nearly clear from 0.7 up with the built-in palettes; opaque while the OS asks for reduced transparency. |
+| `surfaceOpacity` | 0.6 to 1 (default 1): how opaque bubbles, the composer, code blocks, quotes, tables and tool cards are over a wallpaper. It is their background's alpha, never an `opacity`. Only the block that touches the wallpaper lets it through: a pane inside one (a tool card's diff or live output) stays opaque, so each block shows exactly the opacity you set. Cards that ask for your answer stay at 0.92 or more, and the title bar's host chip keeps an opaque backdrop of the title bar color (`--d-pane-titlebar`) over its image. Status strips (a connection or update warning, a conflict, a save error) follow this opacity but never drop below the least that keeps their colored text at 4.5:1 over any image. The window controls sit on the title bar color at the least opacity that keeps their glyphs at 3:1 over any image under the title bar's dim: about 72% with no dim, 37% at the default 0.55, nearly clear from 0.7 up with the built-in palettes; opaque while the OS asks for reduced transparency. |
 
 A still wallpaper is a PNG, JPEG, WebP or AVIF image of at most 20 MB, 8192 pixels on a side and 40 megapixels. A moving
 wallpaper is a GIF, an animated WebP or an animated PNG of at most 1000 frames, or a muted, looping MP4 (H.264 `avc1` or
@@ -212,12 +214,16 @@ Text stays readable over a wallpaper. Settings › Appearance › Text over wall
 yours alone) decides how: Raise dim (the default) dims an image further, in the window only, until plain text reaches 4.5:1
 over its darkest and lightest tenths; Warn only keeps your dim and the theme editor's Wallpapers section says where text falls
 short. Plain text is text in `--d-text` and `--d-muted`, and in the chat also the status strip's `--d-status-text` and
-`--d-status-value`. Colored text (links, status colors, the strip's `--d-status-cache`) is held to 4.5:1 on the plain
+`--d-status-value`, the run status row's `--d-run-label` and a thinking block's `--d-thinking-label` and
+`--d-thinking-text`. Colored text (links, status colors, the strip's `--d-status-cache`) is held to 4.5:1 on the plain
 background only, and a color below 4.5:1 on the plain background is the theme's contrast error, which no dim fixes, so it
-raises none. Show wallpapers (`damocles.desktop.themes.showWallpapers`) and Toggle Wallpapers (View menu, the command palette, or
-Ctrl+Alt+Shift+W, Cmd+Alt+Shift+W on macOS) turn them off and on; the agent may propose turning them off, through its card or
-the keep-changes banner like any change, never on. Wallpapers stay off
-under a Windows contrast theme, without GPU compositing and in safe start, and with the operating system's reduced
+raises none. A look that overrides a panel's background (`--d-pane-sidebar` and the rest) keeps its wallpaper showing: the
+override is the color of that panel's dim, so the readability check, the raised dim and the theme editor's Wallpapers section
+all measure text over it. A header or toolbar token (`--d-pane-chat-header` and the rest) is see-through while its panel shows
+a wallpaper, so its override shows only where its panel has none. Show wallpapers (`damocles.desktop.themes.showWallpapers`)
+and Toggle Wallpapers (View menu, the command palette, or Ctrl+Alt+Shift+W, Cmd+Alt+Shift+W on macOS) turn them off and on;
+the agent may propose turning them off, through its card or the keep-changes banner like any change, never on. Wallpapers
+stay off under a Windows contrast theme, without GPU compositing and in safe start, and with the operating system's reduced
 transparency every surface stays opaque over them. Settings, menus, dialogs and the theme editor never show a wallpaper.
 
 In the theme editor's Wallpapers section, choose None, One image per panel or One image across panels; the panel map picks
@@ -326,7 +332,9 @@ look's kind. Your tone colors are used as given for fills, borders and rings; Se
 background or panel. Text on a fill is white or a near-black, whichever contrasts more; when neither reaches 4.5:1, the fill
 moves in lightness, hue and chroma kept, to the nearest value where one does. The switch knob is the accent's text on the
 switch's faint off track: when faint text cannot both reach 4.5:1 and stay 3:1 from that knob, the knob takes the other
-label, and the accent fill moves the same way when that label is below 4.5:1 on it. The theme editor shows "Shown as #... in text" or "Shown as #... in fills"
+label, and the accent fill moves the same way when that label is below 4.5:1 on it. The pressed window close button paints
+`--d-danger-press`: the danger fill at 80% over the opaque title bar color, moved in lightness until `--d-on-danger` reaches
+4.5:1 on it. It is worked out after the token overrides, from the fill, label and title bar the look shows. The theme editor shows "Shown as #... in text" or "Shown as #... in fills"
 beside a color the derivation moved. Token overrides apply last and are not adjusted.
 
 The color editor lists every contrast rule a look fails, such as "Text on Panel 3.8:1, needs 4.5:1". While a text rule
@@ -426,7 +434,7 @@ with the Damocles look in its place, and changes nothing.
 }
 ```
 
-A theme's CSS restyles six content areas, one region each. Everything else (Settings, menus, dialogs, the notifier, the
+A theme's CSS restyles seven content areas, one region each. Everything else (Settings, menus, dialogs, the notifier, the
 theme editor, the banners under the title bar, and every chat card that asks for your answer) is trusted UI and never takes
 theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm).
 
@@ -435,18 +443,22 @@ theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm)
 | `transcript` | Each block of the chat transcript on its own: a message bubble, a block of the reply, each tool card, the notices, the empty chat's welcome. The plan card is trusted UI and takes none, and neither do the agent, team agent and tool dialogs, which show an agent's messages and tool cards outside the transcript. |
 | `sidebar` | The body of each sidebar section (Projects, Chats, Files, Search, Repositories, Source Control, Graph), not the section headers. |
 | `editorChrome` | The editor's tab strip and its breadcrumbs. |
-| `terminalChrome` | The terminal list beside the terminals. |
+| `terminalChrome` | The terminal pane's header (its heading and the terminal's tab with its close button and rename field, or the active terminal's name while there are several), not the pane actions (New, Split, Maximize, Hide), and the terminal list beside the terminals. The header keeps its height whatever a theme does inside it. |
 | `titlebar` | The title bar's Damocles button and its project and chat breadcrumb. Its host chip and window controls are trusted UI. |
-| `composerStatus` | The status strip above the message box: the context ring, tokens, cache rate, turns, cost and the log button, with the team, Compass and background task indicators beside them. Its menus open outside it and take no theme CSS. |
+| `composerStatus` | The status strip above the message box: the context ring, tokens, cache rate, turns, cost and the log button, with the team, Compass and background task indicators beside them. Its menus open outside it and take no theme CSS. Also the run status row above the strip, shown while a run works, waits for your answer or stops: its spinner, activity, Esc to interrupt hint and time. Each keeps its height whatever a theme does inside it. |
+| `chatChrome` | The chat header (the chat's title and status dot and the toolbar's buttons), whose menus open outside it, and in the message box the mention and attach buttons, each on its own. It takes paint properties only (see Allowed properties), so nothing in it changes size or moves: the header's content shares its room with the project folder and branch line, a safety mark, and the message box buttons sit beside the run controls. The header and each button's box keep their size. The folder and branch line with the worktree chip, and the message box's text field, attachments, permission mode, YOLO, IDE context, model, microphone and send or stop controls take no theme CSS; their colors come from the tokens. |
 
 Each region's CSS applies to what is inside each element of that region, on its own (`@scope`), never to the element itself.
-It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a host group's icon and color dot),
-which always paint above the content around them, and it cannot reach outside the element: the element clips what it
-paints, so nothing a theme draws can cover another part of the window. A tool card and a message bubble are inside their
-region's element, so a theme styles their own background, border and corners. Rules sit in the last CSS layer, so they
-win over every Damocles rule without `!important`. `!important` is kept, for a value an element's inline style sets, and
-it still loses to the rules that keep trusted UI and safety marks intact. A few Damocles rules inside these areas are
-`!important` themselves and also win over a theme's `!important`:
+It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a host group's icon and color dot,
+the chat header's folder, branch and worktree line), which always paint above the content around them, and it cannot reach
+outside the element: the element clips what it paints, so nothing a theme draws can cover another part of the window. The
+status strip, the run status row, the terminal header, the chat header and the message box's mention and attach buttons sit
+in a box of their own size, which keeps that size whatever a theme does inside it; what a theme enlarges or moves there is
+clipped to the box. `chatChrome` takes paint properties only, so nothing in it changes size or moves at all. A tool card and
+a message bubble are inside their region's element, so a theme styles their own background, border and corners. Rules sit in
+the last CSS layer, so they win over every Damocles rule without `!important`. `!important` is kept, for a value an element's
+inline style sets, and it still loses to the rules that keep trusted UI and safety marks intact. A few Damocles rules inside
+these areas are `!important` themselves and also win over a theme's `!important`:
 
 - In the transcript, a code block's `pre`, `code`, lines and spans and the spans of a diff's code keep a transparent
   background, since the highlighter writes backgrounds inline. Color the block around the code instead.
@@ -472,6 +484,13 @@ below as the only ones. "Present or absent" marks an attribute with no value of 
 | `[data-tool]` | A name | On a tool card: the tool's own name, such as `Bash`, `Read`, `Edit`, `Agent`, `ThemeSet` or an MCP tool's full name. |
 | `[data-tool-status]` | `running`, `done`, `error`, `stopped`, `blocked` | On a tool card: `running` (started or about to), `done`, `error` (failed or denied), `stopped` (cancelled, never ran, or its outcome was not recorded) or `blocked` (waiting for your answer, or blocked by a rule). An agent or team card has the status of its agent or its run, not of the call that started it: a background agent's card is `running` until the agent ends, and a team's is `blocked` while a member waits for your answer. |
 | `[data-part]` | `header`, `tile`, `summary`, `body` | Inside a tool card: `header` (the card's top row), `tile` (the icon tile in it), `summary` (the call's one-line argument in it) and `body` (what the card shows below its header; a card with nothing there has none, and a folded detail still counts). Agent and team cards have `header` and `tile`. |
+| `[data-thinking]` | `streaming`, `done` | On every thinking block: `streaming` while the model thinks, else `done`. |
+| `[data-thinking-part]` | `header`, `text` | Inside a thinking block: `header` (its top row: the Thinking or Thought button with its seconds and arrow, and the effort badge) and `text` (the thought itself, shown while the block is open). |
+| `[data-effort]` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | On an effort badge, in a thinking block's header or above a reply's text: the thinking level the reply ran at. |
+| `[data-block]` | `user`, `reply`, `compaction`, `notice`, `design-result`, `artifact-check`, `artifact-access`, `background`, `empty` | On every other block of the transcript: `user` (your message's bubble, also pinned above the transcript), `reply` (a block of the reply's text, with its effort badge), `compaction` (the compaction marker: its divider and its card), `notice` (a notice card, named by `[data-notice]`), `design-result` (a design's result card), `artifact-check` (the check of the run's artifact pages), `artifact-access` (the line that records your answer to a page's access request), `background` (a background task result's label) and `empty` (the empty chat's welcome). |
+| `[data-reply]` | `streaming`, `done` | On a `reply` block: `streaming` while the model writes it, else `done`. |
+| `[data-notice]` | `cache-miss`, `compaction-aborted`, `thinking-dropped`, `cache-warming`, `forge-refused`, `error`, `auth-failure`, `refusal`, `design-brief` | On a `notice` block: `cache-miss` (the prompt cache missed), `compaction-aborted` (a compaction stopped before it finished), `thinking-dropped` (the provider dropped thinking blocks), `cache-warming` (a call kept the prompt cache alive), `forge-refused` (a git or forge tool was refused an account, under its tool card), `error` (a run's error), `auth-failure` (a call failed on an account's credential), `refusal` (the model declined to answer) and `design-brief` (a request the main chat relayed to a design chat). |
+| `[data-notice-tone]` | `info`, `warning`, `danger`, `design` | On a `notice` block: the tone its border and icon take. |
 
 #### `sidebar`
 
@@ -513,15 +532,25 @@ below as the only ones. "Present or absent" marks an attribute with no value of 
 | Selector | Values | Meaning |
 | --- | --- | --- |
 | `[data-terminal-row]` | Present or absent | On each row of the terminal list. |
-| `[data-active]` | Present or absent | On the active terminal's row. |
-| `[data-status]` | `starting`, `running`, `exited`, `reconnecting`, `notResponding` | On a terminal row: the terminal's state. |
+| `[data-terminal-tab]` | Present or absent | On the terminal header's tab, shown while the panel holds one terminal. |
+| `[data-active]` | Present or absent | On the active terminal's row, and on the header's tab. |
+| `[data-status]` | `starting`, `running`, `exited`, `reconnecting`, `notResponding` | On a terminal row and the header's tab: the terminal's state. |
+| `[data-part]` | `title`, `summary` | In the terminal header: `title` (the Terminal heading) and `summary` (the active terminal's name and the terminal count, shown in place of the tab while the panel holds several). |
 
 #### `composerStatus`
 
 | Selector | Values | Meaning |
 | --- | --- | --- |
-| `[data-part]` | `context`, `tokens`, `cache`, `turns`, `cost`, `log` | `context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat's cost) and `log` (the button that opens the chat's log). |
+| `[data-part]` | `context`, `tokens`, `cache`, `turns`, `cost`, `log`, `indicator`, `activity`, `interrupt`, `elapsed` | In the strip: `context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat's cost) and `log` (the button that opens the chat's log). In the run status row: `indicator` (the spinner, or the dot while the run waits for you), `activity` (what the run is doing: its phrase or running tool with any hook, the wait for your answer, or a stop's wind-down), `interrupt` (the Esc to interrupt hint) and `elapsed` (the run's time). |
 | `[data-context-band]` | `ok`, `warning`, `soft`, `critical` | On the `context` part: `ok`, then `warning`, `soft` and `critical` as the context fills toward the auto-compact point. |
+| `[data-run-status]` | `working`, `waiting`, `stopping` | On the run status row above the strip, shown while a run is on: `working`, `waiting` (the run waits for your answer) or `stopping` (a stopped run still winding down). |
+
+#### `chatChrome`
+
+| Selector | Values | Meaning |
+| --- | --- | --- |
+| `[data-part]` | `title`, `status`, `action`, `mention`, `attach` | In the chat header: `title` (the chat's title), `status` (the dot beside it while the chat runs or waits for you) and `action` (each button of the header's toolbar). In the message box: `mention` (the @ button) and `attach` (the attach image button). |
+| `[data-chat-state]` | `idle`, `running`, `waiting` | In the chat header, on the row of the `title` and `status` parts: `waiting` while the chat waits on you, `running` while it runs, else `idle`. |
 
 ### Limits and rules
 
@@ -594,6 +623,14 @@ Every other property is removed: among them `display`, `visibility`, `position`,
 `translate`, `scale`, `rotate`, `opacity`, `filter`, `backdrop-filter`, `mask`, `clip-path`, `overflow`, `width`, `height` and their
 `min-` and `max-` forms, `font-size`, `font`, `zoom`, `pointer-events`, `user-select`, `animation`, `content` and
 `content-visibility`.
+
+`chatChrome` takes the paint properties of the list only, the ones that change no box's size or position: `color`,
+`background` and its longhands, the border colors, `border-radius` and its corners, `outline` and its longhands,
+`box-shadow`, `text-shadow`, `text-decoration` and its longhands, `text-align`, `cursor`, `caret-color`, `accent-color`,
+`scrollbar-color` and `transition`. Its margins, paddings, gaps, border widths and styles, `border-collapse`,
+`border-spacing`, fonts, `letter-spacing`, `line-height`, `text-transform`, `list-style-type` and `scrollbar-width` are
+removed: the chat header's content shares its room with the folder and branch line, a safety mark, and the message box's
+buttons sit beside the run controls, so no size a theme sets there may decide how much room a trusted element gets.
 
 ### What may change between versions
 

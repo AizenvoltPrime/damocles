@@ -255,6 +255,62 @@
                   "type": "string",
                   "maxLength": 128
                 },
+                "--d-run-label": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-run-hint": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-run-time": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-label": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-time": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-text": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-sidebar": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-chat": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-editor": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-terminal": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-titlebar": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-chat-header": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-editor-header": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-terminal-header": {
+                  "type": "string",
+                  "maxLength": 128
+                },
                 "--d-accent-soft": {
                   "type": "string",
                   "maxLength": 128
@@ -1008,6 +1064,62 @@
                   "maxLength": 128
                 },
                 "--d-status-cache": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-run-label": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-run-hint": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-run-time": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-label": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-time": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-thinking-text": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-sidebar": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-chat": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-editor": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-terminal": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-titlebar": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-chat-header": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-editor-header": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-pane-terminal-header": {
                   "type": "string",
                   "maxLength": 128
                 },
@@ -1933,6 +2045,10 @@
           "maxLength": 65536
         },
         "composerStatus": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "chatChrome": {
           "type": "string",
           "maxLength": 65536
         }

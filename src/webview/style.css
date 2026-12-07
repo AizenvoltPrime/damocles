@@ -37,8 +37,9 @@
     /* inherited, so a themed ancestor's cursor would reach the mark */
     cursor: default !important;
   }
-  /* a mark that is itself a control (the Untrusted badge) */
-  [data-theme-scope] [data-trusted-mark][data-mark-action] {
+  /* a mark that is itself a control (the Untrusted badge); a control inside a mark sets its own cursor, which beats the
+     one it inherits from the mark */
+  [data-theme-scope] [data-trusted-mark][data-mark-action]:not(:disabled, [aria-disabled="true"]) {
     cursor: pointer !important;
   }
 }
@@ -192,8 +193,9 @@
 
     /* Bubbles, the composer, code blocks, quotes, tables and tool cards over a wallpaper: their color at the surface alpha, a
        background alpha and never an `opacity`; a pane inside one of them stays opaque. Trusted UI's surface alpha has a floor of 0.92.
-       --surface-bg is also the fill of active tabs. */
-    --surface-bg: rgb(from var(--d-bg) r g b / var(--d-surface-alpha, 1));
+       An active editor or terminal tab takes its pane's color, so it joins the pane under it whatever the look sets there. */
+    --surface-editor: rgb(from var(--d-pane-editor) r g b / var(--d-surface-alpha, 1));
+    --surface-terminal: rgb(from var(--d-pane-terminal) r g b / var(--d-surface-alpha, 1));
     /* A status strip: its tone's fill at STATUS_STRIP_TINT (contrast.ts) over the background, at the strip alpha (stripAlpha). */
     --strip-warning: rgb(from color-mix(in srgb, var(--d-warning-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
     --strip-danger: rgb(from color-mix(in srgb, var(--d-danger-fill) 11%, var(--d-bg)) r g b / var(--d-strip-alpha, 1));
@@ -461,6 +463,19 @@
 
   .message-container::-webkit-scrollbar {
     display: none;
+  }
+
+  /* The unscoped clip boxes around the chat header's and the message box controls' scope roots; the clip margin equals the
+     scope roots' in the protected layer. */
+  .header-box {
+    overflow-clip-margin: 4px;
+  }
+  /* A message box control's own size, set beside each box, never below the hit floor its button takes at a density below 1,
+     which a size-7 is under at 0.85. */
+  .control-box {
+    min-width: var(--d-hit-min, auto);
+    min-height: var(--d-hit-min, auto);
+    overflow-clip-margin: 4px;
   }
 }
 

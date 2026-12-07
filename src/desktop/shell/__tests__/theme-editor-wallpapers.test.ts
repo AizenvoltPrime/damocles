@@ -6,9 +6,8 @@ import SettingSelect from '@/components/settings/controls/SettingSelect.vue';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
 import { lookPalette } from '@/components/theme/theme-view';
 import { LOOK_SEEDS, type AssetMeta, type Look, type LookColors, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
-import { PANE_SURFACES } from '@shared/themes/tokens';
 import type { LookKind } from '@shared/themes/tokens';
-import { contrastOverImage, MAX_WALLPAPER_SETS, paneTexts, thumbUrl, type FlashRecord, type ImageStats, type WallpaperImport, type WallpaperPalette } from '@shared/themes/wallpapers';
+import { contrastOverImage, MAX_WALLPAPER_SETS, paneColor, paneTexts, thumbUrl, type FlashRecord, type ImageStats, type WallpaperImport, type WallpaperPalette } from '@shared/themes/wallpapers';
 import type { DamoclesOverlayApi, ThemeEditorImageResult } from '../../preload/overlay-channels';
 import { createEditorImports, type EditorImports } from '../overlay/theme-editor/editor-imports';
 import WallpaperPanelMap from '../overlay/theme-editor/WallpaperPanelMap.vue';
@@ -264,7 +263,7 @@ describe('how text reads over the image', () => {
   // stats under which the chat's plain text over its surface reads at a ratio just below 4.5:1 with no dim
   const justBelow = (): { stats: ImageStats; ratio: number } => {
     const palette = lookPalette(theme(), 'dark')!;
-    const surface = palette[PANE_SURFACES.chat]!.slice(0, 7);
+    const surface = paneColor(palette, 'chat');
     for (let p90 = 0; p90 <= 1; p90 += 0.0005) {
       const stats = { p10: 0, p90, mean: p90 / 2 };
       const ratio = contrastOverImage(paneTexts(palette, 'chat'), surface, 0, stats);
@@ -296,6 +295,21 @@ describe('how text reads over the image', () => {
     };
     const faint = lookPalette(theme(), 'dark')!['--d-faint']!;
     expect(await ratioOf({ tokens: { ...LOOK.tokens, '--d-status-value': faint } })).toBeLessThan(await ratioOf({}));
+  });
+
+  it('reads text over the dim in the chat pane\'s color a look sets', async () => {
+    const stats: ImageStats = { p10: 0.35, p90: 0.85, mean: 0.6 };
+    const ratioOf = async (look: Partial<Look>): Promise<string> => {
+      const { wrapper } = section(theme({ ...look, wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0.5, blur: 0 } } }] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
+      await flushPromises();
+      return /reads at ([\d.]+):1/.exec(wrapper.get('[data-testid="wallpaper-readability"]').text())![1]!;
+    };
+    const pane = '#1e2630';
+    const tokens = { ...LOOK.tokens, '--d-pane-chat': pane };
+    const palette = lookPalette(theme({ tokens }), 'dark')!;
+    const expected = Math.floor(contrastOverImage(paneTexts(palette, 'chat'), pane, 0.5, stats) * 10) / 10;
+    expect(await ratioOf({ tokens })).toBe(expected.toFixed(1));
+    expect(await ratioOf({})).not.toBe(expected.toFixed(1));
   });
 });
 

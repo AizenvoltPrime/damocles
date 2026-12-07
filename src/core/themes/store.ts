@@ -282,8 +282,12 @@ export function createThemeStore(options: ThemeStoreOptions): ThemeStore {
     const result = validateTheme(raw, { folder: id });
     if (!result.ok) throw new LocalizedError(l('The theme {0} was not saved: {1}', name, themeErrorText(result.errors)));
     const { kept } = sanitizeThemeCss(result.theme.css ?? {}, { families: themeCssFamilies(result.theme) });
+    // a region this version does not know is a newer Damocles' CSS, which only that version applies, after its own sanitizer
+    const newer = Object.fromEntries(result.unknownKeys.map(pointerSegments).flatMap((keys) =>
+      (keys.length === 2 && keys[0] === 'css' ? [[keys[1]!, (raw['css'] as Record<string, unknown>)[keys[1]!]]] : [])));
+    const css = { ...kept, ...newer };
     const next: Record<string, unknown> = { ...raw };
-    if (Object.keys(kept).length > 0) next['css'] = kept;
+    if (Object.keys(css).length > 0) next['css'] = css;
     else delete next['css'];
     await rule.writable(path.join(themesDir, id, THEME_FILE));
     try {
@@ -311,8 +315,11 @@ export function createThemeStore(options: ThemeStoreOptions): ThemeStore {
       const next = JSON.parse(JSON.stringify(incoming.theme)) as Record<string, unknown>;
       delete next['origin'];
       const before = validateTheme(raw, { folder: id });
+      const unknown = before.ok ? before.unknownKeys : [];
+      // a newer region's CSS outlives the CSS this version shows, which the editor may have deleted
+      if (unknown.some((key) => key.startsWith('/css/')) && !isRecord(next['css'])) next['css'] = {};
       // a flash allowance is this computer's, in cache/<sha256>/flash.json, and never kept from a theme file
-      for (const key of before.ok ? before.unknownKeys : []) if (!/\/flash\/allowed$/.test(key)) keepUnknown(next, raw, key);
+      for (const key of unknown) if (!/\/flash\/allowed$/.test(key)) keepUnknown(next, raw, key);
       if (raw['origin'] !== undefined) next['origin'] = raw['origin'];
       await write(id, incoming.theme.name, next);
       return name;

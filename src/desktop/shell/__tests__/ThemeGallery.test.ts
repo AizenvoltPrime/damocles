@@ -412,7 +412,7 @@ describe('theme gallery', () => {
     const minis = [...document.querySelectorAll<HTMLElement>('[data-testid="theme-miniature"]')].map((element) => element.getAttribute('aria-label'));
     expect(minis).toEqual(['Damocles, dark and light looks', 'Bleach, dark and light looks', 'Night, dark look']);
     const night = document.querySelector(`[data-testid="theme-card-${NIGHT}"] [data-testid="theme-miniature"] g`)!;
-    expect(night.getAttribute('style')).toContain(`--m-bg: ${COLORS.background};`);
+    expect(night.getAttribute('style')).toContain(`--m-chat: ${COLORS.background};`);
     // painted only from its own properties, never the page's tokens
     expect(document.querySelector(`[data-testid="theme-card-${NIGHT}"] [data-testid="theme-miniature"]`)!.innerHTML).not.toContain('--d-');
   });

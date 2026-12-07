@@ -234,8 +234,8 @@ function place(): void {
     }
     const { rect, margin } = layout;
     const pane = PANE_TOKENS[layout.panel];
-    // a fitted or centred image leaves the rest of the region in the pane's own color
-    Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px`, backgroundColor: `rgb(from var(${pane}) r g b)` });
+    // a fitted or centred image leaves the rest of the region in the pane's color, opaque: `rgb(from …)` keeps the token's alpha 00 unless it states one
+    Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px`, backgroundColor: `rgb(from var(${pane}) r g b / 1)` });
     const image = region.firstElementChild as HTMLElement;
     const playing = playsNow(layout, paused);
     // an animated image moves as its own resource; a video's still frame shows under its element until that has a frame

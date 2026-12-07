@@ -50,136 +50,141 @@ const TOGGLE = 'd-press h-6 flex-none gap-1 rounded-7 px-2 text-12 font-normal t
 </script>
 
 <template>
+  <!-- The root is the transcript scope root, so the check's hook sits on the column inside it. -->
   <div
-    class="flex flex-col gap-1.5"
     data-testid="artifact-check"
     data-theme-scope="transcript"
   >
     <div
-      v-if="note.skipped"
-      role="status"
-      data-testid="artifact-check-skipped"
-      :class="[NOTE, ROW, 'border-(--d-border) bg-(--d-bg) text-(--d-muted)', arriving && 'd-row-arrive']"
+      class="flex flex-col gap-1.5"
+      data-block="artifact-check"
     >
-      <Info
-        aria-hidden="true"
-        class="size-3.5 flex-none text-(--d-faint-text)"
-      />
-      <span class="min-w-0 flex-1">{{ t('artifacts.check.skipped') }}</span>
-    </div>
-    <template v-else>
       <div
-        v-if="problems.length > 0"
+        v-if="note.skipped"
         role="status"
-        data-testid="artifact-check-failed"
-        :class="[NOTE, 'border-[color-mix(in_srgb,var(--d-danger-fill)_28%,transparent)] bg-[color-mix(in_srgb,var(--d-danger-fill)_7%,var(--d-bg))]', arriving && 'd-row-arrive']"
+        data-testid="artifact-check-skipped"
+        :class="[NOTE, ROW, 'border-(--d-border) bg-(--d-bg) text-(--d-muted)', arriving && 'd-row-arrive']"
       >
-        <div :class="ROW">
-          <CircleAlert
+        <Info
+          aria-hidden="true"
+          class="size-3.5 flex-none text-(--d-faint-text)"
+        />
+        <span class="min-w-0 flex-1">{{ t('artifacts.check.skipped') }}</span>
+      </div>
+      <template v-else>
+        <div
+          v-if="problems.length > 0"
+          role="status"
+          data-testid="artifact-check-failed"
+          :class="[NOTE, 'border-[color-mix(in_srgb,var(--d-danger-fill)_28%,transparent)] bg-[color-mix(in_srgb,var(--d-danger-fill)_7%,var(--d-bg))]', arriving && 'd-row-arrive']"
+        >
+          <div :class="ROW">
+            <CircleAlert
+              aria-hidden="true"
+              class="size-3.5 flex-none text-(--d-danger-text)"
+            />
+            <span
+              class="min-w-0 flex-1"
+              data-testid="artifact-check-summary"
+            >{{ summary }} <span class="whitespace-nowrap text-(--d-faint-text)">{{ t('artifacts.check.round', { round: note.round, rounds: note.rounds }) }}</span></span>
+            <Button
+              type="button"
+              variant="ghost"
+              data-testid="artifact-check-first"
+              :class="TOGGLE"
+              :aria-expanded="firstOpen"
+              :aria-controls="`${ids}-lines`"
+              @click="firstOpen = !firstOpen"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                class="transition-transform duration-200 ease-out"
+                :class="firstOpen && 'rotate-90 rtl:-rotate-90'"
+              />{{ errorCount > 0 ? t('artifacts.check.firstError') : t('artifacts.check.firstProblem') }}
+            </Button>
+          </div>
+          <Transition name="t-strip">
+            <div
+              v-show="firstOpen"
+              :id="`${ids}-lines`"
+              data-testid="artifact-check-lines"
+            >
+              <pre
+                dir="ltr"
+                :class="LINES"
+              ><span
+                v-if="named"
+                class="block text-(--d-faint-text)"
+              >{{ problems[0]!.page }}</span><span :class="problems[0]!.error ? 'text-(--d-danger-text)' : 'text-(--d-text)'">{{ problems[0]!.text }}</span><span
+                v-if="problems[0]!.selectors"
+                class="block"
+              >  {{ problems[0]!.selectors }}</span></pre>
+              <template v-if="problems.length > 1">
+                <Transition name="t-strip">
+                  <pre
+                    v-show="restOpen"
+                    :id="`${ids}-rest`"
+                    dir="ltr"
+                    data-testid="artifact-check-rest"
+                    :class="LINES"
+                  ><span
+                    v-for="problem in problems.slice(1)"
+                    :key="problem.key"
+                    class="block"
+                  ><span
+                    v-if="named"
+                    class="text-(--d-faint-text)"
+                  >{{ problem.page }} · </span><span :class="problem.error ? 'text-(--d-danger-text)' : 'text-(--d-text)'">{{ problem.text }}</span><span
+                    v-if="problem.selectors"
+                    class="block"
+                  >  {{ problem.selectors }}</span></span></pre>
+                </Transition>
+                <div class="border-t border-[color-mix(in_srgb,var(--d-danger-fill)_20%,transparent)] px-1.5 py-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    data-testid="artifact-check-more"
+                    :class="TOGGLE"
+                    :aria-expanded="restOpen"
+                    :aria-controls="`${ids}-rest`"
+                    @click="restOpen = !restOpen"
+                  >
+                    {{ restOpen ? t('artifacts.check.less') : t('artifacts.check.more', { n: problems.length - 1 }, problems.length - 1) }}
+                  </Button>
+                </div>
+              </template>
+            </div>
+          </Transition>
+        </div>
+        <div
+          v-for="page in pageLines"
+          :key="page.artifactId"
+          role="status"
+          :data-testid="page.timedOut ? 'artifact-check-timed-out' : 'artifact-check-clean'"
+          :class="[NOTE, ROW, page.timedOut
+            ? 'border-[color-mix(in_srgb,var(--d-warning-fill)_28%,transparent)] bg-[color-mix(in_srgb,var(--d-warning-fill)_7%,var(--d-bg))] text-(--d-muted)'
+            : 'border-[color-mix(in_srgb,var(--d-success-fill)_22%,transparent)] bg-[color-mix(in_srgb,var(--d-success-fill)_6%,var(--d-bg))] text-(--d-muted)', arriving && 'd-row-arrive']"
+        >
+          <Clock
+            v-if="page.timedOut"
             aria-hidden="true"
-            class="size-3.5 flex-none text-(--d-danger-text)"
+            class="size-3.5 flex-none text-(--d-warning-text)"
+          />
+          <Check
+            v-else
+            aria-hidden="true"
+            :class="['size-3.5 flex-none text-(--d-success-text)', arriving && 'd-scale-in']"
           />
           <span
+            v-if="page.timedOut"
             class="min-w-0 flex-1"
-            data-testid="artifact-check-summary"
-          >{{ summary }} <span class="whitespace-nowrap text-(--d-faint-text)">{{ t('artifacts.check.round', { round: note.round, rounds: note.rounds }) }}</span></span>
-          <Button
-            type="button"
-            variant="ghost"
-            data-testid="artifact-check-first"
-            :class="TOGGLE"
-            :aria-expanded="firstOpen"
-            :aria-controls="`${ids}-lines`"
-            @click="firstOpen = !firstOpen"
-          >
-            <ChevronRight
-              aria-hidden="true"
-              class="transition-transform duration-200 ease-out"
-              :class="firstOpen && 'rotate-90 rtl:-rotate-90'"
-            />{{ errorCount > 0 ? t('artifacts.check.firstError') : t('artifacts.check.firstProblem') }}
-          </Button>
+          >{{ t('artifacts.check.timedOut', { title: visibleText(page.title) }) }} <span class="whitespace-nowrap text-(--d-faint-text)">{{ t('artifacts.check.round', { round: note.round, rounds: note.rounds }) }}</span></span>
+          <span
+            v-else
+            class="min-w-0 flex-1"
+          >{{ t('artifacts.check.clean', { title: visibleText(page.title) }) }}</span>
         </div>
-        <Transition name="t-strip">
-          <div
-            v-show="firstOpen"
-            :id="`${ids}-lines`"
-            data-testid="artifact-check-lines"
-          >
-            <pre
-              dir="ltr"
-              :class="LINES"
-            ><span
-              v-if="named"
-              class="block text-(--d-faint-text)"
-            >{{ problems[0]!.page }}</span><span :class="problems[0]!.error ? 'text-(--d-danger-text)' : 'text-(--d-text)'">{{ problems[0]!.text }}</span><span
-              v-if="problems[0]!.selectors"
-              class="block"
-            >  {{ problems[0]!.selectors }}</span></pre>
-            <template v-if="problems.length > 1">
-              <Transition name="t-strip">
-                <pre
-                  v-show="restOpen"
-                  :id="`${ids}-rest`"
-                  dir="ltr"
-                  data-testid="artifact-check-rest"
-                  :class="LINES"
-                ><span
-                  v-for="problem in problems.slice(1)"
-                  :key="problem.key"
-                  class="block"
-                ><span
-                  v-if="named"
-                  class="text-(--d-faint-text)"
-                >{{ problem.page }} · </span><span :class="problem.error ? 'text-(--d-danger-text)' : 'text-(--d-text)'">{{ problem.text }}</span><span
-                  v-if="problem.selectors"
-                  class="block"
-                >  {{ problem.selectors }}</span></span></pre>
-              </Transition>
-              <div class="border-t border-[color-mix(in_srgb,var(--d-danger-fill)_20%,transparent)] px-1.5 py-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  data-testid="artifact-check-more"
-                  :class="TOGGLE"
-                  :aria-expanded="restOpen"
-                  :aria-controls="`${ids}-rest`"
-                  @click="restOpen = !restOpen"
-                >
-                  {{ restOpen ? t('artifacts.check.less') : t('artifacts.check.more', { n: problems.length - 1 }, problems.length - 1) }}
-                </Button>
-              </div>
-            </template>
-          </div>
-        </Transition>
-      </div>
-      <div
-        v-for="page in pageLines"
-        :key="page.artifactId"
-        role="status"
-        :data-testid="page.timedOut ? 'artifact-check-timed-out' : 'artifact-check-clean'"
-        :class="[NOTE, ROW, page.timedOut
-          ? 'border-[color-mix(in_srgb,var(--d-warning-fill)_28%,transparent)] bg-[color-mix(in_srgb,var(--d-warning-fill)_7%,var(--d-bg))] text-(--d-muted)'
-          : 'border-[color-mix(in_srgb,var(--d-success-fill)_22%,transparent)] bg-[color-mix(in_srgb,var(--d-success-fill)_6%,var(--d-bg))] text-(--d-muted)', arriving && 'd-row-arrive']"
-      >
-        <Clock
-          v-if="page.timedOut"
-          aria-hidden="true"
-          class="size-3.5 flex-none text-(--d-warning-text)"
-        />
-        <Check
-          v-else
-          aria-hidden="true"
-          :class="['size-3.5 flex-none text-(--d-success-text)', arriving && 'd-scale-in']"
-        />
-        <span
-          v-if="page.timedOut"
-          class="min-w-0 flex-1"
-        >{{ t('artifacts.check.timedOut', { title: visibleText(page.title) }) }} <span class="whitespace-nowrap text-(--d-faint-text)">{{ t('artifacts.check.round', { round: note.round, rounds: note.rounds }) }}</span></span>
-        <span
-          v-else
-          class="min-w-0 flex-1"
-        >{{ t('artifacts.check.clean', { title: visibleText(page.title) }) }}</span>
-      </div>
-    </template>
+      </template>
+    </div>
   </div>
 </template>

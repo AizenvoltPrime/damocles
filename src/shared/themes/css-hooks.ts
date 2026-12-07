@@ -18,7 +18,7 @@ const AVATAR_HOOKS: readonly CssHook[] = [
 ];
 
 // Must match CSS_REGIONS in schema.ts (css-hooks.test.ts).
-export type CssHookRegion = 'transcript' | 'sidebar' | 'titlebar' | 'editorChrome' | 'terminalChrome' | 'composerStatus';
+export type CssHookRegion = 'transcript' | 'sidebar' | 'titlebar' | 'editorChrome' | 'terminalChrome' | 'composerStatus' | 'chatChrome';
 
 // ComposerStatusStrip.vue's context ring bands, from the auto-compact trigger (contextWarningBands).
 export const CONTEXT_BANDS = ['ok', 'warning', 'soft', 'critical'] as const;
@@ -38,6 +38,29 @@ export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
       values: ['header', 'tile', 'summary', 'body'],
       meaning: 'Inside a tool card: `header` (the card\'s top row), `tile` (the icon tile in it), `summary` (the call\'s one-line argument in it) and `body` (what the card shows below its header; a card with nothing there has none, and a folded detail still counts). Agent and team cards have `header` and `tile`.',
     },
+    { selector: '[data-thinking]', values: ['streaming', 'done'], meaning: 'On every thinking block: `streaming` while the model thinks, else `done`.' },
+    {
+      selector: '[data-thinking-part]',
+      values: ['header', 'text'],
+      meaning: 'Inside a thinking block: `header` (its top row: the Thinking or Thought button with its seconds and arrow, and the effort badge) and `text` (the thought itself, shown while the block is open).',
+    },
+    {
+      selector: '[data-effort]',
+      values: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      meaning: 'On an effort badge, in a thinking block\'s header or above a reply\'s text: the thinking level the reply ran at.',
+    },
+    {
+      selector: '[data-block]',
+      values: ['user', 'reply', 'compaction', 'notice', 'design-result', 'artifact-check', 'artifact-access', 'background', 'empty'],
+      meaning: 'On every other block of the transcript: `user` (your message\'s bubble, also pinned above the transcript), `reply` (a block of the reply\'s text, with its effort badge), `compaction` (the compaction marker: its divider and its card), `notice` (a notice card, named by `[data-notice]`), `design-result` (a design\'s result card), `artifact-check` (the check of the run\'s artifact pages), `artifact-access` (the line that records your answer to a page\'s access request), `background` (a background task result\'s label) and `empty` (the empty chat\'s welcome).',
+    },
+    { selector: '[data-reply]', values: ['streaming', 'done'], meaning: 'On a `reply` block: `streaming` while the model writes it, else `done`.' },
+    {
+      selector: '[data-notice]',
+      values: ['cache-miss', 'compaction-aborted', 'thinking-dropped', 'cache-warming', 'forge-refused', 'error', 'auth-failure', 'refusal', 'design-brief'],
+      meaning: 'On a `notice` block: `cache-miss` (the prompt cache missed), `compaction-aborted` (a compaction stopped before it finished), `thinking-dropped` (the provider dropped thinking blocks), `cache-warming` (a call kept the prompt cache alive), `forge-refused` (a git or forge tool was refused an account, under its tool card), `error` (a run\'s error), `auth-failure` (a call failed on an account\'s credential), `refusal` (the model declined to answer) and `design-brief` (a request the main chat relayed to a design chat).',
+    },
+    { selector: '[data-notice-tone]', values: ['info', 'warning', 'danger', 'design'], meaning: 'On a `notice` block: the tone its border and icon take.' },
   ],
   sidebar: [
     { selector: '[data-project-row]', values: [], meaning: 'On each project row of the Projects section.' },
@@ -59,15 +82,30 @@ export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
   ],
   terminalChrome: [
     { selector: '[data-terminal-row]', values: [], meaning: 'On each row of the terminal list.' },
-    { selector: '[data-active]', values: [], meaning: 'On the active terminal\'s row.' },
-    { selector: '[data-status]', values: ['starting', 'running', 'exited', 'reconnecting', 'notResponding'], meaning: 'On a terminal row: the terminal\'s state.' },
+    { selector: '[data-terminal-tab]', values: [], meaning: 'On the terminal header\'s tab, shown while the panel holds one terminal.' },
+    { selector: '[data-active]', values: [], meaning: 'On the active terminal\'s row, and on the header\'s tab.' },
+    { selector: '[data-status]', values: ['starting', 'running', 'exited', 'reconnecting', 'notResponding'], meaning: 'On a terminal row and the header\'s tab: the terminal\'s state.' },
+    { selector: '[data-part]', values: ['title', 'summary'], meaning: 'In the terminal header: `title` (the Terminal heading) and `summary` (the active terminal\'s name and the terminal count, shown in place of the tab while the panel holds several).' },
   ],
   composerStatus: [
     {
       selector: '[data-part]',
-      values: ['context', 'tokens', 'cache', 'turns', 'cost', 'log'],
-      meaning: '`context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat\'s cost) and `log` (the button that opens the chat\'s log).',
+      values: ['context', 'tokens', 'cache', 'turns', 'cost', 'log', 'indicator', 'activity', 'interrupt', 'elapsed'],
+      meaning: 'In the strip: `context` (the context ring and its count, a button that opens the context menu), `tokens` (the tokens sent and received), `cache` (the cache hit rate, shown once there is one and the strip is wide enough), `turns` (the turn count, after the first turn), `cost` (the chat\'s cost) and `log` (the button that opens the chat\'s log). In the run status row: `indicator` (the spinner, or the dot while the run waits for you), `activity` (what the run is doing: its phrase or running tool with any hook, the wait for your answer, or a stop\'s wind-down), `interrupt` (the Esc to interrupt hint) and `elapsed` (the run\'s time).',
     },
     { selector: '[data-context-band]', values: [...CONTEXT_BANDS], meaning: 'On the `context` part: `ok`, then `warning`, `soft` and `critical` as the context fills toward the auto-compact point.' },
+    {
+      selector: '[data-run-status]',
+      values: ['working', 'waiting', 'stopping'],
+      meaning: 'On the run status row above the strip, shown while a run is on: `working`, `waiting` (the run waits for your answer) or `stopping` (a stopped run still winding down).',
+    },
+  ],
+  chatChrome: [
+    {
+      selector: '[data-part]',
+      values: ['title', 'status', 'action', 'mention', 'attach'],
+      meaning: 'In the chat header: `title` (the chat\'s title), `status` (the dot beside it while the chat runs or waits for you) and `action` (each button of the header\'s toolbar). In the message box: `mention` (the @ button) and `attach` (the attach image button).',
+    },
+    { selector: '[data-chat-state]', values: ['idle', 'running', 'waiting'], meaning: 'In the chat header, on the row of the `title` and `status` parts: `waiting` while the chat waits on you, `running` while it runs, else `idle`.' },
   ],
 };

@@ -35,6 +35,7 @@ const summary = computed(() => {
     :aria-label="summary.label"
     :disabled="disabled"
     data-testid="chat-header-mcp"
+    data-part="action"
     @click="$emit('click')"
   >
     <IconMcp

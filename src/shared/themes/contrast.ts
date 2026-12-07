@@ -1,5 +1,8 @@
 import { colorMix, over, parseHex, toLinear, TRANSPARENT, type Rgba } from './color';
-import { fillToken, onToken, safetyOnToken, safetyToken, SEED_TONES, STATUS_TOKENS, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName } from './tokens';
+import {
+  DANGER_PRESS_TOKEN, fillToken, onToken, PANE_SOURCES, RUN_TOKENS, safetyOnToken, safetyToken, SEED_TONES, STATUS_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette,
+  type TokenName,
+} from './tokens';
 
 export { colorMix, over, TRANSPARENT, type Rgba } from './color';
 
@@ -82,16 +85,29 @@ const layered = (layer: TokenName, over: TokenName, alpha?: number): Backdrop =>
 const each = (rule: ContrastRule, fgs: readonly TokenName[], bgs: readonly Backdrop[], min = AA): ContrastPair[] =>
   fgs.flatMap((fg) => bgs.map((bg) => ({ rule, fg, bg, min })));
 
+const ansiOf = (kind: LookKind): TokenName[] => Array.from({ length: 16 }, (_, i): TokenName => `--d-ansi-${i}`).filter((token) => token !== BACKGROUND_ANSI[kind]);
+
 /** Every contrast requirement of a palette of `kind`, the rules palette-contrast.test.ts holds the built-in looks to. */
 export function contrastPairs(kind: LookKind): readonly ContrastPair[] {
-  const ansi = Array.from({ length: 16 }, (_, i): TokenName => `--d-ansi-${i}`).filter((token) => token !== BACKGROUND_ANSI[kind]);
+  return [...surfacePairs(kind), ...panePairs(ansiOf(kind))];
+}
+
+// Every pair but the panes' and headers'.
+function surfacePairs(kind: LookKind): ContrastPair[] {
+  const ansi = ansiOf(kind);
   return [
     ...each('text', [...TEXT_TOKENS, ...SYNTAX_TOKENS], SURFACES.map(opaque)),
     // The composer's status strip has no surface of its own: it sits on the chat pane's background, and its label color is
     // also the text of the Compass and background-task pills, which paint --d-hover.
     ...each('text', Object.keys(STATUS_TOKENS) as TokenName[], [opaque('--d-bg')]),
     ...each('hover-text', ['--d-status-text'], [opaque('--d-hover')]),
+    // The run status row and thinking blocks sit on the chat pane's background too; a thinking block's button paints --d-hover
+    // under its label and time.
+    ...each('text', [...Object.keys(RUN_TOKENS), ...Object.keys(THINKING_TOKENS)] as TokenName[], [opaque('--d-bg')]),
+    ...each('hover-text', ['--d-thinking-label', '--d-thinking-time'], [opaque('--d-hover')]),
     ...TONES.flatMap((tone) => each('on-fill', [onToken(tone)], [opaque(fillToken(tone))])),
+    // the trusted window close button's label, pressed
+    ...each('on-fill', [onToken('danger')], [opaque(DANGER_PRESS_TOKEN)]),
     ...TONES.flatMap((tone) => each('tint-text', [toneTextToken(tone)], TINTED_SURFACES.map((surface) => layered(fillToken(tone), surface, MAX_TINT)))),
     ...Object.entries(TINTED_ROWS).flatMap(([row, texts]) => each('row-text', texts, TINTED_SURFACES.map((surface) => layered(row as TokenName, surface)))),
     ...each('hover-text', HOVER_TEXT, [opaque('--d-hover')]),
@@ -105,6 +121,30 @@ export function contrastPairs(kind: LookKind): readonly ContrastPair[] {
     ...TONES.flatMap((tone) => each('fill', [fillToken(tone)], [opaque('--d-bg'), opaque('--d-panel')], NON_TEXT)),
   ];
 }
+
+// What each pane and header draws on its own color. ANSI shows in an editor tab too, and the title bar's color is the trusted
+// host chip's and window controls' backdrop.
+function panePairs(ansi: readonly TokenName[]): ContrastPair[] {
+  const text: readonly TokenName[] = [...TEXT_TOKENS, '--d-faint-text'];
+  const own: Readonly<Partial<Record<TokenName, readonly TokenName[]>>> = {
+    '--d-pane-chat': [...Object.keys(STATUS_TOKENS), ...Object.keys(RUN_TOKENS), ...Object.keys(THINKING_TOKENS)] as TokenName[],
+    '--d-pane-editor': SYNTAX_TOKENS,
+    '--d-pane-titlebar': [toneTextToken('warning')],
+  };
+  const terminal: ReadonlySet<TokenName> = new Set(['--d-pane-terminal', '--d-pane-editor']);
+  return (Object.keys(PANE_SOURCES) as TokenName[]).flatMap((pane) => [
+    ...each('text', [...text, ...(own[pane] ?? [])], [opaque(pane)]),
+    ...(terminal.has(pane) ? each('ansi', ansi, [opaque(pane)]) : []),
+    ...TONES.flatMap((tone) => each('tint-text', [toneTextToken(tone)], [layered(fillToken(tone), pane, MAX_TINT)])),
+    ...Object.entries(TINTED_ROWS).flatMap(([row, texts]) => each('row-text', texts, [layered(row as TokenName, pane)])),
+    ...(pane === '--d-pane-chat' ? each('design-strip', ROW_TEXT, [layered(fillToken('design'), pane, DESIGN_STRIP_TINT)]) : []),
+    // the trusted window controls' minimize and maximize, pressed under the pointer, paint --d-border2 over the title bar
+    ...(pane === '--d-pane-titlebar' ? each('hover-text', ['--d-text'], [layered('--d-border2', pane)]) : []),
+  ]);
+}
+
+// What a pair checks, whatever rule names it.
+const pairKey = (pair: ContrastPair): string => `${pair.fg} on ${backdropLabel(pair.bg)} at ${pair.min}`;
 
 /** The tokens a backdrop reads, the layer before what it lies over. */
 export const backdropTokens = (bg: Backdrop): readonly TokenName[] => ('token' in bg ? [bg.token] : [bg.layer, bg.over]);
@@ -133,7 +173,22 @@ export function checkPalette(palette: ThemePalette, kind: LookKind): ContrastIss
     unreadable.add(token);
     return undefined;
   };
-  const issues = contrastPairs(kind).flatMap((pair): ContrastIssue[] => {
+  // A pane or header showing its surface's color is checked as that surface, so one failure is reported once, on the surface:
+  // a pair a surface already holds is skipped, and each other pair is checked there once for all the panes that share it.
+  const all = contrastPairs(kind);
+  const ground = (pair: ContrastPair): TokenName => ('token' in pair.bg ? pair.bg.token : pair.bg.over);
+  const sourceOf = (token: TokenName): TokenName | undefined => (Object.hasOwn(PANE_SOURCES, token) ? PANE_SOURCES[token as keyof typeof PANE_SOURCES] : undefined);
+  const seen = new Set(all.filter((pair) => sourceOf(ground(pair)) === undefined).map(pairKey));
+  const pairs = all.flatMap((pair): ContrastPair[] => {
+    const pane = ground(pair);
+    const source = sourceOf(pane);
+    if (source === undefined || palette[pane] === undefined || palette[pane] !== palette[source]?.slice(0, 7)) return [pair];
+    const shown: ContrastPair = { ...pair, bg: 'token' in pair.bg ? { token: source } : { ...pair.bg, over: source } };
+    if (seen.has(pairKey(shown))) return [];
+    seen.add(pairKey(shown));
+    return [shown];
+  });
+  const issues = pairs.flatMap((pair): ContrastIssue[] => {
     const fg = color(pair.fg, true);
     const bg = backdropColor(pair.bg, color);
     if (!fg || !bg) return [];

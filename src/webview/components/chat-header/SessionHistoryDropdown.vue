@@ -47,6 +47,7 @@ function onSelect(sessionId: string): void {
       :title="t('chatHeader.history')"
       :aria-label="t('chatHeader.history')"
       data-testid="chat-header-history"
+      data-part="action"
     >
       <History
         class="size-3.75"

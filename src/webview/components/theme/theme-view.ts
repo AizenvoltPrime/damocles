@@ -19,12 +19,15 @@ export interface MiniNode {
 
 // The miniature's own properties and the palette token each one takes.
 const VARS: ReadonlyArray<readonly [string, TokenName]> = [
-  ['bg', '--d-bg'], ['panel', '--d-panel'], ['card', '--d-card'], ['hover', '--d-hover'], ['border', '--d-border'],
+  ['card', '--d-card'], ['hover', '--d-hover'], ['border', '--d-border'],
   ['text', '--d-text'], ['muted', '--d-muted'], ['faint', '--d-faint'], ['accent', '--d-accent-fill'], ['on-accent', '--d-on-accent'],
   ['success', '--d-success-fill'], ['warning', '--d-warning-fill'], ['danger', '--d-danger-fill'], ['info', '--d-info-fill'],
   ['code', '--d-code'], ['input', '--d-input'],
   ['kw', '--s-kw'], ['str', '--s-str'], ['num', '--s-num'], ['com', '--s-com'], ['fn', '--s-fn'], ['type', '--s-type'],
   ['a1', '--d-ansi-1'], ['a2', '--d-ansi-2'], ['a3', '--d-ansi-3'], ['a4', '--d-ansi-4'],
+  ['titlebar', '--d-pane-titlebar'], ['sidebar', '--d-pane-sidebar'], ['chat', '--d-pane-chat'], ['editor', '--d-pane-editor'],
+  ['terminal', '--d-pane-terminal'], ['chat-header', '--d-pane-chat-header'], ['editor-header', '--d-pane-editor-header'],
+  ['terminal-header', '--d-pane-terminal-header'],
 ];
 // a derived palette's colors are lowercase
 const HEX = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/;
@@ -68,11 +71,13 @@ export function shownKinds(theme: ThemeFile, mode: MiniatureMode): LookKind[] {
 
 // Fill classes: Tailwind utilities reading the miniature's own properties, so the page's tokens never reach it.
 const FILL: Readonly<Record<string, string>> = {
-  bg: 'fill-(--m-bg)', panel: 'fill-(--m-panel)', card: 'fill-(--m-card)', hover: 'fill-(--m-hover)', text: 'fill-(--m-text)',
+  card: 'fill-(--m-card)', hover: 'fill-(--m-hover)', text: 'fill-(--m-text)',
   muted: 'fill-(--m-muted)', faint: 'fill-(--m-faint)', accent: 'fill-(--m-accent)', success: 'fill-(--m-success)',
   warning: 'fill-(--m-warning)', code: 'fill-(--m-code)', input: 'fill-(--m-input)', kw: 'fill-(--m-kw)', str: 'fill-(--m-str)',
   num: 'fill-(--m-num)', com: 'fill-(--m-com)', fn: 'fill-(--m-fn)', type: 'fill-(--m-type)', a1: 'fill-(--m-a1)',
-  a2: 'fill-(--m-a2)', a3: 'fill-(--m-a3)', a4: 'fill-(--m-a4)',
+  a2: 'fill-(--m-a2)', a3: 'fill-(--m-a3)', a4: 'fill-(--m-a4)', titlebar: 'fill-(--m-titlebar)', sidebar: 'fill-(--m-sidebar)',
+  chat: 'fill-(--m-chat)', editor: 'fill-(--m-editor)', terminal: 'fill-(--m-terminal)', 'chat-header': 'fill-(--m-chat-header)',
+  'editor-header': 'fill-(--m-editor-header)', 'terminal-header': 'fill-(--m-terminal-header)',
 };
 const STROKE = 'fill-none stroke-(--m-border)';
 // The theme's mono stack, set on each window group as --m-mono; its UI stack is the group's own font-family.
@@ -159,11 +164,14 @@ export function miniChatColumn(chatColumn: ThemeStyle['chatColumn']): number {
 const scaledFrom = (scale: number, y: number, children: readonly MiniNode[]): MiniNode =>
   node('g', { transform: `matrix(${scale} 0 0 ${scale} ${CHAT_CENTER * (1 - scale)} ${y * (1 - scale)})` }, children);
 
-// Each panel's rectangle in the window, x y width height, and the fill it paints.
+// Each panel's rectangle in the window, x y width height; it paints its pane token (FILL[panel]).
 const MINI_PANES: Readonly<Record<Panel, readonly [number, number, number, number]>> = {
   titlebar: [0, 0, 320, 12], sidebar: [0, 12, 64, 188], chat: [64, 12, 144, 188], editor: [208, 12, 112, 112], terminal: [208, 124, 112, 76],
 };
-const PANE_FILL: Readonly<Record<Panel, string>> = { titlebar: 'panel', sidebar: 'panel', chat: 'bg', editor: 'code', terminal: 'bg' };
+// The header strip at the top of a panel that has one, x y width height; it paints its header token (FILL[`${panel}-header`]).
+const MINI_HEADERS: Readonly<Partial<Record<Panel, readonly [number, number, number, number]>>> = {
+  chat: [64, 12, 144, 10], editor: [208, 12, 112, 10], terminal: [208, 124, 112, 10],
+};
 // The miniature draws a 1280 px window 320 units wide, so a blur's px are a quarter of its units.
 const MINI_SCALE = 320 / 1280;
 const ASPECT: Readonly<Record<Fit, string>> = { fill: 'xMidYMid slice', fit: 'xMidYMid meet', center: 'xMidYMid meet', tile: 'xMidYMid slice' };
@@ -249,13 +257,20 @@ export function windowNodes(radius: number, column: number = CHAT_DEFAULT, wall?
   const pane = (panel: Panel): MiniNode => {
     const [x, y, width, height] = MINI_PANES[panel];
     const dim = wall?.dims[panel];
-    return rect(x, y, width, height, FILL[PANE_FILL[panel]]!, dim === undefined ? {} : { 'fill-opacity': dim });
+    return rect(x, y, width, height, FILL[panel]!, dim === undefined ? {} : { 'fill-opacity': dim });
+  };
+  // a header is see-through while its panel shows a wallpaper, as wallpaperTokens makes it in the window
+  const header = (panel: Panel): MiniNode[] => {
+    const box = MINI_HEADERS[panel];
+    if (!box || wall?.dims[panel] !== undefined) return [];
+    return [rect(box[0], box[1], box[2], box[3], FILL[`${panel}-header`]!)];
   };
   // bubbles, cards, code blocks and the composer let the wallpaper through at the look's surface opacity
   const surface = wall && wall.surface < 1 ? { 'fill-opacity': wall.surface } : {};
   const out: MiniNode[] = [
     ...(wall?.under ?? []),
     pane('titlebar'), pane('sidebar'), pane('chat'), pane('editor'), pane('terminal'),
+    ...header('chat'), line(64, 22, 208, 22, 0.5),
     // title bar
     line(0, 12, 320, 12, 0.6),
     rect(4, 3, 6, 6, FILL['accent']!, { rx: r(1.6) }),
@@ -316,9 +331,11 @@ export function windowNodes(radius: number, column: number = CHAT_DEFAULT, wall?
     node('path', { d: 'M189.5 186.5h4m-1.6-1.6 1.6 1.6-1.6 1.6', class: 'fill-none stroke-(--m-on-accent)', 'stroke-width': 0.7 }),
   ];
   out.push(
-    node('g', { 'data-chat-column': Math.round(column * 100) / 100 }, [scaledFrom(scale, 20, messages), scaledFrom(scale, 194, composer)]),
+    // the stack starts below the chat header, which is as tall as the editor's and the terminal's
+    node('g', { 'data-chat-column': Math.round(column * 100) / 100 }, [scaledFrom(scale, 23, [node('g', { transform: 'translate(0 3)' }, messages)]), scaledFrom(scale, 194, composer)]),
     // editor
-    rect(208, 12, 112, 10, FILL['panel']!), rect(208, 12, 38, 10, FILL['code']!),
+    // the active tab, which joins its pane (--surface-editor)
+    ...header('editor'), rect(208, 12, 38, 10, FILL['editor']!, surface),
     line(208, 22, 320, 22, 0.5), line(208, 12, 208, 200, 0.6),
     rect(208, 12, 38, 0.8, FILL['accent']!),
     bar(213, 16.2, 20, 2, 'text'), bar(251, 16.2, 18, 2, 'muted'),
@@ -331,6 +348,7 @@ export function windowNodes(radius: number, column: number = CHAT_DEFAULT, wall?
   });
   out.push(
     // terminal
+    ...header('terminal'), line(208, 134, 320, 134, 0.5),
     line(208, 124, 320, 124, 0.6),
     bar(213, 129, 22, 1.8, 'faint'), label(213, 131.4, 3.4, 'faint', 'TERMINAL', { 'letter-spacing': 0.3, 'font-weight': 600 }),
   );

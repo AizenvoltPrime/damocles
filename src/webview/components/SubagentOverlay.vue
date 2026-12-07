@@ -345,6 +345,7 @@ function userMessageText(message: ChatMessage): string {
           </div>
           <TranscriptNotice
             v-else-if="message.role === 'error'"
+            kind="error"
             tone="danger"
             :icon="CircleAlert"
             :title="t('common.error')"

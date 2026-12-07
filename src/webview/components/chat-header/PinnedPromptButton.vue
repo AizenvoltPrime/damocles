@@ -24,6 +24,7 @@ const preview = computed(() => {
         class="d-tool-btn relative w-7.5 px-0"
         :aria-label="t('userMessage.showPinnedAria')"
         data-testid="chat-header-pinned"
+        data-part="action"
         @click="emit('restore')"
       >
         <Pin

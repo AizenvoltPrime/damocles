@@ -19,7 +19,8 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useStreamingStore } from '@/stores/useStreamingStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
-import { VSCODE_HOST_CAPABILITIES } from '@shared/types/messages';
+import { VSCODE_HOST_CAPABILITIES, type WorktreeStateData } from '@shared/types/messages';
+import ChatHeader from '@/components/chat-header/ChatHeader.vue';
 import { installVisibilityObserver } from './visibility-observer';
 import type { ChatMessage, ToolCall } from '@shared/types/session';
 import { installPreview } from '@/components/theme/__tests__/install-preview';
@@ -87,22 +88,35 @@ function item(type: VirtualItem['type'], extra: Partial<VirtualItem> = {}): Virt
 // `inside`: an element a theme styles as a whole, which must be a strict descendant of the root, since @scope rules reach
 // only the root's descendants.
 const ROWS: readonly { readonly name: string; readonly item: VirtualItem; readonly root: string; readonly inside?: string }[] = [
-  { name: 'user bubble', item: item('user-message', { message: { id: 'u1', role: 'user', content: 'hi', timestamp: 1 } }), root: '[data-theme-scope]', inside: '.bubble-fade-transitions' },
-  { name: 'markdown block', item: item('text-block', { text: '**done**' }), root: ':scope > [data-theme-scope]' },
-  { name: 'streaming markdown', item: item('streaming-text', { text: 'typing' }), root: ':scope > [data-theme-scope]' },
-  { name: 'thinking block', item: item('thinking-block', { message: { ...MESSAGE, thinking: 'hmm', thinkingDuration: 2 } }), root: ':scope > [data-theme-scope]' },
+  { name: 'user bubble', item: item('user-message', { message: { id: 'u1', role: 'user', content: 'hi', timestamp: 1 } }), root: '[data-theme-scope]', inside: '[data-block="user"]' },
+  { name: 'markdown block', item: item('text-block', { text: '**done**' }), root: ':scope > [data-theme-scope]', inside: '[data-block="reply"]' },
+  { name: 'streaming markdown', item: item('streaming-text', { text: 'typing' }), root: ':scope > [data-theme-scope]', inside: '[data-block="reply"]' },
+  { name: 'thinking block', item: item('thinking-block', { message: { ...MESSAGE, thinking: 'hmm', thinkingDuration: 2 } }), root: ':scope > [data-theme-scope]', inside: '[data-thinking]' },
   { name: 'tool card', item: item('tool-call', { toolCall: call('Bash', { command: 'ls' }) }), root: '[data-theme-scope]', inside: '[data-tool-card]' },
-  { name: 'compaction marker', item: item('compact-marker', { marker: { id: 'm1', timestamp: 1, trigger: 'manual', preTokens: 100 } }), root: ':scope > [data-theme-scope]' },
-  { name: 'cache miss notice', item: item('cache-miss-notice', { notice: { id: 'n1', missedTokens: 10, missedCost: 0.1, idleMs: 400_000, modelChanged: false, timestamp: 1 } }), root: ':scope > [data-theme-scope]' },
-  { name: 'compaction aborted notice', item: item('compaction-aborted-notice', { compactionAborted: { id: 'n2', trigger: 'threshold', willRetry: true, timestamp: 1 } }), root: ':scope > [data-theme-scope]' },
-  { name: 'thinking dropped notice', item: item('thinking-dropped-notice', { thinkingDropped: { id: 'n3', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 1 } }), root: ':scope > [data-theme-scope]' },
-  { name: 'cache warming notice', item: item('cache-warming-notice', { cacheWarming: { id: 'n4', cost: 0.002, timestamp: 1, afterMessageId: null } }), root: ':scope > [data-theme-scope]' },
-  { name: 'error notice', item: item('error-message', { message: { ...MESSAGE, role: 'error', content: 'broke' } }), root: ':scope > [data-theme-scope]' },
-  { name: 'refusal notice', item: item('refusal-message', { message: { ...MESSAGE, role: 'refusal', refusalExplanation: 'no' } }), root: ':scope > [data-theme-scope]' },
-  { name: 'background label', item: item('background-label', { text: 'Task result' }), root: ':scope > [data-theme-scope]' },
+  { name: 'compaction marker', item: item('compact-marker', { marker: { id: 'm1', timestamp: 1, trigger: 'manual', preTokens: 100 } }), root: ':scope > [data-theme-scope]', inside: '[data-block="compaction"]' },
+  { name: 'cache miss notice', item: item('cache-miss-notice', { notice: { id: 'n1', missedTokens: 10, missedCost: 0.1, idleMs: 400_000, modelChanged: false, timestamp: 1 } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'compaction aborted notice', item: item('compaction-aborted-notice', { compactionAborted: { id: 'n2', trigger: 'threshold', willRetry: true, timestamp: 1 } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'thinking dropped notice', item: item('thinking-dropped-notice', { thinkingDropped: { id: 'n3', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 1 } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'cache warming notice', item: item('cache-warming-notice', { cacheWarming: { id: 'n4', cost: 0.002, timestamp: 1, afterMessageId: null } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'error notice', item: item('error-message', { message: { ...MESSAGE, role: 'error', content: 'broke' } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'auth failure notice', item: item('error-message', { message: { ...MESSAGE, role: 'error', content: '401', authFailure: { account: 'deepseek', reason: 'rejected' } } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'refusal notice', item: item('refusal-message', { message: { ...MESSAGE, role: 'refusal', refusalExplanation: 'no' } }), root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]' },
+  { name: 'background label', item: item('background-label', { text: 'Task result' }), root: ':scope > [data-theme-scope]', inside: '[data-block="background"]' },
   {
-    name: 'design result card', root: ':scope > [data-theme-scope]', inside: '[data-testid="design-result-card"]',
+    name: 'design result card', root: ':scope > [data-theme-scope]', inside: '[data-block="design-result"]',
     item: item('design-result', { designCard: { kind: 'result', entryId: 'e1', afterMessageId: 'a1', afterTimestamp: 1, live: false, result: { designId: 'contacts-1a2b3c4d', version: 1, folder: '/designs/contacts-1a2b3c4d', title: 'Contacts', screens: ['S1'], decisions: [], check: { errors: 0, warnings: [] }, journeys: [], previousVersion: null, changes: [] } } }),
+  },
+  {
+    name: 'design brief note', root: ':scope > [data-theme-scope]', inside: '[data-block="notice"]',
+    item: item('design-brief', { designCard: { kind: 'brief', entryId: 'e2', afterMessageId: 'a1', afterTimestamp: 1, live: false, brief: { briefId: 'b1', text: 'Design the contacts page', reopened: false } } }),
+  },
+  {
+    name: 'artifact check', root: ':scope > [data-theme-scope]', inside: '[data-block="artifact-check"]',
+    item: item('artifact-check', { message: { ...MESSAGE, artifactCheck: { round: 1, rounds: 2, pages: [{ artifactId: 'chat-1.page', title: 'Page', errors: [], violations: [] }] } } }),
+  },
+  {
+    name: 'artifact access note', root: ':scope > [data-theme-scope]', inside: '[data-block="artifact-access"]',
+    item: item('artifact-access', { message: { ...MESSAGE, artifactAccess: { artifactId: 'chat-1.page', title: 'Page', access: { kind: 'model' }, allowed: true } } }),
   },
 ];
 
@@ -258,6 +272,7 @@ describe('the chat page', () => {
     }
     expect(document.querySelector('[role="dialog"][data-trusted]')).not.toBeNull();
     expect(document.querySelector('[data-testid="empty-state"]')?.getAttribute('data-theme-scope')).toBe('transcript');
+    expect(document.querySelector('[data-testid="empty-state"] [data-block="empty"]')).not.toBeNull();
     expect(crossings(document)).toEqual([]);
   });
 
@@ -602,19 +617,110 @@ describe('the dock', () => {
     expect(ownShadows.map((element) => element.outerHTML.slice(0, 120))).toEqual([]);
   });
 
-  // Theme CSS can grow only what is inside a scope root, so the strip's box, sized by its own class, keeps the dock's height.
-  it('holds the status strip\'s scope root in an unscoped clip box that is an item of the dock\'s column', async () => {
-    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
+  // Theme CSS can grow only what is inside a scope root, so each box, sized by its own class, keeps the dock's height.
+  it('holds the run status row\'s and the status strip\'s scope roots in unscoped clip boxes that are items of the dock\'s column', async () => {
+    // a real Transition, whose stub element would sit between the row's box and the column
+    mounted.push(mount(App, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body }));
+    useUIStore().setProcessing(true);
     await flushPromises();
     const roots = [...document.querySelectorAll<HTMLElement>('[data-theme-scope~="composerStatus"]')];
-    expect(roots).toHaveLength(1);
-    const box = roots[0]!.parentElement!;
-    expect(box.dataset.testid).toBe('composer-status-box');
-    expect([...box.classList]).toEqual(expect.arrayContaining(['status-box', 'overflow-clip']));
-    expect(box.closest('[data-theme-scope]')).toBeNull();
-    const column = box.parentElement!;
-    expect(column.closest('[data-testid="chat-dock"]')).not.toBeNull();
-    expect([...column.classList]).toEqual(expect.arrayContaining(['flex-col', 'gap-2']));
+    expect(roots.map((root) => root.parentElement!.dataset.testid)).toEqual(['run-status-box', 'composer-status-box']);
+    for (const [root, sizing] of roots.map((root, index) => [root, ['run-status-box', 'status-box'][index]!] as const)) {
+      const box = root.parentElement!;
+      expect([...box.classList]).toEqual(expect.arrayContaining([sizing, 'overflow-clip']));
+      expect(box.closest('[data-theme-scope]')).toBeNull();
+      const column = box.parentElement!;
+      expect(column.closest('[data-testid="chat-dock"]')).not.toBeNull();
+      expect([...column.classList]).toEqual(expect.arrayContaining(['flex-col', 'gap-2']));
+    }
+  });
+
+  // The message box grows with its text and its toolbar row wraps, so only a control of a fixed size is a root, alone in a box of
+  // that size; what states safety or runs the chat (the mode control, YOLO, the refused notice and its host badge, the IDE
+  // context, model and send or stop controls) sits outside every root.
+  it('holds the chat header\'s and each message box button\'s chatChrome root in an unscoped box of a fixed size, and keeps the safety and run controls outside every root', async () => {
+    chatHost.value = { name: 'prod-1', computer: 'ALEXIOS-PC' };
+    useSettingsStore().setHostCapabilities({ ...VSCODE_HOST_CAPABILITIES, voice: true, ideContext: true });
+    mounted.push(mount(App, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body }));
+    await flushPromises();
+    useSettingsStore().setDangerouslySkipPermissions(true);
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'permissionModeRefused', mode: 'dangerouslySkipPermissions', reason: 'remote-host' } }));
+    await flushPromises();
+
+    const roots = [...document.querySelectorAll<HTMLElement>('[data-theme-scope~="chatChrome"]')];
+    expect(roots.map((root) => root.parentElement!.dataset.testid)).toEqual(['chat-header-box', 'composer-mention-box', 'composer-attach-box']);
+    for (const root of roots) expect(root.parentElement!.closest('[data-theme-scope]'), root.parentElement!.dataset.testid).toBeNull();
+    // the header's box is as tall as the header, whose height is fixed
+    const headerBox = byTestId('chat-header-box');
+    expect([...headerBox.classList]).toEqual(expect.arrayContaining(['header-box', 'h-full', 'overflow-clip']));
+    // the title row's track is the title's leading, which density scales
+    expect(headerBox.querySelector('[data-theme-scope]')!.classList).toContain('grid-rows-[minmax(0,1fr)_--spacing(5)_auto_minmax(0,1fr)]');
+    expect(byTestId('chat-header-title').classList).toContain('text-13.5/5');
+    expect(headerBox.parentElement!.dataset.testid).toBe('chat-header');
+    expect(headerBox.parentElement!.classList).toContain('h-11.5');
+    // each button's box takes the button's own size
+    for (const name of ['mention', 'attach', 'send']) {
+      const box = byTestId(`composer-${name}-box`);
+      const size = [...byTestId(`composer-${name}`).classList].find((token) => /^size-[\d.]+$/.test(token));
+      expect(size, name).toBeDefined();
+      expect([...box.classList], name).toEqual(expect.arrayContaining(['control-box', 'overflow-clip', 'flex-none', size!]));
+      expect(box.querySelectorAll('button'), name).toHaveLength(1);
+    }
+    for (const testId of ['composer-mode', 'composer-yolo', 'yolo-refused', 'composer-ide', 'composer-model', 'composer-voice', 'composer-send', 'composer']) {
+      expect(byTestId(testId).closest('[data-theme-scope]'), testId).toBeNull();
+    }
+    expect(byTestId('yolo-refused').querySelector('[data-trusted-mark]')).not.toBeNull();
+    expect(crossings(document.body)).toEqual([]);
+  });
+
+  // The worktree chip states worktree isolation (D62), so the whole line under the title is a mark a theme cannot dress up, and
+  // a child of the root itself; chatChrome takes paint properties only, so no themed element beside it moves or narrows it.
+  it('makes the chat header\'s folder, branch and worktree line one safety mark, a child of the chatChrome root', async () => {
+    const FOLDERS = [{ key: 'c:\\w\\app', name: 'app', label: 'app', path: 'C:\\w\\app', branch: 'main' }, { key: 'c:\\w\\api', name: 'api', label: 'api', path: 'C:\\w\\api' }];
+    const places: ReadonlyArray<{ readonly name: string; readonly worktree: WorktreeStateData | null; readonly parts: readonly string[] }> = [
+      { name: 'folder picker and branch', worktree: null, parts: ['workspace-folder-chip', 'chat-header-branch'] },
+      { name: 'live worktree', worktree: { phase: 'ready', place: 'worktree', canHandOff: true, branch: 'damocles/fix', baseBranch: 'main', behind: 2 }, parts: ['workspace-folder-chip', 'chat-header-worktree', 'chat-header-worktree-note'] },
+      { name: 'deleted worktree', worktree: { phase: 'deleted', place: 'worktree', canHandOff: false, projectName: 'app' }, parts: ['chat-header-folder', 'chat-header-worktree'] },
+    ];
+    for (const { name, worktree, parts } of places) {
+      setActivePinia(createPinia());
+      useSettingsStore().setHostCapabilities({ ...VSCODE_HOST_CAPABILITIES, folderPickerInPanel: true });
+      if (worktree?.phase !== 'deleted') useSettingsStore().setWorkspaceFolders(FOLDERS, FOLDERS[0]!.key, FOLDERS[0]!.key);
+      useUIStore().worktree = worktree;
+      const wrapper = mount(ChatHeader, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body });
+      try {
+        await flushPromises();
+
+        const place = byTestId('chat-header-place');
+        expect(place.hasAttribute('data-trusted-mark'), name).toBe(true);
+        expect(place.parentElement!.getAttribute('data-theme-scope'), name).toBe('chatChrome');
+        for (const part of parts) expect(byTestId(part)?.closest('[data-trusted-mark]'), `${name}: ${part}`).toBe(place);
+        expect(place.querySelectorAll('[data-part]'), name).toHaveLength(0);
+        if (worktree?.phase === 'ready') expect([...place.querySelectorAll('button')].map((button) => button.dataset.testid), name).toContain('chat-header-worktree');
+        // the picker's -ms-1 ring overhang lies within the root's ps-1, so the 4px clip margin holds its whole focus ring
+        if (parts.includes('workspace-folder-chip')) {
+          expect(byTestId('workspace-folder-chip').classList, name).toContain('-ms-1');
+          expect(place.parentElement!.classList, name).toContain('ps-1');
+        }
+      } finally {
+        wrapper.unmount();
+        document.body.innerHTML = '';
+      }
+    }
+  });
+
+  // A menu inside the root would sit under its paint clip and within reach of theme CSS.
+  it('opens the chat header\'s menus outside the chatChrome root', async () => {
+    mounted.push(mount(ChatHeader, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body }));
+    await flushPromises();
+    const trigger = byTestId('chat-header-more');
+    expect(trigger.closest('[data-theme-scope~="chatChrome"]')).not.toBeNull();
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushPromises();
+    const menu = byTestId('chat-header-more-menu');
+    expect(menu).not.toBeNull();
+    expect(menu.closest('[data-theme-scope]')).toBeNull();
   });
 });
 

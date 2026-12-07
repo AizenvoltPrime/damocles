@@ -164,7 +164,7 @@ async function openCenter(): Promise<void> {
       </div>
     </div>
     <!-- A trusted root never fades (its opacity is pinned), so the chip swaps at once; a recolor eases its colors in place.
-         Named by its dot ("prod-1 · 38 ms"), so the visible name is not read twice; always on the opaque trusted --d-panel, since it is the host's safety mark. -->
+         Named by its dot ("prod-1 · 38 ms"), so the visible name is not read twice; always on the opaque trusted --d-pane-titlebar, since it is the host's safety mark. -->
     <button
       v-if="host"
       ref="hostChip"
@@ -172,7 +172,7 @@ async function openCenter(): Promise<void> {
       data-testid="title-bar-host"
       data-trusted
       :data-tone="host.color === undefined ? undefined : hostColorDataTone(host.color)"
-      class="title-bar-control mr-1 inline-flex h-7 max-w-52 shrink-0 items-center gap-1.75 rounded-7 bg-(--d-panel) px-2 hover:bg-(--d-hover) aria-expanded:bg-(--d-hover)"
+      class="title-bar-control mr-1 inline-flex h-7 max-w-52 shrink-0 items-center gap-1.75 rounded-7 bg-(--d-pane-titlebar) px-2 hover:bg-(--d-hover) aria-expanded:bg-(--d-hover)"
       :title="hostTitle"
       aria-haspopup="dialog"
       :aria-expanded="hostCardOpen"
@@ -356,7 +356,7 @@ async function openCenter(): Promise<void> {
           :key="badgePops"
           aria-hidden="true"
           data-testid="notification-badge"
-          class="absolute top-0.5 right-0.75 flex h-3.75 min-w-3.75 items-center justify-center rounded-full border-2 border-[rgb(from_var(--d-pane-titlebar)_r_g_b)] bg-(--d-warning-fill) px-0.75 text-[0.5625rem] leading-none font-bold text-(--d-on-warning)"
+          class="absolute top-0.5 right-0.75 flex h-3.75 min-w-3.75 items-center justify-center rounded-full border-2 border-[rgb(from_var(--d-pane-titlebar)_r_g_b/1)] bg-(--d-warning-fill) px-0.75 text-[0.5625rem] leading-none font-bold text-(--d-on-warning)"
           :class="badgePops > 0 ? 'bell-badge-pop' : ''"
         >{{ bellState.unseen > 99 ? '99+' : bellState.unseen }}</span>
       </button>

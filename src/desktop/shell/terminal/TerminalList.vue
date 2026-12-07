@@ -377,14 +377,15 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
               data-testid="terminal-row-icon"
               :data-glyph="terminal.customIcon ?? terminal.icon"
               :data-color="terminal.color ?? undefined"
-              class="terminal-glyph size-3.25"
+              class="terminal-glyph size-3.25 mask-[radial-gradient(circle_at_right_--spacing(0.25)_bottom_--spacing(0.25),transparent_calc(var(--spacing)*0.75+0.09375rem),black_calc(var(--spacing)*0.75+0.125rem))]"
               :style="{ color: terminalGlyph(terminal).color }"
             />
+            <!-- The glyph's mask cuts a hole at the dot's center, its radius plus a 1.5px gap, so the dot reads on any row background. -->
             <span
               v-if="terminal.status !== 'starting' && terminal.status !== 'reconnecting'"
               aria-hidden="true"
               data-testid="terminal-row-status"
-              class="terminal-status-dot absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full"
+              class="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full"
               :class="terminal.status === 'running' ? 'bg-(--d-success-fill)' : terminal.status === 'notResponding' ? 'bg-(--d-warning-fill)' : terminal.exitCode === 0 ? 'bg-(--d-faint)' : 'bg-(--d-danger-fill)'"
             />
           </span>

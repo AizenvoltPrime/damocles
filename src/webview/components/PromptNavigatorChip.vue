@@ -25,6 +25,7 @@ const label = computed(() => t("chatHeader.promptNavigator", { key: shortcut }))
     :title="label"
     :aria-label="`${label}, ${t('chatHeader.promptCount', { n: count }, count)}`"
     data-testid="chat-header-navigator"
+    data-part="action"
     @click="navigatorStore.toggle()"
   >
     <List
