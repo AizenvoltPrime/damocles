@@ -99,19 +99,19 @@ export interface NodeRelease {
 export type PinnedReleases = Record<string, Omit<NodeRelease, 'alpineImage'> & { alpineImage?: string }>;
 
 export const NODE_RELEASES: Record<string, NodeRelease> = {
-  '24.22.3': {
+  '24.23.0': {
     modules: '150',
     napi: '10',
-    alpineImage: 'node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5',
+    alpineImage: 'node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c',
     archives: {
-      'linux-x64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-linux-x64.tar.gz`, sha256: '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2' },
-      'linux-arm64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-linux-arm64.tar.gz`, sha256: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8' },
-      'alpine-x64': { url: `${NODE_UNOFFICIAL}/v24.22.3/node-v24.22.3-linux-x64-musl.tar.gz`, sha256: '2db4f8a40abe5f5b5d119964223fedc9c4c7c5e7c632901ae860af522c7844b2' },
-      'alpine-arm64': { url: `${NODE_UNOFFICIAL}/v24.22.3/node-v24.22.3-linux-arm64-musl.tar.gz`, sha256: '248c96a84f6c8338646b9fd73bf125124678f8fb08db5f23023f462055e0eedc' },
-      'darwin-x64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-darwin-x64.tar.gz`, sha256: '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7' },
-      'darwin-arm64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-darwin-arm64.tar.gz`, sha256: 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd' },
-      'win32-x64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-win-x64.zip`, sha256: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f' },
-      'win32-arm64': { url: `${NODE_DIST}/v24.22.3/node-v24.22.3-win-arm64.zip`, sha256: 'b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14' },
+      'linux-x64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-linux-x64.tar.gz`, sha256: '87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a' },
+      'linux-arm64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-linux-arm64.tar.gz`, sha256: 'bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd' },
+      'alpine-x64': { url: `${NODE_UNOFFICIAL}/v24.23.0/node-v24.23.0-linux-x64-musl.tar.gz`, sha256: 'b666e8f21e391b25e6b88624b3a90aa73aab995a9e045f51c7c06564b12bac18' },
+      'alpine-arm64': { url: `${NODE_UNOFFICIAL}/v24.23.0/node-v24.23.0-linux-arm64-musl.tar.gz`, sha256: 'e2e982c569bf36632c4ea1588512683479820e85e5bb15918ee1817f269f50e5' },
+      'darwin-x64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-darwin-x64.tar.gz`, sha256: 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666' },
+      'darwin-arm64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-darwin-arm64.tar.gz`, sha256: 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6' },
+      'win32-x64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-win-x64.zip`, sha256: '7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772' },
+      'win32-arm64': { url: `${NODE_DIST}/v24.23.0/node-v24.23.0-win-arm64.zip`, sha256: 'aae1d7736df4a9ba8d29aa4e15690b067f3444d19c1988ffddc9edfa7e9fc348' },
     },
   },
 };
