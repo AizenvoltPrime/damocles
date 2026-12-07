@@ -122,8 +122,14 @@ export class FakeSession {
   /** Options for each prompt, index-aligned with `prompts`. */
   readonly promptOptions: Array<FakePromptOptions | undefined> = [];
   /**
-   * Runs right after the before-settle boundary decided to settle the run. pi clears the busy flag a tick later, so a
-   * steer it accepts in that tick stays queued and undelivered (`agent-session.js:1543`, `:1652-1654`, `:757`).
+   * Runs right after `_handlePostAgentRun` found the queues empty (`agent-session.js:1650`). A steer prompted here reads
+   * the busy flag after the before-settle boundary's queue check and before the settle clears it, so it stays queued and
+   * undelivered (`:1543`, `:1654`, `:757`).
+   */
+  atPostRunCheck: (() => void) | null = null;
+  /**
+   * Runs right after the before-settle boundary decided to settle the run. A steer prompted here reads the busy flag
+   * after the settle cleared it (`agent-session.js:757`), so it starts a run of its own.
    */
   atLastQueueCheck: (() => void) | null = null;
   /** An `agent_before_settle` handler, which pi awaits after the run's last turn and before it settles (`agent-session.js:1652-1675`). */
@@ -210,19 +216,35 @@ export class FakeSession {
       this.deferredSettled.push(() => this.prompt(text, options));
       return;
     }
-    // pi awaits its input handlers (`agent-session.js:1774`) before it decides between queueing and a run (`:1747`).
-    if (this.inputHandler) await this.inputHandler(text);
-    else await Promise.resolve();
-    if (this.runActive) {
-      if (!options?.streamingBehavior) throw new Error(BUSY_PROMPT_ERROR);
-      this.accept(text, options);
-      if (options.streamingBehavior === 'followUp') this.queueFollowUp(text, options.images);
-      else this.queueSteer(text, options.images);
-      options.preflightResult?.('queued');
-      return;
-    }
+    // pi reads the busy flag after `_preparePrompt` and again after `_validateModelAndAuth` (`agent-session.js:1747`, `:1760`).
+    await this.preparePrompt(text);
+    if (this.runActive) return this.queuePrompt(text, options);
+    await this.validateModelAndAuth();
+    if (this.runActive) return this.queuePrompt(text, options);
     this.accept(text, options);
     await this.startRun(this.userMessage(text, options?.images), options?.preflightResult);
+  }
+
+  /** `_preparePrompt`, which awaits `_runInputHandlers` (`agent-session.js:1770-1774`). */
+  private async preparePrompt(text: string): Promise<void> {
+    await this.runInputHandlers(text);
+  }
+
+  /** `_runInputHandlers`, which returns at once when no `input` handler is registered (`agent-session.js:1676-1678`). */
+  private async runInputHandlers(text: string): Promise<void> {
+    if (this.inputHandler) await this.inputHandler(text);
+  }
+
+  /** `_validateModelAndAuth`, which awaits nothing for a provider with configured auth (`agent-session.js:1789-1795`). */
+  private async validateModelAndAuth(): Promise<void> {}
+
+  /** `_queuePrompt` (`agent-session.js:1806`). */
+  private queuePrompt(text: string, options: FakePromptOptions | undefined): void {
+    if (!options?.streamingBehavior) throw new Error(BUSY_PROMPT_ERROR);
+    this.accept(text, options);
+    if (options.streamingBehavior === 'followUp') this.queueFollowUp(text, options.images);
+    else this.queueSteer(text, options.images);
+    options.preflightResult?.('queued');
   }
 
   /** `AgentSession.abort`: marks a busy run's abort, aborts the agent, and waits for the run to settle. */
@@ -589,7 +611,7 @@ export class FakeSession {
       this.finishCancelledRetry();
       return false;
     }
-    if (!message) return this.agent.hasQueuedMessages();
+    if (!message) return this.postRunQueueCheck();
     if (isRetryableAssistantError(message as unknown as AssistantMessage) && (await this.prepareRetry(message))) {
       if (this.abortRequested) this.finishCancelledRetry();
       return !this.abortRequested;
@@ -602,7 +624,13 @@ export class FakeSession {
       this.dispatch({ type: 'auto_retry_end', success: false, attempt: this.retryAttempt, finalError: message.errorMessage });
       this.retryAttempt = 0;
     }
-    return this.agent.hasQueuedMessages();
+    return this.postRunQueueCheck();
+  }
+
+  private postRunQueueCheck(): boolean {
+    const queued = this.agent.hasQueuedMessages();
+    if (!queued) this.atPostRunCheck?.();
+    return queued;
   }
 
   /** `_prepareRetry`: the failed call leaves the model's context, and the backoff can be aborted. */

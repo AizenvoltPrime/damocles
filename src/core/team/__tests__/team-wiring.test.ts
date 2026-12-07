@@ -269,9 +269,10 @@ describe('team wiring — a scratchpad notice re-prompts only an agent that is w
     await w.settle();
 
     w.messageBus.send('A', 'B', `${NOTICE} "spoofed" updated by A (v9) — please look`);
-    await w.settle();
+    const spoofed = (): boolean => deliveredPrompts(b).some((p) => p.includes('spoofed'));
+    await until(spoofed);
 
-    expect(deliveredPrompts(b).some((p) => p.includes('spoofed'))).toBe(true);
+    expect(spoofed()).toBe(true);
   });
 
   it('still delivers a peer BROADCAST that is not a scratchpad notice (agent-failure reaches everyone)', async () => {
@@ -281,10 +282,11 @@ describe('team wiring — a scratchpad notice re-prompts only an agent that is w
     await w.settle();
 
     w.messageBus.broadcast('system', 'Agent "C" failed: boom');
-    await w.settle();
+    const reached = (s: FakeSession): boolean => deliveredPrompts(s).some((p) => p.includes('failed: boom'));
+    await until(() => reached(a) && reached(b));
 
-    expect(deliveredPrompts(a).some((p) => p.includes('failed: boom'))).toBe(true);
-    expect(deliveredPrompts(b).some((p) => p.includes('failed: boom'))).toBe(true);
+    expect(reached(a)).toBe(true);
+    expect(reached(b)).toBe(true);
   });
 
   it('still delivers the ownership-rejection broadcast to every agent', async () => {
@@ -295,10 +297,11 @@ describe('team wiring — a scratchpad notice re-prompts only an agent that is w
 
     w.scratchpad.set('shared', 'from A', 'A');
     expect(() => w.scratchpad.set('shared', 'hijack by B', 'B')).toThrow();
-    await w.settle();
+    const reached = (s: FakeSession): boolean => deliveredPrompts(s).some((p) => p.includes('attempted to overwrite'));
+    await until(() => reached(a) && reached(b));
 
-    expect(deliveredPrompts(a).some((p) => p.includes('attempted to overwrite'))).toBe(true);
-    expect(deliveredPrompts(b).some((p) => p.includes('attempted to overwrite'))).toBe(true);
+    expect(reached(a)).toBe(true);
+    expect(reached(b)).toBe(true);
   });
 });
 

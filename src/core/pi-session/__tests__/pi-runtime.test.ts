@@ -22,6 +22,7 @@ import { SUBCALL_USAGE_LEDGER_PATH } from '../../paths';
 import { SUBCALL_THINKING, type StructuredSubCallPurpose } from '../subcall-model';
 import { installPlatform } from '../../platform-host';
 import { createFakeRemoteHost } from '../../../__mocks__/fake-remote-host';
+import { RelayRegistrar } from '../user-models/relay';
 import { dollarBilled, subscriptionProvider } from '../account-billing';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
 import type { HeldAuthEntry } from '../../../shared/remote-user';
@@ -1209,9 +1210,23 @@ describe('subscription plugin migration', () => {
       const getModel = vi.fn((provider: string, id: string) => model(provider, id));
       const internals = runtime as unknown as Record<string, unknown>;
       internals['_modelRuntime'] = { getProviders: () => providers, getModel, settleCredentialWrites: async () => undefined };
-      internals['_builtinProviderIds'] = new Set(['groq', 'mistral']);
-      const valueOf = vi.fn(() => ({ definitions: [], builtinEntries: [], shown: { groq: ['llama'], mistral: ['large'] } }));
-      internals['_relay'] = { valueOf, verdictsOf: () => undefined, serves: () => false, dispose: () => undefined };
+      const builtinIds: ReadonlySet<string> = new Set(['groq', 'mistral']);
+      internals['_builtinProviderIds'] = builtinIds;
+      remote.set('clientModels', 'client-a', { definitions: [], builtinEntries: [], shown: { groq: ['llama'], mistral: ['large'] } });
+      const relay = new RelayRegistrar({
+        remote: remote.remote,
+        runtime: { registerProvider: () => undefined, unregisterProvider: () => undefined },
+        apiStream: () => undefined,
+        reach: { endpoint: () => { throw new Error('no relay route is registered'); }, badToken: () => undefined },
+        builtinIds: () => builtinIds,
+        hostFileDefines: () => false,
+        hostExtensionDefines: () => false,
+        hostBuiltinEntry: () => undefined,
+        registrationChanged: () => undefined,
+        changed: () => undefined,
+      });
+      const valueOf = vi.spyOn(relay, 'valueOf');
+      internals['_relay'] = relay;
 
       expect(runtime.modelInfoFor('groq/llama')?.value).toBe('groq/llama');
       expect(getModel.mock.calls.map(([provider]) => provider)).not.toContain('mistral');

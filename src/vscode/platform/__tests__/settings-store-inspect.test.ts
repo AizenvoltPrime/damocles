@@ -116,6 +116,6 @@ describe('migrations produce the same scopes on both SettingsStore implementatio
     expect(fake!['damocles.effort']).toStrictEqual({});
     expect(fake!['damocles.team.reviewerModel']).toStrictEqual({});
     expect(fake!['damocles.team.leadModel']).toStrictEqual({ userValue: 'gpt-6-luna' });
-    expect(fake!['damocles.model']).toStrictEqual({ projectValue: 'gpt-6.1-sol' });
+    expect(fake!['damocles.model']).toStrictEqual({ projectValue: 'gpt-6.2-sol' });
   });
 });

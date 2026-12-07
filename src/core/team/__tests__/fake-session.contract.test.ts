@@ -76,6 +76,8 @@ interface Subject {
   runTool(id: string): void;
   /** Answers with a call to `denied`, which the gate blocks as a user's deny without feedback. */
   denyTool(id: string): void;
+  /** Runs `hook` once, right after `_handlePostAgentRun` found the queues empty. */
+  atPostRunCheck(hook: () => void): void;
   /** Runs `hook` once, right after a settling run's last queue check. */
   atLastQueueCheck(hook: () => void): void;
   /** Holds the `input` handler of the prompt of `text` until released (needs `SubjectOptions.input`). */
@@ -283,6 +285,28 @@ async function realSubject(options: SubjectOptions): Promise<Subject> {
   session.setActiveToolsByName(['noop', 'block', 'denied']);
   session.setAutoCompactionEnabled(false);
   installPlanModeChangeNotice(session.agent, () => false, teamPlanModeStatement('specialist'));
+  // `_handlePostAgentRun` reads the queues last and synchronously; the wrapper hands back pi's own promise, so it adds no tick.
+  let postRunCheck: (() => void) | null = null;
+  let inPostRun = false;
+  const postRun = session as unknown as { _handlePostAgentRun: () => Promise<boolean> };
+  const handlePostAgentRun = postRun._handlePostAgentRun.bind(session);
+  postRun._handlePostAgentRun = () => {
+    inPostRun = true;
+    const result = handlePostAgentRun();
+    const leave = (): void => { inPostRun = false; };
+    result.then(leave, leave);
+    return result;
+  };
+  const hasQueuedMessages = session.agent.hasQueuedMessages.bind(session.agent);
+  session.agent.hasQueuedMessages = () => {
+    const queued = hasQueuedMessages();
+    const hook = inPostRun && !queued ? postRunCheck : null;
+    if (hook) {
+      postRunCheck = null;
+      hook();
+    }
+    return queued;
+  };
   let lastQueueCheck: (() => void) | null = null;
   const internals = session as unknown as { _runBeforeSettleBoundary: () => Promise<boolean> };
   const runBeforeSettleBoundary = internals._runBeforeSettleBoundary.bind(session);
@@ -301,6 +325,7 @@ async function realSubject(options: SubjectOptions): Promise<Subject> {
     callTool: (id) => answer(fauxAssistantMessage(fauxToolCall('noop', {}, { id }), { stopReason: 'toolUse' })),
     runTool: (id) => answer(fauxAssistantMessage(fauxToolCall('block', {}, { id }), { stopReason: 'toolUse' })),
     denyTool: (id) => answer(fauxAssistantMessage(fauxToolCall('denied', {}, { id }), { stopReason: 'toolUse' })),
+    atPostRunCheck: (hook) => { postRunCheck = hook; },
     atLastQueueCheck: (hook) => { lastQueueCheck = hook; },
     holdInput: (text) => inputHolds.arm(text),
     holdBeforeSettle: () => beforeSettleHolds.arm(BEFORE_SETTLE),
@@ -327,6 +352,12 @@ function fakeSubject(options: SubjectOptions): Promise<Subject> {
       fake.emit({ type: 'tool_execution_start', toolCallId: id, toolName: 'block', args: {} });
     },
     denyTool: (id) => void fake.callTools([{ id, name: 'denied', isError: true, terminate: true }]),
+    atPostRunCheck: (hook) => {
+      fake.atPostRunCheck = () => {
+        fake.atPostRunCheck = null;
+        hook();
+      };
+    },
     atLastQueueCheck: (hook) => {
       fake.atLastQueueCheck = () => {
         fake.atLastQueueCheck = null;
@@ -434,6 +465,30 @@ async function contract(scenario: Scenario, options: SubjectOptions = {}): Promi
 
 const steer = { streamingBehavior: 'steer' } as const;
 const followUp = { streamingBehavior: 'followUp' } as const;
+
+/**
+ * Runs `task`, has `schedule` prompt `late` as a steer at the run's last queue check, answers both runs, and logs at the
+ * end whether the session was busy when the first prompt resolved and how many settles the idle wait saw.
+ */
+async function lateSteerRun({ subject, s, mark }: Script, schedule: (send: () => void) => void): Promise<void> {
+  let late: Promise<void> | null = null;
+  let settles = 0;
+  s.subscribe(((e: Event) => { if (e.type === 'agent_settled') settles++; }) as never);
+  subject.atLastQueueCheck(() => schedule(() => { late = s.prompt('late', steer); }));
+  const run = s.prompt('task');
+  await subject.called(1);
+  let settlesAtIdle = -1;
+  const idle = s.waitForIdle().then(() => { settlesAtIdle = settles; });
+  subject.reply('done');
+  await run;
+  // Where this lands among the second run's first events is a microtask count, so it is logged at the end.
+  const busyAtFirst = s.isStreaming;
+  await subject.called(2);
+  subject.reply('late reply');
+  await late;
+  await idle;
+  mark(`late prompt resolved; first prompt resolved busy=${busyAtFirst}; idle after settle ${settlesAtIdle}`);
+}
 
 describe('FakeSession matches pi 1.8.0', () => {
   it('runs an idle prompt busy from its start until agent_settled, and resolves prompt() after agent_settled', async () => {
@@ -758,9 +813,9 @@ describe('FakeSession matches pi 1.8.0', () => {
     expect(log.filter((l) => l.startsWith('message_end user'))).toEqual(['message_end user "task" busy']);
   });
 
-  it('leaves a steer it accepts after a settling run last checked its queue undelivered and queued', async () => {
+  it('leaves a steer prompted as the post-run check found the queues empty undelivered and queued', async () => {
     const log = await contract(async ({ subject, s, mark, queue }) => {
-      subject.atLastQueueCheck(() => { void s.prompt('late', steer); });
+      subject.atPostRunCheck(() => { void s.prompt('late', steer); });
       const run = s.prompt('task');
       await subject.called(1);
       subject.reply('done');
@@ -772,26 +827,8 @@ describe('FakeSession matches pi 1.8.0', () => {
     expect(log.at(-1)).toBe('# settled pending=1 steering=["late"] followUp=[] peek=1 idle');
   });
 
-  it('turns a steer whose check lands after the settling run cleared busy into a run of its own, still busy when the first prompt resolves', async () => {
-    const log = await contract(async ({ subject, s, mark }) => {
-      let late: Promise<void> | null = null;
-      let settles = 0;
-      s.subscribe(((e: Event) => { if (e.type === 'agent_settled') settles++; }) as never);
-      subject.atLastQueueCheck(() => queueMicrotask(() => { late = s.prompt('late', steer); }));
-      const run = s.prompt('task');
-      await subject.called(1);
-      let settlesAtIdle = -1;
-      const idle = s.waitForIdle().then(() => { settlesAtIdle = settles; });
-      subject.reply('done');
-      await run;
-      // Where this lands among the second run's first events is a microtask count, so it is logged at the end.
-      const busyAtFirst = s.isStreaming;
-      await subject.called(2);
-      subject.reply('late reply');
-      await late;
-      await idle;
-      mark(`late prompt resolved; first prompt resolved busy=${busyAtFirst}; idle after settle ${settlesAtIdle}`);
-    });
+  it('turns a steer prompted at the last queue check into a run of its own, started while agent_settled handlers run', async () => {
+    const log = await contract((script) => lateSteerRun(script, (send) => send()));
 
     expect(log).toEqual([
       'agent_start busy',
@@ -813,6 +850,32 @@ describe('FakeSession matches pi 1.8.0', () => {
       'agent_end willRetry=false busy',
       'agent_settled aborted=false idle',
       '# late prompt resolved; first prompt resolved busy=true; idle after settle 2 idle',
+    ]);
+  });
+
+  it('turns a steer prompted a microtask after the last queue check into a run of its own, started once the first run settled', async () => {
+    const log = await contract((script) => lateSteerRun(script, (send) => queueMicrotask(send)));
+
+    expect(log).toEqual([
+      'agent_start busy',
+      'turn_start busy',
+      'message_start user "task" busy',
+      'message_end user "task" busy',
+      'message_start assistant busy',
+      'message_end assistant stop busy',
+      'turn_end stop busy',
+      'agent_end willRetry=false busy',
+      'agent_settled aborted=false idle',
+      'agent_start busy',
+      'turn_start busy',
+      'message_start user "late" busy',
+      'message_end user "late" busy',
+      'message_start assistant busy',
+      'message_end assistant stop busy',
+      'turn_end stop busy',
+      'agent_end willRetry=false busy',
+      'agent_settled aborted=false idle',
+      '# late prompt resolved; first prompt resolved busy=true; idle after settle 1 idle',
     ]);
   });
 

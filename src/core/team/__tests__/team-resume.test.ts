@@ -926,10 +926,14 @@ describe('TeamRunner peer message still queued in pi at the cancel', () => {
           void s.endTurn();
         },
         A: (_t, s, hh) => {
-          // Both reach pi after its last queue check, so its run settles with them still queued.
+          // Both reach pi after its last queue check, so its run settles with them still queued: the steer is prompted at the
+          // post-run check, whose prompt reads busy only after that check, and the follow-up is queued right after it.
+          s.atPostRunCheck = () => {
+            s.atPostRunCheck = null;
+            hh.bus().send('Lead', 'A', 'first, steered into pi');
+          };
           s.atLastQueueCheck = () => {
             s.atLastQueueCheck = null;
-            hh.bus().send('Lead', 'A', 'first, steered into pi');
             s.queueFollowUp('[Message from Lead]: second, a pi follow-up');
           };
           // pi has settled but the runner has not seen its prompt return, so it holds the next message itself.

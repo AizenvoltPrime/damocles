@@ -473,8 +473,8 @@ describe('AgentRunner (pi-native team agent)', () => {
     const messages: ExtensionToWebviewMessage[] = [];
     const messageBus = new MessageBus('team-1');
     const fake = new FakeSession({ onModelCall: endTurnAtOnce });
-    fake.atLastQueueCheck = () => {
-      fake.atLastQueueCheck = null;
+    fake.atPostRunCheck = () => {
+      fake.atPostRunCheck = null;
       messageBus.send('Lead', 'worker', 'revise section 3');
     };
     const run = new AgentRunner().startAgent(baseConfig({
@@ -2108,9 +2108,9 @@ describe('AgentRunner image steers', () => {
 
   it('puts the images back on a steer it reclaims from pi at the turn end', async () => {
     const m = streamingMember();
-    // Steered after the settling run's last queue check, so pi settles with it still queued.
-    m.fake.atLastQueueCheck = () => {
-      m.fake.atLastQueueCheck = null;
+    // Steered at the post-run check, so pi accepts it after the settling run's last queue check and settles with it still queued.
+    m.fake.atPostRunCheck = () => {
+      m.fake.atPostRunCheck = null;
       expect(m.sink.deliver(steer, [image])).toBe(true);
     };
     await m.fake.whenModelCalled(1);
@@ -2742,9 +2742,9 @@ describe('AgentRunner delivery records', () => {
     const fake = new FakeSession({ onModelCall: endTurnAtOnce });
     const messageBus = new MessageBus('team-1');
     const sent: { messageId: string }[] = [];
-    // Steered after the settling run's last queue check, so pi settles with it undelivered and the runner prompts it.
-    fake.atLastQueueCheck = () => {
-      fake.atLastQueueCheck = null;
+    // Steered at the post-run check, so pi accepts it after the settling run's last queue check, settles with it undelivered, and the runner prompts it.
+    fake.atPostRunCheck = () => {
+      fake.atPostRunCheck = null;
       sent.push(messageBus.send('Lead', 'worker', 'after your turn'));
     };
     const config = baseConfig({ messageBus, createSession: async () => fake as never, keepAlive: () => false });

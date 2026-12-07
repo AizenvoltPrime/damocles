@@ -596,9 +596,9 @@ describe('a team whose lead failed', () => {
     const p = panel();
     const steer = wrapSteerMessage('keep the parser');
     p.behave.lead = (_t, s) => {
-      // pi accepts the steer after the failing run's last queue check, so the run settles failed with it undelivered.
-      s.atLastQueueCheck ??= () => {
-        s.atLastQueueCheck = null;
+      // Steered at the post-run check, pi accepts the steer after the failing run's last queue check, so the run settles failed with it undelivered.
+      s.atPostRunCheck ??= () => {
+        s.atPostRunCheck = null;
         expect(p.service.steerMember(p.service.listSteerTargets()[0]!.id, 'keep the parser')?.status).toBe('steered');
       };
       s.failCall('529 overloaded_error');
@@ -622,8 +622,8 @@ describe('a team whose lead failed', () => {
     const p = panel();
     const steer = wrapSteerMessage('keep the parser');
     p.behave.lead = (_t, s) => {
-      s.atLastQueueCheck ??= () => {
-        s.atLastQueueCheck = null;
+      s.atPostRunCheck ??= () => {
+        s.atPostRunCheck = null;
         expect(p.service.steerMember(p.service.listSteerTargets()[0]!.id, 'keep the parser')?.status).toBe('steered');
       };
       s.failCall('529 overloaded_error');
