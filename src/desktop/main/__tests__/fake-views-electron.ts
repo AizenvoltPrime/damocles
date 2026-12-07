@@ -222,6 +222,7 @@ export type FakeContents = DesktopPanel['webContents'] & {
 
 export type FakeView = {
   webContents: FakeContents;
+  setBackgroundColor: ReturnType<typeof vi.fn>;
   setBounds: ReturnType<typeof vi.fn>;
   setBorderRadius: ReturnType<typeof vi.fn>;
   setVisible: ReturnType<typeof vi.fn>;
