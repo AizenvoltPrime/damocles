@@ -6,7 +6,7 @@ import type { PermissionHandler } from "../../permission-handler";
 import type { PanelHost } from "../../../platform/window-service";
 import type { McpServerConfig, McpServerSource, McpServerStatusInfo, McpToolExposureScope } from "../../../shared/types/mcp";
 import type { McpScope } from "../../session-types";
-import type { PermissionMode, EffortLevel, AutoCompactConfig, CacheWarmingMode } from "../../../shared/types/settings";
+import type { PermissionMode, EffortLevel, AutoCompactConfig, CacheWarmingMode, NoticeKind } from "../../../shared/types/settings";
 import type { PostMessageFn, SettingsManagerConfig } from "./types";
 import { TOOL_GROUP_SETTINGS, type SwitchableToolGroup } from "../../../shared/types/tools";
 import type { ExtensionToWebviewMessage } from "../../../shared/types/messages";
@@ -31,7 +31,7 @@ import { PiRuntime } from "../../pi-session/pi-runtime";
 import { serializeSettingWrite } from "../../settings-write-chain";
 import { forEachDevice } from "../device-hosts";
 import { rewriteToolsDisabled } from "../tool-switches";
-import { IMAGE_ENABLED_SETTING, IMAGE_MODEL_SETTING, IMAGE_PROVIDER, isOfferedImageModel } from "../../pi-session/tools/image-tool-specs";
+import { IMAGE_ENABLED_SETTING, IMAGE_MODEL_SETTING, IMAGE_PROVIDER_NAMES, IMAGE_PROVIDERS, imageModelValue, isOfferedImageModel, qualifiedImageModel } from "../../pi-session/tools/image-tool-specs";
 
 export type { SettingsManagerConfig };
 
@@ -135,8 +135,14 @@ export class SettingsManager {
    * set at, project included, where the panel itself writes them, so an Off chosen there stays Off. The
    * rename has landed by then, so a failure in any step is logged and the save still succeeds.
    */
-  async updateMcpServer(folderKey: string, serverName: string, newServerName: string | undefined, config: McpServerConfig): Promise<void> {
-    await updateDamoclesMcpServer(serverName, newServerName, config, this.mcpManager.getShadowingServerNames(folderKey));
+  async updateMcpServer(
+    folderKey: string,
+    serverName: string,
+    newServerName: string | undefined,
+    config: McpServerConfig,
+    fields?: readonly string[],
+  ): Promise<void> {
+    await updateDamoclesMcpServer(serverName, newServerName, config, this.mcpManager.getShadowingServerNames(folderKey), fields);
 
     if (newServerName === undefined || newServerName === serverName) return;
     try {
@@ -259,7 +265,7 @@ export class SettingsManager {
     return { key: IMAGE_MODEL_SETTING, home: "user" };
   }
 
-  /** Posts nothing until pi's runtime is up: the model list and the OpenRouter check both come from it. */
+  /** Posts nothing until pi's runtime is up: the model list and the credential checks all come from it. */
   sendImageGenerationSettings(host: PanelHost): void {
     forEachDevice(this.platform.remote, host, (target) => this.postImageGenerationSettings(target));
   }
@@ -271,9 +277,15 @@ export class SettingsManager {
       type: "imageGenerationSettings",
       settings: {
         enabled: this.platform.settings.get<boolean>(IMAGE_ENABLED_SETTING, false),
-        model: this.platform.settings.get<string>(IMAGE_MODEL_SETTING, ""),
-        imageModels: runtime.getModelsOfType("image", IMAGE_PROVIDER).filter(isOfferedImageModel).map((model) => ({ id: model.id, name: model.name })),
-        openRouterConfigured: runtime.hasConfiguredAuth(IMAGE_PROVIDER),
+        model: qualifiedImageModel(this.platform.settings.get<string>(IMAGE_MODEL_SETTING, "")),
+        imageModels: IMAGE_PROVIDERS.flatMap((provider) => runtime.getModelsOfType("image", provider).filter(isOfferedImageModel).map((model) => ({
+          id: imageModelValue(provider, model.id),
+          name: model.name,
+          provider,
+          providerName: IMAGE_PROVIDER_NAMES[provider],
+        }))),
+        openRouterConfigured: runtime.hasConfiguredAuth("openrouter"),
+        radiusConfigured: runtime.hasConfiguredAuth("radius"),
       },
     });
   }
@@ -428,12 +440,8 @@ export class SettingsManager {
     return this.configManager.handleSetSubagentsMaxConcurrent(count, settingsFolderOf(folder));
   }
 
-  async handleSetShowCacheMissNotices(enabled: boolean, folder: FolderTarget): Promise<SettingWrite> {
-    return this.configManager.handleSetShowCacheMissNotices(enabled, settingsFolderOf(folder));
-  }
-
-  async handleSetShowThinkingDroppedNotices(enabled: boolean, folder: FolderTarget): Promise<SettingWrite> {
-    return this.configManager.handleSetShowThinkingDroppedNotices(enabled, settingsFolderOf(folder));
+  async handleSetNoticeEnabled(notice: NoticeKind, enabled: boolean, folder: FolderTarget): Promise<SettingWrite> {
+    return this.configManager.handleSetNoticeEnabled(notice, enabled, settingsFolderOf(folder));
   }
 
   async handleSetAssetSourcePrecedence(precedence: string): Promise<SettingWrite> {

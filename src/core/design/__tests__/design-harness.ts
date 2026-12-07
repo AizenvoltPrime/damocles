@@ -95,7 +95,7 @@ export interface DesignHarness {
   readonly titles: Map<string, string>;
 }
 
-export function designHarness(options: { seed?: DesignSeed; session?: FakeDesignSession; enabled?: boolean; sessionExists?: boolean; cwd?: string } = {}): DesignHarness {
+export function designHarness(options: { seed?: DesignSeed; session?: FakeDesignSession; enabled?: boolean; sessionExists?: boolean; cwd?: string; billingReady?: () => Promise<void> | undefined } = {}): DesignHarness {
   const platform = createFakePlatform({ settings: { user: { 'damocles.design.enabled': options.enabled ?? true } } });
   const delivered: DesignHarness['delivered'] = [];
   const asked: AskedVersion[] = [];
@@ -133,6 +133,7 @@ export function designHarness(options: { seed?: DesignSeed; session?: FakeDesign
       for (const message of messages) appendCustomMessage(harness.current!, message);
       return true;
     },
+    billingReady: options.billingReady ?? (() => undefined),
     sessionExists: async () => options.sessionExists ?? true,
     shellPath: () => undefined,
     panels: () => panels,

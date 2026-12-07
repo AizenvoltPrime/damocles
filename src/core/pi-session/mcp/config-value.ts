@@ -1,7 +1,9 @@
+import type { ShellConfig } from '@earendil-works/pi-coding-agent';
 import type { McpServerConfig, McpServerErrorInfo } from '../../../shared/types/mcp';
+import { withEnvOverrides } from '../../../shared/env-spellings';
 import { initPiLoader } from '../pi-loader';
 import { isCommandLineTooLong, processLauncher } from '../../process-launcher';
-import { findBash } from '../../system-tools';
+import { lookUpBash } from '../../system-tools';
 import { loadsMsysRuntime } from '../../msys-runtime';
 import { interpolateEnvVars } from './utils';
 
@@ -96,7 +98,7 @@ interface CaptureResult {
 function capture(
   file: string,
   args: readonly string[],
-  options: { shell: boolean; msysRuntime?: boolean; input?: string; timeoutMs: number; signal?: AbortSignal },
+  options: { shell: boolean; msysRuntime?: boolean; input?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal },
 ): Promise<CaptureResult> {
   return new Promise((resolve) => {
     if (options.signal?.aborted) {
@@ -108,6 +110,7 @@ function capture(
       args,
       shell: options.shell,
       ...(options.msysRuntime ? { msysRuntime: true } : {}),
+      ...(options.env ? { env: options.env } : {}),
       // POSIX gets its own process group so a timeout can kill the command's children too.
       detached: process.platform !== 'win32',
       stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
@@ -160,7 +163,8 @@ function capture(
  * Run a config command (the value without its leading `!`) and return its trimmed stdout, or undefined
  * when it fails, prints nothing, times out or is aborted. On Windows it runs in pi's configured shell
  * (`getShellConfig(shellPath)`) and falls back to the default shell only when that shell cannot be
- * found or started, as pi's `executeCommandUncached` does. The output is a credential: never log it.
+ * found or started, as pi's `executeCommandUncached` does; where the git on PATH gave no answer about the bash pi would pick
+ * (`lookUpBash`), it runs nothing. The output is a credential: never log it.
  */
 export async function runConfigCommand(
   command: string,
@@ -170,24 +174,26 @@ export async function runConfigCommand(
   const base = { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) };
   if (process.platform === 'win32') {
     const pi = await initPiLoader();
-    // pi's own lookup would start `where` synchronously (findBash)
-    const shellPath = opts.shellPath ?? (await findBash());
-    const shellConfig = pi && shellPath !== undefined ? configuredShell(pi.getShellConfig, shellPath) : undefined;
-    if (shellConfig) {
-      const fromStdin = shellConfig.commandTransport === 'stdin';
-      const result = await capture(shellConfig.shell, fromStdin ? shellConfig.args : [...shellConfig.args, command], {
+    // pi's own lookup would start `where` synchronously (lookUpBash)
+    const found = opts.shellPath === undefined ? await lookUpBash() : { bash: opts.shellPath };
+    // git gave no answer about the shell pi would run it in, so no shell runs it
+    if (found === undefined) return undefined;
+    const shellConfig = pi && found.bash !== undefined ? configuredShell(pi.getShellConfig, found.bash) : undefined;
+    if (pi && shellConfig) {
+      const transport = shellConfig.commandTransport ?? 'argv';
+      const result = await capture(shellConfig.shell, transport === 'argv' ? [...shellConfig.args, command] : shellConfig.args, {
         ...base,
         shell: false,
         msysRuntime: await loadsMsysRuntime(shellConfig.shell),
-        ...(fromStdin ? { input: command } : {}),
+        ...(transport === 'stdin' ? { input: command } : {}),
+        // every transport drops an inherited copy, so the command reads none
+        env: withEnvOverrides<string | undefined>(process.env, { [pi.SHELL_COMMAND_ENV_VAR]: transport === 'env' ? command : undefined }, process.platform),
       });
       if (result.started) return result.value;
     }
   }
   return (await capture(command, [], { ...base, shell: true })).value;
 }
-
-type ShellConfig = { shell: string; args: string[]; commandTransport?: 'argv' | 'stdin' };
 
 /** pi's `getShellConfig` throws when `shellPath` does not exist; pi then uses the default shell. */
 function configuredShell(getShellConfig: (shellPath?: string) => ShellConfig, shellPath: string): ShellConfig | undefined {

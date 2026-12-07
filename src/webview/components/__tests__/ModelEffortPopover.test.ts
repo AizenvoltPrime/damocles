@@ -157,11 +157,11 @@ describe('ModelEffortPopover provider filter', () => {
   });
 
   // Copilot's own group keeps the plain names; only flat lists qualify them.
-  it('lists GitHub Copilot\'s eight models in a group of their own, by their plain names', async () => {
+  it('lists GitHub Copilot\'s eleven models in a group of their own, by their plain names', async () => {
     pickerProviders(['github-copilot']);
     await openMenu();
     expect(groupNames()).toEqual(['Anthropic', 'GitHub Copilot']);
-    expect(modelOptions().slice(1).map((option) => option.textContent?.trim())).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6 Luna', 'Gemini 4 Argon', 'Gemini 3.8 Flash']);
+    expect(modelOptions().slice(1).map((option) => option.textContent?.trim())).toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6 Luna', 'Gemini 4 Argon', 'Gemini 3.8 Flash']);
   });
 
   it('keeps a model outside the user\'s plan listed, muted and not pickable, naming the plan', async () => {
@@ -180,13 +180,12 @@ describe('ModelEffortPopover provider filter', () => {
     expect(postMessage).not.toHaveBeenCalledWith({ type: 'setActiveModel', model: 'github-copilot/gpt-6.1-sol' });
   });
 
-  // pi sends a Copilot Gemini model no reasoning level, so there is nothing for the control to set.
-  it('shows no effort control on a GitHub Copilot Gemini model', async () => {
+  it('offers low, medium and high on a GitHub Copilot Gemini model', async () => {
     const settings = useSettingsStore();
     settings.setModelState('github-copilot/gemini-4-argon', 'github-copilot/gemini-4-argon');
     settings.setPanelThinking({ thinkingDisabled: false, effort: null }, 'github-copilot/gemini-4-argon');
     await openMenu();
-    expect(document.body.querySelectorAll('[data-testid="composer-effort-option"]')).toHaveLength(0);
+    expect(document.body.querySelectorAll('[data-testid="composer-effort-option"]')).toHaveLength(3);
   });
 
   it('lists only the groups core shows', async () => {

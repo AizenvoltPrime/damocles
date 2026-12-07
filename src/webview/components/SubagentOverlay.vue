@@ -38,7 +38,7 @@ import { subagentHeading, subagentStatusLine, subagentToolCount } from '@/stores
 
 const { t, locale } = useI18n();
 const { postMessage } = usePlatformBridge();
-const { costLabel, costTitle } = useCostLabel();
+const { costLabel, costTitle, providerOf } = useCostLabel();
 const modelIdentity = useModelIdentity();
 const backgroundTaskStore = useBackgroundTaskStore();
 
@@ -302,9 +302,9 @@ function userMessageText(message: ChatMessage): string {
         v-if="subagent.usage && subagent.usage.costUsd > 0"
         :icon="Receipt"
         data-usage="cost"
-        :value="costLabel(subagent.usage.costUsd, subagent.dollarBilled)"
+        :value="costLabel(subagent.usage.costUsd, subagent.dollarBilled, subagent.estimatedCharge)"
         mono
-        :title="costTitle(subagent.dollarBilled)"
+        :title="costTitle(subagent.dollarBilled, subagent.estimatedCharge, providerOf(subagent.model))"
       />
     </div>
 

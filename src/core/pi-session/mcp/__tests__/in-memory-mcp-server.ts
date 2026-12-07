@@ -1,5 +1,6 @@
 import {
   LATEST_PROTOCOL_VERSION,
+  STATELESS_PROTOCOL_VERSION,
   McpConnectionClosedError,
   McpError,
   type JsonRpcMessage,
@@ -20,6 +21,8 @@ export interface InMemoryMcpServerOptions {
   serverInfo?: { name: string; version: string };
   /** Server capabilities; default tools and resources, both with listChanged. */
   capabilities?: Record<string, unknown>;
+  /** Speak only MCP 2026-07-28: reject `initialize`, answer `server/discover` and hold `subscriptions/listen` open. */
+  stateless?: boolean;
 }
 
 /**
@@ -42,6 +45,10 @@ export interface InMemoryMcpServer {
   /** Drop the connection from the server side, as a crashed process would. */
   drop(): Promise<void>;
   requestsFor(method: string): JsonRpcRequest[];
+  /** Ids of the `subscriptions/listen` requests still open. */
+  openSubscriptions(): Array<string | number>;
+  /** End an open subscription with a result, as a stateless server does. */
+  endSubscription(id: string | number): void;
 }
 
 function page<T>(items: T[], cursor: unknown, pageSize: number | undefined): { items: T[]; nextCursor?: string } {
@@ -56,6 +63,7 @@ export async function createInMemoryMcpServer(options: InMemoryMcpServerOptions 
   const received: JsonRpcMessage[] = [];
   const handlers = new Map<string, ServerRequestHandler>();
   const pendingToClient = new Map<string | number, (response: JsonRpcResponse) => void>();
+  const subscriptions = new Map<string | number, () => void>();
   let nextId = 1;
 
   const server: InMemoryMcpServer = {
@@ -83,6 +91,11 @@ export async function createInMemoryMcpServer(options: InMemoryMcpServerOptions 
     drop: () => pair.server.close(),
     requestsFor: (method) =>
       received.filter((m): m is JsonRpcRequest => 'method' in m && 'id' in m && m.method === method),
+    openSubscriptions: () => [...subscriptions.keys()],
+    endSubscription: (id) => {
+      subscriptions.get(id)?.();
+      subscriptions.delete(id);
+    },
   };
 
   handlers.set('initialize', () => ({
@@ -92,6 +105,25 @@ export async function createInMemoryMcpServer(options: InMemoryMcpServerOptions 
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
   }));
   handlers.set('ping', () => ({}));
+  if (options.stateless) {
+    handlers.set('initialize', () => {
+      throw new McpError(-32022, 'Unsupported protocol version');
+    });
+    handlers.set('server/discover', () => ({
+      supportedVersions: [STATELESS_PROTOCOL_VERSION],
+      capabilities: options.capabilities ?? { tools: { listChanged: true }, resources: { listChanged: true } },
+      ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
+      _meta: { 'io.modelcontextprotocol/serverInfo': options.serverInfo ?? { name: 'in-memory', version: '1.0.0' } },
+    }));
+    handlers.set('subscriptions/listen', async (params, request) => {
+      await pair.server.send({
+        jsonrpc: '2.0',
+        method: 'notifications/subscriptions/acknowledged',
+        params: { notifications: params['notifications'], _meta: { 'io.modelcontextprotocol/subscriptionId': request.id } },
+      });
+      return new Promise((resolve) => subscriptions.set(request.id, () => resolve({})));
+    });
+  }
   handlers.set('tools/list', (params) => {
     const { items, nextCursor } = page(server.tools, params['cursor'], options.pageSize);
     return { tools: items, ...(nextCursor ? { nextCursor } : {}) };

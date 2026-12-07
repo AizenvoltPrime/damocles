@@ -228,7 +228,7 @@ describe("a running member's transcript", () => {
     expect(reloaded.store().agentMessages[ALPHA]?.at(-1)?.toolCalls?.map((t) => [t.id, t.status, t.liveOutput])).toEqual([['tc-ls', 'running', 'a.ts\n']]);
   });
 
-  // pi stores a parallel batch's results only once every call of it ended (`agent-loop.js:417-464`).
+  // pi stores a parallel batch's results only once every call of it ended (`agent-loop.js:414-461`).
   it('shows a call of a parallel batch that ended while another still runs with its outcome, never as unrecorded', async () => {
     const h = makeHarness(join(DAMOCLES_HOME_DIR, 'parallel-batch'));
     const session = h.queueSession();

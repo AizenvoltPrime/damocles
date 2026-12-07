@@ -119,8 +119,8 @@ describe('chat list helpers', () => {
   });
 
   it('names a recorded model by its provider and id, qualifying a name two providers share', () => {
-    expect(modelLabel({ provider: 'openai-codex', id: 'gpt-6-astra' })).toBe('GPT-6 Astra');
-    expect(modelLabel({ provider: 'github-copilot', id: 'gpt-6-astra' })).toBe('GPT-6 Astra (GitHub Copilot)');
+    expect(modelLabel({ provider: 'openai-codex', id: 'gpt-6.2-astra' })).toBe('GPT-6.2 Astra');
+    expect(modelLabel({ provider: 'github-copilot', id: 'gpt-6.2-astra' })).toBe('GPT-6.2 Astra (GitHub Copilot)');
     expect(modelLabel({ provider: 'github-copilot', id: 'claude-opus-5.5' })).toBe('Opus 5.5 (GitHub Copilot)');
     expect(modelLabel({ provider: 'anthropic', id: 'claude-opus-5-5' })).toBe('Opus 5.5');
     expect(modelLabel({ provider: 'my-gateway', id: 'claude-opus-5-5' })).toBe('claude-opus-5-5');

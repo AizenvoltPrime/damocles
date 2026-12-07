@@ -76,7 +76,7 @@ interface Wiring {
  * and would block — so the collaborators it builds are injected and its subscriber wiring invoked
  * directly, keeping every delivery/persistence/emission path under test identical to production.
  */
-function makeWiring(specialistNames: string[], overrides?: { cwd?: string }): Wiring {
+function makeWiring(specialistNames: string[], overrides?: { cwd?: string; resolveRoleModel?: (role: TeamRole) => { modelLabel: string; dollarBilled: boolean; estimatedCharge?: true } }): Wiring {
   const teamEntries: Array<Record<string, unknown>> = [];
   const webviewMessages: ExtensionToWebviewMessage[] = [];
   const pendingSessions: Array<FakeSession | Promise<FakeSession>> = [];
@@ -97,10 +97,10 @@ function makeWiring(specialistNames: string[], overrides?: { cwd?: string }): Wi
     ],
     // Distinct per role, because that is the case the panel-level flag gets wrong: a specialist can run
     // a metered model inside a flat-subscription panel.
-    resolveRoleModel: (role: TeamRole) => ({
+    resolveRoleModel: overrides?.resolveRoleModel ?? ((role: TeamRole) => ({
       modelLabel: role === 'lead' ? 'lead-model' : 'spec-model',
       dollarBilled: role !== 'lead',
-    }),
+    })),
     engine: {
       // Each spawn takes the next session the test queued via `useSession`, so the REAL AgentRunner
       // drives a real prompt loop against it.
@@ -1299,6 +1299,30 @@ describe('team wiring: a redispatch is a fresh attempt, and each agent carries i
     expect(billed()).toEqual([true, true]);
   });
 
+  // A GitHub Copilot account GitHub bills by tokens: the card, the log and a reload all label the charge an estimate.
+  it('records and sends a specialist estimated charge, and drops it when a redispatch resolves none', async () => {
+    let estimated = true;
+    const w = makeWiring(['A'], { resolveRoleModel: () => ({ modelLabel: 'copilot', dollarBilled: true, ...(estimated ? { estimatedCharge: true as const } : {}) }) });
+    startSpecialist(w, 'A');
+    await w.settle();
+
+    expect(agentOf(w, 'A').estimatedCharge).toBe(true);
+    const spawned = (): unknown[] => w.teamEntries.filter((e) => e['type'] === 'agent-spawned' && e['name'] === 'A').map((e) => e['estimatedCharge']);
+    expect(spawned()).toEqual([true]);
+    const sent = (): unknown[] => w.webviewMessages
+      .filter((m) => m.type === 'teamAgentStatusUpdate' && 'dollarBilled' in m)
+      .map((m) => (m as { estimatedCharge?: true }).estimatedCharge);
+    expect(sent()).toEqual([true]);
+    expect(w.runner.getTeamState().agents.find((a) => a.name === 'A')?.estimatedCharge).toBe(true);
+
+    estimated = false;
+    await cancelAndQueueRerun(w, 'A');
+    w.runner.redispatchSpecialist('A', 'Test label', 'second attempt at the same task');
+    expect(agentOf(w, 'A').estimatedCharge).toBeUndefined();
+    expect(spawned()).toEqual([true, undefined]);
+    expect(sent()).toEqual([true, undefined]);
+  });
+
   it('takes the lead billing flag from the lead resolution on the real run path', async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'team-billing-'));
     const leadSession = new FakeSession({ onModelCall: endTurnAtOnce });
@@ -1313,6 +1337,31 @@ describe('team wiring: a redispatch is a fresh attempt, and each agent carries i
     expect(agentOf(w, 'A').dollarBilled).toBe(true);
 
     expectEventLogUnderTestHome(cwd);
+    w.runner.cancel('user');
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('records the lead\'s estimated charge from team creation and in its spawn entry', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'team-billing-'));
+    const leadSession = new FakeSession({ onModelCall: endTurnAtOnce });
+    const w = makeWiring(['A'], {
+      cwd,
+      resolveRoleModel: (role) => (role === 'lead' ? { modelLabel: 'copilot', dollarBilled: true, estimatedCharge: true } : { modelLabel: 'spec-model', dollarBilled: true }),
+    });
+    w.useSession(leadSession);
+
+    void w.runner.run();
+    await leadSession.whenPrompted(1);
+
+    expect(agentOf(w, 'Lead').estimatedCharge).toBe(true);
+    expect(w.runner.getTeamState().agents.find((a) => a.name === 'Lead')).toMatchObject({ dollarBilled: true, estimatedCharge: true });
+    expect(agentOf(w, 'A').estimatedCharge).toBeUndefined();
+    // run() writes its own event log
+    const log = teamEventLogPath(piSessionDir(cwd), 'sess', 'team-1');
+    const leadSpawns = (): unknown[] => fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((e) => e['type'] === 'agent-spawned' && e['name'] === 'Lead').map((e) => [e['dollarBilled'], e['estimatedCharge']]);
+    await vi.waitFor(() => expect(leadSpawns()).toEqual([[true, true]]));
+
     w.runner.cancel('user');
     fs.rmSync(cwd, { recursive: true, force: true });
   });

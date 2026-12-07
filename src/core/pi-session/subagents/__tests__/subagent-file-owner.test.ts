@@ -118,7 +118,7 @@ function harness(scripts: Array<{ responses: FauxResponseStep[]; holdBeforeSettl
     disposeBrowserScope: () => {},
     cancelAgentDialogs: () => {},
     resolveModel: () => ({}),
-    modelDollarBilled: () => true,
+    modelBilling: () => ({ dollarBilled: true }),
     onSubagentCost: () => {},
     onRunsChanged: () => {},
   };

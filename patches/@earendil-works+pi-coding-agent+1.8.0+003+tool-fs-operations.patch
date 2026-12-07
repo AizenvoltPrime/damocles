@@ -173,10 +173,10 @@ index 47382b5..bb8e201 100644
      }
      return resolved;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.d.ts
-index 0180ab2..d26b916 100644
+index 0eb3e2a..f93ffb1 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.d.ts
-@@ -38,6 +38,11 @@ export interface ReadOperations {
+@@ -43,6 +43,11 @@ export interface ReadOperations {
      readFile: (absolutePath: string) => Promise<Buffer>;
      /** Check if file is readable (throw if not) */
      access: (absolutePath: string) => Promise<void>;
@@ -189,7 +189,7 @@ index 0180ab2..d26b916 100644
      detectImageMimeType?: (absolutePath: string) => Promise<string | null | undefined>;
      /**
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js
-index 675a099..4c02b2e 100644
+index 7f5b489..7578586 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js
 @@ -4,7 +4,7 @@ import { Type } from "typebox";
@@ -209,7 +209,7 @@ index 675a099..4c02b2e 100644
      detectImageMimeType: detectSupportedImageMimeTypeFromFile,
  };
  /**
-@@ -174,6 +175,8 @@ export function createReadToolDefinition(cwd, options) {
+@@ -171,6 +172,8 @@ export function createReadToolDefinition(cwd, options) {
      const autoResizeImages = options?.autoResizeImages ?? true;
      const fallbackResizeOptions = options?.resizeOptions;
      const ops = options?.operations ?? defaultReadOperations;
@@ -218,7 +218,7 @@ index 675a099..4c02b2e 100644
      return {
          name: "read",
          label: "read",
-@@ -197,7 +200,7 @@ export function createReadToolDefinition(cwd, options) {
+@@ -194,7 +197,7 @@ export function createReadToolDefinition(cwd, options) {
                  signal?.addEventListener("abort", onAbort, { once: true });
                  (async () => {
                      try {

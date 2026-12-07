@@ -60,9 +60,24 @@ describe('llama.cpp router drift against pi\'s llama extension', () => {
     }
   });
 
-  it('gives router models the compat pi\'s llama.cpp provider gives them', async () => {
+  it('falls back to the context_length the router reports for an unloaded model, as pi does', async () => {
+    expect(await read('provider.js')).toContain('model.meta?.n_ctx_train ?? model.context_length');
+  });
+
+  it('gives router models the compat pi\'s llama.cpp provider gives them, no key more or less', async () => {
     const provider = await read('provider.js');
-    for (const [key, value] of Object.entries(ROUTER_CHAT_COMPAT)) expect(provider).toContain(`${key}: ${JSON.stringify(value)},`);
+    const literal = /function toPiModel\([\s\S]*?\n {8}compat: \{\n([\s\S]*?)\n {8}\},/.exec(provider)?.[1];
+    expect(literal).toBeDefined();
+    const lines = literal!.split('\n').map((line) => line.trim());
+    const fixed = Object.fromEntries(lines.flatMap((line) => {
+      const entry = /^(\w+): (.+),$/.exec(line);
+      return entry ? [[entry[1]!, JSON.parse(entry[2]!) as unknown]] : [];
+    }));
+    expect(fixed).toEqual(ROUTER_CHAT_COMPAT);
+    // the one key pi sets per model, which definitions-store.ts writes for a router model whose template thinks
+    const conditional = lines.flatMap((line) => /^\.\.\.\(\w+ && \{ (\w+): /.exec(line)?.[1] ?? []);
+    expect(conditional).toEqual(['thinkingFormat']);
+    expect(lines.length).toBe(Object.keys(fixed).length + conditional.length);
   });
 
   it('reads load stages in the shape pi reads them, which llama.cpp also puts in the listing\'s status', async () => {

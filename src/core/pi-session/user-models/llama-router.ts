@@ -22,7 +22,6 @@ export const HUGGING_FACE_URL = 'https://huggingface.co';
 /** The provider-level `compat` pi's llama.cpp provider gives every router model (provider.js `toPiModel`). */
 export const ROUTER_CHAT_COMPAT: Readonly<Record<string, unknown>> = {
   supportsStore: false,
-  supportsDeveloperRole: false,
   supportsReasoningEffort: false,
   supportsUsageInStreaming: true,
   supportsStrictMode: false,
@@ -296,7 +295,8 @@ function parseRouterModel(raw: unknown): RouterModel | undefined {
   const runtimeContext = positiveInt(meta['n_ctx']);
   const configured = configuredContext(strings(status['args'], MAX_ARGS));
   const instance = instancePort(strings(status['args'], MAX_INSTANCE_ARGS));
-  const trainedContext = positiveInt(meta['n_ctx_train']);
+  // an unloaded model has no `meta`; the router reports its trained context as `context_length`
+  const trainedContext = positiveInt(meta['n_ctx_train']) ?? positiveInt(raw['context_length']);
   return {
     id,
     status: value as RouterStatus,

@@ -492,6 +492,14 @@ describe('McpServerFormDialog — write acknowledgement', () => {
     expect(wrapper.emitted('save')).toBeUndefined();
   });
 
+  // reka's SelectTrigger ignores the enclosing fieldset's disabled
+  it('disables the Protocol select while a write is in flight', async () => {
+    mountForm({ submitting: true });
+    await nextTick();
+
+    expect(byField('protocol').hasAttribute('disabled')).toBe(true);
+  });
+
   it('renders the extension\u2019s refusal against the still-filled form', async () => {
     mountForm({ writeError: { code: 'nameExists', params: { name: 'weather' } } });
     await nextTick();
@@ -556,6 +564,19 @@ describe('McpServerFormDialog — discarding work', () => {
     const pristineSaving = mountForm({ editingName: 'weather', editingConfig: { command: 'node' }, submitting: true });
     await nextTick();
     expect(pristineSaving.findComponent(OverlayShell).props('hasDraft')).toBe(true);
+  });
+});
+
+describe('McpServerFormDialog — labels', () => {
+  it('labels the Protocol select with its label element', async () => {
+    mountForm();
+    await nextTick();
+
+    const trigger = byField('protocol');
+    const label = document.body.querySelector(`label[for="${trigger.id}"]`);
+    expect(trigger.id).not.toBe('');
+    expect(label?.textContent?.trim()).toBe('Protocol');
+    expect(bodyText()).toContain('switches to MCP 2026-07-28 when the server asks for it');
   });
 });
 

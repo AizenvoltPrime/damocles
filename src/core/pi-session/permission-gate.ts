@@ -14,7 +14,7 @@ import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { ModelInfo } from '../../shared/types/settings';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../shared/types/constants';
 import { IGNORED_TOOLS, SUBAGENT_TOOLS, TOOL_EDIT, TOOL_WRITE, TOOL_AGENT, TOOL_GENERATE_IMAGE, TOOL_GLOB, TOOL_GREP, TOOL_IMPORT_ASSET, TOOL_LS, TOOL_READ, TOOL_THEME_SET, TOOL_WEB_FETCH, LIVE_OUTPUT_TOOLS, SHELL_TOOLS, WRITE_TOOLS, FORGE_WRITE_TOOLS, THEME_TOOLS, ARTIFACT_TOOLS, isMcpResourceToolName } from '../../shared/tool-names';
-import { themeCallSource, themeImagePrompt, type ThemeAssetSource } from '../../shared/themes/asset-source';
+import { themeCallSource, themeImageInput, type ThemeAssetSource } from '../../shared/themes/asset-source';
 import { isPlanFilePath } from '../file-below';
 import { networkReach } from '../local-links';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
@@ -121,6 +121,13 @@ export interface PanelGateContext {
   postMessage: (message: ExtensionToWebviewMessage) => void;
   /** True once the hard budget limit stopped the turn; a cache-warming refresh bills against that cap. */
   budgetStopRequested: () => boolean;
+  /**
+   * Record, as a turn-stopped entry, a call pi ended unexecuted under the run's aborted signal, before listeners get its end.
+   * The main chat's own; a nested session writes it from its own extension (`registerAbortSettledCallRecord`).
+   */
+  recordAbortSettledCall?: (toolCallId: string) => void;
+  /** Whether the signed-in account of a provider billed by account is billed by tokens (`cacheWarmingDecision`); absent, it is not known to be. */
+  accountBilledByTokens?: (provider: string) => Promise<boolean>;
   /** Called from the `agent_before_settle` boundary: coordinates the background keep-alive (wait for
    *  running subagents and carry their results into one more request) and the plan-mode hold (nudge the
    *  model to call ExitPlanMode if a plan-mode turn ended without it). Returns the entry to append and
@@ -1057,7 +1064,7 @@ function themeSourceCall(input: Record<string, unknown>): { name: string; input:
   switch (source.kind) {
     case 'file': return { name: TOOL_READ, input: { file_path: source.file } };
     case 'url': return { name: TOOL_WEB_FETCH, input: { url: source.url } };
-    case 'generate': return { name: TOOL_GENERATE_IMAGE, input: { prompt: themeImagePrompt(source) } };
+    case 'generate': return { name: TOOL_GENERATE_IMAGE, input: { ...themeImageInput(source) } };
     default: return { name: TOOL_THEME_SET, input };
   }
 }

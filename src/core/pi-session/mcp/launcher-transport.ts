@@ -1,5 +1,5 @@
 /*
- * The pipe pi-mcp's `PipeTransport` (pi-mcp 1.5.2 `src/transports/pipe.ts:38-129`) runs a stdio MCP server over: the server is
+ * The pipe pi-mcp's `PipeTransport` (pi-mcp 1.8.0 `src/transports/pipe.ts:38-129`) runs a stdio MCP server over: the server is
  * started on the process launcher, so a slow process start blocks no host thread, and the pipe owns ending its whole tree.
  * docs/invariants.md "MCP client and config sources" holds the guarantees.
  */

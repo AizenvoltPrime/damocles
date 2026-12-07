@@ -15,8 +15,8 @@ const props = defineProps<{
 
 const title = computed(() =>
   props.notice.count === 1
-    ? t('thinkingDropped.titleOne')
-    : t('thinkingDropped.titleMany', { count: props.notice.count }),
+    ? t(`thinkingDropped.${props.notice.provider}.titleOne`)
+    : t(`thinkingDropped.${props.notice.provider}.titleMany`, { count: props.notice.count }),
 );
 
 // The title carries the total, so a reason's own count shows only beside other reasons.

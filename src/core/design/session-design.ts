@@ -127,6 +127,8 @@ export interface SessionDesignDeps {
    * as a send would. Returns false, appending nothing, when the session can take no delivery now.
    */
   deliver(session: AgentSession, messages: readonly DesignCustomMessage<unknown>[], run: boolean): boolean;
+  /** Awaited before a delivery that may run: settles once the run start's budget check can read its billing answer (`PiRuntime.tokenBillingReady`). */
+  billingReady(): Promise<void> | undefined;
   /** The parent's file still exists, looked up from this chat's working folder. */
   sessionExists(sessionId: string): Promise<boolean>;
   /** pi's `shellPath`, read per call. */
@@ -701,6 +703,8 @@ export class SessionDesign implements Disposable {
   private async reconcileOnce(trigger: ReconcileTrigger): Promise<void> {
     const session = this.deps.session();
     if (!session || this.disposed) return;
+    // before the outbox read, after which nothing is awaited; a prompt's reconcile starts no run
+    if (trigger !== 'prompt') await this.deps.billingReady();
     const branch = (): readonly unknown[] => session.sessionManager.getBranch();
     const role = designRoleOf(branch());
     const messages: DesignCustomMessage<unknown>[] = [];
@@ -800,6 +804,7 @@ export class SessionDesign implements Disposable {
     if (!link || versionChoiceMade(branch, pause.designId, pause.toVersion)) return;
     session.sessionManager.appendCustomEntry(DAMOCLES_DESIGN_VERSION_CHOICE, versionChoiceEntryData(pause, choice));
     if (choice === 'replan') await this.deps.activatePlanMode();
+    await this.deps.billingReady();
     if (session !== this.deps.session() || this.disposed) return;
     this.deps.deliver(session, [designVersionInstruction(pause, choice, link.folder)], this.deps.deliveryState(session, 'live') === 'idle');
   }

@@ -8,6 +8,8 @@ import {
   ENDPOINT_REFUSAL_CODES,
   ENDPOINT_SUFFIX_MAX,
   ENDPOINT_URL_MAX,
+  USER_ENDPOINT_GOOGLE_FEATURE,
+  USER_ENDPOINT_IMAGES_FEATURE,
   endpointRefusal,
   isEndpointHeader,
   type EndpointAsker,
@@ -34,29 +36,116 @@ import {
   type UpstreamFailureCause,
 } from './endpoint-executor';
 
-/**
- * The APIs whose pi-ai stream sends every request through `options.fetch` with the key in a header this computer can swap, and
- * the one path below the base each stream requests (pinned against pi-ai and its SDKs by route-drift.test.ts). An allowlist:
- * an API that ignores a custom fetch (Bedrock's SDK) would send from the wrong machine, one that refuses it (Google's) would
- * fail every request, and any other path would let a host use the key for more than a model call.
- */
-export const ROUTED_API_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
-  'openai-completions': ['/chat/completions'],
-  'openai-responses': ['/responses'],
-  'anthropic-messages': ['/v1/messages?beta=true'],
-  'mistral-conversations': ['/v1/chat/completions'],
-  'pi-messages': ['/messages'],
-};
-
-export const ROUTED_APIS: ReadonlySet<string> = new Set(Object.keys(ROUTED_API_SUFFIXES));
-
-/** Whether `suffix` is the request a routed API's stream sends; anything else a host names is refused. */
-export function routedSuffix(api: string, suffix: string): boolean {
-  return Object.hasOwn(ROUTED_API_SUFFIXES, api) && ROUTED_API_SUFFIXES[api]!.includes(suffix);
+/** The one request a routed API's stream sends, the query it carries, and the headers its key travels in. */
+export interface RouteRule {
+  /** The path below the base: the same for every model, or composed from a model id (undefined for an id it cannot be). */
+  path: string | ((modelId: string) => string | undefined);
+  /** The request's query, the only one a request of the API may carry. */
+  query?: string;
+  /**
+   * Where the key travels. A user definition's request carries the token there, which this computer swaps for the key; on a
+   * built-in route they only mark which of the request's own credential headers pass.
+   */
+  tokenHeaders: readonly string[];
+  /** An image API: only a built-in route takes it, and only for a provider pi's catalog gives image models of it. */
+  images?: true;
+  /** The FEATURES name an app's attach lists when its computer serves the API's route; a host routes it through no other app. */
+  feature?: string;
 }
 
+const BEARER_OR_KEY: readonly string[] = ['authorization', 'x-api-key'];
+// the ids @google/genai puts in the path as `models/<id>` unchanged: `tModel` passes `models/…` and `tunedModels/…` verbatim and refuses `..`
+const GOOGLE_MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * The APIs whose pi-ai stream or image request sends every request through `options.fetch` with the key in a header, and the
+ * one request each makes (pinned against pi-ai and its SDKs by route-drift.test.ts). An allowlist: an API that ignores a custom
+ * fetch (Bedrock's SDK) would send from the wrong machine, and any other path or query would let a host use the key for more
+ * than a model call.
+ */
+export const ROUTE_RULES: Readonly<Record<string, RouteRule>> = {
+  'openai-completions': { path: '/chat/completions', tokenHeaders: BEARER_OR_KEY },
+  'openai-responses': { path: '/responses', tokenHeaders: BEARER_OR_KEY },
+  'anthropic-messages': { path: '/v1/messages', query: 'beta=true', tokenHeaders: BEARER_OR_KEY },
+  'mistral-conversations': { path: '/v1/chat/completions', tokenHeaders: BEARER_OR_KEY },
+  'pi-messages': { path: '/messages', tokenHeaders: BEARER_OR_KEY },
+  'google-generative-ai': {
+    path: (modelId) => (GOOGLE_MODEL_ID.test(modelId) ? `/models/${modelId}:streamGenerateContent` : undefined),
+    query: 'alt=sse',
+    tokenHeaders: ['x-goog-api-key'],
+    feature: USER_ENDPOINT_GOOGLE_FEATURE,
+  },
+  // pi-ai's `postJsonRequest`: one POST with the key as a bearer and the model id in the body only
+  'openrouter-chat-images': { path: '/chat/completions', tokenHeaders: ['authorization'], images: true, feature: USER_ENDPOINT_IMAGES_FEATURE },
+  'openrouter-images': { path: '/images', tokenHeaders: ['authorization'], images: true, feature: USER_ENDPOINT_IMAGES_FEATURE },
+};
+
+export const ROUTED_APIS: ReadonlySet<string> = new Set(Object.keys(ROUTE_RULES));
+
+function ruleOf(api: string): RouteRule | undefined {
+  return Object.hasOwn(ROUTE_RULES, api) ? ROUTE_RULES[api] : undefined;
+}
+
+/** A rule's request for `modelId`, path and query; undefined for an id its path cannot name or a suffix past ENDPOINT_SUFFIX_MAX. */
+function ruleSuffix(rule: RouteRule, modelId: string): string | undefined {
+  const path = typeof rule.path === 'string' ? rule.path : rule.path(modelId);
+  if (path === undefined) return undefined;
+  const suffix = rule.query === undefined ? path : `${path}?${rule.query}`;
+  return suffix.length <= ENDPOINT_SUFFIX_MAX ? suffix : undefined;
+}
+
+/** Whether `suffix` is the request a routed API's stream sends for one of `modelIds`; anything else a host names is refused. */
+export function routedSuffix(api: string, suffix: string, modelIds: readonly string[]): boolean {
+  const rule = ruleOf(api);
+  if (rule === undefined) return false;
+  return typeof rule.path === 'string' ? ruleSuffix(rule, '') === suffix : modelIds.some((id) => ruleSuffix(rule, id) === suffix);
+}
+
+/** Any routed API, a chat stream or an image request, whose request this computer serves for a host. */
 export function routedApi(api: string): boolean {
   return ROUTED_APIS.has(api);
+}
+
+/** A routed chat API: its stream takes `options.fetch`, so a user definition of it can send through another machine. */
+export function routedChatApi(api: string): boolean {
+  const rule = ruleOf(api);
+  return rule !== undefined && rule.images !== true;
+}
+
+/**
+ * The model ids of a user definition of `api` whose requests can go through another machine, each composing a confined suffix;
+ * undefined for an API no relay route takes.
+ */
+export function routedDefinition(api: string, modelIds: readonly string[]): string[] | undefined {
+  const rule = ruleOf(api);
+  if (rule === undefined || rule.images === true) return undefined;
+  return modelIds.filter((id) => ruleSuffix(rule, id) !== undefined);
+}
+
+/** A routed API whose request names no model, which a built-in provider's gateway route takes, since it relays no model list. */
+export function builtinRoutedApi(api: string): boolean {
+  return typeof ruleOf(api)?.path === 'string';
+}
+
+/** The one request of a routed API whose request names no model; undefined for any other API. */
+export function builtinRequestOf(api: string): string | undefined {
+  const rule = ruleOf(api);
+  return rule === undefined || typeof rule.path !== 'string' ? undefined : ruleSuffix(rule, '');
+}
+
+/** Whether an app whose attach listed `features` serves a route of `api` on its computer (`RouteRule.feature`). */
+export function clientServesRoute(api: string, features: readonly string[] | undefined): boolean {
+  const feature = ruleOf(api)?.feature;
+  return feature === undefined || features?.includes(feature) === true;
+}
+
+/** A routed image API, which a built-in route serves only for a provider pi's catalog gives image models of it. */
+export function routedImageApi(api: string): boolean {
+  return ruleOf(api)?.images === true;
+}
+
+function tokenHeadersOf(api: string): readonly string[] {
+  return ruleOf(api)?.tokenHeaders ?? [];
 }
 
 const API_NAMES: Readonly<Record<string, string>> = {
@@ -76,8 +165,6 @@ export function apiDisplayName(api: string): string {
   return API_NAMES[api] ?? api;
 }
 
-// the one query a routed request may carry: the Anthropic SDK's beta messages call
-const ALLOWED_QUERIES: ReadonlySet<string> = new Set(['beta=true']);
 // percent escapes a suffix may not hold: `.`, `/`, `\`, `@`, `%`
 const FORBIDDEN_ESCAPES: ReadonlySet<number> = new Set([0x2e, 0x2f, 0x5c, 0x40, 0x25]);
 
@@ -109,10 +196,10 @@ function segmentRefused(segment: string): boolean {
 /**
  * The URL a host's request names: `suffix` below the definition's base, or undefined. A suffix starts with `/`, holds only
  * printable ASCII without `\`, `@` or `#`, no empty, `.` or `..` segment, no escape of `.`, `/`, `\`, `@`, `%`, a control
- * character or a byte from 0x80 up in either case, and no query but `beta=true`; the parsed result must keep the base's origin
- * and stay below its path.
+ * character or a byte from 0x80 up in either case, and no query but the one `api`'s rule names; the parsed result must keep the
+ * base's origin and stay below its path.
  */
-export function confinedUrl(baseUrl: string, suffix: unknown): URL | undefined {
+export function confinedUrl(baseUrl: string, suffix: unknown, api: string): URL | undefined {
   if (typeof suffix !== 'string' || suffix.length === 0 || suffix.length > ENDPOINT_SUFFIX_MAX || !suffix.startsWith('/')) return undefined;
   for (let index = 0; index < suffix.length; index++) {
     const code = suffix.charCodeAt(index);
@@ -122,7 +209,7 @@ export function confinedUrl(baseUrl: string, suffix: unknown): URL | undefined {
   if (base === undefined) return undefined;
   const queryAt = suffix.indexOf('?');
   const path = queryAt === -1 ? suffix : suffix.slice(0, queryAt);
-  if (queryAt !== -1 && !ALLOWED_QUERIES.has(suffix.slice(queryAt + 1))) return undefined;
+  if (queryAt !== -1 && suffix.slice(queryAt + 1) !== ruleOf(api)?.query) return undefined;
   if (path.slice(1).split('/').some(segmentRefused)) return undefined;
   const composed = `${base.origin}${base.prefix}${suffix}`;
   if (composed.length > ENDPOINT_URL_MAX || !URL.canParse(composed)) return undefined;
@@ -140,14 +227,12 @@ export function suffixOf(baseUrl: string, url: URL): string | undefined {
 
 /** The request headers a host's request keeps; everything else, a header named like a configured header included, is dropped. */
 export const FORWARDED_REQUEST_HEADERS: ReadonlySet<string> = new Set(['content-type', 'accept', 'anthropic-version', 'anthropic-beta', 'openai-beta', 'user-agent']);
-/** Where a request carries the token in place of the key: `authorization` as `Bearer <token>`, or `x-api-key`. */
-const TOKEN_HEADERS: ReadonlySet<string> = new Set(['authorization', 'x-api-key']);
-
-/** The headers `routedFetch` sends: the allowlist and the token headers, each one the wire carries. */
-export function routedRequestHeaders(headers: Headers): EndpointHeaders {
+/** The headers `routedFetch` sends: the allowlist and the API's token headers, each one the wire carries. */
+export function routedRequestHeaders(api: string, headers: Headers): EndpointHeaders {
+  const tokenHeaders = tokenHeadersOf(api);
   const kept: EndpointHeaders = [];
   headers.forEach((value, name) => {
-    if ((FORWARDED_REQUEST_HEADERS.has(name) || TOKEN_HEADERS.has(name)) && isEndpointHeader(name, value)) kept.push([name, value]);
+    if ((FORWARDED_REQUEST_HEADERS.has(name) || tokenHeaders.includes(name)) && isEndpointHeader(name, value)) kept.push([name, value]);
   });
   return kept;
 }
@@ -274,6 +359,8 @@ export interface RoutedDefinition {
   /** The relayed base URL pi composes each request URL from. */
   baseUrl: string;
   api: string;
+  /** The model ids a request of an API whose path names the model may name. */
+  modelIds: readonly string[];
 }
 
 /**
@@ -287,8 +374,8 @@ export function routedFetch(definition: RoutedDefinition, calls: EndpointRelayCa
     purpose: 'model',
     prepare: (url, headers) => {
       const suffix = suffixOf(definition.baseUrl, url);
-      if (suffix === undefined || confinedUrl(definition.baseUrl, suffix) === undefined || !routedSuffix(definition.api, suffix)) throw endpointRefusal('outside-base');
-      return { target: { definitionId: definition.id, suffix }, headers: routedRequestHeaders(headers) };
+      if (suffix === undefined || confinedUrl(definition.baseUrl, suffix, definition.api) === undefined || !routedSuffix(definition.api, suffix, definition.modelIds)) throw endpointRefusal('outside-base');
+      return { target: { definitionId: definition.id, suffix }, headers: routedRequestHeaders(definition.api, headers) };
     },
     ...(refused ? { refused } : {}),
   });
@@ -335,15 +422,19 @@ function tokensEqual(presented: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The token a header presents: `x-api-key` as the value, `authorization` as `Bearer <token>`. */
+/** The token a header presents: `x-api-key` and `x-goog-api-key` as the value, `authorization` as `Bearer <token>`. */
 function presentedToken(name: string, value: string): string | undefined {
-  if (name === 'x-api-key') return value;
+  if (name === 'x-api-key' || name === 'x-goog-api-key') return value;
   return /^Bearer /i.test(value) ? value.slice('Bearer '.length) : undefined;
 }
 
-/** The key as the definition's API places it: Anthropic's `x-api-key` (and `authorization` with authHeader), else a bearer. */
+/**
+ * The key as the definition's API places it: Anthropic's `x-api-key` and Google's `x-goog-api-key`, each with `authorization`
+ * too under authHeader (pi's `withConfiguredAuth` adds the bearer for any API), else a bearer.
+ */
 function credentialHeaders(api: string, authHeader: boolean | undefined, key: string): EndpointHeaders {
-  if (api === 'anthropic-messages') return authHeader ? [['x-api-key', key], ['authorization', `Bearer ${key}`]] : [['x-api-key', key]];
+  const own = api === 'anthropic-messages' ? 'x-api-key' : api === 'google-generative-ai' ? 'x-goog-api-key' : undefined;
+  if (own !== undefined) return authHeader ? [[own, key], ['authorization', `Bearer ${key}`]] : [[own, key]];
   return [['authorization', `Bearer ${key}`]];
 }
 
@@ -354,6 +445,8 @@ export interface ServedDefinition {
   api: string;
   authHeader?: boolean;
   location: EndpointLocation;
+  /** The ids of this computer's copy of the definition's models; absent on a built-in route, whose APIs' requests name no model. */
+  modelIds?: readonly string[];
   /**
    * A built-in provider's gateway route: the address of each routed API, which a request's suffix picks. The host holds the
    * device's own credential for a built-in provider, so its request carries it and nothing is swapped.
@@ -361,9 +454,12 @@ export interface ServedDefinition {
   builtinBases?: Readonly<Record<string, string>>;
 }
 
-/** The routed API whose one request `suffix` is, among those a built-in route serves. */
+/**
+ * The routed API whose one request `suffix` is, among those a built-in route serves. A suffix names one API, so APIs sharing a
+ * request share an address: `servedBuiltinBases` serves only the first of them in ROUTE_RULES.
+ */
 function builtinApiOf(bases: Readonly<Record<string, string>>, suffix: string): string | undefined {
-  return Object.keys(bases).find((api) => routedSuffix(api, suffix));
+  return Object.keys(bases).find((api) => builtinRequestOf(api) === suffix);
 }
 
 /** What this computer sends with a definition's requests: the key pi resolves (the keyless placeholder included) and each configured header. */
@@ -425,18 +521,20 @@ export function createEndpointServe(deps: EndpointServeDeps): EndpointServe {
       const builtin = definition.builtinBases;
       const api = builtin === undefined ? definition.api : builtinApiOf(builtin, suffix);
       if (api !== undefined && !routedApi(api)) throw endpointRefusal('route-unsupported-api');
-      const url = api === undefined ? undefined : confinedUrl(builtin?.[api] ?? definition.baseUrl, suffix);
-      // a host asks only for the model call its API's stream makes: no other path, method or purpose gets the key
-      if (api === undefined || url === undefined || !routedSuffix(api, suffix) || params.method !== 'POST' || params.purpose !== 'model') throw endpointRefusal('outside-base');
+      const url = api === undefined ? undefined : confinedUrl(builtin?.[api] ?? definition.baseUrl, suffix, api);
+      // a host asks only for the model call its API's stream makes: no other path, method or purpose gets the key, nor a model
+      // outside this computer's copy where the API's path names it (Google); other APIs carry the model in the body, unchecked
+      if (api === undefined || url === undefined || !routedSuffix(api, suffix, definition.modelIds ?? []) || params.method !== 'POST' || params.purpose !== 'model') throw endpointRefusal('outside-base');
       const method = 'POST';
       const purpose = 'model';
       const inbound = checkedHeaders(params.headers);
+      const tokenHeaders = tokenHeadersOf(api);
       let headers: EndpointHeaders;
       if (builtin !== undefined) {
-        headers = inbound.filter(([name]) => FORWARDED_REQUEST_HEADERS.has(name) || TOKEN_HEADERS.has(name));
+        headers = inbound.filter(([name]) => FORWARDED_REQUEST_HEADERS.has(name) || tokenHeaders.includes(name));
       } else {
         const expected = tokens.get(key)?.get(definition.id);
-        const presented = inbound.filter(([name]) => TOKEN_HEADERS.has(name));
+        const presented = inbound.filter(([name]) => tokenHeaders.includes(name));
         if (expected === undefined || presented.length === 0 || !presented.every(([name, value]) => {
           const token = presentedToken(name, value);
           return token !== undefined && tokensEqual(token, expected);
@@ -445,6 +543,8 @@ export function createEndpointServe(deps: EndpointServeDeps): EndpointServe {
         // a detach, a relayed set without it or a moved definition while the key resolved: its key never goes to `url`
         const now = routable(params.asker, definition.id);
         if (now === undefined || !sameServedAddress(now, definition)) throw endpointRefusal('not-relayed');
+        // nor for a model the definition dropped meanwhile
+        if (!routedSuffix(api, suffix, now.modelIds ?? [])) throw endpointRefusal('outside-base');
         if (tokens.get(key)?.get(definition.id) !== expected) throw endpointRefusal('bad-token');
         // the key went since the token was minted: the host's next ask is answered none
         if (credential === undefined) throw endpointRefusal('bad-token');
@@ -480,7 +580,10 @@ export function createEndpointServe(deps: EndpointServeDeps): EndpointServe {
     },
     async token(asker, definitionId) {
       const definition = routable(asker, definitionId);
-      if (definition === undefined || definition.builtinBases !== undefined || !routedApi(definition.api) || (await deps.credential(definition.id)) === undefined) return { type: 'none' };
+      const routedIds = definition === undefined ? undefined : routedDefinition(definition.api, definition.modelIds ?? []);
+      // a definition whose path names the model needs one model it can confine; `open` refuses each other model's request
+      if (definition === undefined || definition.builtinBases !== undefined || routedIds === undefined || (!builtinRoutedApi(definition.api) && routedIds.length === 0)) return { type: 'none' };
+      if ((await deps.credential(definition.id)) === undefined) return { type: 'none' };
       // the attach may have ended or the set changed while the credential resolved
       if (routable(asker, definitionId) === undefined) return { type: 'none' };
       const key = askerKey(asker);

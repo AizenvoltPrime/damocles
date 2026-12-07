@@ -1,4 +1,4 @@
-import type { McpServerConfig, McpToolExposureScope, McpToolExposureSetting } from '@shared/types/mcp';
+import { MCP_FORM_FIELDS, type McpServerConfig, type McpToolExposureScope, type McpToolExposureSetting } from '@shared/types/mcp';
 import type { WebviewToExtensionMessage } from '@shared/types/messages';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { usePlatformBridge } from './usePlatformBridge';
@@ -29,8 +29,8 @@ export function useMcpPanelWrites() {
     updateServer: (serverName: string, newServerName: string | undefined, config: McpServerConfig) =>
       sendWrite((requestId) =>
         newServerName === undefined
-          ? { type: 'mcpUpdateServer', requestId, serverName, config }
-          : { type: 'mcpUpdateServer', requestId, serverName, newServerName, config },
+          ? { type: 'mcpUpdateServer', requestId, serverName, config, fields: [...MCP_FORM_FIELDS] }
+          : { type: 'mcpUpdateServer', requestId, serverName, newServerName, config, fields: [...MCP_FORM_FIELDS] },
       ),
     deleteServer: (serverName: string) => sendWrite((requestId) => ({ type: 'mcpDeleteServer', requestId, serverName })),
   };

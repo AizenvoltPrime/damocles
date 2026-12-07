@@ -5,7 +5,7 @@ import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 // The REAL pi shell definition, because every status string asserted below is pi's and a stub would
 // pin nothing but the stub. Test files may value-import the ESM pi package; extension source may not.
-import { createPowerShellToolDefinition, getAgentDir } from '@earendil-works/pi-coding-agent';
+import { createPowerShellToolDefinition, getAgentDir, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { PiCodingAgentModule } from '../../pi-loader';
 import { createPowerShellTool, createTrackedPowerShellOperations, powerShellSearch } from '../powershell-tool';
@@ -63,7 +63,7 @@ vi.mock('../process-tree', async (importOriginal) => {
 /** pi's own literal, mirrored because `powershell.js` keeps it module-local. */
 const UTF8_OUTPUT_PREFIX = 'try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n';
 
-/** pi's own literal (pi-coding-agent 1.5.2 `dist/core/tools/powershell.js:11`), mirrored for the same reason. */
+/** pi's own literal (pi-coding-agent 1.8.0 `dist/core/tools/powershell.js:11`), mirrored for the same reason. */
 const WINDOWS_POWERSHELL_EXIT_SUFFIX = '\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and ("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1';
 
 const POWERSHELL_ARGS = [
@@ -78,7 +78,7 @@ const CWD = process.cwd();
 /** pi's `ExtensionContext`; the shell definition reads only `cwd` off it, which the tool already has. */
 const ctx = undefined as never;
 
-const pi = { createPowerShellToolDefinition } as unknown as PiCodingAgentModule;
+const pi = { createPowerShellToolDefinition, SHELL_COMMAND_ENV_VAR } as unknown as PiCodingAgentModule;
 
 /** A stand-in for the spawned shell, so the exit, timeout and abort paths run on every platform. */
 interface FakeStream extends EventEmitter {
@@ -217,9 +217,26 @@ describe('powerShellSearch', () => {
     const spawned = spawnControl.calls[0]!;
     const env = spawned.options['env'] as NodeJS.ProcessEnv;
     const variable = (name: string): string | undefined => env[Object.keys(env).find((key) => key.toLowerCase() === name) ?? name];
-    const search = await powerShellSearch({ getAgentDir }, extra);
+    const search = await powerShellSearch({ getAgentDir, SHELL_COMMAND_ENV_VAR }, extra);
     expect(search).toEqual({ path: variable('path'), pathext: variable('pathext'), pwshHome: dirname(spawned.exe) });
     expect(search.path.split(delimiter)[0]).toBe(join(getAgentDir(), 'bin'));
+  });
+
+  // The control-file gate judges `shellToolEnv`, which holds no copy of the variable pi's Git Bash runner carries the command in.
+  it('starts PowerShell with no PI_BASH_COMMAND from this process\'s environment', async () => {
+    vi.stubEnv(SHELL_COMMAND_ENV_VAR, 'inherited');
+    try {
+      const shell = armFakeShell();
+      const tool = createPowerShellTool(pi, CWD, undefined, () => ({ DAMOCLES_PROJECT_FOLDER: CWD }));
+      const pending = tool.execute('ps-no-command-var', { command: 'Write-Output ok' }, undefined, undefined, ctx) as Promise<unknown>;
+      await shell.spawned;
+      endShell(shell.child, 0);
+      await pending;
+      const env = spawnControl.calls[0]!.options['env'] as NodeJS.ProcessEnv;
+      expect(Object.entries(env).filter(([key, value]) => key.toUpperCase() === SHELL_COMMAND_ENV_VAR && value !== undefined)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -702,7 +719,7 @@ describe.runIf(process.platform === 'win32')('PowerShell process lifetime', () =
   }, 30_000);
 });
 
-/** pi #8842: both Windows shells report the exit codes PowerShell 7 reports (pi 1.5.2 `test/powershell-tool.test.ts:65`). */
+/** pi #8842: both Windows shells report the exit codes PowerShell 7 reports (pi 1.8.0 `test/powershell-tool.test.ts:65`). */
 describe.runIf(process.platform === 'win32')('PowerShell exit codes', () => {
   const stderrExit0 = 'cmd /c "echo progress 1>&2 & exit 0"';
   const stderrExit7 = 'cmd /c "echo progress 1>&2 & exit 7"';

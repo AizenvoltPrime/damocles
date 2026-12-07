@@ -24,18 +24,17 @@ async function queuedRead<T>(pi: PiCodingAgentModule, absolutePath: string, read
 }
 
 /**
- * pi's `readLocalFileChunks` (pi-coding-agent 1.5.2 `dist/core/tools/read.js:41`), which its package does not export: a regular
+ * pi's `readLocalFileChunks` (pi-coding-agent 1.8.0 `dist/core/tools/read.js:42`), which its package does not export: a regular
  * file up to its size when opened, as `readFile` reads it, so a growing file still ends; a file reporting size 0 and other
- * file types until EOF.
+ * file types until EOF. pi's read stops consuming the stream when its signal aborts, and leaving its loop closes the stream.
  */
-async function* readLocalFileChunks(absolutePath: string, signal: AbortSignal | undefined): AsyncGenerator<Uint8Array> {
+async function* readLocalFileChunks(absolutePath: string): AsyncGenerator<Uint8Array> {
   const handle = await open(absolutePath, 'r');
   try {
     const stats = await handle.stat();
     const end = stats.isFile() && stats.size > 0 ? stats.size - 1 : undefined;
-    // A stream built on an aborted signal also emits its AbortError where no listener catches it, an uncaught exception.
-    signal?.throwIfAborted();
-    yield* handle.createReadStream({ end, signal, autoClose: false });
+    // No signal on the stream: one aborting before its iterator attaches emits an 'error' nothing handles (pi #11956).
+    yield* handle.createReadStream({ end, autoClose: false });
   } finally {
     await handle.close();
   }
@@ -45,7 +44,7 @@ async function* readLocalFileChunks(absolutePath: string, signal: AbortSignal | 
  * `readLocalFileChunks` holding the file's mutation queue slot from before the open until the stream ends or its reader stops,
  * or unqueued where `queuedRead` reads unqueued. A generator, so a stream its reader never starts takes no slot.
  */
-async function* queuedReadStream(pi: PiCodingAgentModule, absolutePath: string, signal: AbortSignal | undefined): AsyncGenerator<Uint8Array> {
+async function* queuedReadStream(pi: PiCodingAgentModule, absolutePath: string): AsyncGenerator<Uint8Array> {
   let release!: () => void;
   const released = new Promise<void>((resolve) => (release = resolve));
   let queued!: Promise<void>;
@@ -58,7 +57,7 @@ async function* queuedReadStream(pi: PiCodingAgentModule, absolutePath: string, 
     queued.catch(() => resolve(false));
   });
   try {
-    yield* readLocalFileChunks(absolutePath, signal);
+    yield* readLocalFileChunks(absolutePath);
   } finally {
     release();
     if (inSlot) await queued;
@@ -75,7 +74,7 @@ export function createReadTool(pi: PiCodingAgentModule, cwd: string): ToolDefini
   const read: AnyToolDefinition = pi.createReadToolDefinition(cwd, {
     operations: {
       readFile: (absolutePath) => queuedRead(pi, absolutePath, () => readFile(absolutePath)),
-      createReadStream: (absolutePath, { signal }) => queuedReadStream(pi, absolutePath, signal),
+      createReadStream: (absolutePath) => queuedReadStream(pi, absolutePath),
       access: (absolutePath) => access(absolutePath, constants.R_OK),
       exists: fileExists,
       detectImageMimeType: (absolutePath) => queuedRead(pi, absolutePath, () => detectImageMimeType(absolutePath)),

@@ -25,7 +25,7 @@ import { addAgentUsage, agentCacheHitRate, agentTotalTokens, emptyAgentUsage } f
 import { runsStopwatch } from '@shared/team-stopwatch';
 
 const { t, locale } = useI18n();
-const { teamDollarBilled, costLabel, costTitle } = useCostLabel();
+const { teamDollarBilled, teamEstimatedCharge, teamEstimatedProvider, costLabel, costTitle } = useCostLabel();
 const { postMessage } = usePlatformBridge();
 
 const teamStore = useTeamStore();
@@ -99,6 +99,8 @@ const totalUsage = computed(() => (selectedTeam.value?.agents ?? []).reduce(addA
 // Each agent carries its own flag and a reload restores it, so the total is labelled from the agents
 // rather than from the panel account.
 const totalBilled = computed(() => teamDollarBilled(selectedTeam.value?.agents ?? []));
+const totalEstimated = computed(() => teamEstimatedCharge(selectedTeam.value?.agents ?? []));
+const totalEstimatedProvider = computed(() => teamEstimatedProvider(selectedTeam.value?.agents ?? []));
 const totalTokens = computed(() => agentTotalTokens(totalUsage.value));
 const cachePct = computed(() => {
   const rate = agentCacheHitRate(totalUsage.value);
@@ -179,9 +181,9 @@ function close(): void {
           v-if="totalUsage.costUsd > 0"
           :icon="Receipt"
           data-usage="cost"
-          :value="costLabel(totalUsage.costUsd, totalBilled)"
+          :value="costLabel(totalUsage.costUsd, totalBilled, totalEstimated)"
           mono
-          :title="costTitle(totalBilled)"
+          :title="costTitle(totalBilled, totalEstimated, totalEstimatedProvider)"
         />
       </div>
       <div

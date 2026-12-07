@@ -72,6 +72,7 @@ function deps(overrides: Partial<TeamModelDeps>): TeamModelDeps {
     claudeAuthMode: 'allowance',
     modelInfo: (value) => piSupportedModels().find((m) => m.value === value),
     flatFeeKeyProviders: new Set(),
+    tokenBilledProviders: new Set(),
     roleSettings: roles({}),
     ...overrides,
   };
@@ -83,27 +84,27 @@ describe('resolveRoleModel — configured slots', () => {
       registry: mockRegistry({ anthropicAuthed: false, openaiResolves: true }),
       openai: { apiKey: false, codex: true } as OpenAIAuthStatus,
       activeModel: OPENAI_ACTIVE,
-      roleSettings: roles({ reviewer: { model: 'gpt-6.1-sol', effort: null } }),
+      roleSettings: roles({ reviewer: { model: 'gpt-6.2-sol', effort: null } }),
     });
     const res = resolveRoleModel('reviewer', d);
     expect(res.error).toBeUndefined();
-    expect(res.model?.id).toBe('gpt-6.1-sol');
+    expect(res.model?.id).toBe('gpt-6.2-sol');
     expect(res.model?.provider).toBe('openai-codex');
-    expect(res.modelLabel).toBe('GPT-6.1 Sol');
+    expect(res.modelLabel).toBe('GPT-6.2 Sol');
   });
 
   it('(b) blocks with an error naming the setting key + model when configured but its provider is unauthed', () => {
     const d = deps({
-      // openai does not resolve at all → gpt-6.1-sol is unavailable.
+      // openai does not resolve at all → gpt-6.2-sol is unavailable.
       registry: mockRegistry({ anthropicAuthed: true, openaiResolves: false }),
       activeModel: ANTHROPIC_ACTIVE,
-      roleSettings: roles({ reviewer: { model: 'gpt-6.1-sol', effort: null } }),
+      roleSettings: roles({ reviewer: { model: 'gpt-6.2-sol', effort: null } }),
     });
     const res = resolveRoleModel('reviewer', d);
     expect(res.model).toBeUndefined();
     expect(res.error).toBeDefined();
     expect(res.error).toContain('damocles.team.reviewerModel');
-    expect(res.error).toContain('gpt-6.1-sol');
+    expect(res.error).toContain('gpt-6.2-sol');
     expect(res.error).toContain('reviewer');
   });
 
@@ -183,15 +184,24 @@ describe('resolveRoleModel — plan gating', () => {
 
   // The plan can shrink after the chat adopted its model; an unset role then refuses rather than spawning without one.
   it('blocks an unset role whose chat model the plan no longer includes', () => {
-    const d = deps({ registry: copilot(['gpt-6-luna']), activeModel: 'github-copilot/gpt-6.1-sol' });
+    const d = deps({ registry: copilot(['gpt-6-luna']), activeModel: 'github-copilot/gpt-6.2-sol' });
     const res = resolveRoleModel('lead', d);
     expect(res.model).toBeUndefined();
-    expect(res.error).toBe('Team role "lead" cannot run: your GitHub Copilot plan does not include GPT-6.1 Sol (GitHub Copilot), this chat\'s model. Pick another model for the chat, or set damocles.team.leadModel.');
+    expect(res.error).toBe('Team role "lead" cannot run: your GitHub Copilot plan does not include GPT-6.2 Sol (GitHub Copilot), this chat\'s model. Pick another model for the chat, or set damocles.team.leadModel.');
   });
 
   it('runs a configured model the plan includes', () => {
     const d = deps({ registry: copilot(['gpt-6-luna']), roleSettings: roles({ implementor: { model: 'github-copilot/gpt-6-luna', effort: null } }) });
     expect(resolveRoleModel('implementor', d)).toMatchObject({ model: { provider: 'github-copilot', id: 'gpt-6-luna' } });
+  });
+
+  // An account billed per request (or not known to be billed by tokens) is flat; one GitHub bills by tokens is an estimated charge.
+  it('bills a Copilot role in dollars, as an estimated charge, only while GitHub bills the account by tokens', () => {
+    const d = deps({ registry: copilot(['gpt-6-luna']), roleSettings: roles({ implementor: { model: 'github-copilot/gpt-6-luna', effort: null } }) });
+    const flat = resolveRoleModel('implementor', d);
+    expect(flat.dollarBilled).toBe(false);
+    expect(flat.estimatedCharge).toBeUndefined();
+    expect(resolveRoleModel('implementor', { ...d, tokenBilledProviders: new Set(['github-copilot']) })).toMatchObject({ dollarBilled: true, estimatedCharge: true });
   });
 });
 
@@ -262,11 +272,11 @@ describe('resolveRoleModel — effort → thinkingLevel coercion', () => {
       registry: mockRegistry({ anthropicAuthed: false, openaiResolves: true }),
       openai: { apiKey: false, codex: true } as OpenAIAuthStatus,
       activeModel: OPENAI_ACTIVE,
-      // gpt-6.1-sol supportedEffortLevels lacks 'none'.
-      roleSettings: roles({ implementor: { model: 'gpt-6.1-sol', effort: 'none' } }),
+      // gpt-6.2-sol supportedEffortLevels lacks 'none'.
+      roleSettings: roles({ implementor: { model: 'gpt-6.2-sol', effort: 'none' } }),
     });
     const res = resolveRoleModel('implementor', d);
-    expect(res.model?.id).toBe('gpt-6.1-sol');
+    expect(res.model?.id).toBe('gpt-6.2-sol');
     expect(res.thinkingLevel).toBeUndefined();
   });
 
@@ -395,6 +405,7 @@ describe('resolveRoleModel dollar billing', () => {
       preferApiKey: false,
       resolvedProvider: res.model?.provider,
       flatFeeKeyProviders: d.flatFeeKeyProviders,
+      tokenBilledProviders: d.tokenBilledProviders,
     });
     expect(account.dollarBilled).toBe(res.dollarBilled);
   });

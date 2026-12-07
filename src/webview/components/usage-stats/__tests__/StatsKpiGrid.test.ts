@@ -13,6 +13,7 @@ function totals(overrides: Partial<UsageStatsTotals> = {}): UsageStatsTotals {
     cost: 10,
     input: 1_000,
     output: 500,
+    imageOutput: 0,
     cacheRead: 3_000,
     cacheWrite: 1_000,
     unpricedTokens: 0,
@@ -47,6 +48,12 @@ describe('StatsKpiGrid', () => {
     expect(wrapper.findAll('[data-kpi]').map((c) => c.attributes('data-kpi'))).toEqual([
       'cost', 'totalTokens', 'outputTokens', 'cacheHitRate', 'netCacheSavings', 'sessions', 'activeDays',
     ]);
+  });
+
+  it('names the image output tokens in the output tokens title only when there are any', () => {
+    const title = (t: UsageStatsTotals) => mountGrid(t, null).get('[data-kpi="outputTokens"] [data-kpi-value]').attributes('title');
+    expect(title(totals({ output: 1_500, imageOutput: 1_290 }))).toBe('1,500\nof which image output: 1,290');
+    expect(title(totals())).toBe('500');
   });
 
   it('derives total tokens and the cache hit rate from the four token counts', () => {

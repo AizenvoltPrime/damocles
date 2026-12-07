@@ -102,6 +102,10 @@ const OAUTH_AND_TIMEOUT_SHAPES: McpServerFormState[] = [
   ),
   base({ mode: 'remote', url: 'https://example.test', oauthCallbackUrl: 'http://localhost:8080/cb', oauthCallbackPort: '9090' }),
   base({ mode: 'remote', url: 'https://example.test', oauthCallbackUrl: 'http://localhost:8080/cb', oauthCallbackPort: '8080' }),
+  ...(['auto', '2026-07-28'] as const).flatMap((protocol) => [
+    base({ protocol }),
+    base({ mode: 'remote', url: 'https://example.test', protocol }),
+  ]),
 ];
 
 describe('cross-layer: a form the UI accepts is a definition the extension accepts', () => {

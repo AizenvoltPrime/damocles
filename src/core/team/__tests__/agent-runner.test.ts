@@ -8,7 +8,7 @@ import type { ImageBlock } from '../../../shared/types/content';
 import { wrapSteerMessage } from '../../../shared/steer';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { endTurnAtOnce, FakeSession, type FakeSessionOptions } from './fake-session';
-import { DAMOCLES_TEAM_DELIVERED_ENTRY } from '../../pi-session/session-store/constants';
+import { DAMOCLES_TEAM_DELIVERED_ENTRY, DAMOCLES_TURN_STOPPED_ENTRY } from '../../pi-session/session-store/constants';
 import { trackRunLifecycle } from '../../pi-session/run-lifecycle';
 import { CANCELLED_TOOL_DETAIL_KEY, CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
 import { recordControlFileBlock } from '../../pi-session/control-file-blocks';
@@ -1102,7 +1102,7 @@ describe('AgentRunner tool count', () => {
     type: 'tool_execution_end', toolCallId: id, toolName: 'read', result: { content: [{ type: 'text', text }], details: {} }, isError,
   });
 
-  // pi emits `tool_execution_start` (agent-loop.js:384, :420 in pi-agent-core 1.5.2) before `beforeToolCall`, where the gate blocks a call (:499).
+  // pi emits `tool_execution_start` (agent-loop.js:384, :417 in pi-agent-core 1.8.0) before `beforeToolCall`, where the gate blocks a call (:499).
   it('counts each call as pi starts it, a blocked call included', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     const counts: Array<[string, number]> = [];
@@ -1139,7 +1139,7 @@ describe('AgentRunner tool count', () => {
     ]);
   });
 
-  // pi starts no call after the one an abort lands in (agent-loop.js:408-410, :435-437, :455-457 in pi-agent-core 1.5.2).
+  // pi starts each call an abort skipped only to end it unexecuted (agent-loop.js:481-487), with the record of it on the branch.
   it('counts no call a batch cut short by an abort skipped', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     const onToolCall = vi.fn();
@@ -1150,8 +1150,12 @@ describe('AgentRunner tool count', () => {
         s.emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
         s.emit({ type: 'message_end', message: { role: 'assistant', content: [read('tc-ran'), read('tc-skipped')], stopReason: 'toolUse' } });
         s.emit(started('tc-ran'));
-        cancel.abort();
+        s.agent.abort();
         s.emit(ended('tc-ran', 'Operation aborted', true));
+        s.emit(started('tc-skipped'));
+        s.emit({ type: 'entry_appended', entry: { type: 'custom', id: 'st-1', customType: DAMOCLES_TURN_STOPPED_ENTRY, data: { toolCallIds: ['tc-skipped'], entryIds: [] } } });
+        s.emit({ type: 'tool_execution_end', toolCallId: 'tc-skipped', toolName: 'read', result: { content: [{ type: 'text', text: 'Operation aborted' }] }, isError: true });
+        cancel.abort();
         void s.endTurn();
       },
     });
@@ -1180,7 +1184,7 @@ describe('AgentRunner tool count', () => {
 type ProgressMessage = Extract<ExtensionToWebviewMessage, { type: 'teamAgentToolProgress' }>;
 
 /**
- * A pi partial tool result, shaped exactly as `pi/packages/coding-agent/src/core/tools/bash.ts:353`
+ * A pi partial tool result, shaped exactly as `pi/packages/coding-agent/src/core/tools/bash.ts:327`
  * emits it: `details` is always present and `truncation` is set to `undefined`, not omitted, when the
  * output is not truncated. Never change this to omit `details` without re-reading that emitter.
  */
@@ -1419,7 +1423,7 @@ async function withStopHook(body: (hook: StopHook, fake: FakeSession) => Promise
 
 /**
  * A completed assistant message carrying one tool call per name, each paired with the successful result
- * pi builds for it (`createToolResultMessage`, `agent-loop.js:662-676` in pi-agent-core 1.5.2, keys the result to the call id and carries `isError`).
+ * pi builds for it (`createToolResultMessage`, `agent-loop.js:656-670` in pi-agent-core 1.8.0, keys the result to the call id and carries `isError`).
  */
 function turnWith(...names: string[]): AgentTurnContext {
   return {
@@ -1439,7 +1443,7 @@ describe('AgentRunner terminal-tool turn stop', () => {
 
   it('does not stop the turn while the session has a queued message', async () => {
     // pi polls its steering queue only after this check, so stopping here would make it end the loop and
-    // start another for the message (`agent-session.js:1595-1629` in pi 1.5.2): an extra request.
+    // start another for the message (`agent-session.js:1617-1651` in pi 1.8.0): an extra request.
     await withStopHook(async (hook, fake) => {
       fake.queueSteer('[Message from Lead]: one more thing');
       expect(await hook(turnWith('team_standby'))).toBe(false);
@@ -2368,7 +2372,7 @@ describe('AgentRunner provider failures', () => {
 
 /**
  * The nested extension's wind-down record: at an error stop's `turn_end` boundary under an aborted signal it names the
- * stop's entry, and pi commits the draft before listeners get that `turn_end` (`agent-session.js:514`, `:635-640`).
+ * stop's entry, and pi commits the draft before listeners get that `turn_end` (`agent-session.js:586`, `:707-712`).
  */
 function recordWindDown(s: FakeSession, message: unknown): void {
   const persisted = s.branch.find((e) => (e as { message?: unknown }).message === message) as { id: string };
@@ -2452,9 +2456,9 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
     expect(sent.some((m) => m.type === 'teamAgentToolCall')).toBe(false);
   });
 
-  // pi finalizes the call it was running and starts none after it (agent-loop.js:408-410, :435-437, :455-457 in
-  // pi-agent-core 1.5.2), drains steers (:191) and makes the next request under the aborted signal (:146), whose
-  // setup rejects it, so it ends on an aborted stop (`model-runtime.js:525-528` in pi-coding-agent 1.5.2, pi-ai
+  // A pi 1.5.2 run: pi finalized the call it was running, started none after it, drained steers and made the next request
+  // under the aborted signal, whose
+  // setup rejects it, so it ends on an aborted stop (`model-runtime.js:529-532` in pi-coding-agent 1.8.0, pi-ai
   // `lazy.js:57-65`).
   it('re-seals a batch an abort cut short with its skipped calls stopped, the blocks its reload builds', async () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'read', arguments: { path: `/${id}.ts` } });
@@ -2493,9 +2497,9 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
     expect(JSON.stringify(sealed[1]!.content)).toBe(JSON.stringify(reloaded!.content));
   });
 
-  // The nested extension records a call the abort settled at the gate (agent-loop.js:506-510 in pi-agent-core 1.5.2)
+  // The nested extension records a call the abort settled at the gate (agent-loop.js:506-510 in pi-agent-core 1.8.0)
   // and pi emits the entry inside the extension pass, before listeners get that call's tool_execution_end
-  // (agent-session.js:811, :2879-2884 in pi 1.5.2).
+  // (agent-session.js:828, :2919-2924 in pi 1.8.0).
   it('re-seals a call the turn-stopped record names as stopped, sends no result for it, and matches its reload', async () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: `run ${id}` } });
     const batch = { role: 'assistant', content: [call('tc-gated'), call('tc-skipped')], stopReason: 'toolUse' };
@@ -2585,12 +2589,12 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
 });
 
 /**
- * A team cancel while a member runs a tool, in pi 1.5.2's order, on a provider that reports the abort as an error: the
- * runner's abort listener aborts the session, pi records the killed call with its `durationMs` (`agent-loop.js:590-598`
- * in pi-agent-core 1.5.2), and the loop's next request, made under the aborted signal (`:146`), ends on an error stop
- * (pi-ai's own rejected setup ends aborted, `lazy.js:57-65` in pi-ai 1.5.2). The nested extension names its entry at its
+ * A team cancel while a member runs a tool, in pi 1.8.0's order, on a provider that reports the abort as an error: the
+ * runner's abort listener aborts the session, pi records the killed call with its `durationMs` (`agent-loop.js:584-592`
+ * in pi-agent-core 1.8.0), and the loop's next request, made under the aborted signal (`:146`), ends on an error stop
+ * (pi-ai's own rejected setup ends aborted, `lazy.js:57-65` in pi-ai 1.8.0). The nested extension names its entry at its
  * `turn_end` boundary (`registerWindDownErrorRecord`), which pi commits before the listeners get that `turn_end`
- * (`agent-session.js:569`, `:690-695`).
+ * (`agent-session.js:586`, `:707-712`).
  */
 describe('AgentRunner wind-down error of a cancelled run', () => {
   const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'sleep 20' } });

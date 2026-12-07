@@ -106,7 +106,7 @@ test('message cards beside the reference', async ({ home, launch }, testInfo) =>
     await hostMessage(app, tab, { type: 'compactBoundary', preTokens: 182_000, postTokens: 24_000, trigger: 'threshold', summary: 'The user asked for a rate limiter on /login.', timestamp: Date.now(), entryId: 'e2e-compaction' });
     await hostMessage(app, tab, { type: 'compactionAborted', trigger: 'auto', willRetry: true, errorMessage: 'The summary request timed out.', timestamp: Date.now() });
     await hostMessage(app, tab, { type: 'cacheMissNotice', missedTokens: 48_200, missedCost: 0.14, idleMs: 7 * 60_000, modelChanged: false, timestamp: Date.now() });
-    await hostMessage(app, tab, { type: 'thinkingDroppedNotice', count: 2, reasons: ['signature mismatch'], timestamp: Date.now() });
+    await hostMessage(app, tab, { type: 'thinkingDroppedNotice', provider: 'anthropic', count: 2, reasons: ['signature mismatch'], timestamp: Date.now() });
     await hostMessage(app, tab, { type: 'errorReplay', content: 'The provider returned 529: overloaded.' });
     await hostMessage(app, tab, { type: 'panelFocused' });
     await shoot(app, tab, testInfo, 'card-notices', () => scrollTo(tab, 'Context compacted'));

@@ -59,6 +59,7 @@ import { DRIVE_ANSWER_TTL_MS } from '../../local-links';
 import { LinkTargetWatchers, type WatchTarget } from '../../assets';
 import { recordTerminatedCall, takeTerminatedCalls } from '../terminated-calls';
 import { PiRuntime, renamedRuleNoticeMemory } from '../pi-runtime';
+import { installCopilotBillingDeps } from '../copilot-billing-deps';
 import { initPiLoader, type PiCodingAgentModule } from '../pi-loader';
 import { McpClientManager } from '../mcp/mcp-client-manager';
 import { assignServerToolNames } from '../mcp/naming';
@@ -129,6 +130,7 @@ function bareFolder(made: FolderRuntime[], cwd = '/tmp/ws'): FolderRuntime {
     agentDir: '/tmp/agent',
     modelRuntime: {} as ModelRuntime,
     planModelIds: () => undefined,
+    accountBilledByTokens: async () => false,
     userMcp: new McpClientManager({ clientVersion: 'test' }),
     createFolderMcp: (reservedToolNames) => new McpClientManager({ clientVersion: 'test', reservedToolNames }),
     noticeMemory: { has: () => false, add: async () => {} },
@@ -263,6 +265,7 @@ describe('renamed-tool rule migration', () => {
       agentDir: path.join(root, 'agent'),
       modelRuntime: {} as ModelRuntime,
       planModelIds: () => undefined,
+      accountBilledByTokens: async () => false,
       userMcp,
       createFolderMcp: (reservedToolNames) => new McpClientManager({ clientVersion: 'test', reservedToolNames }),
       noticeMemory,
@@ -1278,6 +1281,25 @@ describe('createSubagentSession store', () => {
     folder.forgetSubagentSession(session);
   }, 60_000);
 
+  // pi builds each nested session's services anew, and they carry the same `models.json error` every time (agent-session-services.js:114-117).
+  it("logs a diagnostic every nested session's services carry once for the folder", async () => {
+    const workspace = tempDir('damocles-store-ws-');
+    const runtime = PiRuntime.get(tempDir('damocles-store-agent-'));
+    const folder = await runtime.folder(workspace);
+    vi.spyOn(runtime.modelRuntime!, 'getError').mockReturnValue('bad JSON');
+    const lines = captureLog();
+    try {
+      const first = await folder.createSubagentSession({ ...baseOpts(workspace), store: { kind: 'memory' } });
+      const second = await folder.createSubagentSession({ ...baseOpts(workspace), store: { kind: 'memory' } });
+      expect(lines.filter((line) => line.includes('models.json error: bad JSON'))).toHaveLength(1);
+      folder.forgetSubagentSession(first);
+      folder.forgetSubagentSession(second);
+    } finally {
+      vi.restoreAllMocks();
+      installLogSink({ appendLine: () => undefined, show: () => undefined, dispose: () => undefined });
+    }
+  }, 60_000);
+
   it('letting go of a nested session clears the calls the gate recorded for it', async () => {
     const workspace = tempDir('damocles-store-ws-');
     const runtime = PiRuntime.get(tempDir('damocles-store-agent-'));
@@ -1320,6 +1342,80 @@ describe('createSubagentSession store', () => {
     expect(reopened.model?.id).toBe(model.id);
     expect(reopened.thinkingLevel).toBe('medium');
     await expect(folder.assertResumableModel(file, 'agent-1')).resolves.toBeUndefined();
+    folder.forgetSubagentSession(reopened);
+  }, 60_000);
+
+  // A warm-up resends the last request, which a provider billing per request counts as one more (docs/compaction.md "Prompt cache warming").
+  it('warms a nested session on a Copilot model only on an account GitHub bills by tokens, and leaves an Anthropic one to pi until the chat\'s budget stops', async () => {
+    let billed = false;
+    const asked: string[] = [];
+    const billing = installCopilotBillingDeps({
+      now: () => Date.now(),
+      fetch: async (input) => {
+        asked.push(String(input));
+        return new Response(JSON.stringify({ token_based_billing: billed }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    try {
+      const workspace = tempDir('damocles-store-ws-');
+      const agentDir = tempDir('damocles-store-agent-');
+      const runtime = PiRuntime.get(agentDir);
+      const folder = await runtime.folder(workspace);
+      const anthropic = await reasoningModel(runtime);
+      await runtime.modelRuntime!.setRuntimeApiKey('github-copilot', 'test-key');
+      const copilot = runtime.modelRuntime!.getModels('github-copilot').find((m) => m.id.startsWith('claude'));
+      if (!copilot) throw new Error('no Copilot Claude model in the catalog');
+      const warm = { type: 'cache_warming_decision', warmCost: 0.01, missCost: 1, continuationProbability: 1, action: 'warm' } as const;
+      const decide = async (model: typeof copilot, token: string, budgetStopRequested?: () => boolean): Promise<string> => {
+        fs.writeFileSync(path.join(agentDir, 'auth.json'), JSON.stringify({ 'github-copilot': { type: 'oauth', refresh: token, access: 'a', expires: Date.now() + 3_600_000 } }));
+        // the key sync every auth.json change ends in asks again
+        await runtime.refreshTokenBilling();
+        const nested = await folder.createSubagentSession({ ...baseOpts(workspace), model, store: { kind: 'memory' }, ...(budgetStopRequested ? { budgetStopRequested } : {}) });
+        try {
+          return await nested.extensionRunner.emitCacheWarmingDecision(warm);
+        } finally {
+          folder.forgetSubagentSession(nested);
+        }
+      };
+
+      expect(await decide(copilot, `gho_nested_per_request_${Date.now()}`)).toBe('stop');
+      billed = true;
+      expect(await decide(copilot, `gho_nested_tokens_${Date.now()}`)).toBe('warm');
+      expect(await decide(anthropic, `gho_nested_anthropic_${Date.now()}`)).toBe('warm');
+      expect(asked.every((url) => url === 'https://api.github.com/copilot_internal/user')).toBe(true);
+      let stopped = false;
+      expect(await decide(anthropic, `gho_nested_budget_${Date.now()}`, () => stopped)).toBe('warm');
+      stopped = true;
+      expect(await decide(anthropic, `gho_nested_budget_stopped_${Date.now()}`, () => stopped)).toBe('stop');
+      expect(await decide(copilot, `gho_nested_budget_copilot_${Date.now()}`, () => stopped)).toBe('stop');
+    } finally {
+      installCopilotBillingDeps(billing);
+    }
+  }, 60_000);
+
+  // pi reads an absent session folder as the working folder's default under its agent folder, not the opened file's.
+  it('a reopened subagent writes its new and branched files beside the opened file', async () => {
+    const workspace = tempDir('damocles-store-ws-');
+    const agentDir = tempDir('damocles-store-agent-');
+    const storeDir = path.join(workspace, 'sess-1', 'subagents');
+    const runtime = PiRuntime.get(agentDir);
+    const folder = await runtime.folder(workspace);
+    const model = await reasoningModel(runtime);
+    const session = await folder.createSubagentSession({ ...baseOpts(workspace), model, store: { kind: 'file', dir: storeDir, id: 'agent-1' } });
+    session.sessionManager.appendCustomEntry('damocles-agent-launch', { agentId: 'agent-1' });
+    session.sessionManager.appendMessage(assistantMessage(model.provider, model.id));
+    const file = session.sessionManager.getSessionFile()!;
+    folder.forgetSubagentSession(session);
+
+    const reopened = await folder.createSubagentSession({ ...baseOpts(workspace), store: { kind: 'reopen', path: file, agentId: 'agent-1' } });
+    expect(reopened.sessionManager.getSessionDir()).toBe(storeDir);
+    const branched = await reopened.sessionManager.createBranchedSessionAsync(reopened.sessionManager.getLeafId()!);
+    expect(path.dirname(branched!)).toBe(storeDir);
+    reopened.sessionManager.newSession();
+    reopened.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'next' }], timestamp: Date.now() });
+    reopened.sessionManager.appendMessage(assistantMessage(model.provider, model.id));
+    expect(path.dirname(reopened.sessionManager.getSessionFile()!)).toBe(storeDir);
+    expect(fs.existsSync(reopened.sessionManager.getSessionFile()!)).toBe(true);
     folder.forgetSubagentSession(reopened);
   }, 60_000);
 

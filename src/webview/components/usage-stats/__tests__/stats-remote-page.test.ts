@@ -39,11 +39,11 @@ const { i18n } = await import('@/i18n');
 
 enableAutoUnmount(afterEach);
 
-const agg = (cost: number): UsageStatsAggregate => ({ cost, input: cost * 100, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1 });
+const agg = (cost: number): UsageStatsAggregate => ({ cost, input: cost * 100, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1 });
 
 const report: UsageStatsReport = {
   range: { startMs: 0, endMs: 1 },
-  totals: { cost: 4, input: 400, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 2, sessions: 1, activeDays: 1 },
+  totals: { cost: 4, input: 400, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 2, sessions: 1, activeDays: 1 },
   previousTotals: null,
   filterOptions: { models: [], projects: [{ key: '/srv/api', cwd: '/srv/api' }] },
   indexedAtMs: 1,

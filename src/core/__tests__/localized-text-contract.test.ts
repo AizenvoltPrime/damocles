@@ -15,7 +15,7 @@ import { WEBVIEW_LOCALIZED_TEXT } from '../../shared/localized-paths';
  * that text sits, by which each receiver parses it before rendering (localized-paths.ts), to the types.
  */
 
-const USER_TEXT_FIELDS = new Set(['message', 'error', 'detail', 'title', 'label', 'description', 'reason', 'text']);
+const USER_TEXT_FIELDS = new Set(['message', 'error', 'detail', 'title', 'label', 'description', 'reason', 'text', 'note']);
 
 const CONTRACTS = [
   { file: 'src/shared/types/messages.ts', type: 'ExtensionToWebviewMessage' },
@@ -117,6 +117,9 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'MainRequests.themes.relay.stage.result[kind="change"].card.droppedCss[].text': THIRD_PARTY,
   'MainRequests.themes.relay.stage.result[kind="change"].card.theme.description': THIRD_PARTY,
   'MainRequests.themes.relay.stage.result[kind="change"].details.droppedCss[].text': THIRD_PARTY,
+  // the note the user typed with Change…, which goes back to the agent
+  'MainRequests.themes.relay.stage.result[kind="change"].details.note': USER,
+  'MainRequests.themes.relay.stage.result[kind="done"].details.note': USER,
   'MainRequests.themes.relay.stage.result[kind="change"].details.laterChange.actor[kind="agent"].title': NAME,
   'MainRequests.themes.relay.stage.result[kind="change"].details.theme.description': THIRD_PARTY,
   'MainRequests.themes.relay.stage.result[kind="change"].summary.text': MODEL,

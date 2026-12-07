@@ -19,7 +19,7 @@ vi.mock('@unovis/vue', () => import('./unovis-stub'));
 function report(requests: number, indexedAtMs: number | null): UsageStatsReport {
   return {
     range: { startMs: 0, endMs: 1 },
-    totals: { cost: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests, sessions: 1, activeDays: 1 },
+    totals: { cost: 1, input: 1, output: 1, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests, sessions: 1, activeDays: 1 },
     previousTotals: null,
     filterOptions: {
       models: [{ key: 'anthropic/claude-opus-4-5', label: 'Claude Opus 4.5' }],
@@ -225,7 +225,7 @@ describe('UsageStatsOverlay', () => {
 
   it('places the chart under the KPIs and the breakdowns below it, sharing one metric toggle', async () => {
     const { store, wrapper } = await open();
-    const agg = { cost: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 5 };
+    const agg = { cost: 1, input: 1, output: 1, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 5 };
     store.handleResult({
       type: 'usageStats',
       requestId: latestId(),

@@ -1493,7 +1493,7 @@ describe('ThemeSet asset sources', () => {
     expect(text(result)).toContain('declared as image/jpeg but holds image/png');
   });
 
-  it('puts a generated image straight into a blob, with the prompt and aspect sent and the spend on the result; no file appears in the chat folder', async () => {
+  it('puts a generated image straight into a blob, with the prompt, aspect ratio and chat sent and the spend on the result; no file appears in the chat folder', async () => {
     const { themes, settings } = analyzed();
     const generate = vi.fn<ThemeImageGenerator>(async () => ({ model: MODEL, generation: { ok: true, model: MODEL, mimeType: 'image/png', data: PNG_B64, usage: USAGE } }));
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { cwd: () => cwd, sourceReach: () => ON, generateImage: generate });
@@ -1501,7 +1501,7 @@ describe('ThemeSet asset sources', () => {
     const result = await run(c, 'ThemeSet', beach({ generate: { prompt: 'warm dunes at dusk', aspect: '16:9' } }), 'gen-1') as Run & { usage?: unknown };
     expect(result.details).toMatchObject({ outcome: 'applied', provider: 'openrouter', model: MODEL });
     expect(result.usage).toEqual(USAGE);
-    expect(generate).toHaveBeenCalledWith('warm dunes at dusk\n\nAspect ratio 16:9 (width:height).', 'gen-1', expect.anything());
+    expect(generate).toHaveBeenCalledWith({ prompt: 'warm dunes at dusk', aspectRatio: '16:9', sessionId: 'chat-a' }, 'gen-1', expect.anything());
     expect(fs.readdirSync(cwd)).toEqual([]);
     expect(blobs()).toHaveLength(1);
     const saved = (await themes.list()).find((entry) => entry.status === 'ok' && entry.name === 'Beach');
@@ -1525,6 +1525,16 @@ describe('ThemeSet asset sources', () => {
     expect(failed.usage).toEqual(USAGE);
     expect(blobs()).toEqual([]);
     expect(fs.readdirSync(cwd)).toEqual([]);
+  });
+
+  it('attributes the spend of a Radius model to Radius and its own model id, so /stats names it', async () => {
+    const { themes, settings } = analyzed();
+    const generate = vi.fn<ThemeImageGenerator>(async () => ({ model: 'radius/flux-3-image', generation: { ok: false, configured: true, error: 'Image generation failed.', usage: USAGE } }));
+    const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { cwd: () => cwd, sourceReach: () => ON, generateImage: generate });
+    const result = await run(c, 'ThemeSet', beach({ generate: { prompt: 'dunes' } })) as Run & { usage?: unknown };
+    expect(result.details).toMatchObject({ provider: 'radius', model: 'flux-3-image' });
+    expect(result.usage).toEqual(USAGE);
+    expect(generate).toHaveBeenCalledWith({ prompt: 'dunes', sessionId: 'chat-a' }, expect.anything(), expect.anything());
   });
 
   it('refuses a generation while image generation is off, before generating', async () => {

@@ -1,6 +1,6 @@
 // The one source a ThemeSet asset names, read the same way by the permission gate, the permission handler and the tool.
 
-// Must match the aspect literals in src/core/pi-session/tools/theme-tool-specs.ts.
+// Must match the aspect literals in src/core/pi-session/tools/theme-tool-specs.ts, each one of IMAGE_ASPECT_RATIOS (image-tool-specs.ts).
 export const THEME_IMAGE_ASPECTS = ['16:9', '16:10', '21:9', '3:2', '4:3', '1:1', '9:16'] as const;
 export type ThemeImageAspect = (typeof THEME_IMAGE_ASPECTS)[number];
 
@@ -57,7 +57,7 @@ export function themeCallSource(input: Record<string, unknown>): ThemeAssetSourc
   return input['install'] !== undefined ? themeInstallSource(input) : themeAssetSource(input);
 }
 
-/** The text the image model gets for a generate source, which its approval card shows whole. */
-export function themeImagePrompt(source: { readonly prompt: string; readonly aspect?: ThemeImageAspect }): string {
-  return source.aspect === undefined ? source.prompt : `${source.prompt}\n\nAspect ratio ${source.aspect} (width:height).`;
+/** A generate source as the GenerateImage input it is decided and asked as, whose card shows the prompt and the aspect ratio. */
+export function themeImageInput(source: { readonly prompt: string; readonly aspect?: ThemeImageAspect }): { readonly prompt: string; readonly aspect_ratio?: ThemeImageAspect } {
+  return source.aspect === undefined ? { prompt: source.prompt } : { prompt: source.prompt, aspect_ratio: source.aspect };
 }

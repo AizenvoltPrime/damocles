@@ -12,6 +12,7 @@ const reason = (message: string, count = 1): ThinkingDroppedReason => ({ text: {
 function make(overrides: Partial<ThinkingDroppedNoticeType> = {}): ThinkingDroppedNoticeType {
   return {
     id: 'd1',
+    provider: 'anthropic',
     count: 1,
     reasons: [reason(MODEL)],
     timestamp: 1000,
@@ -36,6 +37,11 @@ describe('ThinkingDroppedNotice', () => {
     const text = mountNotice(make({ count: 3, reasons: [reason(PREFIX, 3)] })).text();
     expect(text).toContain('Anthropic dropped 3 thinking blocks');
     expect(text).not.toContain('a thinking block');
+  });
+
+  it('names OpenAI and its reasoning items for an OpenAI drop', () => {
+    expect(mountNotice(make({ provider: 'openai', count: 1 })).text()).toContain('OpenAI dropped a reasoning item');
+    expect(mountNotice(make({ provider: 'openai', count: 2 })).text()).toContain('OpenAI dropped 2 reasoning items');
   });
 
   it('shows one reason that dropped every block once, with no count beside it', () => {

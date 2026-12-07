@@ -1,7 +1,8 @@
 // How the worktree Setup tab runs D32's commands (slice 12a rule 23): a shell from an absolute path, one command after
 // another, stopping at the first failure with its exit code.
 import * as path from 'node:path';
-import { findOnAbsolutePath, windowsPowerShell } from '../../../core/system-tools';
+import { findOnAbsolutePath } from '../../../core/executable-path';
+import { windowsPowerShell } from '../../../core/system-tools';
 import { NONCE_ENV } from '../../workspace/terminal/shell-integration-injection';
 
 export type SetupShellKind = 'powershell' | 'posix' | 'fish';

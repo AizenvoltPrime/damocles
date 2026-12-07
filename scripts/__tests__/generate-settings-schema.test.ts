@@ -67,7 +67,7 @@ describe('settings schema', () => {
     const validate = validator(schemas.user);
     const keys = ['damocles.explore.model', 'damocles.background.model', 'damocles.memory.judge', 'damocles.team.leadModel', 'damocles.team.implementorModel', 'damocles.team.reviewerModel'];
     for (const key of keys) {
-      for (const value of ['', 'claude-opus-5-5', 'gpt-6.1-sol', 'groq/llama-3.3-70b-versatile', 'MyGW/model']) expect(validate({ [key]: value }), `${key}=${value}`).toBe(true);
+      for (const value of ['', 'claude-opus-5-5', 'gpt-6.2-sol', 'groq/llama-3.3-70b-versatile', 'MyGW/model']) expect(validate({ [key]: value }), `${key}=${value}`).toBe(true);
       for (const value of ['gpt-601-sol', 'x/', '/x']) expect(validate({ [key]: value }), `${key}=${value}`).toBe(false);
     }
   });

@@ -331,7 +331,7 @@ describe('a joining view of a running subagent', () => {
       disposeBrowserScope: () => undefined,
       cancelAgentDialogs: () => undefined,
       resolveModel: () => ({ modelLabel: 'claude-haiku-5-5' }),
-      modelDollarBilled: () => true,
+      modelBilling: () => ({ dollarBilled: true }),
       onSubagentCost: () => undefined,
       onRunsChanged: () => undefined,
     };

@@ -15,7 +15,7 @@ import { runStopwatch } from '@shared/team-stopwatch';
 import { agentHookStatus } from '@/composables/useToolCardStatus';
 
 const { t, locale } = useI18n();
-const { teamDollarBilled } = useCostLabel();
+const { teamDollarBilled, teamEstimatedCharge, teamEstimatedProvider } = useCostLabel();
 const teamStore = useTeamStore();
 const sessionStore = useSessionStore();
 
@@ -58,6 +58,8 @@ const progressLine = computed(() => {
 // Each agent carries its own flag and a reload restores it, so the total is labelled from the agents
 // rather than from the panel account.
 const totalBilled = computed(() => teamDollarBilled(props.team.agents));
+const totalEstimated = computed(() => teamEstimatedCharge(props.team.agents));
+const totalEstimatedProvider = computed(() => teamEstimatedProvider(props.team.agents));
 
 const cardClass = computed(() => {
   switch (props.run.status) {
@@ -174,6 +176,8 @@ function openMember(agentId: string): void {
       <AgentUsageStats
         :usage="run.usage"
         :dollar-billed="totalBilled"
+        :estimated-charge="totalEstimated"
+        :provider="totalEstimatedProvider"
         variant="card"
         separator-class="hidden"
         cost-class="text-(--d-muted)"

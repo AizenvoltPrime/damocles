@@ -82,7 +82,7 @@ function realEngine(responses: FauxResponseStep[], prepare: (booted: HeldSettleS
     disposeBrowserScope: () => {},
     cancelAgentDialogs: () => {},
     resolveModel: () => ({}),
-    modelDollarBilled: () => true,
+    modelBilling: () => ({ dollarBilled: true }),
     onSubagentCost: () => {},
     onRunsChanged: () => {},
   };
@@ -154,7 +154,7 @@ describe("a Stop while pi still prepares a run a user's pi extension opened in a
     expect(order).toEqual(['forget']);
 
     start.release();
-    // The run's request setup rejects under the aborted signal before any request, which pi reports as an abort (pi-ai 1.5.2 api/lazy.js:58).
+    // The run's request setup rejects under the aborted signal before any request, which pi reports as an abort (pi-ai 1.8.0 api/lazy.js:58).
     await vi.waitFor(() => expect(ends).toEqual(['aborted: This operation was aborted']), { timeout: 10_000 });
     manager.dispose();
   }, 30_000);

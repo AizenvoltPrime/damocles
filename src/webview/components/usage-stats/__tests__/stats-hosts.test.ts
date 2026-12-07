@@ -59,7 +59,7 @@ afterEach(() => {
   page.listener?.({ h1: { name: 'prod-1', color: 'danger' }, h2: { name: 'lab-02' } });
 });
 
-const agg = (cost: number): UsageStatsAggregate => ({ cost, input: cost * 100, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1 });
+const agg = (cost: number): UsageStatsAggregate => ({ cost, input: cost * 100, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1 });
 
 const LOCAL = 'c:\\work\\alpha';
 const PROD = 'remote:h1|/srv/api';
@@ -68,7 +68,7 @@ const GONE = 'remote:h9|/home/u/old';
 function report(): UsageStatsReport {
   return {
     range: { startMs: 0, endMs: 1 },
-    totals: { cost: 10, input: 1_000, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 3, sessions: 3, activeDays: 1 },
+    totals: { cost: 10, input: 1_000, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 3, sessions: 3, activeDays: 1 },
     previousTotals: null,
     filterOptions: {
       models: [],

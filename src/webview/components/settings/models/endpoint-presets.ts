@@ -11,7 +11,7 @@ export const PRESET_DEFAULTS: Readonly<Record<EndpointPreset, PresetDefaults>> =
   ollama: { name: 'Ollama', baseUrl: 'http://localhost:11434/v1' },
   vllm: { name: 'vLLM', baseUrl: 'http://localhost:8000/v1' },
   sglang: { name: 'SGLang', baseUrl: 'http://localhost:30000/v1' },
-  llamacpp: { name: 'llama.cpp server', baseUrl: 'http://localhost:8080/v1' },
+  llamacpp: { name: 'llama.cpp server', baseUrl: 'http://localhost:9931/v1' },
   litellm: { name: 'LiteLLM', baseUrl: 'http://localhost:4000/v1' },
   other: { name: '', baseUrl: '' },
 };

@@ -1,10 +1,10 @@
 import type { AgentSession, AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, AssistantMessageEvent } from '@earendil-works/pi-ai';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
-import type { ResultMessage, ToolAbandonReason } from '../../shared/types/session';
+import type { ReasoningDropProvider, ResultMessage, ToolAbandonReason } from '../../shared/types/session';
 import { CANCELLED_TOOL_DETAIL_KEY } from '../../shared/types/session';
 import type { ContentBlock } from '../../shared/types/content';
-import type { ModelInfo } from '../../shared/types/settings';
+import type { ModelInfo, NoticeSettings } from '../../shared/types/settings';
 import type { LocalizedText } from '../../shared/localized-text';
 import { TOOL_READ, TOOL_GREP, TOOL_GLOB, TOOL_LS, LIVE_OUTPUT_TOOLS } from '../../shared/tool-names';
 import { mapPiToolName, normalizeToolInput, normalizeToolDetails } from './tool-normalization';
@@ -19,10 +19,11 @@ import { turnOutcomeOfError, type TurnChange, type TurnOutcome } from './session
 import { usageOfEntry } from '../../shared/usage-accounting';
 import { publishedEffort, type EffortBadgeLevel } from '../../shared/effort-badge';
 import { sessionUsageMessage } from './session-usage';
+import { CACHE_WARM_USAGE, cacheWarmingNoticeOf, compactionBilling } from './transcript-notices';
 import { contextSnapshotOf, emptyContextSnapshot, type ContextSnapshot } from './context-snapshot';
 import { failedCallError } from './nested-call-failures';
 import { skippedToolCalls } from './abandoned-tool-calls';
-import { windDownRecorded } from './session-store/turn-stopped';
+import { stoppedOnBranch, windDownRecorded } from './session-store/turn-stopped';
 import type { LiveRunClaims } from './session-store/history-loader';
 import { effortBadgeApplies } from './pi-models';
 import { failureCard, failureText } from './provider-account';
@@ -45,13 +46,8 @@ export interface PiStreamAdapterDeps {
   permissionMode: () => string;
   /** The hard dollar budget to enforce, or `null` when no dollar enforcement applies (US-008). */
   budgetLimit: () => number | null;
-  /** Whether to surface prompt-cache-miss transcript notices. The adapter is deliberately vscode-free
-   *  and test-friendly, so the `damocles.showCacheMissNotices` setting is threaded as a per-call dep. */
-  showCacheMissNotices: () => boolean;
-  /** Whether to surface dropped-thinking transcript notices. Separate from `showCacheMissNotices`, which
-   *  defaults to false: a dropped thinking block is a correctness event, not a cost curiosity, so
-   *  `damocles.showThinkingDroppedNotices` defaults to true and is threaded as its own per-call dep. */
-  showThinkingDroppedNotices: () => boolean;
+  /** The chat's `damocles.notices.*` switches, read at each notice so a change applies to the open chat. */
+  notices: () => NoticeSettings;
   /** The conversation's own cumulative cost (USD), to which subagent cost is added for the budget. */
   sessionCost: () => number;
   /** Abort the in-flight turn when the hard budget is crossed mid-turn (US-008). */
@@ -72,6 +68,8 @@ export interface PiStreamAdapterDeps {
   onTurnStateChanged: (...change: TurnChange) => void;
   /** Whether the session's turn runs; a Stop, or a send the session gives back or pi refuses, ends it before pi settles the run. */
   turnRunning: () => boolean;
+  /** `session`'s open run was aborted (its `RunLifecycle.runAborted`). */
+  runAborted: (session: AgentSession) => boolean;
   onAssistantTextFinal?: (text: string) => void;
 }
 
@@ -132,73 +130,118 @@ export function isNothingToCompact(message: string): boolean {
 }
 
 /**
- * Anthropic sends the four binding-check codes below in a `thinking_dropped` transformation's `reason`.
+ * Anthropic's binding-check codes and OpenAI's removal reasons that name the same cause share a sentence.
  * Rendering the raw code makes the user look up an API enum to read their own transcript, so each one
  * gets a sentence. An unrecognized code falls through as itself rather than being hidden.
  */
-function explainThinkingDroppedReason(reason: string | undefined): LocalizedText {
+function explainReasoningDropReason(reason: string | undefined): LocalizedText {
   switch (reason) {
     case undefined:
       return l('unknown reason');
     case 'model_binding_mismatch':
+    case 'model_mismatch':
       return l('a different model wrote the reasoning, and the requested model may not read it');
     case 'prefix_binding_mismatch':
+    case 'prefix_mismatch':
       return l('the conversation changed since the reasoning was written');
     case 'organization_binding_mismatch':
+    case 'organization_mismatch':
       return l('the reasoning was written under a different organization');
     case 'end_user_binding_mismatch':
+    case 'end_user_mismatch':
       return l('the reasoning was written for a different end user');
     default:
       return verbatim(reason);
   }
 }
 
-interface ThinkingDrop {
-  /** Wire-request position (`messages.4.content.0`), stable while history only grows. */
-  path: string | undefined;
+interface ReasoningDropDiagnostic {
+  provider: ReasoningDropProvider;
+  /** Transformation `type` of a withheld block. */
+  droppedType: string;
+  /** The transformation field that names the same block in every request that re-sends it. */
+  keyField: 'path' | 'id';
+}
+
+/** Assistant diagnostics that list reasoning a provider withheld from the model, by diagnostic type, as pi's `REASONING_DROP_DIAGNOSTICS`. */
+const REASONING_DROP_DIAGNOSTICS: ReadonlyMap<string, ReasoningDropDiagnostic> = new Map([
+  // Anthropic's wire-request position (`messages.4.content.0`), stable while history only grows.
+  ['anthropic_input_transformations', { provider: 'anthropic', droppedType: 'thinking_dropped', keyField: 'path' }],
+  // pi-ai keeps the removed item's id (`openai-responses-shared.js:764`).
+  ['openai_input_transformations', { provider: 'openai', droppedType: 'reasoning', keyField: 'id' }],
+]);
+
+interface ReasoningDrop {
+  /** The withheld block's `keyField` value. */
+  key: string | undefined;
   reason: string | undefined;
 }
 
-/** The `thinking_dropped` transformations pi copied from the Anthropic response onto this message. */
-function thinkingDropsOf(message: AssistantMessage): ThinkingDrop[] {
+interface DroppedReasoning {
+  diagnostic: ReasoningDropDiagnostic;
+  drops: ReasoningDrop[];
+}
+
+/** The first diagnostic pi copied onto this message that lists withheld reasoning, as pi's `getDroppedReasoning`. */
+function droppedReasoningOf(message: AssistantMessage): DroppedReasoning | undefined {
   // pi passes the diagnostic through untouched, so every field here is `unknown` and each one is narrowed.
-  return (message.diagnostics ?? []).flatMap((diagnostic): ThinkingDrop[] => {
-    if (diagnostic.type !== 'anthropic_input_transformations') return [];
-    const transformations = diagnostic.details?.['transformations'];
-    if (!Array.isArray(transformations)) return [];
-    return transformations.flatMap((transformation): ThinkingDrop[] => {
+  for (const entry of message.diagnostics ?? []) {
+    const diagnostic = REASONING_DROP_DIAGNOSTICS.get(entry.type);
+    const transformations = entry.details?.['transformations'];
+    if (!diagnostic || !Array.isArray(transformations)) continue;
+    const drops = transformations.flatMap((transformation): ReasoningDrop[] => {
       if (typeof transformation !== 'object' || transformation === null) return [];
       const details = transformation as Record<string, unknown>;
-      if (details['type'] !== 'thinking_dropped') return [];
+      if (details['type'] !== diagnostic.droppedType) return [];
+      const key = details[diagnostic.keyField];
       return [{
-        path: typeof details['path'] === 'string' ? details['path'] : undefined,
+        key: typeof key === 'string' ? key : undefined,
         reason: typeof details['reason'] === 'string' ? details['reason'] : undefined,
       }];
     });
-  });
+    if (drops.length > 0) return { diagnostic, drops };
+  }
+  return undefined;
 }
 
 /**
- * The drops Anthropic already reported on the previous request of this history, read from the persisted
- * branch (pi persists a message after `message_end`, so the branch ends at the previous request). A stale
- * block is re-sent and re-dropped on every later request, so only drops beyond this set are news.
- * Anything that renumbers the wire request between the two (a compaction, or a context edit that omits
- * a message) makes the earlier paths incomparable, so the baseline is empty.
+ * The previous request of this history, read from the persisted branch (pi persists a message after `message_end`, so
+ * the branch ends at the previous request). Undefined past anything that renumbers the wire request (a compaction, or a
+ * context edit that omits a message), which makes the earlier report incomparable.
  */
-function previouslyDroppedPaths(session: AgentSession): Set<string> {
+function previousRequest(session: AgentSession): AssistantMessage | undefined {
   const sm = session.sessionManager;
   const branch = sm.getBranch(sm.getLeafId() ?? undefined);
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
     if (!entry) continue;
-    if (entry.type === 'compaction' || (entry.type === 'context_edit' && entry.replacement === null)) break;
+    if (entry.type === 'compaction' || (entry.type === 'context_edit' && entry.replacement === null)) return undefined;
     if (entry.type !== 'message' || entry.message.role !== 'assistant') continue;
-    // An aborted or failed request carries no diagnostics even when Anthropic reported drops.
+    // An aborted or failed request carries no diagnostics even when the provider reported drops.
     const { stopReason } = entry.message;
     if (stopReason === 'aborted' || stopReason === 'error' || stopReason === 'pending') continue;
-    return new Set(thinkingDropsOf(entry.message).flatMap((drop) => (drop.path === undefined ? [] : [drop.path])));
+    return entry.message;
   }
-  return new Set();
+  return undefined;
+}
+
+/**
+ * The drops the previous request had not reported. A withheld block is re-sent and reported again on every later
+ * request, so only a key the previous report lacks is news: Anthropic's path, OpenAI's item id.
+ */
+function newReasoningDrops(dropped: DroppedReasoning, previous: AssistantMessage | undefined): ReasoningDrop[] {
+  const before = previous ? droppedReasoningOf(previous) : undefined;
+  const earlier = before?.diagnostic === dropped.diagnostic ? before.drops : [];
+  const seen = new Set(earlier.flatMap((drop) => (drop.key === undefined ? [] : [drop.key])));
+  // An Anthropic drop without a path cannot be matched to an earlier report, so it counts as new; OpenAI items without
+  // an id are matched by count against the previous report's.
+  let keylessReported = dropped.diagnostic.provider === 'openai' ? earlier.filter((drop) => drop.key === undefined).length : 0;
+  return dropped.drops.filter((drop) => {
+    if (drop.key !== undefined) return !seen.has(drop.key);
+    if (keylessReported === 0) return true;
+    keylessReported--;
+    return false;
+  });
 }
 
 /**
@@ -239,6 +282,8 @@ export class PiStreamAdapter {
   /** This turn's abandoned cards, each settled once, though a Stop and the call it aborted both name it; a joining view gets
    *  them again, since pi records a Stop's only once the run settled. */
   private readonly _abandoned = new Map<string, ExtensionToWebviewMessage>();
+  /** The calls in flight when this turn's Stop came, which its turn-stopped record names once the run settled. */
+  private readonly _stopNamed = new Set<string>();
   /** The tool calls of the turn's latest assistant message, and every call of the turn pi reported a result for. */
   private _batch: Array<{ id: string; name: string }> = [];
   /** An error stop no Stop preceded, decided at its `turn_end` by the wind-down record (`decideErrorStop`), with the
@@ -455,6 +500,7 @@ export class PiStreamAdapter {
     this._tools.clear();
     this._unstoredResults.clear();
     this._abandoned.clear();
+    this._stopNamed.clear();
     this._batch = [];
     this._answered.clear();
     this._undecidedError = null;
@@ -585,19 +631,25 @@ export class PiStreamAdapter {
   }
 
   /**
-   * Mark the turn aborted. A call pi has not started gets no end from pi, so its card is abandoned now. A
-   * started call keeps running until pi ends it under the aborted signal: `onToolEnd` shows the result of
-   * one pi executed and abandons one it settled before `execute`, and `onSettled` abandons any whose end
-   * never came. `_aborted` also tells `onSettled` to skip the `done`/`stopInfo`, so a cancelled turn never
-   * gets a completed result stacked on top of it. Returns every call in flight, for the turn-stopped record.
+   * Mark the turn aborted. A call pi has not started is abandoned now; pi still starts and ends it unexecuted. A started
+   * call keeps running until pi ends it under the aborted signal: `onToolEnd` shows the result of one pi executed and
+   * abandons one it ended unexecuted, and `onSettled` abandons any whose end never came. `_aborted` also tells `onSettled`
+   * to skip the `done`/`stopInfo`, so a cancelled turn never gets a completed result stacked on top of it. Returns every
+   * call in flight, for the turn-stopped record.
    */
   markAborted(): string[] {
     this._aborted = true;
     const inFlight = [...this._tools.keys()];
+    for (const toolCallId of inFlight) this._stopNamed.add(toolCallId);
     for (const [toolCallId, rec] of [...this._tools]) {
       if (!rec.started) this.abandonTool(toolCallId, rec.name, 'stopped');
     }
     return inFlight;
+  }
+
+  /** Whether this turn's Stop record will name the call, so an unexecuted end of it needs no record of its own. */
+  stopNames(toolCallId: string): boolean {
+    return this._stopNamed.has(toolCallId);
   }
 
   private abandonTool(toolCallId: string, piName: string, reason: ToolAbandonReason): void {
@@ -689,7 +741,7 @@ export class PiStreamAdapter {
           this.emitContextSnapshot(contextSnapshotOf(event.message));
           this.logRawStopReason(event.message);
           this.maybeEmitCacheMissNotice(session, event.message);
-          this.maybeEmitThinkingDroppedNotice(session, event.message);
+          this.maybeEmitReasoningDroppedNotice(session, event.message);
           // pi reports a failed or aborted model call only here: its agent loop emits no message_update for the stream's error event.
           if (stopReason === 'aborted') {
             for (const call of skippedToolCalls(this._batch, (id) => this._answered.has(id))) this.abandonTool(call.id, call.name, 'stopped');
@@ -720,6 +772,8 @@ export class PiStreamAdapter {
         }
         break;
       case 'tool_execution_start': {
+        // pi starts a call under an aborted run only to end it unexecuted (agent-loop.js:481-487), and an abandoned card stays abandoned.
+        if (this._abandoned.has(event.toolCallId) || this.deps.runAborted(session)) break;
         const args = (event.args ?? {}) as Record<string, unknown>;
         this.ensureToolStreaming(event.toolCallId, event.toolName, args);
         const input = normalizeToolInput(event.toolName, args);
@@ -762,9 +816,9 @@ export class PiStreamAdapter {
         // Cancel before anything else: a pending partial landing after toolCompleted would resurrect stale output.
         this._outputCoalescer.cancel(event.toolCallId);
         this._answered.add(event.toolCallId);
-        this.onToolEnd(event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
+        this.onToolEnd(session, event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
         break;
-      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.5.2).
+      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.8.0).
       case 'turn_end':
         this.decideErrorStop(session);
         break;
@@ -786,9 +840,16 @@ export class PiStreamAdapter {
         this.showPendingFailure();
         this.onSettled(session);
         break;
-      // The cache warmer writes its `usage` entries while the session is idle, so no settle follows them.
+      // The cache warmer also writes its `usage` entries between runs, where no settle follows to publish the spend.
       case 'entry_appended':
         if (usageOfEntry(event.entry)) this.emitSessionUsage(session);
+        // A cosmetic notice, guarded like the others: a throw out of this listener would break pi's subscription chain.
+        try {
+          const warm = event.entry.type === 'usage' && event.entry.kind === CACHE_WARM_USAGE && this.deps.notices().cacheWarming ? cacheWarmingNoticeOf(event.entry) : undefined;
+          if (warm) this.emit(warm);
+        } catch {
+          // A settings read or a malformed entry must never disrupt the listener.
+        }
         break;
       case 'compaction_start': {
         // Scoped to the compaction that is starting, so an outcome reported for an earlier one cannot
@@ -836,9 +897,7 @@ export class PiStreamAdapter {
           // Resolve the just-appended compaction entry id so the boundary card can branch the tree at
           // its parent (rewind-to-before-compaction). Conditionally included — never fabricated.
           const compactionEntryId = latestCompactionEntryId(session);
-          // What the summarizing call itself billed is a cost signal, so it rides the same opt-in gate
-          // as the cache-miss notice. The webview owns the threshold below which the dollar figure hides.
-          const usage = this.deps.showCacheMissNotices() ? result.usage : undefined;
+          // The webview owns the threshold below which the dollar figure hides.
           this.emit({
             type: 'compactBoundary',
             preTokens: result.tokensBefore,
@@ -847,12 +906,7 @@ export class PiStreamAdapter {
             ...(result.summary ? { summary: result.summary } : {}),
             timestamp: Date.now(),
             ...(compactionEntryId ? { entryId: compactionEntryId } : {}),
-            ...(usage
-              ? {
-                  billedTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
-                  billedCost: usage.cost.total,
-                }
-              : {}),
+            ...(this.deps.notices().compactionCosts ? compactionBilling({ type: 'compaction', usage: result.usage ?? null }) : {}),
           });
           if (result.summary) this.emit({ type: 'compactSummary', summary: result.summary });
           this.emitContextSnapshot(emptyContextSnapshot());
@@ -939,10 +993,14 @@ export class PiStreamAdapter {
     });
   }
 
-  /** `durationMs` is pi's measured `execute()` time: absent when the call never ran (blocked, denied, unknown tool). */
-  private onToolEnd(toolCallId: string, piName: string, result: unknown, isError: boolean, durationMs: number | undefined): void {
-    // A Stop's late end of a call pi settled before `execute` shows it not executed, as the turn-stopped record replays it.
-    if (this._aborted && durationMs === undefined) {
+  /**
+   * `durationMs` is pi's measured `execute()` time: absent when the call never ran (blocked, denied, unknown tool, or ended
+   * unexecuted under an aborted run). The last is stopped exactly when a turn-stopped record names it, as a reload reads it:
+   * the Stop's, or the one written at this end, which pi commits before listeners get it (`registerAbortSettledCallRecord`,
+   * `PiSession.persistAbortSettledCall`).
+   */
+  private onToolEnd(session: AgentSession, toolCallId: string, piName: string, result: unknown, isError: boolean, durationMs: number | undefined): void {
+    if (durationMs === undefined && (this._stopNamed.has(toolCallId) || stoppedOnBranch(session.sessionManager.getBranch()).toolCallIds.has(toolCallId))) {
       this.abandonTool(toolCallId, piName, 'stopped');
       return;
     }
@@ -1060,10 +1118,10 @@ export class PiStreamAdapter {
     try {
       // The setting read lives inside the try too, so the no-throw guarantee this comment promises
       // covers the whole cosmetic path — a config-read failure must not break the listener either.
-      if (!this.deps.showCacheMissNotices()) return;
+      if (!this.deps.notices().cacheMisses) return;
       // Parity with pi's TUI: the notice is shown only for a cleanly-completed turn. An aborted or
       // provider-errored turn can carry partial usage that looks like a cache miss, so gate it out
-      // (interactive-mode.ts:3532-3551 live / :4031 resume both skip the `aborted`/`error` branch).
+      // (interactive-mode.ts:3818-3837 live / :4348 resume both skip the `aborted`/`error` branch).
       // `'pending'` is pi's initial value for an unresolved streaming message; `message_end` carries a
       // resolved reason so it should never appear here, but the guard is a DENYLIST — an unresolved
       // message's partial usage would otherwise read as a miss and surface a false notice.
@@ -1084,35 +1142,36 @@ export class PiStreamAdapter {
   }
 
   /**
-   * Emit a transcript notice when Anthropic dropped thinking blocks this request had not already lost.
+   * Emit a transcript notice when the provider withheld reasoning the previous request's report did not list.
    * Wrapped in try/catch for the same reason as the cache-miss notice above: a cosmetic notice runs in
    * the message_end hot path and must NOT throw out of the listener, which would break pi's subscription
    * chain. The notice is keyed to the message's own timestamp so its id is stable and it sorts correctly.
    */
-  private maybeEmitThinkingDroppedNotice(session: AgentSession, message: AssistantMessage): void {
+  private maybeEmitReasoningDroppedNotice(session: AgentSession, message: AssistantMessage): void {
     try {
       // The setting read lives inside the try too, so a config-read failure cannot break the listener.
-      if (!this.deps.showThinkingDroppedNotices()) return;
-      const drops = thinkingDropsOf(message);
-      if (drops.length === 0) return;
-      const seen = previouslyDroppedPaths(session);
-      // A drop without a path cannot be matched to an earlier report, so it counts as new.
-      // The path itself is never rendered: it indexes the wire request, not anything the reader can find.
-      const fresh = drops.filter((drop) => drop.path === undefined || !seen.has(drop.path));
+      if (!this.deps.notices().reasoningDrops) return;
+      const dropped = droppedReasoningOf(message);
+      if (!dropped) return;
+      // The key is never rendered: it names a wire-request block, not anything the reader can find.
+      const fresh = newReasoningDrops(dropped, previousRequest(session));
       if (fresh.length === 0) return;
+      const { provider } = dropped.diagnostic;
       // One reason usually drops every block at once, so each distinct code is sent once with its count.
       const byCode = new Map<string | undefined, number>();
       for (const drop of fresh) byCode.set(drop.reason, (byCode.get(drop.reason) ?? 0) + 1);
       log(
-        '[PiStreamAdapter] anthropic dropped %d new thinking block(s), %d in the request: %s',
+        '[PiStreamAdapter] %s dropped %d new reasoning block(s), %d in the request: %s',
+        provider,
         fresh.length,
-        drops.length,
+        dropped.drops.length,
         [...byCode].map(([code, count]) => `${code ?? 'no reason'} x${count}`).join(', '),
       );
       this.emit({
         type: 'thinkingDroppedNotice',
+        provider,
         count: fresh.length,
-        reasons: [...byCode].map(([code, count]) => ({ text: explainThinkingDroppedReason(code), count })),
+        reasons: [...byCode].map(([code, count]) => ({ text: explainReasoningDropReason(code), count })),
         timestamp: message.timestamp,
       });
     } catch {
@@ -1213,7 +1272,7 @@ export class PiStreamAdapter {
   /**
    * Decide an error stop no Stop preceded, from the record a reload reads: `registerWindDownErrorRecord` names it at
    * its `turn_end` boundary when the run was aborted then, whoever aborted it, and pi commits that record before this
-   * `turn_end` (`agent-session.js:569`, `:690-695` in pi-coding-agent 1.5.2). A named stop is the abort's wind-down,
+   * `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.8.0). A named stop is the abort's wind-down,
    * handled as an aborted stop; any other is a failure.
    */
   private decideErrorStop(session: AgentSession): void {

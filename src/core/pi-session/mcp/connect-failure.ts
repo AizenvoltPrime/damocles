@@ -29,6 +29,8 @@ export class McpServerConnectError extends Error {
  */
 export function failureForLog(error: unknown): string {
   if (error instanceof McpServerConnectError && error.logText !== undefined) return error.logText;
+  // pi-mcp's McpInitializeRejectedError, from the loaded bundle, copies the message of its `rejection`, an HTTP body included.
+  if (error instanceof Error && 'rejection' in error && error.rejection instanceof Error) return failureForLog(error.rejection);
   const status = httpErrorStatus(error);
   if (status !== undefined) return `${error instanceof Error ? error.name : 'Error'}: HTTP status ${status}`;
   if (error instanceof SyntaxError) return 'received a line that is not JSON';

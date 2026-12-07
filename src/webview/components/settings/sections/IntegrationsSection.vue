@@ -84,10 +84,23 @@ function setUploadFolderMaxSize(mebibytes: number): void {
   });
 }
 
-const imageModelOptions = computed(() => (imageGeneration.value?.imageModels ?? []).map((model) => ({ value: model.id, label: model.name })));
+const imageModelOptions = computed(() => (imageGeneration.value?.imageModels ?? []).map((model) => ({
+  value: model.id,
+  label: model.name,
+  ...(model.provider === undefined ? {} : { group: { key: `provider:${model.provider}`, label: model.providerName ?? model.provider, logo: model.provider } }),
+})));
 const imageModelUnknown = computed(() => {
   const settings = imageGeneration.value;
   return settings !== null && settings.model !== '' && !settings.imageModels.some((model) => model.id === settings.model);
+});
+// The chosen model's provider without a credential; else, with no listed model chosen, the hint for having no provider at all.
+const imageNeedsKey = computed(() => {
+  const settings = imageGeneration.value;
+  if (settings === null) return undefined;
+  const chosen = settings.imageModels.find((model) => model.id === settings.model);
+  const configured = (provider: string | undefined): boolean => (provider === 'radius' ? settings.radiusConfigured === true : settings.openRouterConfigured);
+  if (chosen !== undefined) return configured(chosen.provider) ? undefined : t('settingsModal.imageNeedsProviderKey', { provider: chosen.providerName ?? 'OpenRouter' });
+  return settings.openRouterConfigured || settings.radiusConfigured === true ? undefined : t('settingsModal.imageNeedsKey');
 });
 
 // The revert puts back only the patched field, so it never undoes the other image row's write.
@@ -199,7 +212,7 @@ function setImageModel(model: string): void {
     </div>
     <SettingsRow
       id="damocles.imageGeneration.enabled"
-      :description="imageGeneration.openRouterConfigured ? undefined : t('settingsModal.imageNeedsKey')"
+      :description="imageNeedsKey"
     >
       <SettingSwitch
         :model-value="imageGeneration.enabled"

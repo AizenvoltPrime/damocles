@@ -2,9 +2,9 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { DAMOCLES_TURN_STOPPED_ENTRY } from './constants';
 
 /**
- * What one Stop cut short: the tool calls in flight and the error entries its wind-down wrote. A nested
- * session's entry names one call its aborted run settled before it ran (`registerAbortSettledCallRecord`),
- * and any session's entry can name one error entry its aborted run wrote (`registerWindDownErrorRecord`).
+ * What one Stop cut short: the tool calls in flight and the error entries its wind-down wrote. A session's
+ * entry names one call its aborted run settled before it ran (`registerAbortSettledCallRecord`,
+ * `PiSession.persistAbortSettledCall`), and any session's entry can name one error entry its aborted run wrote (`registerWindDownErrorRecord`).
  */
 export interface TurnStoppedData {
   toolCallIds: string[];
@@ -66,7 +66,7 @@ export function turnStoppedEntryIds(entry: unknown): readonly string[] {
 /**
  * Whether a turn-stopped entry after `message`'s own entry names it: the wind-down record of an error stop
  * (`registerWindDownErrorRecord`). pi commits that record before listeners get the stop's `turn_end`
- * (`agent-session.js:569`, `:690-695` in pi-coding-agent 1.5.2), so a live transcript reading it there decides
+ * (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.8.0), so a live transcript reading it there decides
  * the stop exactly as a reload does.
  */
 export function windDownRecorded(branch: readonly SessionEntry[], message: unknown): boolean {

@@ -83,7 +83,7 @@ function linkTarget(file: string): string {
  * or parse to a JSON object is left as it is: it also holds what pi and the user keep
  * there, such as `packages`. pi records a load error for invalid JSON and for a JSON string, number,
  * boolean or `null`, and then loads no settings from it and writes nothing to it; it loads a JSON array
- * with no error (`migrateSettings` makes only `in` checks, settings-manager.js:281-326) and rewrites it
+ * with no error (`migrateSettings` makes only property checks, settings-manager.js:281-340) and rewrites it
  * as an object at its first settings write.
  *
  * Disabling compaction here is the durable half of blocker B3 (pi's `getCompactionEnabled()` defaults

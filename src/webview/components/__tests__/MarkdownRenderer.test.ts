@@ -168,3 +168,18 @@ describe('MarkdownRenderer remote-image gating', () => {
     expect(wrapper.find('.markdown-image-blocked').exists()).toBe(true);
   });
 });
+
+// A marker sits outside the list's box, so the list's start padding must fit its widest number or the marker is cut off.
+describe('MarkdownRenderer ordered lists', () => {
+  it.each([
+    ['1. a\n2. b', '1', '1'],
+    ['9. a\n10. b', '9', '2'],
+    ['40000. The tool said', '40000', '5'],
+    ['0. zero\n1. one', '0', '1'],
+  ])('renders %j with start %s and room for %s-digit markers', (content, start, digits) => {
+    const wrapper = mount(MarkdownRenderer, { global: { plugins: [i18n] }, props: { content } });
+    const list = wrapper.find('ol');
+    expect(list.attributes('start') ?? null).toBe(start);
+    expect((list.element as HTMLElement).style.getPropertyValue('--md-marker-digits')).toBe(digits);
+  });
+});

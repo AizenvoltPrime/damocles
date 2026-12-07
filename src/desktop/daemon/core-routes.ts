@@ -21,7 +21,7 @@ import { DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_REND
 import { journeyNeedsScrollFeature } from '../../shared/design-journey';
 import type { JourneyStep } from '../../shared/types/design';
 import { CodecError } from '../../remote/codec';
-import { endpointRefusal } from '../../shared/endpoint-relay';
+import { USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE, endpointRefusal } from '../../shared/endpoint-relay';
 import type { ChatEntry, ClientAuth, ClientPolicy, ClientUser, CoreEvents, CoreMirrorTopics, CorePanelOps, CoreRequests, EditorMirror, MainEvents, MainPanelOps, MainRequests, MirrorTopics, Params, Result } from '../core-protocol/messages';
 import { ACTOR_INTENT_EXPIRY_MS, createActorOutbox } from './actor-outbox';
 import type { DaemonState } from './daemon-state';
@@ -697,7 +697,7 @@ export const MIRROR_TOPIC_ROUTES: Readonly<Record<keyof MirrorTopics, 'union' | 
 };
 
 // The names of FEATURES core reads of each client (clientFeatures): what the client's attach listed of these.
-export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE, WINDOWS_LINKS_FEATURE, USER_FORGE_PAGE_FEATURE];
+export const CORE_READ_FEATURES: readonly string[] = [THEMES_FEATURE, WINDOWS_LINKS_FEATURE, USER_FORGE_PAGE_FEATURE, USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE];
 
 // A prompt kind an older client's parser refuses: chat.activity names it only to a client whose attach listed its feature.
 export const PENDING_KIND_NEEDS: Readonly<Partial<Record<PendingKind, string>>> = { themeChange: THEMES_FEATURE, themeScreenshot: THEMES_FEATURE, themeInstall: THEMES_FEATURE, artifactAccess: ARTIFACTS_ACTIONS_FEATURE };

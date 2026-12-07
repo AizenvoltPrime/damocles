@@ -1,4 +1,4 @@
-import type { ToolGroupUnavailableReason } from '../../../shared/types/tools';
+import type { ImageAvailability } from './image-tools';
 
 /**
  * Why ToolSearch cannot load a built-in deferred group: this host has no such tools, its setting is off (on a daemon's core
@@ -12,7 +12,7 @@ export type ToolGroupInertReason =
   | { kind: 'themeOffOnDevice' }
   | { kind: 'toolsOff'; tools: readonly string[] }
   | { kind: 'design'; disabled: readonly string[] }
-  | { kind: 'unavailable'; reason: Extract<ToolGroupUnavailableReason, 'noModel' | 'unknownModel' | 'noOpenRouterKey'> | 'noResourceServer' }
+  | { kind: 'unavailable'; reason: Extract<ImageAvailability, { available: false }>['reason'] | 'noResourceServer' }
   | { kind: 'notLoaded' }
   | { kind: 'agent' };
 

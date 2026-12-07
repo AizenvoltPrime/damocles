@@ -19,7 +19,7 @@ vi.mock('../../canonical-path', async (importOriginal) => {
 });
 vi.mock('../readonly-shell', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../readonly-shell')>();
-  return { ...actual, parseShellStructure: (text: string, depth?: number) => (calls.parsed.push(text), actual.parseShellStructure(text, depth)) };
+  return { ...actual, parseShellStructure: (...args: Parameters<typeof actual.parseShellStructure>) => (calls.parsed.push(args[0]), actual.parseShellStructure(...args)) };
 });
 vi.mock('../cmd-structure', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../cmd-structure')>();
@@ -161,7 +161,9 @@ describe('worktree isolation file system cost', () => {
       ['x=${'.repeat(5000), 'longer than'],
       ['a['.repeat(10_000), 'longer than'],
       [`echo ${'a['.repeat(4000)}`, undefined],
-      [`echo ${'${a:-'.repeat(1300)}${'}'.repeat(1300)}`, undefined],
+      [`echo ${'${a:-'.repeat(500)}${'}'.repeat(500)}`, undefined],
+      // nested past MAX_EXPANSION_NESTING, so it reads as unbalanced
+      [`echo ${'${a:-'.repeat(1300)}${'}'.repeat(1300)}`, 'could not be parsed'],
       [`echo ${'a'.repeat(8000)}`, undefined],
     ] as const;
     for (const [command, verdict] of rows) {

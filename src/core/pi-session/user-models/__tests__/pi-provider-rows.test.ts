@@ -24,7 +24,7 @@ import { USER_MODEL_BOUNDS } from '../../../../shared/user-models';
 // pi's catalog ids plus the account ids, as PiRuntime reads them at init
 const BUILTIN_IDS: ReadonlySet<string> = new Set<string>([...getProviders(), 'radius', ...ACCOUNT_PROVIDER_IDS]);
 const envVars = providerEnvVarsOf(findEnvKeys);
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL = 'openai/gpt-oss-120b';
 const made: string[] = [];
 
 beforeAll(async () => {

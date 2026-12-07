@@ -34,15 +34,15 @@ import type { CharacterSheetFacts, ThemeCaptureRefusal, ThemeScreenshotChoice, T
 import { MAX_SHEETS } from '../../../shared/themes/character-sheet';
 import { DRAFT_ID } from '../../../shared/themes/limits';
 import { MAX_READ_SPRITE_REF_CHARS, MAX_READ_SPRITES, MAX_SHEET_REF_CHARS, MAX_SHEET_REFS, THEME_PREVIEW_VIEWS, THEME_READ_ABOUT, type ThemeCommitAnswer, type ThemeRenderAsk, type ThemeRendered, type ThemeContentPart, type ThemePreviewView, type ThemeReadAnswer, type ThemeReadRequest, type ThemeChat, type ThemeShot, type ThemeShotTaken, type ThemeStageAnswer, type ThemeStagedCard, type ThemeStageRequest } from '../../../shared/themes/relay';
-import { INSTALL_SOURCE_REFUSAL, themeAssetSource, themeImagePrompt, themeInstallSource, type ThemeAssetSource } from '../../../shared/themes/asset-source';
+import { INSTALL_SOURCE_REFUSAL, themeAssetSource, themeInstallSource, type ThemeAssetSource } from '../../../shared/themes/asset-source';
 import { checkProjectLook, touchedTheme, touchesOf, type ProjectLook, type ProjectLookKind } from '../../../shared/themes/project-looks';
 import { sameSchedule, shadowedRules } from '../../../shared/themes/schedule';
 import { attachmentSource, checkDeclaredType, fetchUrlSource, readFileSource, SourceRefusedError, themeSourceRefusal, type ThemeSourceReach } from '../../themes/sources';
 import { untilAborted } from '../../themes/until-aborted';
 import { log } from '../../logger';
 import { oneLine } from '../untrusted-text';
-import { generatedImageBytes, type ImageGeneration } from './image-tools';
-import { IMAGE_PROVIDER } from './image-tool-specs';
+import { generatedImageBytes, type ImageGeneration, type ImageRequest } from './image-tools';
+import { imageModelRef } from './image-tool-specs';
 import { THEME_TOOL_SPECS } from './theme-tool-specs';
 
 // Must match THEMES_APPLY_MODE_SETTING in src/desktop/local-services/desktop-configuration.ts.
@@ -141,7 +141,8 @@ export interface ThemeToolsDeps extends ThemeAgentHost {
   readonly project?: () => { readonly key: string; readonly name: string } | undefined;
 }
 
-export type ThemeImageGenerator = (prompt: string, toolCallId: string, signal: AbortSignal) => Promise<{ readonly model: string; readonly generation: ImageGeneration }>;
+// `model` is the `damocles.imageGeneration.model` value the call ran with
+export type ThemeImageGenerator = (request: ImageRequest, toolCallId: string, signal: AbortSignal) => Promise<{ readonly model: string; readonly generation: ImageGeneration }>;
 
 /** The sources an asset field may name, as ThemeToolsDeps carries them. */
 export type ThemeSourceDeps = Pick<ThemeToolsDeps, 'attachedImages' | 'cwd' | 'sourceReach' | 'generateImage'>;
@@ -839,8 +840,9 @@ async function applyWallpaperFields(
 type SourceBytes = { readonly bytes: Uint8Array; readonly name?: string } | { readonly error: string; readonly spend?: Spend };
 
 /** A generated image's bytes, checked against the type the model declared; its spend goes with any answer. */
-async function generatedSource(generate: ThemeImageGenerator, source: Extract<ThemeAssetSource, { kind: 'generate' }>, toolCallId: string, signal: AbortSignal): Promise<SourceBytes & { readonly spend?: Spend }> {
-  const { model, generation } = await generate(themeImagePrompt(source), toolCallId, signal);
+async function generatedSource(generate: ThemeImageGenerator, source: Extract<ThemeAssetSource, { kind: 'generate' }>, sessionId: string, toolCallId: string, signal: AbortSignal): Promise<SourceBytes & { readonly spend?: Spend }> {
+  const request: ImageRequest = { prompt: source.prompt, ...(source.aspect !== undefined ? { aspectRatio: source.aspect } : {}), sessionId };
+  const { model, generation } = await generate(request, toolCallId, signal);
   const spend: Spend = { model, ...(generation.usage ? { usage: generation.usage } : {}) };
   if (!generation.ok) return { error: `No image was generated: ${generation.error}`, spend };
   const bytes = generatedImageBytes(generation.mimeType, generation.data);
@@ -850,8 +852,8 @@ async function generatedSource(generate: ThemeImageGenerator, source: Extract<Th
   return { bytes: new Uint8Array(bytes), spend };
 }
 
-/** The bytes `source` names, read or fetched only now that the gate judged it. */
-async function sourceBytes(deps: ThemeSourceDeps, source: ThemeAssetSource, toolCallId: string, signal: AbortSignal): Promise<SourceBytes & { readonly spend?: Spend }> {
+/** The bytes `source` names, read or fetched only now that the gate judged it; `sessionId` is the asking chat's. */
+async function sourceBytes(deps: ThemeSourceDeps, source: ThemeAssetSource, sessionId: string, toolCallId: string, signal: AbortSignal): Promise<SourceBytes & { readonly spend?: Spend }> {
   const refused = themeSourceRefusal(source, deps.sourceReach?.() ?? { webSearch: false, imageGeneration: 'off' });
   if (refused !== undefined) return { error: refused };
   try {
@@ -872,7 +874,7 @@ async function sourceBytes(deps: ThemeSourceDeps, source: ThemeAssetSource, tool
       }
       case 'generate':
         if (!deps.generateImage) return { error: 'This chat cannot generate images for a theme.' };
-        return await generatedSource(deps.generateImage, source, toolCallId, signal);
+        return await generatedSource(deps.generateImage, source, sessionId, toolCallId, signal);
     }
   } catch (err) {
     if (err instanceof SourceRefusedError) return { error: err.message };
@@ -2576,12 +2578,14 @@ export function buildThemeToolsOn(backend: ThemeBackend, deps: ThemeFlowDeps): T
     const refused = input['wallpapersOff'] !== undefined ? wallpapersOffRefusal(input) : inputRefusal(input);
     if (refused !== undefined) return result(text(input['wallpapersOff'] !== undefined ? refused : `${refused} Nothing was changed.`), { tool }, true);
     // an image generated for the call is billed whatever happens next
-    const billed = (answer: ThemeResult, spend: Spend | undefined): ThemeResult => (spend
-      ? { ...answer, details: { ...answer.details, provider: IMAGE_PROVIDER, model: spend.model }, ...(spend.usage ? { usage: spend.usage } : {}) } as ThemeResult
-      : answer);
+    const billed = (answer: ThemeResult, spend: Spend | undefined): ThemeResult => {
+      if (!spend) return answer;
+      const ref = imageModelRef(spend.model);
+      return { ...answer, details: { ...answer.details, provider: ref.provider, model: ref.id }, ...(spend.usage ? { usage: spend.usage } : {}) } as ThemeResult;
+    };
     const sourceFailed = (error: string, spend?: Spend): ThemeResult => billed(result(text(`${error} Nothing was changed.`), { tool }, true), spend);
     if ('refused' in source) return sourceFailed(source.refused);
-    const read = await sourceBytes(deps, source, toolCallId, signal);
+    const read = await sourceBytes(deps, source, chat.id, toolCallId, signal);
     if ('error' in read) return sourceFailed(read.error, read.spend);
     if (signal.aborted) return sourceFailed('The turn stopped.', read.spend);
     const held = await backend.upload({ bytes: read.bytes, ...(read.name !== undefined ? { name: read.name } : {}) }, chat.id, signal);

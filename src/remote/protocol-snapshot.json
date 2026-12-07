@@ -97,7 +97,9 @@
   "artifacts.actions",
   "artifacts.liveData",
   "user.forge.page",
-  "artifacts.stateSnapshot"
+  "artifacts.stateSnapshot",
+  "user.endpoint.google",
+  "user.endpoint.images"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -8183,6 +8185,7 @@
                       "\"endpoint-host-offline\"",
                       "\"needs-desktop\"",
                       "\"needs-update\"",
+                      "\"route-unroutable-model-id\"",
                       "\"route-unsupported-api\"",
                       "\"router-unloaded\""
                      ]
@@ -58019,6 +58022,10 @@
                  "optional": true,
                  "type": "boolean"
                 },
+                "tokenBilled": {
+                 "optional": true,
+                 "type": "boolean"
+                },
                 "type": {
                  "optional": false,
                  "type": {
@@ -59879,6 +59886,7 @@
                       "\"endpoint-host-offline\"",
                       "\"needs-desktop\"",
                       "\"needs-update\"",
+                      "\"route-unroutable-model-id\"",
                       "\"route-unsupported-api\"",
                       "\"router-unloaded\""
                      ]
@@ -67999,6 +68007,10 @@
                  "optional": true,
                  "type": "boolean"
                 },
+                "tokenBilled": {
+                 "optional": true,
+                 "type": "boolean"
+                },
                 "type": {
                  "optional": false,
                  "type": {
@@ -69841,6 +69853,10 @@
                     "type": "boolean"
                    },
                    "preferApiKey": {
+                    "optional": true,
+                    "type": "boolean"
+                   },
+                   "tokenBilled": {
                     "optional": true,
                     "type": "boolean"
                    },
@@ -76862,6 +76878,10 @@
                        "optional": true,
                        "type": "boolean"
                       },
+                      "tokenBilled": {
+                       "optional": true,
+                       "type": "boolean"
+                      },
                       "type": {
                        "optional": false,
                        "type": {
@@ -79974,6 +79994,10 @@
           "optional": false,
           "type": "boolean"
          },
+         "estimatedCharge": {
+          "optional": true,
+          "type": "true"
+         },
          "model": {
           "optional": true,
           "type": "string"
@@ -80685,6 +80709,10 @@
           "agentEndTimestamp": {
            "optional": true,
            "type": "number"
+          },
+          "agentEstimatedCharge": {
+           "optional": true,
+           "type": "true"
           },
           "agentLaunch": {
            "optional": true,
@@ -81773,6 +81801,7 @@
                   "\"endpoint-host-offline\"",
                   "\"needs-desktop\"",
                   "\"needs-update\"",
+                  "\"route-unroutable-model-id\"",
                   "\"route-unsupported-api\"",
                   "\"router-unloaded\""
                  ]
@@ -82242,6 +82271,55 @@
       "type": {
        "optional": false,
        "type": "\"cacheMissNotice\""
+      }
+     }
+    },
+    "\"cacheWarmingNotice\"": {
+     "object": {
+      "cost": {
+       "optional": false,
+       "type": "number"
+      },
+      "note": {
+       "optional": true,
+       "type": {
+        "object": {
+         "args": {
+          "optional": true,
+          "type": {
+           "array": {
+            "union": [
+             "number",
+             "string",
+             {
+              "object": {
+               "number": {
+                "optional": false,
+                "type": "number"
+               }
+              }
+             },
+             {
+              "ref": "import(\"src/shared/localized-text\").LocalizedText"
+             }
+            ]
+           }
+          }
+         },
+         "message": {
+          "optional": false,
+          "type": "string"
+         }
+        }
+       }
+      },
+      "timestamp": {
+       "optional": false,
+       "type": "number"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"cacheWarmingNotice\""
       }
      }
     },
@@ -87809,6 +87887,14 @@
              "name": {
               "optional": false,
               "type": "string"
+             },
+             "provider": {
+              "optional": true,
+              "type": "string"
+             },
+             "providerName": {
+              "optional": true,
+              "type": "string"
              }
             }
            }
@@ -87820,6 +87906,10 @@
          },
          "openRouterConfigured": {
           "optional": false,
+          "type": "boolean"
+         },
+         "radiusConfigured": {
+          "optional": true,
           "type": "boolean"
          }
         }
@@ -89163,6 +89253,15 @@
                  ]
                 }
                },
+               "protocol": {
+                "optional": true,
+                "type": {
+                 "union": [
+                  "\"2026-07-28\"",
+                  "\"auto\""
+                 ]
+                }
+               },
                "timeout": {
                 "optional": true,
                 "type": "number"
@@ -89313,6 +89412,15 @@
                     }
                    }
                   }
+                 ]
+                }
+               },
+               "protocol": {
+                "optional": true,
+                "type": {
+                 "union": [
+                  "\"2026-07-28\"",
+                  "\"auto\""
                  ]
                 }
                },
@@ -90234,6 +90342,15 @@
                  ]
                 }
                },
+               "protocol": {
+                "optional": true,
+                "type": {
+                 "union": [
+                  "\"2026-07-28\"",
+                  "\"auto\""
+                 ]
+                }
+               },
                "timeout": {
                 "optional": true,
                 "type": "number"
@@ -90384,6 +90501,15 @@
                     }
                    }
                   }
+                 ]
+                }
+               },
+               "protocol": {
+                "optional": true,
+                "type": {
+                 "union": [
+                  "\"2026-07-28\"",
+                  "\"auto\""
                  ]
                 }
                },
@@ -91205,6 +91331,10 @@
                     "\"xhigh\""
                    ]
                   }
+                 },
+                 "estimatedCharge": {
+                  "optional": true,
+                  "type": "true"
                  },
                  "id": {
                   "optional": false,
@@ -92688,11 +92818,24 @@
        "optional": false,
        "type": {
         "object": {
+         "baseten": {
+          "optional": false,
+          "type": {
+           "union": [
+            "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
+            "\"no-key\"",
+            "\"ok\"",
+            "\"signed-out\""
+           ]
+          }
+         },
          "github-copilot": {
           "optional": false,
           "type": {
            "union": [
             "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
             "\"no-key\"",
             "\"ok\"",
             "\"signed-out\""
@@ -92704,6 +92847,31 @@
           "type": {
            "union": [
             "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
+            "\"no-key\"",
+            "\"ok\"",
+            "\"signed-out\""
+           ]
+          }
+         },
+         "opencode": {
+          "optional": false,
+          "type": {
+           "union": [
+            "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
+            "\"no-key\"",
+            "\"ok\"",
+            "\"signed-out\""
+           ]
+          }
+         },
+         "opencode-go": {
+          "optional": false,
+          "type": {
+           "union": [
+            "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
             "\"no-key\"",
             "\"ok\"",
             "\"signed-out\""
@@ -92715,6 +92883,19 @@
           "type": {
            "union": [
             "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
+            "\"no-key\"",
+            "\"ok\"",
+            "\"signed-out\""
+           ]
+          }
+         },
+         "radius": {
+          "optional": false,
+          "type": {
+           "union": [
+            "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
             "\"no-key\"",
             "\"ok\"",
             "\"signed-out\""
@@ -92726,10 +92907,43 @@
           "type": {
            "union": [
             "\"chatgpt-active\"",
+            "\"no-key-or-sign-in\"",
             "\"no-key\"",
             "\"ok\"",
             "\"signed-out\""
            ]
+          }
+         }
+        }
+       }
+      },
+      "classifierModels": {
+       "optional": false,
+       "type": {
+        "array": {
+         "object": {
+          "id": {
+           "optional": false,
+           "type": "string"
+          },
+          "name": {
+           "optional": false,
+           "type": "string"
+          },
+          "provider": {
+           "optional": false,
+           "type": {
+            "union": [
+             "\"baseten\"",
+             "\"github-copilot\"",
+             "\"openai\"",
+             "\"opencode-go\"",
+             "\"opencode\"",
+             "\"openrouter\"",
+             "\"radius\"",
+             "\"typesafe\""
+            ]
+           }
           }
          }
         }
@@ -92742,6 +92956,10 @@
         "of": {
          "\"classifier\"": {
           "object": {
+           "id": {
+            "optional": false,
+            "type": "string"
+           },
            "kind": {
             "optional": false,
             "type": "\"classifier\""
@@ -92765,9 +92983,13 @@
                 "optional": false,
                 "type": {
                  "union": [
+                  "\"baseten\"",
                   "\"github-copilot\"",
                   "\"openai\"",
+                  "\"opencode-go\"",
+                  "\"opencode\"",
                   "\"openrouter\"",
+                  "\"radius\"",
                   "\"typesafe\""
                  ]
                 }
@@ -92780,9 +93002,13 @@
             "optional": false,
             "type": {
              "union": [
+              "\"baseten\"",
               "\"github-copilot\"",
               "\"openai\"",
+              "\"opencode-go\"",
+              "\"opencode\"",
               "\"openrouter\"",
+              "\"radius\"",
               "\"typesafe\""
              ]
             }
@@ -92818,9 +93044,13 @@
                 "optional": false,
                 "type": {
                  "union": [
+                  "\"baseten\"",
                   "\"github-copilot\"",
                   "\"openai\"",
+                  "\"opencode-go\"",
+                  "\"opencode\"",
                   "\"openrouter\"",
+                  "\"radius\"",
                   "\"typesafe\""
                  ]
                 }
@@ -92846,6 +93076,7 @@
                "type": {
                 "union": [
                  "\"chatgpt-active\"",
+                 "\"no-key-or-sign-in\"",
                  "\"no-key\"",
                  "\"not-in-catalog\"",
                  "\"not-in-plan\"",
@@ -92881,9 +93112,13 @@
                 "optional": false,
                 "type": {
                  "union": [
+                  "\"baseten\"",
                   "\"github-copilot\"",
                   "\"openai\"",
+                  "\"opencode-go\"",
+                  "\"opencode\"",
                   "\"openrouter\"",
+                  "\"radius\"",
                   "\"typesafe\""
                  ]
                 }
@@ -92919,9 +93154,13 @@
                 "optional": false,
                 "type": {
                  "union": [
+                  "\"baseten\"",
                   "\"github-copilot\"",
                   "\"openai\"",
+                  "\"opencode-go\"",
+                  "\"opencode\"",
                   "\"openrouter\"",
+                  "\"radius\"",
                   "\"typesafe\""
                  ]
                 }
@@ -105669,6 +105908,29 @@
           "optional": false,
           "type": "boolean"
          },
+         "notices": {
+          "optional": false,
+          "type": {
+           "object": {
+            "cacheMisses": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "cacheWarming": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "compactionCosts": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "reasoningDrops": {
+             "optional": false,
+             "type": "boolean"
+            }
+           }
+          }
+         },
          "permissionMode": {
           "optional": false,
           "type": {
@@ -105680,14 +105942,6 @@
           }
          },
          "pinnedHeaderHidden": {
-          "optional": false,
-          "type": "boolean"
-         },
-         "showCacheMissNotices": {
-          "optional": false,
-          "type": "boolean"
-         },
-         "showThinkingDroppedNotices": {
           "optional": false,
           "type": "boolean"
          },
@@ -106776,6 +107030,10 @@
       "dollarBilled": {
        "optional": true,
        "type": "boolean"
+      },
+      "estimatedCharge": {
+       "optional": true,
+       "type": "true"
       },
       "type": {
        "optional": false,
@@ -107949,6 +108207,10 @@
         ]
        }
       },
+      "estimatedCharge": {
+       "optional": true,
+       "type": "true"
+      },
       "logFilePath": {
        "optional": true,
        "type": {
@@ -108579,6 +108841,10 @@
                 "null"
                ]
               }
+             },
+             "estimatedCharge": {
+              "optional": true,
+              "type": "true"
              },
              "lastToolName": {
               "optional": false,
@@ -111298,6 +111564,15 @@
        "optional": false,
        "type": "number"
       },
+      "provider": {
+       "optional": false,
+       "type": {
+        "union": [
+         "\"anthropic\"",
+         "\"openai\""
+        ]
+       }
+      },
       "reasons": {
        "optional": false,
        "type": {
@@ -111861,6 +112136,7 @@
                 "\"noForgeAccount\"",
                 "\"noModel\"",
                 "\"noOpenRouterKey\"",
+                "\"noRadiusCredential\"",
                 "\"themeAppClosed\"",
                 "\"themeAppOutdated\"",
                 "\"unknownModel\""
@@ -112247,6 +112523,10 @@
                 "optional": true,
                 "type": "string"
                },
+               "imageOutput": {
+                "optional": false,
+                "type": "number"
+               },
                "input": {
                 "optional": false,
                 "type": "number"
@@ -112281,6 +112561,10 @@
                 "type": "number"
                },
                "cost": {
+                "optional": false,
+                "type": "number"
+               },
+               "imageOutput": {
                 "optional": false,
                 "type": "number"
                },
@@ -112352,6 +112636,10 @@
                 "optional": true,
                 "type": "string"
                },
+               "imageOutput": {
+                "optional": false,
+                "type": "number"
+               },
                "input": {
                 "optional": false,
                 "type": "number"
@@ -112402,6 +112690,10 @@
                  ]
                 }
                },
+               "imageOutput": {
+                "optional": false,
+                "type": "number"
+               },
                "input": {
                 "optional": false,
                 "type": "number"
@@ -112421,6 +112713,7 @@
                   "\"background\"",
                   "\"cacheWarm\"",
                   "\"compaction\"",
+                  "\"extensionUsage\"",
                   "\"main\"",
                   "\"subagent\"",
                   "\"team\""
@@ -112543,6 +112836,10 @@
                  "type": "number"
                 },
                 "cost": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "imageOutput": {
                  "optional": false,
                  "type": "number"
                 },
@@ -112695,6 +112992,10 @@
                 "optional": true,
                 "type": "string"
                },
+               "imageOutput": {
+                "optional": false,
+                "type": "number"
+               },
                "input": {
                 "optional": false,
                 "type": "number"
@@ -112761,6 +113062,10 @@
                "type": "number"
               },
               "cost": {
+               "optional": false,
+               "type": "number"
+              },
+              "imageOutput": {
                "optional": false,
                "type": "number"
               },
@@ -116437,6 +116742,7 @@
                    "\"endpoint-host-offline\"",
                    "\"needs-desktop\"",
                    "\"needs-update\"",
+                   "\"route-unroutable-model-id\"",
                    "\"route-unsupported-api\"",
                    "\"router-unloaded\""
                   ]
@@ -120574,6 +120880,15 @@
              ]
             }
            },
+           "protocol": {
+            "optional": true,
+            "type": {
+             "union": [
+              "\"2026-07-28\"",
+              "\"auto\""
+             ]
+            }
+           },
            "timeout": {
             "optional": true,
             "type": "number"
@@ -120724,6 +121039,15 @@
                 }
                }
               }
+             ]
+            }
+           },
+           "protocol": {
+            "optional": true,
+            "type": {
+             "union": [
+              "\"2026-07-28\"",
+              "\"auto\""
              ]
             }
            },
@@ -120969,6 +121293,15 @@
              ]
             }
            },
+           "protocol": {
+            "optional": true,
+            "type": {
+             "union": [
+              "\"2026-07-28\"",
+              "\"auto\""
+             ]
+            }
+           },
            "timeout": {
             "optional": true,
             "type": "number"
@@ -121122,6 +121455,15 @@
              ]
             }
            },
+           "protocol": {
+            "optional": true,
+            "type": {
+             "union": [
+              "\"2026-07-28\"",
+              "\"auto\""
+             ]
+            }
+           },
            "timeout": {
             "optional": true,
             "type": "number"
@@ -121162,6 +121504,12 @@
           }
          }
         ]
+       }
+      },
+      "fields": {
+       "optional": true,
+       "type": {
+        "array": "string"
        }
       },
       "newServerName": {
@@ -123908,6 +124256,29 @@
       }
      }
     },
+    "\"setNoticeEnabled\"": {
+     "object": {
+      "enabled": {
+       "optional": false,
+       "type": "boolean"
+      },
+      "notice": {
+       "optional": false,
+       "type": {
+        "union": [
+         "\"cacheMisses\"",
+         "\"cacheWarming\"",
+         "\"compactionCosts\"",
+         "\"reasoningDrops\""
+        ]
+       }
+      },
+      "type": {
+       "optional": false,
+       "type": "\"setNoticeEnabled\""
+      }
+     }
+    },
     "\"setOpenAIApiKey\"": {
      "object": {
       "key": {
@@ -124107,30 +124478,6 @@
       "type": {
        "optional": false,
        "type": "\"setProviderPreferApiKey\""
-      }
-     }
-    },
-    "\"setShowCacheMissNotices\"": {
-     "object": {
-      "enabled": {
-       "optional": false,
-       "type": "boolean"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"setShowCacheMissNotices\""
-      }
-     }
-    },
-    "\"setShowThinkingDroppedNotices\"": {
-     "object": {
-      "enabled": {
-       "optional": false,
-       "type": "boolean"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"setShowThinkingDroppedNotices\""
       }
      }
     },

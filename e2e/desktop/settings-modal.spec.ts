@@ -133,8 +133,10 @@ test('the subagent and notice rows save for the project folder, the source, memo
   const overlay = await openSettingsModal(app, 'workspace');
   await settingsRow(overlay, 'damocles.subagents.maxConcurrent').locator('input[type="range"]').fill('9');
   await expect.poll(() => readSettingsFile(local)['damocles.subagents.maxConcurrent']).toBe(9);
-  await settingsRow(overlay, 'damocles.showCacheMissNotices').getByRole('switch').click();
-  await expect.poll(() => readSettingsFile(local)['damocles.showCacheMissNotices']).toBe(true);
+  for (const [notice, shown] of [['cacheMisses', true], ['cacheWarming', true], ['compactionCosts', true], ['reasoningDrops', false]] as const) {
+    await settingsRow(overlay, `damocles.notices.${notice}`).getByRole('switch').click();
+    await expect.poll(() => readSettingsFile(local)[`damocles.notices.${notice}`]).toBe(shown);
+  }
 
   await settingsNav(overlay, 'application').click();
   await chooseSegment(settingsRow(overlay, 'damocles.assetSourcePrecedence'), '.codex');
@@ -239,7 +241,7 @@ test('choosing Ελληνικά saves the language and offers Restart now', asyn
   await expect(banner).toHaveCount(0);
 });
 
-const CATALOG = ['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna', 'Step 5 Preview', 'DeepSeek V4 Pro', 'DeepSeek V4.1 Flash', 'MiniMax M3.1 Flash', 'Grok 4.7', 'K3', 'Kimi for Coding', 'Muse Spark 1.3', 'Muse Wonder 1.0', 'Opus 5.5 (GitHub Copilot)', 'Sonnet 5.5 (GitHub Copilot)', 'Haiku 5.5 (GitHub Copilot)', 'GPT-6 Astra (GitHub Copilot)', 'GPT-6.1 Sol (GitHub Copilot)', 'GPT-6 Luna (GitHub Copilot)', 'Gemini 4 Argon', 'Gemini 3.8 Flash'];
+const CATALOG = ['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna', 'Step 5 Preview', 'DeepSeek V4 Pro', 'DeepSeek V4.1 Flash', 'MiniMax M3.1 Flash', 'Grok 4.7', 'K3', 'Kimi for Coding', 'Muse Spark 1.3', 'Muse Wonder 1.0', 'Fable 5.2 (GitHub Copilot)', 'Opus 5.5 (GitHub Copilot)', 'Sonnet 5.5 (GitHub Copilot)', 'Haiku 5.5 (GitHub Copilot)', 'GPT-6.2 Astra (GitHub Copilot)', 'GPT-6.2 Sol (GitHub Copilot)', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6 Luna (GitHub Copilot)', 'Gemini 4 Argon', 'Gemini 3.8 Flash'];
 const NOT_SIGNED_IN = 'Not signed in';
 
 /** An Anthropic key in pi's auth.json, so Anthropic models are signed in and every other provider is not. */
@@ -295,13 +297,21 @@ test('Memory judge defaults to Automatic, lists a classifier without its key as 
   await expect(effort).toHaveCount(0);
 
   await judge.click();
-  await expect(optionLabels(overlay)).toHaveText(['Automatic', 'Jev (TypeSafe)', 'Jev (OpenRouter)', 'GPT-6 Luna (Decisions API)', 'Microsoft-Decision-1 (GitHub Copilot)', ...CATALOG]);
-  for (const name of [/^Jev \(TypeSafe\)/, /^Jev \(OpenRouter\)/, /^GPT-6 Luna \(Decisions API\)/]) {
-    const option = overlay.getByRole('option', { name });
+  const labels = (await optionLabels(overlay).allTextContents()).map((label) => label.trim());
+  expect(labels[0]).toBe('Automatic');
+  expect(labels.slice(-CATALOG.length)).toEqual(CATALOG);
+  const classifier = (group: string, name: RegExp) => overlay.getByRole('group', { name: group }).getByRole('option', { name });
+  for (const [group, name, reason] of [
+    ['TypeSafe classifiers', /^Jev/, 'No key saved'],
+    ['OpenRouter classifiers', /^TypeSafe: Jev Latest/, 'No key or sign-in'],
+    ['OpenAI classifiers', /^GPT-6 Luna/, 'No key saved'],
+    ['OpenCode Zen classifiers', /^Jev 1\.14/, 'No key saved'],
+  ] as const) {
+    const option = classifier(group, name);
     await expect(option).toHaveAttribute('aria-disabled', 'true');
-    await expect(option).toContainText('No key saved');
+    await expect(option).toContainText(reason);
   }
-  const copilotJudge = overlay.getByRole('option', { name: /^Microsoft-Decision-1 \(GitHub Copilot\)/ });
+  const copilotJudge = classifier('GitHub Copilot classifiers', /^Microsoft-Decision-1/);
   await expect(copilotJudge).toHaveAttribute('aria-disabled', 'true');
   await expect(copilotJudge).toContainText('Sign in to GitHub Copilot');
   await overlay.getByRole('option', { name: 'Sonnet 5.5', exact: true }).click();
@@ -322,15 +332,15 @@ test('Memory judge defaults to Automatic, lists a classifier without its key as 
 });
 
 test('a chosen memory judge whose key is missing says so in its row and shows no judge on the TypeSafe account', async ({ home, launch }) => {
-  writeUserSettings(home, { 'damocles.memory.judge': 'jev-typesafe' });
+  writeUserSettings(home, { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' });
   const { app } = await launch();
   await expect(chatInput(await activeChat(app))).toBeVisible();
   const overlay = await openSettingsModal(app, 'accounts');
-  const forced = 'Memory judge: none. Jev (TypeSafe) is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.';
+  const forced = 'Memory judge: none. Jev on TypeSafe is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.';
   const row = settingsRow(overlay, 'damocles.memory.judge');
   await expect(row.getByTestId('memory-judge-warning')).toHaveText(forced);
   const judge = row.getByRole('combobox', { name: 'Memory judge', exact: true });
-  await expect(judge).toContainText('Jev (TypeSafe)');
+  await expect(judge).toContainText('Jev');
   await expect(judge).toHaveAccessibleDescription('No key saved');
 
   await openBuiltinAccount(overlay, 'typesafe', /Add key/);

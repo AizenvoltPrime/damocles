@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import type { ChatSession } from '../../chat-session';
 import type { PanelHost } from '../../../platform/window-service';
+import { NOTICE_DEFAULTS } from '../../../shared/types/settings';
 
 vi.mock('../../logger', () => ({ log: vi.fn() }));
 
@@ -25,6 +26,7 @@ vi.mock('../../pi-session/session-store', () => ({
   getPiRewindHistory: vi.fn(async () => ({ items: [], restorePoints: [] })),
   getPiFileCheckpointContent: vi.fn(async () => null),
   getPiSkippedFiles: vi.fn(async () => ({ ok: true, value: [] })),
+  replaySessionFileReadOnly: vi.fn(async () => true),
 }));
 
 vi.mock('../../pi-session/session-store/history-loader', () => ({
@@ -53,6 +55,7 @@ function harness(): {
     }),
     // Stands in for PiSession.replayLiveAgents, which posts a running subagent's card state after the replay rebuilt it.
     replayLiveAgents: (sessionId: string) => posted.push({ type: 'taskStarted', taskId: `live-of-${sessionId}`, toolUseId: 'tc-1', description: 'dig' }),
+    notices: () => NOTICE_DEFAULTS,
   } as unknown as ChatSession;
   const manager = new HistoryManager({
     postMessage: (_h, m) => posted.push(m),
@@ -111,6 +114,30 @@ describe('HistoryManager.replayLive', () => {
 
     expect(viewPosts.map((m) => m.type)).toEqual(['sessionCleared', 'sessionStarted']);
     expect(posted).toEqual([{ type: 'accountInfo', data: { model: 'gpt-6.1-sol', dollarBilled: true } }]);
+  });
+
+  it("replays the branch with the chat's notice switches, a turned-on one included", async () => {
+    const loader = await import('../../pi-session/session-store/history-loader');
+    const { manager, host, session } = harness();
+    const notices = { ...NOTICE_DEFAULTS, cacheWarming: true };
+    const live = { sessionId: 's1', stored: true, branch: [], sessionManager: {}, snapshot: { seq: 0, messages: [], liveToolCallIds: new Set<string>(), liveFailedCalls: new Set<object>() } };
+
+    await manager.replayLive({ reasons: undefined, isContextOverflow: undefined } as never, '/ws', { ...session, notices: () => notices } as ChatSession, host, () => undefined, live as never);
+
+    expect(vi.mocked(loader.replayLiveBranch).mock.calls.at(-1)?.[10]).toEqual(notices);
+  });
+});
+
+/** A read-only transcript belongs to no chat of the window, so its replay reads the window's switches. */
+describe('HistoryManager.replayTranscript', () => {
+  it("replays the mirrored file with the window's notice switches", async () => {
+    const store = await import('../../pi-session/session-store');
+    const notices = { ...NOTICE_DEFAULTS, compactionCosts: true };
+    const manager = new HistoryManager({ postMessage: () => undefined, maxCheckpointFileSizeBytes: () => 0, windowNotices: () => notices });
+
+    await manager.replayTranscript('/mirror/s1.jsonl', 's1', () => undefined, new AbortController().signal);
+
+    expect(vi.mocked(store.replaySessionFileReadOnly).mock.calls.at(-1)?.[5]).toEqual(notices);
   });
 });
 

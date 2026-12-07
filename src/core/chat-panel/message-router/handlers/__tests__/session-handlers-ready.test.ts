@@ -7,6 +7,7 @@ import { IdeContextManager } from '../../../ide-context-manager';
 import type { ResumeOutcome } from '../../../../chat-session';
 import type { ViewJoinGate } from '../../../types';
 import type { ExtensionToWebviewMessage } from '../../../../../shared/types/messages';
+import { NOTICE_DEFAULTS } from '../../../../../shared/types/settings';
 import { HistoryManager } from '../../../history-manager';
 import { pendingPromptOwners } from '../../../../pi-session/pending-prompts';
 import { PermissionHandler } from '../../../../permission-handler';
@@ -554,6 +555,7 @@ describe('ready handler: a conversation pi has not written yet', () => {
       eventSeqOf: () => undefined,
       storedSessionId: null,
       fileCheckpoints: false,
+      notices: () => NOTICE_DEFAULTS,
       publishAccountInfo: () => undefined,
       replayLiveAgents: () => undefined,
     };

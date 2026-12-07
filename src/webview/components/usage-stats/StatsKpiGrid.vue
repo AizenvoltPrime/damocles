@@ -79,7 +79,9 @@ const kpis = computed<Kpi[]>(() => {
       valueTitle: format.integer(totalTokens(cur)),
     }),
     kpi('outputTokens', format.tokens(cur.output), prev && relativeDelta(cur.output, prev.output, format.tokens(prev.output), false), {
-      valueTitle: format.integer(cur.output),
+      valueTitle: cur.imageOutput > 0
+        ? `${format.integer(cur.output)}\n${t('usageStats.kpi.imageOutput', { image: format.integer(cur.imageOutput) })}`
+        : format.integer(cur.output),
     }),
     kpi('cacheHitRate', rate === null ? t('usageStats.kpi.notAvailable') : format.percent(rate), prev && hitRateDelta(rate, hitRate(prev))),
     kpi('netCacheSavings', format.usd(cur.netCacheSavings), prev && relativeDelta(cur.netCacheSavings, prev.netCacheSavings, format.usd(prev.netCacheSavings), true)),

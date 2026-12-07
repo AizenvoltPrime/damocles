@@ -10,6 +10,7 @@
  */
 import { mcpServerNamespaceKey, SHADOWING_SOURCES } from '@shared/types/mcp';
 import type {
+  McpProtocolSetting,
   McpServerConfig,
   McpServerStatusInfo,
   McpStdioServerConfig,
@@ -76,6 +77,8 @@ export interface McpServerFormState {
   timeout: string;
   /** No control edits this; a stored value is written back unchanged so Edit never drops it. */
   enabled: boolean | null;
+  /** Null when unset; a stored `auto` is kept until another choice replaces it. */
+  protocol: McpProtocolSetting | null;
   oauthClientName: string;
   oauthAuthServerMetadataUrl: string;
   oauthCallbackUrl: string;
@@ -136,6 +139,7 @@ export function createEmptyFormState(): McpServerFormState {
     description: '',
     timeout: '',
     enabled: null,
+    protocol: null,
     oauthClientName: '',
     oauthAuthServerMetadataUrl: '',
     oauthCallbackUrl: '',
@@ -158,6 +162,7 @@ export function formStateFromConfig(name: string, config: McpServerConfig): McpS
   state.description = config.description ?? '';
   state.timeout = config.timeout === undefined ? '' : String(config.timeout);
   state.enabled = config.enabled ?? null;
+  state.protocol = config.protocol ?? null;
   if ('url' in config) {
     state.mode = 'remote';
     state.url = config.url;
@@ -486,7 +491,18 @@ function withCommonFields<T extends McpServerConfig>(config: T, state: McpServer
   const timeout = state.timeout.trim();
   if (timeout !== '') config.timeout = Number(timeout);
   if (state.enabled !== null) config.enabled = state.enabled;
+  if (state.protocol !== null) config.protocol = state.protocol;
   return config;
+}
+
+/** The Protocol select's value: an unset protocol is Automatic. */
+export function protocolChoice(state: McpServerFormState): McpProtocolSetting {
+  return state.protocol ?? 'auto';
+}
+
+/** Choosing Automatic leaves the protocol unset, which Damocles treats exactly like a stored `auto`. */
+export function chooseProtocol(state: McpServerFormState, choice: McpProtocolSetting): void {
+  state.protocol = choice === 'auto' ? null : choice;
 }
 
 /**

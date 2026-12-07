@@ -1,6 +1,5 @@
 // The git every host process spawns: docs/invariants.md "Source control".
-import { searchPathEntries } from './executable-path';
-import { findOnAbsolutePath } from './system-tools';
+import { findOnAbsolutePath, searchPathEntries } from './executable-path';
 
 export const GIT_NOT_FOUND = 'git was not found in an absolute PATH folder';
 

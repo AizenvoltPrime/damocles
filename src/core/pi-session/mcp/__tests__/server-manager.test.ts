@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { format } from 'node:util';
-import { JSON_RPC_ERROR_CODES, McpError, type JsonRpcMessage, type McpTransport } from '@earendil-works/pi-mcp';
+import { JSON_RPC_ERROR_CODES, McpError, type JsonRpcMessage, type McpClient, type McpClientOptions, type McpTransport } from '@earendil-works/pi-mcp';
 import { loadMcpClient, type McpClientBundle } from '../mcp-client-loader';
 import { failureForLog, McpServerConnectError } from '../connect-failure';
 import {
   DEFAULT_MCP_TIMEOUT_MS,
   HEALTH_PING_TIMEOUT_MS,
+  LISTEN_RETRY_DELAYS_MS,
   McpServerManager,
+  RESTART_CONNECT_TIMEOUT_MS,
   timeoutMsOf,
   type McpServerManagerOptions,
 } from '../server-manager';
@@ -211,6 +213,7 @@ describe('McpServerManager on pi-mcp: discovery', () => {
     const { server } = await connected({ resources: [] }, { onListChanged });
     server.resources.push({ uri: 'mem://new', name: 'new' });
     await server.notify('notifications/resources/list_changed');
+    server.tools.push(tool('added'));
     await server.notify('notifications/tools/list_changed');
     await vi.waitFor(() => expect(onListChanged).toHaveBeenCalledTimes(1));
     expect(server.requestsFor('resources/list')).toHaveLength(0);
@@ -556,6 +559,20 @@ describe('McpServerManager on pi-mcp: values and errors', () => {
     expect(failureForLog(error)).toBe('McpHttpError: HTTP status 502');
   });
 
+  it('logs only the status of an HTTP 400 on initialize that server/discover could not rescue', async () => {
+    const server = await createInMemoryMcpServer();
+    const failing = failingTransport(server.clientTransport, () => httpError(400, `token=SNIPPET-SECRET ${'x'.repeat(600)} BODY-SECRET`));
+    failing.failNextRequest('initialize');
+    const pool = managerFor(server, { transportFactory: () => failing.transport });
+
+    const error = await pool.connect('remote', spec({ type: 'http', url: 'https://x.test/mcp' })).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpServerConnectError);
+    expect(server.requestsFor('server/discover')).toHaveLength(1);
+    expect((error as Error).message).toContain('SNIPPET-SECRET');
+    expect(failureForLog(error)).toBe('McpHttpError: HTTP status 400');
+  });
+
   it('logs a connect that failed on a reply that is not JSON without the reply', async () => {
     const lines: string[] = [];
     installLogSink({ appendLine: (line) => lines.push(line), show: () => {}, dispose: () => {} });
@@ -599,6 +616,328 @@ describe('McpServerManager on pi-mcp: values and errors', () => {
     const pool = managerFor(server, { transportFactory: () => unauthorized.transport });
 
     await expect(pool.connect('remote', spec({ type: 'http', url: 'https://x.test/mcp' }))).rejects.toBeInstanceOf(McpServerConnectError);
+  });
+});
+
+/** A bundle whose McpClient records every client the manager creates and its options. */
+function recordingBundle(): { bundle: McpClientBundle; clientOptions: McpClientOptions[]; clients: McpClient[] } {
+  const clientOptions: McpClientOptions[] = [];
+  const clients: McpClient[] = [];
+  const Base = bundle.mcp.McpClient;
+  class RecordingClient extends Base {
+    constructor(options: McpClientOptions) {
+      super(options);
+      clientOptions.push(options);
+      clients.push(this);
+    }
+  }
+  return { bundle: { ...bundle, mcp: { ...bundle.mcp, McpClient: RecordingClient } }, clientOptions, clients };
+}
+
+/** A server that rejects `initialize` with a 2026-07-28 error code and exits before answering anything else, as rmcp servers do. */
+async function exitsOnInitialize(): Promise<InMemoryMcpServer> {
+  const server = await createInMemoryMcpServer();
+  server.setHandler('initialize', () => {
+    throw new McpError(-32022, 'Unsupported protocol version: 2025-11-25');
+  });
+  server.setHandler('server/discover', () => {
+    void server.drop();
+    return new Promise(() => {});
+  });
+  return server;
+}
+
+describe('McpServerManager on pi-mcp: MCP 2026-07-28', () => {
+  it('connects with protocol auto unless the config names one', async () => {
+    const { bundle: recording, clientOptions } = recordingBundle();
+    const server = await createInMemoryMcpServer();
+    const pool = managerFor(server, { client: recording });
+    await pool.connect('mem', spec());
+    expect(clientOptions[0]).toMatchObject({ protocol: 'auto' });
+    expect(clientOptions[0]).not.toHaveProperty('connectTimeoutMs');
+  });
+
+  it('speaks only 2026-07-28 to a server configured for it, with no initialize', async () => {
+    const server = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    const pool = managerFor(server);
+    const connection = await pool.connect('mem', spec({ command: 'in-memory', protocol: '2026-07-28' }));
+    expect(connection.tools.map((t) => t.name)).toEqual(['t']);
+    expect(server.requestsFor('initialize')).toHaveLength(0);
+  });
+
+  it('starts a stdio server once more on 2026-07-28 after it rejected initialize and exited, and lists its tools', async () => {
+    const { bundle: recording, clientOptions } = recordingBundle();
+    const rejecting = await exitsOnInitialize();
+    const stateless = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    const transports = [rejecting.clientTransport, stateless.clientTransport];
+    const transportFactory = vi.fn(() => transports.shift()!);
+    manager = new McpServerManager({ client: recording, clientVersion: '9.9.9-test', transportFactory });
+
+    const connection = await manager.connect('mem', spec({ command: 'in-memory', timeout: 5 }));
+
+    expect(transportFactory).toHaveBeenCalledTimes(2);
+    expect(connection.tools.map((t) => t.name)).toEqual(['t']);
+    expect(connection.client.protocolVersion).toBe('2026-07-28');
+    expect(stateless.requestsFor('initialize')).toHaveLength(0);
+    expect(clientOptions.map((o) => [o.protocol, o.connectTimeoutMs])).toEqual([['auto', undefined], ['2026-07-28', 5_000]]);
+  });
+
+  it('bounds the restarted connect by 10 s when the server timeout is longer', async () => {
+    const { bundle: recording, clientOptions } = recordingBundle();
+    const rejecting = await exitsOnInitialize();
+    const stateless = await createInMemoryMcpServer({ stateless: true });
+    const transports = [rejecting.clientTransport, stateless.clientTransport];
+    manager = new McpServerManager({ client: recording, clientVersion: '9.9.9-test', transportFactory: () => transports.shift()! });
+    await manager.connect('mem', spec());
+    expect(clientOptions[1]).toMatchObject({ protocol: '2026-07-28', connectTimeoutMs: RESTART_CONNECT_TIMEOUT_MS });
+    expect(RESTART_CONNECT_TIMEOUT_MS).toBe(10_000);
+  });
+
+  it('starts a stdio server whose config says protocol auto once more, as an unset protocol does', async () => {
+    const rejecting = await exitsOnInitialize();
+    const stateless = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    const transports = [rejecting.clientTransport, stateless.clientTransport];
+    const transportFactory = vi.fn(() => transports.shift()!);
+    const pool = managerFor(rejecting, { transportFactory });
+
+    const connection = await pool.connect('mem', spec({ command: 'in-memory', protocol: 'auto' }));
+
+    expect(transportFactory).toHaveBeenCalledTimes(2);
+    expect(connection.client.protocolVersion).toBe('2026-07-28');
+  });
+
+  it('starts no second process for a server closed while its first attempt was rejected', async () => {
+    const server = await exitsOnInitialize();
+    const transportFactory = vi.fn(() => server.clientTransport);
+    const pool = managerFor(server, { transportFactory });
+    server.setHandler('initialize', () => {
+      void pool.close('mem');
+      throw new McpError(-32022, 'Unsupported protocol version: 2025-11-25');
+    });
+
+    await expect(pool.connect('mem', spec())).rejects.toThrow();
+
+    expect(transportFactory).toHaveBeenCalledTimes(1);
+    expect(pool.getConnection('mem')).toBeUndefined();
+  });
+
+  it('reports the first rejection and leaves no client when starting the server again fails', async () => {
+    const { bundle: recording, clients } = recordingBundle();
+    const server = await exitsOnInitialize();
+    let starts = 0;
+    const transportFactory = vi.fn(() => {
+      starts += 1;
+      if (starts === 2) throw new Error('spawn npx ENOENT');
+      return server.clientTransport;
+    });
+    const pool = managerFor(server, { client: recording, transportFactory });
+
+    const error = await pool.connect('mem', spec()).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpServerConnectError);
+    expect((error as Error).message).toBe('Unsupported protocol version: 2025-11-25');
+    expect(transportFactory).toHaveBeenCalledTimes(2);
+    expect(pool.getConnection('mem')).toBeUndefined();
+    expect(clients.map((client) => client.connectionState)).toEqual(['closed', 'closed']);
+  });
+
+  it('reports the first rejection when the restarted server fails too', async () => {
+    const first = await exitsOnInitialize();
+    const second = await exitsOnInitialize();
+    const transports = [first.clientTransport, second.clientTransport];
+    const pool = managerFor(first, { transportFactory: () => transports.shift()! });
+
+    const error = await pool.connect('mem', spec()).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpServerConnectError);
+    expect((error as Error).message).toBe('Unsupported protocol version: 2025-11-25');
+    expect(second.requestsFor('server/discover')).toHaveLength(1);
+  });
+
+  it('does not restart a server whose server/discover timed out', async () => {
+    const server = await createInMemoryMcpServer();
+    server.setHandler('initialize', () => {
+      throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, 'Bad initialize');
+    });
+    server.setHandler('server/discover', () => new Promise(() => {}));
+    const transportFactory = vi.fn(() => server.clientTransport);
+    const pool = managerFor(server, { transportFactory });
+
+    const error = await pool.connect('mem', spec({ command: 'in-memory', timeout: 0.05 })).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpServerConnectError);
+    expect(transportFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restart an HTTP server', async () => {
+    const server = await exitsOnInitialize();
+    const transportFactory = vi.fn(() => server.clientTransport);
+    const pool = managerFor(server, { transportFactory });
+    await expect(pool.connect('mem', spec({ url: 'https://mcp.example.test/mcp' }))).rejects.toBeInstanceOf(McpServerConnectError);
+    expect(transportFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('connects an HTTP server that rejects initialize over server/discover on the same connection', async () => {
+    const server = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    const transportFactory = vi.fn(() => server.clientTransport);
+    const pool = managerFor(server, { transportFactory });
+    const connection = await pool.connect('mem', spec({ url: 'https://mcp.example.test/mcp' }));
+    expect(connection.tools.map((t) => t.name)).toEqual(['t']);
+    expect(transportFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows tool changes on a subscription, which never counts as a call in flight', async () => {
+    const onListChanged = vi.fn();
+    const server = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    const pool = managerFor(server, { onListChanged });
+    const connection = await pool.connect('mem', spec({ url: 'https://mcp.example.test/mcp' }));
+    await vi.waitFor(() => expect(server.openSubscriptions()).toHaveLength(1));
+    expect(server.requestsFor('subscriptions/listen')[0]?.params).toMatchObject({ notifications: { toolsListChanged: true } });
+
+    server.tools.push(tool('added'));
+    const [id] = server.openSubscriptions();
+    await server.notify('notifications/tools/list_changed', { _meta: { 'io.modelcontextprotocol/subscriptionId': id } });
+
+    await vi.waitFor(() => expect(onListChanged).toHaveBeenCalledWith('mem'));
+    expect(connection.tools.map((t) => t.name)).toEqual(['t', 'added']);
+    expect(connection.inFlight).toBe(0);
+    expect(pool.isIdle('mem', -1)).toBe(true);
+    await expect(pool.answersPing('mem')).resolves.toBe(true);
+  });
+
+  it('picks up a tool change made between the connect\u2019s tools/list and the first acknowledgement', async () => {
+    const onListChanged = vi.fn();
+    const server = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+    let changed = false;
+    server.setHandler('tools/list', () => {
+      const tools = [...server.tools];
+      if (!changed) {
+        changed = true;
+        server.tools.push(tool('added'));
+      }
+      return { tools };
+    });
+    const pool = managerFor(server, { onListChanged });
+
+    const connection = await pool.connect('mem', spec());
+    expect(connection.tools.map((t) => t.name)).toEqual(['t']);
+
+    await vi.waitFor(() => expect(connection.tools.map((t) => t.name)).toEqual(['t', 'added']));
+    expect(onListChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens no subscription for a legacy server or a 2026-07-28 server without tools.listChanged', async () => {
+    const legacy = await connected();
+    const quiet = await createInMemoryMcpServer({ stateless: true, capabilities: { tools: {} } });
+    const quietPool = new McpServerManager({ client: bundle, clientVersion: '9.9.9-test', transportFactory: () => quiet.clientTransport });
+    try {
+      await quietPool.connect('mem', spec());
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(legacy.server.requestsFor('subscriptions/listen')).toHaveLength(0);
+      expect(quiet.requestsFor('subscriptions/listen')).toHaveLength(0);
+    } finally {
+      await quietPool.closeAll();
+    }
+  });
+
+  it('opens a new subscription after a reconnect and none on the closed connection', async () => {
+    const server = await createInMemoryMcpServer({ stateless: true });
+    const second = await createInMemoryMcpServer({ stateless: true });
+    const transports = [server.clientTransport, second.clientTransport];
+    const pool = managerFor(server, { transportFactory: () => transports.shift()! });
+    await pool.connect('mem', spec());
+    await vi.waitFor(() => expect(server.openSubscriptions()).toHaveLength(1));
+
+    await pool.close('mem');
+    await pool.connect('mem', spec());
+
+    await vi.waitFor(() => expect(second.openSubscriptions()).toHaveLength(1));
+    expect(server.requestsFor('subscriptions/listen')).toHaveLength(1);
+  });
+
+  describe('reopening an ended subscription', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function watching() {
+      const onListChanged = vi.fn();
+      const server = await createInMemoryMcpServer({ stateless: true, tools: [tool('t')] });
+      const pool = managerFor(server, { onListChanged });
+      await pool.connect('mem', spec());
+      await vi.waitFor(() => expect(server.openSubscriptions()).toHaveLength(1));
+      // the connect's list, then the one read after the first acknowledgement
+      await vi.waitFor(() => expect(server.requestsFor('tools/list')).toHaveLength(2));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const listens = () => server.requestsFor('subscriptions/listen').length;
+      const endOpen = async () => {
+        for (const id of server.openSubscriptions()) server.endSubscription(id);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      return { server, pool, onListChanged, listens, endOpen };
+    }
+
+    it('waits 1 s, 5 s and 30 s for ends in a row, refetching the tools after each reopen, then stops', async () => {
+      const { server, onListChanged, listens, endOpen } = await watching();
+      const toolLists = () => server.requestsFor('tools/list').length;
+      const listsAtConnect = toolLists();
+
+      for (const [index, delay] of LISTEN_RETRY_DELAYS_MS.entries()) {
+        const before = listens();
+        server.tools.push(tool(`added${index}`));
+        await endOpen();
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(listens()).toBe(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(listens()).toBe(before + 1);
+        await vi.waitFor(() => expect(server.openSubscriptions()).toHaveLength(1));
+      }
+      await vi.waitFor(() => expect(onListChanged).toHaveBeenCalledTimes(3));
+      expect(toolLists()).toBe(listsAtConnect + 3);
+      expect(LISTEN_RETRY_DELAYS_MS).toEqual([1_000, 5_000, 30_000]);
+
+      await endOpen();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(listens()).toBe(4);
+    });
+
+    it('reports no tool change after a reopen whose list is unchanged', async () => {
+      const { server, onListChanged, endOpen } = await watching();
+      const lists = server.requestsFor('tools/list').length;
+      await endOpen();
+      await vi.advanceTimersByTimeAsync(LISTEN_RETRY_DELAYS_MS[0]!);
+      await vi.waitFor(() => expect(server.requestsFor('tools/list')).toHaveLength(lists + 1));
+
+      // Refetches run in order, so this change reaches only the next one.
+      server.tools.push(tool('added'));
+      const [id] = server.openSubscriptions();
+      await server.notify('notifications/tools/list_changed', { _meta: { 'io.modelcontextprotocol/subscriptionId': id } });
+
+      await vi.waitFor(() => expect(onListChanged).toHaveBeenCalled());
+      expect(onListChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts again from 1 s after a subscription stayed open longer than 30 s', async () => {
+      const { server, listens, endOpen } = await watching();
+      const [first] = LISTEN_RETRY_DELAYS_MS;
+      const last = LISTEN_RETRY_DELAYS_MS[LISTEN_RETRY_DELAYS_MS.length - 1]!;
+      await endOpen();
+      await vi.advanceTimersByTimeAsync(first!);
+      await vi.waitFor(() => expect(server.openSubscriptions()).toHaveLength(1));
+
+      await vi.advanceTimersByTimeAsync(last + 1);
+      await endOpen();
+      await vi.advanceTimersByTimeAsync(first!);
+      expect(listens()).toBe(3);
+    });
+
+    it('stops reopening once the connection closed', async () => {
+      const { pool, listens, endOpen } = await watching();
+      await endOpen();
+      await pool.close('mem');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(listens()).toBe(1);
+    });
   });
 });
 

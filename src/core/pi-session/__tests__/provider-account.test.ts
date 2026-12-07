@@ -239,7 +239,7 @@ describe('accountFailureOf, a missing credential in pi\'s own words', () => {
     expect(text('github-copilot', 'claude-opus-5.5')).toBe('No GitHub Copilot credential is saved, so Opus 5.5 could not run. Sign in to GitHub Copilot in Settings › Models & accounts.');
     for (const [provider, model, words] of [
       ['anthropic', 'claude-sonnet-5-5', 'No Anthropic credential is saved, so Sonnet 5.5'],
-      ['openai-codex', 'gpt-6.1-sol', 'No OpenAI credential is saved, so'],
+      ['openai-codex', 'gpt-6.2-sol', 'No OpenAI credential is saved, so'],
       ['xai', 'grok-5', 'No xAI credential is saved, so'],
     ] as const) {
       expect(text(provider, model)).toMatch(new RegExp(`^${words}.* could not run\\. Sign in or add an API key in Settings › Models & accounts\\.$`));

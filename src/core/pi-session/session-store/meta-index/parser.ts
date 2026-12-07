@@ -39,7 +39,7 @@ function loadPi(piPackageDir: string): Promise<PiModule | null> {
 }
 
 // A file pi cannot read yields no session, which the index caches like any other row. A file gone since the list read its dir
-// (deleted, or moved by a project relocation) yields no row: pi would open it as a new session and recreate its dir.
+// (deleted, or moved by a project relocation) yields no row: pi would open it as a new session.
 function parseWithPi(pi: PiModule, file: string, mtimeMs: number): ParsedMeta | undefined {
   // eslint-disable-next-line damocles/no-sync -- on the parse thread, right before pi's own synchronous read of the file
   if (!fs.existsSync(file)) return undefined;

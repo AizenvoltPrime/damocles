@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Api, Model } from '@earendil-works/pi-ai';
+import type { Api, ImageApi, ImageModel, ImagesContext, Model } from '@earendil-works/pi-ai';
+import { generateImage, type ImageRuntime } from '../../tools/image-tools';
+import { isOfferedImageModel } from '../../tools/image-tool-specs';
 import { createFakeRemoteHost } from '../../../../__mocks__/fake-remote-host';
 import { credentialOwner, gateClientCredentials, onPinReleased, repin, runPin, runPinnedTurn, type ClientPin } from '../../../client-snapshots';
 import { RELAYED_DIGEST_ENV } from '../../credential-broker';
@@ -8,8 +10,8 @@ import { USER_MODEL_BOUNDS, type ClientModelsSourceDefinition, type RelayedDefin
 import type { Disposable } from '../../../../platform/disposable';
 import type { BuiltinAddresses, UserModelsApplied } from '../definitions-store';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { EndpointRelayCalls, UserEndpointTarget } from '../../../../shared/endpoint-relay';
-import { builtinApiBases, servedBuiltinBases } from '../builtin-models';
+import { USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE, type EndpointRelayCalls, type UserEndpointTarget } from '../../../../shared/endpoint-relay';
+import { builtinApiBases, routeRequests, servedBuiltinBases, type RequestRoute } from '../builtin-models';
 import { createEndpointServe, type ServedDefinition } from '../route';
 import { userModelSecretKey, type ApiStreamSimple } from '../sync';
 import {
@@ -273,6 +275,30 @@ describe('RelayRegistrar', () => {
     return { fake, registrar, runtime, registered, attach, detach, changed, registrationChanged, host, reach };
   }
 
+  // an open chat's picker lists what was registered when it last published; a definition that registers cleanly changes no verdict
+  it('tells the model lists when a registration comes, changes or goes, though no verdict changed', () => {
+    const { attach, changed } = setUp();
+    attach('client-a', models([]));
+    changed.mockClear();
+    attach('client-a', models([definition('lab')]));
+    expect(changed).toHaveBeenCalledTimes(1);
+    attach('client-a', models([definition('lab', { models: [{ id: 'm1', contextWindow: 8192 }, { id: 'm2' }] })]));
+    expect(changed).toHaveBeenCalledTimes(2);
+    attach('client-a', models([definition('lab', { models: [{ id: 'm1', contextWindow: 8192 }, { id: 'm2' }] })]));
+    expect(changed).toHaveBeenCalledTimes(2);
+    attach('client-a', models([]));
+    expect(changed).toHaveBeenCalledTimes(3);
+    // a second client joining a registration, and a built-in route, change what a model list reads too
+    attach('client-a', models([definition('lab')]));
+    // client-b's first verdicts change the lists on their own, so it joins the registration only once they are known
+    attach('client-b', models([definition('other')]));
+    changed.mockClear();
+    attach('client-b', models([definition('other'), definition('lab')]));
+    expect(changed).toHaveBeenCalledTimes(1);
+    attach('client-b', models([definition('other'), definition('lab'), definition('openai', { route: 'relay', builtinBaseUrl: 'http://127.0.0.1:4000/v1', models: [] })]));
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it('registers one definition per id once, and merges a compatible second client into it, counted per client', () => {
     const { registrar, runtime, registered, attach, detach } = setUp();
     attach('client-a', models([definition('lab')]));
@@ -379,10 +405,10 @@ describe('RelayRegistrar', () => {
     expect(registrar.serves('client-a', 'b')).toBe(false);
   });
 
-  it('registers no relay route whose API takes no routed fetch or whose host is away, and never registers a gateway route or a built-in entry', () => {
+  it('registers no relay route whose API takes no routed fetch or the client\'s app does not serve, or whose host is away, and never a gateway route or a built-in entry', () => {
     const { registrar, runtime, attach } = setUp({ builtin: { openai: { models: [{ id: 'have' }] } } });
     attach('client-a', models([
-      definition('gemini', { route: 'relay', api: 'google-generative-ai' }),
+      definition('gemini', { route: 'relay', api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }, { id: 'tunedModels/t1' }] }),
       definition('bedrock', { route: 'relay', api: 'bedrock-converse-stream' }),
       definition('nas', { route: 'relay', endpointHost: { id: 'h2', name: 'nas-box', connected: false } }),
       (({ baseUrl: _baseUrl, ...route }) => route)(definition('openai', { builtinBaseUrl: 'https://gw.example.com/v1', models: [], api: 'openai-responses' })),
@@ -397,6 +423,59 @@ describe('RelayRegistrar', () => {
       },
       builtins: { openai: 'present', anthropic: 'add-to-host' },
     });
+  });
+
+  // an older app's computer refuses a Google request, which would read on this host as a missing key
+  it('registers a Google relay route only for an app whose attach lists user.endpoint.google, once that list arrives', () => {
+    const { fake, registrar, registered, attach } = setUp();
+    const gem = definition('gem', { route: 'relay', api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }] });
+    fake.set('clientFeatures', 'client-a', [USER_ENDPOINT_GOOGLE_FEATURE]);
+    attach('client-a', models([gem]));
+    attach('client-b', models([definition('gem2', { route: 'relay', api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }] })]));
+    expect(registrar.serves('client-a', 'gem')).toBe(true);
+    expect(registrar.verdictsOf('client-a')?.definitions).toEqual({});
+    expect(registered.has('gem2')).toBe(false);
+    expect(registrar.verdictsOf('client-b')?.definitions).toEqual({ gem2: { reason: 'route-unsupported-api', field: 'google-generative-ai' } });
+    fake.set('clientFeatures', 'client-b', [USER_ENDPOINT_GOOGLE_FEATURE]);
+    expect(registrar.serves('client-b', 'gem2')).toBe(true);
+    expect(registrar.verdictsOf('client-b')?.definitions).toEqual({});
+  });
+
+  it('registers a Google definition with the models its path confines, and gives each other model a verdict naming its id', async () => {
+    const base = 'http://127.0.0.1:1234/v1beta';
+    const fetched: Promise<Response>[] = [];
+    const apiStream = ((_model, _context, options) => {
+      fetched.push(options!.fetch!(`${base}/models/tunedModels/t1:streamGenerateContent?alt=sse`, { method: 'POST', body: '{}', headers: { 'x-goog-api-key': 'dmr_x' } }));
+      return undefined as never;
+    }) as ApiStreamSimple;
+    const { fake, registrar, registered, attach, changed, reach } = setUp({ apiStream });
+    fake.set('clientFeatures', 'client-a', [USER_ENDPOINT_GOOGLE_FEATURE]);
+    const long = 'g'.repeat(2048);
+    attach('client-a', models([
+      definition('gem', { route: 'relay', api: 'google-generative-ai', baseUrl: base, models: [{ id: 'gemini-2.5-pro' }, { id: 'tunedModels/t1' }, { id: long }] }),
+      definition('tuned', { route: 'relay', api: 'google-generative-ai', baseUrl: base, models: [{ id: 'tunedModels/t2' }] }),
+    ]));
+    expect((registered.get('gem') as { models: { id: string }[] }).models.map((model) => model.id)).toEqual(['gemini-2.5-pro']);
+    expect(registered.has('tuned')).toBe(false);
+    expect(registrar.serves('client-a', 'gem')).toBe(true);
+    expect(registrar.verdictsOf('client-a')?.definitions).toEqual({});
+    expect(registrar.modelVerdictsOf('client-a')).toEqual({
+      gem: { 'tunedModels/t1': { reason: 'route-unroutable-model-id', field: 'tunedModels/t1' }, [long]: { reason: 'route-unroutable-model-id', field: long } },
+      tuned: { 'tunedModels/t2': { reason: 'route-unroutable-model-id', field: 'tunedModels/t2' } },
+    });
+    // the route takes only the registered models' requests
+    const calls = { open: vi.fn(), write: vi.fn(), head: vi.fn(), read: vi.fn(), close: vi.fn(async () => undefined) };
+    reach.endpoint.mockReturnValue(calls);
+    await runPinnedTurn(fake.remote, 'panel-a', async () => {
+      (registered.get('gem') as { streamSimple: ApiStreamSimple }).streamSimple({ api: 'google-generative-ai', baseUrl: base } as Model<Api>, { messages: [] } as never, {} as never);
+    });
+    await expect(fetched[0]).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    expect(calls.open).not.toHaveBeenCalled();
+    // dropping the model the path cannot confine changes no registration, only the model list
+    changed.mockClear();
+    attach('client-a', models([definition('gem', { route: 'relay', api: 'google-generative-ai', baseUrl: base, models: [{ id: 'gemini-2.5-pro' }] })]));
+    expect(registrar.modelVerdictsOf('client-a')).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it('registers a relay route whose stream sends every request through the run\'s own client, and refuses outside every pin', async () => {
@@ -431,6 +510,42 @@ describe('RelayRegistrar', () => {
     expect(reach.badToken).toHaveBeenCalledWith('far');
   });
 
+  it('registers a Google relay route, whose stream sends only a listed model\'s request, with the token in x-goog-api-key alone', async () => {
+    const base = 'http://127.0.0.1:1234/v1beta';
+    const fetched: Promise<Response>[] = [];
+    const apiStream = ((_model, _context, options) => {
+      const headers = { 'x-goog-api-key': 'dmr_x', authorization: 'Bearer leaked', 'x-goog-api-client': 'sdk' };
+      fetched.push(options!.fetch!(`${base}/models/gemini-2.5-pro:streamGenerateContent?alt=sse`, { method: 'POST', body: '{}', headers }));
+      fetched.push(options!.fetch!(`${base}/models/gemini-2.5-flash:streamGenerateContent?alt=sse`, { method: 'POST', body: '{}', headers }));
+      fetched.push(options!.fetch!(`${base}/models/gemini-2.5-pro:countTokens`, { method: 'POST', body: '{}', headers }));
+      return undefined as never;
+    }) as ApiStreamSimple;
+    const { fake, registrar, registered, attach, reach } = setUp({ apiStream });
+    fake.set('clientFeatures', 'client-a', [USER_ENDPOINT_GOOGLE_FEATURE]);
+    attach('client-a', models([definition('gem', { route: 'relay', api: 'google-generative-ai', baseUrl: base, models: [{ id: 'gemini-2.5-pro' }] })]));
+    expect(registrar.serves('client-a', 'gem')).toBe(true);
+    const calls = {
+      open: vi.fn(async () => { throw new Error('ENDPOINT_REFUSED:not-relayed'); }),
+      write: vi.fn(),
+      head: vi.fn(),
+      read: vi.fn(),
+      close: vi.fn(async () => undefined),
+    };
+    reach.endpoint.mockReturnValue(calls);
+    const config = registered.get('gem') as { streamSimple: ApiStreamSimple };
+    await runPinnedTurn(fake.remote, 'panel-a', async () => {
+      config.streamSimple({ api: 'google-generative-ai', baseUrl: base } as Model<Api>, { messages: [] } as never, {} as never);
+    });
+    await expect(fetched[0]).rejects.toThrow('ENDPOINT_REFUSED:not-relayed');
+    await expect(fetched[1]).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    await expect(fetched[2]).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    expect(calls.open).toHaveBeenCalledTimes(1);
+    expect(calls.open).toHaveBeenCalledWith(expect.objectContaining({
+      target: { definitionId: 'gem', suffix: '/models/gemini-2.5-pro:streamGenerateContent?alt=sse' },
+      headers: [['content-type', 'text/plain;charset=UTF-8'], ['x-goog-api-key', 'dmr_x']],
+    }), expect.anything());
+  });
+
   it('runs every API of a routed built-in provider, refusing only an API a route through the client\'s computer cannot carry', () => {
     const { registrar, attach } = setUp();
     const route = (routeKind: RelayedDefinition['route']) => (({ baseUrl: _baseUrl, ...rest }) => rest)(definition('openai', { route: routeKind, builtinBaseUrl: 'http://127.0.0.1:4000', models: [], api: 'openai-responses' }));
@@ -443,6 +558,20 @@ describe('RelayRegistrar', () => {
     expect(registrar.routeRefusal('client-b', 'openai', 'google-generative-ai')).toBeUndefined();
     // a device that routes nothing reaches the provider as before
     expect(registrar.routeRefusal('client-c', 'openai', 'google-generative-ai')).toBeUndefined();
+  });
+
+  it('refuses an image API on a route through the computer of an app whose attach lacks user.endpoint.images', () => {
+    const { fake, registrar, attach } = setUp();
+    const route = (routeKind: RelayedDefinition['route']) => (({ baseUrl: _baseUrl, ...rest }) => rest)(definition('openai', { route: routeKind, builtinBaseUrl: 'http://127.0.0.1:4000', models: [], api: 'openai-responses' }));
+    attach('client-a', models([route('relay')]));
+    attach('client-b', models([route('direct')]));
+    for (const api of ['openrouter-images', 'openrouter-chat-images']) {
+      expect(registrar.routeRefusal('client-a', 'openai', api), api).toBe('uncovered');
+      expect(registrar.routeRefusal('client-b', 'openai', api), api).toBeUndefined();
+    }
+    expect(registrar.routeRefusal('client-a', 'openai', 'openai-responses')).toBeUndefined();
+    fake.set('clientFeatures', 'client-a', [USER_ENDPOINT_IMAGES_FEATURE]);
+    for (const api of ['openrouter-images', 'openrouter-chat-images']) expect(registrar.routeRefusal('client-a', 'openai', api), api).toBeUndefined();
   });
 
   it('forgets the credentials cached for an id whenever its registration changes or goes', () => {
@@ -514,11 +643,11 @@ describe('RelayRegistrar', () => {
 
   it('tells a device its verdicts again when its mirror arrives, though they did not change', () => {
     const { fake, attach } = setUp();
-    const far = definition('far', { route: 'relay', api: 'google-generative-ai' });
+    const far = definition('far', { route: 'relay', api: 'bedrock-converse-stream' });
     attach('client-a', models([far]));
     vi.mocked(fake.remote.modelVerdicts).mockClear();
     fake.set('clientModels', 'client-a', models([far]));
-    expect(fake.remote.modelVerdicts).toHaveBeenCalledWith('client-a', { definitions: { far: { reason: 'route-unsupported-api', field: 'google-generative-ai' } }, builtins: {} });
+    expect(fake.remote.modelVerdicts).toHaveBeenCalledWith('client-a', { definitions: { far: { reason: 'route-unsupported-api', field: 'bedrock-converse-stream' } }, builtins: {} });
   });
 
   it('serves a client\'s credential for a relayed id only through a registration it holds, and a built-in id as before', () => {
@@ -558,6 +687,7 @@ describe('pinnedBuiltinRoute', () => {
       routeOf: (clientId, provider) => (clientId === 'client-a' && provider === 'openrouter' ? { baseUrl: 'https://gw-a.example.com/openrouter/api/v1', route: 'direct' } : undefined),
       apiBases: (provider) => (provider === 'openrouter' ? OPENROUTER : undefined),
       endpoint: () => { throw new Error('a direct route reaches no computer'); },
+      features: () => undefined,
     });
     fake.setActing('client-a');
     const a = await runPinnedTurn(fake.remote, 'panel-a', async () => [route(completions), route(messages), route(chat('openrouter-images', 'https://openrouter.ai/api/v1'))]);
@@ -587,6 +717,7 @@ describe('pinnedBuiltinRoute', () => {
       routeOf: (clientId) => (clientId === 'client-a' ? { baseUrl: 'http://127.0.0.1:4000/api/v1', route: 'relay' } : undefined),
       apiBases: () => OPENROUTER,
       endpoint,
+      features: () => [USER_ENDPOINT_IMAGES_FEATURE],
     });
     fake.setActing('client-a');
     const routed = await runPinnedTurn(fake.remote, 'panel-a', async () => route(messages));
@@ -599,7 +730,25 @@ describe('pinnedBuiltinRoute', () => {
       purpose: 'model',
     }), expect.anything());
     await expect(runPinnedTurn(fake.remote, 'panel-a', async () => route(chat('google-generative-ai', 'https://openrouter.ai/api/v1beta')))).rejects.toThrow(/reached through another machine|\{0\}/);
-    await expect(runPinnedTurn(fake.remote, 'panel-a', async () => route(chat('openrouter-images', 'https://openrouter.ai/api/v1')))).rejects.toThrow(/reached through another machine|\{0\}/);
+    const images = await runPinnedTurn(fake.remote, 'panel-a', async () => route(chat('openrouter-images', 'https://openrouter.ai/api/v1')));
+    expect(images?.baseUrl).toBe('http://127.0.0.1:4000/api/v1');
+    expect(images?.fetch).toBeDefined();
+  });
+
+  // an older app's computer finds no API for `/images`, which would read on this host as the gateway's refusal
+  it('refuses an image request through the computer of an app whose attach lacks user.endpoint.images, and sends its chat', async () => {
+    const fake = createFakeRemoteHost();
+    const route = pinnedBuiltinRoute({
+      routeOf: () => ({ baseUrl: 'http://127.0.0.1:4000/api/v1', route: 'relay' }),
+      apiBases: () => OPENROUTER,
+      endpoint: () => ({ open: vi.fn(), write: vi.fn(), head: vi.fn(), read: vi.fn(), close: vi.fn() }),
+      features: () => [],
+    });
+    fake.setActing('client-a');
+    for (const api of ['openrouter-images', 'openrouter-chat-images']) {
+      await expect(runPinnedTurn(fake.remote, 'panel-a', async () => route(chat(api, 'https://openrouter.ai/api/v1'))), api).rejects.toThrow(/reached through another machine|\{0\}/);
+    }
+    expect((await runPinnedTurn(fake.remote, 'panel-a', async () => route(completions)))?.fetch).toBeDefined();
   });
 
   it('sends through the client\'s computer only requests it serves, a host model\'s API outside pi\'s catalog for the provider included', async () => {
@@ -622,7 +771,7 @@ describe('pinnedBuiltinRoute', () => {
       read: (params, signal) => serve.read({ ...params, asker }, signal),
       close: (params) => serve.close({ ...params, asker }),
     };
-    const route = pinnedBuiltinRoute({ routeOf: () => ({ baseUrl: gateway, route: 'relay' }), apiBases: () => OPENAI, endpoint: () => calls });
+    const route = pinnedBuiltinRoute({ routeOf: () => ({ baseUrl: gateway, route: 'relay' }), apiBases: () => OPENAI, endpoint: () => calls, features: () => undefined });
     const fake = createFakeRemoteHost();
     fake.setActing('client-a');
     for (const [api, suffix] of [['openai-responses', '/responses'], ['openai-completions', '/chat/completions'], ['anthropic-messages', '/v1/messages?beta=true']] as const) {
@@ -632,6 +781,114 @@ describe('pinnedBuiltinRoute', () => {
     }
     expect(sent).toEqual([`${gateway}/responses`, `${gateway}/chat/completions`, `${gateway}/v1/messages?beta=true`]);
     serve.dispose();
+  });
+});
+
+describe('GenerateImage on a built-in OpenRouter route', () => {
+  const GATEWAY = 'http://127.0.0.1:4000/api/v1';
+  const DEVICE_KEY = 'sk-or-device';
+  const BILLED = 0.0421;
+  const PNG = 'iVBORw0KGgo=';
+  const asker = { hostId: 'host-a', attachId: 'a'.repeat(32) };
+
+  interface Upstream {
+    url: string;
+    method: string;
+    authorization: string | null;
+    model: unknown;
+  }
+
+  /** OpenRouter's answer of each image API, with the cost it billed in `usage.cost` and no `is_byok`. */
+  function openRouterReply(url: string): Response {
+    const usage = { prompt_tokens: 12, completion_tokens: 1290, cost: BILLED };
+    const body = url.endsWith('/images')
+      ? { data: [{ b64_json: PNG, media_type: 'image/png' }], usage }
+      : { id: 'gen-1', choices: [{ finish_reason: 'stop', message: { content: '', images: [{ image_url: { url: `data:image/png;base64,${PNG}` } }] } }], usage };
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+
+  const recorder = (sent: Upstream[]) => vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    sent.push({ url: request.url, method: request.method, authorization: request.headers.get('authorization'), model: ((await request.json()) as { model?: unknown }).model });
+    return openRouterReply(request.url);
+  }) as unknown as typeof fetch;
+
+  /** pi's runtime with the route applied, whose image request runs pi-ai's own OpenRouter image APIs on the device's key. */
+  async function routedRuntime(route: RequestRoute): Promise<{ image: ImageRuntime; models: ImageModel<ImageApi>[] }> {
+    const compat = await import('@earendil-works/pi-ai/compat');
+    const apis: Record<string, { generateImages: ModelRuntime['generateImages'] }> = {
+      'openrouter-images': await import('@earendil-works/pi-ai/api/openrouter-images') as never,
+      'openrouter-chat-images': await import('@earendil-works/pi-ai/api/openrouter-chat-images') as never,
+    };
+    const runtime = {
+      stream: vi.fn(),
+      streamSimple: vi.fn(),
+      streamDeferred: vi.fn(),
+      fetchDeferred: vi.fn(),
+      cancelDeferred: vi.fn(),
+      classify: vi.fn(),
+      // ModelRuntime.generateImages after prepareRequest, which resolved the device's credential
+      generateImages: (model: ImageModel<ImageApi>, context: ImagesContext, options?: object) => apis[model.api]!.generateImages(model, context, { ...options, apiKey: DEVICE_KEY }),
+    } as unknown as ModelRuntime;
+    routeRequests(runtime, route);
+    const models = compat.getImageModels('openrouter') as ImageModel<ImageApi>[];
+    const image: ImageRuntime = {
+      getModelOfType: (_type, provider, id) => (provider === 'openrouter' ? models.find((model) => model.id === id) : undefined),
+      getModelsOfType: () => models,
+      hasConfiguredAuth: () => true,
+      generateImages: (model, context, options) => runtime.generateImages(model, context, options),
+    };
+    const offered = ['openrouter-images', 'openrouter-chat-images'].map((api) => models.find((model) => model.api === api && isOfferedImageModel(model))!);
+    return { image, models: offered };
+  }
+
+  it('sends both image APIs through the client\'s computer to the gateway with the device\'s key as chat\'s, and the billed cost reaches the result', async () => {
+    const compat = await import('@earendil-works/pi-ai/compat');
+    const bases = builtinApiBases(compat.getModels('openrouter'), compat.getImageModels('openrouter'))!;
+    const sent: Upstream[] = [];
+    const served: ServedDefinition = { id: 'openrouter', baseUrl: GATEWAY, api: bases.mainApi, location: { kind: 'direct' }, builtinBases: servedBuiltinBases(GATEWAY, bases) };
+    const credential = vi.fn(async () => ({ key: 'never-sent', headers: [] }));
+    const serve = createEndpointServe({ definition: (id) => (id === 'openrouter' ? served : undefined), credential, viaHost: undefined, stream: { fetchImpl: recorder(sent), pollMs: 50 } });
+    serve.relayed(asker, ['openrouter']);
+    const calls: EndpointRelayCalls<UserEndpointTarget> = {
+      open: (params, signal) => serve.open({ ...params, asker }, signal),
+      write: (params, signal) => serve.write({ ...params, asker }, signal),
+      head: (params, signal) => serve.head({ ...params, asker }, signal),
+      read: (params, signal) => serve.read({ ...params, asker }, signal),
+      close: (params) => serve.close({ ...params, asker }),
+    };
+    const { image, models } = await routedRuntime(pinnedBuiltinRoute({ routeOf: () => ({ baseUrl: GATEWAY, route: 'relay' }), apiBases: () => bases, endpoint: () => calls, features: () => [USER_ENDPOINT_IMAGES_FEATURE] }));
+    const fake = createFakeRemoteHost();
+    fake.setActing('client-a');
+    for (const model of models) {
+      const generated = await runPinnedTurn(fake.remote, 'panel-a', () => generateImage(image, `openrouter/${model.id}`, { prompt: 'a red fox' }, undefined));
+      expect(generated).toMatchObject({ ok: true, mimeType: 'image/png', data: PNG });
+      expect(generated.usage?.cost.total).toBe(BILLED);
+    }
+    expect(sent).toEqual([
+      { url: `${GATEWAY}/images`, method: 'POST', authorization: `Bearer ${DEVICE_KEY}`, model: models[0]!.id },
+      { url: `${GATEWAY}/chat/completions`, method: 'POST', authorization: `Bearer ${DEVICE_KEY}`, model: models[1]!.id },
+    ]);
+    expect(credential).not.toHaveBeenCalled();
+    serve.dispose();
+  });
+
+  it('sends an unrouted image request to OpenRouter itself over the global fetch, the billed cost read as before', async () => {
+    const sent: Upstream[] = [];
+    vi.stubGlobal('fetch', recorder(sent));
+    try {
+      const { image, models } = await routedRuntime(() => undefined);
+      for (const model of models) {
+        const generated = await generateImage(image, `openrouter/${model.id}`, { prompt: 'a red fox' }, undefined);
+        expect(generated.usage?.cost.total).toBe(BILLED);
+      }
+      expect(sent.map(({ url, authorization }) => [url, authorization])).toEqual([
+        ['https://openrouter.ai/api/v1/images', `Bearer ${DEVICE_KEY}`],
+        ['https://openrouter.ai/api/v1/chat/completions', `Bearer ${DEVICE_KEY}`],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -743,6 +1000,21 @@ describe('relayedModelInfos', () => {
     const [gone, direct] = infos([definition('far', { route: 'relay' }), definition('near')], {}, false);
     expect(gone).toMatchObject({ unavailable: { reason: 'endpoint-device-offline' } });
     expect(direct!.unavailable).toBeUndefined();
+  });
+
+  it('marks a model the host does not run with its own verdict naming its id, and runs the definition\'s other models', () => {
+    const [good, bad] = relayedModelInfos({
+      value: models([definition('gem', { route: 'relay', api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }, { id: 'tunedModels/t1' }] })]),
+      verdicts: { definitions: {}, builtins: {} },
+      modelVerdicts: { gem: { 'tunedModels/t1': { reason: 'route-unroutable-model-id', field: 'tunedModels/t1' } } },
+      serves: () => true,
+      modelInfo: info,
+      shown: new Set(),
+      attached: true,
+    });
+    expect(good).toMatchObject({ value: 'gem/gemini-2.5-pro', reachChip: { message: 'Through this computer' } });
+    expect(good!.unavailable).toBeUndefined();
+    expect(bad).toMatchObject({ value: 'gem/tunedModels/t1', unavailable: { reason: 'route-unroutable-model-id' }, unavailableDetail: { field: 'tunedModels/t1' } });
   });
 
   it('offers Add to <host> only for a built-in entry\'s models the host does not list, by the value the host lists a catalog model under', () => {

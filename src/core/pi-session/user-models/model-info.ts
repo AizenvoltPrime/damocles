@@ -7,7 +7,7 @@ import { l } from '../../l10n';
 import { loadedPiAi } from '../pi-loader';
 import { piContextWindow } from '../pi-models';
 import { escapeControlText } from './endpoint-executor';
-import { apiDisplayName, routedApi } from './route';
+import { apiDisplayName, routedChatApi } from './route';
 
 // pi's thinking levels that are Damocles effort levels; `off` is the thinking switch and `minimal` has no effort level.
 const EFFORT_OF_PI_LEVEL: Readonly<Record<string, EffortLevel>> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
@@ -96,7 +96,7 @@ export function withLocationReach(infos: readonly ModelInfo[], inputs: LocationR
     if (!inputs.routes) return { ...rest, unavailable: { reason: 'needs-desktop' } };
     const location = located.location;
     if (location.kind === 'thisComputer') return info;
-    if (located.api === undefined || !routedApi(located.api)) {
+    if (located.api === undefined || !routedChatApi(located.api)) {
       return { ...rest, unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: apiDisplayName(located.api ?? '') } };
     }
     const host = inputs.hosts.find((known) => known.id === location.hostId);
@@ -119,6 +119,8 @@ export function userModelReasonText(info: ModelInfo): LocalizedText | undefined 
       return detail.computer === undefined ? l('Needs your computer, which is offline') : l('Needs {0}, which is offline', detail.computer);
     case 'route-unsupported-api':
       return l('{0} models can\'t be reached through another machine', detail.api ?? '');
+    case 'route-unroutable-model-id':
+      return l('Model id {0} can\'t be reached through another machine', detail.field ?? '');
     case 'needs-desktop':
       return l('Needs the Damocles desktop app');
     default:

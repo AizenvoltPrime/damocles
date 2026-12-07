@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import * as fs from "fs";
 import * as path from "path";
 import type { CheckpointsOffReason } from "../../shared/types/session";
+import { readNoticeSettings } from "../config/chat-settings";
 import type { AgentSession, AgentSessionRuntime, BuildSystemPromptOptions, CreateAgentSessionRuntimeFactory, ToolDefinition, AgentBeforeSettleEvent, CustomMessageEntryDraft, SessionEntry, InputEventResult } from "@earendil-works/pi-coding-agent";
 import type { Model, Api, ImageContent } from "@earendil-works/pi-ai";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -11,7 +12,7 @@ import type { SessionOptions, ContentInput, McpScope, RewindOption } from "../se
 import type { Disposable } from "../../platform/disposable";
 import type { FileWatcherFactory } from "../../platform/file-watcher";
 import type { ExtensionToWebviewMessage, PromptReturnReason, ProviderCredentialNeeded, QueuedPart } from "../../shared/types/messages";
-import type { ModelInfo, PermissionMode, AutoCompactConfig, EffortLevel } from "../../shared/types/settings";
+import type { ModelInfo, PermissionMode, AutoCompactConfig, EffortLevel, NoticeSettings } from "../../shared/types/settings";
 import type { SlashCommandInfo } from "../../shared/types/commands";
 import type { McpRenamedToolRuleNotice, McpServerStatusInfo } from "../../shared/types/mcp";
 import type { MemoryInjectionDisplay } from "../../shared/types/context-injection";
@@ -92,7 +93,7 @@ import { PiStreamAdapter, isNothingToCompact, type QueuedDelivery, type UserEcho
 import { deriveSessionState, turnOutcomeOfError, type ChatActivity, type PendingPrompt, type RaisedPrompt, type SessionState, type TurnChange, type TurnOutcome, type TurnState } from "./session-state";
 import { noticeWindDown, type WindDownNotice } from "./wind-down-notice";
 import { routerProviders, userModelReasonText } from "./user-models";
-import { trackRunLifecycle, type RunLifecycle } from "./run-lifecycle";
+import { runLifecycleOf, trackRunLifecycle, type RunLifecycle } from "./run-lifecycle";
 import { pendingPromptDescriber, pendingPromptOwners, promptOwnerOf, type PromptOwners } from "./pending-prompts";
 import type { SubscriptionProvider, UsageMonitor } from "./usage-thresholds";
 import {
@@ -270,7 +271,7 @@ import { appendSubCallUsage } from "../usage-stats/subcall-ledger";
 import {
   buildAccountInfo as buildAccountInfoFrom,
   dollarBilled as dollarBilledFrom,
-  piModelDollarBilled,
+  piModelBilling,
   resolvedProviderOf,
   subscriptionProvider,
   type AccountBillingDeps,
@@ -404,7 +405,7 @@ interface QueuedInput {
   design?: HeldDesignPrompt;
   /** pi's steering queue holds it, so its delivery is its own. */
   steered?: boolean;
-  /** pi delivered it, which can come before its `prompt()` reports `queued` (agent-session.js:1757-1759 in pi-coding-agent 1.5.2). */
+  /** pi delivered it, which can come before its `prompt()` reports `queued` (agent-session.js:1810-1816 in pi-coding-agent 1.8.0). */
   delivered?: boolean;
 }
 
@@ -1024,6 +1025,7 @@ export class PiSession implements ChatSession {
       },
       deliveryState: (session, trigger) => this.designDeliveryState(session, trigger),
       deliver: (session, messages, run) => this.deliverDesignMessages(session, messages, run),
+      billingReady: () => PiRuntime.get().tokenBillingReady(),
       sessionExists: async (sessionId) => (await resolvePiSessionFile(this.cwd, sessionId)) !== null,
       shellPath: () => this.shellOptions().shellPath,
       panels: () => options.designPanels,
@@ -1106,10 +1108,7 @@ export class PiSession implements ChatSession {
       supportedModels: () => this.modelsForView(),
       permissionMode: () => this.permissionMode,
       budgetLimit: () => this.budgetLimitForEnforcement(),
-      showCacheMissNotices: () =>
-        options.platform.settings.get<boolean>('damocles.showCacheMissNotices', false, options.settingsFolder),
-      showThinkingDroppedNotices: () =>
-        options.platform.settings.get<boolean>('damocles.showThinkingDroppedNotices', true, options.settingsFolder),
+      notices: () => this.notices(),
       sessionCost: () => this.ownSessionCost(),
       onBudgetStop: () => this.stopForBudget(),
       onUserMessageDelivered: (deliveredText, message) => this.onUserMessageDelivered(deliveredText, message),
@@ -1117,6 +1116,7 @@ export class PiSession implements ChatSession {
       promptEntryId: () => this.promptEntry?.entry()?.id ?? null,
       onTurnStateChanged: (...change) => this.setTurnState(...change),
       turnRunning: () => this.turnState === "running",
+      runAborted: (session) => runLifecycleOf(session).runAborted,
       ...(options.onAssistantTextFinal ? { onAssistantTextFinal: options.onAssistantTextFinal } : {}),
     });
     this.uiContext = new WebviewExtensionUIContext(options.onMessage, () => this.runtime?.session.sessionId ?? "");
@@ -1277,9 +1277,9 @@ export class PiSession implements ChatSession {
             attachedImages: () => this.themeAttachedImages(),
             cwd: () => this.cwd,
             sourceReach: () => this.themeSourceReach(),
-            generateImage: async (prompt, toolCallId, signal) => {
+            generateImage: async (request, toolCallId, signal) => {
               const model = this.options.permissionHandler.takeApprovedImageModel(toolCallId) ?? this.imageModelId();
-              return { model, generation: await generateImage(this.imageRuntime(), model, prompt, signal) };
+              return { model, generation: await generateImage(this.imageRuntime(), model, request, signal) };
             },
           },
         } : {}),
@@ -1309,9 +1309,9 @@ export class PiSession implements ChatSession {
       // factory runs before `setMcpServers`, a frozen list would permanently exclude later-registered
       // mcp__ tools (the first-connect bug). Omitting it admits every non-excluded tool into the registry;
       // the active set is governed by `applyActiveToolsForMode`. `excludeTools` still drops pi's `edit`.
-      // Given no model, pi picks one itself (sdk.js:87-118 in pi-coding-agent 1.5.2), so it always gets the chat's.
+      // Given no model, pi picks one itself (sdk.js:87-118 in pi-coding-agent 1.8.0), so it always gets the chat's.
       const model = built ? built.model ?? this.shownPiModel(built.value) : this.desiredModel ?? this.shownPiModel(this.modelValue);
-      // pi runs the given model as it is and the given level clamped to it (sdk.js:87, :121-144 and :252-257 in pi-coding-agent 1.5.2).
+      // pi runs the given model as it is and the given level clamped to it (sdk.js:87, :121-144 and :252-257 in pi-coding-agent 1.8.0).
       const result = await pi.createAgentSessionFromServices({
         services: shared,
         sessionManager,
@@ -1397,7 +1397,7 @@ export class PiSession implements ChatSession {
     this.runtime.setBeforeSessionInvalidate(() => {
       this.unsubscribe?.();
       this.unsubscribe = null;
-      // pi disposes this session right after the hook (agent-session-runtime.js:111-112 in pi-coding-agent 1.5.2).
+      // pi disposes this session right after the hook (agent-session-runtime.js:130-131 in pi-coding-agent 1.8.0).
       this.tornDown.add(runtime.session);
     });
     // A rebind that throws rejects pi's replacement, whose caller then releases the runtime (`releaseIfTornDown`).
@@ -1501,7 +1501,7 @@ export class PiSession implements ChatSession {
     return session !== undefined && run?.session === session ? run : null;
   }
 
-  /** pi defers a prompt made while it runs a run's `agent_settled` handlers and returns at once (agent-session.js:1696-1698), and `waitForIdle()` no longer waits then (:740, :2085-2087). */
+  /** pi defers a prompt made while it runs a run's `agent_settled` handlers and returns at once (agent-session.js:1719-1721), and `waitForIdle()` no longer waits then (:757, :2124-2126). */
   private piSettling(session: AgentSession, signal?: AbortSignal): Promise<void> | null {
     return this.runOf(session)?.untilSettled(signal) ?? null;
   }
@@ -1597,6 +1597,8 @@ export class PiSession implements ChatSession {
       isTeamEnabled: () => this.teamToolEligible(),
       postMessage: (message) => this.emit(message),
       budgetStopRequested: () => this._budgetStopRequested,
+      recordAbortSettledCall: (toolCallId) => this.persistAbortSettledCall(sessionId, toolCallId),
+      accountBilledByTokens: (provider) => PiRuntime.get().accountBilledByTokens(provider),
       onBeforeSettle: (event) => this.onBeforeSettle(event),
       isMcpReadOnly: (name) => this.mcpClientManager()?.isMcpReadOnly(name) ?? false,
       mcpToolIdentity: (name) => {
@@ -2103,7 +2105,8 @@ export class PiSession implements ChatSession {
    * Why no run may start on the chat now, asked by every path that starts one: a send (`promptPi`, with `purpose` `send`) and
    * a design delivery (`delivery`). A finish action holding the worktree (D33), a hand-off in flight (D61), a read-only or
    * superseded chat, design mode off for a design chat or a design's result run (PD-25), and the budget refuse; the model too
-   * when `model`, which a caller judges after adopting the shown model.
+   * when `model`, which a caller judges after adopting the shown model. A caller that starts a run awaits
+   * `PiRuntime.tokenBillingReady` first, since the budget reads GitHub's billing answer for the current sign-in.
    */
   private runStartRefusal(model: boolean, purpose: "send" | "delivery"): RunStartRefusal | undefined {
     if (this.worktree.finishing() !== undefined) return { kind: "worktreeFinishing" };
@@ -2200,6 +2203,8 @@ export class PiSession implements ChatSession {
     }
     // `runStartRefusal` below reads the link this finds (PD-36).
     if (this.design.role()) await this.design.readLink();
+    // and its budget check reads GitHub's billing answer for the current sign-in
+    await PiRuntime.get().tokenBillingReady();
     const session = this.runtime?.session;
     if (!session) {
       this.emit({ type: "error", message: l("Failed to initialize the chat") });
@@ -2339,7 +2344,7 @@ export class PiSession implements ChatSession {
       }
       hookContext = verdict?.additionalContext;
     }
-    // A run that streamed at the settle wait above can reach its `agent_settled` handlers while the steps since awaited, and pi defers a prompt made then (agent-session.js:1696-1698).
+    // A run that streamed at the settle wait above can reach its `agent_settled` handlers while the steps since awaited, and pi defers a prompt made then (agent-session.js:1719-1721).
     for (let settling = this.piSettling(session, outgoing.signal); settling; settling = this.piSettling(session, outgoing.signal)) await settling;
     if (this.sendOvertaken(outgoing, session)) return withdrawnAfterTurnBegan();
 
@@ -2484,7 +2489,7 @@ export class PiSession implements ChatSession {
     return this.runtime?.session.resourceLoader.getPrompts().prompts.some((prompt) => prompt.name === name) ?? false;
   }
 
-  /** pi opened a run on `session` and dropped the restored names that did not register (agent-session.js:1509-1511), so this panel drops them too. */
+  /** pi opened a run on `session` and dropped the restored names that did not register (agent-session.js:1531-1533), so this panel drops them too. */
   private runStarted(session: AgentSession): void {
     if (this.runtime?.session !== session) return;
     this.pendingRestoredTools.clear();
@@ -2533,7 +2538,7 @@ export class PiSession implements ChatSession {
 
   /**
    * The error to throw from `preflightResult('started')` of a message a Stop or a replacement overtook while pi held it, which
-   * refuses its run (patches/README.md, 002). pi keeps what joined that run's start queued for the next run, so it is dropped.
+   * refuses its run (patches/README.md, prestart-throw). pi keeps what joined that run's start queued for the next run, so it is dropped.
    */
   private refuseRun(session: AgentSession): RunRefused {
     this.dropQueue(session);
@@ -2576,7 +2581,7 @@ export class PiSession implements ChatSession {
       .catch((err) => log("[PiSession] queueing UserPromptSubmit context failed: %O", err));
   }
 
-  /** `queueHookContext` for the prompt a run opens with, from its `started`: the run's first drain takes it (agent-loop.js:90 in pi-agent-core 1.5.2). */
+  /** `queueHookContext` for the prompt a run opens with, from its `started`: the run's first drain takes it (agent-loop.js:90 in pi-agent-core 1.8.0). */
   private steerRunStartContext(session: AgentSession, context: string | undefined): void {
     if (!context) return;
     this.queueHookContext(session, context, "steer");
@@ -3052,6 +3057,7 @@ export class PiSession implements ChatSession {
     if (this.runOf(session)?.streaming) return undefined;
     const adopting = this.adoptShownModelIfRunnable();
     if (adopting) await adopting;
+    await PiRuntime.get().tokenBillingReady();
     return this.runOpeningRefusal(session);
   }
 
@@ -3650,7 +3656,7 @@ export class PiSession implements ChatSession {
       }
       if (this.abortPromise) await this.abortPromise;
       const waitedOn = this.runtime?.session;
-      // pi's `compact()` aborts and waits for idle first, which returns at once while it settles a run (agent-session.js:2327, :2085-2087).
+      // pi's `compact()` aborts and waits for idle first, which returns at once while it settles a run (agent-session.js:2366, :2124-2126).
       const settling = waitedOn ? this.piSettling(waitedOn, beforePi.signal) : null;
       if (settling) await settling;
       if (beforePi.signal.aborted) {
@@ -3658,7 +3664,7 @@ export class PiSession implements ChatSession {
         if (waitedOn && this.runtime?.session === waitedOn) this.emit({ type: "compactionAborted", trigger: "manual", willRetry: false, timestamp: Date.now() });
         return;
       }
-      // pi's `compact()` aborts the run it finds open (agent-session.js:2327), one no send opened included.
+      // pi's `compact()` aborts the run it finds open (agent-session.js:2366), one no send opened included.
       if (this.runOf(waitedOn)?.streaming) {
         this.emit({ type: "notification", message: l("Finish or stop the current turn before compacting."), notificationType: "warning" });
         return;
@@ -3698,7 +3704,7 @@ export class PiSession implements ChatSession {
       onAccepted?.();
       this.commitShownModel();
       const trimmed = instructions?.trim();
-      // From here a Stop aborts the compaction through pi (`abort()` runs `abortCompaction()`, agent-session.js:2078).
+      // From here a Stop aborts the compaction through pi (`abort()` runs `abortCompaction()`, agent-session.js:2117).
       this.compactionBeforePi = null;
       try {
         await this.pinned(() => session.compact(trimmed && trimmed.length > 0 ? trimmed : undefined));
@@ -4165,7 +4171,7 @@ export class PiSession implements ChatSession {
     this.releaseBrowserScopes();
   }
 
-  /** A replacement that rejected after pi tore `left` down (agent-session-runtime.js:102-127 in pi-coding-agent 1.5.2) left this chat no live session, so the runtime goes and the next start builds one. */
+  /** A replacement that rejected after pi tore `left` down (agent-session-runtime.js:121-146 in pi-coding-agent 1.8.0) left this chat no live session, so the runtime goes and the next start builds one. */
   private async releaseIfTornDown(runtime: AgentSessionRuntime, left: AgentSession): Promise<boolean> {
     if (this._disposed || this.runtime !== runtime || !this.tornDown.has(left)) return false;
     await this.releaseRuntime();
@@ -4195,7 +4201,7 @@ export class PiSession implements ChatSession {
     try {
       // The runtime owns the AgentSession it created via the factory and disposes it here; the
       // session was never registered with the folder runtime (createSession), so there is nothing to forget.
-      // A session pi already tore down got its `session_shutdown`; runtime.dispose only repeats that teardown (agent-session-runtime.js:102-113, :309-318 in pi-coding-agent 1.5.2).
+      // A session pi already tore down got its `session_shutdown`; runtime.dispose only repeats that teardown (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.8.0).
       if (this.runtime && !this.tornDown.has(this.runtime.session)) await this.runtime.dispose();
     } catch (err) {
       log("[PiSession] dispose failed: %O", err);
@@ -4603,7 +4609,7 @@ export class PiSession implements ChatSession {
 
   /**
    * On a daemon's core the tool switches read the pinned device's settings, so each run start applies the active set inside
-   * its pin, before pi declares the run's tools (agent-loop.js:49, pi-agent-core 1.5.2). Install before `pinRunStarts`.
+   * its pin, before pi declares the run's tools (agent-loop.js:49, pi-agent-core 1.8.0). Install before `pinRunStarts`.
    */
   private applyToolsAtRunStarts(session: AgentSession): void {
     if (!this.options.platform.remote) return;
@@ -5021,7 +5027,7 @@ export class PiSession implements ChatSession {
       // The switched-in session reads the current tool set on build, so a deferred reload is moot.
       this.mcpReloadPendingAfterTurn = false;
       if (target.cancelled) return RESUME_CANCELLED;
-      // pi opens a file that went missing after the lookup as a new conversation (session-manager.js:686-690 in pi-coding-agent 1.5.2).
+      // pi opens a file that went missing after the lookup as a new conversation (session-manager.js:707-711 in pi-coding-agent 1.8.0).
       return this.runtime?.session.sessionId === sessionId ? RESUME_SWITCHED : { kind: "failed", reason: l("its file was not found") };
     } finally {
       this.piReplacement = null;
@@ -5666,7 +5672,7 @@ export class PiSession implements ChatSession {
           this.refreshActiveTools();
           return;
         }
-        // pi 1.5.2 refuses a reload while a run streams or compacts (agent-session.js:3095-3100); a run can open at any
+        // pi 1.8.0 refuses a reload while a run streams or compacts (agent-session.js:3139-3144); a run can open at any
         // await above, so this check and the call stay with no await between them.
         if (this.isSessionBusy(session, flushing)) {
           this.mcpReloadPendingAfterTurn = true;
@@ -5675,7 +5681,7 @@ export class PiSession implements ChatSession {
         try {
           await session.reload();
         } finally {
-          // pi's session reload re-reads the settings manager (agent-session.js:3109) before work that can still throw.
+          // pi's session reload re-reads the settings manager (agent-session.js:3153) before work that can still throw.
           this.reapplyPiSettings();
         }
         // pi's session reload reloads the folder's shared resource loader
@@ -5827,7 +5833,7 @@ export class PiSession implements ChatSession {
   private trackedNestedSessions(folder: FolderRuntime): Pick<SubagentEngine, "createSession" | "forgetSession"> {
     return {
       createSession: async (opts) => {
-        const session = this.pinRunStarts(await folder.createSubagentSession(opts));
+        const session = this.pinRunStarts(await folder.createSubagentSession({ ...opts, budgetStopRequested: () => this._budgetStopRequested }));
         this.unpersistedImages.track(session);
         this.nestedArtifactTracks.set(session, this.artifacts.trackNested(session));
         return session;
@@ -5881,7 +5887,7 @@ export class PiSession implements ChatSession {
       disposeBrowserScope: (scopeId, closeTabs) => this.disposeAgentBrowserScope(scopeId, closeTabs),
       cancelAgentDialogs: (agentId) => this.uiContext.cancelAgentDialogs(agentId),
       resolveModel: (input) => this.resolveSubagentModel(input.agentConfig),
-      modelDollarBilled: (model) => piModelDollarBilled(model, this.modelBillingDeps()),
+      modelBilling: (model) => piModelBilling(model, this.modelBillingDeps()),
       onSubagentCost: (delta) => this.adapter.addExternalCost(delta),
       onRunsChanged: () => this.publishSessionState(),
       getHooksDispatch: () => folder.getHooksDispatchDeps(),
@@ -6030,7 +6036,7 @@ export class PiSession implements ChatSession {
     // The boundary event carries no per-turn message list, so both predicates read the session
     // projection. `turnHasNonErrorExitPlanModeResult` scopes itself to the current turn; `lastAssistant`
     // does not need to, because every run reaching this boundary has appended an assistant message, a
-    // synthetic one even on hard failure (`agent.js:368-384` in pi-agent-core 1.5.2), so the last one is always this turn's.
+    // synthetic one even on hard failure (`agent.js:368-384` in pi-agent-core 1.8.0), so the last one is always this turn's.
     const messages = event.context.contextMessages;
     if (turnHasNonErrorExitPlanModeResult(messages)) return undefined;
     if (lastAssistant(messages)?.stopReason !== "stop") return undefined;
@@ -6151,7 +6157,7 @@ export class PiSession implements ChatSession {
     const label = (model: Model<Api>): string => modelLabel(piModelToModelInfo(model));
     const thinking = agentConfig.thinking ? { thinkingLevel: agentConfig.thinking } : {};
     const billing = this.modelBillingDeps(openai, preferApiKey);
-    const billed = (model: Model<Api>) => ({ dollarBilled: piModelDollarBilled(model, billing) });
+    const billed = (model: Model<Api>) => piModelBilling(model, billing);
 
     // 1. The agent template's `model:` — the only place a per-agent model requirement is declared.
     const explicit = agentConfig.model;
@@ -6241,6 +6247,7 @@ export class PiSession implements ChatSession {
       preferApiKey,
       registry: piRuntime.modelLookup ?? undefined,
       flatFeeKeyProviders: piRuntime.flatFeeKeyProviders(),
+      tokenBilledProviders: piRuntime.tokenBilledProviders(),
     };
   }
 
@@ -6345,6 +6352,20 @@ export class PiSession implements ChatSession {
     }
   }
 
+  /**
+   * Record a call pi ended unexecuted under an aborted run, at its end, before listeners get it, so the live view and a reload
+   * both show it stopped. A call this turn's Stop record will name needs none. Same liveness rule as `persistTurnStopped`.
+   */
+  private persistAbortSettledCall(sessionId: string, toolCallId: string): void {
+    const session = this.runtime?.session;
+    if (!session || session.sessionId !== sessionId || this.lostLeases.has(sessionId) || this.adapter.stopNames(toolCallId)) return;
+    try {
+      session.sessionManager.appendCustomEntry(DAMOCLES_TURN_STOPPED_ENTRY, { toolCallIds: [toolCallId], entryIds: [] });
+    } catch (err) {
+      log("[PiSession] recording an abort-settled call failed: %O", err);
+    }
+  }
+
   /** A run's artifact entry, recorded after the run's versions; same liveness rule as `persistCheckpointRecord`. */
   private persistArtifactTurn(sessionId: string, data: ArtifactTurnData): boolean {
     const session = this.runtime?.session;
@@ -6400,6 +6421,10 @@ export class PiSession implements ChatSession {
   /** The folder this chat's checkpoints capture: its design folder in a design chat, else its working folder. */
   checkpointFolder(): string {
     return this.design.role()?.folder ?? this.cwd;
+  }
+
+  notices(): NoticeSettings {
+    return readNoticeSettings(this.options.platform.settings, this.options.settingsFolder);
   }
 
   seedCheckpoints(userMessageIds: Iterable<string>): void {
@@ -7100,6 +7125,7 @@ export class PiSession implements ChatSession {
         excludeTools: [],
         extensionFactory: (pi) => { registerTurnEndImagePruning(pi); registerAgentStartImageReconcile(pi); },
         store: { kind: "memory" },
+        budgetStopRequested: () => this._budgetStopRequested,
       }));
     } catch (err) {
       post({ type: "btwError", btwId, message: errorTextOf(err) });
@@ -7197,6 +7223,7 @@ export class PiSession implements ChatSession {
       claudeAuthMode: piRuntime.getClaudeAuthStatus().mode,
       modelInfo: (value) => piRuntime.modelInfoFor(value),
       flatFeeKeyProviders: piRuntime.flatFeeKeyProviders(),
+      tokenBilledProviders: piRuntime.tokenBilledProviders(),
       roleSettings: {
         lead: roleSetting('lead'),
         implementor: roleSetting('implementor'),
@@ -7487,7 +7514,7 @@ export class PiSession implements ChatSession {
    * bounded: enforcement fires at `message_end`, which pi emits BEFORE it executes the message's tool
    * calls, so those tools still run — including an `Agent`/`create_team` call that spawns agents this
    * `abortAll()` never saw. Auto-compaction does not add to that: pi reaches `prepareNextTurn` only at
-   * the top of the next inner-loop iteration (`@earendil-works/pi-agent-core@1.5.2`,
+   * the top of the next inner-loop iteration (`@earendil-works/pi-agent-core@1.8.0`,
    * `agent-loop.ts:194-198`), and a decider answering `{ action: 'end' }` returns from the loop at
    * `:295-300` before it. So the bound is the tool calls of the message that tripped the limit and
    * nothing else.
@@ -7501,7 +7528,7 @@ export class PiSession implements ChatSession {
     this.subagentManager?.abortAll("budget");
     // A queued steer would force one more billed round trip past the limit: the loop itself ends the run
     // without polling, but `_runBeforeSettleBoundary` continues on `hasQueuedMessages()`
-    // (`agent-session.ts:2100` in pi 1.5.2) whatever the decider answered. `queueInput` and the cancel-note delivery
+    // (`agent-session.ts:2137` in pi 1.8.0) whatever the decider answered. `queueInput` and the cancel-note delivery
     // refuse new ones from here on. Restoring a held note would let that continuation drain it and bill
     // past the limit, so its echo is corrected instead of honoured.
     this.withdrawQueue(
@@ -7544,6 +7571,7 @@ export class PiSession implements ChatSession {
       preferApiKey,
       resolvedProvider: resolvedProviderOf(this.modelValue, registry ?? undefined, openaiAuthStatus, preferApiKey),
       flatFeeKeyProviders: piRuntime.flatFeeKeyProviders(),
+      tokenBilledProviders: piRuntime.tokenBilledProviders(),
       allowanceUnavailable: claude.allowanceUnavailable === true,
     };
   }
@@ -7728,7 +7756,7 @@ export class PiSession implements ChatSession {
    */
   private startDeliveryRun(session: AgentSession, message: DesignCustomMessage<unknown>): void {
     let started = false;
-    // pi drops the restored tools and runs the shown model only once it opened the run (agent-session.js:1508-1511).
+    // pi drops the restored tools and runs the shown model only once it opened the run (agent-session.js:1530-1533).
     const stopWatching = this.runOf(session)?.onChange((event) => {
       if (event.type !== "agent_start") return;
       started = true;
@@ -8093,6 +8121,7 @@ export class PiSession implements ChatSession {
    */
   async queuePagePrompt(title: string, text: string): Promise<boolean> {
     await this.ensureStarted();
+    await PiRuntime.get().tokenBillingReady();
     const session = this.runtime?.session;
     if (!session || this.runStartRefusal(true, "send") !== undefined) return false;
     this.queueDesignPrompt(session, { kind: "page", action: "send", title, text, target: session.sessionId });
@@ -8108,6 +8137,7 @@ export class PiSession implements ChatSession {
     const page = await this.artifacts.fixTarget(artifactId);
     if (!page) throw new Error(`The chat may not open artifact ${artifactId}`);
     await this.ensureStarted();
+    await PiRuntime.get().tokenBillingReady();
     const access: ArtifactAccess = { kind: "model" };
     return pageModelCall({
       refused: () => this.runStartRefusal(true, "send") !== undefined,
@@ -8209,6 +8239,7 @@ export class PiSession implements ChatSession {
       // a forced prompt has no sections, so neither pi's preamble nor the chat's folder (its cwd section) reaches the page's call
       extensionFactory: (pi) => { pi.on("before_agent_start", () => ({ systemPrompt })); },
       store: { kind: "memory" },
+      budgetStopRequested: () => this._budgetStopRequested,
     }));
     const sessionId = this.runtime?.session.sessionId;
     const attribution = { cwd: this.cwd, ...(sessionId !== undefined ? { sessionId } : {}) };

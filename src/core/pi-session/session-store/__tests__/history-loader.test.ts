@@ -54,6 +54,7 @@ import { log } from '../../../logger';
 import { storedTypedText } from '../prompt-context';
 import { inGreek } from '../../../../__mocks__/greek-locale';
 import { englishText, type LocalizedText } from '../../../../shared/localized-text';
+import { NOTICE_DEFAULTS, type NoticeSettings } from '../../../../shared/types/settings';
 import {
   DAMOCLES_AGENT_INVOCATION_ENTRY,
   DAMOCLES_AGENT_LAUNCH_ENTRY,
@@ -296,7 +297,7 @@ describe('reconstructMessages — steer chip (Slice 3)', () => {
 describe('reconstructMessages — failed model calls', () => {
   const failed = (id: string, errorMessage: string): SessionEntry =>
     ({ id, type: 'message', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage } }) as unknown as SessionEntry;
-  /** pi's `_omitRecoveryAttempt` (agent-session.js:843): a null-replacement edit taking a retried or overflow-recovered call out of model context. */
+  /** pi's `_omitRecoveryAttempt` (agent-session.js:919): a null-replacement edit taking a retried or overflow-recovered call out of model context. */
   const omitted = (targetId: string): SessionEntry =>
     ({ id: `edit-${targetId}`, type: 'context_edit', targetId, replacement: null }) as unknown as SessionEntry;
   const errors = (branch: SessionEntry[]) =>
@@ -358,7 +359,7 @@ describe('reconstructMessages — failed model calls', () => {
     expect(tools[0]).not.toHaveProperty('result');
   });
 
-  // pi returns before executing the tools of an aborted message too (agent-loop.js:148), and records the message (agent-session.js:767).
+  // pi returns before executing the tools of an aborted message too (agent-loop.js:148), and records the message (agent-session.js:843).
   it('replays the tool calls of an aborted call as not executed because the turn stopped, with no Stop record', () => {
     const aborted = { id: 'a1', type: 'message', message: { role: 'assistant', content: PARTIAL, stopReason: 'aborted', errorMessage: 'Request was aborted' } } as unknown as SessionEntry;
     const { messages } = reconstructMessages([userMsg('u1', 'hi'), aborted]);
@@ -397,7 +398,7 @@ describe('reconstructMessages — failed model calls', () => {
     const isOverflow = (message: { errorMessage?: string }): boolean => message.errorMessage === OVERFLOW;
     const kinds = (branch: SessionEntry[]) => reconstructMessages(branch, undefined, isOverflow).messages.map((m) => m.kind);
 
-    // _checkCompaction omits it (agent-session.js:2468); _runAutoCompaction returns before compacting (:2529-2536) or its compaction throws (:2616-2641).
+    // _checkCompaction omits it (agent-session.js:2603); _runAutoCompaction returns before compacting (:2665, :2670) or its compaction throws (:2751-2776).
     it('shows its card when no compaction followed, as the live view does', () => {
       expect(reconstructMessages([userMsg('u1', 'hi'), failed('a1', OVERFLOW), omitted('a1')], undefined, isOverflow).messages
         .filter((m) => m.kind === 'error')).toEqual([{ kind: 'error', content: { message: '{0}', args: [OVERFLOW] } }]);
@@ -415,9 +416,9 @@ describe('reconstructMessages — failed model calls', () => {
   });
 
   describe('calls an abort skipped in a tool batch', () => {
-    // pi finalizes the call it was running and starts none after it (agent-loop.js:408-410 sequential, :435-437 and
-    // :455-457 parallel), persists only the finalized calls' results (:404-405, :459-464), and the next model call,
-    // made under the aborted signal, ends aborted and is persisted (:146-157, agent-session.js:767); a request setup the signal rejects first ends it on an error stop instead (pi-ai lazy.js:57-62).
+    // A pi 1.5.2 file: pi finalized the call it was running, started none after it and persisted only the finalized calls'
+    // results; the next model call, made under the aborted signal, ended aborted or, where a request setup the signal
+    // rejected first, on an error stop. pi 1.8.0 answers every skipped call instead (`agent-loop.js:481-487`), see below.
     const call = (id: string) => ({ type: 'toolCall', id, name: 'read', arguments: { path: `/${id}.ts` } });
     const batch = (id: string, ...ids: string[]) =>
       ({ id, type: 'message', message: { role: 'assistant', content: ids.map(call), stopReason: 'toolUse' } }) as unknown as SessionEntry;
@@ -471,6 +472,29 @@ describe('reconstructMessages — failed model calls', () => {
 
       expect(tools.map((t) => t.abandoned)).toEqual([undefined, undefined]);
     });
+
+    // A pi 1.8.0 file: every skipped call has an "Operation aborted" result with no `durationMs`, and the record written at
+    // its end names it (`PiSession.persistAbortSettledCall`, `registerAbortSettledCallRecord`).
+    const named = (id: string, ...toolCallIds: string[]) =>
+      ({ id, type: 'custom', customType: DAMOCLES_TURN_STOPPED_ENTRY, data: { toolCallIds, entryIds: [] } }) as unknown as SessionEntry;
+    const ran = (id: string, toolCallId: string) =>
+      ({ id, type: 'message', message: { role: 'toolResult', toolCallId, content: [{ type: 'text', text: 'a' }], isError: false, durationMs: 4 } }) as unknown as SessionEntry;
+
+    it('replays the calls a record names that pi answered unexecuted as stopped, without the result pi wrote', () => {
+      const tools = toolsOf([userMsg('u1', 'go'), batch('a1', 'ran', 's1', 's2'), ran('r1', 'ran'), named('st1', 's1'), result('r2', 's1'), named('st2', 's2'), result('r3', 's2'), abortedCall('a2')]);
+
+      expect(tools.map((t) => [t.id, t.abandoned])).toEqual([['ran', undefined], ['s1', 'stopped'], ['s2', 'stopped']]);
+      expect(tools[1]).not.toHaveProperty('result');
+      expect(tools[0]).toMatchObject({ result: 'a', durationMs: 4 });
+    });
+
+    it('keeps a gate block blocked: no record names it, though its result has no durationMs', () => {
+      const blocked = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'b1', content: [{ type: 'text', text: 'Blocked by Damocles policy' }], isError: true } } as unknown as SessionEntry;
+      const tools = toolsOf([userMsg('u1', 'go'), batch('a1', 'b1'), blocked, assistantMsg('a2', 'ok')]);
+
+      expect(tools).toEqual([expect.objectContaining({ id: 'b1', isError: true, result: 'Blocked by Damocles policy' })]);
+      expect(tools[0]).not.toHaveProperty('abandoned');
+    });
   });
 
   // The live adapter shows the late tool_execution_end of a call pi executed, and drops one pi settled before execute.
@@ -486,12 +510,93 @@ describe('reconstructMessages — failed model calls', () => {
       expect(tool).toEqual({ id: 'slow', name: 'Bash', input: { command: 'sleep 20' }, result: 'Command aborted', isError: true, metadata: { damoclesCancelled: true }, durationMs: 4321 });
     });
 
+    it('replays the full-output error pi recorded for a truncated shell result, for its card\'s note', () => {
+      const result = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'slow', content: [{ type: 'text', text: 'y' }], details: { truncation: { truncated: true }, fullOutputError: 'ENOSPC' }, isError: false, durationMs: 9 } } as unknown as SessionEntry;
+
+      expect(toolOf([userMsg('u1', 'go'), call('yes'), result])?.metadata).toEqual({ truncation: { truncated: true }, fullOutputError: 'ENOSPC' });
+    });
+
     it('replays a call pi never executed as abandoned, without the result pi wrote while stopping', () => {
       const result = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'slow', content: [{ type: 'text', text: 'Operation aborted' }], details: {}, isError: true } } as unknown as SessionEntry;
 
       const tool = toolOf([userMsg('u1', 'go'), call('rm -rf build'), result, stop]);
       expect(tool).toEqual({ id: 'slow', name: 'Bash', input: { command: 'rm -rf build' }, abandoned: 'stopped' });
     });
+  });
+});
+
+describe('loadPiSessionHistory — cost notices', () => {
+  beforeEach(() => {
+    hoisted.branch = [];
+  });
+
+  const usage = (total: number) => ({ input: 1200, output: 800, cacheRead: 400, cacheWrite: 100, totalTokens: 2500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total } });
+  const warm = (id: string, total: number, note?: string): SessionEntry => ({
+    id,
+    type: 'usage',
+    kind: 'cache_warm',
+    provider: 'anthropic',
+    model: 'claude-opus-5',
+    usage: usage(total),
+    timestamp: '2026-06-20T21:00:00.000Z',
+    ...(note ? { note } : {}),
+  }) as unknown as SessionEntry;
+  const branch = (): SessionEntry[] => [
+    userMsg('u0', 'before'),
+    warm('w0', 0.5),
+    { ...compactionEntry('c1', 'the summary'), usage: usage(0.03) } as unknown as SessionEntry,
+    userMsg('u1', 'hi'),
+    assistantMsg('a1', 'hello'),
+    warm('w1', 0.01),
+    warm('w2', 0.02, 'extension override'),
+    { id: 'bg', type: 'usage', kind: 'background', provider: 'anthropic', model: 'claude-opus-5', usage: usage(0.2), timestamp: '2026-06-20T21:00:00.000Z' } as unknown as SessionEntry,
+  ];
+  const replay = async (notices: NoticeSettings): Promise<ExtensionToWebviewMessage[]> => {
+    hoisted.branch = branch();
+    const posts: ExtensionToWebviewMessage[] = [];
+    await loadPiSessionHistory('/cwd', 'sess-costs', (m) => posts.push(m), undefined, undefined, true, undefined, notices);
+    return posts;
+  };
+
+  it('replays the compaction\'s cost and each cache warm after the compaction in branch order, with those notices on', async () => {
+    const posts = await replay({ ...NOTICE_DEFAULTS, compactionCosts: true, cacheWarming: true });
+
+    expect(posts.find((p) => p.type === 'compactBoundary')).toMatchObject({ billedTokens: 2500, billedCost: 0.03 });
+    expect(posts.filter((p) => p.type === 'userReplay' || p.type === 'assistantReplay' || p.type === 'cacheWarmingNotice').map((p) => p.type)).toEqual([
+      'userReplay', 'assistantReplay', 'cacheWarmingNotice', 'cacheWarmingNotice',
+    ]);
+    expect(posts.filter((p) => p.type === 'cacheWarmingNotice')).toEqual([
+      { type: 'cacheWarmingNotice', cost: 0.01, timestamp: Date.parse('2026-06-20T21:00:00.000Z') },
+      { type: 'cacheWarmingNotice', cost: 0.02, note: { message: 'extension override' }, timestamp: Date.parse('2026-06-20T21:00:00.000Z') },
+    ]);
+  });
+
+  it('loads a conversation whose compaction or cache warm carries a malformed usage, with those notices on', async () => {
+    hoisted.branch = [
+      userMsg('u0', 'before'),
+      { ...compactionEntry('c1', 'the summary'), usage: {} } as unknown as SessionEntry,
+      userMsg('u1', 'hi'),
+      assistantMsg('a1', 'hello'),
+      { ...warm('w1', 0.01), usage: {}, timestamp: undefined } as unknown as SessionEntry,
+      { ...warm('w2', 0.01), usage: null } as unknown as SessionEntry,
+    ];
+    const posts: ExtensionToWebviewMessage[] = [];
+    await loadPiSessionHistory('/cwd', 'sess-bad-usage', (m) => posts.push(m), undefined, undefined, true, undefined, { ...NOTICE_DEFAULTS, compactionCosts: true, cacheWarming: true });
+
+    expect(posts.some((p) => p.type === 'assistantReplay')).toBe(true);
+    expect(posts.find((p) => p.type === 'compactBoundary')).toMatchObject({ billedTokens: 0, billedCost: 0 });
+    const warms = posts.filter((p): p is Extract<ExtensionToWebviewMessage, { type: 'cacheWarmingNotice' }> => p.type === 'cacheWarmingNotice');
+    expect(warms).toMatchObject([{ cost: 0 }]);
+    expect(Number.isFinite(warms[0]?.timestamp)).toBe(true);
+  });
+
+  it('replays neither with those notices off, their default', async () => {
+    const posts = await replay(NOTICE_DEFAULTS);
+
+    const boundary = posts.find((p) => p.type === 'compactBoundary');
+    expect(boundary && 'billedTokens' in boundary).toBe(false);
+    expect(boundary && 'billedCost' in boundary).toBe(false);
+    expect(posts.some((p) => p.type === 'cacheWarmingNotice')).toBe(false);
   });
 });
 
@@ -1174,7 +1279,7 @@ describe('loadPiSessionHistory — subagent cards from invocation entries and ag
     writeAgentFile('agent-1', 'agent-1', [
       { type: 'message', id: 'm1', parentId: 'l1', timestamp: ts(2), message: { role: 'user', content: 'look around' } },
       { type: 'message', id: 'm2', parentId: 'm1', timestamp: ts(3), message: failed('Let me', '529 overloaded_error') },
-      // `_prepareRetry` omits the attempt it re-runs (`agent-session.js:3110`).
+      // `_prepareRetry` omits the attempt it re-runs (`agent-session.js:3253`).
       { type: 'context_edit', id: 'c1', parentId: 'm2', timestamp: ts(3), targetId: 'm2', replacement: null },
       { type: 'message', id: 'm3', parentId: 'c1', timestamp: ts(4), message: failed('Now I will', '400 invalid_request_error') },
       { type: 'custom', id: 's1', parentId: 'm3', timestamp: ts(5), customType: DAMOCLES_AGENT_STATUS_ENTRY, data: { status: 'error', result: '400 invalid_request_error' } },
@@ -1349,6 +1454,30 @@ describe('loadPiSessionHistory — subagent cards from invocation entries and ag
 
     expect(original).not.toHaveProperty('agentDollarBilled');
     expect(resumed!.agentDollarBilled).toBe(true);
+  });
+
+  it('a card takes the estimated charge its own run recorded with its billing flag', async () => {
+    writeAgentFile('agent-9', 'agent-9', [
+      { type: 'message', id: 'm1', parentId: 'l1', timestamp: ts(2), message: { role: 'assistant', content: [{ type: 'text', text: 'first half' }] } },
+      { type: 'custom', id: 'g1', parentId: 'm1', timestamp: ts(10), customType: DAMOCLES_AGENT_SEGMENT_ENTRY, data: { toolCallId: 'tc-r9', dollarBilled: true, estimatedCharge: true } },
+      { type: 'message', id: 'm2', parentId: 'g1', timestamp: ts(12), message: { role: 'assistant', content: [{ type: 'text', text: 'second half' }] } },
+    ]);
+    hoisted.branch = [
+      userMsg('u1', 'go'),
+      agentCall('a1', 'tc9'),
+      invocation('agent-9', 'tc9'),
+      {
+        id: 'a2',
+        type: 'message',
+        message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc-r9', name: 'Agent', arguments: { resume: 'agent-9' } }] },
+      } as unknown as SessionEntry,
+      { id: 'i-r9', type: 'custom', customType: DAMOCLES_AGENT_INVOCATION_ENTRY, data: { kind: 'subagent', id: 'agent-9', toolCallId: 'tc-r9', resume: true } } as unknown as SessionEntry,
+    ];
+
+    const [original, resumed] = await replayedAgentTools();
+
+    expect(original).not.toHaveProperty('agentEstimatedCharge');
+    expect(resumed).toMatchObject({ agentDollarBilled: true, agentEstimatedCharge: true });
   });
 
   it('gives each card the effort its own run recorded: the launch for the spawn, the segment for a resume', async () => {

@@ -13,7 +13,9 @@ import {
   openaiTokenSource,
   buildAccountInfo,
   dollarBilled,
+  modelBilling,
   modelDollarBilled,
+  piModelBilling,
   piModelDollarBilled,
   subscriptionProvider,
   type AccountBillingDeps,
@@ -25,12 +27,13 @@ import {
  * snapshot the class assembles from live auth state.
  */
 
-const openaiModel: ModelInfo = { value: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', description: '', backend: 'openai' };
+const openaiModel: ModelInfo = { value: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', description: '', backend: 'openai' };
 const stepfunModel: ModelInfo = { value: 'step-2', displayName: 'Step 2', description: '', piProvider: 'stepfun', flatFee: true };
 const deepseekModel: ModelInfo = { value: 'deepseek-v4-pro', displayName: 'DeepSeek', description: '', piProvider: 'deepseek' };
 const anthropicModel: ModelInfo = { value: 'claude-opus-4-8', displayName: 'Opus', description: '' };
 const minimaxModel: ModelInfo = { value: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', description: '', piProvider: 'minimax' };
 const TOKEN_PLAN: ReadonlySet<string> = new Set(['minimax']);
+const COPILOT_TOKENS: ReadonlySet<string> = new Set(['github-copilot']);
 const unpricedUserModel: ModelInfo = {
   value: 'lmstudio/qwen3-32b',
   displayName: 'Qwen3 32B',
@@ -47,6 +50,7 @@ function deps(overrides: Partial<AccountBillingDeps>): AccountBillingDeps {
     openaiAuthStatus: { apiKey: false, chatgpt: false, codex: false } as OpenAIAuthStatus,
     preferApiKey: false,
     flatFeeKeyProviders: new Set(),
+    tokenBilledProviders: new Set(),
     ...overrides,
   };
 }
@@ -114,7 +118,7 @@ describe('apiKeySource', () => {
 
 describe('buildAccountInfo', () => {
   it('carries the model and whether its credential is dollar-metered', () => {
-    expect(buildAccountInfo(deps({ modelValue: 'gpt-6.1-sol', modelInfo: openaiModel, openaiAuthStatus: { apiKey: true, chatgpt: false, codex: false } }))).toEqual({ model: 'gpt-6.1-sol', dollarBilled: true });
+    expect(buildAccountInfo(deps({ modelValue: 'gpt-6.2-sol', modelInfo: openaiModel, openaiAuthStatus: { apiKey: true, chatgpt: false, codex: false } }))).toEqual({ model: 'gpt-6.2-sol', dollarBilled: true });
     expect(buildAccountInfo(deps({ modelValue: 'deepseek-v4-pro', modelInfo: deepseekModel }))).toEqual({ model: 'deepseek-v4-pro', dollarBilled: true });
     expect(buildAccountInfo(deps({ modelValue: 'claude-opus-4-8', modelInfo: anthropicModel, claudeAuthMode: 'allowance' }))).toEqual({ model: 'claude-opus-4-8', dollarBilled: false });
     expect(buildAccountInfo(deps({ modelValue: 'mystery', modelInfo: undefined, claudeAuthMode: 'extra' }))).toEqual({ model: 'mystery', dollarBilled: true });
@@ -201,6 +205,7 @@ describe('piModelDollarBilled', () => {
     preferApiKey: false,
     registry: undefined,
     flatFeeKeyProviders: new Set(),
+    tokenBilledProviders: new Set(),
     ...over,
   });
 
@@ -219,14 +224,14 @@ describe('piModelDollarBilled', () => {
 
   it('bills an OpenAI model by the provider it resolved to, whatever the panel prefers', () => {
     // The panel prefers Codex OAuth here, so the catalog rule alone would call the API-key model flat.
-    expect(modelDollarBilled('gpt-6.1-sol', billing())).toBe(false);
-    expect(piModelDollarBilled({ provider: 'openai', id: 'gpt-6.1-sol' }, billing())).toBe(true);
-    expect(piModelDollarBilled({ provider: 'openai-codex', id: 'gpt-6.1-sol' }, billing({ preferApiKey: true }))).toBe(false);
+    expect(modelDollarBilled('gpt-6.2-sol', billing())).toBe(false);
+    expect(piModelDollarBilled({ provider: 'openai', id: 'gpt-6.2-sol' }, billing())).toBe(true);
+    expect(piModelDollarBilled({ provider: 'openai-codex', id: 'gpt-6.2-sol' }, billing({ preferApiKey: true }))).toBe(false);
   });
 
   it('bills openai only while the runtime key is wanted over a ChatGPT grant', () => {
     const chatgpt = (apiKey: boolean) => ({ apiKey, chatgpt: true, codex: false });
-    const sol = { provider: 'openai', id: 'gpt-6.1-sol' };
+    const sol = { provider: 'openai', id: 'gpt-6.2-sol' };
     expect(piModelDollarBilled(sol, billing({ openai: chatgpt(false) }))).toBe(false);
     expect(piModelDollarBilled(sol, billing({ openai: chatgpt(true) }))).toBe(false);
     expect(piModelDollarBilled(sol, billing({ openai: chatgpt(true), preferApiKey: true }))).toBe(true);
@@ -249,7 +254,7 @@ describe('piModelDollarBilled', () => {
   it('bills every GitHub Copilot model flat, by its pi id, while the same id on OpenAI bills as OpenAI does', () => {
     const copilot = DEFAULT_MODELS.filter((m) => m.piProvider === 'github-copilot');
     const all = billing({ modelInfo: lookup(DEFAULT_MODELS) });
-    expect(copilot).toHaveLength(8);
+    expect(copilot).toHaveLength(11);
     for (const info of copilot) {
       expect(piModelDollarBilled({ provider: 'github-copilot', id: info.piModelId! }, all)).toBe(false);
       expect(modelDollarBilled(info.value, all)).toBe(false);
@@ -279,6 +284,34 @@ describe('piModelDollarBilled', () => {
       expect(piModelDollarBilled({ provider: 'lmstudio', id: 'qwen3-32b' }, withUser(mode))).toBe(false);
       expect(modelDollarBilled(unpricedUserModel.value, withUser(mode))).toBe(false);
     }
+  });
+
+  // GitHub prices a token-billed account's tokens at its own rates, so the budget applies and the API-rate cost is an estimate.
+  it('bills every GitHub Copilot model in dollars, as an estimated charge, while GitHub bills the account by tokens', () => {
+    const copilot = DEFAULT_MODELS.filter((m) => m.piProvider === 'github-copilot');
+    const tokens = billing({ modelInfo: lookup(DEFAULT_MODELS), tokenBilledProviders: COPILOT_TOKENS });
+    for (const info of copilot) {
+      expect(piModelDollarBilled({ provider: 'github-copilot', id: info.piModelId! }, tokens)).toBe(true);
+      expect(piModelBilling({ provider: 'github-copilot', id: info.piModelId! }, tokens)).toEqual({ dollarBilled: true, estimatedCharge: true });
+      expect(modelDollarBilled(info.value, tokens)).toBe(true);
+      expect(modelBilling(info.value, tokens)).toEqual({ dollarBilled: true, estimatedCharge: true });
+      expect(buildAccountInfo(deps({ modelValue: info.value, modelInfo: info, tokenBilledProviders: COPILOT_TOKENS }))).toEqual({ model: info.value, dollarBilled: true, estimatedCharge: true });
+    }
+    expect(piModelDollarBilled({ provider: 'github-copilot', id: 'gpt-5-mini' }, tokens)).toBe(true);
+    const extra: ModelInfo = { value: 'github-copilot/next', displayName: 'Next', description: '', piProvider: 'github-copilot', piModelId: 'next' };
+    expect(dollarBilled(deps({ modelValue: extra.value, modelInfo: extra, tokenBilledProviders: COPILOT_TOKENS }))).toBe(true);
+    // the same id on another provider keeps that provider's billing
+    expect(piModelBilling({ provider: 'openai', id: 'gpt-6-luna' }, tokens)).toEqual({ dollarBilled: true });
+    expect(piModelBilling({ provider: 'kimi-coding', id: 'kimi-for-coding' }, tokens)).toEqual({ dollarBilled: false });
+  });
+
+  // An account billed per premium request, or one whose check answered false (no sign-in, a failed request), stays flat.
+  it('bills GitHub Copilot flat and as no estimated charge while the account is not known to be billed by tokens', () => {
+    const info = DEFAULT_MODELS.find((m) => m.piProvider === 'github-copilot')!;
+    const flat = billing({ modelInfo: lookup(DEFAULT_MODELS) });
+    expect(piModelBilling({ provider: 'github-copilot', id: info.piModelId! }, flat)).toEqual({ dollarBilled: false });
+    expect(modelBilling(info.value, flat)).toEqual({ dollarBilled: false });
+    expect(buildAccountInfo(deps({ modelValue: info.value, modelInfo: info }))).toEqual({ model: info.value, dollarBilled: false });
   });
 
   it('reads a provider outside the catalog as a charge, even for an id the catalog knows elsewhere', () => {

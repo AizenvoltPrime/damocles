@@ -55,12 +55,19 @@ function share(a: UsageStatsAggregate): number | null {
 
 const hitRate = (a: UsageStatsAggregate): number | null => cacheHitRate(a.input, a.cacheRead, a.cacheWrite);
 
+function tokensTitle(a: UsageStatsAggregate): string {
+  const total = format.integer(tokensOf(a));
+  if (a.imageOutput <= 0) return total;
+  return `${total}\n${t('usageStats.breakdown.imageOutputTitle', { output: format.integer(a.output), image: format.integer(a.imageOutput) })}`;
+}
+
 function sumOf(rows: readonly UsageStatsAggregate[]): UsageStatsAggregate {
-  const total: UsageStatsAggregate = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 };
+  const total: UsageStatsAggregate = { cost: 0, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 };
   for (const r of rows) {
     total.cost += r.cost;
     total.input += r.input;
     total.output += r.output;
+    total.imageOutput += r.imageOutput;
     total.cacheRead += r.cacheRead;
     total.cacheWrite += r.cacheWrite;
     total.unpricedTokens += r.unpricedTokens;
@@ -403,7 +410,8 @@ function barSegments(rows: readonly Row[]): Array<{ id: string; color: string; w
               </TableCell>
               <TableCell
                 class="whitespace-nowrap px-2 py-1.5 text-right font-mono text-11.5 text-(--d-muted) tabular-nums"
-                :title="format.integer(tokensOf(row.agg))"
+                :title="tokensTitle(row.agg)"
+                data-tokens
               >
                 {{ format.tokens(tokensOf(row.agg)) }}
               </TableCell>
@@ -454,7 +462,11 @@ function barSegments(rows: readonly Row[]): Array<{ id: string; color: string; w
                 >
                   {{ spendLabel(child.agg.cost, tokensOf(child.agg)) }}
                 </TableCell>
-                <TableCell class="whitespace-nowrap px-2 py-1 text-right tabular-nums">
+                <TableCell
+                  class="whitespace-nowrap px-2 py-1 text-right tabular-nums"
+                  :title="tokensTitle(child.agg)"
+                  data-tokens
+                >
                   {{ format.tokens(tokensOf(child.agg)) }}
                 </TableCell>
                 <TableCell class="whitespace-nowrap px-2 py-1 text-right tabular-nums">

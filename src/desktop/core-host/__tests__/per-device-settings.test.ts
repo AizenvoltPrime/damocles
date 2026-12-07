@@ -20,7 +20,7 @@ import { remoteSettings } from '../local';
 import { createCorePanels } from '../platform/panels';
 
 const contributed = parseContributedConfiguration({
-  contributes: { configuration: { properties: { 'damocles.showCacheMissNotices': { default: false } } } },
+  contributes: { configuration: { properties: { 'damocles.notices.cacheMisses': { default: false } } } },
 });
 // the shipped package.json, whose scopes decide where a daemon's core reads each key
 const shipped = readContributedConfiguration(fileURLToPath(new URL('../../../../', import.meta.url)));
@@ -94,8 +94,8 @@ function twoDeviceChat() {
 describe('settings a handler posts to a chat two devices show', () => {
   it('reach each device\'s views read from that device\'s user layer, with the chat\'s own mode in both', async () => {
     const remote = createFakeRemoteHost();
-    remote.set('clientUser', 'device-a', { settings: { 'damocles.showCacheMissNotices': true }, permissionRules: [] });
-    remote.set('clientUser', 'device-b', { settings: { 'damocles.showCacheMissNotices': false }, permissionRules: [] });
+    remote.set('clientUser', 'device-a', { settings: { 'damocles.notices.cacheMisses': true }, permissionRules: [] });
+    remote.set('clientUser', 'device-b', { settings: { 'damocles.notices.cacheMisses': false }, permissionRules: [] });
     remote.setActing('device-a');
     const fake = createFakePlatform({ capabilities: { settingsSources: false } });
     const { store } = storeOver(fake, contributed, {}, remote);
@@ -105,7 +105,7 @@ describe('settings a handler posts to a chat two devices show', () => {
 
     await new ConfigManager((target, message) => void target.postMessage(message), platform).sendCurrentSettings(host, permissionHandler, undefined);
 
-    expect(posted.map(({ viewKey, message }) => [viewKey, message.type, message.settings?.showCacheMissNotices, message.settings?.permissionMode])).toEqual([
+    expect(posted.map(({ viewKey, message }) => [viewKey, message.type, (message.settings?.notices as { cacheMisses?: boolean } | undefined)?.cacheMisses, message.settings?.permissionMode])).toEqual([
       ['view-a', 'settingsUpdate', true, 'plan'],
       ['view-b', 'settingsUpdate', false, 'plan'],
     ]);
@@ -178,13 +178,13 @@ describe('a voice key on a daemon\'s core', () => {
 describe('a daemon core reading a client\'s user layer', () => {
   it('ignores a value of a type its setting does not declare, which an app predating the type check relays', () => {
     const typed = parseContributedConfiguration({
-      contributes: { configuration: { properties: { 'damocles.showCacheMissNotices': { default: false, type: 'boolean' } } } },
+      contributes: { configuration: { properties: { 'damocles.notices.cacheMisses': { default: false, type: 'boolean' } } } },
     });
     const remote = createFakeRemoteHost();
-    remote.set('clientUser', 'device-a', { settings: { 'damocles.showCacheMissNotices': 'true' }, permissionRules: [] });
+    remote.set('clientUser', 'device-a', { settings: { 'damocles.notices.cacheMisses': 'true' }, permissionRules: [] });
     remote.setActing('device-a');
     const { store } = storeOver(createFakePlatform(), typed, {}, remote);
-    expect(store.inspect('damocles.showCacheMissNotices')).toEqual({ defaultValue: false });
-    expect(store.get('damocles.showCacheMissNotices')).toBe(false);
+    expect(store.inspect('damocles.notices.cacheMisses')).toEqual({ defaultValue: false });
+    expect(store.get('damocles.notices.cacheMisses')).toBe(false);
   });
 });

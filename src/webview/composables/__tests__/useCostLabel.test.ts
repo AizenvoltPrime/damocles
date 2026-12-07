@@ -19,15 +19,21 @@ const Probe = defineComponent({
     cost: { type: Number, required: true },
     // An object, not a boolean prop, because Vue casts an absent boolean prop to false and that would
     // hide the panel fallback the composable is being tested for.
-    agent: { type: Object as PropType<{ dollarBilled?: boolean }>, default: () => ({}) },
+    agent: { type: Object as PropType<ProbeAgent>, default: () => ({}) },
   },
   setup() {
     return useCostLabel();
   },
-  template: '<div :title="costTitle(agent.dollarBilled)">{{ costLabel(cost, agent.dollarBilled) }}</div>',
+  template: '<div :title="costTitle(agent.dollarBilled, agent.estimatedCharge, agent.provider)">{{ costLabel(cost, agent.dollarBilled, agent.estimatedCharge) }}</div>',
 });
 
-function mountProbe(cost: number, agent: { dollarBilled?: boolean } = {}) {
+interface ProbeAgent {
+  dollarBilled?: boolean;
+  estimatedCharge?: boolean;
+  provider?: string;
+}
+
+function mountProbe(cost: number, agent: ProbeAgent = {}) {
   return mount(Probe, { props: { cost, agent }, global: { plugins: [i18n] } });
 }
 
@@ -77,5 +83,49 @@ describe('useCostLabel', () => {
     const wrapper = mountProbe(26.45);
     expect(wrapper.text()).toBe('~$26.45 est.');
     expect(wrapper.attributes('title')).toBe('Estimated at API rates. A subscription is not charged per call.');
+  });
+
+  // GitHub prices a token-billed account's tokens at its own rates: a charge the budget counts, shown as an estimate.
+  it('labels a charge priced at the provider\'s own rates an estimate, with its own tooltip', () => {
+    useSettingsStore().setAccountInfo({ model: 'github-copilot/claude-sonnet-5', dollarBilled: true, estimatedCharge: true });
+    const wrapper = mountProbe(26.45);
+    expect(wrapper.text()).toBe('~$26.45 est.');
+    expect(wrapper.attributes('title')).toBe('Estimated at API rates. GitHub bills this account by tokens, at its own rates.');
+  });
+
+  it('reads an agent\'s estimated charge with its own flag, and a flat agent as a subscription', () => {
+    useSettingsStore().setAccountInfo({ model: 'github-copilot/claude-sonnet-5', dollarBilled: true, estimatedCharge: true });
+    expect(mountProbe(26.45, { dollarBilled: true }).text()).toBe('$26.45');
+    expect(mountProbe(26.45, { dollarBilled: false, estimatedCharge: true }).attributes('title')).toBe('Estimated at API rates. A subscription is not charged per call.');
+    useSettingsStore().setAccountInfo({ model: 'claude-opus-5-5', dollarBilled: true });
+    const agent = mountProbe(26.45, { dollarBilled: true, estimatedCharge: true, provider: 'github-copilot' });
+    expect(agent.text()).toBe('~$26.45 est.');
+    expect(agent.attributes('title')).toBe('Estimated at API rates. GitHub bills this account by tokens, at its own rates.');
+  });
+
+  // estimatedCharge is defined per provider billed by account, so the tooltip names GitHub only for a GitHub Copilot charge.
+  it('names the provider of an estimated charge only where it is GitHub Copilot, and none for another or an unknown one', () => {
+    const neutral = 'Estimated at API rates. The provider bills this account by tokens, at its own rates.';
+    useSettingsStore().setAccountInfo({ model: 'claude-opus-5-5', dollarBilled: true, estimatedCharge: true });
+    expect(mountProbe(26.45).attributes('title')).toBe(neutral);
+    expect(mountProbe(26.45, { dollarBilled: true, estimatedCharge: true }).attributes('title')).toBe(neutral);
+    expect(mountProbe(26.45, { dollarBilled: true, estimatedCharge: true, provider: 'openrouter' }).attributes('title')).toBe(neutral);
+  });
+
+  it('names the one provider of a team total\'s estimated charges, and none when they mix', () => {
+    const { teamEstimatedProvider } = mountProbe(0).vm as unknown as ReturnType<typeof useCostLabel>;
+    const copilot = { costUsd: 1, dollarBilled: true, estimatedCharge: true, model: 'github-copilot/claude-sonnet-5' };
+    expect(teamEstimatedProvider([copilot, { costUsd: 2, dollarBilled: true, model: 'claude-opus-5-5' }])).toBe('github-copilot');
+    expect(teamEstimatedProvider([copilot, { ...copilot, model: 'other/claude-sonnet-5' }])).toBeUndefined();
+    expect(teamEstimatedProvider([{ ...copilot, costUsd: 0 }])).toBeUndefined();
+  });
+
+  it('makes a team total an estimate when an agent that spent is an estimated charge', () => {
+    const { teamDollarBilled, teamEstimatedCharge } = mountProbe(0).vm as unknown as ReturnType<typeof useCostLabel>;
+    const agents = [{ costUsd: 1, dollarBilled: true }, { costUsd: 2, dollarBilled: true, estimatedCharge: true }, { costUsd: 0, dollarBilled: false }];
+    expect(teamDollarBilled(agents)).toBe(true);
+    expect(teamEstimatedCharge(agents)).toBe(true);
+    expect(teamEstimatedCharge([{ costUsd: 1, dollarBilled: true }, { costUsd: 0, dollarBilled: true, estimatedCharge: true }])).toBe(false);
+    expect(teamEstimatedCharge([{ costUsd: 0, dollarBilled: true, estimatedCharge: true }])).toBeUndefined();
   });
 });

@@ -39,6 +39,11 @@
       "count": 1
     }
   },
+  "src/core/executable-path.ts": {
+    "damocles/no-sync": {
+      "count": 1
+    }
+  },
   "src/core/memory/database.ts": {
     "damocles/no-sync": {
       "count": 1
@@ -155,11 +160,6 @@
     }
   },
   "src/core/pi-session/subscription.ts": {
-    "damocles/no-sync": {
-      "count": 1
-    }
-  },
-  "src/core/system-tools.ts": {
     "damocles/no-sync": {
       "count": 1
     }

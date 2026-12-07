@@ -19,7 +19,7 @@ function lastRequest(): StatsRequest {
 }
 
 function totals(cost: number): UsageStatsTotals {
-  return { cost, input: 10, output: 5, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 1, sessions: 1, activeDays: 1 };
+  return { cost, input: 10, output: 5, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 1, sessions: 1, activeDays: 1 };
 }
 
 function report(cost: number, indexedAtMs: number | null = 1_000): UsageStatsReport {

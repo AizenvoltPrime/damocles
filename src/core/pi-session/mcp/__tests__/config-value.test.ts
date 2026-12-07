@@ -42,6 +42,8 @@ const http = (headers: Record<string, string>, clientSecret?: string): McpHttpSe
 const pi = { format: 'pi', trusted: true, folderScoped: false } as const;
 const legacy = { format: 'legacy', trusted: true, folderScoped: false } as const;
 
+const GIT_BASH = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+
 /** Forward slashes, so a path survives being quoted inside a bash command on Windows. */
 const shPath = (path: string): string => path.replace(/\\/g, '/');
 
@@ -284,12 +286,24 @@ describe('runConfigCommand', () => {
     await expect(runConfigCommand(':\npwd', {})).resolves.toBe(pwd);
   }, SPAWN_TEST_TIMEOUT_MS);
 
-  // Git Bash's glob cuts an argument past 8186 characters, which would run the start of the command alone.
-  it.runIf(process.platform === 'win32')('runs none of a command longer than Git Bash passes whole', async () => {
+  // Git Bash's own command-line parsing would cut an argument past 8186 characters and run the start of the command alone.
+  it.runIf(process.platform === 'win32')('runs a command over 8 KB whole through Git Bash', async () => {
     vi.stubEnv('MSYS', undefined);
     const marker = join(dir, 'ran').replace(/\\/g, '/');
-    await expect(runConfigCommand(`touch '${marker}'; echo ran; : ${'y'.repeat(9000)}`, {})).resolves.toBeUndefined();
-    expect(existsSync(marker)).toBe(false);
+    await expect(runConfigCommand(`touch '${marker}'; x='${'y'.repeat(9000)}'; echo "\${#x}"`, {})).resolves.toBe('9000');
+    expect(existsSync(marker)).toBe(true);
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  it.runIf(process.platform === 'win32')('returns the stdout of a command Git Bash runs, never the shell another lookup would pick', async () => {
+    await expect(runConfigCommand('echo "$BASH"', { shellPath: GIT_BASH })).resolves.toBe('/usr/bin/bash');
+    await expect(runConfigCommand('printf key-%s 42', { shellPath: GIT_BASH })).resolves.toBe('key-42');
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  // pi's runner reads the command from PI_BASH_COMMAND, so no shell may see an inherited copy; sh.exe gets it on argv.
+  it.runIf(process.platform === 'win32')('runs the command with no inherited PI_BASH_COMMAND on every transport', async () => {
+    vi.stubEnv('PI_BASH_COMMAND', 'inherited');
+    const sh = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe');
+    for (const shellPath of [GIT_BASH, sh]) await expect(runConfigCommand('printf "[%s]" "$PI_BASH_COMMAND"', { shellPath })).resolves.toBe('[]');
   }, SPAWN_TEST_TIMEOUT_MS);
 });
 

@@ -112,6 +112,15 @@ describe('clientAuthOf', () => {
     } });
   });
 
+  it('keeps tokenBilled only when the client said true', () => {
+    const raw = { providers: { 'github-copilot': { type: 'oauth', hasKey: false, flatFee: false, tokenBilled: true }, xai: { type: 'oauth', hasKey: false, flatFee: false, tokenBilled: 'yes' }, meta: { type: 'none', hasKey: false, flatFee: false, tokenBilled: false } } } as unknown as HeldAuth;
+    expect(clientAuthOf(raw)).toEqual({ providers: {
+      'github-copilot': { type: 'oauth', hasKey: false, flatFee: false, tokenBilled: true },
+      xai: { type: 'oauth', hasKey: false, flatFee: false },
+      meta: { type: 'none', hasKey: false, flatFee: false },
+    } });
+  });
+
   it('keeps allowance only on an OAuth sign-in', () => {
     const raw = { providers: { anthropic: { type: 'oauth', hasKey: false, flatFee: false, allowance: true }, deepseek: { type: 'api_key', hasKey: true, flatFee: false, allowance: true } } } as HeldAuth;
     expect(clientAuthOf(raw)).toEqual({ providers: { anthropic: { type: 'oauth', hasKey: false, flatFee: false, allowance: true }, deepseek: { type: 'api_key', hasKey: true, flatFee: false } } });

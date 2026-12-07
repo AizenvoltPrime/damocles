@@ -1,4 +1,10 @@
-import type { McpServerConfig, McpServerErrorInfo } from "../../../../shared/types/mcp";
+import {
+  MCP_REMOTE_FORM_FIELDS,
+  MCP_STATELESS_PROTOCOL,
+  MCP_STDIO_FORM_FIELDS,
+  type McpServerConfig,
+  type McpServerErrorInfo,
+} from "../../../../shared/types/mcp";
 
 /**
  * Validation for user-authored MCP server definitions on their way to `~/.damocles/mcp.json`.
@@ -26,8 +32,8 @@ const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * them, and persisting would let an unreviewed key (`bearerToken`, `oauth.clientSecret`, …) reach a
  * file Damocles hands to the runtime.
  */
-const STDIO_KEYS = new Set(["type", "command", "args", "env", "cwd", "description", "timeout", "enabled"]);
-const REMOTE_KEYS = new Set(["type", "url", "headers", "bearerTokenEnv", "description", "timeout", "enabled", "oauth"]);
+const STDIO_KEYS = new Set<string>(MCP_STDIO_FORM_FIELDS);
+const REMOTE_KEYS = new Set<string>(MCP_REMOTE_FORM_FIELDS);
 /** The OAuth keys the form edits. `clientSecret` in particular never comes from the form. */
 const FORM_OAUTH_KEYS = new Set(["clientName", "authServerMetadataUrl", "callbackUrl", "callbackPort"]);
 
@@ -35,7 +41,7 @@ export const SSE_UNSUPPORTED_MESSAGE = "legacy SSE transport is not supported; u
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
-/** Ported from pi-mcp 1.5.2 `src/config.ts:230-234` `isLoopbackRedirectUri`. */
+/** Ported from pi-mcp 1.8.0 `src/config.ts:177-181` `isLoopbackRedirectUri`. */
 export function isLoopbackRedirectUri(value: string): boolean {
   if (!URL.canParse(value)) return false;
   const url = new URL(value);
@@ -50,7 +56,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every(entry => typeof entry === "string");
 }
 
-/** Ported from pi-mcp 1.5.2 `src/config.ts:181-227` `validateOAuth`, without `clientRegistration`; Damocles adds `grantType` and `clientUri`. */
+/** Ported from pi-mcp 1.8.0 `src/config.ts:128-174` `validateOAuth`, without `clientRegistration`; Damocles adds `grantType` and `clientUri`. */
 function validateOAuth(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return "oauth must be an object";
@@ -100,6 +106,12 @@ function isExposure(value: unknown): boolean {
   return typeof value === "string" && MCP_EXPOSURES.includes(value);
 }
 
+/** Ported from pi-mcp 1.8.0 `src/config.ts:92-94` `validateBaseFields`. */
+function protocolError(protocol: unknown): string | undefined {
+  if (protocol === undefined || protocol === "auto" || protocol === MCP_STATELESS_PROTOCOL) return undefined;
+  return `protocol must be "auto" or "${MCP_STATELESS_PROTOCOL}"`;
+}
+
 /** A server definition read from a config file, or why it cannot be used. */
 export type McpServerEntryValidation =
   | { ok: true; config: McpServerConfig }
@@ -116,7 +128,7 @@ function invalid(detail: string): McpServerEntryValidation {
  * never a value. Returns the entry unchanged, so `isFormEditableMcpServerConfig` sees what the file holds.
  */
 export function validateMcpServerEntry(raw: Record<string, unknown>): McpServerEntryValidation {
-  const { type, exposure, enabled, timeout, toolExposure, description } = raw;
+  const { type, exposure, enabled, timeout, toolExposure, description, protocol } = raw;
   if (exposure !== undefined && !isExposure(exposure)) return invalid(`exposure must be one of ${EXPOSURE_LIST}`);
   if (toolExposure !== undefined) {
     if (!isRecord(toolExposure)) return invalid("toolExposure must map tool names to exposures");
@@ -125,6 +137,8 @@ export function validateMcpServerEntry(raw: Record<string, unknown>): McpServerE
     }
   }
   if (enabled !== undefined && typeof enabled !== "boolean") return invalid("enabled must be a boolean");
+  const protocolDetail = protocolError(protocol);
+  if (protocolDetail) return invalid(protocolDetail);
   if (description !== undefined && typeof description !== "string") return invalid("description must be a string");
   if (timeout !== undefined && (typeof timeout !== "number" || !(timeout > 0))) {
     return invalid("timeout must be a positive number of seconds");
@@ -249,6 +263,8 @@ function assertValidCommonFields(config: Record<string, unknown>): void {
     }
   }
   if ("enabled" in config && typeof config["enabled"] !== "boolean") throw new Error("enabled must be a boolean");
+  const protocolDetail = protocolError(config["protocol"]);
+  if (protocolDetail) throw new Error(protocolDetail);
 }
 
 function assertValidStdioConfig(config: Record<string, unknown>): void {

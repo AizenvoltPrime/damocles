@@ -50,7 +50,7 @@ class FakeWorker implements UsageStatsWorkerLike {
 }
 
 const QUERY: UsageStatsQuery = { startMs: 0, endMs: 1000, previous: null, modelKeys: [], projectKeys: [], bucket: 'day', timeZone: 'UTC', scan: true };
-const TOTALS = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 0, sessions: 0, activeDays: 0 };
+const TOTALS = { cost: 0, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 0, sessions: 0, activeDays: 0 };
 const report = (indexedAtMs: number | null): UsageStatsReport => ({
   range: { startMs: 0, endMs: 1000 }, totals: TOTALS, previousTotals: null, filterOptions: { models: [], projects: [] }, indexedAtMs,
 });

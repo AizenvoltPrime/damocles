@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { argumentRoles, classifyReadOnlyShellCommand, implicitRoot, innerCommands, optionPosition, parseShellStructure, stripNoOpRedirections, tokenize, wrapping } from '../readonly-shell';
+import { argumentRoles, classifyReadOnlyShellCommand, implicitRoot, innerCommands, MAX_COMMAND_LENGTH, MAX_EXPANSION_NESTING, MAX_PARSED_COMMAND_LENGTH, optionPosition, parseShellStructure, stripNoOpRedirections, tokenize, wrapping } from '../readonly-shell';
 
 const CONTEXT = { allowedNetworkHosts: new Set<string>() };
 
@@ -952,6 +952,26 @@ describe('parseShellStructure — loops, and the commands that run once where th
       expect(parseShellStructure(command).unparsable).toBe(true);
     },
   );
+
+  // The classifier and worktree isolation keep the default; the control-file gate passes its longer bound.
+  it('reads no text longer than its maxLength, MAX_COMMAND_LENGTH unless given', () => {
+    const text = `: ${'y'.repeat(MAX_COMMAND_LENGTH)}`;
+    expect(parseShellStructure(text).unparsable).toBe(true);
+    expect(parseShellStructure(text, MAX_PARSED_COMMAND_LENGTH).unparsable).toBe(false);
+  });
+
+  // Each nesting level takes call stack, so a deeper text reads as unbalanced rather than overflowing it.
+  it('parses expansions nested up to MAX_EXPANSION_NESTING deep, and no deeper', () => {
+    const nested = (levels: number): string => `echo ${'${A:-'.repeat(levels)}x${'}'.repeat(levels)}`;
+    const read = (command: string) => {
+      const { unparsable, tooDeep } = parseShellStructure(command, MAX_PARSED_COMMAND_LENGTH);
+      return { unparsable, tooDeep: tooDeep === true };
+    };
+    expect(read(nested(MAX_EXPANSION_NESTING + 1))).toEqual({ unparsable: false, tooDeep: false });
+    expect(read(nested(MAX_EXPANSION_NESTING + 2))).toEqual({ unparsable: true, tooDeep: true });
+    expect(read(`echo ${'${A:-"'.repeat(4000)}`)).toEqual({ unparsable: true, tooDeep: true });
+    expect(read('echo ${A:-x')).toEqual({ unparsable: true, tooDeep: false });
+  });
 
   it.each([['for a in 1; do for b in 2; do :; done done'], ['if false; then :; else for x in 1; do :; done fi'], ['{ for x in 1; do :; done }'], ['( if a; then b; fi )']])(
     'reads a closing word right after another compound command: %s',

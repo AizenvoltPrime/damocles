@@ -1,6 +1,7 @@
 import { computed, type Ref } from 'vue';
-import type { ChatMessage, CompactMarker as CompactMarkerType, CacheMissNotice, CompactionAbortedNotice, ThinkingDroppedNotice, ToolCall } from '@shared/types/session';
+import type { ChatMessage, CompactMarker as CompactMarkerType, CacheMissNotice, CacheWarmingNotice, CompactionAbortedNotice, ThinkingDroppedNotice, ToolCall } from '@shared/types/session';
 import { isImageBlock, type ContentBlock, type ImageBlock } from '@shared/types/content';
+import { englishText } from '@shared/localized-text';
 import { TEAM_MANAGEMENT_TOOLS, TEAM_RESUME_TOOL, TOOL_GET_SUBAGENT_RESULT } from '@shared/tool-names';
 import type { EffortBadgeLevel } from '@shared/effort-badge';
 import type { DesignTranscriptCard } from '@/stores/useDesignStore';
@@ -11,6 +12,7 @@ export type VirtualItemType =
   | 'cache-miss-notice'
   | 'compaction-aborted-notice'
   | 'thinking-dropped-notice'
+  | 'cache-warming-notice'
   | 'thinking-block'
   | 'text-block'
   | 'tool-call'
@@ -36,6 +38,7 @@ export interface VirtualItem {
   notice?: CacheMissNotice;
   compactionAborted?: CompactionAbortedNotice;
   thinkingDropped?: ThinkingDroppedNotice;
+  cacheWarming?: CacheWarmingNotice;
   designCard?: DesignTranscriptCard;
   block?: ContentBlock;
   imageBlocks?: ImageBlock[];
@@ -72,6 +75,7 @@ export interface VirtualizedMessageSources {
   cacheMissNotices: Ref<CacheMissNotice[] | undefined>;
   compactionAbortedNotices: Ref<CompactionAbortedNotice[] | undefined>;
   thinkingDroppedNotices: Ref<ThinkingDroppedNotice[] | undefined>;
+  cacheWarmingNotices?: Ref<readonly CacheWarmingNotice[] | undefined>;
   designCards?: Ref<readonly DesignTranscriptCard[] | undefined>;
   streamingMessageId: Ref<string | null | undefined>;
 }
@@ -81,6 +85,11 @@ interface TranscriptAnnotations {
   cacheMisses: CacheMissNotice[];
   aborts: CompactionAbortedNotice[];
   drops: ThinkingDroppedNotice[];
+}
+
+interface TimedRow {
+  timestamp: number;
+  item: VirtualItem;
 }
 
 export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
@@ -95,7 +104,12 @@ export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
       drops: sources.thinkingDroppedNotices.value ?? [],
     };
 
-    const designCards = designCardsByAnchor(sources.designCards?.value ?? [], msgs);
+    const designSource = sources.designCards?.value ?? [];
+    const warmSource = sources.cacheWarmingNotices?.value ?? [];
+    // `items` recomputes on every streamed chunk, so the id set is built once, and only when a card needs its anchor checked.
+    const present = designSource.length > 0 || warmSource.length > 0 ? new Set(msgs.map((msg) => msg.id)) : new Set<string>();
+    const designCards = byAnchor(designSource, msgs, present, (card) => card.afterTimestamp);
+    const warmings = byAnchor(warmSource, msgs, present, (notice) => notice.timestamp);
 
     // A processed queue bubble keeps its older timestamp at the end of the array, so each cut runs from the highest timestamp seen so far.
     let maxSeenTimestamp = 0;
@@ -107,7 +121,12 @@ export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
 
       const previous = msgs[i - 1];
       result.push(...designRows(designCards, previous?.id ?? null, previous ?? msg, Math.max(0, i - 1)));
-      result.push(...collectAnnotations(annotations, maxSeenTimestamp, msg.timestamp, msg, i));
+      result.push(...gapRows(
+        warmings.get(previous?.id ?? null) ?? [],
+        previous ?? msg,
+        Math.max(0, i - 1),
+        collectAnnotations(annotations, maxSeenTimestamp, msg.timestamp, msg, i),
+      ));
       maxSeenTimestamp = Math.max(maxSeenTimestamp, msg.timestamp);
 
       if (msg.role === 'user') {
@@ -228,7 +247,12 @@ export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
 
     result.push(
       ...designRows(designCards, msgs.length > 0 ? anchor.id : null, anchor, msgs.length - 1),
-      ...collectAnnotations(annotations, maxSeenTimestamp, Number.POSITIVE_INFINITY, anchor, msgs.length - 1),
+      ...gapRows(
+        warmings.get(msgs.length > 0 ? anchor.id : null) ?? [],
+        anchor,
+        msgs.length - 1,
+        collectAnnotations(annotations, maxSeenTimestamp, Number.POSITIVE_INFINITY, anchor, msgs.length - 1),
+      ),
     );
 
     return result;
@@ -239,16 +263,15 @@ export function useVirtualizedMessages(sources: VirtualizedMessageSources) {
 
 // A compaction, a rewind, `assistantRetracted`, `promptReturned`, `interruptRecovery` and `combineQueuedMessages` can take
 // a card's message out of the transcript; the card then follows the nearest earlier message by timestamp, never vanishing.
-function designCardsByAnchor(cards: readonly DesignTranscriptCard[], msgs: readonly ChatMessage[]): Map<string | null, DesignTranscriptCard[]> {
-  const byAnchor = new Map<string | null, DesignTranscriptCard[]>();
-  const present = new Set(msgs.map((msg) => msg.id));
+function byAnchor<T extends { afterMessageId: string | null }>(cards: readonly T[], msgs: readonly ChatMessage[], present: ReadonlySet<string>, timestampOf: (card: T) => number): Map<string | null, T[]> {
+  const anchored = new Map<string | null, T[]>();
   for (const card of cards) {
-    const anchor = card.afterMessageId === null || present.has(card.afterMessageId) ? card.afterMessageId : nearestEarlier(msgs, card.afterTimestamp);
-    const list = byAnchor.get(anchor);
+    const anchor = card.afterMessageId === null || present.has(card.afterMessageId) ? card.afterMessageId : nearestEarlier(msgs, timestampOf(card));
+    const list = anchored.get(anchor);
     if (list) list.push(card);
-    else byAnchor.set(anchor, [card]);
+    else anchored.set(anchor, [card]);
   }
-  return byAnchor;
+  return anchored;
 }
 
 // The last message before which nothing later than `timestamp` appears, as annotations are placed; null before the first.
@@ -273,6 +296,44 @@ function designRows(cards: Map<string | null, DesignTranscriptCard[]>, anchorId:
     spacingLevel: 1,
     designCard: card,
   }));
+}
+
+const noteKey = (notice: CacheWarmingNotice): string | undefined => (notice.note ? englishText(notice.note) : undefined);
+
+/**
+ * A gap's warms, anchored to the message before it, and its annotations, in time order. Back-to-back warms with the same
+ * note show as one notice with their summed cost, as pi shows them; an annotation between two warms keeps them apart.
+ */
+function gapRows(warms: readonly CacheWarmingNotice[], anchor: ChatMessage, anchorIndex: number, annotations: readonly TimedRow[]): VirtualItem[] {
+  // A gap holds at most a handful of rows, and the sort is stable, so equal timestamps keep list order, warms first.
+  const timed: Array<TimedRow | { timestamp: number; warm: CacheWarmingNotice }> = [...warms.map((warm) => ({ timestamp: warm.timestamp, warm })), ...annotations];
+  timed.sort((a, b) => a.timestamp - b.timestamp);
+  const rows: VirtualItem[] = [];
+  let joined: CacheWarmingNotice | undefined;
+  for (const entry of timed) {
+    if ('item' in entry) {
+      rows.push(entry.item);
+      joined = undefined;
+      continue;
+    }
+    const last = rows.at(-1);
+    if (joined !== undefined && last !== undefined && noteKey(joined) === noteKey(entry.warm)) {
+      joined = { ...joined, cost: joined.cost + entry.warm.cost };
+      last.cacheWarming = joined;
+      continue;
+    }
+    joined = entry.warm;
+    rows.push({
+      id: `cache-warming-${joined.id}`,
+      type: 'cache-warming-notice',
+      message: anchor,
+      originalMessageIndex: anchorIndex,
+      sourceMessageId: anchor.id,
+      spacingLevel: 0,
+      cacheWarming: joined,
+    });
+  }
+  return rows;
 }
 
 /** A reply's badge row: its thinking header when `ThinkingIndicator` renders one, else its first text row. */
@@ -390,7 +451,7 @@ function collectAnnotations(
   throughTimestamp: number,
   anchor: ChatMessage,
   anchorIndex: number,
-): VirtualItem[] {
+): TimedRow[] {
   const anchoring = {
     message: anchor,
     originalMessageIndex: anchorIndex,
@@ -401,7 +462,7 @@ function collectAnnotations(
   const inRange = (timestamp: number): boolean =>
     timestamp > afterTimestamp && timestamp <= throughTimestamp;
 
-  const placed: Array<{ timestamp: number; item: VirtualItem }> = [];
+  const placed: TimedRow[] = [];
 
   for (const marker of annotations.markers) {
     const timestamp = getMarkerPositionTimestamp(marker);
@@ -436,7 +497,5 @@ function collectAnnotations(
     });
   }
 
-  // A gap holds at most a handful of annotations, and the sort is stable, so equal timestamps keep list order.
-  placed.sort((a, b) => a.timestamp - b.timestamp);
-  return placed.map(entry => entry.item);
+  return placed;
 }

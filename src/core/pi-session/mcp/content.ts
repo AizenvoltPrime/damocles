@@ -34,14 +34,14 @@ export interface ResourceLinkContext extends ResourceReadReach {
   server: string;
 }
 
-/** Ported from pi-coding-agent 1.5.2 `src/core/tools/truncate.ts:61-69` `formatSize`. */
+/** Ported from pi-mcp 1.8.0 `src/model-content.ts:65-69` `formatSize`. */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-/** Ported from pi-coding-agent 1.5.2 `src/extensions/mcp/tools.ts:178-187`: a resource link as one line naming the read tool. */
+/** Ported from pi-mcp 1.8.0 `src/model-content.ts:36-46`: a resource link as one line naming the read tool. */
 function resourceLinkText(c: McpContent, links: ResourceLinkContext | undefined): string {
   const uri = c.uri ?? '(no URI)';
   const details = [c.mimeType, typeof c.size === 'number' ? formatSize(c.size) : undefined].filter(Boolean);
@@ -54,6 +54,7 @@ function resourceLinkText(c: McpContent, links: ResourceLinkContext | undefined)
   return `[Resource ${uri} "${c.title ?? c.name ?? uri}"${details.length > 0 ? ` (${details.join(', ')})` : ''}${description}${read}]`;
 }
 
+/** An image reaches the model only through `classifyInlineImage`; a binary resource is summarized, never saved; a link names the ToolSearch step its read tool needs. */
 export function transformMcpContent(content: McpContent[], links?: ResourceLinkContext): ContentBlock[] {
   return content.map((c): ContentBlock => {
     if (c.type === 'text') {
@@ -110,7 +111,7 @@ function splitLinesForCounting(content: string): string[] {
   return lines;
 }
 
-/** Ported from pi-mcp 1.5.2 `src/output-limit.ts:62-77` `truncateMiddle`, which pi-mcp does not export. */
+/** Ported from pi-mcp 1.8.0 `src/output-limit.ts:62-77` `truncateMiddle`, which pi-mcp does not export. */
 export function truncateMiddle(content: string, maxBytes: number): MiddleTruncationResult {
   const buf = Buffer.from(content, 'utf-8');
   const totalLines = splitLinesForCounting(content).length;
@@ -149,7 +150,7 @@ async function saveOutputFile(prefix: 'damocles-mcp' | 'damocles-forge', extensi
   return filePath;
 }
 
-/** pi-mcp's `McpOutputSaver` for `limitMcpContent`, which saves only text, as `.txt` (pi-mcp 1.5.2 `src/output-limit.ts:36`). */
+/** pi-mcp's `McpOutputSaver` for `limitMcpContent`, which saves only text, as `.txt` (pi-mcp 1.8.0 `src/output-limit.ts:36`). */
 export function saveMcpOutputToTempFile(text: string | Uint8Array): Promise<string> {
   return saveOutputFile('damocles-mcp', '.txt', text);
 }

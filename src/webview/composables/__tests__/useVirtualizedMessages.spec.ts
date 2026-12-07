@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ref } from 'vue';
-import type { ChatMessage, CompactMarker, CacheMissNotice, CompactionAbortedNotice, ThinkingDroppedNotice } from '@shared/types/session';
+import type { ChatMessage, CompactMarker, CacheMissNotice, CacheWarmingNotice, CompactionAbortedNotice, ThinkingDroppedNotice } from '@shared/types/session';
 import { useVirtualizedMessages } from '../useVirtualizedMessages';
 import { at } from '@/__tests__/helpers';
 import type { DesignTranscriptCard } from '@/stores/useDesignStore';
@@ -9,6 +9,7 @@ interface BuildExtras {
   compactMarkers?: CompactMarker[];
   compactionAbortedNotices?: CompactionAbortedNotice[];
   thinkingDroppedNotices?: ThinkingDroppedNotice[];
+  cacheWarmingNotices?: CacheWarmingNotice[];
 }
 
 function build(messages: ChatMessage[], cacheMissNotices: CacheMissNotice[] = [], extras: BuildExtras = {}) {
@@ -18,6 +19,7 @@ function build(messages: ChatMessage[], cacheMissNotices: CacheMissNotice[] = []
     cacheMissNotices: ref<CacheMissNotice[]>(cacheMissNotices),
     compactionAbortedNotices: ref<CompactionAbortedNotice[]>(extras.compactionAbortedNotices ?? []),
     thinkingDroppedNotices: ref<ThinkingDroppedNotice[]>(extras.thinkingDroppedNotices ?? []),
+    cacheWarmingNotices: ref<CacheWarmingNotice[]>(extras.cacheWarmingNotices ?? []),
     streamingMessageId: ref<string | null>(null),
   });
 }
@@ -151,6 +153,7 @@ describe('useVirtualizedMessages thinking-dropped interleaving', () => {
     const second: ChatMessage = { id: 'a1', role: 'assistant', content: 'reply', timestamp: 300 };
     const dropped: ThinkingDroppedNotice = {
       id: '200-0',
+      provider: 'anthropic',
       count: 2,
       reasons: [{ text: { message: 'signature mismatch at content[0]' }, count: 1 }, { text: { message: 'unknown reason' }, count: 1 }],
       timestamp: 200,
@@ -166,12 +169,59 @@ describe('useVirtualizedMessages thinking-dropped interleaving', () => {
 
   it('emits a trailing thinking-dropped-notice when it lands after the last message', () => {
     const only: ChatMessage = { id: 'u1', role: 'user', content: 'hello', timestamp: 100 };
-    const dropped: ThinkingDroppedNotice = { id: '500-0', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 500 };
+    const dropped: ThinkingDroppedNotice = { id: '500-0', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 500 };
 
     const { items } = build([only], [], { thinkingDroppedNotices: [dropped] });
 
     expect(items.value.map(i => i.type)).toEqual(['user-message', 'thinking-dropped-notice']);
     expect(at(items.value, 1).thinkingDropped).toEqual(dropped);
+  });
+});
+
+describe('useVirtualizedMessages cache warming notices', () => {
+  const warm = (id: string, cost: number, afterMessageId: string | null, note?: string, timestamp = 1): CacheWarmingNotice => ({ id, cost, timestamp, afterMessageId, ...(note ? { note: { message: note } } : {}) });
+  const user: ChatMessage = { id: 'u1', role: 'user', content: 'hi', timestamp: 100 };
+  // A replayed reply is stamped when replayed, so it sorts after the next prompt's own time.
+  const reply: ChatMessage = { id: 'a1', role: 'assistant', content: 'hello', timestamp: 9_000 };
+  const next: ChatMessage = { id: 'u2', role: 'user', content: 'again', timestamp: 200 };
+
+  it('places a warm after the message it followed, whatever the timestamps say', () => {
+    const { items } = build([user, reply, next], [], { cacheWarmingNotices: [warm('w1', 0.01, 'a1')] });
+
+    expect(items.value.map(i => i.type)).toEqual(['user-message', 'text-block', 'cache-warming-notice', 'user-message']);
+    expect(at(items.value, 2).id).toBe('cache-warming-w1');
+  });
+
+  it('joins back-to-back warms with the same note into one notice with their summed cost', () => {
+    const { items } = build([user, reply], [], {
+      cacheWarmingNotices: [warm('w1', 0.01, 'a1'), warm('w2', 0.02, 'a1'), warm('w3', 0.04, 'a1', 'extension override'), warm('w3b', 0.16, 'a1', 'extension override'), warm('w4', 0.08, 'a1')],
+    });
+
+    const warmings = items.value.filter(i => i.type === 'cache-warming-notice').map(i => i.cacheWarming);
+    expect(warmings).toEqual([
+      { id: 'w1', cost: 0.01 + 0.02, timestamp: 1, afterMessageId: 'a1' },
+      { id: 'w3', cost: 0.04 + 0.16, note: { message: 'extension override' }, timestamp: 1, afterMessageId: 'a1' },
+      { id: 'w4', cost: 0.08, timestamp: 1, afterMessageId: 'a1' },
+    ]);
+  });
+
+  it('places warms among the gap\'s other notices by time, and joins no warms another notice separates', () => {
+    const answered: ChatMessage = { id: 'a1', role: 'assistant', content: 'hello', timestamp: 200 };
+    const aborted: CompactionAbortedNotice = { id: 'x1', trigger: 'threshold', willRetry: false, timestamp: 400 };
+
+    const { items } = build([user, answered], [], {
+      cacheWarmingNotices: [warm('w1', 0.01, 'a1', undefined, 300), warm('w2', 0.02, 'a1', undefined, 500)],
+      compactionAbortedNotices: [aborted],
+    });
+
+    expect(items.value.slice(2).map(i => i.id)).toEqual(['cache-warming-w1', 'compaction-aborted-x1', 'cache-warming-w2']);
+    expect(items.value.filter(i => i.type === 'cache-warming-notice').map(i => i.cacheWarming?.cost)).toEqual([0.01, 0.02]);
+  });
+
+  it('keeps warms a message separates apart', () => {
+    const { items } = build([user, reply, next], [], { cacheWarmingNotices: [warm('w1', 0.01, 'a1'), warm('w2', 0.02, 'u2')] });
+
+    expect(items.value.map(i => i.type)).toEqual(['user-message', 'text-block', 'cache-warming-notice', 'user-message', 'cache-warming-notice']);
   });
 });
 
@@ -240,7 +290,7 @@ describe('useVirtualizedMessages ordering inside one message gap', () => {
   it('orders two notices of different types by timestamp', () => {
     const first: ChatMessage = { id: 'u1', role: 'user', content: 'first', timestamp: 100 };
     const second: ChatMessage = { id: 'u2', role: 'user', content: 'second', timestamp: 300 };
-    const dropped: ThinkingDroppedNotice = { id: '110-0', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 110 };
+    const dropped: ThinkingDroppedNotice = { id: '110-0', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 110 };
     const aborted: CompactionAbortedNotice = { id: '290-0', trigger: 'threshold', willRetry: true, timestamp: 290 };
 
     const { items } = build([first, second], [], { compactionAbortedNotices: [aborted], thinkingDroppedNotices: [dropped] });

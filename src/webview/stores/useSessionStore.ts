@@ -1,7 +1,8 @@
 import { ref, computed } from 'vue';
 import { defineStore } from 'pinia';
-import type { StoredSession, FileEntry, CompactMarker, CacheMissNotice, CompactionAbortedNotice, CompactionTrigger, ThinkingDroppedNotice, ThinkingDroppedReason, SessionStats } from '@shared/types/session';
+import type { StoredSession, FileEntry, CompactMarker, CacheMissNotice, CacheWarmingNotice, CompactionAbortedNotice, CompactionTrigger, ThinkingDroppedNotice, ThinkingDroppedReason, ReasoningDropProvider, SessionStats } from '@shared/types/session';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
+import type { LocalizedText } from '@shared/localized-text';
 import type { PendingPromptOwner } from '@shared/types/permissions';
 import type { AgentWindDown } from '@shared/types/wind-down';
 import { TOOL_READ, TOOL_EDIT, TOOL_WRITE, TOOL_GENERATE_IMAGE } from '@shared/tool-names';
@@ -37,12 +38,14 @@ export const useSessionStore = defineStore('session', () => {
   const cacheMissNotices = ref<CacheMissNotice[]>([]);
   const compactionAbortedNotices = ref<CompactionAbortedNotice[]>([]);
   const thinkingDroppedNotices = ref<ThinkingDroppedNotice[]>([]);
+  const cacheWarmingNotices = ref<CacheWarmingNotice[]>([]);
   // Monotonic counter so two cache-miss notices sharing a timestamp still get distinct ids.
   let cacheMissSeq = 0;
   // Two aborts inside one retry loop can land on the same millisecond, so the id needs its own counter.
   let compactionAbortedSeq = 0;
   // The notice timestamp is the assistant message's, so two drops on one turn would collide without this.
   let thinkingDroppedSeq = 0;
+  let cacheWarmingSeq = 0;
   const sessionStats = ref<SessionStats>({ ...DEFAULT_SESSION_STATS });
   const lastAssistantMessage = ref<string | null>(null);
   const sessionState = ref<SessionState>('idle');
@@ -217,10 +220,11 @@ export const useSessionStore = defineStore('session', () => {
   }
 
 
-  function addThinkingDroppedNotice(count: number, reasons: ThinkingDroppedReason[], timestamp: number) {
+  function addThinkingDroppedNotice(provider: ReasoningDropProvider, count: number, reasons: ThinkingDroppedReason[], timestamp: number) {
     const notice: ThinkingDroppedNotice = {
       // Prefix-free, like the cache-miss id: the virtualizer adds its own `thinking-dropped-` prefix.
       id: `${timestamp}-${thinkingDroppedSeq++}`,
+      provider,
       count,
       reasons,
       timestamp,
@@ -228,10 +232,22 @@ export const useSessionStore = defineStore('session', () => {
     thinkingDroppedNotices.value = [...thinkingDroppedNotices.value, notice];
   }
 
-  // These two notices annotate messages, so they go when a compaction removes the messages they sit against.
+  function addCacheWarmingNotice(cost: number, note: LocalizedText | undefined, timestamp: number, afterMessageId: string | null) {
+    const notice: CacheWarmingNotice = {
+      id: `${timestamp}-${cacheWarmingSeq++}`,
+      cost,
+      ...(note !== undefined && { note }),
+      timestamp,
+      afterMessageId,
+    };
+    cacheWarmingNotices.value = [...cacheWarmingNotices.value, notice];
+  }
+
+  // These notices annotate messages, so they go when a compaction removes the messages they sit against.
   function dropTruncatedNotices(cutoffTimestamp: number) {
     cacheMissNotices.value = cacheMissNotices.value.filter(n => n.timestamp > cutoffTimestamp);
     thinkingDroppedNotices.value = thinkingDroppedNotices.value.filter(n => n.timestamp > cutoffTimestamp);
+    cacheWarmingNotices.value = cacheWarmingNotices.value.filter(n => n.timestamp > cutoffTimestamp);
   }
 
   function updateStats(updates: Partial<SessionStats>) {
@@ -261,6 +277,7 @@ export const useSessionStore = defineStore('session', () => {
     cacheMissNotices.value = [];
     compactionAbortedNotices.value = [];
     thinkingDroppedNotices.value = [];
+    cacheWarmingNotices.value = [];
     sessionStats.value = { ...DEFAULT_SESSION_STATS, contextWindowSize: sessionStats.value.contextWindowSize };
     lastAssistantMessage.value = null;
   }
@@ -280,6 +297,7 @@ export const useSessionStore = defineStore('session', () => {
     cacheMissNotices.value = [];
     compactionAbortedNotices.value = [];
     thinkingDroppedNotices.value = [];
+    cacheWarmingNotices.value = [];
     sessionStats.value = { ...DEFAULT_SESSION_STATS, contextWindowSize: sessionStats.value.contextWindowSize };
     lastAssistantMessage.value = null;
   }
@@ -300,6 +318,7 @@ export const useSessionStore = defineStore('session', () => {
     cacheMissNotices,
     compactionAbortedNotices,
     thinkingDroppedNotices,
+    cacheWarmingNotices,
     sessionStats,
     lastAssistantMessage,
     sessionState,
@@ -323,6 +342,7 @@ export const useSessionStore = defineStore('session', () => {
     addCacheMissNotice,
     addCompactionAbortedNotice,
     addThinkingDroppedNotice,
+    addCacheWarmingNotice,
     dropTruncatedNotices,
     updateStats,
     clearContextStats,

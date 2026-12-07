@@ -14,6 +14,7 @@ import CompactMarker from './CompactMarker.vue';
 import CacheMissNotice from './CacheMissNotice.vue';
 import CompactionAbortedNotice from './CompactionAbortedNotice.vue';
 import ThinkingDroppedNotice from './ThinkingDroppedNotice.vue';
+import CacheWarmingNotice from './CacheWarmingNotice.vue';
 import RefusalCard from './RefusalCard.vue';
 import TranscriptNotice from './TranscriptNotice.vue';
 import EffortBadge from './EffortBadge.vue';
@@ -134,6 +135,13 @@ onUnmounted(() => {
       data-theme-scope="transcript"
     >
       <ThinkingDroppedNotice :notice="item.thinkingDropped" />
+    </div>
+
+    <div
+      v-else-if="item.type === 'cache-warming-notice' && item.cacheWarming"
+      data-theme-scope="transcript"
+    >
+      <CacheWarmingNotice :notice="item.cacheWarming" />
     </div>
 
     <ThinkingIndicator

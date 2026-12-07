@@ -9,13 +9,15 @@ Sign-in for each provider is described in [Authentication](authentication.md). M
 Switch models from the composer's model dropdown:
 
 - **Anthropic**: Fable 5.2, Opus 5.5 by default, Sonnet 5.5, Haiku 5.5
-- **OpenAI**: `gpt-6-astra` at the head of the group, `gpt-6.1-sol` the recommended default, `gpt-6.1-terra`, `gpt-6-luna`
+- **OpenAI**: `gpt-6.2-astra` at the head of the group, `gpt-6.2-sol` the recommended default, `gpt-6.1-terra`, `gpt-6-luna`
 - **Custom providers**: StepFun **Step 5 Preview**, **DeepSeek V4 Pro / V4.1 Flash**, **MiniMax M3.1 Flash**, xAI **Grok 4.7**, Kimi Code **K3 / Kimi for Coding**, Meta **Muse Spark 1.3 / Muse Wonder 1.0**
 - **GitHub Copilot** models. Copilot models outside your plan stay listed, muted, as "Not in your plan", and cannot be picked.
 
 The dropdown and Settings › This chat list the models of the providers that have a credential, plus the chat's current model. Turn **Show in model picker** on or off per provider in Settings › Models & accounts (`damocles.modelPicker.providers`, user settings only), which the dropdown's **Manage models…** opens. Defaults, Teams, Explore and Background always list every model.
 
-All OpenAI models work via Sign in with ChatGPT or an API key. **GPT-6 Astra** has a 272,000-token context window, an April 2026 cutoff, and effort Low/Medium/High/Extra High/Max; its pricing defaults are $10 input, $1 cached input, $50 output, $50 reasoning per million tokens.
+All OpenAI models work via Sign in with ChatGPT or an API key. **GPT-6.2 Astra** has a 272,000-token context window, a May 2026 cutoff, and effort Low/Medium/High/Extra High/Max; its pricing defaults are $8 input, $0.40 cached input, $40 output per million tokens. **GPT-6.2 Sol** has a 272,000-token context window through pi's `openai` and 500,000 through the older Codex sign-in (`openai-codex`), a June 2026 cutoff, the same effort levels, and $2 input, $0.10 cached input, $10 output. OpenAI charges more for input above 272,000 tokens.
+
+GPT-6.2 Astra and GPT-6.2 Sol replace GPT-6 Astra and GPT-6.1 Sol. A stored `damocles.model`, team role, Explore, Background or memory judge model, or `effortByModel` key naming a retired one is rewritten to its successor when Damocles starts, and a chat resumed on one continues on its successor; that first request misses the prompt cache and drops the chat's earlier reasoning once. An `autoCompact.modelOverrides` entry keyed by a retired id stops applying, as for every retired id: re-key it to the successor.
 
 Selection is per panel, plus a workspace-wide default for new panels. A chat runs the model it shows: a model you set or a resumed chat's model that you are not signed in to stays the chat's model, and a message or `/compact` on it goes back to the input with the reason and opens Settings at that provider's row in Models & accounts, or at This chat for a model your plan does not include. Only a new chat with no model set anywhere starts on another model you are signed in to.
 
@@ -51,7 +53,7 @@ Thinking configuration is model-aware and driven by model-reported capabilities.
 
 | Model | Effort levels |
 | --- | --- |
-| GPT-6 Astra, GPT-6.1 Sol | Low/Medium/High/Extra High/Max |
+| GPT-6.2 Astra, GPT-6.2 Sol | Low/Medium/High/Extra High/Max |
 | GPT-6.1 Terra, GPT-6 Luna | **None** (no reasoning) plus Low/Medium/High/Extra High/Max in chats and Defaults; team roles, Explore, Background and the memory judge never run at None |
 | Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 | Low/Medium/High/Extra High/Max plus **Ultracode** as a top tier above Max |
 | StepFun Step 5 Preview | Low/Medium/High |
@@ -66,7 +68,7 @@ Thinking configuration is model-aware and driven by model-reported capabilities.
 
 Each panel has independent reasoning state: a `thinkingDisabled` flag plus a per-(panel, model) matrix of effort, so switching models within a panel preserves prior intent. A model with no stored effort runs at its catalog default where it has one (High on Opus 5.5 and Sonnet 5.5). Flip back to a previously configured model and its effort restores automatically.
 
-The disable-thinking switch has no effect on OpenAI models, which are driven by effort alone, or on Fable 5.2, Opus 5.5, Sonnet 5.5, Step 5 Preview, MiniMax M3.1 Flash, Grok 4.7, K3, Kimi for Coding, Muse Spark 1.3, Muse Wonder 1.0, GPT-6 Astra and GPT-6.1 Sol, which always think. Settings shows it disabled with a note that effort is the control.
+The disable-thinking switch has no effect on OpenAI models, which are driven by effort alone, or on Fable 5.2, Opus 5.5, Sonnet 5.5, Step 5 Preview, MiniMax M3.1 Flash, Grok 4.7, K3, Kimi for Coding, Muse Spark 1.3, Muse Wonder 1.0, GPT-6.2 Astra and GPT-6.2 Sol, which always think. On GitHub Copilot it has an effect only on Haiku 5.5: Copilot's GPT models reason at their default when asked for no reasoning. Settings shows it disabled with a note that effort is the control.
 
 A resumed or restored conversation continues on the model and effort it last ran with, read from its session file (Ultracode comes back as Max, which runs the same), and one recorded on a retired model continues on its successor (Haiku 4.5 on Haiku 5.5, Step 3.7 Flash on Step 5 Preview, DeepSeek V4 Flash on V4.1 Flash). Permission mode and YOLO always start at your defaults.
 
@@ -74,4 +76,4 @@ Settings' **This chat** and **Defaults for new chats** sections each have a reas
 
 ## Effort badges
 
-Each reply shows the reasoning effort it ran at (for example "High"), once per turn on the turn's first reply and again only if the effort changes within the turn. Subagent cards, team lead and specialist cards and their overlays show each agent's effort beside its model. The value is the level pi actually ran at after fitting it to the model, so a subagent asked for Max on a model whose top level is High shows High, and Ultracode shows as Max. Models that do not reason, GitHub Copilot's Gemini models (which reason but take no effort setting), and conversations and team logs recorded before this version show no badge.
+Each reply shows the reasoning effort it ran at (for example "High"), once per turn on the turn's first reply and again only if the effort changes within the turn. Subagent cards, team lead and specialist cards and their overlays show each agent's effort beside its model. The value is the level pi actually ran at after fitting it to the model, so a subagent asked for Max on a model whose top level is High shows High, and Ultracode shows as Max. Models that do not reason, models whose catalog entry says they take no effort setting, and conversations and team logs recorded before this version show no badge.

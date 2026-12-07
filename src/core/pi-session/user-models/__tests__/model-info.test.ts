@@ -122,22 +122,29 @@ describe('withLocationReach', () => {
     here: { location: { kind: 'thisComputer' }, api: 'openai-completions' },
     gpu: { location: { kind: 'host', hostId: 'h1' }, api: 'openai-completions' },
     nas: { location: { kind: 'host', hostId: 'h2' }, api: 'openai-completions' },
+    bedrock: { location: { kind: 'host', hostId: 'h1' }, api: 'bedrock-converse-stream' },
     gem: { location: { kind: 'host', hostId: 'h1' }, api: 'google-generative-ai' },
+    img: { location: { kind: 'host', hostId: 'h1' }, api: 'openrouter-images' },
   };
   const hosts = [{ id: 'h1', name: 'gpu-box', connected: true }, { id: 'h2', name: 'nas-box', connected: false }];
   const reached = (routes: boolean) => withLocationReach(Object.keys(locations).map(info), { locate: (provider) => locations[provider], routes, hosts });
 
   it('reaches a host\'s model through that host while it is connected, and gives the reasons a chat here cannot', () => {
-    const [plain, here, gpu, nas, gem] = reached(true);
+    const [plain, here, gpu, nas, bedrock, gem, img] = reached(true);
     expect(plain).toEqual(info('plain'));
     expect(here).toEqual(info('here'));
     expect(gpu).toMatchObject({ reach: { message: 'Runs on {0}. This chat reaches it through {0}.', args: ['gpu-box'] }, reachChip: { message: 'Through {0}', args: ['gpu-box'] } });
     expect(gpu!.unavailable).toBeUndefined();
     expect(nas).toMatchObject({ unavailable: { reason: 'endpoint-host-offline' }, unavailableDetail: { host: 'nas-box', hostId: 'h2' } });
     expect(nas!.reach).toBeUndefined();
-    expect(gem).toMatchObject({ unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: 'Google Generative AI' } });
+    expect(bedrock).toMatchObject({ unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: 'Amazon Bedrock' } });
+    expect(gem).toMatchObject({ reachChip: { message: 'Through {0}', args: ['gpu-box'] } });
+    expect(gem!.unavailable).toBeUndefined();
+    // an image API's request is routed only on a built-in route, never through a host for a definition of this computer
+    expect(img).toMatchObject({ unavailable: { reason: 'route-unsupported-api' }, unavailableDetail: { api: 'openrouter-images' } });
     expect(userModelReasonText(nas!)).toEqual({ message: '{0} is not connected', args: ['nas-box'] });
-    expect(userModelReasonText(gem!)).toEqual({ message: '{0} models can\'t be reached through another machine', args: ['Google Generative AI'] });
+    expect(userModelReasonText(bedrock!)).toEqual({ message: '{0} models can\'t be reached through another machine', args: ['Amazon Bedrock'] });
+    expect(userModelReasonText({ ...info('gem'), unavailable: { reason: 'route-unroutable-model-id' }, unavailableDetail: { field: 'tunedModels/t1' } })).toEqual({ message: 'Model id {0} can\'t be reached through another machine', args: ['tunedModels/t1'] });
   });
 
   it('marks every location but Direct needs-desktop where no host route exists', () => {

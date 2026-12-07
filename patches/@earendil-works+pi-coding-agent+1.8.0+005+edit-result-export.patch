@@ -78,7 +78,7 @@ index 0e7688a..6b5aed4 100644
                  throwIfAborted();
                  return {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
-index bb8acdb..9e8a2bb 100644
+index 69cd52b..08fbbfb 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 @@ -22,7 +22,7 @@ export { type BranchSummaryEntry, buildContextEntries, buildSessionContext, buil
@@ -91,7 +91,7 @@ index bb8acdb..9e8a2bb 100644
  export { formatReadLineRange } from "./core/tools/render-utils.ts";
  export { hasTrustRequiringProjectResources, type ProjectTrustDecision, ProjectTrustStore, type ProjectTrustStoreEntry, type ProjectTrustUpdate, } from "./core/trust-manager.ts";
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
-index ab5cfcc..64cc688 100644
+index 592c645..2ef0dc3 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 @@ -25,7 +25,7 @@ export { SettingsManager, } from "./core/settings-manager.js";

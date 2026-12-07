@@ -10,15 +10,18 @@
  * would otherwise discard everything the user typed. The MCP servers overlay mounts it once per add
  * or edit, so its state starts from the props it mounts with.
  */
-import type { McpServerConfig, McpWriteErrorInfo } from '@shared/types/mcp';
+import { MCP_STATELESS_PROTOCOL, type McpProtocolSetting, type McpServerConfig, type McpWriteErrorInfo } from '@shared/types/mcp';
 import { computed, nextTick, ref, shallowRef, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Check, Eye, EyeOff, Globe, LoaderCircle, Pencil, Plus, SquareTerminal, Trash2 } from 'lucide-vue-next';
 import OverlayShell from './OverlayShell.vue';
 import SlidingIndicator from './SlidingIndicator.vue';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSlidingIndicator } from '@/composables/useSlidingIndicator';
 import {
   buildMcpServerConfig,
+  chooseProtocol,
+  protocolChoice,
   createArgRow,
   createEmptyFormState,
   createKeyValueRow,
@@ -766,6 +769,41 @@ const ADD_BUTTON = '-ml-1 flex h-6.5 items-center gap-1.25 self-start rounded-7 
             class="text-11 text-(--d-danger)"
           >
             {{ errorText(shownErrors.timeout) }}
+          </p>
+        </div>
+
+        <div class="flex flex-col gap-1.25">
+          <label
+            :for="`${ids}-protocol`"
+            class="text-xs font-semibold"
+          >{{ t('mcp.form.protocolLabel') }}</label>
+          <Select
+            :model-value="protocolChoice(state)"
+            :disabled="submitting"
+            @update:model-value="(choice) => chooseProtocol(state, choice as McpProtocolSetting)"
+          >
+            <SelectTrigger
+              :id="`${ids}-protocol`"
+              data-field="protocol"
+              :aria-describedby="`${ids}-protocol-help`"
+              :class="[fieldClass(null, false), 'w-auto max-w-60 gap-2']"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">
+                {{ t('mcp.form.protocolAuto') }}
+              </SelectItem>
+              <SelectItem :value="MCP_STATELESS_PROTOCOL">
+                {{ t('mcp.form.protocolStateless', { version: MCP_STATELESS_PROTOCOL }) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p
+            :id="`${ids}-protocol-help`"
+            class="text-11 text-(--d-faint)"
+          >
+            {{ t('mcp.form.protocolHelp', { version: MCP_STATELESS_PROTOCOL }) }}
           </p>
         </div>
       </fieldset>

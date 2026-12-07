@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ASSET_SOURCE_REFUSAL, themeAssetSource, themeImagePrompt } from '../../../shared/themes/asset-source';
+import { ASSET_SOURCE_REFUSAL, THEME_IMAGE_ASPECTS, themeAssetSource, themeImageInput } from '../../../shared/themes/asset-source';
+import { IMAGE_ASPECT_RATIOS } from '../../pi-session/tools/image-tool-specs';
 import { MAX_MOVING_BYTES as MAX_WALLPAPER_BYTES } from '../../../shared/themes/wallpapers';
 import { RedirectRefusedError, safeFetch } from '../../pi-session/web-access/safe-fetch';
 import { attachmentSource, checkDeclaredType, fetchUrlSource, readFileSource, SourceRefusedError, themeSourceRefusal } from '../sources';
@@ -43,9 +44,10 @@ describe('themeAssetSource', () => {
     expect(themeAssetSource({ asset: { name: 'a', from: { generate: { prompt: 'x', aspect: '5:4' } } } })).toEqual({ refused: expect.stringContaining('aspect is one of 16:9') });
   });
 
-  it('sends the aspect inside the prompt the card shows', () => {
-    expect(themeImagePrompt({ prompt: 'dunes' })).toBe('dunes');
-    expect(themeImagePrompt({ prompt: 'dunes', aspect: '9:16' })).toBe('dunes\n\nAspect ratio 9:16 (width:height).');
+  it('asks for the aspect as GenerateImage\'s aspect_ratio, never as words in the prompt, and every aspect is one GenerateImage takes', () => {
+    expect(themeImageInput({ prompt: 'dunes' })).toStrictEqual({ prompt: 'dunes' });
+    expect(themeImageInput({ prompt: 'dunes', aspect: '9:16' })).toStrictEqual({ prompt: 'dunes', aspect_ratio: '9:16' });
+    for (const aspect of THEME_IMAGE_ASPECTS) expect(IMAGE_ASPECT_RATIOS, aspect).toContain(aspect);
   });
 });
 
@@ -58,6 +60,7 @@ describe('themeSourceRefusal', () => {
     expect(themeSourceRefusal(generate, { webSearch: true, imageGeneration: 'off' })).toContain('Image generation is off');
     expect(themeSourceRefusal(generate, { webSearch: true, imageGeneration: 'noModel' })).toContain('no model');
     expect(themeSourceRefusal(generate, { webSearch: true, imageGeneration: 'noOpenRouterKey' })).toContain('OpenRouter key');
+    expect(themeSourceRefusal(generate, { webSearch: true, imageGeneration: 'noRadiusCredential' })).toContain('Radius key or sign-in');
     expect(themeSourceRefusal(generate, { webSearch: false, imageGeneration: 'on' })).toBeUndefined();
     expect(themeSourceRefusal({ kind: 'file', file: 'a.png' }, { webSearch: false, imageGeneration: 'off' })).toBeUndefined();
     expect(themeSourceRefusal({ kind: 'attachment', index: 1 }, { webSearch: false, imageGeneration: 'off' })).toBeUndefined();

@@ -41,6 +41,7 @@ export function malformedLocalizedText(value: unknown, paths: readonly string[],
 export const WEBVIEW_LOCALIZED_TEXT: Readonly<Record<string, readonly string[]>> = {
   assistantReplay: ['.tools[].agentMessages[].error', '.tools[].metadata.refusal', '.tools[].metadata.widthChecks.skipped', '.tools[].metadata.damoclesControlFileBlock.reason'],
   btwError: ['.message'],
+  cacheWarmingNotice: ['.note'],
   claudeAuthError: ['.error'],
   clearOpenAIApiKeyAck: ['.error'],
   clearProviderApiKeyAck: ['.error'],

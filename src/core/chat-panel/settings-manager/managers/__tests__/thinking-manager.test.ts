@@ -19,7 +19,7 @@ const SONNET = "claude-sonnet-5-5";
 // Opus 5.5 is a catalog `thinkingAlwaysOn` + `defaultEffort: high` entry; DeepSeek V4.1 Flash has neither.
 const OPUS = "claude-opus-5-5";
 const TOGGLE = "deepseek-flash";
-const GPT = "gpt-6.1-sol";
+const GPT = "gpt-6.2-sol";
 
 describe("ThinkingManager", () => {
   let manager: ThinkingManager;

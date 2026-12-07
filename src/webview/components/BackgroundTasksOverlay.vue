@@ -11,6 +11,7 @@ import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
 import { subagentStatusLine, subagentToolCount, useSubagentStore } from '@/stores/useSubagentStore';
 import { useSubagentStop } from '@/composables/useSubagentStop';
 import { useModelIdentity } from '@/composables/useModelIdentity';
+import { useCostLabel } from '@/composables/useCostLabel';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { agentStatusChip, formatElapsed } from '@/composables/useTeamFormatting';
 import { subagentTypeLabelKey } from '@/utils/subagentTypeLabel';
@@ -21,6 +22,7 @@ const store = useBackgroundTaskStore();
 const subagentStore = useSubagentStore();
 const subagentStop = useSubagentStop();
 const modelIdentity = useModelIdentity();
+const { providerOf } = useCostLabel();
 const now = useNow({ interval: 1000 });
 
 defineEmits<{
@@ -137,6 +139,8 @@ function statusLine(subagent: SubagentState): string | undefined {
                 v-if="subagent.usage"
                 :usage="subagent.usage"
                 :dollar-billed="subagent.dollarBilled"
+                :estimated-charge="subagent.estimatedCharge"
+                :provider="providerOf(subagent.model)"
                 variant="card"
                 separator="·"
                 separator-class=""

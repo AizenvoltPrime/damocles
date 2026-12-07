@@ -26,10 +26,10 @@ afterEach(() => {
   dir = undefined;
 });
 
-/** Device-a's default is claude-opus-5-5, device-b's gpt-6.1-sol; a panel view-a and view-b show, one per device. */
+/** Device-a's default is claude-opus-5-5, device-b's gpt-6.2-sol; a panel view-a and view-b show, one per device. */
 function twoDevices() {
   const remote = createFakeRemoteHost();
-  for (const [device, model] of [['device-a', 'claude-opus-5-5'], ['device-b', 'gpt-6.1-sol']] as const) {
+  for (const [device, model] of [['device-a', 'claude-opus-5-5'], ['device-b', 'gpt-6.2-sol']] as const) {
     remote.set('clientAuth', device, { providers: {} });
     remote.set('clientUser', device, { settings: { 'damocles.model': model }, permissionRules: [] });
   }
@@ -69,7 +69,7 @@ describe('the default model on a daemon\'s core', () => {
 
     models.sendModelForPanel(panel, 'panel-1');
 
-    expect([defaults('view-a'), defaults('view-b')]).toEqual([['claude-opus-5-5'], ['gpt-6.1-sol']]);
+    expect([defaults('view-a'), defaults('view-b')]).toEqual([['claude-opus-5-5'], ['gpt-6.2-sol']]);
   });
 
   it('starts a new chat on the default of the device that opened it', () => {
@@ -79,6 +79,6 @@ describe('the default model on a daemon\'s core', () => {
     models.initPanelModel('panel-b');
     remote.setActor(undefined);
 
-    expect(models.getConfiguredModelForPanel('panel-b')).toBe('gpt-6.1-sol');
+    expect(models.getConfiguredModelForPanel('panel-b')).toBe('gpt-6.2-sol');
   });
 });

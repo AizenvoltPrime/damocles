@@ -49,14 +49,14 @@ function liveSessionUsage(file: string, sessionDir: string): ExtensionToWebviewM
     permissionMode: () => 'default',
     budgetLimit: () => null,
     sessionCost: () => 0,
-    showCacheMissNotices: () => false,
-    showThinkingDroppedNotices: () => false,
+    notices: () => ({ cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: false }),
     onBudgetStop: () => undefined,
     onUserMessageDelivered: () => null,
     onMidStreamEntryCommitted: () => undefined,
     promptEntryId: () => null,
     onTurnStateChanged: () => undefined,
     turnRunning: () => false,
+    runAborted: () => false,
   });
   let listener: ((event: unknown) => void) | undefined;
   const session = {

@@ -4,7 +4,8 @@ import { PiStreamAdapter, isNothingToCompact, type QueuedDelivery } from '../pi-
 import { TOOL_OUTPUT_COALESCE_MS, ToolOutputCoalescer } from '../tool-output-coalescer';
 import { DAMOCLES_TURN_STOPPED_ENTRY } from '../session-store/constants';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
-import type { ModelInfo } from '../../../shared/types/settings';
+import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
+import { NOTICE_DEFAULTS, type ModelInfo, type NoticeSettings } from '../../../shared/types/settings';
 import type { TurnState } from '../session-state';
 import type { TurnOutcome } from '../session-state';
 import { englishText } from '../../../shared/localized-text';
@@ -56,9 +57,9 @@ function makeAdapter(
     onUserMessageDelivered?: (deliveredText: string) => QueuedDelivery | null;
     onMidStreamEntryCommitted?: (id: string) => void;
     modelValue?: () => string;
-    showCacheMissNotices?: () => boolean;
-    showThinkingDroppedNotices?: () => boolean;
+    notices?: Partial<NoticeSettings>;
     onTurnStateChanged?: (state: TurnState, outcome?: TurnOutcome) => void;
+    runAborted?: () => boolean;
   },
 ): PiStreamAdapter {
   const models: ModelInfo[] = [{ value: 'claude-opus-4-8', displayName: 'Opus 4.8', description: '' }];
@@ -71,14 +72,14 @@ function makeAdapter(
     permissionMode: () => 'default',
     budgetLimit: () => null,
     sessionCost: () => 0,
-    showCacheMissNotices: hooks?.showCacheMissNotices ?? (() => false),
-    showThinkingDroppedNotices: hooks?.showThinkingDroppedNotices ?? (() => true),
+    notices: () => ({ ...NOTICE_DEFAULTS, ...hooks?.notices }),
     onBudgetStop: () => undefined,
     onUserMessageDelivered: hooks?.onUserMessageDelivered ?? (() => null),
     onMidStreamEntryCommitted: hooks?.onMidStreamEntryCommitted ?? (() => undefined),
     promptEntryId: () => 'u-entry',
     onTurnStateChanged: (...[state, outcome]) => hooks?.onTurnStateChanged?.(state, outcome),
     turnRunning: () => false,
+    runAborted: hooks?.runAborted ?? (() => false),
     onAssistantTextFinal: vi.fn(),
   });
 }
@@ -95,8 +96,7 @@ function makeBudgetAdapter(out: ExtensionToWebviewMessage[], limit: number, onSt
     permissionMode: () => 'default',
     budgetLimit: () => limit,
     sessionCost: () => 0,
-    showCacheMissNotices: () => false,
-    showThinkingDroppedNotices: () => true,
+    notices: () => NOTICE_DEFAULTS,
     onBudgetStop: onStop,
     onUserMessageDelivered: () => null,
     onMidStreamEntryCommitted: () => undefined,
@@ -106,6 +106,7 @@ function makeBudgetAdapter(out: ExtensionToWebviewMessage[], limit: number, onSt
       if (outcome) outcomes?.push(outcome);
     },
     turnRunning: () => false,
+    runAborted: () => false,
     onAssistantTextFinal: vi.fn(),
   });
 }
@@ -131,7 +132,7 @@ function terminalAssistant(stopReason: 'error' | 'aborted', errorMessage: string
 
 /**
  * One failed model call as pi ends its run (pi-agent-core agent-loop.js:148-157), with agent-session's
- * verdict on `agent_end` (`_willRetryAfterAgentEnd`, agent-session.js:753 and :799).
+ * verdict on `agent_end` (`_willRetryAfterAgentEnd`, agent-session.js:829 and :875).
  */
 function failedCall(errorMessage: string, willRetry: boolean, provider = 'anthropic', model?: string): unknown[] {
   return [
@@ -140,12 +141,12 @@ function failedCall(errorMessage: string, willRetry: boolean, provider = 'anthro
   ];
 }
 
-/** pi's backoff announcement, emitted before it omits the attempt and sleeps (`_prepareRetry`, agent-session.js:3102). */
+/** pi's backoff announcement, emitted before it omits the attempt and sleeps (`_prepareRetry`, agent-session.js:3245). */
 function retryStart(attempt: number, errorMessage: string): unknown {
   return { type: 'auto_retry_start', attempt, maxAttempts: 3, delayMs: 2000 * 2 ** (attempt - 1), errorMessage };
 }
 
-/** A retried call that answered, then pi's `auto_retry_end` after the listeners saw its `message_end` (agent-session.js:753, :780). */
+/** A retried call that answered, then pi's `auto_retry_end` after the listeners saw its `message_end` (agent-session.js:829, :856-862). */
 function answeredRetry(attempt: number): unknown[] {
   const message = { role: 'assistant', content: [{ type: 'text', text: 'The answer' }], provider: 'anthropic', stopReason: 'stop', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} } };
   return [
@@ -746,7 +747,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const delivered: string[] = [];
     const adapter = makeAdapter(out, { onUserMessageDelivered: (text) => { delivered.push(text); return null; } });
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-text');
 
@@ -805,12 +806,12 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     expect(committed).toHaveLength(0);
   });
 
-  // pi emits tool_execution_start for every call it handles (agent-loop.js:384-389, :420-425), so a call without one never started.
+  // pi emits tool_execution_start for every call it handles (agent-loop.js:384-389, :417-422), so a call without one never started.
   it('abandons at a Stop only the calls pi has not started, and returns every call in flight', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-10');
 
@@ -822,7 +823,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     expect(out).toEqual([{ type: 'toolAbandoned', toolUseId: 't2', toolName: 'Read', parentToolUseId: null, reason: 'stopped' }]);
   });
 
-  // pi's abort settles a started call before it returns (agent-loop.js:403, :447, :452); this covers a run that settles without that end.
+  // pi's abort settles a started call before it returns (agent-loop.js:403, :441, :446); this covers a run that settles without that end.
   it('settles a started call whose end never arrived when the aborted run settles', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
@@ -839,14 +840,14 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     ]);
   });
 
-  // Order for a running call aborted mid-execute: the tool rejects (bash.js:270-271), executePreparedToolCall turns that
-  // into an error result with its durationMs (agent-loop.js:590-598), tool_result handlers run (:604-645), then
-  // tool_execution_end (:403, :652-661) and the persisted toolResult (:404-405) follow the Stop's markAborted.
+  // Order for a running call aborted mid-execute: the tool rejects (bash.js:301-302), executePreparedToolCall turns that
+  // into an error result with its durationMs (agent-loop.js:584-592), tool_result handlers run (:598-639), then
+  // tool_execution_end (:403, :646-655) and the persisted toolResult (:404-405) follow the Stop's markAborted.
   it('shows the result pi recorded for a call it executed when the late end arrives after a Stop', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-11');
 
@@ -866,7 +867,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-12');
 
@@ -878,7 +879,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     expect(out).toEqual([{ type: 'toolCompleted', toolUseId: 't1', toolName: 'Bash', result: 'a.ts', durationMs: 40 }]);
   });
 
-  // An abort that lands while the gate holds a call settles it before execute (agent-loop.js:506-510, :525-529), so it carries no durationMs.
+  // An abort that lands while the gate holds a call settles it before execute (agent-loop.js:506-510, :481-487), so it carries no durationMs.
   it('abandons a started call pi never executed when its late end arrives after a Stop, once', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
@@ -901,7 +902,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-14');
 
@@ -919,7 +920,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
       const out: ExtensionToWebviewMessage[] = [];
       const adapter = makeAdapter(out);
       let listener: ((e: unknown) => void) | undefined;
-      const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+      const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
       adapter.subscribe(session as never);
       adapter.beginTurn('corr-duration');
       for (const id of ['ran', 'failed', 'denied']) listener!({ type: 'tool_execution_start', toolCallId: id, toolName: 'bash', args: { command: 'ls' } });
@@ -941,7 +942,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-img');
     const png = { type: 'image', data: 'AAAA', mimeType: 'image/png' };
@@ -962,7 +963,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-silent');
     for (const id of ['said', 'silent']) listener!({ type: 'tool_execution_start', toolCallId: id, toolName: 'read', args: { path: '/a' } });
@@ -976,7 +977,7 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-details');
     for (const id of ['plan', 'thrown']) listener!({ type: 'tool_execution_start', toolCallId: id, toolName: 'ExitPlanMode', args: {} });
@@ -1093,7 +1094,7 @@ describe('PiStreamAdapter provider errors and pi auto-retry', () => {
     expect(outcomes).toEqual([{ kind: 'completed' }]);
   });
 
-  // pi sends nothing when the backoff sleep ends (_prepareRetry, :3112-3124); the retried call opens with its assistant message_start (agent-loop.js:292).
+  // pi sends nothing when the backoff sleep ends (_prepareRetry, agent-session.js:3255-3268); the retried call opens with its assistant message_start (agent-loop.js:292).
   it('the retry status ends when the retried call starts, not when it has answered', () => {
     const { out } = run(playing([
       ...failedCall('529 overloaded_error: Overloaded', true),
@@ -1193,7 +1194,7 @@ describe('PiStreamAdapter provider errors and pi auto-retry', () => {
     expect(outcomes).toEqual([{ kind: 'error', message: { message: '{0}', args: ['prompt is too long: 201000 tokens > 200000 maximum'] } }]);
   });
 
-  // A dropped connection ends the call with the streamed text in its content (agent-loop.js:292-325); pi then omits it and re-runs it (:3102-3110).
+  // A dropped connection ends the call with the streamed text in its content (agent-loop.js:292-325); pi then omits it and re-runs it (agent-session.js:3245-3253).
   it('a call pi re-runs takes back the text it streamed before failing, as the reload hides it', () => {
     const dropped = { role: 'assistant', content: [{ type: 'text', text: 'Half an ans' }], provider: 'anthropic', stopReason: 'error', errorMessage: 'terminated', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} } };
     const { out } = run(playing([
@@ -1304,9 +1305,9 @@ describe('PiStreamAdapter provider errors and pi auto-retry', () => {
     expect(out.filter((m) => m.type === 'toolAbandoned')).toEqual([{ type: 'toolAbandoned', toolUseId: 'never-ran', toolName: 'Read', parentToolUseId: null, reason: 'stopped' }]);
   });
 
-  // An abort during a tool batch: pi finalizes the call it was running and starts none after it (agent-loop.js:408-410
-  // sequential, :435-437 and :455-457 parallel), records the results of the calls it finalized (:404-405, :459-464), ends the turn (:184-185),
-  // and the next model call, made under the aborted signal, ends aborted (:146-157); a request setup the signal rejects first ends it on an error stop instead (pi-ai lazy.js:57-62).
+  // An abort during a tool batch as pi 1.5.2 ran it: it finalized the call it was running, started none after it, recorded
+  // the finalized calls' results and ended the turn, and the next model call, made under the aborted signal, ended aborted,
+  // or on an error stop where a request setup the signal rejected first. pi 1.8.0's shape is under 'calls pi ends unexecuted'.
   const batch = {
     role: 'assistant',
     content: [
@@ -1431,10 +1432,10 @@ function replay(session: ReturnType<typeof fakeSession>, events: unknown[]): voi
 
 /**
  * The model call pi makes under an aborted run signal, on a provider that reports the abort as an error, ends on an
- * error stop (pi-ai ends a request setup rejected under that signal aborted, `lazy.js:57-65` in pi-ai 1.5.2), whoever
- * aborted the run. pi persists it after the `message_end` listeners (`agent-session.js:812-826` in pi-coding-agent
- * 1.5.2), and the draft `registerWindDownErrorRecord` returns at its `turn_end` boundary is committed, with its
- * `entry_appended`, before the listeners get that `turn_end` (`agent-session.js:569`, `:690-695`).
+ * error stop (pi-ai ends a request setup rejected under that signal aborted, `lazy.js:57-65` in pi-ai 1.8.0), whoever
+ * aborted the run. pi persists it after the `message_end` listeners (`agent-session.js:829-843` in pi-coding-agent
+ * 1.8.0), and the draft `registerWindDownErrorRecord` returns at its `turn_end` boundary is committed, with its
+ * `entry_appended`, before the listeners get that `turn_end` (`agent-session.js:586`, `:707-712`).
  */
 describe('PiStreamAdapter abort wind-down errors', () => {
   const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} };
@@ -1492,7 +1493,7 @@ describe('PiStreamAdapter abort wind-down errors', () => {
   const abandoned = (out: ExtensionToWebviewMessage[]) =>
     out.filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'toolAbandoned' }> => m.type === 'toolAbandoned').map((m) => [m.toolUseId, m.reason]);
 
-  // An extension's ctx.abort(), a manual compaction (agent-session.js:2327) or a session replacement aborts with no Stop.
+  // An extension's ctx.abort(), a manual compaction (agent-session.js:2366) or a session replacement aborts with no Stop.
   it('an abort that is not a Stop: the recorded wind-down error shows no card, the skipped call stops, the turn ends cancelled', () => {
     const t = setup();
     const windDown = errorStop('This operation was aborted');
@@ -1867,14 +1868,14 @@ describe('PiStreamAdapter budget enforcement (US-008)', () => {
       permissionMode: () => 'default',
       budgetLimit: () => limit,
       sessionCost: () => cost,
-      showCacheMissNotices: () => false,
-      showThinkingDroppedNotices: () => true,
+      notices: () => NOTICE_DEFAULTS,
       onBudgetStop: onStop,
       onUserMessageDelivered: () => null,
       onMidStreamEntryCommitted: () => undefined,
       promptEntryId: () => 'u-entry',
       onTurnStateChanged: () => undefined,
       turnRunning: () => false,
+      runAborted: () => false,
       onAssistantTextFinal: vi.fn(),
     });
     const session = fakeSessionWithCost(turn(), () => cost);
@@ -2072,7 +2073,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
 
   it('emits cacheMissNotice when the setting is on and a miss is detectable', () => {
     const out: ExtensionToWebviewMessage[] = [];
-    const adapter = makeAdapter(out, { showCacheMissNotices: () => true });
+    const adapter = makeAdapter(out, { notices: { cacheMisses: true } });
     const session = fakeSession(missTurn(), {
       entries: [priorEntry],
       modelRuntime: { getModel: () => ({ cost: { cacheRead: 1.5 } }) },
@@ -2096,7 +2097,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
   });
 
   // Same detectable miss as above, but the paying assistant message ended aborted/errored. pi's TUI
-  // suppresses the notice on those stop reasons (interactive-mode.ts:3532-3551 live, :4031 resume), so
+  // suppresses the notice on those stop reasons (interactive-mode.ts:3818-3837 live, :4348 resume), so
   // a cancelled or provider-errored turn must NOT surface a false "prompt cache expired" notice.
   const missTurnWithStop = (stopReason: 'aborted' | 'error' | 'pending'): unknown[] => [
     {
@@ -2121,7 +2122,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
   for (const stopReason of ['aborted', 'error', 'pending'] as const) {
     it(`does NOT emit cacheMissNotice when the turn ended ${stopReason}, despite a detectable miss`, () => {
       const out: ExtensionToWebviewMessage[] = [];
-      const adapter = makeAdapter(out, { showCacheMissNotices: () => true });
+      const adapter = makeAdapter(out, { notices: { cacheMisses: true } });
       const session = fakeSession(missTurnWithStop(stopReason), {
         entries: [priorEntry],
         modelRuntime: { getModel: () => ({ cost: { cacheRead: 1.5 } }) },
@@ -2137,7 +2138,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
 
   it('does NOT emit cacheMissNotice when the setting is off (default), even with a detectable miss', () => {
     const out: ExtensionToWebviewMessage[] = [];
-    const adapter = makeAdapter(out); // showCacheMissNotices defaults to () => false
+    const adapter = makeAdapter(out); // notices.cacheMisses defaults to false
     const session = fakeSession(missTurn(), {
       entries: [priorEntry],
       modelRuntime: { getModel: () => ({ cost: { cacheRead: 1.5 } }) },
@@ -2177,7 +2178,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
       { type: 'agent_settled' },
     ];
     const out: ExtensionToWebviewMessage[] = [];
-    const adapter = makeAdapter(out, { showCacheMissNotices: () => true });
+    const adapter = makeAdapter(out, { notices: { cacheMisses: true } });
     const session = fakeSession(smallMiss, { entries: [smallPrior], modelRuntime: { getModel: () => undefined } });
     adapter.subscribe(session as never);
     adapter.beginTurn('c');
@@ -2193,7 +2194,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
     const corruptPrior = { type: 'message', message: { role: 'assistant', provider: 'anthropic', model: 'x', timestamp: 0 } };
     const out: ExtensionToWebviewMessage[] = [];
     const turns: TurnState[] = [];
-    const adapter = makeAdapter(out, { showCacheMissNotices: () => true, onTurnStateChanged: (s) => { turns.push(s); } });
+    const adapter = makeAdapter(out, { notices: { cacheMisses: true }, onTurnStateChanged: (s) => { turns.push(s); } });
     const session = fakeSession(missTurn(), {
       entries: [corruptPrior],
       modelRuntime: { getModel: () => ({ cost: { cacheRead: 1.5 } }) },
@@ -2227,7 +2228,7 @@ describe('PiStreamAdapter cache-miss notice (Slice 3)', () => {
       { type: 'agent_settled' },
     ];
     const out: ExtensionToWebviewMessage[] = [];
-    const adapter = makeAdapter(out, { showCacheMissNotices: () => true });
+    const adapter = makeAdapter(out, { notices: { cacheMisses: true } });
     const session = fakeSession(healthyTurn, {
       entries: [priorEntry],
       modelRuntime: { getModel: () => ({ cost: { cacheRead: 1.5 } }) },
@@ -2290,14 +2291,14 @@ describe('PiStreamAdapter live shell output (Slice 3)', () => {
     const out: ExtensionToWebviewMessage[] = [];
     const adapter = makeAdapter(out);
     let listener: ((e: unknown) => void) | undefined;
-    const session = { sessionId: 'SID', subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
     adapter.subscribe(session as never);
     adapter.beginTurn('corr-live');
     out.length = 0;
     return { out, fire: (e) => listener!(e), adapter };
   }
 
-  /** A pi `partialResult` for a streaming shell tool (bash.ts:353-364 shape). */
+  /** A pi `partialResult` for a streaming shell tool (bash.ts:327-333 shape). */
   function partial(text: string, truncated = false): unknown {
     return {
       content: [{ type: 'text', text }],
@@ -2541,5 +2542,104 @@ describe('ToolOutputCoalescer', () => {
     vi.advanceTimersByTime(50);
 
     expect(emit.mock.calls.map((c) => c[0])).toEqual(['a1', 'a2']);
+  });
+});
+
+/**
+ * pi 1.8.0 answers each call an abort skipped: `tool_execution_start`, then `tool_execution_end` with no `durationMs` and
+ * "Operation aborted" (`agent-loop.js:481-487`, `:506-510` after a pending gate, `:435-438` parallel). The main chat's
+ * `tool_execution_end` handler records such a call before listeners get the end (`PiSession.persistAbortSettledCall`).
+ */
+describe('PiStreamAdapter calls pi ends unexecuted after an abort', () => {
+  const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} };
+  const batch = {
+    role: 'assistant',
+    content: [
+      { type: 'toolCall', id: 'ran', name: 'read', arguments: { path: '/a.ts' } },
+      { type: 'toolCall', id: 'skipped-1', name: 'read', arguments: { path: '/b.ts' } },
+      { type: 'toolCall', id: 'skipped-2', name: 'bash', arguments: { command: 'ls' } },
+    ],
+    provider: 'anthropic',
+    stopReason: 'toolUse',
+    usage,
+  };
+  const aborted = (toolCallId: string, toolName: string) => ({ toolCallId, toolName, result: { content: [{ type: 'text', text: 'Operation aborted' }] }, isError: true });
+
+  function setup() {
+    const out: ExtensionToWebviewMessage[] = [];
+    const branch: BranchEntry[] = [];
+    const controller = new AbortController();
+    const session = fakeSession([], { branch });
+    const adapter = makeAdapter(out, { runAborted: () => controller.signal.aborted });
+    adapter.subscribe(session as never);
+    adapter.beginTurn('c');
+    session.emit({ type: 'message_start', message: batch });
+    for (const toolCall of batch.content) session.emit({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall }, message: batch });
+    session.emit({ type: 'message_end', message: batch });
+    session.emit({ type: 'tool_execution_start', toolCallId: 'ran', toolName: 'read', args: { path: '/a.ts' } });
+    out.length = 0;
+    /** What pi does for a skipped call, with the record the main chat's handler writes unless the Stop's names it. */
+    const skip = (toolCallId: string, toolName: string): void => {
+      session.emit({ type: 'tool_execution_start', toolCallId, toolName, args: {} });
+      if (!adapter.stopNames(toolCallId)) branch.push({ type: 'custom', id: `st-${toolCallId}`, parentId: null, timestamp: '', customType: DAMOCLES_TURN_STOPPED_ENTRY, data: { toolCallIds: [toolCallId], entryIds: [] } } as unknown as BranchEntry);
+      session.emit({ type: 'tool_execution_end', ...aborted(toolCallId, toolName) });
+    };
+    return { out, session, adapter, controller, skip };
+  }
+  const ofType = (out: ExtensionToWebviewMessage[], type: string) => out.filter((m) => m.type === type).map((m) => (m as { toolUseId: string }).toolUseId);
+
+  it('a Stop mid-batch abandons each skipped call once and shows no running card for it', () => {
+    const { out, session, adapter, controller, skip } = setup();
+    expect(adapter.markAborted()).toEqual(['ran', 'skipped-1', 'skipped-2']);
+    controller.abort();
+    session.emit({ type: 'tool_execution_end', toolCallId: 'ran', toolName: 'read', result: { content: [{ type: 'text', text: 'a' }] }, isError: false, durationMs: 4 });
+    skip('skipped-1', 'read');
+    skip('skipped-2', 'bash');
+
+    expect(ofType(out, 'toolAbandoned')).toEqual(['skipped-1', 'skipped-2']);
+    expect(ofType(out, 'toolPending')).toEqual([]);
+    expect(ofType(out, 'toolFailed')).toEqual([]);
+    expect(ofType(out, 'toolCompleted')).toEqual(['ran']);
+  });
+
+  it('an extension\'s abort mid-batch shows each skipped call stopped from its record, never failed or running', () => {
+    const { out, session, controller, skip } = setup();
+    controller.abort();
+    session.emit({ type: 'tool_execution_end', toolCallId: 'ran', toolName: 'read', result: { content: [{ type: 'text', text: 'a' }] }, isError: false, durationMs: 4 });
+    skip('skipped-1', 'read');
+    skip('skipped-2', 'bash');
+
+    expect(ofType(out, 'toolAbandoned')).toEqual(['skipped-1', 'skipped-2']);
+    expect(ofType(out, 'toolPending')).toEqual([]);
+    expect(ofType(out, 'toolFailed')).toEqual([]);
+  });
+
+  it('a Stop while the permission prompt of a started call is open shows that call stopped', () => {
+    const { out, session, adapter, controller } = setup();
+    adapter.markAborted();
+    controller.abort();
+    session.emit({ type: 'tool_execution_end', ...aborted('ran', 'read') });
+
+    expect(ofType(out, 'toolAbandoned')).toContain('ran');
+    expect(ofType(out, 'toolFailed')).toEqual([]);
+  });
+
+  it('keeps a gate block blocked: its end has no durationMs, but its run was not aborted and no record names it', () => {
+    const { out, session } = setup();
+    session.emit({ type: 'tool_execution_end', toolCallId: 'ran', toolName: 'read', result: { content: [{ type: 'text', text: 'Blocked by Damocles policy' }] }, isError: true });
+
+    expect(ofType(out, 'toolFailed')).toEqual(['ran']);
+    expect(ofType(out, 'toolAbandoned')).toEqual([]);
+  });
+
+  it('keeps the cancelled marker of a Damocles tool that threw "Operation aborted" while it ran', () => {
+    const { out, session, adapter, controller } = setup();
+    adapter.markAborted();
+    controller.abort();
+    session.emit({ type: 'tool_execution_end', toolCallId: 'ran', toolName: 'read', result: { content: [{ type: 'text', text: 'Operation aborted' }], details: { [CANCELLED_TOOL_DETAIL_KEY]: true } }, isError: true, durationMs: 12 });
+
+    expect(ofType(out, 'toolCompleted')).toEqual(['ran']);
+    expect(out.find((m) => m.type === 'toolMetadata')).toMatchObject({ toolUseId: 'ran', metadata: { [CANCELLED_TOOL_DETAIL_KEY]: true } });
+    expect(ofType(out, 'toolAbandoned')).not.toContain('ran');
   });
 });

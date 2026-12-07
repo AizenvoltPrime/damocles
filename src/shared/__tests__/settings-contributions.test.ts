@@ -9,10 +9,11 @@ import {
   clampSubagentConcurrency,
   parseAssetSourcePrecedence,
 } from '../types/constants';
+import { NOTICE_DEFAULTS, NOTICE_KINDS } from '../types/settings';
 
 // package.json cannot import the constants, so each copy it holds is checked against them here.
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8')) as {
-  contributes: { configuration: { properties: Record<string, { default?: unknown; enum?: string[]; minimum?: number; maximum?: number; scope?: string }> } };
+  contributes: { configuration: { properties: Record<string, { type?: string; default?: unknown; enum?: string[]; minimum?: number; maximum?: number; scope?: string }> } };
 };
 const contribution = (key: string) => pkg.contributes.configuration.properties[key];
 
@@ -23,6 +24,17 @@ describe('damocles.subagents.maxConcurrent contribution', () => {
       maximum: SUBAGENT_CONCURRENCY_MAX,
       default: DEFAULT_SUBAGENT_CONCURRENCY,
     });
+  });
+});
+
+describe('damocles.notices.* contributions', () => {
+  it('declares exactly one per NOTICE_KINDS entry', () => {
+    const declared = Object.keys(pkg.contributes.configuration.properties).filter((key) => key.startsWith('damocles.notices.'));
+    expect(declared.sort()).toEqual(NOTICE_KINDS.map((kind) => `damocles.notices.${kind}`).sort());
+  });
+
+  it.each(NOTICE_KINDS)('declares %s as a per-folder boolean defaulting to NOTICE_DEFAULTS', (kind) => {
+    expect(contribution(`damocles.notices.${kind}`)).toMatchObject({ scope: 'resource', type: 'boolean', default: NOTICE_DEFAULTS[kind] });
   });
 });
 

@@ -802,7 +802,7 @@ describe('the mid-run queue against pi', () => {
     const { session, contexts } = await boot(tool, [callPowerShell, fauxAssistantMessage('Looked.')], holdTyped);
     bindPanel(panel, session);
     readyToSend(panel);
-    // The panel's disposal tears pi's session down, as the runtime does (agent-session-runtime.js:102-113).
+    // The panel's disposal tears pi's session down, as the runtime does (agent-session-runtime.js:121-132).
     (panel as unknown as { runtime: { dispose: () => Promise<void> } }).runtime.dispose = async () => session.dispose();
     const withdrawn = vi.fn();
     const typed = [{ type: 'text' as const, text: LOOK }, SCREENSHOT];

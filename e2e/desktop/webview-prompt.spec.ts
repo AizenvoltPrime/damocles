@@ -73,7 +73,7 @@ test('with the settings modal open, a host prompt renders in it, takes a masked 
   await expect(settingsModal(overlay)).toBeVisible();
   expect(await hostPromptAnswer(app)).toBe(SECRET);
   await openBuiltinAccount(overlay, 'typesafe', /Add key|Replace key/);
-  await expect(overlay.getByTestId('memory-judge')).toHaveText('Memory judge: Jev (OpenRouter)');
+  await expect(overlay.getByTestId('memory-judge')).toHaveText('Memory judge: TypeSafe: Jev Latest on OpenRouter');
 
   // A sink writes a line on a later turn of main's event loop, so the logs are read once the app has quit.
   await desktop.close();

@@ -92,8 +92,15 @@ const MIGRATION_V3 = `
 ALTER TABLE projects ADD COLUMN host_id TEXT;
 `;
 
+// pi's `usage.imageOutput`, a subset of `output`. An older build sharing the index may have indexed lines a newer pi wrote, so every
+// file is read again from byte 0 and the indexer's `fillImageOutput` sets their split; the upserts keep the reread from counting twice.
+const MIGRATION_V4 = `
+ALTER TABLE entries ADD COLUMN image_output INTEGER NOT NULL DEFAULT 0;
+UPDATE files SET size = -1, byte_offset = 0, tail_hash = NULL;
+`;
+
 // Entry i migrates user_version i to i + 1. Append only; never edit a shipped entry.
-const MIGRATIONS: readonly string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3];
+const MIGRATIONS: readonly string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4];
 
 const userVersion = (db: UsageDatabase): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
 

@@ -13,12 +13,12 @@ export interface WindDownNotice {
   end(): void;
   /**
    * Resolves once pi has finished the run it had open when `stop` fired: at its `agent_settled`, which pi publishes after
-   * the handlers and before it runs the actions they deferred (agent-session.js:744-754 in pi-coding-agent 1.5.2), or at once when none was open.
+   * the handlers and before it runs the actions they deferred (agent-session.js:761-771 in pi-coding-agent 1.8.0), or at once when none was open.
    */
   readonly runSettled: Promise<void>;
 }
 
-// `builtin:<name>` and `<inline:...>` name no file (`source-info.js:21-23` in pi-coding-agent 1.5.2).
+// `builtin:<name>` and `<inline:...>` name no file (`source-info.js:21-23` in pi-coding-agent 1.8.0).
 const loadedFromFile = (extensionPath: string): boolean => !extensionPath.startsWith('builtin:') && !extensionPath.startsWith('<');
 
 function windDownOf(run: RunLifecycle, skipsBeforeSettle: boolean): AgentWindDown {
@@ -80,7 +80,7 @@ export function noticeWindDown(run: RunLifecycle, stop: AbortSignal, publish: (w
     if (shown && sessionId === run.session.sessionManager.getSessionId()) show();
   });
   const onStop = (): void => {
-    // A run aborted before it ended skips its `agent_before_settle` handlers (agent-session.js:1514, :1521 in pi-coding-agent 1.5.2).
+    // A run aborted before it ended skips its `agent_before_settle` handlers (agent-session.js:1536, :1543 in pi-coding-agent 1.8.0).
     skipsBeforeSettle = run.phase !== 'settle';
     const runEnds = run.untilRunEnds();
     if (runEnds) void runEnds.then(settleRun);

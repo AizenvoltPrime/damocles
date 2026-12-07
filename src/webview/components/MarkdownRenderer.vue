@@ -182,14 +182,12 @@ function renderToken(token: Token): VNode | null {
 
     case 'list': {
       const listToken = token as Tokens.List;
-      const Tag = listToken.ordered ? 'ol' : 'ul';
-      return h(
-        Tag,
-        { start: listToken.start || undefined },
-        listToken.items.map((item: Tokens.ListItem) =>
-          h('li', {}, renderInlineTokens(item.tokens))
-        )
-      );
+      const items = listToken.items.map((item: Tokens.ListItem) => h('li', {}, renderInlineTokens(item.tokens)));
+      if (!listToken.ordered) return h('ul', {}, items);
+      // marked gives '' for an unordered list only; an ordered one may start at 0.
+      const start = typeof listToken.start === 'number' ? listToken.start : 1;
+      const widest = String(start + listToken.items.length - 1).length;
+      return h('ol', { start, style: { '--md-marker-digits': widest } }, items);
     }
 
     case 'blockquote':
@@ -326,10 +324,15 @@ function renderTokens(tokens: Token[]): VNode[] {
     padding-left: 1.25rem;
   }
 
+  /* The marker hangs outside the box, so each digit past the first adds 1ch; tabular-nums keeps every digit 1ch wide. */
   .markdown-renderer :deep(ol) {
     list-style-type: decimal;
     margin: 0.5rem 0;
-    padding-left: 1.25rem;
+    padding-left: calc(1.25rem + (var(--md-marker-digits, 1) - 1) * 1ch);
+  }
+
+  .markdown-renderer :deep(ol > li::marker) {
+    font-variant-numeric: tabular-nums;
   }
 
   .markdown-renderer :deep(li) {

@@ -12,6 +12,7 @@ import type {
 import type { Model, Api } from '@earendil-works/pi-ai';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import * as os from 'os';
+import * as path from 'path';
 import { log } from '../logger';
 import { installedPlatform } from '../platform-host';
 import { browserReachable } from '../user-scope';
@@ -21,6 +22,7 @@ import { overrideGlobalContextFile, type ContextWorktree } from './context-files
 import { agentConfigBases, configLinkPolicy, type ConfigNotices } from '../config/local-config-path';
 import { createDamoclesExtensionFactory, type PanelRegistryReader, type CheckpointRegistryReader } from './damocles-extension';
 import { bindSessionRegistry, ownDefinitions } from './tool-identity';
+import { registerCacheWarmingByBilling } from './cache-warming-policy';
 import { assetSourceDirs, assetSources, type AssetSourceDir } from '../asset-sources';
 import { boundedLog, discoverCommands, isRunnable, LinkTargetWatchers, mergeAssets, skillLinkTargets, toPromptTemplate, type CommandAsset, type WatchTarget } from '../assets';
 import { HooksConfigService, type DispatchDeps } from './hooks';
@@ -128,6 +130,8 @@ export interface PiCreateSubagentSessionOptions {
   store: SubagentSessionStore;
   /** The run's stop: it ends a `reopen`'s read of the file, which then rejects with the signal's reason. */
   signal?: AbortSignal;
+  /** The spawning chat's budget stop (`PanelGateContext.budgetStopRequested`), which stops the session's cache warming; absent, no budget does. */
+  budgetStopRequested?: () => boolean;
 }
 
 /** `reopen` takes model and thinking level from the file, so it must not be given `model`/`thinkingLevel`.
@@ -167,6 +171,8 @@ export interface FolderRuntimeOptions {
   modelRuntime: ModelRuntime;
   /** The model ids a provider's stored sign-in allows (`PiRuntime.planModelIds`); undefined when it lists none. */
   planModelIds: (provider: string) => ReadonlySet<string> | undefined;
+  /** Whether a provider billed by account bills the signed-in account by tokens (`PiRuntime.accountBilledByTokens`), for nested sessions' cache warming. */
+  accountBilledByTokens: (provider: string) => Promise<boolean>;
   /** The one process-wide manager for user-scope MCP servers, shared by every folder. */
   userMcp: McpClientManager;
   /** Builds this folder's own MCP manager, wired like the user one; `reservedToolNames` keeps user tool names stable. */
@@ -227,6 +233,7 @@ export class FolderRuntime {
   private readonly _linkPolicy: (file: string) => boolean;
   private readonly _modelRuntime: ModelRuntime;
   private readonly _planModelIds: FolderRuntimeOptions['planModelIds'];
+  private readonly _accountBilledByTokens: FolderRuntimeOptions['accountBilledByTokens'];
   private _services: AgentSessionServices | null = null;
   /** Live nested subagent sessions, disposed on completion or on folder dispose. */
   private readonly _subagentSessions = new Set<AgentSession>();
@@ -297,6 +304,7 @@ export class FolderRuntime {
   private _assetSnapshot: AssetSnapshot = { prompts: [], skillRoots: [], followed: [] };
   /** The warnings of pi's last resource load, by kind, path and message, so one that persists is logged only once. */
   private _loggedPiWarnings = new Set<string>();
+  private readonly _reportedPiDiagnostics = new Set<string>();
   /** The extension file each provider and virtual model registration of the last load came from, by provider id. */
   private _extensionProviderPaths = new Map<string, string>();
   /** The providers and virtual models the last load's pi packages registered, which a hot reload takes back before the next load's. */
@@ -316,6 +324,7 @@ export class FolderRuntime {
     this._linkPolicy = configLinkPolicy([options.cwd, ...agentConfigBases(options.agentDir, os.homedir()), personalConfigRoot(options.cwd)]);
     this._modelRuntime = options.modelRuntime;
     this._planModelIds = options.planModelIds;
+    this._accountBilledByTokens = options.accountBilledByTokens;
     this._trust = options.trust;
     this._fileWatchers = options.fileWatchers;
     this._notifications = options.notifications;
@@ -419,7 +428,7 @@ export class FolderRuntime {
       // The Damocles extension (permission gate + plan-mode injection + MCP tool registration). pi
       // re-applies extensionFactories on `resourceLoader.reload()`, so it survives reloads.
       resourceLoaderOptions: {
-        // pi asks before it follows a link in its resource walks and before it reads a context file (patch 007)
+        // pi asks before it follows a link in its resource walks and before it reads a context file (the link-policy patch)
         linkPolicy: this._linkPolicy,
         extensionFactories: [
           createDamoclesExtensionFactory(
@@ -475,9 +484,7 @@ export class FolderRuntime {
     // with a bare reload before the first panel ever binds. Adopt it now — otherwise that reload strands
     // its attachment for the life of the folder.
     this._trackCurrentInstanceAsUnbound();
-    for (const diag of this._services.diagnostics) {
-      log('[FolderRuntime] services diagnostic (%s): %s', diag.type, diag.message);
-    }
+    this.reportPiDiagnostics(this._services.diagnostics);
     // pi does not copy extension load errors into `diagnostics`.
     for (const { path: extPath, error } of this.getExtensionErrors()) {
       log('[FolderRuntime] extension failed to load (%s): %s', extPath, error);
@@ -682,10 +689,10 @@ export class FolderRuntime {
   /**
    * Take the asset snapshot and update the skill roots in place, so the next `reload()` rebuilds from what the link policy
    * admits right now, in `assetSourceDirs` order. pi aliases `additionalSkillPaths` rather than copying it
-   * (`resource-loader.ts:418-419` in pi 1.5.2) and re-reads it per reload (`:632`), so only an in-place splice reaches it.
+   * (`resource-loader.ts:426-427` in pi 1.8.0) and re-reads it per reload (`:640`), so only an in-place splice reaches it.
    *
    * This has to happen before the reload rather than after it. `extendResources` merges primary-first
-   * (`resource-loader.ts:508-512`), so a root that reaches the loader only through that call lands BEHIND the base entries
+   * (`resource-loader.ts:516-520`), so a root that reaches the loader only through that call lands BEHIND the base entries
    * and loses a name collision it should win (a trust grant admitting the project roots, a root created after creation).
    * Returns the trust the snapshot was taken under. `user`, PiRuntime's one scan of the user roots for a burst of user asset
    * changes, stands in for this folder's own walk of them.
@@ -783,7 +790,7 @@ export class FolderRuntime {
     try {
       await this._services.resourceLoader.reload();
     } finally {
-      // pi's loader reload re-reads the settings manager (resource-loader.js:382 in pi-coding-agent 1.5.2) before work that can still throw.
+      // pi's loader reload re-reads the settings manager (resource-loader.js:384 in pi-coding-agent 1.8.0) before work that can still throw.
       for (const reapply of this._settingsReappliers.values()) reapply();
     }
     // Only past here is the outgoing instance definitively superseded. On a throw we never arrive — pi
@@ -795,8 +802,18 @@ export class FolderRuntime {
     this.applyAssetResources();
     this.logPiWarnings();
     // pi rebuilds a live session's prompt sections (context files, skills) from this loader only when the session's tools are
-    // set (agent-session.js `_rebuildSystemPrompt` in pi 1.5.2); a session-bound reload leaves it to the binding session
+    // set (agent-session.js `_rebuildSystemPrompt` in pi 1.8.0); a session-bound reload leaves it to the binding session
     if (binding === 'bare') this.refreshActiveTools();
+  }
+
+  /** Log each of pi's diagnostics once for this folder: its services' at creation, and each nested session's services'. */
+  private reportPiDiagnostics(diagnostics: readonly { type: string; message: string }[]): void {
+    for (const { type, message } of diagnostics) {
+      const key = `${type}\0${message}`;
+      if (this._reportedPiDiagnostics.has(key)) continue;
+      this._reportedPiDiagnostics.add(key);
+      log('[FolderRuntime] pi diagnostic (%s): %s', type, message);
+    }
   }
 
   /**
@@ -988,22 +1005,21 @@ export class FolderRuntime {
       resourceLoaderOptions: {
         // pi's package walk runs before the no* flags apply
         linkPolicy: this._linkPolicy,
-        extensionFactories: [opts.extensionFactory],
+        // Nested sessions inherit the folder's cacheWarming and load no other warming handler.
+        extensionFactories: [opts.extensionFactory, (nested) => registerCacheWarmingByBilling(nested, this._accountBilledByTokens, opts.budgetStopRequested ?? (() => false))],
         systemPromptOverride: () => opts.systemPrompt,
         // Suppress the AGENTS.md/CLAUDE.md re-append that would otherwise follow systemPromptOverride.
         appendSystemPromptOverride: () => [],
         noContextFiles: true,
         // No `agentsFilesOverride` here: pi applies it AFTER the `noContextFiles` check
-        // (resource-loader.ts:678-686 in pi 1.5.2), so an override would repopulate the list `noContextFiles`
+        // (resource-loader.ts:686-694 in pi 1.8.0), so an override would repopulate the list `noContextFiles`
         // just emptied and hand `prompt_mode: replace` agents the context they must not see.
         noSkills: true,
         noPromptTemplates: true,
         noThemes: true,
       },
     }));
-    for (const diag of services.diagnostics) {
-      log('[FolderRuntime] subagent services diagnostic (%s): %s', diag.type, diag.message);
-    }
+    this.reportPiDiagnostics(services.diagnostics);
 
     // This agent's MCP set, DERIVED from `tools` rather than passed alongside it. Both spawn paths
     // build `tools` as `[...nonMcpNames, ...snapshot.names]`, so the filter reproduces the snapshot
@@ -1032,7 +1048,7 @@ export class FolderRuntime {
     // Same cwd the services above were built with, so `getCwd()` and the agent's cwd agree.
     const sessionManager =
       store.kind === 'file' ? pi.SessionManager.create(opts.cwd, store.dir, { id: store.id })
-      : store.kind === 'reopen' ? await pi.SessionManager.openAsync(store.path, undefined, opts.cwd, opts.signal ? { signal: opts.signal } : undefined)
+      : store.kind === 'reopen' ? await pi.SessionManager.openAsync(store.path, path.dirname(store.path), opts.cwd, opts.signal ? { signal: opts.signal } : undefined)
       : pi.SessionManager.inMemory(opts.cwd);
     // Resolved here because pi, given no model, falls back to another one with only a
     // `modelFallbackMessage`; thinking signatures are model-specific, so a resume must not switch models.
@@ -1069,14 +1085,14 @@ export class FolderRuntime {
     // a name in `tools:` with no matching definition is dropped with no error at all.
     //
     // Residual fragility: with an allowlist set, `_refreshToolRegistry` takes the
-    // `if (allowedTools)` branch (agent-session.js:3024, pi 1.5.2) and force-activates every allowed
+    // `if (allowedTools)` branch (agent-session.js:3068, pi 1.8.0) and force-activates every allowed
     // `direct` tool, undoing this baseline. Verified it still cannot fire after this line in a nested session:
     //  - `customTools` are captured at construction (`this._customTools = config.customTools ?? []`,
-    //    agent-session.js:208) and merged into the registry INSIDE `_refreshToolRegistry` itself
-    //    (line 2975), which the constructor's `_buildRuntime` runs (line 3089). So the MCP tools are
+    //    agent-session.js:225) and merged into the registry INSIDE `_refreshToolRegistry` itself
+    //    (:3019), which the constructor's `_buildRuntime` runs (:3133). So the MCP tools are
     //    force-activated during construction and this `setActiveToolsByName` still lands LAST.
     //  - The only `registerTool` in a nested session is ToolSearch, during extension LOAD, where pi's
-    //    `runtime.refreshTools` is still a no-op stub (extensions/loader.js:133-134 "registerTool() is
+    //    `runtime.refreshTools` is still a no-op stub (extensions/loader.js:134-135 "registerTool() is
     //    valid during extension load; refresh is only needed post-bind").
     //  - There is no MCP registrar here by design: nested sessions never bind the Damocles extension
     //    factory, and MCP arrives as `customTools` precisely to keep it that way.

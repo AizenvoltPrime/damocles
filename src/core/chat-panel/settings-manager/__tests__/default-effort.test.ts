@@ -18,8 +18,8 @@ function catalogModel(file: string, api: string, id: string): Model<Api> {
 const PI_CATALOG: Record<string, [file: string, api: string, id?: string]> = {
   'claude-fable-5-2': ['anthropic.json', 'anthropic-messages'],
   'claude-haiku-5-5': ['anthropic.json', 'anthropic-messages'],
-  'gpt-6-astra': ['openai.json', 'openai-responses'],
-  'gpt-6.1-sol': ['openai.json', 'openai-responses'],
+  'gpt-6.2-astra': ['openai.json', 'openai-responses'],
+  'gpt-6.2-sol': ['openai.json', 'openai-responses'],
   'gpt-6.1-terra': ['openai.json', 'openai-responses'],
   'gpt-6-luna': ['openai.json', 'openai-responses'],
   'deepseek-v4-pro': ['deepseek.json', 'openai-completions'],
@@ -30,12 +30,17 @@ const PI_CATALOG: Record<string, [file: string, api: string, id?: string]> = {
   'kimi-for-coding': ['kimi-coding.json', 'openai-completions'],
   'muse-spark-1.3': ['meta.json', 'openai-responses'],
   'muse-wonder-1.0': ['meta.json', 'openai-responses'],
+  'github-copilot/claude-fable-5.2': ['github-copilot.json', 'anthropic-messages', 'claude-fable-5.2'],
   'github-copilot/claude-opus-5.5': ['github-copilot.json', 'anthropic-messages', 'claude-opus-5.5'],
   'github-copilot/claude-sonnet-5.5': ['github-copilot.json', 'anthropic-messages', 'claude-sonnet-5.5'],
   'github-copilot/claude-haiku-5.5': ['github-copilot.json', 'anthropic-messages', 'claude-haiku-5.5'],
+  'github-copilot/gpt-6.2-astra': ['github-copilot.json', 'openai-responses', 'gpt-6.2-astra'],
+  'github-copilot/gpt-6.2-sol': ['github-copilot.json', 'openai-responses', 'gpt-6.2-sol'],
   'github-copilot/gpt-6-astra': ['github-copilot.json', 'openai-responses', 'gpt-6-astra'],
   'github-copilot/gpt-6.1-sol': ['github-copilot.json', 'openai-responses', 'gpt-6.1-sol'],
   'github-copilot/gpt-6-luna': ['github-copilot.json', 'openai-responses', 'gpt-6-luna'],
+  'github-copilot/gemini-4-argon': ['github-copilot.json', 'openai-completions', 'gemini-4-argon'],
+  'github-copilot/gemini-3.8-flash': ['github-copilot.json', 'openai-completions', 'gemini-3.8-flash'],
 };
 
 // The composer labels a chat with no stored effort by this value, so it must be the level pi runs: an unset effort is sent as medium.

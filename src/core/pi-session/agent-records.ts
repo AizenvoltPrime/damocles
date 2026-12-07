@@ -145,6 +145,8 @@ export interface SubagentLaunchData {
   modelLabel?: string;
   /** Whether the model bills real dollars. Absent in records written before the flag existed. */
   dollarBilled?: boolean;
+  /** The charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`); absent when it is not. */
+  estimatedCharge?: boolean;
   /** The session's effective thinking level; absent for a model that does not reason and in older records. */
   effort?: EffortBadgeLevel;
 }
@@ -166,6 +168,8 @@ export interface AgentSegmentData {
   message?: string;
   /** Whether the resumed run's model bills real dollars. Absent in records written before the flag existed. */
   dollarBilled?: boolean;
+  /** The resumed run's charge is priced at the provider's own token rates; absent when it is not. */
+  estimatedCharge?: boolean;
   /** The resumed session's effective thinking level, which can differ from the launch's. */
   effort?: EffortBadgeLevel;
 }
@@ -245,7 +249,8 @@ function isAgentLaunchShape(value: unknown): value is AgentLaunchData {
       typeof value['background'] === 'boolean' &&
       isOptional(value['templatePath'], isString) &&
       isOptional(value['modelLabel'], isString) &&
-      isOptional(value['dollarBilled'], (v) => typeof v === 'boolean')
+      isOptional(value['dollarBilled'], (v) => typeof v === 'boolean') &&
+      isOptional(value['estimatedCharge'], (v) => typeof v === 'boolean')
     );
   }
   if (value['kind'] === 'team-member') {
@@ -280,7 +285,8 @@ function isAgentSegmentShape(value: unknown): value is AgentSegmentData {
     isRecord(value) &&
     isNonEmptyString(value['toolCallId']) &&
     isOptional(value['message'], isString) &&
-    isOptional(value['dollarBilled'], (v) => typeof v === 'boolean')
+    isOptional(value['dollarBilled'], (v) => typeof v === 'boolean') &&
+    isOptional(value['estimatedCharge'], (v) => typeof v === 'boolean')
   );
 }
 
@@ -430,8 +436,9 @@ export type PersistedAgentMessage = Record<string, unknown> & { role: string };
 export interface AgentFileSegment {
   toolCallId: string | null;
   message?: string;
-  /** The resume segment's billing flag; the launch segment's is the launch entry's. */
+  /** The resume segment's billing flags; the launch segment's are the launch entry's. */
   dollarBilled?: boolean;
+  estimatedCharge?: boolean;
   /** The resume segment's effort; the launch segment's is the launch entry's. */
   effort?: EffortBadgeLevel;
   messages: PersistedAgentMessage[];
@@ -519,6 +526,7 @@ export function parseAgentEntries(path: string, entries: readonly unknown[]): Ag
           toolCallId: segmentData.toolCallId,
           ...(segmentData.message !== undefined ? { message: segmentData.message } : {}),
           ...(segmentData.dollarBilled !== undefined ? { dollarBilled: segmentData.dollarBilled } : {}),
+          ...(segmentData.estimatedCharge !== undefined ? { estimatedCharge: segmentData.estimatedCharge } : {}),
           ...(segmentData.effort !== undefined ? { effort: segmentData.effort } : {}),
           messages: [],
           usage: emptyAgentUsage(),

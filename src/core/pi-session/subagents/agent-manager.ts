@@ -69,9 +69,10 @@ import { SubagentStreamBridge, buildAgentResultJson } from './subagent-stream-br
 import type { HistoryAgentMessage } from '../../../shared/types/content';
 import { runSubagent } from './subagent-runner';
 import { noticeWindDown } from '../wind-down-notice';
-import { trackRunLifecycle } from '../run-lifecycle';
+import { runLifecycleOf, trackRunLifecycle } from '../run-lifecycle';
 import { agentFileHeldElsewhere, takeAgentFile, waitForAgentFile, type AgentFileOwner, type AgentFileStore } from '../agent-file-owner';
 import type { AgentWindDown } from '../../../shared/types/wind-down';
+import type { CostBilling } from '../../../shared/types/settings';
 import { getStatusNote, recordOutcomeText } from './status-note';
 import { addUsage, getLifetimeTotal } from './usage';
 import { PLAN_AGENT_NAME, type AgentConfig, type AgentRecord, type PendingSteer, type SubagentType, type ThinkingLevel } from './types';
@@ -118,6 +119,8 @@ export interface ResolvedSubagentModel {
   thinkingLevel?: ThinkingLevel;
   /** Whether the model bills real dollars. Unset when unknown, so the card falls back to the panel's flag. */
   dollarBilled?: boolean;
+  /** The charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  estimatedCharge?: true;
   /** Set when resolution failed (out-of-scope / unauthed) — the spawn fails soft with this message. */
   error?: string;
 }
@@ -206,8 +209,8 @@ export interface SubagentEngine {
   cancelAgentDialogs: (agentId: string) => void;
   /** Resolve a spawn's model per §4.9 (config.model > Explore selection > parent session model). */
   resolveModel: (input: { agentConfig: AgentConfig }) => ResolvedSubagentModel;
-  /** Whether a pi model bills real dollars, for a reopened session whose model the runtime restored. */
-  modelDollarBilled: (model: Model<Api>) => boolean;
+  /** How a pi model bills, for a reopened session whose model the runtime restored. */
+  modelBilling: (model: Model<Api>) => CostBilling;
   /** Roll a subagent cost delta (USD) into the panel's budget meter. */
   onSubagentCost: (costDeltaUsd: number) => void;
   /** A run was created or settled, so `hasUnsettledRuns()` may have changed. */
@@ -576,6 +579,7 @@ export class AgentManager {
       getSessionId: this.engine.getParentSessionId,
       postMessage: this.engine.postMessage,
       onUsage: (usage) => this.rollCost(record, usage),
+      runAborted: (session) => runLifecycleOf(session).runAborted,
     });
     this.bridges.set(id, bridge);
     return bridge;
@@ -764,6 +768,7 @@ export class AgentManager {
       ? {
           ...(spec.target.launch.modelLabel ? { modelLabel: spec.target.launch.modelLabel } : {}),
           ...(spec.target.launch.dollarBilled !== undefined ? { dollarBilled: spec.target.launch.dollarBilled } : {}),
+          ...(spec.target.launch.estimatedCharge === true ? { estimatedCharge: true } : {}),
         }
       : this.engine.resolveModel({ agentConfig: config });
     bridge.emitModel(resolved.modelLabel);
@@ -944,11 +949,13 @@ export class AgentManager {
       ...(config.filePath ? { templatePath: config.filePath } : {}),
       ...(resolved.modelLabel ? { modelLabel: resolved.modelLabel } : {}),
       ...(resolved.dollarBilled !== undefined ? { dollarBilled: resolved.dollarBilled } : {}),
+      ...(resolved.estimatedCharge ? { estimatedCharge: true } : {}),
     };
-    const segment = (dollarBilled: boolean | undefined, effort: EffortBadgeLevel | undefined): AgentSegmentData | null => spec.kind === 'spawn' ? null : {
+    const segment = (billing: Partial<CostBilling>, effort: EffortBadgeLevel | undefined): AgentSegmentData | null => spec.kind === 'spawn' ? null : {
       toolCallId: spec.toolCallId,
       ...(spec.message !== undefined ? { message: spec.message } : {}),
-      ...(dollarBilled !== undefined ? { dollarBilled } : {}),
+      ...(billing.dollarBilled !== undefined ? { dollarBilled: billing.dollarBilled } : {}),
+      ...(billing.estimatedCharge ? { estimatedCharge: true } : {}),
       ...(effort ? { effort } : {}),
     };
     let prompt = fresh.prompt;
@@ -970,15 +977,15 @@ export class AgentManager {
         record.run = run;
         record.fileOwner?.watch(run, record.abortController!.signal);
         // A reopened session runs on the model its file recorded, which may bill differently from the launch.
-        const dollarBilled = reopenPath !== null && session.model ? this.engine.modelDollarBilled(session.model) : resolved.dollarBilled;
+        const billing: Partial<CostBilling> = reopenPath !== null && session.model ? this.engine.modelBilling(session.model) : resolved;
         // The level pi clamped to this session's model, never the requested one.
         const effort = sessionEffort(session, effortBadgeApplies(session.model));
-        record.bridgeUnsub = bridge.attach(session, dollarBilled, effort);
+        record.bridgeUnsub = bridge.attach(session, billing.dollarBilled, effort, billing.estimatedCharge);
         record.windDown = noticeWindDown(run, record.abortController!.signal, (windDown) => this.postWindDown(record, windDown));
         // Appended before prompt(), so each entry precedes this run's messages. A new file is only
         // written once pi commits the task prompt; a reopened file takes the entry at once.
         if (launch) session.sessionManager.appendCustomEntry(DAMOCLES_AGENT_LAUNCH_ENTRY, effort ? { ...launch, effort } : launch);
-        const segmentData = segment(dollarBilled, effort);
+        const segmentData = segment(billing, effort);
         if (segmentData) session.sessionManager.appendCustomEntry(DAMOCLES_AGENT_SEGMENT_ENTRY, segmentData);
         record.outputFile = session.sessionManager.getSessionFile();
         if (record.pendingSteers?.length) {

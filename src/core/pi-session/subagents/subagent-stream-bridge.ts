@@ -44,6 +44,7 @@ import { withControlFileBlock } from '../control-file-blocks';
 import { runUsageMeter, sameAgentUsage } from '../session-usage';
 import { emptyAgentUsage, type AgentUsageTotals } from '../../../shared/usage-accounting';
 import type { EffortBadgeLevel } from '../../../shared/effort-badge';
+import type { CostBilling } from '../../../shared/types/settings';
 
 export interface SubagentStreamBridgeDeps {
   /** The spawning `Agent` tool-call id — the webview key for this subagent card. */
@@ -63,6 +64,8 @@ export interface SubagentStreamBridgeDeps {
   postMessage: (message: ExtensionToWebviewMessage) => void;
   /** Each changed reading of this run's usage, the same one the card is sent. */
   onUsage: (usage: AgentUsageTotals) => void;
+  /** `session`'s open run was aborted (its `RunLifecycle.runAborted`). */
+  runAborted: (session: AgentSession) => boolean;
 }
 
 /**
@@ -125,6 +128,8 @@ export class SubagentStreamBridge {
   private readonly answered = new Set<string>();
   /** The calls this session's turn-stopped entries name: its aborted run settled them before they ran. */
   private readonly stopped = new Set<string>();
+  /** The calls whose card this bridge abandoned. */
+  private readonly abandoned = new Set<string>();
   /** An error stop, decided at its `turn_end` by the wind-down record (`decideErrorStop`). */
   private undecidedError: {
     message: { errorMessage?: string; provider?: string; model?: string };
@@ -144,6 +149,7 @@ export class SubagentStreamBridge {
   private runUsage?: () => AgentUsageTotals;
   private publishedUsage = emptyAgentUsage();
   private dollarBilled: boolean | undefined;
+  private estimatedCharge: true | undefined;
 
   constructor(deps: SubagentStreamBridgeDeps) {
     this.deps = deps;
@@ -187,16 +193,17 @@ export class SubagentStreamBridge {
 
   /**
    * Subscribe to the nested session and stream per-tool events to the card. `dollarBilled` labels the
-   * run's cost; unset means unknown, and the card falls back to the panel's flag. `effort` is the
+   * run's cost, with `estimatedCharge`; unset means unknown, and the card falls back to the panel's flag. `effort` is the
    * session's published effort, sent beside the model the card already shows. Returns unsubscribe.
    */
-  attach(session: AgentSession, dollarBilled?: boolean, effort?: EffortBadgeLevel): () => void {
+  attach(session: AgentSession, dollarBilled?: boolean, effort?: EffortBadgeLevel, estimatedCharge?: true): () => void {
     this.dollarBilled = dollarBilled;
+    this.estimatedCharge = dollarBilled === undefined ? undefined : estimatedCharge;
     if (effort) this.emitModel(this.emittedModel?.model, effort);
     this.session = session;
     this.branch = () => session.sessionManager.getBranch();
     this.runUsage = runUsageMeter(session);
-    const unsubscribe = session.subscribe((event: AgentSessionEvent) => this.handle(event));
+    const unsubscribe = session.subscribe((event: AgentSessionEvent) => this.handle(session, event));
     return () => {
       unsubscribe();
       // The bridge dies with its subagent, so its pending timers must die here or they fire into a dead card.
@@ -204,7 +211,7 @@ export class SubagentStreamBridge {
     };
   }
 
-  private handle(event: AgentSessionEvent): void {
+  private handle(session: AgentSession, event: AgentSessionEvent): void {
     const parentToolUseId = this.deps.parentToolUseId;
     this.failures.observe(event);
     switch (event.type) {
@@ -233,7 +240,7 @@ export class SubagentStreamBridge {
           queueMicrotask(() => this.emitUsage());
         }
         break;
-      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.5.2).
+      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.8.0).
       case 'turn_end':
         this.decideErrorStop();
         break;
@@ -245,6 +252,8 @@ export class SubagentStreamBridge {
         for (const id of turnStoppedToolCallIds(event.entry)) this.stopped.add(id);
         break;
       case 'tool_execution_start': {
+        // pi starts a call under an aborted run only to end it unexecuted (agent-loop.js:481-487), and an abandoned card stays abandoned.
+        if (this.abandoned.has(event.toolCallId) || this.deps.runAborted(session)) break;
         this.toolStarts.set(event.toolCallId, Date.now());
         const input = normalizeToolInput(event.toolName, (event.args ?? {}) as Record<string, unknown>);
         this.running.set(event.toolCallId, { name: event.toolName, input });
@@ -314,8 +323,8 @@ export class SubagentStreamBridge {
 
   /**
    * Decide an error stop from the record a reload reads: `registerWindDownErrorRecord` names it at its `turn_end`
-   * boundary when the run was aborted then, and pi commits that record before this `turn_end` (`agent-session.js:569`,
-   * `:690-695` in pi-coding-agent 1.5.2). A named stop is the abort's wind-down, handled as an aborted stop.
+   * boundary when the run was aborted then, and pi commits that record before this `turn_end` (`agent-session.js:586`,
+   * `:707-712` in pi-coding-agent 1.8.0). A named stop is the abort's wind-down, handled as an aborted stop.
    */
   private decideErrorStop(): void {
     const pending = this.undecidedError;
@@ -334,6 +343,7 @@ export class SubagentStreamBridge {
   }
 
   private abandonedMessage(call: { id: string; name: string }, reason: ToolAbandonReason): ExtensionToWebviewMessage {
+    this.abandoned.add(call.id);
     return { type: 'toolAbandoned', toolUseId: call.id, toolName: mapPiToolName(call.name), parentToolUseId: this.deps.parentToolUseId, reason };
   }
 
@@ -422,6 +432,11 @@ export class SubagentStreamBridge {
     this.emitUsage();
   }
 
+  private billing(): Partial<CostBilling> {
+    if (this.dollarBilled === undefined) return {};
+    return this.estimatedCharge ? { dollarBilled: this.dollarBilled, estimatedCharge: true } : { dollarBilled: this.dollarBilled };
+  }
+
   /** Publish this run's usage when it changed. A no-op before a session is attached. */
   private emitUsage(): void {
     if (!this.runUsage) return;
@@ -433,7 +448,7 @@ export class SubagentStreamBridge {
       type: 'subagentUsageUpdate',
       agentToolId: this.deps.parentToolUseId,
       usage,
-      ...(this.dollarBilled !== undefined ? { dollarBilled: this.dollarBilled } : {}),
+      ...this.billing(),
     });
   }
 
@@ -471,7 +486,7 @@ export class SubagentStreamBridge {
     }
     for (const ended of this.unstored.values()) messages.push(...ended);
     if (this.runUsage && !sameAgentUsage(this.publishedUsage, emptyAgentUsage())) {
-      messages.push({ type: 'subagentUsageUpdate', agentToolId: parentToolUseId, usage: this.publishedUsage, ...(this.dollarBilled !== undefined ? { dollarBilled: this.dollarBilled } : {}) });
+      messages.push({ type: 'subagentUsageUpdate', agentToolId: parentToolUseId, usage: this.publishedUsage, ...this.billing() });
     }
     const liveToolCallIds = new Set([...this.running.keys(), ...this.unstored.keys(), ...this.batch.flatMap((call) => (this.answered.has(call.id) ? [] : [call.id]))]);
     const session = this.session;

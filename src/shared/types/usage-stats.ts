@@ -48,6 +48,8 @@ export interface UsageStatsTotals {
   cost: number;
   input: number;
   output: number;
+  /** The part of `output` the provider reported as image tokens. */
+  imageOutput: number;
   cacheRead: number;
   cacheWrite: number;
   /** Tokens of entries that carry tokens and a zero recorded cost. */
@@ -80,6 +82,8 @@ export interface UsageStatsAggregate {
   cost: number;
   input: number;
   output: number;
+  /** As `UsageStatsTotals.imageOutput`. */
+  imageOutput: number;
   cacheRead: number;
   cacheWrite: number;
   unpricedTokens: number;
@@ -126,15 +130,19 @@ export interface UsageStatsProjectRow extends UsageStatsAggregate {
 }
 
 /** Where spend came from. Every entry has exactly one source; precedence: `docs/invariants.md`, "Usage accounting". */
-export type UsageStatsSource = 'main' | 'subagent' | 'team' | 'compaction' | 'cacheWarm' | 'background';
+export type UsageStatsSource = 'main' | 'subagent' | 'team' | 'compaction' | 'cacheWarm' | 'extensionUsage' | 'background';
 
-export const USAGE_STATS_SOURCES: readonly UsageStatsSource[] = ['main', 'subagent', 'team', 'compaction', 'cacheWarm', 'background'];
+export const USAGE_STATS_SOURCES: readonly UsageStatsSource[] = ['main', 'subagent', 'team', 'compaction', 'cacheWarm', 'extensionUsage', 'background'];
+
+/** An extension usage row's detail is the entry's `kind`, cut to this many characters. */
+export const USAGE_STATS_MAX_EXTENSION_KIND_LENGTH = 128;
 
 export interface UsageStatsSourceRow extends UsageStatsAggregate {
   source: UsageStatsSource;
   /**
    * subagent: agent type; team: role; background: ledger purpose; compaction: `compaction` or `branch_summary`;
-   * cacheWarm: the file it was recorded in (`main`, `subagent`, `team`); main: null. Null also when unrecorded.
+   * cacheWarm: the file it was recorded in (`main`, `subagent`, `team`); extensionUsage: the `kind` an extension passed to
+   * `pi.appendUsage()`, as written; main: null. Null also when unrecorded.
    */
   detail: string | null;
 }

@@ -3,6 +3,7 @@
 import type { ThemeAssetSource } from '../../shared/themes/asset-source';
 import { MAX_MOVING_BYTES } from '../../shared/themes/wallpapers';
 import { AssetRefusedError, readAssetSource, sniffAsset, type AssetKind } from '../design/assets';
+import type { ImageAvailability } from '../pi-session/tools/image-tools';
 import { resolveReadPathAsync, resolveToCwd } from '../pi-session/tools/search-tools';
 import { FetchRefusedError, RedirectRefusedError, safeFetch } from '../pi-session/web-access/safe-fetch';
 import { DOWNLOAD_DEADLINE_MS, DOWNLOAD_STALL_MS, downloadClock, readMovingBody } from './download';
@@ -18,7 +19,7 @@ export class SourceRefusedError extends Error {}
 /** What the sources may use now, read per call. */
 export interface ThemeSourceReach {
   readonly webSearch: boolean;
-  readonly imageGeneration: 'on' | 'off' | 'noModel' | 'unknownModel' | 'noOpenRouterKey';
+  readonly imageGeneration: 'on' | 'off' | Extract<ImageAvailability, { available: false }>['reason'];
 }
 
 /** Why `source` cannot be used now, or undefined; the gate blocks with it before asking, and the tool refuses with it. */
@@ -30,9 +31,10 @@ export function themeSourceRefusal(source: ThemeAssetSource, reach: ThemeSourceR
   switch (reach.imageGeneration) {
     case 'on': return undefined;
     case 'off': return 'Image generation is off. The user turns it on in Settings (Image generation); until then use a file, a URL or an attached image.';
-    case 'noModel': return 'Image generation has no model: the user picks an OpenRouter image model in Settings.';
-    case 'unknownModel': return 'The image model chosen in Settings is not one Damocles offers: the user picks another OpenRouter image model in Settings.';
+    case 'noModel': return 'Image generation has no model: the user picks an image model in Settings.';
+    case 'unknownModel': return 'The image model chosen in Settings is not one Damocles offers: the user picks another image model in Settings.';
     case 'noOpenRouterKey': return 'Image generation needs an OpenRouter key, which the user adds in Settings.';
+    case 'noRadiusCredential': return 'Image generation needs a Radius key or sign-in, which the user adds in Settings.';
   }
 }
 

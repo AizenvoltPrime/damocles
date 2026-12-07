@@ -48,6 +48,26 @@ describe('parseSessionLine', () => {
       .toMatchObject({ entryKind: 'tool_result' });
   });
 
+  it('reads image output tokens from assistant, tool result and usage entries, and 0 when absent or malformed', () => {
+    const at = { id: 'ee11ff22', timestamp: '2025-03-01T10:00:02.000Z' };
+    const withImage = (imageOutput: unknown) => ({ ...usage(1, 900, 0.1), imageOutput });
+    expect(parseSessionLine(line({ ...at, type: 'message', message: { role: 'assistant', usage: withImage(800) } }))).toMatchObject({ imageOutput: 800 });
+    expect(parseSessionLine(line({ ...at, type: 'message', message: { role: 'toolResult', usage: withImage(850) } }))).toMatchObject({ imageOutput: 850 });
+    expect(parseSessionLine(line({ ...at, type: 'usage', kind: 'my_ext', provider: 'p', model: 'm', usage: withImage(12) }))).toMatchObject({
+      entryKind: 'usage:my_ext', imageOutput: 12,
+    });
+    expect(parseSessionLine(line({ ...at, type: 'message', message: { role: 'assistant', usage: usage(1, 1, 0.1) } }))).toMatchObject({ imageOutput: 0 });
+    for (const bad of [-1, 1.5, '7', null, 1e300]) {
+      expect(parseSessionLine(line({ ...at, type: 'message', message: { role: 'assistant', usage: withImage(bad) } }))).toMatchObject({ imageOutput: 0 });
+    }
+  });
+
+  it('caps image output at the output it is part of, as pi\'s calculateCost does', () => {
+    const at = { id: 'ee11ff22', timestamp: '2025-03-01T10:00:02.000Z' };
+    expect(parseSessionLine(line({ ...at, type: 'message', message: { role: 'toolResult', usage: { ...usage(1, 100, 0.1), imageOutput: 1290 } } })))
+      .toMatchObject({ usage: { output: 100 }, imageOutput: 100 });
+  });
+
   it('skips lines without any marker before parsing them', () => {
     expect(parseSessionLine('{"type":"message","message":{"role":"user","content":"hi"}}')).toEqual({ kind: 'skip' });
     expect(parseSessionLine('not json and no marker')).toEqual({ kind: 'skip' });
@@ -77,6 +97,11 @@ describe('parseLedgerLine', () => {
       kind: 'usage', id: '6f1c', entryKind: 'subcall', purpose: 'session-title', cwd: '/work', sessionId: 'sess-1',
       provider: 'anthropic', model: 'claude-haiku-4-5', stopReason: 'toolUse', usage: { input: 20, output: 2, cost: { total: 0.05 } },
     });
+  });
+
+  it('reads image output, capped at the output it is part of', () => {
+    expect(parseLedgerLine(line({ ...record, usage: { ...usage(20, 2, 0.05), imageOutput: 1 } }))).toMatchObject({ imageOutput: 1 });
+    expect(parseLedgerLine(line({ ...record, usage: { ...usage(20, 2, 0.05), imageOutput: 50 } }))).toMatchObject({ imageOutput: 2 });
   });
 
   it('keeps a record with no project or session', () => {

@@ -12,7 +12,7 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { VSCODE_HOST_CAPABILITIES, type WebviewToExtensionMessage } from '@shared/types/messages';
 import { ACCOUNT_PROVIDER_IDS, KEY_PROVIDER_IDS, type SettingsSectionId } from '@shared/settings-sections';
 import { DEFAULT_MODELS } from '@shared/types/constants';
-import type { EffortLevel, ModelInfo } from '@shared/types/settings';
+import { NOTICE_KINDS, type ClassifierModelInfo, type EffortLevel, type ModelInfo } from '@shared/types/settings';
 import { settingsViewHandlers, type SettingsHandlerContext } from '@/composables/message-handler/handlers/settings-handlers';
 import { useUIStore } from '@/stores/useUIStore';
 import { useExtensionUiStore } from '@/stores/useExtensionUiStore';
@@ -236,7 +236,12 @@ describe('state', () => {
     settingsViewHandlers.claudeAuthStatusChanged({ type: 'claudeAuthStatusChanged', mode: 'allowance' }, ctx);
     settingsViewHandlers.openaiAuthStatusChanged({ type: 'openaiAuthStatusChanged', status: { chatgpt: { signedIn: true }, codex: { signedIn: false }, apikey: { configured: false } }, preferApiKey: false }, ctx);
     for (const provider of KEY_PROVIDER_IDS) settingsViewHandlers.providerAuthStatusChanged({ type: 'providerAuthStatusChanged', provider, configured: true, external: null, signedIn: false, preferApiKey: false }, ctx);
-    settingsViewHandlers.memoryJudgeStatus({ type: 'memoryJudgeStatus', memoryJudge: { kind: 'unknown' }, classifierCredentials: { typesafe: 'ok', openrouter: 'ok', openai: 'no-key', 'github-copilot': 'signed-out' } }, ctx);
+    settingsViewHandlers.memoryJudgeStatus({
+      type: 'memoryJudgeStatus',
+      memoryJudge: { kind: 'unknown' },
+      classifierCredentials: { typesafe: 'ok', openrouter: 'ok', openai: 'no-key', 'github-copilot': 'signed-out', opencode: 'no-key', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key' },
+      classifierModels: [],
+    }, ctx);
     await nextTick();
     const status = (provider: string): string => row(`account-${provider}`)!.querySelector('[role="status"]')!.textContent!.trim();
     expect(status('anthropic')).toBe(t('claudeAuth.status.allowance'));
@@ -615,8 +620,7 @@ describe('controls write their messages', () => {
     expect(row('damocles.taskBudget')!.querySelector('input')!.disabled).toBe(true);
     expect(row('damocles.autoCompact')!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     expect(row('damocles.subagents.maxConcurrent')!.querySelector('input')!.disabled).toBe(true);
-    expect(row('damocles.showCacheMissNotices')!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
-    expect(row('damocles.showThinkingDroppedNotices')!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
+    for (const notice of NOTICE_KINDS) expect(row(`damocles.notices.${notice}`)!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     const notice = document.querySelector<HTMLElement>('[data-testid="settings-workspace-untrusted"]')!;
     expect(notice.textContent).toContain(t('settingsModal.workspaceUntrusted'));
     notice.querySelector('button')!.click();
@@ -783,12 +787,16 @@ describe('subagent, notice and source rows', () => {
     expect(useSettingsStore().currentSettings.subagentsMaxConcurrent).toBe(9);
   });
 
-  it('the notice switches write their own keys', async () => {
+  it('the four notice switches each write their own notice', async () => {
     await open(NO_HOST_SETTINGS, 'workspace');
-    row('damocles.showCacheMissNotices')!.querySelector<HTMLElement>('[role="switch"]')!.click();
-    row('damocles.showThinkingDroppedNotices')!.querySelector<HTMLElement>('[role="switch"]')!.click();
-    expect(posted).toContainEqual({ type: 'setShowCacheMissNotices', enabled: true });
-    expect(posted).toContainEqual({ type: 'setShowThinkingDroppedNotices', enabled: false });
+    for (const notice of NOTICE_KINDS) row(`damocles.notices.${notice}`)!.querySelector<HTMLElement>('[role="switch"]')!.click();
+    expect(posted.filter((m) => m.type === 'setNoticeEnabled')).toEqual([
+      { type: 'setNoticeEnabled', notice: 'cacheMisses', enabled: true },
+      { type: 'setNoticeEnabled', notice: 'cacheWarming', enabled: true },
+      { type: 'setNoticeEnabled', notice: 'compactionCosts', enabled: true },
+      { type: 'setNoticeEnabled', notice: 'reasoningDrops', enabled: false },
+    ]);
+    expect(useSettingsStore().currentSettings.notices).toEqual({ cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: false });
   });
 
   it('the preferred source segment writes the precedence it shows', async () => {
@@ -1071,6 +1079,26 @@ describe('image generation', () => {
     await open(NO_HOST_SETTINGS, 'integrations');
     expect(row('damocles.imageGeneration.model')!.textContent).toContain(t('settings.imageGeneration.unknownModel', { model: 'gone/img' }));
     expect(row('damocles.imageGeneration.enabled')!.textContent).toContain(t('settingsModal.imageNeedsKey'));
+  });
+
+  it('lists the models under their providers, and says when the chosen model\'s provider has no key or sign-in', async () => {
+    useSettingsStore().setImageGeneration({
+      enabled: true,
+      model: 'radius/flux-3-image',
+      imageModels: [
+        { id: 'openrouter/google/gemini-image', name: 'Gemini Image', provider: 'openrouter', providerName: 'OpenRouter' },
+        { id: 'radius/flux-3-image', name: 'FLUX 3 Image', provider: 'radius', providerName: 'Radius' },
+      ],
+      openRouterConfigured: true,
+      radiusConfigured: false,
+    });
+    await open(NO_HOST_SETTINGS, 'integrations');
+    expect(row('damocles.imageGeneration.enabled')!.textContent).toContain(t('settingsModal.imageNeedsProviderKey', { provider: 'Radius' }));
+    const trigger = row('damocles.imageGeneration.model')!.querySelector<HTMLElement>('button[role="combobox"]')!;
+    trigger.focus();
+    press('Enter', {}, trigger);
+    await flush();
+    expect([...document.querySelectorAll('[data-testid="setting-select-group"]')].map((group) => group.textContent?.trim())).toEqual(['OpenRouter', 'Radius']);
   });
 });
 
@@ -1468,42 +1496,84 @@ describe('Models & accounts model and effort rows', () => {
     expect(status().textContent!.trim()).toBe(t('settingsModal.account.keySaved'));
   });
 
-  it('lists a classifier whose credential cannot serve it as disabled, with the reason', async () => {
-    useSettingsStore().setMemoryJudgeStatus({ kind: 'unknown' }, { typesafe: 'no-key', openrouter: 'ok', openai: 'chatgpt-active', 'github-copilot': 'signed-out' });
+  const JUDGE_CLASSIFIERS: ClassifierModelInfo[] = [
+    { provider: 'typesafe', id: 'jev-latest', name: 'Jev' },
+    { provider: 'openrouter', id: '~typesafe/jev-latest', name: 'TypeSafe: Jev Latest' },
+    { provider: 'openai', id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+    { provider: 'github-copilot', id: 'microsoft-decision-1', name: 'Microsoft-Decision-1' },
+    { provider: 'opencode', id: 'jev-1.14', name: 'Jev 1.14' },
+    { provider: 'radius', id: 'jev', name: 'Jev' },
+  ];
+  const judgeOption = (group: string, label: string): HTMLElement =>
+    [...groups().find((candidate) => groupName(candidate) === group)!.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => optionLabel(el) === label)!;
+  const disabled = (el: HTMLElement): boolean => el.getAttribute('aria-disabled') === 'true';
+
+  it('lists each catalog classifier by its catalog name under its provider, and one whose credential cannot serve it as disabled with the reason', async () => {
+    const credentials = { typesafe: 'no-key', openrouter: 'ok', openai: 'chatgpt-active', 'github-copilot': 'signed-out', opencode: 'ok', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key-or-sign-in' } as const;
+    useSettingsStore().setMemoryJudgeStatus({ kind: 'unknown' }, credentials, JUDGE_CLASSIFIERS);
     await open(NO_HOST_SETTINGS, 'accounts');
     await openSelect('damocles.memory.judge', 'Memory judge');
-    expect(option('Jev (TypeSafe)').getAttribute('aria-disabled') === 'true').toBe(true);
-    expect(option('Jev (TypeSafe)').textContent).toContain(t('settings.memoryJudge.unavailable.no-key'));
-    expect(option('Jev (OpenRouter)').getAttribute('aria-disabled') === 'true').toBe(false);
-    expect(option('GPT-6 Luna (Decisions API)').getAttribute('aria-disabled') === 'true').toBe(true);
-    expect(option('GPT-6 Luna (Decisions API)').textContent).toContain(t('settings.memoryJudge.unavailable.chatgpt-active'));
-    expect(option('Microsoft-Decision-1 (GitHub Copilot)').getAttribute('aria-disabled') === 'true').toBe(true);
-    expect(option('Microsoft-Decision-1 (GitHub Copilot)').textContent).toContain('Sign in to GitHub Copilot');
+    expect(optionLabel(listed()[0]!)).toBe('Automatic');
+    expect(listed()[0]!.closest('[role="group"]')).toBeNull();
+    expect(groups().map(groupName).slice(0, 6)).toEqual([
+      'TypeSafe classifiers', 'OpenRouter classifiers', 'OpenAI classifiers', 'GitHub Copilot classifiers', 'OpenCode Zen classifiers', 'Radius classifiers',
+    ]);
+    expect(disabled(judgeOption('TypeSafe classifiers', 'Jev'))).toBe(true);
+    expect(judgeOption('TypeSafe classifiers', 'Jev').textContent).toContain(t('settings.memoryJudge.unavailable.no-key'));
+    expect(disabled(judgeOption('OpenRouter classifiers', 'TypeSafe: Jev Latest'))).toBe(false);
+    expect(disabled(judgeOption('OpenAI classifiers', 'GPT-6 Luna'))).toBe(true);
+    expect(judgeOption('OpenAI classifiers', 'GPT-6 Luna').textContent).toContain(t('settings.memoryJudge.unavailable.chatgpt-active'));
+    expect(judgeOption('GitHub Copilot classifiers', 'Microsoft-Decision-1').textContent).toContain('Sign in to GitHub Copilot');
+    expect(disabled(judgeOption('OpenCode Zen classifiers', 'Jev 1.14'))).toBe(false);
+    expect(disabled(judgeOption('Radius classifiers', 'Jev'))).toBe(true);
+    expect(judgeOption('Radius classifiers', 'Jev').textContent).toContain('No key or sign-in');
+  });
+
+  it('chooses a classifier as classifier:<provider>/<id>', async () => {
+    const credentials = { typesafe: 'no-key', openrouter: 'no-key', openai: 'no-key', 'github-copilot': 'signed-out', opencode: 'ok', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key' } as const;
+    useSettingsStore().setMemoryJudgeStatus({ kind: 'unknown' }, credentials, JUDGE_CLASSIFIERS);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    await choose('damocles.memory.judge', 'Memory judge', 'Jev 1.14');
+    expect(posted).toContainEqual({ type: 'setMemoryJudge', judge: 'classifier:opencode/jev-1.14' });
+  });
+
+  it('shows a chosen classifier the catalog does not list as unavailable', async () => {
+    const store = useSettingsStore();
+    const credentials = { typesafe: 'ok', openrouter: 'ok', openai: 'ok', 'github-copilot': 'ok', opencode: 'ok', 'opencode-go': 'ok', baseten: 'ok', radius: 'ok' } as const;
+    store.setJudgeSettings({ choice: 'classifier:opencode/jev-1.13-free', effort: null });
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'classifier:opencode/jev-1.13-free', reason: 'not-in-catalog' } }, credentials, JUDGE_CLASSIFIERS);
+    await open(NO_HOST_SETTINGS, 'accounts');
+    expect(trigger('damocles.memory.judge', 'Memory judge').textContent).toContain(t('settings.memoryJudge.unavailable.not-in-catalog'));
+    expect(row('damocles.memory.judge')!.querySelector('[data-testid="memory-judge-warning"]')!.textContent!.trim()).toBe(
+      "Memory judge: none. jev-1.13-free on OpenCode Zen is the chosen judge but cannot run: pi's model catalog does not include its model. Merges and reranks wait until it can.",
+    );
+    await openSelect('damocles.memory.judge', 'Memory judge');
+    expect(disabled(judgeOption('OpenCode Zen classifiers', 'jev-1.13-free'))).toBe(true);
   });
 
   it('says in the Memory judge row why the chosen judge cannot run', async () => {
     const store = useSettingsStore();
-    const credentials = { typesafe: 'no-key', openrouter: 'ok', openai: 'ok', 'github-copilot': 'signed-out' } as const;
-    store.setJudgeSettings({ choice: 'jev-typesafe', effort: null });
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'jev-typesafe', reason: 'no-key' } }, credentials);
+    const credentials = { typesafe: 'no-key', openrouter: 'ok', openai: 'ok', 'github-copilot': 'signed-out', opencode: 'no-key', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key' } as const;
+    store.setJudgeSettings({ choice: 'classifier:typesafe/jev-latest', effort: null });
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'classifier:typesafe/jev-latest', reason: 'no-key' } }, credentials, JUDGE_CLASSIFIERS);
     await open(NO_HOST_SETTINGS, 'accounts');
     const warning = (): HTMLElement | null => row('damocles.memory.judge')!.querySelector<HTMLElement>('[role="status"][data-testid="memory-judge-warning"]');
     expect(warning()!.textContent!.trim()).toBe(
-      'Memory judge: none. Jev (TypeSafe) is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.',
+      'Memory judge: none. Jev on TypeSafe is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.',
     );
     expect(trigger('damocles.memory.judge', 'Memory judge').textContent).toContain(t('settings.memoryJudge.unavailable.no-key'));
 
     store.setJudgeSettings({ choice: 'claude-sonnet-5-5', effort: null });
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-sonnet-5-5', reason: 'signed-out' } }, credentials);
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-sonnet-5-5', reason: 'signed-out' } }, credentials, JUDGE_CLASSIFIERS);
     await nextTick();
     expect(warning()!.textContent).toContain('Sonnet 5.5 is the chosen judge but cannot run: its provider is signed out.');
 
     store.setJudgeSettings({ choice: 'claude-opus-1', effort: null });
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } }, credentials);
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } }, credentials, JUDGE_CLASSIFIERS);
     await nextTick();
     expect(warning()!.textContent).toContain('claude-opus-1 is the chosen judge but cannot run: this version of Damocles does not offer it.');
 
-    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openrouter' }, credentials);
+    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' }, credentials, JUDGE_CLASSIFIERS);
     await nextTick();
     expect(warning()!.textContent!.trim()).toBe('');
   });

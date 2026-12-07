@@ -57,6 +57,8 @@ export interface SubagentState {
   usage?: AgentUsageTotals;
   /** Whether the agent's model bills real dollars; unset falls back to the panel's flag. */
   dollarBilled?: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`); read only beside `dollarBilled`. */
+  estimatedCharge?: true;
 }
 
 /** A live agent the `/steer` second-stage picker can target: an Agent-tool subagent or a team member. */

@@ -52,7 +52,7 @@ export function createSubagentHandlers(): Partial<HandlerRegistry> {
     },
 
     subagentUsageUpdate: (msg, ctx) => {
-      ctx.stores.subagentStore.updateSubagentUsage(msg.agentToolId, msg.usage, msg.dollarBilled);
+      ctx.stores.subagentStore.updateSubagentUsage(msg.agentToolId, msg.usage, msg.dollarBilled, msg.estimatedCharge);
     },
 
     subagentMessagesUpdate: (msg, ctx) => {

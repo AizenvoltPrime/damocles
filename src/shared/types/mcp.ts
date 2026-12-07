@@ -53,8 +53,23 @@ export const RELAYABLE_SOURCES: ReadonlySet<McpServerSource> = new Set(['codex',
 /** The per-server resource setting, `{ [serverName]: McpToolExposureSetting }`. */
 export const MCP_RESOURCE_EXPOSURE_SETTING = "damocles.mcp.resourceExposure";
 
+/** pi-mcp's `STATELESS_PROTOCOL_VERSION`; the webview cannot import pi-mcp. */
+export const MCP_STATELESS_PROTOCOL = "2026-07-28";
+
+/** pi-mcp's `McpProtocolMode`: `auto` sends `initialize` and falls back to `server/discover`; a version speaks only that revision. */
+export type McpProtocolSetting = "auto" | typeof MCP_STATELESS_PROTOCOL;
+
+/** The fields the server form writes for a stdio server, and the only ones the write path accepts for one. */
+export const MCP_STDIO_FORM_FIELDS = ["type", "command", "args", "env", "cwd", "description", "timeout", "enabled", "protocol"] as const;
+/** The fields the server form writes for a remote server, and the only ones the write path accepts for one. */
+export const MCP_REMOTE_FORM_FIELDS = ["type", "url", "headers", "bearerTokenEnv", "description", "timeout", "enabled", "protocol", "oauth"] as const;
+/** Every field the server form manages, sent as `mcpUpdateServer.fields`: an edit keeps each stored field outside them. */
+export const MCP_FORM_FIELDS: readonly string[] = [...new Set<string>([...MCP_STDIO_FORM_FIELDS, ...MCP_REMOTE_FORM_FIELDS])];
+
 /** Fields shared by every transport, controlling lifecycle and resource exposure (US-014.2). */
 interface McpServerCommonConfig {
+  /** Default: `auto`. Unset and `auto` behave alike: a stdio server that exits after refusing `initialize` starts once more on `MCP_STATELESS_PROTOCOL`. */
+  protocol?: McpProtocolSetting;
   /** eager (default) connects at MCP-client init; lazy connects on first use; keep-alive auto-reconnects. */
   lifecycle?: "eager" | "lazy" | "keep-alive";
   /** Idle-shutdown timeout in minutes (non-keep-alive only); overrides the global default. */

@@ -1787,11 +1787,11 @@ const clientModelVerdicts: Parser<ClientModelVerdicts> = obj({
   builtins: dict(oneOf(['add-to-host', 'present'] as const), MAX_ID_CHARS, USER_MODEL_BOUNDS.providers),
 });
 const clientAuth: Parser<ClientAuth> = obj({
-  providers: dict(obj({ type: authType, expiresIn: opt(int(0, Number.MAX_SAFE_INTEGER)), hasKey: bool, keySaved: opt(bool), flatFee: bool, allowance: opt(bool), availableModelIds: opt(planModelIds), preferApiKey: opt(bool) }), MAX_ID_CHARS, MAX_ITEMS),
+  providers: dict(obj({ type: authType, expiresIn: opt(int(0, Number.MAX_SAFE_INTEGER)), hasKey: bool, keySaved: opt(bool), flatFee: bool, tokenBilled: opt(bool), allowance: opt(bool), availableModelIds: opt(planModelIds), preferApiKey: opt(bool) }), MAX_ID_CHARS, MAX_ITEMS),
   pending: clientPending,
 });
 const heldAuth: Parser<HeldAuth> = obj({
-  providers: dict(obj({ type: authType, expires: opt(num), hasKey: bool, keySaved: opt(bool), flatFee: bool, allowance: opt(bool), availableModelIds: opt(planModelIds), preferApiKey: opt(bool) }), MAX_ID_CHARS, MAX_ITEMS),
+  providers: dict(obj({ type: authType, expires: opt(num), hasKey: bool, keySaved: opt(bool), flatFee: bool, tokenBilled: opt(bool), allowance: opt(bool), availableModelIds: opt(planModelIds), preferApiKey: opt(bool) }), MAX_ID_CHARS, MAX_ITEMS),
 });
 const clientUser: Parser<ClientUser> = obj({
   settings: dict(value, MAX_KEY_CHARS, MAX_ITEMS),

@@ -4,12 +4,14 @@ import {
   buildMcpServerConfig,
   canDeleteMcpServer,
   canEditMcpServer,
+  chooseProtocol,
   createArgRow,
   createEmptyFormState,
   createKeyValueRow,
   formStateFromConfig,
   isMcpFormValid,
   mcpToolPrefixCollision,
+  protocolChoice,
   submittedServerName,
   validateMcpServerForm,
   type McpServerFormState,
@@ -580,6 +582,32 @@ describe('validateMcpServerForm — description and timeout', () => {
   it('carries a stored enabled flag through an edit and adds none when it was absent', () => {
     expect(buildMcpServerConfig(formStateFromConfig('s', { command: 'x', enabled: false }))).toEqual({ command: 'x', enabled: false });
     expect(buildMcpServerConfig(formStateFromConfig('s', { command: 'x' }))).toEqual({ command: 'x' });
+  });
+});
+
+describe('protocol', () => {
+  it('saves MCP 2026-07-28 on either transport once chosen', () => {
+    const local = { ...createEmptyFormState(), name: 's', command: 'x' };
+    chooseProtocol(local, '2026-07-28');
+    expect(buildMcpServerConfig(local)).toEqual({ command: 'x', protocol: '2026-07-28' });
+
+    const remote = formStateFromConfig('r', { type: 'http', url: 'https://example.com/mcp' });
+    chooseProtocol(remote, '2026-07-28');
+    expect(buildMcpServerConfig(remote)).toEqual({ type: 'http', url: 'https://example.com/mcp', protocol: '2026-07-28' });
+  });
+
+  it('shows an unset protocol as Automatic and saves none for it', () => {
+    const state = formStateFromConfig('s', { command: 'x', protocol: '2026-07-28' });
+    expect(protocolChoice(state)).toBe('2026-07-28');
+    chooseProtocol(state, 'auto');
+    expect(protocolChoice(state)).toBe('auto');
+    expect(buildMcpServerConfig(state)).toEqual({ command: 'x' });
+  });
+
+  it('keeps a stored "auto" through an untouched edit', () => {
+    const state = formStateFromConfig('s', { command: 'x', protocol: 'auto' });
+    expect(protocolChoice(state)).toBe('auto');
+    expect(buildMcpServerConfig(state)).toEqual({ command: 'x', protocol: 'auto' });
   });
 });
 

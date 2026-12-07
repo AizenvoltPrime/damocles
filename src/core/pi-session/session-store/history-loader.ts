@@ -53,6 +53,8 @@ import { resultImageCount } from '../tool-result-text';
 import { sessionUsageMessage, type ConversationEntrySource, type SessionUsageMessage } from '../session-usage';
 import { contextSnapshotOf, emptyContextSnapshot, type ContextSnapshot } from '../context-snapshot';
 import { publishedEffort, type EffortBadgeLevel } from '../../../shared/effort-badge';
+import { NOTICE_DEFAULTS, type NoticeSettings } from '../../../shared/types/settings';
+import { CACHE_WARM_USAGE, cacheWarmingNoticeOf, compactionBilling } from '../transcript-notices';
 
 /** Whether the registry's model of that provider and id reasons; undefined when it is not in the registry. */
 export type ModelReasonsLookup = (provider: string, modelId: string) => boolean | undefined;
@@ -100,6 +102,8 @@ interface ReplayCompaction {
   preTokens: number;
   timestamp: number;
   entryId: string;
+  billedTokens?: number;
+  billedCost?: number;
 }
 interface ReplaySteer {
   kind: 'steer';
@@ -125,7 +129,12 @@ interface ReplayArtifactAccess {
   kind: 'artifactAccess';
   message: NonNullable<ReturnType<typeof artifactAccessMessage>>;
 }
-type ReplayMessage = ReplayUser | ReplayAssistant | ReplayError | ReplayCompaction | ReplaySteer | ReplayDesign | ReplayArtifactCheck | ReplayArtifactAccess;
+/** A cache warm's notice, replayed at its place in the branch. */
+interface ReplayCacheWarming {
+  kind: 'cacheWarming';
+  message: NonNullable<ReturnType<typeof cacheWarmingNoticeOf>>;
+}
+type ReplayMessage = ReplayUser | ReplayAssistant | ReplayError | ReplayCompaction | ReplaySteer | ReplayDesign | ReplayArtifactCheck | ReplayArtifactAccess | ReplayCacheWarming;
 
 /** A failed call's replay: the live card's account and the provider's text, else the live error card's text. */
 function replayedFailure(message: { provider?: unknown; model?: unknown } | undefined, text: string): ReplayError {
@@ -209,6 +218,7 @@ export function reconstructMessages(
   modelReasons: ModelReasonsLookup = () => undefined,
   isContextOverflow: OverflowTest = () => false,
   { liveToolCallIds, liveFailedCalls }: LiveRunClaims = NO_LIVE_RUN,
+  notices: Readonly<NoticeSettings> = NOTICE_DEFAULTS,
 ): { messages: ReplayMessage[]; usage: ContextSnapshot } {
   const originalInputs = extractOriginalInputs(branch);
   const attachmentCounts = extractTerminalAttachmentCounts(branch);
@@ -256,7 +266,13 @@ export function reconstructMessages(
         preTokens: typeof c.tokensBefore === 'number' ? c.tokensBefore : 0,
         timestamp: typeof c.timestamp === 'string' ? Date.parse(c.timestamp) : 0,
         entryId: entry.id,
+        ...(notices.compactionCosts ? compactionBilling(entry) : {}),
       });
+      continue;
+    }
+    if (entry.type === 'usage') {
+      const warm = entry.kind === CACHE_WARM_USAGE && notices.cacheWarming ? cacheWarmingNoticeOf(entry) : undefined;
+      if (warm) messages.push({ kind: 'cacheWarming', message: warm });
       continue;
     }
     const check = artifactCheckMessage(entry, true);
@@ -504,8 +520,9 @@ async function hydrateSubagentCards(
         if (file.launch.modelLabel) tool.agentModel = file.launch.modelLabel;
         if (file.launch.templatePath) tool.agentTemplatePath = file.launch.templatePath;
         // A resume segment records the billing of the model it ran on, which a launch written earlier may lack.
-        const dollarBilled = segment?.dollarBilled ?? file.launch.dollarBilled;
-        if (dollarBilled !== undefined) tool.agentDollarBilled = dollarBilled;
+        const billing = segment?.dollarBilled !== undefined ? segment : file.launch;
+        if (billing.dollarBilled !== undefined) tool.agentDollarBilled = billing.dollarBilled;
+        if (billing.dollarBilled === true && billing.estimatedCharge === true) tool.agentEstimatedCharge = true;
         // The launch's effort describes the launch run only; a resume card shows only what its own segment recorded.
         const effort = inv.resume ? segment?.effort : file.launch.effort;
         if (effort !== undefined) tool.agentEffort = effort;
@@ -555,8 +572,9 @@ export async function loadPiSessionHistory(
   modelReasons?: ModelReasonsLookup | Promise<ModelReasonsLookup | undefined>,
   fileCheckpoints = true,
   paced: () => Promise<void> = unpaced,
+  notices: Readonly<NoticeSettings> = NOTICE_DEFAULTS,
 ): Promise<string[] | null> {
-  return replaySession(sessionId, post, signal, modelReasons, fileCheckpoints, paced, async (pi) => {
+  return replaySession(sessionId, post, signal, modelReasons, fileCheckpoints, paced, notices, async (pi) => {
     const resolveSpan = perfSpan('replay.resolve');
     const filePath = await resolvePiSessionFile(cwd, sessionId);
     resolveSpan.end();
@@ -574,8 +592,8 @@ export async function loadPiSessionHistory(
  * Its subagent cards come from the agent files beside it. Resolves whether the file was read; rejects as `loadPiSessionHistory`
  * does once `signal` aborts.
  */
-export async function replaySessionFileReadOnly(filePath: string, sessionId: string, post: (m: ExtensionToWebviewMessage) => void, signal: AbortSignal, modelReasons?: ModelReasonsLookup | Promise<ModelReasonsLookup | undefined>): Promise<boolean> {
-  const ids = await replaySession(sessionId, post, signal, modelReasons, false, unpaced, async (pi) => {
+export async function replaySessionFileReadOnly(filePath: string, sessionId: string, post: (m: ExtensionToWebviewMessage) => void, signal: AbortSignal, modelReasons?: ModelReasonsLookup | Promise<ModelReasonsLookup | undefined>, notices: Readonly<NoticeSettings> = NOTICE_DEFAULTS): Promise<boolean> {
+  const ids = await replaySession(sessionId, post, signal, modelReasons, false, unpaced, notices, async (pi) => {
     let entries: unknown[];
     try {
       entries = await readSessionFileEntries(filePath, signal);
@@ -608,6 +626,7 @@ async function replaySession(
   modelReasons: ModelReasonsLookup | Promise<ModelReasonsLookup | undefined> | undefined,
   fileCheckpoints: boolean,
   paced: () => Promise<void>,
+  notices: Readonly<NoticeSettings>,
   source: (pi: PiLoaded) => Promise<SessionSource>,
 ): Promise<string[] | null> {
   // A superseding replay already aborted us — leave the panel to the newer load, don't blank it.
@@ -655,7 +674,7 @@ async function replaySession(
     const reconstructSpan = perfSpan('replay.reconstruct');
     const leafId = sm.getLeafId();
     branch = sm.getBranch(leafId ?? undefined);
-    ({ messages, usage } = reconstructMessages(branch, reasons, isContextOverflow));
+    ({ messages, usage } = reconstructMessages(branch, reasons, isContextOverflow, NO_LIVE_RUN, notices));
     reconstructSpan.end({ entries: branch.length, items: messages.length });
     const usageSpan = perfSpan('replay.usage');
     sessionUsage = sessionUsageMessage(sm);
@@ -722,7 +741,7 @@ async function postReplayMessages(messages: readonly ReplayMessage[], post: (m: 
         },
         ...(msg.sentAt !== undefined ? { timestamp: msg.sentAt } : {}),
       });
-    } else if (msg.kind === 'design' || msg.kind === 'artifactCheck' || msg.kind === 'artifactAccess') {
+    } else if (msg.kind === 'design' || msg.kind === 'artifactCheck' || msg.kind === 'artifactAccess' || msg.kind === 'cacheWarming') {
       post(msg.message);
     } else if (msg.kind === 'error') {
       post({ type: 'errorReplay', content: msg.content, ...(msg.authFailure ? { authFailure: msg.authFailure } : {}) });
@@ -735,6 +754,8 @@ async function postReplayMessages(messages: readonly ReplayMessage[], post: (m: 
         ...(msg.summary ? { summary: msg.summary } : {}),
         ...(msg.timestamp ? { timestamp: msg.timestamp } : {}),
         ...(msg.entryId ? { entryId: msg.entryId } : {}),
+        ...(msg.billedTokens !== undefined ? { billedTokens: msg.billedTokens } : {}),
+        ...(msg.billedCost !== undefined ? { billedCost: msg.billedCost } : {}),
       });
       if (msg.summary) post({ type: 'compactSummary', summary: msg.summary });
     } else {
@@ -790,8 +811,9 @@ export async function replayLiveBranch(
   live: LiveRunClaims,
   paced: () => Promise<void> = unpaced,
   liveTranscripts: ReadonlyMap<string, HistoryAgentMessage[]> = new Map(),
+  notices: Readonly<NoticeSettings> = NOTICE_DEFAULTS,
 ): Promise<string[]> {
-  const { messages, usage } = reconstructMessages(branch, context.reasons, context.isContextOverflow, live);
+  const { messages, usage } = reconstructMessages(branch, context.reasons, context.isContextOverflow, live, notices);
   const sessionUsage = sessionUsageMessage(sm);
   const checkpointUserIds = fileCheckpoints ? rewindableUserIdsOnBranch(branch) : promptUserIdsOnBranch(branch);
   post({ type: 'sessionCleared', sessionId });

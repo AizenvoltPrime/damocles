@@ -135,8 +135,8 @@ const THEME_SET_PARAMETERS = Type.Object({
       Type.Object({ url: Type.String({ minLength: 1, maxLength: 2048, description: "An https URL, fetched only while Web search is on; the chat's WebFetch rules decide, and no redirect is followed." }) }, strict),
       Type.Object({ generate: Type.Object({
         prompt: Type.String({ minLength: 1, maxLength: 4000, description: 'What the image should show.' }),
-        aspect: Type.Optional(Type.Union(ASPECTS.map((aspect) => Type.Literal(aspect)), { description: 'Width to height; default the model\'s own.' })),
-      }, { ...strict, description: "Generated with the user's OpenRouter image model, asked like GenerateImage and billed to the user; no file is written." }) }, strict),
+        aspect: Type.Optional(Type.Union(ASPECTS.map((aspect) => Type.Literal(aspect)), { description: 'Width to height; default the model\'s own. A model may refuse a ratio it does not support.' })),
+      }, { ...strict, description: "Generated with the user's image model, asked like GenerateImage and billed to the user; no file is written." }) }, strict),
       Type.Object({ attachment: Type.Integer({ minimum: 1, description: 'The n-th image the user attached in this chat, counting from 1.' }) }, strict),
     ], { description: 'Exactly one source.' }),
   }, {

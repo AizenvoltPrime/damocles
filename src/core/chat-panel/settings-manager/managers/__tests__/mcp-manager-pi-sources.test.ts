@@ -118,6 +118,52 @@ describe("pi config sources", () => {
   });
 });
 
+describe("protocol", () => {
+  const stateless = { command: "c", protocol: "2026-07-28" };
+
+  it("loads ~/.pi/agent/mcp.json with a $schema and hands its protocol to the connect path", async () => {
+    writeJson(USER_PI(), { $schema: "https://pi.dev/schemas/mcp.json", mcpServers: { fromPi: stateless } });
+    const manager = await loaded();
+    expect(manager.getEnabledServers(WS.key).userUnion["fromPi"]?.config).toMatchObject({ protocol: "2026-07-28" });
+  });
+
+  it("is kept from every JSON source", async () => {
+    writeJson(USER_DAMOCLES(), { mcpServers: { damocles: stateless } });
+    writeJson(path.join(fakeWorkspace, ".mcp.json"), { mcpServers: { workspace: stateless } });
+    writeJson(LOCAL_DAMOCLES(), { mcpServers: { local: stateless } });
+    writeJson(PROJECT_PI(), { mcpServers: { projectPi: stateless } });
+    writeJson(USER_PI(), { mcpServers: { userPi: stateless } });
+    writeJson(path.join(fakeHome, ".claude.json"), {
+      mcpServers: { claude: { url: "https://mcp.example.test/mcp", protocol: "auto" } },
+      projects: { [fakeWorkspace]: { mcpServers: { claudeLocal: stateless } } },
+    });
+    writeJson(path.join(fakeHome, ".claude", "claude_desktop_config.json"), { mcpServers: { desktop: stateless } });
+    const manager = await loaded();
+
+    const enabled = manager.getEnabledServers(WS.key);
+    const protocols = Object.fromEntries(
+      Object.entries({ ...enabled.userUnion, ...enabled.folder }).map(([name, spec]) => [name, spec.config.protocol]),
+    );
+    expect(protocols).toEqual({
+      damocles: "2026-07-28",
+      workspace: "2026-07-28",
+      local: "2026-07-28",
+      projectPi: "2026-07-28",
+      userPi: "2026-07-28",
+      claude: "auto",
+      claudeLocal: "2026-07-28",
+      desktop: "2026-07-28",
+    });
+  });
+
+  it("fails an entry whose protocol pi-mcp does not know, naming the field", async () => {
+    writeJson(USER_PI(), { mcpServers: { odd: { command: "c", protocol: "2025-06-18" } } });
+    const manager = await loaded();
+    const row = manager.getServersForUI(WS.key).find((s) => s.name === "odd");
+    expect(row?.errorInfo).toEqual({ code: "invalidConfig", params: { detail: 'protocol must be "auto" or "2026-07-28"' } });
+  });
+});
+
 describe("pi's path rules for pi-format entries", () => {
   it("expands ~ in command, args and cwd, and resolves a relative cwd against the folder", async () => {
     writeJson(LOCAL_DAMOCLES(), { mcpServers: { local: { command: "~/bin/srv", args: ["~/data", "plain"], cwd: "sub/dir" } } });

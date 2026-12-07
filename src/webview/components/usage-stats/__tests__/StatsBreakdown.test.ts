@@ -19,14 +19,14 @@ const ALPHA = 'c:\\work\\alpha';
 const BETA = 'c:\\work\\beta';
 
 function agg(cost: number, input: number, over: Partial<UsageStatsAggregate> = {}): UsageStatsAggregate {
-  return { cost, input, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1, ...over };
+  return { cost, input, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1, ...over };
 }
 
 // Sonnet costs most but uses the fewest tokens, so cost and token order disagree.
 function report(): UsageStatsReport {
   return {
     range: { startMs: 0, endMs: 1 },
-    totals: { cost: 10, input: 1_000, output: 0, cacheRead: 3_000, cacheWrite: 0, unpricedTokens: 500, netCacheSavings: 0, requests: 6, sessions: 2, activeDays: 1 },
+    totals: { cost: 10, input: 1_000, output: 0, imageOutput: 0, cacheRead: 3_000, cacheWrite: 0, unpricedTokens: 500, netCacheSavings: 0, requests: 6, sessions: 2, activeDays: 1 },
     previousTotals: null,
     filterOptions: {
       models: [],
@@ -198,6 +198,31 @@ describe('StatsBreakdown', () => {
     expect(source.find('[data-row="source:subagent:Explore"]').exists()).toBe(false);
     // Expanding sends no request.
     expect(posted).toHaveLength(0);
+  });
+
+  it('lists an extension\'s usage under its own source with each kind as written, and never translates a kind', async () => {
+    const bySource = [
+      ...report().bySource!,
+      { source: 'extensionUsage' as const, detail: 'my_ext', ...agg(1, 30) },
+      { source: 'extensionUsage' as const, detail: 'sources.main', ...agg(0.5, 20) },
+    ];
+    const wrapper = mount(StatsBreakdown, { props: { report: { ...report(), bySource }, metric: 'cost' }, global: { plugins: [i18n] } });
+    const source = section(wrapper, 'source');
+    expect(source.get('[data-row="source:extensionUsage"]').text()).toContain('Extension usage');
+    await source.get('[data-row="source:extensionUsage"] [data-expand]').trigger('click');
+    expect(source.get('[data-row="source:extensionUsage:my_ext"]').text()).toContain('my_ext');
+    expect(source.get('[data-row="source:extensionUsage:sources.main"]').text()).toContain('sources.main');
+    expect(source.get('[data-row="source:extensionUsage:my_ext"]').text()).not.toContain('Main chat');
+  });
+
+  it('adds the image output tokens to the tokens title of a row and a source detail that has them', async () => {
+    const bySource = [...report().bySource!, { source: 'extensionUsage' as const, detail: 'my_ext', ...agg(1, 30, { output: 1_300, imageOutput: 1_290 }) }];
+    const wrapper = mount(StatsBreakdown, { props: { report: { ...report(), bySource }, metric: 'cost' }, global: { plugins: [i18n] } });
+    const source = section(wrapper, 'source');
+    expect(source.get('[data-row="source:extensionUsage"] [data-tokens]').attributes('title')).toBe('1,330\nOutput 1,300, of which image output: 1,290');
+    expect(source.get('[data-row="source:main"] [data-tokens]').attributes('title')).toBe('3,400');
+    await source.get('[data-row="source:extensionUsage"] [data-expand]').trigger('click');
+    expect(source.get('[data-row="source:extensionUsage:my_ext"] [data-tokens]').attributes('title')).toContain('of which image output: 1,290');
   });
 
   it('labels a background sub-call with no recorded purpose instead of showing the raw sentinel', async () => {

@@ -19,27 +19,37 @@ import { isOfferedImageModel } from '../image-tool-specs';
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).toString('base64');
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]).toString('base64');
 
-function imageModel(id: string, cost: { input: number; output: number; cacheRead?: number; cacheWrite?: number }): ImageModel<ImageApi> {
+type Cost = { input: number; output: number; cacheRead?: number; cacheWrite?: number; imageOutput?: number; perImage?: unknown };
+
+function imageModel(id: string, cost: Cost, provider = 'openrouter', api = 'openrouter-images'): ImageModel<ImageApi> {
   return {
-    id, name: id, provider: 'openrouter', api: 'openrouter-images', type: 'image', output: ['image'],
+    id, name: id, provider, api, type: 'image', output: ['image'],
     cost: { cacheRead: 0, cacheWrite: 0, ...cost },
   } as unknown as ImageModel<ImageApi>;
 }
 
-/** pi's catalog prices this model's output at the text rate, about a twelfth of what OpenRouter bills an image. */
-const MODEL = imageModel('google/gemini-image', { input: 0.3, output: 2.5 });
-/** OpenRouter's "variable price" sentinel, as pi's catalog carries it for `openrouter/auto`. */
+/** pi prices this model from its catalog, image tokens at `imageOutput` and the rest of the output at `output`; the call records what OpenRouter billed. */
+const MODEL = imageModel('google/gemini-image', { input: 0.3, output: 2.5, imageOutput: 30 });
+/** A negative price: a models.json entry, or OpenRouter's -1 router price before pi maps it to 0 (`openRouterCost`). */
 const AUTO = imageModel('openrouter/auto', { input: -1_000_000, output: -1_000_000 });
-/** Priced per image by OpenRouter, so pi's token price is zero and the spend would read as $0. */
-const PER_IMAGE = imageModel('black-forest-labs/flux', { input: 0, output: 0 });
+/** No token price at all, so a spend pi estimated would read as $0. */
+const UNPRICED = imageModel('black-forest-labs/flux', { input: 0, output: 0 });
 /** Prompt tokens priced, the image itself not: the recorded spend would leave the image out. */
 const PROMPT_ONLY = imageModel('microsoft/mai-image-2.5', { input: 5, output: 0 });
-const CATALOG = [MODEL, AUTO, PER_IMAGE, PROMPT_ONLY];
+/** Billed per image by OpenRouter, priced in pi's catalog at its image token rate alone. */
+const IMAGE_TOKENS_ONLY = imageModel('black-forest-labs/flux-3-image', { input: 0, output: 0, imageOutput: 9.82 });
+/** A negative or non-finite image price, which pi would turn into a negative or NaN cost. */
+const NEGATIVE_IMAGE = imageModel('x/negative-image', { input: 0.3, output: 2.5, imageOutput: -1 });
+const NAN_IMAGE = imageModel('x/nan-image', { input: 0.3, output: 2.5, imageOutput: Number.NaN });
+const CATALOG = [MODEL, AUTO, UNPRICED, PROMPT_ONLY, IMAGE_TOKENS_ONLY, NEGATIVE_IMAGE, NAN_IMAGE];
+/** Radius's FLUX, as its `/v1/config` lists it: no output token price, an image token price and a `perImage` table pi-ai 1.8.0 does not read. */
+const RADIUS_FLUX = imageModel('flux-3-image', { input: 0, output: 0, imageOutput: 9.82, perImage: { default: 0.048, bySize: { '1k': 0.048, '2k': 0.1, '4k': 0.607 } } }, 'radius', 'pi-image');
+const RADIUS_CATALOG = [RADIUS_FLUX];
 
 /** pi's `usage` for one image: tokens priced from MODEL's catalog entry (parseUsage in openrouter-images.js). */
 const USAGE: Usage = {
   input: 12, output: 1290, cacheRead: 0, cacheWrite: 0, totalTokens: 1302,
-  cost: { input: 0.0000036, output: 0.003225, cacheRead: 0, cacheWrite: 0, total: 0.0032286 },
+  cost: { input: 0.0000036, output: 0.003225, cacheRead: 0, cacheWrite: 0, total: 0.0032286, totalFromProvider: false },
 };
 /** What OpenRouter billed for the same image, as `usage.cost` on the response body. */
 const BILLED = 0.0387;
@@ -53,29 +63,31 @@ function images(overrides: Partial<AssistantImages> = {}): AssistantImages {
 
 type GenerateOptions = Parameters<ImageRuntime['generateImages']>[2];
 
-/** A pi model runtime that never reaches OpenRouter: one known model, a configurable credential and reply. */
-function fakeRuntime(reply: (options: GenerateOptions) => Promise<AssistantImages>, { auth = true } = {}): ImageRuntime & { generateImages: ReturnType<typeof vi.fn> } {
+/** A pi model runtime that never reaches a provider: the catalogs above, the providers holding a credential, and a reply. */
+function fakeRuntime(reply: (options: GenerateOptions) => Promise<AssistantImages>, { auth = true, credentials = auth ? ['openrouter'] : [] }: { auth?: boolean; credentials?: readonly string[] } = {}): ImageRuntime & { generateImages: ReturnType<typeof vi.fn> } {
+  const catalog = (provider?: string) => (provider === 'openrouter' ? CATALOG : provider === 'radius' ? RADIUS_CATALOG : []);
   return {
-    getModelOfType: (_type, provider, id) => (provider === 'openrouter' ? CATALOG.find((model) => model.id === id) : undefined),
-    getModelsOfType: () => CATALOG,
-    hasConfiguredAuth: (provider) => auth && provider === 'openrouter',
+    getModelOfType: (_type, provider, id) => catalog(provider).find((model) => model.id === id),
+    getModelsOfType: (_type, provider) => catalog(provider),
+    hasConfiguredAuth: (provider) => credentials.includes(provider),
     generateImages: vi.fn((_model: unknown, _context: unknown, options: GenerateOptions) => reply(options)),
   };
 }
 
 /**
- * pi's openrouter-images.js: the OpenAI client sends the request through `options.fetch` with the
- * caller's signal, parses the body, and returns `usage` priced from the catalog. An abort rejects the
- * request, which pi reports as `stopReason: 'aborted'` with no usage.
+ * pi's OpenRouter image APIs (`json-request.js` `postJsonRequest`) on an unrouted runtime: `routeRequests` hands pi the
+ * global fetch wrapped by `wrapFetch`, which the request goes through with the caller's signal, to `/chat/completions`
+ * (`openrouter-chat-images`) or `/images` (`openrouter-images`); pi parses the body and returns `usage` priced from the
+ * catalog. An abort rejects the request, which pi reports as `stopReason: 'aborted'` with no usage.
  */
-function throughPi(body: unknown, reply: AssistantImages = images()): (options: GenerateOptions) => Promise<AssistantImages> {
+function throughPi(body: unknown, reply: AssistantImages = images(), url = 'https://openrouter.ai/api/v1/chat/completions'): (options: GenerateOptions) => Promise<AssistantImages> {
   vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
     init?.signal?.throwIfAborted();
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   }));
   return async (options) => {
     try {
-      const response = await options!.fetch!('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', ...(options?.signal ? { signal: options.signal } : {}) });
+      const response = await options!.wrapFetch!(globalThis.fetch)(url, { method: 'POST', ...(options?.signal ? { signal: options.signal } : {}) });
       await response.json();
       return reply;
     } catch {
@@ -87,6 +99,8 @@ function throughPi(body: unknown, reply: AssistantImages = images()): (options: 
 }
 
 const openRouterBody = (usage: Record<string, unknown>) => ({ id: 'gen-1', choices: [{ message: { content: '', images: [] } }], usage });
+/** OpenRouter's `POST /images` answer, which carries `usage` beside `data` rather than `choices`. */
+const openRouterImagesBody = (usage: Record<string, unknown>) => ({ data: [{ b64_json: PNG, media_type: 'image/png' }], usage });
 
 const pi = { defineTool: (tool: unknown) => tool } as unknown as PiCodingAgentModule;
 
@@ -105,9 +119,10 @@ afterEach(async () => {
   await fs.promises.rm(cwd, { recursive: true, force: true });
 });
 
-async function run(runtime: ImageRuntime, file_path: string, signal?: AbortSignal, prompt = 'a red fox', modelId = MODEL.id): Promise<Result> {
+async function run(runtime: ImageRuntime, file_path: string, signal?: AbortSignal, prompt = 'a red fox', modelId = `openrouter/${MODEL.id}`, extra: Record<string, unknown> = {}, sessionId?: string): Promise<Result> {
   const tool = createGenerateImageTool({ pi, cwd, getRuntime: () => runtime, getModelId: () => modelId });
-  return (await tool.execute('tc-1', { prompt, file_path }, signal, undefined, undefined as never)) as unknown as Result;
+  const ctx = sessionId === undefined ? undefined : { sessionManager: { getSessionId: () => sessionId } };
+  return (await tool.execute('tc-1', { prompt, file_path, ...extra }, signal, undefined, ctx as never)) as unknown as Result;
 }
 
 const text = (result: Result): string => result.content.find((block) => block.type === 'text')?.text ?? '';
@@ -134,7 +149,7 @@ describe('GenerateImage — tool body', () => {
     expect(result.details).toEqual({ provider: 'openrouter', model: MODEL.id, filePath: target, mimeType: 'image/png', bytes: 12 });
     expect(result.content).toContainEqual({ type: 'image', mimeType: 'image/png', data: PNG });
     expect(runtime.generateImages).toHaveBeenCalledWith(
-      MODEL, { input: [{ type: 'text', text: 'a red fox' }] }, { fetch: expect.any(Function), timeoutMs: IMAGE_TIMEOUT_MS });
+      MODEL, { input: [{ type: 'text', text: 'a red fox' }] }, { wrapFetch: expect.any(Function), timeoutMs: IMAGE_TIMEOUT_MS, maxRetries: 0 });
   });
 
   it('records the cost OpenRouter billed on the same response, with no second request', async () => {
@@ -147,6 +162,89 @@ describe('GenerateImage — tool body', () => {
     expect(result.usage?.cost.output).toBeCloseTo(BILLED - USAGE.cost.input, 12);
     expect({ ...result.usage, cost: undefined }).toEqual({ ...USAGE, cost: undefined });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards aspect_ratio, size and the chat\'s session id to pi', async () => {
+    const runtime = fakeRuntime(async () => images());
+    const result = await run(runtime, 'fox.png', undefined, 'a red fox', `openrouter/${MODEL.id}`, { aspect_ratio: '16:9', size: '2K' }, 'chat-1');
+
+    expect(result.isError).toBeUndefined();
+    expect(runtime.generateImages).toHaveBeenCalledWith(
+      MODEL, { input: [{ type: 'text', text: 'a red fox' }] },
+      { wrapFetch: expect.any(Function), timeoutMs: IMAGE_TIMEOUT_MS, maxRetries: 0, aspectRatio: '16:9', size: '2K', sessionId: 'chat-1' });
+  });
+
+  it.each([
+    ['openrouter-chat-images', 'https://openrouter.ai/api/v1/chat/completions', openRouterBody],
+    ['openrouter-images', 'https://openrouter.ai/api/v1/images', openRouterImagesBody],
+  ])('reads the billed cost from the response body of %s', async (_api, url, body) => {
+    const runtime = fakeRuntime(throughPi(body({ prompt_tokens: 12, completion_tokens: 1290, cost: BILLED }), images(), url));
+    const result = await run(runtime, 'fox.png');
+
+    expect(result.usage?.cost.total).toBe(BILLED);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a total pi already took from the provider, which for a BYOK call adds the upstream cost usage.cost leaves out', async () => {
+    logSpy.mockClear();
+    const byok: Usage = { ...USAGE, cost: { ...USAGE.cost, total: 0.05, totalFromProvider: true } };
+    const runtime = fakeRuntime(throughPi(openRouterBody({ cost: 0.001, is_byok: true, cost_details: { upstream_inference_cost: 0.049 } }), images({ usage: byok })));
+    const result = await run(runtime, 'fox.png');
+
+    expect(result.usage).toEqual(byok);
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps pi\'s estimate of a BYOK response without usable cost_details, whose usage.cost is only OpenRouter\'s fee, and logs it', async () => {
+    logSpy.mockClear();
+    const runtime = fakeRuntime(throughPi(openRouterBody({ prompt_tokens: 12, completion_tokens: 1290, cost: 0.001, is_byok: true })));
+    const result = await run(runtime, 'fox.png');
+
+    expect(result.usage).toEqual(USAGE);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['an OpenRouter', `openrouter/${MODEL.id}`, ['openrouter']],
+    ['a Radius', 'radius/flux-3-image', ['radius']],
+  ])('asks pi for no automatic retry with %s model, since each attempt can bill an image', async (_label, modelId, credentials) => {
+    const runtime = fakeRuntime(async () => images(), { credentials });
+    await run(runtime, 'fox.png', undefined, 'a red fox', modelId);
+
+    expect(runtime.generateImages.mock.calls[0]?.[2]).toMatchObject({ maxRetries: 0 });
+  });
+
+  it('generates with a Radius model on Radius\'s credential, with the chat\'s session id, recording the cost Radius reported under Radius', async () => {
+    logSpy.mockClear();
+    const reported: Usage = { ...USAGE, cost: { input: 0, output: 0.1, cacheRead: 0, cacheWrite: 0, total: 0.1, totalFromProvider: true } };
+    const runtime = fakeRuntime(async () => images({ api: 'pi-image', provider: 'radius', model: RADIUS_FLUX.id, usage: reported }), { credentials: ['radius'] });
+    const result = await run(runtime, 'fox.png', undefined, 'a red fox', 'radius/flux-3-image', { size: '4K' }, 'chat-1');
+
+    expect(result.isError).toBeUndefined();
+    expect(runtime.generateImages).toHaveBeenCalledWith(RADIUS_FLUX, { input: [{ type: 'text', text: 'a red fox' }] }, { timeoutMs: IMAGE_TIMEOUT_MS, maxRetries: 0, size: '4K', sessionId: 'chat-1' });
+    expect(result.usage).toEqual(reported);
+    expect(result.details).toMatchObject({ provider: 'radius', model: 'flux-3-image' });
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it('records a Radius cost reported without the provider flag as is, and logs nothing', async () => {
+    logSpy.mockClear();
+    const reported: Usage = { ...USAGE, cost: { input: 0, output: 0.1, cacheRead: 0, cacheWrite: 0, total: 0.1 } };
+    const runtime = fakeRuntime(async () => images({ api: 'pi-image', provider: 'radius', model: RADIUS_FLUX.id, usage: reported }), { credentials: ['radius'] });
+    const result = await run(runtime, 'fox.png', undefined, 'a red fox', 'radius/flux-3-image');
+
+    expect(result.usage).toEqual(reported);
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps pi\'s estimate of a Radius response that reports no cost, and logs the model', async () => {
+    logSpy.mockClear();
+    const runtime = fakeRuntime(async () => images({ api: 'pi-image', provider: 'radius', model: RADIUS_FLUX.id }), { credentials: ['radius'] });
+    const result = await run(runtime, 'fox.png', undefined, 'a secret prompt', 'radius/flux-3-image');
+
+    expect(result.usage).toEqual(USAGE);
+    expect(JSON.stringify(logSpy.mock.calls)).toContain('flux-3-image');
+    expect(JSON.stringify(logSpy.mock.calls)).not.toContain('a secret prompt');
   });
 
   it.each([
@@ -293,9 +391,15 @@ describe('GenerateImage — tool body', () => {
     expect(fs.readdirSync(cwd)).toEqual([]);
   });
 
-  it.each([['a variable-price model', AUTO.id], ['a per-image-priced model', PER_IMAGE.id], ['a model that prices only the prompt', PROMPT_ONLY.id]])('never calls the provider with %s', async (_label, modelId) => {
+  it.each([
+    ['a negative token price', AUTO.id],
+    ['a model with no token price', UNPRICED.id],
+    ['a model that prices only the prompt', PROMPT_ONLY.id],
+    ['a negative image price', NEGATIVE_IMAGE.id],
+    ['a non-finite image price', NAN_IMAGE.id],
+  ])('never calls the provider with %s', async (_label, modelId) => {
     const runtime = fakeRuntime(async () => images());
-    const result = await run(runtime, 'fox.png', undefined, 'a red fox', modelId);
+    const result = await run(runtime, 'fox.png', undefined, 'a red fox', `openrouter/${modelId}`);
     expect(result.isError).toBe(true);
     expect(runtime.generateImages).not.toHaveBeenCalled();
   });
@@ -413,16 +517,32 @@ describe('imageAvailability — eligibility', () => {
 
   it('is unavailable without a model, with a model pi does not know, or without an OpenRouter credential', () => {
     expect(imageAvailability('', runtime(true))).toEqual({ available: false, reason: 'noModel' });
-    expect(imageAvailability('nope/unknown', runtime(true))).toEqual({ available: false, reason: 'unknownModel' });
-    expect(imageAvailability(MODEL.id, null)).toEqual({ available: false, reason: 'unknownModel' });
-    expect(imageAvailability(MODEL.id, runtime(false))).toEqual({ available: false, reason: 'noOpenRouterKey' });
+    expect(imageAvailability('openrouter/nope/unknown', runtime(true))).toEqual({ available: false, reason: 'unknownModel' });
+    expect(imageAvailability(`openrouter/${MODEL.id}`, null)).toEqual({ available: false, reason: 'unknownModel' });
+    expect(imageAvailability(`openrouter/${MODEL.id}`, runtime(false))).toEqual({ available: false, reason: 'noOpenRouterKey' });
   });
 
-  it('treats a model without a positive output price as not offered: the variable-price sentinel, per-image pricing, prompt-only pricing', () => {
-    expect(imageAvailability(AUTO.id, runtime(true))).toEqual({ available: false, reason: 'unknownModel' });
-    expect(imageAvailability(PER_IMAGE.id, runtime(true))).toEqual({ available: false, reason: 'unknownModel' });
-    expect(imageAvailability(PROMPT_ONLY.id, runtime(true))).toEqual({ available: false, reason: 'unknownModel' });
-    expect(CATALOG.filter(isOfferedImageModel)).toEqual([MODEL]);
+  it('checks the credential of the model\'s own provider: a Radius model needs a Radius key or sign-in, an OpenRouter one OpenRouter\'s', () => {
+    const only = (credentials: readonly string[]): ImageRuntime => fakeRuntime(async () => images(), { credentials });
+    expect(imageAvailability('radius/flux-3-image', only(['openrouter']))).toEqual({ available: false, reason: 'noRadiusCredential' });
+    expect(imageAvailability('radius/flux-3-image', only(['radius']))).toEqual({ available: true });
+    expect(imageAvailability(`openrouter/${MODEL.id}`, only(['radius']))).toEqual({ available: false, reason: 'noOpenRouterKey' });
+    expect(imageAvailability('radius/google/gemini-image', only(['openrouter', 'radius']))).toEqual({ available: false, reason: 'unknownModel' });
+  });
+
+  it('keeps a bare OpenRouter id an unmigrated setting holds working', () => {
+    expect(imageAvailability(MODEL.id, runtime(true))).toEqual({ available: true });
+  });
+
+  it('offers a model only with every price, the image price included, finite and non-negative, and a positive output or image price', () => {
+    for (const model of [AUTO, UNPRICED, PROMPT_ONLY, NEGATIVE_IMAGE, NAN_IMAGE]) {
+      expect(imageAvailability(`openrouter/${model.id}`, runtime(true)), model.id).toEqual({ available: false, reason: 'unknownModel' });
+    }
+    expect(CATALOG.filter(isOfferedImageModel)).toEqual([MODEL, IMAGE_TOKENS_ONLY]);
+  });
+
+  it('offers a Radius model whose config also carries a perImage table, since Radius reports the billed cost (docs/invariants.md "Usage accounting")', () => {
+    expect(isOfferedImageModel(RADIUS_FLUX)).toBe(true);
   });
 
   it('checks every price tier: a tiered model is offered only when each tier is priced too', () => {
@@ -434,6 +554,6 @@ describe('imageAvailability — eligibility', () => {
   });
 
   it('is available once the model resolves and the credential exists', () => {
-    expect(imageAvailability(MODEL.id, runtime(true))).toEqual({ available: true });
+    expect(imageAvailability(`openrouter/${MODEL.id}`, runtime(true))).toEqual({ available: true });
   });
 });

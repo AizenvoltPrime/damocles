@@ -87,7 +87,7 @@ describe('the first account state of a chat that has not started, on this comput
     const session = Object.create(PiSession.prototype) as PiSession;
     Object.assign(session, {
       _disposed: false,
-      modelValue: 'gpt-6-astra',
+      modelValue: 'gpt-6.2-astra',
       supportedModelsCache: piSupportedModels(),
       options: { platform, getPreferOpenAIApiKey: () => true },
       emit: (message: ExtensionToWebviewMessage) => void posted.push(message),
@@ -96,6 +96,6 @@ describe('the first account state of a chat that has not started, on this comput
     session.publishAccountInfo();
 
     await vi.waitFor(() => expect(posted.map((message) => message.type)).toEqual(['accountInfo', 'availableModels']));
-    expect(posted[0]).toMatchObject({ type: 'accountInfo', data: { model: 'gpt-6-astra', dollarBilled: true } });
+    expect(posted[0]).toMatchObject({ type: 'accountInfo', data: { model: 'gpt-6.2-astra', dollarBilled: true } });
   });
 });

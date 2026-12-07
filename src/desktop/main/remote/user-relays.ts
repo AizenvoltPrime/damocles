@@ -120,7 +120,7 @@ export function brokerAnswerOf(raw: unknown, withEnv = false): BrokerAnswer {
   }
 }
 
-/** The non-secret snapshot a daemon gets: per provider its type, OAuth expiry, whether pi holds a key, whether a key is saved, whether the applied key bills flat, whether an OAuth sign-in bills the allowance and the models it lists, whether the saved key is preferred over a sign-in, nothing else. */
+/** The non-secret snapshot a daemon gets: per provider its type, OAuth expiry, whether pi holds a key, whether a key is saved, whether the applied key bills flat, whether the provider bills the sign-in by tokens, whether an OAuth sign-in bills the allowance and the models it lists, whether the saved key is preferred over a sign-in, nothing else. */
 export function clientAuthOf(raw: HeldAuth): HeldAuth {
   const providers: Record<string, HeldAuthEntry> = {};
   for (const [provider, entry] of Object.entries(raw.providers)) {
@@ -132,6 +132,7 @@ export function clientAuthOf(raw: HeldAuth): HeldAuth {
       hasKey: entry.hasKey === true,
       ...(typeof entry.keySaved === 'boolean' ? { keySaved: entry.keySaved } : {}),
       flatFee: entry.flatFee === true,
+      ...(entry.tokenBilled === true ? { tokenBilled: true } : {}),
       ...(entry.type === 'oauth' && entry.allowance === true ? { allowance: true } : {}),
       ...(plan ? { availableModelIds: plan } : {}),
       ...(entry.preferApiKey === true ? { preferApiKey: true } : {}),

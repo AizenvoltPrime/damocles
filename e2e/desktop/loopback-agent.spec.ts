@@ -938,7 +938,7 @@ test('a loopback chat\'s sign-in opens the settings overlay on the User tab, ser
       await options.filter({ hasText: model }).click();
       await expect(menu).toBeHidden();
     };
-    await pick('GPT-6 Astra');
+    await pick('GPT-6.2 Astra');
     await expect.poll(async () => (await hostMessages(tab, 'openaiAuthRequired')).length, { timeout: 30_000 }).toBeGreaterThan(0);
     const overlay = await readyOverlay(app);
     await expect(overlay.getByTestId('settings-modal')).toBeVisible({ timeout: 30_000 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // The REAL pi bash definition and shell lookup, so the environment asserted below is the one pi's spawn context builds.
-import { createBashToolDefinition, getShellConfig } from '@earendil-works/pi-coding-agent';
+import { createBashToolDefinition, getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { PiCodingAgentModule } from '../../pi-loader';
 import { processLauncher, type LaunchedProcess } from '../../../process-launcher';
@@ -8,7 +8,7 @@ import type { SpawnSpec } from '../../../process-launcher/protocol';
 import { createBashTool } from '../bash-tool';
 import { currentShellLease, withShellCredentials, type ShellCredentialLease } from '../shell-credentials';
 
-const pi = { createBashToolDefinition, getShellConfig } as unknown as PiCodingAgentModule;
+const pi = { createBashToolDefinition, getShellConfig, SHELL_COMMAND_ENV_VAR } as unknown as PiCodingAgentModule;
 const CWD = process.cwd();
 const ctx = undefined as never;
 

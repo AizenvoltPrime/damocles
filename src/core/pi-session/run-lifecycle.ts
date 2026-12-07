@@ -17,6 +17,8 @@ export interface RunLifecycle {
   readonly mayQueue: boolean;
   /** pi has a run, its settle or a compaction under way, so nothing may rebuild the session's runtime. */
   readonly busy: boolean;
+  /** The agent's open run was aborted; its signal stays aborted until that run ends (`agent.js:217-219` in pi-agent-core 1.8.0). */
+  readonly runAborted: boolean;
   /** Calls `listener` after each lifecycle event moved the phase. */
   onChange(listener: (event: AgentSessionEvent) => void): () => void;
   /** While `settling`, resolves at that run's `agent_settled`, as `signal` aborts or as the lifecycle is disposed; null otherwise. */
@@ -60,7 +62,7 @@ function until(wait: Promise<unknown>, signals: readonly (AbortSignal | undefine
 export function trackRunLifecycle(session: AgentSession): RunLifecycle {
   if (bound.has(session)) throw new Error('This pi session already has a run lifecycle.');
   let stored: WindDownPhase = 'start';
-  // pi resolves an idle wait made while a run is open only after that run's settle ran the actions it deferred (agent-session.js:750-761).
+  // pi resolves an idle wait made while a run is open only after that run's settle ran the actions it deferred (agent-session.js:767-778).
   let idleAfterSettle: Promise<void> | null = null;
   const listeners = new Set<(event: AgentSessionEvent) => void>();
   const disposed = new AbortController();
@@ -103,12 +105,12 @@ export function trackRunLifecycle(session: AgentSession): RunLifecycle {
       resolve();
     });
   });
-  // pi turns `isStreaming` false as it starts the `agent_settled` handlers and publishes `agent_settled` after them (agent-session.js:740-745).
+  // pi turns `isStreaming` false as it starts the `agent_settled` handlers and publishes `agent_settled` after them (agent-session.js:757-762).
   const settlingNow = (): boolean => stored !== 'start' && !session.isStreaming;
   const lifecycle: RunLifecycle = {
     session,
     get phase() {
-      // The `agent_start` handlers run inside the agent loop, before pi publishes the event (agent-session.js:958-960), and the loop runs only inside `_startRun`.
+      // The `agent_start` handlers run inside the agent loop, before pi publishes the event (agent-session.js:975-977), and the loop runs only inside `_startRun`.
       return stored === 'start' && session.isStreaming && session.agent.state.isStreaming ? 'run' : stored;
     },
     get streaming() {
@@ -123,6 +125,9 @@ export function trackRunLifecycle(session: AgentSession): RunLifecycle {
     get busy() {
       return session.isStreaming || settlingNow() || session.isCompacting;
     },
+    get runAborted() {
+      return session.agent.signal?.aborted === true;
+    },
     onChange,
     untilSettled: (signal) => {
       if (!settlingNow() || signal?.aborted || disposed.signal.aborted) return null;
@@ -136,7 +141,7 @@ export function trackRunLifecycle(session: AgentSession): RunLifecycle {
       if ((!session.isStreaming && stored === 'start') || signal?.aborted || disposed.signal.aborted) return null;
       return (async () => {
         while (!signal?.aborted && !disposed.signal.aborted) {
-          // pi's own idle wait covers a run's preparation, whose failure publishes no `agent_settled` (agent-session.js:1494-1499).
+          // pi's own idle wait covers a run's preparation, whose failure publishes no `agent_settled` (agent-session.js:1516-1521).
           if (session.isStreaming) await until(session.waitForIdle(), [signal, disposed.signal]);
           else if (stored !== 'start') await until(idleAfterSettle ?? nextSettled(), [signal, disposed.signal]);
           else return;

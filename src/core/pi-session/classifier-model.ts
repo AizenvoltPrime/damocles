@@ -1,52 +1,60 @@
-import type { ClassifierCredential, ClassifierProvider, MemoryJudge, MemoryJudgeUnavailable } from '../../shared/types/settings';
+import type { ClassifierCredential, ClassifierModelInfo, ClassifierModelRef, ClassifierProvider, MemoryJudge, MemoryJudgeUnavailable } from '../../shared/types/settings';
+import { CLASSIFIER_PROVIDERS } from '../../shared/memory-judge';
 import { openaiRequestCredentialIsKey, type OpenAIAuthStatus } from './openai-auth';
 import { httpStatusOf } from './http-status';
+import { nodeSupportsPi } from './pi-loader';
+import { log } from '../logger';
 
-/** A classifier model in pi's catalog, addressed as `getModelOfType('classifier', provider, id)`. */
-export interface ClassifierModelRef {
-  provider: ClassifierProvider;
-  id: string;
-}
+export type { ClassifierModelRef } from '../../shared/types/settings';
+export { CLASSIFIER_PROVIDERS } from '../../shared/memory-judge';
 
 export const JEV_VIA_TYPESAFE: ClassifierModelRef = { provider: 'typesafe', id: 'jev-latest' };
 export const JEV_VIA_OPENROUTER: ClassifierModelRef = { provider: 'openrouter', id: '~typesafe/jev-latest' };
 /** On OpenAI's Decisions API (pi-ai `openai-decisions`), which accepts only an API key. */
 export const GPT_6_LUNA_CLASSIFIER: ClassifierModelRef = { provider: 'openai', id: 'gpt-6-luna' };
-/** Through a GitHub Copilot sign-in (pi-ai providers/data/github-copilot.json, API `typesafe-system-one`). */
-export const DECISION_1_VIA_COPILOT: ClassifierModelRef = { provider: 'github-copilot', id: 'microsoft-decision-1' };
 
-/** The environment variables pi reads as each provider's key (pi-ai 1.5.2 `env-api-keys.js`). */
+/** The environment variables pi reads as each provider's key (pi-ai 1.8.0 `providers/<id>.js`). */
 export const CLASSIFIER_ENV_KEYS: Readonly<Record<ClassifierProvider, string>> = {
   typesafe: 'TYPESAFE_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
   openai: 'OPENAI_API_KEY',
   'github-copilot': 'COPILOT_GITHUB_TOKEN',
-};
-
-const CLASSIFIER_MODEL_BY_PROVIDER: Readonly<Record<ClassifierProvider, ClassifierModelRef>> = {
-  typesafe: JEV_VIA_TYPESAFE,
-  openrouter: JEV_VIA_OPENROUTER,
-  openai: GPT_6_LUNA_CLASSIFIER,
-  'github-copilot': DECISION_1_VIA_COPILOT,
+  opencode: 'OPENCODE_API_KEY',
+  'opencode-go': 'OPENCODE_API_KEY',
+  baseten: 'BASETEN_API_KEY',
+  radius: 'RADIUS_API_KEY',
 };
 
 /**
- * In Automatic's order, a prefix of `MEMORY_JUDGE_CLASSIFIERS`. Microsoft-Decision-1 is only ever chosen: GitHub does not
- * price it, so Automatic never spends a Copilot quota on it unasked.
+ * Automatic's classifiers, in its order. Every other classifier is only ever chosen: the contradiction thresholds were
+ * calibrated on Jev, and GitHub does not price its decision models, so Automatic never spends a Copilot quota unasked.
  */
 export const CLASSIFIER_MODELS: readonly ClassifierModelRef[] = [JEV_VIA_TYPESAFE, JEV_VIA_OPENROUTER, GPT_6_LUNA_CLASSIFIER];
-
-/** Every classifier provider, Automatic's first. */
-export const CLASSIFIER_PROVIDERS: readonly ClassifierProvider[] = [...CLASSIFIER_MODELS.map((ref) => ref.provider), DECISION_1_VIA_COPILOT.provider];
-
-export function classifierModelOf(provider: ClassifierProvider): ClassifierModelRef {
-  return CLASSIFIER_MODEL_BY_PROVIDER[provider];
-}
 
 /** The first classifier in preference order that is usable (credential, breaker and catalog model), else none. */
 export function pickClassifierModel(isUsable: (ref: ClassifierModelRef) => boolean): ClassifierModelRef | null {
   return CLASSIFIER_MODELS.find(isUsable) ?? null;
 }
+
+/** Each classifier provider's classifier models as `modelsOf` lists them, providers in `CLASSIFIER_PROVIDERS` order. */
+export function classifierModelsOf(modelsOf: (provider: ClassifierProvider) => readonly { id: string; name: string }[]): ClassifierModelInfo[] {
+  return CLASSIFIER_PROVIDERS.flatMap((provider) => modelsOf(provider).map(({ id, name }) => ({ provider, id, name })));
+}
+
+/** The classifier models pi ships in its catalog, for the Memory judge before the model runtime exists; none when pi cannot load. */
+export async function builtinClassifierModels(): Promise<ClassifierModelInfo[]> {
+  if (!nodeSupportsPi()) return [];
+  try {
+    const { getBuiltinClassifierModels } = await import('@earendil-works/pi-ai/providers/all');
+    return classifierModelsOf((provider) => getBuiltinClassifierModels(provider));
+  } catch (err) {
+    log('[PiLoader] pi-ai classifier catalog unavailable: %O', err);
+    return [];
+  }
+}
+
+/** The classifier providers pi-ai 1.8.0 signs in to beside taking a key (the `oauth` of `providers/openrouter.js` and `providers/radius.js`). */
+const KEY_OR_SIGN_IN_PROVIDERS: ReadonlySet<ClassifierProvider> = new Set(['openrouter', 'radius']);
 
 /**
  * Whether `provider`'s credential can serve a classifier. `configured` is pi's `hasConfiguredAuth` (or its
@@ -58,7 +66,7 @@ export function classifierCredential(
   openai: { status: Pick<OpenAIAuthStatus, 'apiKey' | 'chatgpt'>; preferApiKey: boolean },
 ): ClassifierCredential {
   if (provider === 'github-copilot') return configured(provider) ? 'ok' : 'signed-out';
-  if (provider !== 'openai') return configured(provider) ? 'ok' : 'no-key';
+  if (provider !== 'openai') return configured(provider) ? 'ok' : KEY_OR_SIGN_IN_PROVIDERS.has(provider) ? 'no-key-or-sign-in' : 'no-key';
   if (openaiRequestCredentialIsKey(openai.status, openai.preferApiKey, configured('openai'))) return 'ok';
   return openai.status.chatgpt ? 'chatgpt-active' : 'no-key';
 }
@@ -81,7 +89,7 @@ export function memoryJudgeOf(
   forced?: { choice: string; reason: MemoryJudgeUnavailable },
 ): MemoryJudge {
   const extra = rejected.length > 0 ? { rejected } : {};
-  if (classifier) return { kind: 'classifier', via: classifier.provider, ...extra };
+  if (classifier) return { kind: 'classifier', via: classifier.provider, id: classifier.id, ...extra };
   if (judgeModel) return { kind: 'model', model: `${judgeModel.provider}/${judgeModel.id}`, ...extra };
   return { kind: 'none', ...(forced ? { forced } : {}), ...extra };
 }

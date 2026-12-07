@@ -7,7 +7,7 @@ export const ARRIVAL_MS = 600;
 // A text block is the committed form of a streaming-text row, which already entered.
 const ARRIVING_TYPES: ReadonlySet<VirtualItem['type']> = new Set([
   'user-message', 'tool-call', 'thinking-block', 'streaming-text', 'error-message', 'refusal-message',
-  'background-label', 'compact-marker', 'cache-miss-notice', 'compaction-aborted-notice', 'thinking-dropped-notice',
+  'background-label', 'compact-marker', 'cache-miss-notice', 'compaction-aborted-notice', 'thinking-dropped-notice', 'cache-warming-notice',
   'design-result', 'design-brief', 'artifact-check', 'artifact-access',
 ]);
 

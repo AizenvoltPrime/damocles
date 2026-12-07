@@ -1155,7 +1155,7 @@ describe('panel activity, from the same publisher', () => {
     expect(turnOutcomeOfError(verbatim('429 {"type":"rate_limit_error"}'))).toEqual({ kind: 'rateLimit' });
     expect(turnOutcomeOfError(verbatim('Too Many Requests'))).toEqual({ kind: 'rateLimit' });
     expect(turnOutcomeOfError(verbatim('subscription_sharing_usage_limit_exceeded'))).toEqual({ kind: 'rateLimit' });
-    // pi 1.5.2 appends its workspace hint to a ChatGPT Business per-user limit and does not retry it (pi-ai api/openai-responses.js:183-184, utils/retry.js:24).
+    // pi 1.8.0 appends its workspace hint to a ChatGPT Business per-user limit and does not retry it (pi-ai api/openai-responses.js:184-185, utils/retry.js:24).
     expect(turnOutcomeOfError(verbatim(
       'OpenAI API error: subscription_sharing_workplace_individual_usage_limit_exceeded\n' +
         "You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.",

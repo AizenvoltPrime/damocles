@@ -13,7 +13,7 @@ import { i18n } from '@/i18n';
 
 const mounted: VueWrapper[] = [];
 
-function prompt(props: { filePath?: string; prompt: string; imageModel?: string }): VueWrapper {
+function prompt(props: { filePath?: string; prompt: string; imageModel?: string; toolInput?: Record<string, unknown> }): VueWrapper {
   const wrapper = mount(PermissionPrompt, {
     props: { visible: true, toolUseId: 'g-1', toolName: TOOL_GENERATE_IMAGE, ...props },
     global: { plugins: [i18n, createPinia()], stubs: { PermissionDestinationPicker: true } },
@@ -38,21 +38,32 @@ describe('PermissionPrompt for GenerateImage', () => {
     expect(wrapper.findComponent({ name: 'DiffView' }).exists()).toBe(false);
   });
 
-  it('says an image for a theme writes no file, with no path, and still shows the prompt and the model it is billed to', () => {
-    const wrapper = prompt({ prompt: 'Warm dunes\n\nAspect ratio 16:9 (width:height).', imageModel: 'openai/gpt-image-1' });
+  it('says an image for a theme writes no file, with no path, and still shows the prompt, its aspect ratio and the model it is billed to', () => {
+    const wrapper = prompt({ prompt: 'Warm dunes', imageModel: 'openrouter/openai/gpt-image-1', toolInput: { prompt: 'Warm dunes', aspect_ratio: '16:9' } });
 
     expect(wrapper.find('[data-testid="image-permission-path"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="image-permission-theme"]').text()).toBe(i18n.global.t('permission.imageForTheme'));
     expect(wrapper.text()).toContain(i18n.global.t('permission.generateThemeImage'));
-    expect(wrapper.get('[data-testid="image-permission-prompt"]').text()).toBe('Warm dunes\n\nAspect ratio 16:9 (width:height).');
-    expect(wrapper.get('[data-testid="image-permission-model"]').text()).toContain('openai/gpt-image-1');
+    expect(wrapper.get('[data-testid="image-permission-prompt"]').text()).toBe('Warm dunes');
+    expect(wrapper.get('[data-testid="image-permission-aspect-ratio"]').text()).toBe(`${i18n.global.t('permission.imageAspectRatio')} 16:9`);
+    expect(wrapper.find('[data-testid="image-permission-size"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="image-permission-model"]').text()).toContain('openrouter/openai/gpt-image-1');
   });
 
-  it('names the model the call is billed for and says it is billed to the OpenRouter key', () => {
-    const wrapper = prompt({ filePath: 'a.png', prompt: 'p', imageModel: 'openai/gpt-image-1' });
+  it('names the model the call is billed for, the aspect ratio and size it asks for, and says who bills it', () => {
+    const wrapper = prompt({ filePath: 'a.png', prompt: 'p', imageModel: 'radius/flux-3-image', toolInput: { prompt: 'p', file_path: 'a.png', aspect_ratio: '21:9', size: '2K' } });
 
-    expect(wrapper.get('[data-testid="image-permission-model"]').text()).toBe(`${i18n.global.t('permission.imageModel')} openai/gpt-image-1`);
+    expect(wrapper.get('[data-testid="image-permission-model"]').text()).toBe(`${i18n.global.t('permission.imageModel')} radius/flux-3-image`);
+    expect(wrapper.get('[data-testid="image-permission-aspect-ratio"]').text()).toBe(`${i18n.global.t('permission.imageAspectRatio')} 21:9`);
+    expect(wrapper.get('[data-testid="image-permission-size"]').text()).toBe(`${i18n.global.t('permission.imageSize')} 2K`);
     expect(wrapper.get('[data-testid="image-permission-billing"]').text()).toBe(i18n.global.t('permission.imageBilled'));
+  });
+
+  it('shows no aspect ratio or size the call leaves to the model', () => {
+    const wrapper = prompt({ filePath: 'a.png', prompt: 'p', toolInput: { prompt: 'p', file_path: 'a.png' } });
+
+    expect(wrapper.find('[data-testid="image-permission-aspect-ratio"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="image-permission-size"]').exists()).toBe(false);
   });
 
   it('renders markup in the prompt as text, never as HTML', () => {

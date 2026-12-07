@@ -10,6 +10,7 @@ import type { AgentsLiveSnapshot } from '../subagents/agent-manager';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import type { ChatMessage, ToolCall } from '../../../shared/types/session';
 import type { ContentBlock } from '../../../shared/types/content';
+import { NOTICE_DEFAULTS } from '../../../shared/types/settings';
 import { i18n } from '@/i18n';
 import { createMessageDispatcher } from '@/composables/message-handler';
 import { runningToolName } from '@/lib/running-tool';
@@ -54,7 +55,7 @@ const FAILED_CALL_ENTRY = 'e-failed';
 
 // One turn: the prompt, an answer that calls a streaming shell tool and a read in parallel (the read ends first and fails, and
 // pi stores both results only once both ended), a failed call pi re-runs after a retry wait, then a second answer. pi ends the
-// failed call's run, starts the wait and only then takes the call out of model context (`_prepareRetry`, `agent-session.js:3103-3110`).
+// failed call's run, starts the wait and only then takes the call out of model context (`_prepareRetry`, `agent-session.js:3245-3253`).
 export const TURN: unknown[] = [
   { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } },
   { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } },
@@ -136,8 +137,7 @@ export function makeAdapter(out: ExtensionToWebviewMessage[] | ((message: Extens
     permissionMode: () => 'default',
     budgetLimit: () => null,
     sessionCost: () => 0,
-    showCacheMissNotices: () => false,
-    showThinkingDroppedNotices: () => true,
+    notices: () => NOTICE_DEFAULTS,
     onBudgetStop: () => undefined,
     onUserMessageDelivered: (text) => {
       const delivered = queued(text);
@@ -150,6 +150,7 @@ export function makeAdapter(out: ExtensionToWebviewMessage[] | ((message: Extens
       turn.running = state === 'running';
     },
     turnRunning: () => turn.running,
+    runAborted: () => false,
   });
 }
 
@@ -190,6 +191,7 @@ export function liveChatSession(post: (message: ExtensionToWebviewMessage) => vo
     storedSessionId: pi.sessionId,
     persistenceSessionId: pi.sessionId,
     fileCheckpoints: false,
+    notices: () => NOTICE_DEFAULTS,
     holdsSession: (id: string) => id === pi.sessionId,
     holdsLiveConversation: (id: string | undefined) => id === undefined || id === pi.sessionId,
     hasConversation: () => true,

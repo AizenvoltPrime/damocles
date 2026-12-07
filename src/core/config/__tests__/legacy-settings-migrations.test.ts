@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DEFAULT_MODELS, LEGACY_MODEL_MAP, migrateLegacyModelValue } from '../../../shared/types/constants';
-import { UNREAD_SETTINGS, migrateExploreSettings, migrateLegacyEffortSetting, migrateLegacyModelSetting, movePreferApiKeyFlagsToSettings, preferApiKeyMovedMarker, removeUnreadSettings, runLegacySettingsMigrations } from '../legacy-settings-migrations';
+import { imageModelRef } from '../../pi-session/tools/image-tool-specs';
+import { UNREAD_SETTINGS, migrateExploreSettings, migrateImageModelSetting, migrateLegacyEffortSetting, migrateLegacyModelSetting, migrateMemoryJudgeClassifier, migrateNoticeSettings, movePreferApiKeyFlagsToSettings, preferApiKeyMovedMarker, removeUnreadSettings, runLegacySettingsMigrations } from '../legacy-settings-migrations';
 import type { SettingsScope, SettingsStore } from '../../../platform/settings-store';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { installLogSink } from '../../logger';
@@ -66,15 +67,29 @@ function stub(seed: Seed): { settings: SettingsStore; updates: UpdateCall[] } {
 
 describe('migrateLegacyModelValue', () => {
   it('maps every legacy GPT id to its GPT-6 successor', () => {
-    expect(migrateLegacyModelValue('gpt-5.5')).toBe('gpt-6.1-sol');
-    expect(migrateLegacyModelValue('gpt-5.3-codex')).toBe('gpt-6.1-sol');
-    expect(migrateLegacyModelValue('gpt-5.4')).toBe('gpt-6.1-sol');
+    expect(migrateLegacyModelValue('gpt-5.5')).toBe('gpt-6.2-sol');
+    expect(migrateLegacyModelValue('gpt-5.3-codex')).toBe('gpt-6.2-sol');
+    expect(migrateLegacyModelValue('gpt-5.4')).toBe('gpt-6.2-sol');
     expect(migrateLegacyModelValue('gpt-5.4-mini')).toBe('gpt-6-luna');
     expect(migrateLegacyModelValue('gpt-5.2')).toBe('gpt-6-luna');
-    expect(migrateLegacyModelValue('gpt-5.6-sol')).toBe('gpt-6.1-sol');
+    expect(migrateLegacyModelValue('gpt-5.6-sol')).toBe('gpt-6.2-sol');
     expect(migrateLegacyModelValue('gpt-5.6-luna')).toBe('gpt-6-luna');
     expect(migrateLegacyModelValue('gpt-5.6-terra')).toBe('gpt-6.1-terra');
-    expect(migrateLegacyModelValue('gpt-6-sol')).toBe('gpt-6.1-sol');
+    expect(migrateLegacyModelValue('gpt-6-sol')).toBe('gpt-6.2-sol');
+    expect(migrateLegacyModelValue('gpt-6-astra')).toBe('gpt-6.2-astra');
+    expect(migrateLegacyModelValue('gpt-6.1-sol')).toBe('gpt-6.2-sol');
+  });
+
+  // Copilot entries are keyed by their own values, so retiring the direct ids leaves Copilot's GPT-6 models offered.
+  it('leaves the GitHub Copilot GPT-6 entries unmapped', () => {
+    expect(migrateLegacyModelValue('github-copilot/gpt-6-astra')).toBe('github-copilot/gpt-6-astra');
+    expect(migrateLegacyModelValue('github-copilot/gpt-6.1-sol')).toBe('github-copilot/gpt-6.1-sol');
+  });
+
+  it('maps no retired id to another retired id', () => {
+    for (const [retired, successor] of Object.entries(LEGACY_MODEL_MAP)) {
+      expect(Object.hasOwn(LEGACY_MODEL_MAP, successor), `${retired} -> ${successor}`).toBe(false);
+    }
   });
 
   // The map is resolved in one lookup, so a target that is itself retired would strand the user on it.
@@ -99,14 +114,14 @@ describe('migrateLegacyModelValue', () => {
     expect(migrateLegacyModelValue('step-3.7-flash')).toBe('step-5-preview');
   });
 
-  it('covers exactly the seventeen retired ids and nothing else', () => {
+  it('covers exactly the nineteen retired ids and nothing else', () => {
     expect(Object.keys(LEGACY_MODEL_MAP).sort()).toEqual(
-      ['claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001', 'claude-opus-4-8', 'claude-opus-5', 'claude-sonnet-5', 'deepseek-v4-flash', 'gpt-5.2', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-sol', 'step-3.7-flash'],
+      ['claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001', 'claude-opus-4-8', 'claude-opus-5', 'claude-sonnet-5', 'deepseek-v4-flash', 'gpt-5.2', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'step-3.7-flash'],
     );
   });
 
   it('is identity for non-legacy values (new ids, Anthropic, empty string)', () => {
-    expect(migrateLegacyModelValue('gpt-6.1-sol')).toBe('gpt-6.1-sol');
+    expect(migrateLegacyModelValue('gpt-6.2-sol')).toBe('gpt-6.2-sol');
     expect(migrateLegacyModelValue('gpt-6.1-terra')).toBe('gpt-6.1-terra');
     expect(migrateLegacyModelValue('gpt-6-luna')).toBe('gpt-6-luna');
     expect(migrateLegacyModelValue('claude-opus-5-5')).toBe('claude-opus-5-5');
@@ -123,10 +138,10 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
     await migrateLegacyModelSetting(settings);
 
     const modelUpdates = updates.filter((u) => u.key === 'model');
-    expect(modelUpdates).toEqual([{ key: 'model', value: 'gpt-6.1-sol', target: G }]);
+    expect(modelUpdates).toEqual([{ key: 'model', value: 'gpt-6.2-sol', target: G }]);
   });
 
-  it('rewrites stored Sonnet 5 and GPT-6 Sol selections, and their effort entries, to Sonnet 5.5 and GPT-6.1 Sol', async () => {
+  it('rewrites stored Sonnet 5 and GPT-6 Sol selections, and their effort entries, to Sonnet 5.5 and GPT-6.2 Sol', async () => {
     const { settings, updates } = stub({
       model: { global: 'claude-sonnet-5', workspace: 'gpt-6-sol' },
       team: { 'team.reviewerModel': { global: 'gpt-6-sol' } },
@@ -136,9 +151,25 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
 
     expect(updates).toEqual([
       { key: 'model', value: 'claude-sonnet-5-5', target: G },
-      { key: 'team.reviewerModel', value: 'gpt-6.1-sol', target: G },
-      { key: 'effortByModel', value: { 'claude-sonnet-5-5': 'ultracode', 'gpt-6.1-sol': 'max' }, target: G },
-      { key: 'model', value: 'gpt-6.1-sol', target: W },
+      { key: 'team.reviewerModel', value: 'gpt-6.2-sol', target: G },
+      { key: 'effortByModel', value: { 'claude-sonnet-5-5': 'ultracode', 'gpt-6.2-sol': 'max' }, target: G },
+      { key: 'model', value: 'gpt-6.2-sol', target: W },
+    ]);
+  });
+
+  it('rewrites stored GPT-6.1 Sol and GPT-6 Astra selections, and their effort entries, to GPT-6.2 Sol and GPT-6.2 Astra', async () => {
+    const { settings, updates } = stub({
+      model: { global: 'gpt-6.1-sol', workspace: 'gpt-6-astra' },
+      team: { 'team.leadModel': { global: 'gpt-6-astra' } },
+      effortByModel: { global: { 'gpt-6.1-sol': 'xhigh', 'gpt-6-astra': 'low' } },
+    });
+    await migrateLegacyModelSetting(settings);
+
+    expect(updates).toEqual([
+      { key: 'model', value: 'gpt-6.2-sol', target: G },
+      { key: 'team.leadModel', value: 'gpt-6.2-astra', target: G },
+      { key: 'effortByModel', value: { 'gpt-6.2-sol': 'xhigh', 'gpt-6.2-astra': 'low' }, target: G },
+      { key: 'model', value: 'gpt-6.2-astra', target: W },
     ]);
   });
 
@@ -148,7 +179,7 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
 
     const modelUpdates = updates.filter((u) => u.key === 'model');
     expect(modelUpdates).toEqual([
-      { key: 'model', value: 'gpt-6.1-sol', target: G },
+      { key: 'model', value: 'gpt-6.2-sol', target: G },
       { key: 'model', value: 'gpt-6-luna', target: W },
     ]);
   });
@@ -159,13 +190,13 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
     await migrateLegacyModelSetting(settings);
 
     expect(updates).toEqual([
-      { key: 'model', value: 'gpt-6.1-sol', target: 'local' },
-      { key: 'effortByModel', value: { 'gpt-6.1-sol': 'high' }, target: 'local' },
+      { key: 'model', value: 'gpt-6.2-sol', target: 'local' },
+      { key: 'effortByModel', value: { 'gpt-6.2-sol': 'high' }, target: 'local' },
     ]);
   });
 
   it('leaves an already-current (non-legacy) model value untouched — no writes at all', async () => {
-    const { settings, updates } = stub({ model: { global: 'gpt-6.1-sol' } });
+    const { settings, updates } = stub({ model: { global: 'gpt-6.2-sol' } });
     await migrateLegacyModelSetting(settings);
 
     expect(updates).toEqual([]);
@@ -194,7 +225,7 @@ describe('migrateLegacyModelSetting — damocles.team.*Model rewrite', () => {
 
     expect(updates).toEqual([
       { key: 'team.leadModel', value: 'claude-opus-5-5', target: G },
-      { key: 'team.reviewerModel', value: 'gpt-6.1-sol', target: W },
+      { key: 'team.reviewerModel', value: 'gpt-6.2-sol', target: W },
     ]);
   });
 
@@ -202,7 +233,7 @@ describe('migrateLegacyModelSetting — damocles.team.*Model rewrite', () => {
   it('leaves current, unset and unmapped team role models untouched', async () => {
     const { settings, updates } = stub({
       team: {
-        'team.leadModel': { global: 'gpt-6.1-sol' },
+        'team.leadModel': { global: 'gpt-6.2-sol' },
         'team.implementorModel': { global: '' },
         'team.reviewerModel': { global: 'qwen3-coder-next' },
       },
@@ -220,21 +251,21 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
   it('re-keys a legacy effort entry to the mapped id, preserving a supported effort level', async () => {
     // Non-legacy model value opens the scope gate without a model rewrite; 'high' is supported by sol.
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
+      model: { global: 'gpt-6.2-sol' },
       effortByModel: { global: { 'gpt-5.5': 'high' } },
     });
     await migrateLegacyModelSetting(settings);
 
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
     expect(effortUpdate?.target).toBe(G);
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'high' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'high' });
     // The legacy key must be gone.
     expect(effortUpdate?.value).not.toHaveProperty('gpt-5.5');
   });
 
   it("carries a 'none' effort to GPT-6 Luna, which offers it", async () => {
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
+      model: { global: 'gpt-6.2-sol' },
       effortByModel: { global: { 'gpt-5.2': 'none' } },
     });
     await migrateLegacyModelSetting(settings);
@@ -245,13 +276,13 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
 
   it("clamps an unsupported carried effort ('none') to the target model's lowest level ('low')", async () => {
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
+      model: { global: 'gpt-6.2-sol' },
       effortByModel: { global: { 'gpt-5.5': 'none' } }, // gpt-5.5 → sol; 'none' unsupported → 'low'
     });
     await migrateLegacyModelSetting(settings);
 
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'low' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'low' });
   });
 
   // GPT-6 Luna lists None first, and a clamp never lowers a carried level to None.
@@ -268,19 +299,19 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
 
   it('does NOT clobber an existing entry for the mapped id (drops the legacy key, keeps the current effort)', async () => {
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
-      // gpt-5.4 → gpt-6.1-sol, but gpt-6.1-sol already has an effort; the existing 'low' must survive, not become 'xhigh'.
-      effortByModel: { global: { 'gpt-5.4': 'xhigh', 'gpt-6.1-sol': 'low' } },
+      model: { global: 'gpt-6.2-sol' },
+      // gpt-5.4 → gpt-6.2-sol, but gpt-6.2-sol already has an effort; the existing 'low' must survive, not become 'xhigh'.
+      effortByModel: { global: { 'gpt-5.4': 'xhigh', 'gpt-6.2-sol': 'low' } },
     });
     await migrateLegacyModelSetting(settings);
 
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'low' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'low' });
     expect(effortUpdate?.value).not.toHaveProperty('gpt-5.4');
   });
 
   it('two legacy ids mapping to the same successor: first-wins deterministically (no last-wins clobber)', async () => {
-    // gpt-5.5 AND gpt-5.3-codex both → gpt-6.1-sol. The non-clobber check tests the in-progress
+    // gpt-5.5 AND gpt-5.3-codex both → gpt-6.2-sol. The non-clobber check tests the in-progress
     // nextMap, so the first-iterated legacy id (gpt-5.5, insertion order) wins and the second is
     // dropped without overwriting it. Regression for M1 (checking currentMap gave order-dependent
     // last-wins, since neither collides in the STORED map).
@@ -290,14 +321,14 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
     await migrateLegacyModelSetting(settings);
 
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'high' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'high' });
     expect(effortUpdate?.value).not.toHaveProperty('gpt-5.5');
     expect(effortUpdate?.value).not.toHaveProperty('gpt-5.3-codex');
   });
 
   it('preserves an unrelated (non-legacy) effort entry while re-keying a legacy sibling', async () => {
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
+      model: { global: 'gpt-6.2-sol' },
       effortByModel: { global: { 'gpt-5.4-mini': 'medium', 'claude-sonnet-5-5': 'xhigh' } },
     });
     await migrateLegacyModelSetting(settings);
@@ -320,7 +351,7 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
 
   it('does not write effortByModel when there is nothing legacy to re-key', async () => {
     const { settings, updates } = stub({
-      model: { global: 'gpt-6.1-sol' },
+      model: { global: 'gpt-6.2-sol' },
       effortByModel: { global: { 'gpt-6-luna': 'high', 'claude-sonnet-5-5': 'low' } },
     });
     await migrateLegacyModelSetting(settings);
@@ -339,7 +370,7 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
     expect(updates.filter((u) => u.key === 'model')).toEqual([]);
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
     expect(effortUpdate?.target).toBe(G);
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'high' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'high' });
   });
 
   it('re-keys effortByModel even when the scope model itself is a legacy id (both migrations run)', async () => {
@@ -350,10 +381,10 @@ describe('migrateLegacyModelSetting — effortByModel re-keying', () => {
     await migrateLegacyModelSetting(settings);
 
     expect(updates.filter((u) => u.key === 'model')).toEqual([
-      { key: 'model', value: 'gpt-6.1-sol', target: G },
+      { key: 'model', value: 'gpt-6.2-sol', target: G },
     ]);
     const effortUpdate = updates.find((u) => u.key === 'effortByModel');
-    expect(effortUpdate?.value).toEqual({ 'gpt-6.1-sol': 'low' });
+    expect(effortUpdate?.value).toEqual({ 'gpt-6.2-sol': 'low' });
   });
 });
 
@@ -422,13 +453,13 @@ describe('migrateLegacyModelSetting — DeepSeek effort-value migration (xhigh �
 
     const effortUpdates = updates.filter((u) => u.key === 'effortByModel');
     expect(effortUpdates).toHaveLength(1);
-    expect(effortUpdates[0]!.value).toEqual({ 'gpt-6.1-sol': 'high', 'deepseek-v4-pro': 'max' });
+    expect(effortUpdates[0]!.value).toEqual({ 'gpt-6.2-sol': 'high', 'deepseek-v4-pro': 'max' });
   });
 
   it('does not write when a scope has only a non-migrating DeepSeek entry alongside a legacy GPT key in another scope', async () => {
     const { settings, updates } = stub({
       effortByModel: {
-        global: { 'gpt-5.4': 'medium' }, // migrates → gpt-6.1-sol
+        global: { 'gpt-5.4': 'medium' }, // migrates → gpt-6.2-sol
         workspace: { 'deepseek-v4-pro': 'high' }, // supported, no change
       },
     });
@@ -436,7 +467,7 @@ describe('migrateLegacyModelSetting — DeepSeek effort-value migration (xhigh �
 
     const effortUpdates = updates.filter((u) => u.key === 'effortByModel');
     expect(effortUpdates).toEqual([
-      { key: 'effortByModel', value: { 'gpt-6.1-sol': 'medium' }, target: G },
+      { key: 'effortByModel', value: { 'gpt-6.2-sol': 'medium' }, target: G },
     ]);
   });
 });
@@ -537,7 +568,7 @@ describe('migrateLegacyModelSetting: Haiku 4.5 and Step 3.7 Flash successors', (
   });
 
   it('rewrites a retired id stored in damocles.memory.judge and leaves a classifier choice alone', async () => {
-    const { settings, updates } = stub({ team: { 'memory.judge': { global: 'claude-haiku-4-5-20251001', workspace: 'jev-typesafe' } } });
+    const { settings, updates } = stub({ team: { 'memory.judge': { global: 'claude-haiku-4-5-20251001', workspace: 'classifier:typesafe/jev-latest' } } });
     await migrateLegacyModelSetting(settings);
 
     expect(updates).toEqual([{ key: 'memory.judge', value: 'claude-haiku-5-5', target: G }]);
@@ -680,6 +711,47 @@ describe('migrateExploreSettings', () => {
   });
 });
 
+describe('migrateMemoryJudgeClassifier', () => {
+  it('rewrites each retired classifier value to its classifier:<provider>/<id> value at every scope, and keeps any other value', async () => {
+    const { settings } = createFakePlatform({
+      settings: {
+        user: { 'damocles.memory.judge': 'jev-openrouter' },
+        project: { 'damocles.memory.judge': 'decision-1-copilot' },
+        local: { 'damocles.memory.judge': 'claude-haiku-5-5' },
+      },
+    });
+    await migrateMemoryJudgeClassifier(settings);
+
+    expect(settings.inspect('damocles.memory.judge')).toStrictEqual({
+      userValue: 'classifier:openrouter/~typesafe/jev-latest',
+      projectValue: 'classifier:github-copilot/microsoft-decision-1',
+      localValue: 'claude-haiku-5-5',
+    });
+  });
+
+  it.each([
+    ['jev-typesafe', 'classifier:typesafe/jev-latest'],
+    ['jev-openrouter', 'classifier:openrouter/~typesafe/jev-latest'],
+    ['gpt-6-luna-classifier', 'classifier:openai/gpt-6-luna'],
+    ['decision-1-copilot', 'classifier:github-copilot/microsoft-decision-1'],
+  ])('migrates %s to %s, once', async (retired, current) => {
+    const { settings } = createFakePlatform({ settings: { user: { 'damocles.memory.judge': retired } } });
+    await migrateMemoryJudgeClassifier(settings);
+    const update = vi.spyOn(settings, 'update');
+    await migrateMemoryJudgeClassifier(settings);
+
+    expect(settings.inspect('damocles.memory.judge')).toStrictEqual({ userValue: current });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('runs at startup', async () => {
+    const { settings } = createFakePlatform({ settings: { user: { 'damocles.memory.judge': 'gpt-6-luna-classifier' } } });
+    await runLegacySettingsMigrations(settings, async () => true);
+
+    expect(settings.inspect('damocles.memory.judge')).toStrictEqual({ userValue: 'classifier:openai/gpt-6-luna' });
+  });
+});
+
 describe('removeUnreadSettings', () => {
   it('removes each stored unread setting at every scope that holds one, and keeps the rest of the file', async () => {
     const { settings } = createFakePlatform({
@@ -711,7 +783,7 @@ describe('migrateLegacyEffortSetting', () => {
   it('moves damocles.effort into effortByModel under the active model, per scope, and removes it', async () => {
     const { settings } = createFakePlatform({
       settings: {
-        user: { 'damocles.model': 'gpt-6.1-sol', 'damocles.effort': 'high', 'damocles.effortByModel': { 'gpt-6-luna': 'low' } },
+        user: { 'damocles.model': 'gpt-6.2-sol', 'damocles.effort': 'high', 'damocles.effortByModel': { 'gpt-6-luna': 'low' } },
         local: { 'damocles.effort': 'max' },
       },
     });
@@ -719,19 +791,121 @@ describe('migrateLegacyEffortSetting', () => {
 
     expect(settings.inspect('damocles.effort')).toStrictEqual({});
     expect(settings.inspect('damocles.effortByModel')).toStrictEqual({
-      userValue: { 'gpt-6-luna': 'low', 'gpt-6.1-sol': 'high' },
-      localValue: { 'gpt-6.1-sol': 'max' },
+      userValue: { 'gpt-6-luna': 'low', 'gpt-6.2-sol': 'high' },
+      localValue: { 'gpt-6.2-sol': 'max' },
     });
   });
 
   it('keeps an effortByModel entry the active model already has and still removes damocles.effort', async () => {
     const { settings } = createFakePlatform({
-      settings: { user: { 'damocles.model': 'gpt-6.1-sol', 'damocles.effort': 'high', 'damocles.effortByModel': { 'gpt-6.1-sol': 'low' } } },
+      settings: { user: { 'damocles.model': 'gpt-6.2-sol', 'damocles.effort': 'high', 'damocles.effortByModel': { 'gpt-6.2-sol': 'low' } } },
     });
     await migrateLegacyEffortSetting(settings);
 
     expect(settings.inspect('damocles.effort')).toStrictEqual({});
-    expect(settings.inspect('damocles.effortByModel')).toStrictEqual({ userValue: { 'gpt-6.1-sol': 'low' } });
+    expect(settings.inspect('damocles.effortByModel')).toStrictEqual({ userValue: { 'gpt-6.2-sol': 'low' } });
+  });
+});
+
+describe('migrateNoticeSettings', () => {
+  const notices = (settings: SettingsStore) => Object.fromEntries(
+    ['cacheMisses', 'cacheWarming', 'compactionCosts', 'reasoningDrops'].map((notice) => [notice, settings.inspect(`damocles.notices.${notice}`)]),
+  );
+
+  it('moves each scope\'s retired switches to that scope\'s notice switches and removes them', async () => {
+    const { settings } = createFakePlatform({
+      settings: {
+        user: { 'damocles.showThinkingDroppedNotices': false },
+        local: { 'damocles.showCacheMissNotices': true },
+      },
+    });
+    await migrateNoticeSettings(settings);
+
+    expect(settings.inspect('damocles.showCacheMissNotices')).toStrictEqual({});
+    expect(settings.inspect('damocles.showThinkingDroppedNotices')).toStrictEqual({});
+    expect(notices(settings)).toStrictEqual({
+      cacheMisses: { localValue: true },
+      cacheWarming: { localValue: true },
+      compactionCosts: { localValue: true },
+      reasoningDrops: { userValue: false },
+    });
+  });
+
+  it('keeps a notice switch the scope already sets, and still removes the retired one', async () => {
+    const { settings } = createFakePlatform({
+      settings: { project: { 'damocles.showCacheMissNotices': true, 'damocles.notices.cacheWarming': false } },
+    });
+    await migrateNoticeSettings(settings);
+
+    expect(settings.inspect('damocles.showCacheMissNotices')).toStrictEqual({});
+    expect(notices(settings)).toStrictEqual({
+      cacheMisses: { projectValue: true },
+      cacheWarming: { projectValue: false },
+      compactionCosts: { projectValue: true },
+      reasoningDrops: {},
+    });
+  });
+
+  it('removes a retired value that is not a switch without moving it', async () => {
+    const { settings } = createFakePlatform({ settings: { user: { 'damocles.showCacheMissNotices': 'yes' } } });
+    await migrateNoticeSettings(settings);
+
+    expect(settings.inspect('damocles.showCacheMissNotices')).toStrictEqual({});
+    expect(notices(settings)).toStrictEqual({ cacheMisses: {}, cacheWarming: {}, compactionCosts: {}, reasoningDrops: {} });
+  });
+
+  it('writes nothing on a second run', async () => {
+    const { settings } = createFakePlatform({ settings: { local: { 'damocles.showCacheMissNotices': true, 'damocles.showThinkingDroppedNotices': true } } });
+    await migrateNoticeSettings(settings);
+    const update = vi.spyOn(settings, 'update');
+    await migrateNoticeSettings(settings);
+
+    expect(update).not.toHaveBeenCalled();
+    expect(notices(settings).reasoningDrops).toStrictEqual({ localValue: true });
+  });
+
+  it('runs as one of the startup migrations', async () => {
+    const { settings } = createFakePlatform({ settings: { user: { 'damocles.showCacheMissNotices': true } } });
+    await runLegacySettingsMigrations(settings, async () => true);
+
+    expect(settings.inspect('damocles.showCacheMissNotices')).toStrictEqual({});
+    expect(settings.inspect('damocles.notices.cacheMisses')).toStrictEqual({ userValue: true });
+  });
+});
+
+describe('migrateImageModelSetting', () => {
+  const KEY = 'damocles.imageGeneration.model';
+
+  it('names OpenRouter in each scope\'s bare id, split later at the first slash, and keeps a qualified or empty value', async () => {
+    const { settings } = createFakePlatform({
+      settings: {
+        user: { [KEY]: 'google/gemini-2.5-flash-image' },
+        project: { [KEY]: 'radius/flux-3-image' },
+        local: { [KEY]: '' },
+      },
+    });
+    await migrateImageModelSetting(settings);
+
+    expect(settings.inspect(KEY)).toStrictEqual({ userValue: 'openrouter/google/gemini-2.5-flash-image', projectValue: 'radius/flux-3-image', localValue: '' });
+  });
+
+  it('writes nothing on a second run', async () => {
+    const { settings } = createFakePlatform({ settings: { user: { [KEY]: 'openai/gpt-5-image' } } });
+    await migrateImageModelSetting(settings);
+    const update = vi.spyOn(settings, 'update');
+    await migrateImageModelSetting(settings);
+
+    expect(update).not.toHaveBeenCalled();
+    expect(settings.inspect(KEY)).toStrictEqual({ userValue: 'openrouter/openai/gpt-5-image' });
+  });
+
+  it('runs as one of the startup migrations, and the migrated id still resolves to the same OpenRouter model', async () => {
+    const { settings } = createFakePlatform({ settings: { user: { [KEY]: 'google/gemini-2.5-flash-image' } } });
+    await runLegacySettingsMigrations(settings, async () => true);
+
+    const migrated = settings.get<string>(KEY, '');
+    expect(migrated).toBe('openrouter/google/gemini-2.5-flash-image');
+    expect(imageModelRef(migrated)).toStrictEqual({ provider: 'openrouter', id: 'google/gemini-2.5-flash-image' });
   });
 });
 
@@ -750,7 +924,7 @@ describe('runLegacySettingsMigrations', () => {
     const update = vi.spyOn(settings, 'update').mockRejectedValue(new Error('read-only scope'));
 
     await expect(runLegacySettingsMigrations(settings, keyed)).resolves.toBeUndefined();
-    expect(update).toHaveBeenCalledWith('damocles.model', 'gpt-6.1-sol', 'project');
+    expect(update).toHaveBeenCalledWith('damocles.model', 'gpt-6.2-sol', 'project');
   });
 
   it('runs every later migration when one fails, and logs the failure', async () => {
@@ -779,7 +953,7 @@ describe('runLegacySettingsMigrations', () => {
     await runLegacySettingsMigrations(settings, keyed);
 
     expect(settings.inspect('damocles.maxThinkingTokens')).toStrictEqual({ projectValue: 8000 });
-    expect(settings.inspect('damocles.model')).toStrictEqual({ projectValue: 'gpt-5.5', localValue: 'gpt-6.1-sol' });
+    expect(settings.inspect('damocles.model')).toStrictEqual({ projectValue: 'gpt-5.5', localValue: 'gpt-6.2-sol' });
     expect(logLines.join('\n')).toMatch(/scope=project.*untrusted folder/);
   });
 });

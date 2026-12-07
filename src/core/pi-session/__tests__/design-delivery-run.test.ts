@@ -17,7 +17,7 @@ import { panelSession, seatPiRuntime } from './real-pi-fixtures';
 
 /**
  * A design delivery's run on a real pi session built as the main chat's, driven through `PiSession`'s own delivery path (D67).
- * pi defers a run asked for while it runs a run's `agent_settled` handlers (agent-session.js:1968-1969 in pi 1.5.2) and then
+ * pi defers a run asked for while it runs a run's `agent_settled` handlers (agent-session.js:2007-2008 in pi 1.8.0) and then
  * publishes that run's `agent_settled`, so a delivery offered while pi settles a stopped run waits for that settle, as a send does.
  */
 

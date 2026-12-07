@@ -19,6 +19,8 @@ export interface UsageLine {
   model: string | null;
   stopReason: string | null;
   usage: NormalizedUsage;
+  /** pi's `usage.imageOutput`, a subset of `usage.output`; 0 when absent or malformed. */
+  imageOutput: number;
 }
 
 export type SessionLine =
@@ -84,6 +86,12 @@ function entryKindOf(entry: Json): EntryKind {
   return isRecord(entry['message']) && entry['message']['role'] === 'toolResult' ? 'tool_result' : 'assistant';
 }
 
+/** Capped at the normalized `output`, as pi's `calculateCost` caps it. */
+function imageOutputOf(usage: unknown, output: number): number {
+  const value = isRecord(usage) ? usage['imageOutput'] : undefined;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, output) : 0;
+}
+
 /** The usage an entry bills, or an error when it bills usage but lacks the id or timestamp that key it. */
 function usageLine(entry: Json): UsageLine | typeof SKIP | typeof ERROR {
   const usage = usageOfEntry(entry as AccountingEntry);
@@ -104,6 +112,7 @@ function usageLine(entry: Json): UsageLine | typeof SKIP | typeof ERROR {
     model: nonEmptyString(source['model']) ? source['model'] : null,
     stopReason: nonEmptyString(source['stopReason']) ? source['stopReason'] : null,
     usage,
+    imageOutput: imageOutputOf(message ? message['usage'] : entry['usage'], usage.output),
   };
 }
 
@@ -171,6 +180,7 @@ export function parseLedgerLine(line: string): LedgerLine {
     model: record['model'],
     stopReason: nonEmptyString(record['stopReason']) ? record['stopReason'] : null,
     usage,
+    imageOutput: imageOutputOf(record['usage'], usage.output),
     purpose: nonEmptyString(record['purpose']) ? record['purpose'] : 'unknown',
     cwd: nonEmptyString(record['cwd']) ? record['cwd'] : null,
     sessionId: nonEmptyString(record['sessionId']) ? record['sessionId'] : null,

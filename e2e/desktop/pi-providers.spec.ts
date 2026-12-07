@@ -8,8 +8,8 @@ import { awaitTurnEnd, chatInput } from './support/ui';
 
 // One of pi's other providers, added through the chooser with a key, its chosen model run by a chat.
 
-/** One of pi 1.5.2's groq models, which all speak openai-completions. */
-const LLAMA = { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B' };
+/** One of pi 1.8.0's groq models, which all speak openai-completions. */
+const GROQ_MODEL = { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B' };
 
 async function pickModel(tab: Page, name: string): Promise<void> {
   await tab.getByTestId('composer-model').click();
@@ -22,7 +22,7 @@ async function pickModel(tab: Page, name: string): Promise<void> {
 test('a pi provider added in Settings with a key runs a chat on the model chosen from its catalog', async ({ home, launch }) => {
   test.setTimeout(180_000);
   const KEY = 'gsk-e2e-not-real';
-  const stub = await startOpenAIStub({ models: [{ id: LLAMA.id }], requireKey: KEY });
+  const stub = await startOpenAIStub({ models: [{ id: GROQ_MODEL.id }], requireKey: KEY });
   try {
     // a provider-level baseUrl only re-addresses pi's own groq models, so groq stays one of pi's providers
     fs.writeFileSync(path.join(home.agentDir, 'models.json'), JSON.stringify({ providers: { groq: { baseUrl: stub.baseUrl } } }, null, 2));
@@ -52,10 +52,10 @@ test('a pi provider added in Settings with a key runs a chat on the model chosen
     await expect(overlay.getByTestId('pi-provider-status')).toHaveText('Key saved');
     expect(await overlay.content()).not.toContain(KEY);
 
-    await overlay.getByLabel(/^Search \d+ models$/).fill('70b');
-    const llama = overlay.getByRole('checkbox', { name: LLAMA.name, exact: true });
-    await llama.click();
-    await expect(llama).toBeChecked();
+    await overlay.getByLabel(/^Search \d+ models$/).fill(GROQ_MODEL.id);
+    const groqModel = overlay.getByRole('checkbox', { name: GROQ_MODEL.name, exact: true });
+    await groqModel.click();
+    await expect(groqModel).toBeChecked();
     await expect(overlay.getByText('1 selected', { exact: true })).toBeVisible();
     await overlay.getByRole('button', { name: 'Save selection', exact: true }).click();
     await expect(overlay.getByTestId('provider-models-saved')).toHaveText('Saved. 1 model is in the picker.');
@@ -90,14 +90,14 @@ test('a pi provider added in Settings with a key runs a chat on the model chosen
       if (fs.existsSync(written)) expect(fs.readFileSync(written, 'utf8')).not.toContain(KEY);
     }
 
-    await pickModel(tab, LLAMA.name);
+    await pickModel(tab, GROQ_MODEL.name);
     await chatInput(tab).fill('Hello from Groq');
     await chatInput(tab).press('Enter');
     await expect(tab.getByText('Echo: Hello from Groq', { exact: true })).toBeVisible({ timeout: 60_000 });
     await awaitTurnEnd(tab);
     const sent = chatRequests(stub).find((request) => JSON.stringify(request.body).includes('Hello from Groq'));
     expect(sent?.authorization).toBe(`Bearer ${KEY}`);
-    expect((sent?.body as { model?: string } | undefined)?.model).toBe(LLAMA.id);
+    expect((sent?.body as { model?: string } | undefined)?.model).toBe(GROQ_MODEL.id);
   } finally {
     await stub.close();
   }

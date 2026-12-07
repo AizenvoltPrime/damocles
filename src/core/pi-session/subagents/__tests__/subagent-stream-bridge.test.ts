@@ -13,6 +13,8 @@ interface FakeSession {
   /** What pi's session file sums to. A test adds entries pi writes with no event. */
   totals: Totals;
   sessionManager: { getEntries: () => unknown[]; getBranch: () => unknown[]; getSessionFile: () => string | undefined };
+  /** The run pi is in; a test aborts it to start calls an abort skipped. */
+  agent: { signal: AbortSignal | undefined };
   /**
    * The session's branch: the launch entry `AgentManager` appends as the session opens, each message pi persisted at its
    * `message_end`, each entry an `entry_appended` reports, and what a test stores.
@@ -32,7 +34,7 @@ function makeFakeSession(initial: Partial<Totals> = {}, stored: readonly unknown
       return () => {};
     },
     emit: (e) => {
-      // pi appends an entry before it reports it (`agent-session.js:865-868`)
+      // pi appends an entry before it reports it (`agent-session.js:2919-2924`)
       const { type: emitted, entry } = e as { type: string; entry?: unknown };
       if (emitted === 'entry_appended') branch.push(entry);
       cb(e);
@@ -49,6 +51,7 @@ function makeFakeSession(initial: Partial<Totals> = {}, stored: readonly unknown
       }
     },
     messages: [],
+    agent: { signal: undefined },
     totals,
     // One `usage` entry carrying the running totals sums to what pi's file would.
     sessionManager: { getEntries: () => [{ type: 'usage', usage: { ...totals, cost: { total: totals.cost } } }], getBranch: () => branch, getSessionFile: () => undefined },
@@ -63,7 +66,7 @@ function store(session: FakeSession, ...messages: unknown[]): void {
 
 /**
  * Append, as `registerWindDownErrorRecord`'s turn_end draft does, a turn-stopped entry naming `message`'s entry, and
- * emit its `entry_appended`. pi commits the draft before listeners get that `turn_end` (`agent-session.js:514`, `:635-640`).
+ * emit its `entry_appended`. pi commits the draft before listeners get that `turn_end` (`agent-session.js:586`, `:707-712`).
  */
 function recordWindDown(session: FakeSession, message: unknown): void {
   const persisted = session.branch.find((e) => (e as { message?: unknown }).message === message) as { id: string };
@@ -88,6 +91,8 @@ function makeBridge(sent: ExtensionToWebviewMessage[], readings: AgentUsageTotal
     getSessionId: () => 'parent-sid',
     postMessage: (m) => sent.push(m),
     onUsage: (usage) => readings.push(usage),
+    // What the session's `RunLifecycle.runAborted` reads.
+    runAborted: (session) => (session as unknown as FakeSession).agent.signal?.aborted === true,
   });
 }
 
@@ -219,7 +224,7 @@ describe('SubagentStreamBridge streaming', () => {
     ]);
   });
 
-  // pi appends the nested record and emits its entry_appended inside the extension pass (agent-session.js:752, :2783-2788),
+  // pi appends the nested record and emits its entry_appended inside the extension pass (agent-session.js:828, :2919-2924),
   // before listeners get the tool_execution_end of a call the abort settled at the gate (agent-loop.js:506-510).
   it('shows a call the turn-stopped record names as not executed, live and in the sealing snapshot', () => {
     const sent: ExtensionToWebviewMessage[] = [];
@@ -292,6 +297,7 @@ describe('SubagentStreamBridge streaming', () => {
       getSessionId: () => 'parent-sid',
       postMessage: (m) => sent.push(m),
       onUsage: () => {},
+      runAborted: () => false,
     }).start();
     makeBridge(sent).start();
 
@@ -305,7 +311,7 @@ describe('SubagentStreamBridge streaming', () => {
     const sent: ExtensionToWebviewMessage[] = [];
     const bridge = new SubagentStreamBridge({
       parentToolUseId: 'toolu_parent', agentId: 'agent-1', agentType: 'Explore', isBackground: false, resumedFrom: 'agent-1',
-      getSessionId: () => 'parent-sid', postMessage: (m) => sent.push(m), onUsage: () => {},
+      getSessionId: () => 'parent-sid', postMessage: (m) => sent.push(m), onUsage: () => {}, runAborted: () => false,
     });
     const session = makeFakeSession();
     store(session, { role: 'user', content: [{ type: 'text', text: 'earlier task' }] }, { role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }] });
@@ -463,9 +469,9 @@ describe('SubagentStreamBridge model and effort', () => {
 });
 
 /**
- * A failed model call in pi 1.5.2's order: `message_start` (`agent-loop.js:292`), a delta (`agent-loop.js:305`),
+ * A failed model call in pi 1.8.0's order: `message_start` (`agent-loop.js:292`), a delta (`agent-loop.js:305`),
  * `message_end` with `stopReason: 'error'` (`agent-loop.js:325`), `turn_end` and `agent_end`
- * (`agent-loop.js:156-157`), the last stamped with `willRetry` by `AgentSession` (`agent-session.js:812`).
+ * (`agent-loop.js:156-157`), the last stamped with `willRetry` by `AgentSession` (`agent-session.js:829`).
  */
 function emitFailedCall(session: FakeSession, errorMessage: string, opts: { partial?: string; willRetry: boolean; provider?: string; model?: string }): void {
   session.emit({ type: 'message_start', message: { role: 'assistant' } });
@@ -495,11 +501,11 @@ describe('SubagentStreamBridge provider failures', () => {
 
     emitFailedCall(session, '529 overloaded_error', { partial: 'Let me', willRetry: true });
     const failedId = ofType(sent, 'assistant').at(-1)!.data.message.id;
-    // `_prepareRetry` (`agent-session.js:3090`), then the retried run (`agent-loop.js:73`).
+    // `_prepareRetry` (`agent-session.js:3233`), then the retried run (`agent-loop.js:73`).
     session.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: '529 overloaded_error' });
     session.emit({ type: 'agent_start' });
     emitAnsweredCall(session, 'done');
-    // A successful retry is reported after the retried call's `message_end` (`agent-session.js:780-785`).
+    // A successful retry is reported after the retried call's `message_end` (`agent-session.js:856-862`).
     session.emit({ type: 'auto_retry_end', success: true, attempt: 1 });
     session.emit({ type: 'turn_end' });
     session.emit({ type: 'agent_end', messages: [], willRetry: false });
@@ -597,7 +603,7 @@ describe('SubagentStreamBridge provider failures', () => {
     session.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 1, delayMs: 2000, errorMessage: '529 first' });
     session.emit({ type: 'agent_start' });
     emitFailedCall(session, '529 second', { partial: 'b', willRetry: false });
-    // pi gives up after the last attempt's agent_end (`agent-session.js:1550-1556`).
+    // pi gives up after the last attempt's agent_end (`agent-session.js:1636-1644`).
     session.emit({ type: 'auto_retry_end', success: false, attempt: 1, finalError: '529 second' });
     session.emit({ type: 'agent_settled', aborted: false });
 
@@ -612,7 +618,7 @@ describe('SubagentStreamBridge provider failures', () => {
     bridge.attach(session as never);
 
     emitFailedCall(session, 'prompt is too long', { partial: 'x', willRetry: false });
-    // `_checkCompaction` omits the call, then runs the overflow compaction (`agent-session.js:2467-2469`).
+    // `_checkCompaction` omits the call, then runs the overflow compaction (`agent-session.js:2603-2604`).
     session.emit({ type: 'compaction_start', reason: 'overflow' });
     session.emit({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: false, errorMessage: 'Context overflow recovery failed: boom' });
     session.emit({ type: 'agent_settled', aborted: false });
@@ -628,7 +634,7 @@ describe('SubagentStreamBridge provider failures', () => {
     bridge.attach(session as never);
 
     emitFailedCall(session, 'prompt is too long', { willRetry: false });
-    // A second overflow after one recovery: a compaction_end with no start (`agent-session.js:2445-2456`).
+    // A second overflow after one recovery: a compaction_end with no start (`agent-session.js:2580-2591`).
     session.emit({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: false, errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt.' });
 
     expect(ofType(sent, 'error')).toEqual([{ type: 'error', message: { message: '{0}', args: ['prompt is too long'] }, parentToolUseId: 'toolu_parent' }]);
@@ -668,9 +674,42 @@ describe('SubagentStreamBridge provider failures', () => {
     expect(ofType(sent, 'error')).toEqual([]);
   });
 
-  // pi finalizes the call it was running and starts none after it (agent-loop.js:408-410, :435-437, :455-457), then
-  // makes the next call under the aborted signal, which ends aborted (:146-157); the skipped calls get no event.
-  // A wind-down error stop in its place is covered under 'SubagentStreamBridge abort wind-down'.
+  // pi 1.8.0 starts and ends each call an abort skipped (agent-loop.js:481-487); `registerAbortSettledCallRecord` appends its
+  // record before listeners get the end. An abort of the agent: a Stop, the budget stop (`abortAll`) or an extension's `ctx.abort()`.
+  it('shows no running card for a call an abort skipped, and settles it stopped from its record, live and sealed', () => {
+    const sent: ExtensionToWebviewMessage[] = [];
+    const bridge = makeBridge(sent);
+    const session = makeFakeSession();
+    bridge.attach(session as never);
+    const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'ls' } });
+    const batch = { role: 'assistant', content: [call('ran'), call('skipped')], stopReason: 'toolUse' };
+    const ranResult = { role: 'toolResult', toolCallId: 'ran', content: [{ type: 'text', text: 'done' }], isError: false, durationMs: 3 };
+    const skippedResult = { role: 'toolResult', toolCallId: 'skipped', content: [{ type: 'text', text: 'Operation aborted' }], isError: true };
+    const record = { type: 'custom', id: 'st-skipped', customType: 'damocles-turn-stopped', data: { toolCallIds: ['skipped'], entryIds: [] } };
+
+    session.emit({ type: 'message_start', message: { role: 'assistant' } });
+    session.emit({ type: 'message_end', message: batch });
+    session.emit({ type: 'tool_execution_start', toolCallId: 'ran', toolName: 'bash', args: { command: 'ls' } });
+    session.agent.signal = AbortSignal.abort();
+    session.emit({ type: 'tool_execution_end', toolCallId: 'ran', toolName: 'bash', result: ranResult, isError: false, durationMs: 3 });
+    session.emit({ type: 'tool_execution_start', toolCallId: 'skipped', toolName: 'bash', args: { command: 'ls' } });
+    session.emit({ type: 'entry_appended', entry: record });
+    session.emit({ type: 'tool_execution_end', toolCallId: 'skipped', toolName: 'bash', result: skippedResult, isError: true });
+    store(session, ranResult, skippedResult);
+    bridge.finish({ session: session as never, responseText: '', resultJson: '{}', isError: false, durationMs: 1 });
+
+    expect(ofType(sent, 'toolPending').map((m) => m.toolUseId)).toEqual(['ran']);
+    expect(ofType(sent, 'toolFailed')).toEqual([]);
+    expect(ofType(sent, 'toolAbandoned')).toEqual([{ type: 'toolAbandoned', toolUseId: 'skipped', toolName: 'Bash', parentToolUseId: 'toolu_parent', reason: 'stopped' }]);
+    expect(ofType(sent, 'subagentMessagesUpdate')[0]!.messages[0]!.contentBlocks).toEqual([
+      expect.not.objectContaining({ abandoned: expect.anything() }),
+      expect.objectContaining({ type: 'tool_use', id: 'skipped', abandoned: 'stopped' }),
+    ]);
+  });
+
+  // A pi 1.5.2 run: pi finalized the call it was running, started none after it and made the next call under the aborted
+  // signal, which ended aborted; the skipped calls got no event. A wind-down error stop in its place is covered under
+  // 'SubagentStreamBridge abort wind-down'.
   it('settles the calls an abort skipped as stopped when the aborted call that follows ends, live and sealed', () => {
     const sent: ExtensionToWebviewMessage[] = [];
     const bridge = makeBridge(sent);
@@ -732,12 +771,12 @@ describe('SubagentStreamBridge provider failures', () => {
 });
 
 /**
- * An abort while a subagent runs a tool, in pi 1.5.2's order, on a provider that reports the abort as an error: the abort
- * kills the call, which pi records with its `durationMs` (`agent-loop.js:590-598` in pi-agent-core 1.5.2), and the loop
+ * An abort while a subagent runs a tool, in pi 1.8.0's order, on a provider that reports the abort as an error: the abort
+ * kills the call, which pi records with its `durationMs` (`agent-loop.js:584-592` in pi-agent-core 1.8.0), and the loop
  * makes its next call under the aborted signal (`:146`), which ends on an error stop, "This operation was aborted" (pi-ai
- * ends its own request setup rejected under the signal aborted, `lazy.js:57-65` in pi-ai 1.5.2).
+ * ends its own request setup rejected under the signal aborted, `lazy.js:57-65` in pi-ai 1.8.0).
  * `registerWindDownErrorRecord` names it at its `turn_end` boundary, which pi runs after the `message_end` listeners and
- * commits before the listeners' `turn_end` (`agent-session.js:569`, `:690-695` in pi-coding-agent 1.5.2).
+ * commits before the listeners' `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.8.0).
  */
 describe('SubagentStreamBridge abort wind-down', () => {
   const ofType = <T extends ExtensionToWebviewMessage['type']>(sent: ExtensionToWebviewMessage[], type: T) =>

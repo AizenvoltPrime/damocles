@@ -5,7 +5,7 @@ import { chromium, type BrowserContext } from 'patchright';
 import { l } from '../l10n';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 import { log } from '../logger';
-import { findOnAbsolutePath } from '../system-tools';
+import { findOnAbsolutePath } from '../executable-path';
 
 let cachedBrowserPath: string | null = null;
 

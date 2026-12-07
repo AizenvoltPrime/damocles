@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_MODELS, ROLE_EFFORT_LEVELS } from '../../../shared/types/constants';
 import { readContributedConfiguration } from '../../config/read-contributed-configuration';
-import { MEMORY_JUDGE_CLASSIFIERS } from '../../../shared/memory-judge';
+import { classifierChoice, forcedClassifierOf } from '../../../shared/memory-judge';
+import { CLASSIFIER_MODELS } from '../classifier-model';
 import { expectModelSetting } from './model-setting-contributions';
 
 /**
@@ -68,14 +69,13 @@ describe('background settings contributions: sync guard', () => {
 });
 
 describe('memory judge settings contributions: sync guard', () => {
-  it('damocles.memory.judge accepts Automatic, the classifier choices, every DEFAULT_MODELS value and a model added in Damocles', () => {
-    expectModelSetting('damocles.memory.judge', [...MEMORY_JUDGE_CLASSIFIERS.map((entry) => entry.choice), ...MODEL_VALUES], 'accounts');
+  it("damocles.memory.judge accepts Automatic, Automatic's classifier choices, every DEFAULT_MODELS value and a model added in Damocles", () => {
+    expectModelSetting('damocles.memory.judge', [...CLASSIFIER_MODELS.map(classifierChoice), ...MODEL_VALUES], 'accounts');
   });
 
   // One stored value must name one judge, so no classifier choice may equal a catalog model id.
-  it('keeps every classifier choice distinct from every catalog model id', () => {
-    const models = new Set(DEFAULT_MODELS.map((m) => m.value));
-    for (const { choice } of MEMORY_JUDGE_CLASSIFIERS) expect(models.has(choice), choice).toBe(false);
+  it('reads no catalog model id as a classifier choice', () => {
+    for (const { value } of DEFAULT_MODELS) expect(forcedClassifierOf(value), value).toBeUndefined();
   });
 
   it("damocles.memory.judgeEffort enum equals ['', ...ROLE_EFFORT_LEVELS]", () => {

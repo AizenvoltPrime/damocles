@@ -64,7 +64,7 @@ describe('firstChangedLine', () => {
   });
 });
 
-// pi 1.5.2 `test/edit-diff-window.test.ts:54`.
+// pi 1.8.0 `test/edit-diff-window.test.ts:54`.
 describe('windowedEditPatch', () => {
   it('matches pi\'s whole-file patch when lines are distinct', () => {
     const random = createRandom(1);

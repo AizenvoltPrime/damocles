@@ -225,6 +225,7 @@
       "endpointHostOfflineUnnamed": "The computer this model runs on is not connected",
       "endpointDeviceOffline": "Needs {computer}, which is offline",
       "routeUnsupportedApi": "{api} models can't be reached through another machine",
+      "routeUnroutableModelId": "Model id {field} can't be reached through another machine",
       "definitionConflict": "Your other device defines {provider} differently ({field})",
       "definedOnHost": "{host}'s own list defines {provider}",
       "addToHost": "Not on {host} yet",
@@ -278,16 +279,14 @@
     "memoryJudge": {
       "automatic": "Automatic",
       "userModelNote": "The judge decides what to remember. A small local model can save wrong memories or miss real ones.",
-      "classifier": {
-        "typesafe": "Jev (TypeSafe)",
-        "openrouter": "Jev (OpenRouter)",
-        "openai": "GPT-6 Luna (Decisions API)",
-        "github-copilot": "Microsoft-Decision-1 (GitHub Copilot)"
-      },
+      "classifierOn": "{model} on {provider}",
+      "classifierGroup": "{provider} classifiers",
       "unavailable": {
         "no-key": "No key saved",
+        "no-key-or-sign-in": "No key or sign-in",
         "chatgpt-active": "Needs the OpenAI API key, not ChatGPT",
-        "signed-out": "Sign in to GitHub Copilot"
+        "signed-out": "Sign in to GitHub Copilot",
+        "not-in-catalog": "Not in pi's model catalog"
       }
     },
     "imageGeneration": {
@@ -457,7 +456,9 @@
     "useToolTeamAgent": "{agent} from team {team} wants to use {tool} with this input:",
     "imagePrompt": "Image prompt",
     "imageModel": "Model:",
-    "imageBilled": "Billed to your OpenRouter key.",
+    "imageAspectRatio": "Aspect ratio:",
+    "imageSize": "Size:",
+    "imageBilled": "Billed to your account with the model's provider.",
     "imageForTheme": "The image goes into the theme's own files; nothing is saved in your project.",
     "queuePosition": "{position} of {total} pending",
     "options": {
@@ -712,6 +713,10 @@
       "timeoutLabel": "Timeout (seconds)",
       "timeoutPlaceholder": "120",
       "timeoutHelp": "How long one tool call may wait for the server. Progress from the server restarts the wait. Default: 120.",
+      "protocolLabel": "Protocol",
+      "protocolAuto": "Automatic",
+      "protocolStateless": "MCP {version}",
+      "protocolHelp": "Automatic tries the classic handshake first and switches to MCP {version} when the server asks for it.",
       "oauthLabel": "OAuth",
       "oauthHelp": "Optional. Only for a server whose sign-in needs these settings; leave them blank otherwise.",
       "oauthClientNameLabel": "OAuth client name",
@@ -854,6 +859,7 @@
       "noModel": "Unavailable: no image model chosen. Choose one in Settings.",
       "unknownModel": "Unavailable: the chosen image model is not available. Choose another in Settings.",
       "noOpenRouterKey": "Unavailable: no OpenRouter key or sign-in.",
+      "noRadiusCredential": "Unavailable: no Radius key or sign-in.",
       "noForgeAccount": "Unavailable: no GitHub or GitLab account. Add one in Settings › Models & accounts › Git hosting.",
       "forgeServersUnread": "Not available yet: Damocles is still reading the GitHub and GitLab accounts of your computer.",
       "themeAppClosed": "Unavailable: these tools change the Damocles app on your computer, and it is closed.",
@@ -971,7 +977,8 @@
       "unpriced": "plus {tokens} unpriced token | plus {tokens} unpriced tokens",
       "previousValue": "Previous period: {value}",
       "formulaFor": "How {label} is calculated",
-      "notAvailable": "n/a"
+      "notAvailable": "n/a",
+      "imageOutput": "of which image output: {image}"
     },
     "formula": {
       "cost": "Sum of the recorded cost of every priced request, at API rates. A request with tokens and a recorded cost of zero is unpriced: its tokens are listed separately and never counted as $0.",
@@ -1034,7 +1041,8 @@
       "removeProject": "Remove the {project} filter",
       "drillHint": "Show only this project",
       "expand": "Show details of {name}",
-      "collapse": "Hide details of {name}"
+      "collapse": "Hide details of {name}",
+      "imageOutputTitle": "Output {output}, of which image output: {image}"
     },
     "sources": {
       "main": "Main chat",
@@ -1042,6 +1050,7 @@
       "team": "Teams",
       "compaction": "Compaction and summaries",
       "cacheWarm": "Cache warming",
+      "extensionUsage": "Extension usage",
       "background": "Background tasks"
     },
     "sourceDetails": {
@@ -1617,9 +1626,20 @@
     "noRetry": "Damocles will not retry it, and the context is unchanged.",
     "reason": "Reason: {message}"
   },
+  "cacheWarmed": {
+    "title": "Cache warmed",
+    "titleNote": "Cache warmed ({note})",
+    "detail": "≈{cost} billed to keep the prompt cache alive"
+  },
   "thinkingDropped": {
-    "titleOne": "Anthropic dropped a thinking block",
-    "titleMany": "Anthropic dropped {count} thinking blocks",
+    "anthropic": {
+      "titleOne": "Anthropic dropped a thinking block",
+      "titleMany": "Anthropic dropped {count} thinking blocks"
+    },
+    "openai": {
+      "titleOne": "OpenAI dropped a reasoning item",
+      "titleMany": "OpenAI dropped {count} reasoning items"
+    },
     "reasonCount": "{reason} ({count})",
     "meaning": "The model lost part of its reasoning chain on this turn."
   },
@@ -1659,6 +1679,7 @@
     "loadingResultImages": "Loading images",
     "resultImagesUnavailable": "Image unavailable",
     "noInput": "No input provided",
+    "fullOutputNotSaved": "Couldn't save the full output",
     "statusRunning": "Running",
     "statusApproved": "Approved",
     "statusDenied": "Denied",
@@ -1816,6 +1837,8 @@
     "toolCount": "{n} tool | {n} tools",
     "costEstimate": "~{cost} est.",
     "costEstimateTooltip": "Estimated at API rates. A subscription is not charged per call.",
+    "costEstimateTokensTooltip": "Estimated at API rates. The provider bills this account by tokens, at its own rates.",
+    "costEstimateGitHubTokensTooltip": "Estimated at API rates. GitHub bills this account by tokens, at its own rates.",
     "status": {
       "running": "running",
       "completed": "completed",
@@ -2241,6 +2264,7 @@
       "forcedNone": "none. {choice} is the chosen judge but cannot run: {reason}. Merges and reranks wait until it can.",
       "unavailable": {
         "no-key": "its key is not set",
+        "no-key-or-sign-in": "neither its key nor its sign-in is set",
         "chatgpt-active": "Sign in with ChatGPT is the active OpenAI credential, and the Decisions API accepts only an API key",
         "rejected": "its key was refused",
         "signed-out": "its provider is signed out",
@@ -2281,7 +2305,7 @@
   "github-copilot": {
     "signIn": {
       "button": "Sign in with GitHub",
-      "hint": "Signs in with your GitHub account's Copilot plan, on github.com or a GitHub Enterprise domain. Signing in also turns on, in your GitHub account's Copilot settings, every model your plan allows that needs turning on. Requests count against your plan's premium requests rather than billing per token. GitHub can change what Copilot allows other apps to do at any time."
+      "hint": "Signs in with your GitHub account's Copilot plan, on github.com or a GitHub Enterprise domain. Signing in also turns on, in your GitHub account's Copilot settings, every model your plan allows that needs turning on. Billing follows how GitHub bills your account: as premium requests, or by tokens (AI credits), in which case your Damocles budget limit applies. GitHub can change what Copilot allows other apps to do at any time."
     }
   },
   "claudeAuth": {
@@ -2808,7 +2832,8 @@
       "project": "the workspace settings",
       "local": "this folder's settings"
     },
-    "imageNeedsKey": "Needs an OpenRouter key or sign-in. Add one under Models & accounts.",
+    "imageNeedsKey": "Needs an OpenRouter or Radius key or sign-in. Add one under Models & accounts.",
+    "imageNeedsProviderKey": "The chosen model needs a {provider} key or sign-in. Add one under Models & accounts.",
     "workspaceUntrusted": "Trust this folder to save workspace settings.",
     "workspaceUntrustedProjects": "Trust this project in the Projects list to save workspace settings.",
     "trustFolder": "Trust folder",
@@ -3289,7 +3314,7 @@
       },
       "memoryJudge": {
         "label": "Memory judge",
-        "description": "Judges memory contradictions and reranks memories. Automatic uses the first available classifier of Jev (TypeSafe), Jev (OpenRouter) and GPT-6 Luna, then the first signed-in small model; a chosen judge that cannot run never falls back. Automatic never picks a model you added."
+        "description": "Judges memory contradictions and reranks memories. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on OpenAI, then the first signed-in small model; any other classifier in pi's catalog runs only when you choose it, with the thresholds calibrated on Jev. A chosen judge that cannot run never falls back. Automatic never picks a model you added."
       },
       "memoryJudgeEffort": {
         "label": "Memory judge reasoning effort"
@@ -3333,13 +3358,21 @@
         "label": "Subagents at once",
         "description": "How many subagents a chat runs at the same time. Further ones wait for a free slot. Team members are not counted."
       },
-      "cacheMissNotices": {
-        "label": "Show cache miss costs",
-        "description": "Add a notice when a prompt cache miss bills tokens again, and show what each compaction cost."
+      "noticesCacheMisses": {
+        "label": "Show cache misses",
+        "description": "Add a notice when a prompt cache miss bills tokens again, with what it cost."
       },
-      "thinkingDroppedNotices": {
-        "label": "Show dropped thinking",
-        "description": "Add a notice when Anthropic drops earlier thinking because the conversation changed."
+      "noticesCacheWarming": {
+        "label": "Show cache warming",
+        "description": "Add a notice each time cache warming keeps the prompt cache alive, with what it cost."
+      },
+      "noticesCompactionCosts": {
+        "label": "Show compaction costs",
+        "description": "Show on the compaction card what the summarizing call billed."
+      },
+      "noticesReasoningDrops": {
+        "label": "Show dropped reasoning",
+        "description": "Add a notice when Anthropic or OpenAI drops earlier reasoning because the conversation changed."
       },
       "cacheWarming": {
         "label": "Prompt cache warming",
@@ -3419,11 +3452,11 @@
       },
       "imageGeneration": {
         "label": "Image generation",
-        "description": "Let the agent create images with an OpenRouter model, billed to your OpenRouter key."
+        "description": "Let the agent create images with an OpenRouter or Radius model, billed to your account with its provider."
       },
       "imageModel": {
         "label": "Image model",
-        "description": "The OpenRouter model that draws each image."
+        "description": "The OpenRouter or Radius model that draws each image."
       },
       "voiceMode": {
         "label": "Voice mode",

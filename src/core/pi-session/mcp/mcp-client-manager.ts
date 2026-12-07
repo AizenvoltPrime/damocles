@@ -97,7 +97,10 @@ export interface McpToolNameEntry {
   piName: string;
 }
 
-/** A server's ToolSearch menu line: its config `description`, else the first line of its instructions. */
+/**
+ * A server's ToolSearch menu line: its config `description`, else the first line of its instructions.
+ * The menu is one line per server, so control and bidi characters are stripped and the line is capped.
+ */
 function serverDescriptionOf(def: McpServerDefinition, instructions: string | undefined): string | undefined {
   const source = def.description?.trim() || instructions?.split(/\r?\n/).find((line) => line.trim().length > 0);
   if (!source) return undefined;

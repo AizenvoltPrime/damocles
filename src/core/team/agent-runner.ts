@@ -114,6 +114,8 @@ interface SessionEventCallbacks {
   sessionId: string;
   /** The session's branch, whose turn-stopped record tells an abort's wind-down error from a failure (`windDownRecorded`). */
   branch: () => ReturnType<AgentSession['sessionManager']['getBranch']>;
+  /** Whether the run pi is in now was aborted. */
+  runAborted: () => boolean;
   /** Each model call's end: its message, if it failed, the card id of what it rendered, and whether it was an abort's wind-down. */
   onCallEnd: (failed: AssistantMessage | undefined, shownId: string | undefined, windDown: boolean) => void;
 }
@@ -321,7 +323,7 @@ export class AgentRunner {
     // Per-run so a torn-down agent's pending frames can never fire into the next run's cards.
     const outputCoalescer = new ToolOutputCoalescer<ExtensionToWebviewMessage>((msg) => config.onMessage(msg));
 
-    /** pi opened the opening prompt's run, whose first user message is that prompt (`agent-session.js:1569-1573`, `:1726` in pi 1.5.2). */
+    /** pi opened the opening prompt's run, whose first user message is that prompt (`agent-session.js:1591-1595`, `:1764` in pi 1.8.0). */
     let openingRunStarted = false;
     /** pi queued the opening prompt into a run already open, which commits it as a user message of that text. */
     let openingQueued: string | null = null;
@@ -360,6 +362,7 @@ export class AgentRunner {
         call,
         sessionId: session.sessionId,
         branch: () => session.sessionManager.getBranch(),
+        runAborted: () => run.runAborted,
         onCallEnd: (failed, shownId, windDown) => {
           callError = failed && nestedCallError(failed);
           if (failed && !windDown) failures.hold(nestedCallFailure(failed), shownId);
@@ -377,8 +380,8 @@ export class AgentRunner {
 
     let released = false;
     /**
-     * pi opens a prompt's run only after its input handlers return (`agent-session.js:1736` in pi 1.5.2), which neither
-     * `abort()` (`:2073-2082`) nor the runner letting go of the session waits for, so the prompt refuses that run then.
+     * pi opens a prompt's run only after its input handlers return (`agent-session.js:1774` in pi 1.8.0), which neither
+     * `abort()` (`:2112-2122`) nor the runner letting go of the session waits for, so the prompt refuses that run then.
      */
     const lateRun = (disposition: PromptDisposition): boolean => disposition === 'started' && (released || config.abortSignal.aborted);
 
@@ -408,7 +411,7 @@ export class AgentRunner {
 
     inbox.onArrival = () => {
       // Mid-stream, each message joins pi's steering queue in delivery order; otherwise wake the
-      // idle-wait to re-prompt. A retry's backoff runs inside the run (`agent-session.js:3216` in pi 1.5.2),
+      // idle-wait to re-prompt. A retry's backoff runs inside the run (`agent-session.js:3257` in pi 1.8.0),
       // so a message arriving then steers.
       // A stopped run would commit a steer as delivered with no answer, so after a stop nothing more is handed to pi.
       if (config.abortSignal.aborted) return;
@@ -477,8 +480,8 @@ export class AgentRunner {
     };
 
     /**
-     * pi awaits a prompt's input handlers before it reads the busy flag (`agent-session.js:1736`, `:1749` in pi 1.5.2), so a
-     * steer that reads it after its settling run cleared it (`:740`) starts a run of its own, which its prompt awaits and
+     * pi awaits a prompt's input handlers before it reads the busy flag (`agent-session.js:1774`, `:1747` in pi 1.8.0), so a
+     * steer that reads it after its settling run cleared it (`:757`) starts a run of its own, which its prompt awaits and
      * which outlives the prompt the loop awaited. The loop decides only once every prompt settled and pi is idle, whoever
      * opened the run. A stop lets go of a prompt pi still holds, whose run it refuses (`lateRun`), and of a run pi still
      * prepares, stopped at its start (`onAbort`), and waits for a run pi opened, which it aborts.
@@ -508,7 +511,7 @@ export class AgentRunner {
     };
     /** A message arrived after the rejection, which wakes the member as a parked run's message does. */
     const wokenAfterRejection = (): boolean => inbox.heldBehind !== null && pendingMessages.length > inbox.heldBehind;
-    /** A prompt made while another run is open joins that run (`agent-session.js:1665-1676`), so the loop prompts only once pi is idle; false once stopped. */
+    /** A prompt made while another run is open joins that run (`agent-session.js:1747-1749`), so the loop prompts only once pi is idle; false once stopped. */
     const idleForPrompt = async (): Promise<boolean> => {
       await run.untilIdle(config.abortSignal);
       return !config.abortSignal.aborted;
@@ -541,7 +544,7 @@ export class AgentRunner {
         if (!parked) {
           if (!(await idleForPrompt())) break;
           // Reclaims a steer pi accepted after its settling run last checked its queue, which that run left
-          // undelivered (`agent-session.js:1457`, `:1566-1568`). It is already echoed, hence `echoed: true`.
+          // undelivered (`agent-session.js:1543`, `:1652-1654`). It is already echoed, hence `echoed: true`.
           if (session.pendingMessageCount > 0) {
             const queued = session.clearQueue();
             const texts = [...queued.steering, ...queued.followUp];
@@ -679,8 +682,8 @@ export class AgentRunner {
           queueMicrotask(cb.onUsage);
         }
         break;
-      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.5.2), once it
-      // committed the record `registerWindDownErrorRecord` returns at that boundary (`agent-session.js:569`, `:690-695`).
+      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.8.0), once it
+      // committed the record `registerWindDownErrorRecord` returns at that boundary (`agent-session.js:586`, `:707-712`).
       case 'turn_end': {
         const failed = cb.call.undecidedError;
         if (!failed) break;
@@ -695,8 +698,10 @@ export class AgentRunner {
       case 'entry_appended':
         for (const id of turnStoppedToolCallIds(event.entry)) cb.call.stopped.add(id);
         break;
-      // A call counts when pi starts it: a blocked call is started, a call of a failed, aborted or cut-short batch is not.
+      // A call counts when pi starts it: a blocked call is started, a call of a failed, aborted or cut-short batch is not, and
+      // pi starts a call under an aborted run only to end it unexecuted (agent-loop.js:481-487).
       case 'tool_execution_start': {
+        if (cb.runAborted()) break;
         const toolName = mapPiToolName(event.toolName);
         cb.onToolUse(toolName);
         cb.call.running.set(event.toolCallId, null);

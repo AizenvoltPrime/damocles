@@ -28,7 +28,7 @@ async function turnsDuring<T>(task: () => Promise<T>): Promise<{ result: T; turn
   }
 }
 
-/** pi resolves a models.json `!command` key and header when a request asks for its auth, in the engine's thread (patches/README.md, 003). */
+/** pi resolves a models.json `!command` key and header when a request asks for its auth, in the engine's thread (patches/README.md, async-config-commands). */
 describe('a models.json !command credential', () => {
   const made: string[] = [];
 

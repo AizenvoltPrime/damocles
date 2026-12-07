@@ -4,7 +4,7 @@ import nodeFs from 'node:fs';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getShellConfig } from '@earendil-works/pi-coding-agent';
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 // This computer as a fixed table, so no rule check here asks Windows for its names or shares.
 vi.mock('../../mapped-drives', (importOriginal) => import('../../../__mocks__/mapped-drives').then((mock) => mock.withComputer(importOriginal)));
@@ -2079,8 +2079,9 @@ describe('worktree isolation (D62)', () => {
   // The check trusts the tool's own Bash to run no startup file; a Git for Windows that started a login or interactive shell would.
   it.skipIf(process.platform !== 'win32' || !fs.existsSync(GIT_BASH))('runs Git Bash, started as pi starts it, as a non-login, non-interactive shell', () => {
     const { shell, args, commandTransport } = getShellConfig(GIT_BASH);
-    expect(commandTransport).not.toBe('stdin');
-    const [login, flags] = execFileSync(shell, [...args, 'shopt -q login_shell; echo $?; echo "$-"'], { encoding: 'utf8' }).trim().split(/\r?\n/);
+    expect(commandTransport).toBe('env');
+    const env = { ...process.env, [SHELL_COMMAND_ENV_VAR]: 'shopt -q login_shell; echo $?; echo "$-"' };
+    const [login, flags] = execFileSync(shell, args, { encoding: 'utf8', env }).trim().split(/\r?\n/);
     expect(login).toBe('1');
     expect(flags).not.toContain('i');
   });

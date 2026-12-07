@@ -124,7 +124,7 @@ export interface QueuedPromptEntries {
 
 /**
  * pi normalizes the images of a message it delivers from its queue or opens a run with, appending their hints to its text
- * (`agent-session.js:1907-1921` and `:1567-1568` in pi-coding-agent 1.5.2).
+ * (`agent-session.js:1946-1960` and `:1589-1590` in pi-coding-agent 1.8.0).
  */
 export function deliveredAs(queued: { readonly text: string; readonly images: readonly ImageContent[] }, deliveredText: string): boolean {
   return deliveredText === queued.text || (queued.images.length > 0 && deliveredText.startsWith(`${queued.text}\n\n[Image`));

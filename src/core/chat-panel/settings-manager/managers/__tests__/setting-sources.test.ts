@@ -30,6 +30,24 @@ describe("settingsUpdate settingSources", () => {
     });
   });
 
+  it("names the file of a retired notice switch for each switch it supplies, as the values sent read it", async () => {
+    const platform = createFakePlatform({
+      settings: {
+        project: { "damocles.notices.compactionCosts": false },
+        local: { "damocles.showCacheMissNotices": true },
+        scopeFiles: { project: "/ws/.damocles/settings.json", local: "/ws/.damocles/settings.local.json" },
+      },
+      capabilities: { settingsSources: true },
+    });
+    const posted: ExtensionToWebviewMessage[] = [];
+    await new ConfigManager((_host, message) => posted.push(message), platform).sendCurrentSettings({} as never, permStub, undefined);
+    const message = posted.find((m) => m.type === "settingsUpdate");
+    if (message?.type !== "settingsUpdate") throw new Error("no settingsUpdate posted");
+    const local = { scope: "local", path: "/ws/.damocles/settings.local.json", value: true };
+    expect(message.settingSources).toStrictEqual({ "damocles.notices.cacheMisses": local, "damocles.notices.cacheWarming": local, "damocles.notices.compactionCosts": local });
+    expect(message.settings.notices).toStrictEqual({ cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true });
+  });
+
   it("is absent when the host does not show setting sources (VS Code)", async () => {
     const message = await settingsUpdate(false);
     expect("settingSources" in message).toBe(false);

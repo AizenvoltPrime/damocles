@@ -3,6 +3,7 @@ import { estimateTextHeight, isReady } from './usePretextMeasurement';
 import type { VirtualItem } from './useVirtualizedMessages';
 import { USER_PROMPT_FILTER } from './useEnrichedPrompts';
 import { remPx } from './useRemPx';
+import { CACHE_TTL_MS } from '@shared/types/constants';
 
 export interface FrameItem {
   top: number;
@@ -88,8 +89,10 @@ function estimateHeight(item: VirtualItem, containerWidth: number): number {
   if (item.type === 'tool-call') return estimateToolCallHeight(item);
   if (item.type === 'thinking-block') return estimateThinkingHeight(item);
   if (item.type === 'compact-marker') return 36;
-  if (item.type === 'cache-miss-notice') return 48;
-  // Both notice cards draw two text-xs lines in the same chrome, plus a third when the optional reason line renders.
+  // These TranscriptNotice cards draw a title and a text-xs line in the same chrome, plus a line per optional detail.
+  if (item.type === 'cache-warming-notice') return 68;
+  // The same test as CacheMissNotice's idle hint line.
+  if (item.type === 'cache-miss-notice') return item.notice && !item.notice.modelChanged && item.notice.idleMs >= CACHE_TTL_MS ? 86 : 68;
   if (item.type === 'compaction-aborted-notice') return item.compactionAborted?.errorMessage ? 86 : 68;
   if (item.type === 'thinking-dropped-notice') return item.thinkingDropped?.reasons.length ? 86 : 68;
   if (item.type === 'error-message') return estimateErrorHeight(item);

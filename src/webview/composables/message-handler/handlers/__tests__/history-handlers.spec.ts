@@ -135,6 +135,23 @@ describe('compactionAborted reaches the transcript', () => {
   });
 });
 
+describe('cacheWarmingNotice reaches the transcript', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it('follows the replayed message before it, which the replay queue appends first', () => {
+    const ctx = {
+      stores: { sessionStore: useSessionStore(), streamingStore: useStreamingStore(), uiStore: useUIStore() },
+    } as unknown as HandlerContext;
+    const deliver = createMessageDispatcher(buildRegistry(), ctx, () => {});
+    deliver({ type: 'userReplay', content: 'hi', isSynthetic: false, sdkMessageId: 'u1' });
+    deliver({ type: 'cacheWarmingNotice', cost: 0.01, note: { message: 'extension override' }, timestamp: 5 });
+
+    const last = useStreamingStore().messages.at(-1);
+    expect(last?.content).toBe('hi');
+    expect(useSessionStore().cacheWarmingNotices).toMatchObject([{ cost: 0.01, note: { message: 'extension override' }, timestamp: 5, afterMessageId: last?.id }]);
+  });
+});
+
 describe('thinkingDroppedNotice reaches the transcript', () => {
   beforeEach(() => setActivePinia(createPinia()));
 
@@ -143,6 +160,7 @@ describe('thinkingDroppedNotice reaches the transcript', () => {
     dispatch(
       {
         type: 'thinkingDroppedNotice',
+        provider: 'openai',
         count: 2,
         reasons: [{ text: { message: 'signature mismatch at content[0]' }, count: 1 }, { text: { message: 'unknown reason' }, count: 1 }],
         timestamp: 777,
@@ -151,6 +169,7 @@ describe('thinkingDroppedNotice reaches the transcript', () => {
     );
 
     expect(useSessionStore().thinkingDroppedNotices[0]).toMatchObject({
+      provider: 'openai',
       count: 2,
       reasons: [{ text: { message: 'signature mismatch at content[0]' }, count: 1 }, { text: { message: 'unknown reason' }, count: 1 }],
       timestamp: 777,
@@ -201,7 +220,7 @@ describe('compactBoundary carries the trigger and the billed usage', () => {
   it('keeps every notice when the boundary carries no summary, because nothing was removed', () => {
     const ctx = context();
     dispatch({ type: 'compactionAborted', trigger: 'threshold', willRetry: true, timestamp: 1 }, ctx);
-    dispatch({ type: 'thinkingDroppedNotice', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 2 }, ctx);
+    dispatch({ type: 'thinkingDroppedNotice', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 2 }, ctx);
     dispatch({ type: 'compactBoundary', preTokens: 90_000, trigger: 'threshold', timestamp: 3 }, ctx);
 
     expect(useSessionStore().compactionAbortedNotices).toHaveLength(1);
@@ -225,7 +244,7 @@ describe('what a compaction summary removes from the transcript', () => {
   it('drops the notices anchored to the messages the summary removed', () => {
     const ctx = context();
     dispatch({ type: 'cacheMissNotice', missedTokens: 900, missedCost: 0.01, idleMs: 1000, modelChanged: false, timestamp: 2 }, ctx);
-    dispatch({ type: 'thinkingDroppedNotice', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 2 }, ctx);
+    dispatch({ type: 'thinkingDroppedNotice', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 2 }, ctx);
     dispatch({ type: 'compactBoundary', preTokens: 90_000, trigger: 'threshold', timestamp: 5 }, ctx);
     dispatch({ type: 'compactSummary', summary: 'what the run did so far' }, ctx);
 
@@ -235,7 +254,7 @@ describe('what a compaction summary removes from the transcript', () => {
 
   it('keeps a notice that landed after the boundary the summary cut at', () => {
     const ctx = context();
-    dispatch({ type: 'thinkingDroppedNotice', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 9 }, ctx);
+    dispatch({ type: 'thinkingDroppedNotice', provider: 'anthropic', count: 1, reasons: [{ text: { message: 'unknown reason' }, count: 1 }], timestamp: 9 }, ctx);
     dispatch({ type: 'compactBoundary', preTokens: 90_000, trigger: 'threshold', timestamp: 5 }, ctx);
     dispatch({ type: 'compactSummary', summary: 'what the run did so far' }, ctx);
 

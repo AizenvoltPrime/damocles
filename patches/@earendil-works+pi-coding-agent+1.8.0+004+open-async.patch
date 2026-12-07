@@ -1,38 +1,38 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js
-index 3172cae..f6661e5 100644
+index 963d5c8..50e4be2 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js
-@@ -131,7 +131,7 @@ export class AgentSessionRuntime {
+@@ -150,7 +150,7 @@ export class AgentSessionRuntime {
              return beforeResult;
          }
          const previousSessionFile = this.session.sessionFile;
--        const sessionManager = SessionManager.open(sessionPath, undefined, options?.cwdOverride);
-+        const sessionManager = await SessionManager.openAsync(sessionPath, undefined, options?.cwdOverride);
+-        const sessionManager = SessionManager.open(sessionPath, this.session.sessionManager.getCustomSessionDir(), options?.cwdOverride);
++        const sessionManager = await SessionManager.openAsync(sessionPath, this.session.sessionManager.getCustomSessionDir(), options?.cwdOverride);
          assertSessionCwdExists(sessionManager, this.cwd);
          await this.teardownCurrent("resume", sessionManager.getSessionFile());
          this.apply(await this.createRuntime({
-@@ -216,8 +216,8 @@ export class AgentSessionRuntime {
-             if (!existsSync(currentSessionFile)) {
+@@ -236,8 +236,8 @@ export class AgentSessionRuntime {
                  throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
              }
--            const sessionManager = SessionManager.open(currentSessionFile, sessionDir);
+             // Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
+-            const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd);
 -            const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
-+            const sessionManager = await SessionManager.openAsync(currentSessionFile, sessionDir);
++            const sessionManager = await SessionManager.openAsync(currentSessionFile, sessionDir, this.cwd);
 +            const forkedSessionPath = await sessionManager.createBranchedSessionAsync(targetLeafId);
              if (!forkedSessionPath) {
                  throw new Error("Failed to create forked session");
              }
-@@ -281,7 +281,7 @@ export class AgentSessionRuntime {
+@@ -301,7 +301,7 @@ export class AgentSessionRuntime {
          if (!sourceAlreadyStored) {
              copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
          }
--        const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
-+        const sessionManager = await SessionManager.openAsync(destinationPath, sessionDir, cwdOverride);
+-        const sessionManager = SessionManager.open(destinationPath, this.session.sessionManager.getCustomSessionDir(), cwdOverride);
++        const sessionManager = await SessionManager.openAsync(destinationPath, this.session.sessionManager.getCustomSessionDir(), cwdOverride);
          try {
              assertSessionCwdExists(sessionManager, this.cwd);
          }
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
-index c042aaf..ff52d54 100644
+index 36dd4d1..c61db02 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
 @@ -210,6 +210,11 @@ export declare function buildSessionContext(entries: SessionEntry[], leafId?: st
@@ -47,7 +47,7 @@ index c042aaf..ff52d54 100644
  /** Exported for testing */
  export declare function findMostRecentSession(sessionDir: string, cwd?: string): string | null;
  export type SessionListProgress = (loaded: number, total: number, 
-@@ -370,6 +375,19 @@ export declare class SessionManager {
+@@ -379,6 +384,19 @@ export declare class SessionManager {
       * Returns the new session file path, or undefined if not persisting.
       */
      createBranchedSession(leafId: string): string | undefined;
@@ -67,7 +67,7 @@ index c042aaf..ff52d54 100644
      /**
       * Create a new session.
       * @param cwd Working directory (stored in session header)
-@@ -383,6 +401,13 @@ export declare class SessionManager {
+@@ -393,6 +411,13 @@ export declare class SessionManager {
       * @param cwdOverride Optional cwd override instead of the session header cwd.
       */
      static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager;
@@ -82,7 +82,7 @@ index c042aaf..ff52d54 100644
       * Continue the most recent session, or create new if none.
       * @param cwd Working directory
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
-index 7ee0501..98f920a 100644
+index af9485d..8fdfa77 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 @@ -1,7 +1,7 @@
@@ -91,36 +91,32 @@ index 7ee0501..98f920a 100644
 -import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
 -import { readdir, stat } from "fs/promises";
 +import { appendFileSync, closeSync, createReadStream, existsSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, writeSync, } from "fs";
-+import { open as openFile, readdir, stat, unlink } from "fs/promises";
- import { basename, join, resolve } from "path";
++import { mkdir, open as openFile, readdir, stat, unlink } from "fs/promises";
+ import { basename, dirname, join } from "path";
  import { createInterface } from "readline";
  import { StringDecoder } from "string_decoder";
-@@ -322,51 +322,234 @@ function parseSessionEntryLine(line) {
+@@ -324,53 +324,232 @@ function parseSessionEntryLine(line) {
          return null;
      }
  }
-+/**
-+ * Parses session file bytes into entries, one chunk at a time.
-+ * Each chunk is scanned once, so a line spanning many chunks costs linear time.
-+ */
++/** Parses session file bytes into entries, one chunk at a time. */
 +function createSessionEntryReader() {
 +    const decoder = new StringDecoder("utf8");
 +    const entries = [];
-+    let linePieces = [];
++    let pending = "";
 +    const takeLines = (text) => {
++        // Only the new text is scanned, so a line longer than the read buffer is not rescanned per read.
 +        let lineStart = 0;
-+        let newlineIndex = text.indexOf("\n");
++        let newlineIndex = text.indexOf("\n", lineStart);
 +        while (newlineIndex !== -1) {
-+            linePieces.push(text.slice(lineStart, newlineIndex));
-+            const entry = parseSessionEntryLine(linePieces.join(""));
++            const entry = parseSessionEntryLine(pending + text.slice(lineStart, newlineIndex));
 +            if (entry)
 +                entries.push(entry);
-+            linePieces = [];
++            pending = "";
 +            lineStart = newlineIndex + 1;
 +            newlineIndex = text.indexOf("\n", lineStart);
 +        }
-+        if (lineStart < text.length)
-+            linePieces.push(text.slice(lineStart));
++        pending += text.slice(lineStart);
 +    };
 +    return {
 +        write(bytes) {
@@ -128,16 +124,15 @@ index 7ee0501..98f920a 100644
 +        },
 +        /** Returns no entries for a file that does not start with a session header. */
 +        end() {
-+            takeLines(decoder.end());
-+            const unterminatedLine = linePieces.join("");
-+            const finalEntry = parseSessionEntryLine(unterminatedLine);
++            pending += decoder.end();
++            const finalEntry = parseSessionEntryLine(pending);
 +            if (finalEntry)
 +                entries.push(finalEntry);
 +            const header = entries[0];
 +            if (header?.type !== "session" || typeof header.id !== "string") {
 +                return { entries: [], needsTrailingNewline: false };
 +            }
-+            return { entries, needsTrailingNewline: unterminatedLine.length > 0 };
++            return { entries, needsTrailingNewline: pending.length > 0 };
 +        },
 +    };
 +}
@@ -157,17 +152,19 @@ index 7ee0501..98f920a 100644
              const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
              if (bytesRead === 0)
                  break;
--            pending += decoder.write(buffer.subarray(0, bytesRead));
+-            const text = decoder.write(buffer.subarray(0, bytesRead));
+-            // Only the new text is scanned, so a line longer than the read buffer is not rescanned per read.
 -            let lineStart = 0;
--            let newlineIndex = pending.indexOf("\n", lineStart);
+-            let newlineIndex = text.indexOf("\n", lineStart);
 -            while (newlineIndex !== -1) {
--                const entry = parseSessionEntryLine(pending.slice(lineStart, newlineIndex));
+-                const entry = parseSessionEntryLine(pending + text.slice(lineStart, newlineIndex));
 -                if (entry)
 -                    entries.push(entry);
+-                pending = "";
 -                lineStart = newlineIndex + 1;
--                newlineIndex = pending.indexOf("\n", lineStart);
+-                newlineIndex = text.indexOf("\n", lineStart);
 -            }
--            pending = pending.slice(lineStart);
+-            pending += text.slice(lineStart);
 +            reader.write(buffer.subarray(0, bytesRead));
          }
 -        pending += decoder.end();
@@ -312,10 +309,13 @@ index 7ee0501..98f920a 100644
 +}
 +/**
 + * Creates `filePath`, which must not exist, and writes `entries` to it in chunks that yield to the event loop.
-+ * Every write goes through the one handle, so a path deleted during the write is never recreated.
-+ * Resolves only if the path still names the written file; on any failure or abort the file is removed.
++ * Creates its folder first, as _rewriteFile() does. Every write goes through the one handle, so a path deleted
++ * during the write is never recreated. Resolves only if the path still names the written file; on any failure or
++ * abort the file is removed.
 + */
 +async function writeNewSessionFileAsync(filePath, entries, signal) {
++    signal?.throwIfAborted();
++    await mkdir(dirname(filePath), { recursive: true });
 +    signal?.throwIfAborted();
 +    const handle = await openFile(filePath, "wx");
 +    try {
@@ -356,7 +356,7 @@ index 7ee0501..98f920a 100644
  }
  /**
   * Inspect a physical line while searching for the first parsed session entry.
-@@ -672,7 +855,7 @@ export class SessionManager {
+@@ -693,7 +872,7 @@ export class SessionManager {
              if (entries.length === 0) {
                  const explicitPath = this.sessionFile;
                  if (statSync(explicitPath).size > 0) {
@@ -365,7 +365,7 @@ index 7ee0501..98f920a 100644
                  }
                  this.newSession();
                  this.sessionFile = explicitPath;
-@@ -790,7 +973,7 @@ export class SessionManager {
+@@ -818,7 +997,7 @@ export class SessionManager {
       * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
       */
      _hasConversation() {
@@ -374,7 +374,7 @@ index 7ee0501..98f920a 100644
      }
      _persist(entry) {
          if (!this.persist || !this.sessionFile)
-@@ -1215,6 +1398,51 @@ export class SessionManager {
+@@ -1244,6 +1423,51 @@ export class SessionManager {
       * Returns the new session file path, or undefined if not persisting.
       */
      createBranchedSession(leafId) {
@@ -426,7 +426,7 @@ index 7ee0501..98f920a 100644
          const previousSessionFile = this.sessionFile;
          const path = this.getBranch(leafId);
          if (path.length === 0) {
-@@ -1267,58 +1495,27 @@ export class SessionManager {
+@@ -1296,58 +1520,27 @@ export class SessionManager {
                  labelsToWrite.push({ targetId, label, timestamp: this.labelTimestampsById.get(targetId) });
              }
          }
@@ -493,9 +493,9 @@ index 7ee0501..98f920a 100644
      }
      /**
       * Create a new session.
-@@ -1358,6 +1555,25 @@ export class SessionManager {
-         const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
-         return new SessionManager(cwd, dir, resolvedPath, true, undefined, preloadedFileEntries);
+@@ -1385,6 +1578,24 @@ export class SessionManager {
+         const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
+         return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
      }
 +    /**
 +     * Same as open(), but reads the file without blocking the event loop.
@@ -512,9 +512,8 @@ index 7ee0501..98f920a 100644
 +        const firstEntry = entries[0];
 +        const header = firstEntry?.type === "session" ? firstEntry : null;
 +        const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
-+        const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
 +        // The entries go to the constructor even when there are none, so it never reads the file itself.
-+        return new SessionManager(cwd, dir, resolvedPath, true, undefined, entries);
++        return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, entries);
 +    }
      /**
       * Continue the most recent session, or create new if none.

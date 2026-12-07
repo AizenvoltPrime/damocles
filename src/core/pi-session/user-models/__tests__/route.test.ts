@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ENDPOINT_TOKEN_PATTERN, type EndpointAsker, type EndpointHeaders, type EndpointRelayCalls, type UserEndpointTarget, type ViaHostEndpointTarget } from '../../../../shared/endpoint-relay';
+import { normalizeContext, type Model } from '@earendil-works/pi-ai';
+import { ENDPOINT_SUFFIX_MAX, ENDPOINT_TOKEN_PATTERN, type EndpointAsker, type EndpointHeaders, type EndpointRelayCalls, type UserEndpointTarget, type ViaHostEndpointTarget } from '../../../../shared/endpoint-relay';
 import { executeEndpointRequest } from '../endpoint-executor';
 import {
   confinedUrl,
   createEndpointServe,
   routedFetch,
+  routedDefinition,
   routedRequestHeaders,
+  routedSuffix,
   suffixOf,
   type EndpointServeDeps,
   type ServedCredential,
@@ -16,10 +19,10 @@ const BASE = 'http://127.0.0.1:1234/v1';
 
 describe('confinedUrl', () => {
   it('composes a path below the base on its origin, and the Anthropic beta query', () => {
-    expect(confinedUrl(BASE, '/chat/completions')?.href).toBe('http://127.0.0.1:1234/v1/chat/completions');
-    expect(confinedUrl(`${BASE}/`, '/models/qwen3:32b')?.href).toBe('http://127.0.0.1:1234/v1/models/qwen3:32b');
-    expect(confinedUrl('https://api.example.com', '/v1/messages?beta=true')?.href).toBe('https://api.example.com/v1/messages?beta=true');
-    expect(confinedUrl(BASE, '/models/a%20b')?.href).toBe('http://127.0.0.1:1234/v1/models/a%20b');
+    expect(confinedUrl(BASE, '/chat/completions', 'openai-completions')?.href).toBe('http://127.0.0.1:1234/v1/chat/completions');
+    expect(confinedUrl(`${BASE}/`, '/models/qwen3:32b', 'openai-completions')?.href).toBe('http://127.0.0.1:1234/v1/models/qwen3:32b');
+    expect(confinedUrl('https://api.example.com', '/v1/messages?beta=true', 'anthropic-messages')?.href).toBe('https://api.example.com/v1/messages?beta=true');
+    expect(confinedUrl(BASE, '/models/a%20b', 'openai-completions')?.href).toBe('http://127.0.0.1:1234/v1/models/a%20b');
   });
 
   it.each([
@@ -61,14 +64,27 @@ describe('confinedUrl', () => {
     ['a port change through the authority', '/:80@evil.example.com'],
     ['a suffix past its bound', `/${'a'.repeat(2048)}`],
   ])('refuses %s', (_what, suffix) => {
-    expect(confinedUrl(BASE, suffix)).toBeUndefined();
+    expect(confinedUrl(BASE, suffix, 'openai-completions')).toBeUndefined();
+  });
+
+  it('takes only the query of the suffix\'s own API', () => {
+    expect(confinedUrl(BASE, '/models/g:streamGenerateContent?alt=sse', 'google-generative-ai')?.href).toBe('http://127.0.0.1:1234/v1/models/g:streamGenerateContent?alt=sse');
+    expect(confinedUrl(BASE, '/models/g:streamGenerateContent?beta=true', 'google-generative-ai')).toBeUndefined();
+    expect(confinedUrl(BASE, '/v1/messages?alt=sse', 'anthropic-messages')).toBeUndefined();
+    expect(confinedUrl(BASE, '/chat/completions?beta=true', 'openai-completions')).toBeUndefined();
+    expect(confinedUrl(BASE, '/chat/completions?alt=sse', 'openai-completions')).toBeUndefined();
+    for (const query of ['alt=sse&key=k', 'key=k', 'key=k&alt=sse', 'alt=sse&alt=sse', 'alt=SSE', 'alt=sse&', '']) {
+      expect(confinedUrl(BASE, `/models/g:streamGenerateContent?${query}`, 'google-generative-ai'), query).toBeUndefined();
+    }
+    expect(confinedUrl(BASE, '/chat/completions', 'bedrock-converse-stream')?.href).toBe('http://127.0.0.1:1234/v1/chat/completions');
+    expect(confinedUrl(BASE, '/chat/completions?beta=true', 'bedrock-converse-stream')).toBeUndefined();
   });
 
   it('refuses a base that is not http(s) or holds credentials or a query', () => {
-    expect(confinedUrl('file:///etc', '/passwd')).toBeUndefined();
-    expect(confinedUrl('http://user:pw@127.0.0.1/v1', '/x')).toBeUndefined();
-    expect(confinedUrl('http://127.0.0.1/v1?key=1', '/x')).toBeUndefined();
-    expect(confinedUrl(BASE, 42)).toBeUndefined();
+    expect(confinedUrl('file:///etc', '/passwd', 'openai-completions')).toBeUndefined();
+    expect(confinedUrl('http://user:pw@127.0.0.1/v1', '/x', 'openai-completions')).toBeUndefined();
+    expect(confinedUrl('http://127.0.0.1/v1?key=1', '/x', 'openai-completions')).toBeUndefined();
+    expect(confinedUrl(BASE, 42, 'openai-completions')).toBeUndefined();
   });
 });
 
@@ -102,7 +118,7 @@ describe('routedRequestHeaders', () => {
       'x-forwarded-for': '10.0.0.1',
       host: 'evil.example.com',
     });
-    expect(Object.fromEntries(routedRequestHeaders(headers))).toEqual({
+    expect(Object.fromEntries(routedRequestHeaders('openai-completions', headers))).toEqual({
       'content-type': 'application/json',
       accept: 'text/event-stream',
       'anthropic-version': '2023-06-01',
@@ -112,6 +128,69 @@ describe('routedRequestHeaders', () => {
       authorization: 'Bearer dmr_t',
       'x-api-key': 'dmr_t',
     });
+    // Google's token travels in x-goog-api-key alone
+    expect(Object.fromEntries(routedRequestHeaders('google-generative-ai', headers))).toEqual({
+      'content-type': 'application/json',
+      accept: 'text/event-stream',
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'x',
+      'openai-beta': 'y',
+      'user-agent': 'pi',
+      'x-goog-api-key': 'k',
+    });
+  });
+});
+
+describe('routedSuffix', () => {
+  const GOOGLE_IDS = ['gemini-2.5-pro', 'gemini-3.1-flash-lite'];
+  const stream = (id: string): string => `/models/${id}:streamGenerateContent?alt=sse`;
+
+  it('takes each API\'s one request, and Google\'s only for a model the definition lists', () => {
+    expect(routedSuffix('openai-completions', '/chat/completions', [])).toBe(true);
+    expect(routedSuffix('anthropic-messages', '/v1/messages?beta=true', [])).toBe(true);
+    for (const id of GOOGLE_IDS) expect(routedSuffix('google-generative-ai', stream(id), GOOGLE_IDS)).toBe(true);
+    expect(routedSuffix('google-generative-ai', stream('gemini-2.5-pro'), [])).toBe(false);
+    expect(routedSuffix('bedrock-converse-stream', '/chat/completions', [])).toBe(false);
+    expect(routedSuffix('google-vertex', stream('gemini-2.5-pro'), GOOGLE_IDS)).toBe(false);
+  });
+
+  it.each([
+    ['another model\'s path', stream('gemini-2.5-flash')],
+    ['a listed model\'s prefix', stream('gemini-2.5')],
+    ['generateContent', '/models/gemini-2.5-pro:generateContent'],
+    ['generateContent with the stream query', '/models/gemini-2.5-pro:generateContent?alt=sse'],
+    ['countTokens', '/models/gemini-2.5-pro:countTokens'],
+    ['the stream without its query', '/models/gemini-2.5-pro:streamGenerateContent'],
+    ['an extra query', '/models/gemini-2.5-pro:streamGenerateContent?alt=sse&x=1'],
+    ['a key query', '/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=k'],
+    ['a key query alone', '/models/gemini-2.5-pro:streamGenerateContent?key=k'],
+    ['an encoded slash', '/models/gemini-2.5-pro%2F..%2Ffiles:streamGenerateContent?alt=sse'],
+    ['an encoded dot', '/models/gemini-2%2e5-pro:streamGenerateContent?alt=sse'],
+    ['an encoded percent', '/models/gemini-2.5-pro%25:streamGenerateContent?alt=sse'],
+    ['the model listing', '/models'],
+    ['a file upload', '/files'],
+    ['a tuned model', '/tunedModels/gemini-2.5-pro:streamGenerateContent?alt=sse'],
+    ['an OpenAI path', '/chat/completions'],
+  ])('refuses %s on a Google definition', (_what, suffix) => {
+    expect(routedSuffix('google-generative-ai', suffix, GOOGLE_IDS)).toBe(false);
+  });
+
+  it('never composes a suffix for an id the SDK rewrites, refuses or would let the URL parser rewrite', () => {
+    for (const id of ['models/gemini-2.5-pro', 'tunedModels/t1', 'a/b', 'a..b', '..', '.hidden', 'a b', 'a%2fb', 'a%2eb', 'a\\b', 'a?b', 'a#b', 'a&b', 'a:b', 'caf\u00e9', '']) {
+      expect(routedSuffix('google-generative-ai', stream(id), [id]), id).toBe(false);
+      expect(routedDefinition('google-generative-ai', ['gemini-2.5-pro', id]), id).toEqual(['gemini-2.5-pro']);
+    }
+    expect(routedDefinition('google-generative-ai', GOOGLE_IDS)).toEqual(GOOGLE_IDS);
+    expect(routedDefinition('openai-completions', ['a/b'])).toEqual(['a/b']);
+    expect(routedDefinition('bedrock-converse-stream', [])).toBeUndefined();
+  });
+
+  it('composes no Google request past the suffix bound, which confinedUrl would refuse', () => {
+    const longest = 'g'.repeat(ENDPOINT_SUFFIX_MAX - stream('').length);
+    expect(stream(longest)).toHaveLength(ENDPOINT_SUFFIX_MAX);
+    expect(routedDefinition('google-generative-ai', [longest, `${longest}g`])).toEqual([longest]);
+    expect(routedSuffix('google-generative-ai', stream(longest), [longest])).toBe(true);
+    expect(routedSuffix('google-generative-ai', stream(`${longest}g`), [`${longest}g`])).toBe(false);
   });
 });
 
@@ -126,13 +205,17 @@ interface Sent {
   body: string;
 }
 
-function serveSetUp(definitions: Record<string, ServedDefinition>, credential: EndpointServeDeps['credential'] = async () => ({ key: 'real-key', headers: [['X-Team', 'team-secret']] })) {
+function serveSetUp(
+  definitions: Record<string, ServedDefinition>,
+  credential: EndpointServeDeps['credential'] = async () => ({ key: 'real-key', headers: [['X-Team', 'team-secret']] }),
+  answer: () => Response = () => new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'a=1' } }),
+) {
   const sent: Sent[] = [];
   const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = init?.body === undefined ? '' : new TextDecoder().decode(init.body as Uint8Array);
     sent.push({ url: String(input), method: init?.method ?? 'GET', headers, body });
-    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'a=1' } });
+    return answer();
   }) as unknown as typeof fetch;
   const viaHost = {
     open: vi.fn(async (_params: unknown, _signal?: AbortSignal): Promise<{ handle: string }> => ({ handle: 'f'.repeat(32) })),
@@ -249,15 +332,17 @@ describe('createEndpointServe', () => {
   });
 
   it('refuses a path outside the definition\'s base before anything runs, and an API that takes no routed fetch', async () => {
-    const { serve, fetchImpl } = serveSetUp({ lab: LAB, gem: { ...LAB, id: 'gem', api: 'google-generative-ai' } });
-    serve.relayed(HOST_A, ['lab', 'gem']);
+    const { serve, fetchImpl } = serveSetUp({ lab: LAB, bedrock: { ...LAB, id: 'bedrock', api: 'bedrock-converse-stream' }, vertex: { ...LAB, id: 'vertex', api: 'google-vertex', modelIds: ['gemini-2.5-pro'] } });
+    serve.relayed(HOST_A, ['lab', 'bedrock', 'vertex']);
     const token = await tokenOf(serve, HOST_A, 'lab');
     const headers: EndpointHeaders = [['authorization', `Bearer ${token}`]];
     for (const suffix of ['/../admin', '/%2e%2E/admin', '//evil.example.com/x', '/@evil.example.com', '/%40evil', '/a\\b', '/a%5cb', 'x']) {
       await expect(serve.open(open(HOST_A, 'lab', suffix, headers))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
     }
-    await expect(serve.open(open(HOST_A, 'gem', '/models', headers))).rejects.toThrow('ENDPOINT_REFUSED:route-unsupported-api');
-    expect(await serve.token(HOST_A, 'gem')).toEqual({ type: 'none' });
+    await expect(serve.open(open(HOST_A, 'bedrock', '/model/m/converse-stream', headers))).rejects.toThrow('ENDPOINT_REFUSED:route-unsupported-api');
+    await expect(serve.open(open(HOST_A, 'vertex', '/models/gemini-2.5-pro:streamGenerateContent?alt=sse', headers))).rejects.toThrow('ENDPOINT_REFUSED:route-unsupported-api');
+    expect(await serve.token(HOST_A, 'bedrock')).toEqual({ type: 'none' });
+    expect(await serve.token(HOST_A, 'vertex')).toEqual({ type: 'none' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -302,6 +387,43 @@ describe('createEndpointServe', () => {
     await expect(serve.open(open(HOST_A, 'openrouter', '/responses', []))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
     await expect(serve.open(open(HOST_B, 'openrouter', '/chat/completions', []))).rejects.toThrow('ENDPOINT_REFUSED:not-relayed');
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves OpenRouter\'s image request on its built-in route with the request\'s own bearer, and no other path, query, method or purpose', async () => {
+    const credential = vi.fn(async () => ({ key: 'never-sent', headers: [] }));
+    const gateway = 'http://127.0.0.1:4000/api/v1';
+    const openrouter: ServedDefinition = {
+      id: 'openrouter',
+      baseUrl: gateway,
+      api: 'openai-completions',
+      location: { kind: 'direct' },
+      builtinBases: { 'openai-completions': gateway, 'anthropic-messages': 'http://127.0.0.1:4000/api', 'openrouter-chat-images': gateway, 'openrouter-images': gateway },
+    };
+    const { serve, sent, fetchImpl } = serveSetUp({ openrouter }, credential);
+    serve.relayed(HOST_A, ['openrouter']);
+    const images = await serve.open(open(HOST_A, 'openrouter', '/images', [['authorization', 'Bearer sk-or-a'], ['content-type', 'application/json'], ['x-title', 'pi']]));
+    await serve.head({ asker: HOST_A, handle: images.handle });
+    expect(sent.map(({ url, method, headers }) => [url, method, headers])).toEqual([[`${gateway}/images`, 'POST', { authorization: 'Bearer sk-or-a', 'content-type': 'application/json' }]]);
+    expect(credential).not.toHaveBeenCalled();
+    for (const suffix of ['/images?model=x', '/images/edits', '/images/generations', '/images/', '/image', '/chat/completions?stream=true', '/generation', '/credits', '/models/user']) {
+      await expect(serve.open(open(HOST_A, 'openrouter', suffix, [['authorization', 'Bearer sk-or-a']]))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    }
+    await expect(serve.open({ ...open(HOST_A, 'openrouter', '/images', []), method: 'GET' })).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    await expect(serve.open({ ...open(HOST_A, 'openrouter', '/images', []), purpose: 'probe' })).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    await expect(serve.open(open(HOST_B, 'openrouter', '/images', []))).rejects.toThrow('ENDPOINT_REFUSED:not-relayed');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an image request on a route whose provider has no image API, and on a user definition, which relays chat only', async () => {
+    const anthropic: ServedDefinition = { id: 'anthropic', baseUrl: 'http://127.0.0.1:4000', api: 'anthropic-messages', location: { kind: 'direct' }, builtinBases: { 'anthropic-messages': 'http://127.0.0.1:4000', 'openai-completions': 'http://127.0.0.1:4000' } };
+    const { serve, fetchImpl } = serveSetUp({ anthropic, lab: LAB });
+    serve.relayed(HOST_A, ['anthropic', 'lab']);
+    await expect(serve.open(open(HOST_A, 'anthropic', '/images', [['authorization', 'Bearer sk-ant']]))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    await expect(serve.open(open(HOST_A, 'lab', '/images', [['authorization', `Bearer ${await tokenOf(serve, HOST_A, 'lab')}`]]))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    // an image API is no user definition's: no token, so not even its own request goes through
+    expect(routedDefinition('openrouter-images', ['black-forest-labs/flux-3-image'])).toBeUndefined();
+    expect(routedDefinition('openrouter-chat-images', ['google/gemini-2.5-flash-image'])).toBeUndefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('closes an attach\'s running requests for a definition no longer relayed to it, and keeps the rest', async () => {
@@ -410,8 +532,151 @@ describe('createEndpointServe', () => {
   });
 });
 
+describe('createEndpointServe for Google AI Studio', () => {
+  const GOOGLE_BASE = 'http://127.0.0.1:1234/v1beta';
+  const GEM: ServedDefinition = { id: 'gem', baseUrl: GOOGLE_BASE, api: 'google-generative-ai', location: { kind: 'thisComputer' }, modelIds: ['gemini-2.5-pro', 'gemini-3.1-flash-lite'] };
+  const stream = (id: string): string => `/models/${id}:streamGenerateContent?alt=sse`;
+
+  async function googleServe(definitions: Record<string, ServedDefinition> = { gem: GEM }, credential?: EndpointServeDeps['credential'], answer?: () => Response) {
+    const setUp = serveSetUp(definitions, credential, answer);
+    setUp.serve.relayed(HOST_A, Object.keys(definitions));
+    const token = await tokenOf(setUp.serve, HOST_A, Object.keys(definitions)[0]!);
+    return { ...setUp, token };
+  }
+
+  it('sends a listed model\'s stream with this computer\'s key in x-goog-api-key and none of the host\'s auth headers', async () => {
+    const { serve, sent, token } = await googleServe();
+    for (const id of GEM.modelIds!) {
+      const { handle } = await serve.open(open(HOST_A, 'gem', stream(id), [
+        ['x-goog-api-key', token],
+        ['authorization', 'Bearer host-key'],
+        ['x-api-key', 'host-key'],
+        ['x-goog-api-client', 'google-genai-sdk/3.6.1'],
+        ['content-type', 'application/json'],
+      ]));
+      await serve.head({ asker: HOST_A, handle });
+    }
+    expect(sent.map(({ url, method, headers }) => [url, method, headers])).toEqual(GEM.modelIds!.map((id) => [
+      `${GOOGLE_BASE}${stream(id)}`,
+      'POST',
+      { 'content-type': 'application/json', 'x-goog-api-key': 'real-key', 'x-team': 'team-secret' },
+    ]));
+  });
+
+  it('adds the key as a bearer too for a definition with authHeader, as pi does for any API', async () => {
+    const { serve, sent, token } = await googleServe({ gem: { ...GEM, authHeader: true } }, async () => ({ key: 'real-key', headers: [] }));
+    const { handle } = await serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['x-goog-api-key', token], ['authorization', `Bearer ${token}`]]));
+    await serve.head({ asker: HOST_A, handle });
+    expect(sent.map(({ headers }) => headers)).toEqual([{ 'x-goog-api-key': 'real-key', authorization: 'Bearer real-key' }]);
+  });
+
+  it('serves a Google definition\'s models its path confines and refuses the others, minting no token when none is confinable', async () => {
+    const long = 'g'.repeat(ENDPOINT_SUFFIX_MAX);
+    const { serve, sent } = serveSetUp({ gem: { ...GEM, modelIds: ['gemini-2.5-pro', 'tunedModels/t1', long] }, tuned: { ...GEM, id: 'tuned', modelIds: ['tunedModels/t1', long] } });
+    serve.relayed(HOST_A, ['gem', 'tuned']);
+    const token = await tokenOf(serve, HOST_A, 'gem');
+    const { handle } = await serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['x-goog-api-key', token]]));
+    await serve.head({ asker: HOST_A, handle });
+    for (const suffix of ['/tunedModels/t1:streamGenerateContent?alt=sse', stream('tunedModels/t1'), stream(long)]) {
+      await expect(serve.open(open(HOST_A, 'gem', suffix, [['x-goog-api-key', token]])), suffix).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    }
+    expect(sent.map(({ url }) => url)).toEqual([`${GOOGLE_BASE}${stream('gemini-2.5-pro')}`]);
+    expect(await serve.token(HOST_A, 'tuned')).toEqual({ type: 'none' });
+  });
+
+  it('takes the token only from x-goog-api-key', async () => {
+    const { serve, fetchImpl, token } = await googleServe();
+    await expect(serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['authorization', `Bearer ${token}`]]))).rejects.toThrow('ENDPOINT_REFUSED:bad-token');
+    await expect(serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['x-api-key', token]]))).rejects.toThrow('ENDPOINT_REFUSED:bad-token');
+    await expect(serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['x-goog-api-key', 'real-key']]))).rejects.toThrow('ENDPOINT_REFUSED:bad-token');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another model\'s path', stream('gemini-2.5-flash')],
+    ['generateContent', '/models/gemini-2.5-pro:generateContent'],
+    ['generateContent with the stream query', '/models/gemini-2.5-pro:generateContent?alt=sse'],
+    ['countTokens', '/models/gemini-2.5-pro:countTokens'],
+    ['an extra query', '/models/gemini-2.5-pro:streamGenerateContent?alt=sse&x=1'],
+    ['a key query', '/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=k'],
+    ['a key query alone', '/models/gemini-2.5-pro:streamGenerateContent?key=k'],
+    ['an encoded slash', '/models/gemini-2.5-pro%2F..%2Fcached:streamGenerateContent?alt=sse'],
+    ['an encoded dot', '/models/gemini-2%2E5-pro:streamGenerateContent?alt=sse'],
+    ['an encoded percent', '/models/gemini-2.5-pro%25:streamGenerateContent?alt=sse'],
+    ['a dot-dot segment', '/models/../files:streamGenerateContent?alt=sse'],
+    ['the model listing', '/models'],
+    ['a file upload', '/files'],
+    ['an OpenAI path', '/chat/completions'],
+    ['the Anthropic query', '/models/gemini-2.5-pro:streamGenerateContent?beta=true'],
+  ])('refuses %s with outside-base, and nothing reaches Google', async (_what, suffix) => {
+    const { serve, fetchImpl, token } = await googleServe();
+    await expect(serve.open(open(HOST_A, 'gem', suffix, [['x-goog-api-key', token]]))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses a model whose id the SDK sends as a resource name of its own (`models/…`, `tunedModels/…`)', async () => {
+    const { serve, fetchImpl } = serveSetUp({ gem: { ...GEM, modelIds: ['models/gemini-2.5-pro', 'tunedModels/t1'] } });
+    serve.relayed(HOST_A, ['gem']);
+    const token = `dmr_${'a'.repeat(43)}`;
+    for (const suffix of [stream('gemini-2.5-pro'), stream('models/gemini-2.5-pro'), '/tunedModels/t1:streamGenerateContent?alt=sse', stream('tunedModels/t1')]) {
+      await expect(serve.open(open(HOST_A, 'gem', suffix, [['x-goog-api-key', token]])), suffix).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses a model the definition dropped while the key resolved', async () => {
+    const definitions: Record<string, ServedDefinition> = { gem: GEM };
+    let resolveKey: ((value: ServedCredential) => void) | undefined;
+    const { serve, fetchImpl, token } = await googleServe(definitions, vi.fn<EndpointServeDeps['credential']>()
+      .mockResolvedValueOnce({ key: 'real-key', headers: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveKey = resolve; })));
+    const opening = serve.open(open(HOST_A, 'gem', stream('gemini-2.5-pro'), [['x-goog-api-key', token]]));
+    await vi.waitFor(() => expect(resolveKey).toBeDefined());
+    definitions['gem'] = { ...GEM, modelIds: ['gemini-3.1-flash-lite'] };
+    resolveKey!({ key: 'real-key', headers: [] });
+    await expect(opening).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('takes no Google request on a built-in provider\'s gateway route, which relays no model list', async () => {
+    const credential = vi.fn(async () => ({ key: 'never-sent', headers: [] }));
+    const { serve, fetchImpl } = serveSetUp({
+      openrouter: { id: 'openrouter', baseUrl: GOOGLE_BASE, api: 'openai-completions', location: { kind: 'direct' }, builtinBases: { 'openai-completions': GOOGLE_BASE, 'google-generative-ai': GOOGLE_BASE } },
+    }, credential);
+    serve.relayed(HOST_A, ['openrouter']);
+    await expect(serve.open(open(HOST_A, 'openrouter', stream('gemini-2.5-pro'), [['x-goog-api-key', 'device-key']]))).rejects.toThrow('ENDPOINT_REFUSED:outside-base');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('runs pi\'s real Google stream from a host through the relay to a fake Google, which sees only this computer\'s key', async () => {
+    const reply = 'data: {"candidates":[{"content":{"parts":[{"text":"from this computer"}],"role":"model"},"finishReason":"STOP"}]}\n\n';
+    const { serve, sent, token } = await googleServe({ gem: GEM }, async () => ({ key: 'real-key', headers: [] }), () => new Response(reply, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const relayCalls: EndpointRelayCalls<UserEndpointTarget> = {
+      open: (params, signal) => serve.open({ ...params, asker: HOST_A }, signal),
+      write: (params, signal) => serve.write({ ...params, asker: HOST_A }, signal),
+      head: (params, signal) => serve.head({ ...params, asker: HOST_A }, signal),
+      read: (params, signal) => serve.read({ ...params, asker: HOST_A }, signal),
+      close: (params) => serve.close({ ...params, asker: HOST_A }),
+    };
+    const { stream: googleStream } = await import('@earendil-works/pi-ai/api/google-generative-ai');
+    const fetch = routedFetch({ id: 'gem', baseUrl: GOOGLE_BASE, api: 'google-generative-ai', modelIds: [...GEM.modelIds!] }, relayCalls);
+    const model = {
+      id: 'gemini-2.5-pro', name: 'Gemini', api: 'google-generative-ai', provider: 'gem', baseUrl: GOOGLE_BASE, reasoning: false, input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100,
+    } as Model<'google-generative-ai'>;
+    const result = await googleStream(model, normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] }), { apiKey: token, fetch, maxRetries: 0 }).result();
+    expect(result.stopReason, result.errorMessage).toBe('stop');
+    expect(result.content).toEqual([expect.objectContaining({ type: 'text', text: 'from this computer' })]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toBe(`${GOOGLE_BASE}${stream('gemini-2.5-pro')}`);
+    expect(sent[0]!.headers['x-goog-api-key']).toBe('real-key');
+    expect(Object.keys(sent[0]!.headers).sort()).toEqual(['content-type', 'user-agent', 'x-goog-api-key']);
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] });
+  });
+});
+
 describe('routedFetch', () => {
-  const LAB_ROUTE = { id: 'lab', baseUrl: BASE, api: 'openai-completions' };
+  const LAB_ROUTE = { id: 'lab', baseUrl: BASE, api: 'openai-completions', modelIds: ['m1'] };
 
   function calls(overrides: Partial<EndpointRelayCalls<UserEndpointTarget>> = {}) {
     const written: { offset: number; size: number }[] = [];

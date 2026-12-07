@@ -17,7 +17,7 @@ vi.mock('@/composables/usePlatformBridge', () => ({
 function session(sessionId: string, over: Partial<UsageStatsTopSession> = {}): UsageStatsTopSession {
   return {
     sessionId, title: `Title ${sessionId}`, projectKey: 'c:\\work\\alpha', cwd: 'C:\\Work\\alpha', lastActiveMs: 1_700_000_000_000,
-    missing: false, openable: true, cost: 1, input: 100, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1, ...over,
+    missing: false, openable: true, cost: 1, input: 100, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1, ...over,
   };
 }
 

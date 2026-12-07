@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { build, type BuildOptions, type Plugin } from 'esbuild';
-import { getShellConfig } from '@earendil-works/pi-coding-agent';
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { alive } from '../../../../__mocks__/process-alive';
 import { SPAWN_TEST_TIMEOUT_MS } from '../../../../__mocks__/spawn-budget';
@@ -13,7 +13,7 @@ import { createTrackedBashOperations } from '../bash-tool';
 
 // The shell tool on the production launcher: worker threads, the job objects or the sentinel, and real shells.
 
-const pi = { getShellConfig } as unknown as PiCodingAgentModule;
+const pi = { getShellConfig, SHELL_COMMAND_ENV_VAR } as unknown as PiCodingAgentModule;
 const CWD = process.cwd();
 // Git Bash reads a Windows path with forward slashes.
 const NODE = process.execPath.replace(/\\/g, '/');

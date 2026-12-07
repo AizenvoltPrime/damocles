@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CHAT_SETTING_KEYS } from '../chat-settings';
+import { CHAT_SETTING_KEYS, RETIRED_NOTICE_SETTINGS, inspectSetting, readNoticeSettings } from '../chat-settings';
+import { createFakePlatform } from '../../../__mocks__/fake-platform';
 
 const ROOT = process.cwd();
 const CORE = path.join(ROOT, 'src', 'core');
@@ -90,7 +91,10 @@ const KEY_FORWARDERS = new Set([
 // Methods that pass a folder with a computed key, and only for a CHAT_SETTING_KEYS member, which they check themselves.
 const KEY_FORWARDING_METHODS: readonly { file: string; method: string }[] = [
   { file: path.join(CORE, 'chat-panel', 'settings-manager', 'managers', 'config-manager.ts'), method: 'settingSources' },
+  { file: path.join(CORE, 'config', 'chat-settings.ts'), method: 'inspectSetting' },
 ];
+
+const RETIRED_KEYS: ReadonlySet<string> = new Set(RETIRED_NOTICE_SETTINGS.map(([retired]) => retired));
 
 /** The spans of the bodies of `file`'s KEY_FORWARDING_METHODS. */
 function forwardingBodies(file: string, text: string): [number, number][] {
@@ -141,9 +145,13 @@ function accessesIn(file: string, text: string): FolderAccess[] {
 }
 
 describe('per-chat settings (D38)', () => {
-  it('declares every per-chat key with "scope": "resource" in package.json', () => {
+  it('declares every per-chat key but a retired one with "scope": "resource" in package.json', () => {
     const properties = contributedProperties();
     for (const key of CHAT_SETTING_KEYS) {
+      if (RETIRED_KEYS.has(key)) {
+        expect(properties[key], key).toBeUndefined();
+        continue;
+      }
       expect(properties[key], key).toBeDefined();
       expect(properties[key]?.scope, key).toBe('resource');
     }
@@ -176,5 +184,45 @@ describe('per-chat settings (D38)', () => {
       ['.inspect(', undefined, false],
       ['.inspect(', undefined, true],
     ]);
+  });
+});
+
+// The startup migration reaches only the window's folder, so a chat in another project can still hold a retired switch.
+describe('readNoticeSettings', () => {
+  const folder = { path: '/projects/other' };
+
+  it("reads a retired switch the chat's project still holds for each switch that replaced it", () => {
+    const { settings } = createFakePlatform({
+      settings: { folders: { '/projects/other': { project: { 'damocles.showCacheMissNotices': true }, local: { 'damocles.showThinkingDroppedNotices': false } } } },
+    });
+    expect(readNoticeSettings(settings, folder)).toStrictEqual({ cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: false });
+    expect(readNoticeSettings(settings, undefined)).toStrictEqual({ cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: true });
+  });
+
+  it('reads a retired switch at its own layer: a switch the same layer sets wins over it, a lower layer does not', () => {
+    const { settings } = createFakePlatform({
+      settings: {
+        user: { 'damocles.notices.cacheWarming': false },
+        folders: { '/projects/other': { project: { 'damocles.showCacheMissNotices': true, 'damocles.notices.cacheMisses': false }, local: { 'damocles.notices.compactionCosts': false } } },
+      },
+    });
+    expect(readNoticeSettings(settings, folder)).toMatchObject({ cacheMisses: false, cacheWarming: true, compactionCosts: false });
+  });
+
+  it('reports a retired switch as the layer value of each switch that replaced it, and leaves other keys as the store reports them', () => {
+    const { settings } = createFakePlatform({
+      settings: {
+        user: { 'damocles.notices.cacheMisses': false, 'damocles.showThinkingDroppedNotices': true },
+        folders: { '/projects/other': { local: { 'damocles.showCacheMissNotices': true, 'damocles.maxBudgetUsd': 3 } } },
+      },
+    });
+    expect(inspectSetting(settings, 'damocles.notices.cacheMisses', folder)).toStrictEqual({ userValue: false, localValue: true });
+    expect(inspectSetting(settings, 'damocles.notices.reasoningDrops', folder)).toStrictEqual({ userValue: true });
+    expect(inspectSetting(settings, 'damocles.maxBudgetUsd', folder)).toStrictEqual(settings.inspect('damocles.maxBudgetUsd', folder));
+  });
+
+  it('ignores a retired value that is not a switch', () => {
+    const { settings } = createFakePlatform({ settings: { folders: { '/projects/other': { project: { 'damocles.showThinkingDroppedNotices': 'no' } } } } });
+    expect(readNoticeSettings(settings, folder)).toMatchObject({ reasoningDrops: true });
   });
 });

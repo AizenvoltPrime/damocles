@@ -3,7 +3,7 @@ import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { ModelInfo, EffortLevel, TeamRole } from '../../shared/types/settings';
 import type { OpenAIAuthStatus } from './openai-auth';
 import { resolvePiModel, piModelToModelInfo, effortToPiThinking, notInPlanClause, type ModelLookup } from './pi-models';
-import { modelDollarBilled } from './account-billing';
+import { modelBilling } from './account-billing';
 import { takesOnlyKey } from './provider-account';
 import { ROLE_EFFORT_LEVELS } from '../../shared/types/constants';
 import { modelLabel } from '../../shared/model-vendor';
@@ -46,6 +46,8 @@ export interface ResolvedTeamModel {
   /** Whether this role's model bills real dollars, so its cost is a charge rather than an estimate. A
    *  role can run a metered model inside a flat-subscription panel, so the panel value does not answer it. */
   dollarBilled: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  estimatedCharge?: true;
   error?: string;
 }
 
@@ -61,6 +63,8 @@ export interface TeamModelDeps {
   modelInfo: (value: string) => ModelInfo | undefined;
   /** Key providers whose applied key bills a flat subscription (`PiRuntime.flatFeeKeyProviders()`). */
   flatFeeKeyProviders: ReadonlySet<string>;
+  /** Providers that bill this account by tokens though their catalog says flat (`PiRuntime.tokenBilledProviders()`). */
+  tokenBilledProviders: ReadonlySet<string>;
   /** The user's per-role model/effort settings (read fresh from vscode config by the caller). */
   roleSettings: Record<TeamRole, TeamRoleSetting>;
 }
@@ -89,7 +93,7 @@ function catalogLabel(value: string, modelInfo: TeamModelDeps['modelInfo']): str
  * The active model itself, for an UNSET slot. A member is never spawned without a model, since pi would then choose one
  * itself, so an active model that cannot run (signed out, outside the plan, or none) blocks the role with an error.
  */
-function resolveActive(role: TeamRole, deps: TeamModelDeps): Omit<ResolvedTeamModel, 'dollarBilled'> {
+function resolveActive(role: TeamRole, deps: TeamModelDeps): Omit<ResolvedTeamModel, 'dollarBilled' | 'estimatedCharge'> {
   const res = resolvePiModel(deps.activeModel, deps.registry, deps.openai, deps.preferApiKey);
   if (res.model && res.authed) return { model: res.model, modelLabel: labelFor(res.model, deps.activeModel) };
   const label = catalogLabel(deps.activeModel, deps.modelInfo);
@@ -134,7 +138,7 @@ function withThinking(base: ResolvedTeamModel, thinkingLevel: ThinkingLevel | un
 export function resolveRoleModel(role: TeamRole, deps: TeamModelDeps): ResolvedTeamModel {
   const setting = deps.roleSettings[role];
   // Billing follows the model this role actually runs, which is its configured slot or the panel model.
-  const billed = modelDollarBilled(setting.model !== '' ? setting.model : deps.activeModel, deps);
+  const billed = modelBilling(setting.model !== '' ? setting.model : deps.activeModel, deps);
 
   if (setting.model !== '') {
     const res = resolvePiModel(setting.model, deps.registry, deps.openai, deps.preferApiKey);
@@ -142,7 +146,7 @@ export function resolveRoleModel(role: TeamRole, deps: TeamModelDeps): ResolvedT
       // Branch the cause so the user knows whether to change the setting (unknown model) or sign in
       // (model resolves but its provider is unauthed) — not a merged "not available or not signed in".
       if (res.model && res.notInPlan) {
-        return { dollarBilled: billed, error: `Team role "${role}" cannot run: ${notInPlanClause(res.model)}, the model ${ROLE_SETTING_KEY[role]} names. Change the setting to another model.` };
+        return { ...billed, error: `Team role "${role}" cannot run: ${notInPlanClause(res.model)}, the model ${ROLE_SETTING_KEY[role]} names. Change the setting to another model.` };
       }
       const cause = !res.model
         ? 'that model is not available. Change the setting to a supported model.'
@@ -150,15 +154,15 @@ export function resolveRoleModel(role: TeamRole, deps: TeamModelDeps): ResolvedT
           ? 'its provider has no API key. Add an API key for that provider or change the setting.'
           : 'its provider is not signed in. Sign in to that provider or change the setting.';
       return {
-        dollarBilled: billed,
+        ...billed,
         error: `Team role "${role}" is configured to model "${setting.model}" (${ROLE_SETTING_KEY[role]}), but ${cause}`,
       };
     }
-    const base: ResolvedTeamModel = { model: res.model, modelLabel: labelFor(res.model, setting.model), dollarBilled: billed };
+    const base: ResolvedTeamModel = { model: res.model, modelLabel: labelFor(res.model, setting.model), ...billed };
     return withThinking(base, resolveThinkingLevel(setting.model, setting.effort, deps.modelInfo));
   }
 
-  const base: ResolvedTeamModel = { ...resolveActive(role, deps), dollarBilled: billed };
+  const base: ResolvedTeamModel = { ...resolveActive(role, deps), ...billed };
   if (base.error) return base;
   return withThinking(base, resolveThinkingLevel(deps.activeModel, setting.effort, deps.modelInfo));
 }

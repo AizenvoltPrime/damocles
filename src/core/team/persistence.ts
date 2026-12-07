@@ -238,6 +238,8 @@ export class TeamPersistence implements TeamPersistenceWriter {
               agent.task = spawnedTask(entry);
               agent.model = (entry['model'] as string) ?? '';
               if (typeof entry['dollarBilled'] === 'boolean') agent.dollarBilled = entry['dollarBilled'];
+              if (agent.dollarBilled && entry['estimatedCharge'] === true) agent.estimatedCharge = true;
+              else delete agent.estimatedCharge;
               agent.profileId = (entry['profileId'] as string) ?? null;
               // A log written before the attempt counter existed carries no field, and every spawn it
               // recorded belongs to the agent's first attempt.
@@ -617,6 +619,7 @@ export function parseTeamEventLog(teamId: string, content: string): TeamEventLog
           task: spawnedTask(e),
           model: str('model'),
           dollarBilled: e['dollarBilled'] === true,
+          ...(e['dollarBilled'] === true && e['estimatedCharge'] === true ? { estimatedCharge: true as const } : {}),
           profileId: isString(profileId) ? profileId : null,
           attempt: num('attempt'),
           timestamp: time('timestamp'),

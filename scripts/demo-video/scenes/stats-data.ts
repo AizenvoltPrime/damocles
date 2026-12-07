@@ -12,7 +12,7 @@ import type {
 const MODELS = [
   { key: 'anthropic/claude-opus-5-5', label: 'Opus 5.5', share: 0.58, rates: [5, 25, 0.5, 6.25] },
   { key: 'anthropic/claude-sonnet-5-5', label: 'Sonnet 5.5', share: 0.27, rates: [3, 15, 0.3, 3.75] },
-  { key: 'openai-codex/gpt-6.1-sol', label: 'GPT-6.1 Sol', share: 0.15, rates: [2.5, 15, 0.25, 0] },
+  { key: 'openai-codex/gpt-6.2-sol', label: 'GPT-6.2 Sol', share: 0.15, rates: [2.5, 15, 0.25, 0] },
 ] as const;
 
 const PROJECTS = [
@@ -49,15 +49,15 @@ function rng(seed: number) {
   };
 }
 
-const zero = (): UsageStatsAggregate => ({ cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 });
+const zero = (): UsageStatsAggregate => ({ cost: 0, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 });
 
 const scale = (a: UsageStatsAggregate, f: number): UsageStatsAggregate => ({
-  cost: a.cost * f, input: Math.round(a.input * f), output: Math.round(a.output * f), cacheRead: Math.round(a.cacheRead * f),
+  cost: a.cost * f, input: Math.round(a.input * f), output: Math.round(a.output * f), imageOutput: Math.round(a.imageOutput * f), cacheRead: Math.round(a.cacheRead * f),
   cacheWrite: Math.round(a.cacheWrite * f), unpricedTokens: 0, requests: Math.round(a.requests * f),
 });
 
 const add = (a: UsageStatsAggregate, b: UsageStatsAggregate): UsageStatsAggregate => ({
-  cost: a.cost + b.cost, input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,
+  cost: a.cost + b.cost, input: a.input + b.input, output: a.output + b.output, imageOutput: a.imageOutput + b.imageOutput, cacheRead: a.cacheRead + b.cacheRead,
   cacheWrite: a.cacheWrite + b.cacheWrite, unpricedTokens: 0, requests: a.requests + b.requests,
 });
 
@@ -89,12 +89,12 @@ export function usageReport(query: UsageStatsQuery): UsageStatsReport {
       const costCacheWrite = (cacheWrite * rw) / 1e6;
       const cost = costInput + costOutput + costCacheRead + costCacheWrite;
       points.push({ bucket: dayKey(d), modelKey: m.key, input, output, cacheRead, cacheWrite, costInput, costOutput, costCacheRead, costCacheWrite, cost });
-      total = add(total, { cost, input, output, cacheRead, cacheWrite, unpricedTokens: 0, requests: Math.round(160 * v) });
+      total = add(total, { cost, input, output, imageOutput: 0, cacheRead, cacheWrite, unpricedTokens: 0, requests: Math.round(160 * v) });
     }
   }
 
   const byModel = MODELS.map((m) => points.filter((p) => p.modelKey === m.key).reduce<UsageStatsAggregate>((a, p) => add(a, {
-    cost: p.cost, input: p.input, output: p.output, cacheRead: p.cacheRead, cacheWrite: p.cacheWrite, unpricedTokens: 0, requests: 0,
+    cost: p.cost, input: p.input, output: p.output, imageOutput: 0, cacheRead: p.cacheRead, cacheWrite: p.cacheWrite, unpricedTokens: 0, requests: 0,
   }), zero())).map((agg, i) => ({ key: MODELS[i]!.key, label: MODELS[i]!.label, ...agg, requests: Math.round(total.requests * MODELS[i]!.share) }))
     .sort((a, b) => b.cost - a.cost);
 

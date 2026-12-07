@@ -31,12 +31,12 @@ import { bypassAllowed, hostDefaultMode } from '../client-snapshots';
 import type { PermissionResult, CanUseToolContext, SettledApproval, McpToolIdentity, ChatPermissions, MatchRuleOptions, DesignApprovalAnswer, SkillDescriber, DevicePostFn } from './types';
 import { buildUnaskedDenyResult } from './utils';
 import type { McpResourceRuleFilter } from './mcp-resource-rule';
-import { IMAGE_MODEL_SETTING } from '../pi-session/tools/image-tool-specs';
+import { IMAGE_MODEL_SETTING, qualifiedImageModel } from '../pi-session/tools/image-tool-specs';
 import type { ReadRuleCover } from '../pi-session/tools/search-tools';
 import type { FormValues } from '../../shared/types/forms';
 import type { RaisedPrompt } from '../pi-session/session-state';
 import { TOOL_EXIT_PLAN_MODE, TOOL_ASK_USER_QUESTION, TOOL_BROWSER_REQUEST_INPUT, TOOL_EDIT, TOOL_WRITE, TOOL_GENERATE_IMAGE, TOOL_SKILL, THEME_TOOLS, isShellTool } from '../../shared/tool-names';
-import { themeAssetSource, themeImagePrompt } from '../../shared/themes/asset-source';
+import { themeAssetSource, themeImageInput } from '../../shared/themes/asset-source';
 
 export type { PermissionResult, CanUseToolContext, ChatPermissions };
 export type { ArtifactAccessAnnounce, ArtifactAccessAnswer, ArtifactAccessAsk };
@@ -117,6 +117,10 @@ export class PermissionHandler {
     if (!requested || bypassAllowed(this.platform)) return requested;
     log('[PermissionHandler] YOLO refused: the policy of this host does not allow it');
     return false;
+  }
+
+  private imageModel(): string {
+    return qualifiedImageModel(this.platform.settings.get<string>(IMAGE_MODEL_SETTING, ''));
   }
 
   /** Every mode change goes through here, so open prompts the new mode would not ask about are approved. */
@@ -469,13 +473,13 @@ export class PermissionHandler {
     }
 
     if (toolName === TOOL_GENERATE_IMAGE) {
-      return this.approvalManager.handleImagePermission(input, context, this.platform.settings.get<string>(IMAGE_MODEL_SETTING, ''));
+      return this.approvalManager.handleImagePermission(input, context, this.imageModel());
     }
 
     // A theme image is asked for as GenerateImage is, on the image card, which names no file since none is written.
     const source = THEME_TOOLS.has(toolName) ? themeAssetSource(input) : undefined;
     if (source !== undefined && 'kind' in source && source.kind === 'generate') {
-      const asked = await this.approvalManager.handleImagePermission({ prompt: themeImagePrompt(source) }, context, this.platform.settings.get<string>(IMAGE_MODEL_SETTING, ''));
+      const asked = await this.approvalManager.handleImagePermission(themeImageInput(source), context, this.imageModel());
       return asked.behavior === 'allow' ? { ...asked, updatedInput: input } : asked;
     }
 

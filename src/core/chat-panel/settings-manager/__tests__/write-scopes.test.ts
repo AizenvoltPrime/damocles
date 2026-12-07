@@ -13,8 +13,9 @@ import { errorTextOf } from '../../../l10n';
 import type { HandlerContext } from '../../message-router/types';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../../../shared/types/messages';
 import type { FolderTarget } from '../../../workspace-folders/folder-registry';
-import type { ModelInfo } from '../../../../shared/types/settings';
+import { NOTICE_KINDS, type ModelInfo } from '../../../../shared/types/settings';
 import { PiRuntime } from '../../../pi-session/pi-runtime';
+import { readNoticeSettings } from '../../../config/chat-settings';
 
 const A = '/ws/a';
 const folderA = { path: A };
@@ -116,16 +117,29 @@ describe('subagent, notice, source, memory and browser setters', () => {
   it('saves the per-chat keys in the chat folder\'s local layer, and refuses them in an untrusted folder', async () => {
     const { platform, manager } = setup();
     await manager.handleSetSubagentsMaxConcurrent(8, folderA);
-    await manager.handleSetShowCacheMissNotices(true, folderA);
-    await manager.handleSetShowThinkingDroppedNotices(false, folderA);
+    for (const notice of NOTICE_KINDS) await manager.handleSetNoticeEnabled(notice, notice !== 'reasoningDrops', folderA);
     expect(platform.settings.inspect('damocles.subagents.maxConcurrent', folderA)).toStrictEqual({ localValue: 8 });
-    expect(platform.settings.inspect('damocles.showCacheMissNotices', folderA)).toStrictEqual({ localValue: true });
-    expect(platform.settings.inspect('damocles.showThinkingDroppedNotices', folderA)).toStrictEqual({ localValue: false });
+    expect(platform.settings.inspect('damocles.notices.cacheMisses', folderA)).toStrictEqual({ localValue: true });
+    expect(platform.settings.inspect('damocles.notices.cacheWarming', folderA)).toStrictEqual({ localValue: true });
+    expect(platform.settings.inspect('damocles.notices.compactionCosts', folderA)).toStrictEqual({ localValue: true });
+    expect(platform.settings.inspect('damocles.notices.reasoningDrops', folderA)).toStrictEqual({ localValue: false });
 
     platform.trust.setTrusted(false);
     await expect(manager.handleSetSubagentsMaxConcurrent(2, folderA)).rejects.toThrow('not trusted');
-    await expect(manager.handleSetShowCacheMissNotices(false, folderA)).rejects.toThrow('not trusted');
-    await expect(manager.handleSetShowThinkingDroppedNotices(true, folderA)).rejects.toThrow('not trusted');
+    for (const notice of NOTICE_KINDS) await expect(manager.handleSetNoticeEnabled(notice, false, folderA)).rejects.toThrow('not trusted');
+  });
+
+  it('writes a notice switch to the file whose retired switch supplies it, so the switch shown is the one saved', async () => {
+    const { platform, manager } = setup({}, { 'damocles.showCacheMissNotices': true });
+    expect(await manager.handleSetNoticeEnabled('cacheWarming', false, undefined)).toStrictEqual({ key: 'damocles.notices.cacheWarming', home: 'user' });
+    expect(platform.settings.inspect('damocles.notices.cacheWarming')).toStrictEqual({ projectValue: false });
+    expect(readNoticeSettings(platform.settings, undefined)).toMatchObject({ cacheMisses: true, cacheWarming: false, compactionCosts: true });
+  });
+
+  it('refuses a notice it does not know and writes nothing', async () => {
+    const { platform, manager } = setup();
+    await expect(manager.handleSetNoticeEnabled('costs' as never, true, folderA)).rejects.toThrow('There is no transcript notice named costs');
+    expect(platform.settings.inspect('damocles.notices.costs', folderA)).toStrictEqual({});
   });
 
   it('saves the window-level keys in user settings', async () => {
@@ -183,8 +197,8 @@ describe('subagent, notice, source, memory and browser setters', () => {
   it('refuses a switch value that is not a boolean and writes nothing', async () => {
     const { platform, manager } = setup();
     const switches: [string, (value: never) => Promise<unknown>][] = [
-      ['damocles.showCacheMissNotices', (v) => manager.handleSetShowCacheMissNotices(v, folderA)],
-      ['damocles.showThinkingDroppedNotices', (v) => manager.handleSetShowThinkingDroppedNotices(v, folderA)],
+      ['damocles.notices.cacheMisses', (v) => manager.handleSetNoticeEnabled('cacheMisses', v, folderA)],
+      ['damocles.notices.reasoningDrops', (v) => manager.handleSetNoticeEnabled('reasoningDrops', v, folderA)],
       ['damocles.memory.autoExtract.enabled', (v) => manager.handleSetMemoryAutoExtract(v)],
       ['damocles.memory.profile.enabled', (v) => manager.handleSetMemoryProfile(v)],
       ['damocles.memory.rerank.injectMode', (v) => manager.handleSetMemoryInjectRerank(v)],
@@ -214,22 +228,21 @@ describe('subagent, notice, source, memory and browser setters', () => {
       await manager.sendCurrentSettings({} as never, permissionHandler, folderA);
       const update = posted.find((m) => m.type === 'settingsUpdate');
       if (update?.type !== 'settingsUpdate') throw new Error('no settingsUpdate posted');
-      const { subagentsMaxConcurrent, showCacheMissNotices, showThinkingDroppedNotices, assetSourcePrecedence, memoryAutoExtract, memoryProfile, memoryInjectRerank, browserHeadless } = update.settings;
-      return { subagentsMaxConcurrent, showCacheMissNotices, showThinkingDroppedNotices, assetSourcePrecedence, memoryAutoExtract, memoryProfile, memoryInjectRerank, browserHeadless };
+      const { subagentsMaxConcurrent, notices, assetSourcePrecedence, memoryAutoExtract, memoryProfile, memoryInjectRerank, browserHeadless } = update.settings;
+      return { subagentsMaxConcurrent, notices, assetSourcePrecedence, memoryAutoExtract, memoryProfile, memoryInjectRerank, browserHeadless };
     };
     expect(await sent({})).toStrictEqual({
       subagentsMaxConcurrent: 4,
-      showCacheMissNotices: false,
-      showThinkingDroppedNotices: true,
+      notices: { cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: true },
       assetSourcePrecedence: 'claude',
       memoryAutoExtract: true,
       memoryProfile: true,
       memoryInjectRerank: false,
       browserHeadless: true,
     });
-    expect(await sent({ [A]: { local: { 'damocles.subagents.maxConcurrent': 9, 'damocles.showCacheMissNotices': true } } })).toMatchObject({
+    expect(await sent({ [A]: { local: { 'damocles.subagents.maxConcurrent': 9, 'damocles.notices.cacheWarming': true, 'damocles.notices.reasoningDrops': false } } })).toMatchObject({
       subagentsMaxConcurrent: 9,
-      showCacheMissNotices: true,
+      notices: { cacheMisses: false, cacheWarming: true, compactionCosts: false, reasoningDrops: false },
     });
     // The row shows the limit the engine runs with, not a stored value outside it.
     expect(await sent({ [A]: { local: { 'damocles.subagents.maxConcurrent': 32 } } })).toMatchObject({ subagentsMaxConcurrent: 16 });
@@ -368,9 +381,9 @@ describe('Memory judge setters', () => {
     await manager.handleSetMemoryJudgeEffort('ultracode');
     await manager.handleSetMemoryJudge('claude-haiku-5-5');
     expect(platform.settings.get('damocles.memory.judgeEffort')).toBe('ultracode');
-    await manager.handleSetMemoryJudge('gpt-6-luna-classifier');
+    await manager.handleSetMemoryJudge('classifier:openai/gpt-6-luna');
     expect(platform.settings.inspect('damocles.memory.judgeEffort')).toStrictEqual({});
-    expect(platform.settings.inspect('damocles.memory.judge')).toStrictEqual({ userValue: 'gpt-6-luna-classifier' });
+    expect(platform.settings.inspect('damocles.memory.judge')).toStrictEqual({ userValue: 'classifier:openai/gpt-6-luna' });
 
     await manager.handleSetMemoryJudge('step-5-preview');
     await manager.handleSetMemoryJudgeEffort('medium');
@@ -382,11 +395,12 @@ describe('Memory judge setters', () => {
   it('rejects an effort unless a model is chosen, an effort the model lacks and an unknown judge', async () => {
     const { platform, manager } = setup();
     await expect(manager.handleSetMemoryJudgeEffort('low')).rejects.toThrow('Only a model chosen as the memory judge takes an effort.');
-    await manager.handleSetMemoryJudge('jev-typesafe');
+    await manager.handleSetMemoryJudge('classifier:typesafe/jev-latest');
     await expect(manager.handleSetMemoryJudgeEffort('low')).rejects.toThrow('Only a model chosen as the memory judge takes an effort.');
     await manager.handleSetMemoryJudge('step-5-preview');
     await expect(manager.handleSetMemoryJudgeEffort('max')).rejects.toThrow(/not supported/);
     await expect(manager.handleSetMemoryJudge('jev-somewhere')).rejects.toThrow(/not a known memory judge/);
+    await expect(manager.handleSetMemoryJudge('classifier:vercel-ai-gateway/typesafe-ai/jev')).rejects.toThrow(/not a known memory judge/);
     expect(platform.settings.inspect('damocles.memory.judgeEffort')).toStrictEqual({});
     expect(platform.settings.get('damocles.memory.judge')).toBe('step-5-preview');
   });
@@ -402,7 +416,8 @@ describe('Memory judge setters', () => {
     };
     expect(await sent({})).toStrictEqual({ choice: '', effort: null });
     expect(await sent({ 'damocles.memory.judge': 'step-3.7-flash', 'damocles.memory.judgeEffort': 'high' })).toStrictEqual({ choice: 'step-5-preview', effort: 'high' });
-    expect(await sent({ 'damocles.memory.judge': 'jev-openrouter', 'damocles.memory.judgeEffort': 'high' })).toStrictEqual({ choice: 'jev-openrouter', effort: null });
+    expect(await sent({ 'damocles.memory.judge': 'classifier:openrouter/~typesafe/jev-latest', 'damocles.memory.judgeEffort': 'high' })).toStrictEqual({ choice: 'classifier:openrouter/~typesafe/jev-latest', effort: null });
+    expect(await sent({ 'damocles.memory.judge': 'jev-openrouter', 'damocles.memory.judgeEffort': 'high' })).toStrictEqual({ choice: 'classifier:openrouter/~typesafe/jev-latest', effort: null });
   });
 });
 

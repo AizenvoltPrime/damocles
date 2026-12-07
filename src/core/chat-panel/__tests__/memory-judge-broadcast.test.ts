@@ -26,6 +26,7 @@ import { MODEL_PICKER_SETTING } from "../../../shared/model-vendor";
 import { republishAccountInfo } from "../message-router/handlers/account-info";
 import { folderKey } from "../../workspace-folders/folder-key";
 import { PI_AGENT_DIR } from "../../pi-session/agent-dir";
+import { installCopilotBillingDeps } from "../../pi-session/copilot-billing-deps";
 import { DAMOCLES_HOME_DIR } from "../../paths";
 import { createFakeRemoteHost } from "../../../__mocks__/fake-remote-host";
 import * as path from "path";
@@ -103,32 +104,33 @@ describe("memory judge status in open panels", () => {
     expect(judgeUpdates(posted)[0]).toEqual({
       type: "memoryJudgeStatus",
       memoryJudge: { kind: "unknown" },
-      classifierCredentials: { typesafe: "no-key", openrouter: "no-key", openai: "no-key", "github-copilot": "signed-out" },
+      classifierCredentials: { typesafe: "no-key", openrouter: "no-key-or-sign-in", openai: "no-key", "github-copilot": "signed-out", opencode: "no-key", "opencode-go": "no-key", baseten: "no-key", radius: "no-key-or-sign-in" },
+      classifierModels: expect.arrayContaining([{ provider: "opencode", id: "jev-1.14", name: "Jev 1.14" }]),
     });
   });
 
   it("rebroadcasts when a classifier key is stored, here or in another window", async () => {
     const { posted } = harness();
     await platform.secrets.store("damocles.openai.apiKey", "sk-key");
-    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openai" }));
+    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openai", id: "gpt-6-luna" }));
     await platform.secrets.store("damocles.explore.apiKey.openrouter", "or-key");
-    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openrouter" }));
+    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openrouter", id: "~typesafe/jev-latest" }));
     await platform.secrets.store("damocles.typesafe.apiKey", "ts-key");
-    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)).toMatchObject({ memoryJudge: { kind: "classifier", via: "typesafe" } }));
+    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)).toMatchObject({ memoryJudge: { kind: "classifier", via: "typesafe", id: "jev-latest" } }));
   });
 
   it("rebroadcasts when the Memory judge setting changes, before pi starts", async () => {
     const { posted } = harness();
-    await platform.settings.update("damocles.memory.judge", "jev-typesafe", "user");
+    await platform.settings.update("damocles.memory.judge", "classifier:typesafe/jev-latest", "user");
     await vi.waitFor(() =>
-      expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "none", forced: { choice: "jev-typesafe", reason: "no-key" } }),
+      expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "none", forced: { choice: "classifier:typesafe/jev-latest", reason: "no-key" } }),
     );
   });
 
   it("rebroadcasts the judge and the Anthropic row when auth.json changes before pi starts", async () => {
     const { posted } = harness();
     await platform.secrets.store("damocles.openai.apiKey", "sk-key");
-    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openai" }));
+    await vi.waitFor(() => expect(judgeUpdates(posted).at(-1)?.memoryJudge).toEqual({ kind: "classifier", via: "openai", id: "gpt-6-luna" }));
 
     fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
     fs.writeFileSync(path.join(PI_AGENT_DIR, "auth.json"), JSON.stringify({ openai: { type: "oauth", access: "a", refresh: "r", expires: 9_999_999_999_999 } }));
@@ -271,7 +273,7 @@ describe("memory judge status for one account action", () => {
     const router = routerOf(provider);
 
     expect(await count(() => router.handleWebviewMessage({ type: "setProviderApiKey", provider: "typesafe", key: "ts-key", requestId: "save" }, "p1", undefined)))
-      .toEqual({ judges: [{ kind: "classifier", via: "typesafe" }], notices: 1, syncs: 1, publishes: [1] });
+      .toEqual({ judges: [{ kind: "classifier", via: "typesafe", id: "jev-latest" }], notices: 1, syncs: 1, publishes: [1] });
     expect(posted).toContainEqual({ type: "setProviderApiKeyAck", provider: "typesafe", requestId: "save", ok: true });
     expect(runtime.modelRuntime?.hasConfiguredAuth("typesafe")).toBe(true);
 
@@ -288,7 +290,7 @@ describe("memory judge status for one account action", () => {
     const router = routerOf(provider);
 
     expect(await count(() => router.handleWebviewMessage({ type: "setProviderApiKey", provider: "typesafe", key: "ts-key", requestId: "save" }, "p1", undefined)))
-      .toEqual({ judges: [{ kind: "classifier", via: "typesafe" }], notices: 0, syncs: 0, publishes: [0] });
+      .toEqual({ judges: [{ kind: "classifier", via: "typesafe", id: "jev-latest" }], notices: 0, syncs: 0, publishes: [0] });
     expect(await count(() => router.handleWebviewMessage({ type: "clearProviderApiKey", provider: "typesafe", requestId: "clear" }, "p1", undefined)))
       .toEqual({ judges: [{ kind: "unknown" }], notices: 0, syncs: 0, publishes: [0] });
   });
@@ -308,6 +310,21 @@ describe("memory judge status for one account action", () => {
     expect(openai(await count(() => router.handleWebviewMessage({ type: "clearOpenAIApiKey", requestId: "clear" }, "p1", undefined)))).toMatchObject({ judges: ["no-key"], notices: 1 });
     expect(posted).toContainEqual({ type: "clearOpenAIApiKeyAck", requestId: "clear", ok: true });
     vi.unstubAllGlobals();
+  }, 60_000);
+
+  it("with the runtime observing secrets, an OpenCode key stored and cleared each post the judge status once with its credential", async () => {
+    vi.stubEnv("OPENCODE_API_KEY", "");
+    const { posted, panels } = harness();
+    const runtime = await startedRuntime();
+    const count = counter(posted, panels);
+    const opencode = () => judgeUpdates(posted).map((m) => m.classifierCredentials.opencode);
+
+    await count(() => platform.secrets.store("damocles.piProvider.opencode/apiKey", "oc-key"));
+    expect(opencode()).toEqual(["ok"]);
+    expect(runtime.modelRuntime?.hasConfiguredAuth("opencode")).toBe(true);
+
+    await count(() => platform.secrets.delete("damocles.piProvider.opencode/apiKey"));
+    expect(opencode()).toEqual(["no-key"]);
   }, 60_000);
 
   it("a provider sign-in and its sign-out each post the judge status once and publish every panel's account state once", async () => {
@@ -334,8 +351,8 @@ describe("memory judge status for one account action", () => {
     expect(await count(() => routerOf(provider).handleWebviewMessage({ type: "setProviderPreferApiKey", provider: "openrouter", preferApiKey: true, requestId: "prefer" }, "p1", undefined)))
       .toMatchObject({ judges: [expect.anything()], notices: 1, syncs: 1 });
     expect(posted).toContainEqual({ type: "setProviderPreferApiKeyAck", provider: "openrouter", requestId: "prefer", ok: true });
-    expect(await count(() => platform.settings.update("damocles.memory.judge", "jev-typesafe", "user")))
-      .toEqual({ judges: [{ kind: "none", forced: { choice: "jev-typesafe", reason: "no-key" } }], notices: 0, syncs: 0, publishes: [0] });
+    expect(await count(() => platform.settings.update("damocles.memory.judge", "classifier:typesafe/jev-latest", "user")))
+      .toEqual({ judges: [{ kind: "none", forced: { choice: "classifier:typesafe/jev-latest", reason: "no-key" } }], notices: 0, syncs: 0, publishes: [0] });
   }, 60_000);
 
   it("an auth.json change once the runtime holds its watch posts the judge status once, from the key sync's end", async () => {
@@ -1123,6 +1140,28 @@ describe("account state in panels that have not started", () => {
     await vi.waitFor(() => expect(keyStatuses(posted).find((status) => status.provider === "github-copilot")).toMatchObject({ signedIn: true }));
   });
 
+  // GitHub's answer arrives after the key sync that asked for it, which has already published.
+  it("follows GitHub's token billing answer for the Copilot sign-in: a started chat and one that has not started, once each", async () => {
+    const { panels } = harness();
+    addPanel(panels, "p2");
+    const runtime = PiRuntime.get();
+    const started = (panels.get("p1") as { session: Parameters<PiRuntime["registerSessionMutator"]>[1] }).session;
+    runtime.registerSessionMutator("sess-started", started);
+    fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
+    fs.writeFileSync(authPath, JSON.stringify({ "github-copilot": { type: "oauth", access: "a", refresh: `gho_panels_${process.pid}`, expires: Date.now() + 3_600_000 } }));
+    const billing = installCopilotBillingDeps({ fetch: async () => new Response(JSON.stringify({ token_based_billing: true }), { status: 200, headers: { "content-type": "application/json" } }), now: () => Date.now() });
+    try {
+      await runtime.refreshTokenBilling();
+      expect(runtime.tokenBilledProviders()).toEqual(new Set(["github-copilot"]));
+      expect(publishes(panels)).toEqual([1, 1]);
+      await runtime.refreshTokenBilling();
+      expect(publishes(panels)).toEqual([1, 1]);
+    } finally {
+      installCopilotBillingDeps(billing);
+      runtime.unregisterSessionMutator("sess-started", started);
+    }
+  });
+
   it("follows a new acting client on a daemon's core, whose credentials and prefer flags the panels read", async () => {
     const host = createFakeRemoteHost();
     Object.assign(platform, { remote: host.remote });
@@ -1256,11 +1295,12 @@ describe("account state on a daemon's core chat two devices show", () => {
     PiRuntime.notifyMemoryJudgeChange();
 
     await vi.waitFor(() => expect([judgeUpdates(view("view-a")), judgeUpdates(view("view-b"))].map((m) => m.length)).toEqual([1, 1]));
-    expect(judgeUpdates(view("view-a"))[0]?.memoryJudge).toEqual({ kind: "classifier", via: "openai" });
+    expect(judgeUpdates(view("view-a"))[0]?.memoryJudge).toEqual({ kind: "classifier", via: "openai", id: "gpt-6-luna" });
     expect(judgeUpdates(view("view-b"))[0]).toEqual({
       type: "memoryJudgeStatus",
       memoryJudge: { kind: "unknown" },
-      classifierCredentials: { typesafe: "no-key", openrouter: "no-key", openai: "no-key", "github-copilot": "signed-out" },
+      classifierCredentials: { typesafe: "no-key", openrouter: "no-key-or-sign-in", openai: "no-key", "github-copilot": "signed-out", opencode: "no-key", "opencode-go": "no-key", baseten: "no-key", radius: "no-key-or-sign-in" },
+      classifierModels: expect.arrayContaining([{ provider: "opencode", id: "jev-1.14", name: "Jev 1.14" }]),
     });
   });
 
@@ -1287,7 +1327,7 @@ describe("account state on a daemon's core chat two devices show", () => {
     await settled();
 
     expect([judgeUpdates(view("view-a")), judgeUpdates(view("view-b"))].map((posts) => posts.map((m) => m.memoryJudge)))
-      .toEqual([[{ kind: "classifier", via: "typesafe" }], [{ kind: "unknown" }]]);
+      .toEqual([[{ kind: "classifier", via: "typesafe", id: "jev-latest" }], [{ kind: "unknown" }]]);
     expect(PiRuntime.exists).toBe(false);
   });
 
@@ -1306,7 +1346,7 @@ describe("account state on a daemon's core chat two devices show", () => {
     host.set("clientAuth", "device-a", { providers: { ...deviceA.providers, typesafe: { type: "none", hasKey: true, keySaved: true, flatFee: false } } });
     await settled();
 
-    expect(judges()).toEqual([[{ kind: "classifier", via: "typesafe" }], [{ kind: "unknown" }]]);
+    expect(judges()).toEqual([[{ kind: "classifier", via: "typesafe", id: "jev-latest" }], [{ kind: "unknown" }]]);
     expect(notices).toBe(1);
     // each account row once per device and delta, read as that device
     expect([keyStatuses(view("view-a")).length, keyStatuses(view("view-b")).length]).toEqual([ACCOUNT_PROVIDER_IDS.length, ACCOUNT_PROVIDER_IDS.length]);
@@ -1318,7 +1358,7 @@ describe("account state on a daemon's core chat two devices show", () => {
     host.set("clientAuth", "device-a", deviceA);
     await settled();
 
-    expect(judges()).toEqual([[{ kind: "classifier", via: "openai" }], [{ kind: "unknown" }]]);
+    expect(judges()).toEqual([[{ kind: "classifier", via: "openai", id: "gpt-6-luna" }], [{ kind: "unknown" }]]);
     expect(notices).toBe(1);
     expect([keyStatuses(view("view-a")).length, keyStatuses(view("view-b")).length]).toEqual([ACCOUNT_PROVIDER_IDS.length, ACCOUNT_PROVIDER_IDS.length]);
     expect(panel.session.publishAccountInfo).toHaveBeenCalledTimes(1);
@@ -1384,7 +1424,7 @@ describe("account state on a daemon's core chat two devices show", () => {
     host.set("clientAuth", "device-a", withTypesafeKey(host));
     await settled();
 
-    expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe" }));
+    expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe", id: "jev-latest" }));
   }, 60_000);
 
   it("once the runtime is disposed, a device's key saved posts each device's rows, judge status and account state once", async () => {
@@ -1397,7 +1437,7 @@ describe("account state on a daemon's core chat two devices show", () => {
     host.set("clientAuth", "device-a", withTypesafeKey(host));
     await settled();
 
-    expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe" }));
+    expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe", id: "jev-latest" }));
   }, 60_000);
 
   it("with the runtime's init failed after its broker exists, each device's key saved or cleared posts each device's rows, judge status and account state once and starts no init; once a demand's init succeeds, the key sync posts them", async () => {
@@ -1414,7 +1454,7 @@ describe("account state on a daemon's core chat two devices show", () => {
       host.set("clientAuth", "device-a", withTypesafeKey(host));
       await settled();
 
-      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe" }));
+      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe", id: "jev-latest" }));
       expect(create).toHaveBeenCalledTimes(1);
 
       // a credential cannot be what failed init, so even once init could succeed a delta does not retry it
@@ -1423,7 +1463,7 @@ describe("account state on a daemon's core chat two devices show", () => {
       host.set("clientAuth", "device-a", deviceA);
       await settled();
 
-      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "openai" }));
+      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "openai", id: "gpt-6-luna" }));
       expect(created).not.toHaveBeenCalled();
       expect(PiRuntime.get().modelRuntime).toBeNull();
 
@@ -1437,7 +1477,7 @@ describe("account state on a daemon's core chat two devices show", () => {
       host.set("clientAuth", "device-a", withTypesafeKey(host));
       await settled();
 
-      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe" }));
+      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe", id: "jev-latest" }));
       expect([created.mock.calls.length, notices]).toEqual([1, 1]);
     } finally {
       create.mockRestore();
@@ -1471,7 +1511,7 @@ describe("account state on a daemon's core chat two devices show", () => {
       await init.catch(() => undefined);
       await settled();
 
-      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe" }));
+      expect(posts()).toEqual(oncePerDevice({ kind: "classifier", via: "typesafe", id: "jev-latest" }));
     } finally {
       create.mockRestore();
     }

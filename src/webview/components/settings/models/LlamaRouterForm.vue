@@ -23,7 +23,7 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-const DEFAULT_SERVER_URL = 'http://localhost:8080';
+const DEFAULT_SERVER_URL = 'http://localhost:9931';
 
 const { t } = useI18n();
 const { postMessage, onMessage } = usePlatformBridge();

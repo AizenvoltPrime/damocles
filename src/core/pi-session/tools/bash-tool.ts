@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { constants as osConstants } from 'node:os';
 import { Type } from 'typebox';
-import type { BashOperations, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { BashOperations, ShellConfig, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { AnyToolDefinition } from './any-tool-definition';
 import type { PiCodingAgentModule } from '../pi-loader';
 import { withUrlWatch } from './shell-url-watch';
@@ -11,6 +11,7 @@ import { isCommandLineTooLong, processLauncher, type LaunchedProcess, type Sessi
 import { findBash } from '../../system-tools';
 import { loadsMsysRuntime } from '../../msys-runtime';
 import { withEnvOverrides } from '../../../shared/env-spellings';
+import { MAX_PARSED_COMMAND_LENGTH } from '../readonly-shell';
 import { currentShellLease, withShellCredentials, type ShellCredentials } from './shell-credentials';
 
 /** pi's own ceiling, mirrored because `resolveTimeoutMs` is internal to its bash tool. */
@@ -18,8 +19,10 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 /** A detached descendant can hold the shell's stdout open forever, so the wait ends on an idle pipe. */
 export const SHELL_EXIT_OUTPUT_GRACE_MS = 100;
-/** The tool result for a command whose start was refused or failed for its length, so none of it ran. */
-export const COMMAND_TOO_LONG: string = `The command is too long for ${process.platform === 'win32' ? "Git Bash's" : "the shell's"} command line, so none of it ran. Write long content to a file with the Write tool, then run it as a script file.`;
+/** The tool result for a command refused or failed for its length, so none of it ran. */
+export const COMMAND_TOO_LONG = 'The command is too long to run, so none of it ran. Write long content to a file with the Write tool, then run it as a script file.';
+/** The same for a command whose start failed for its length with the command prefix pi runs before it. */
+export const PREFIXED_COMMAND_TOO_LONG = 'The command with the command prefix is too long to run, so none of it ran. Write long content to a file with the Write tool, then run it as a script file.';
 
 /** The subset of pi's `BashToolOptions` that comes from user settings. */
 export interface ShellOptions {
@@ -99,7 +102,7 @@ interface ShellExitBeforeTimeout {
 const callShellExit = new AsyncLocalStorage<{ beforeTimeout?: ShellExitBeforeTimeout }>();
 
 /**
- * Runs one shell tool call, ending its timeout error with pi's sentence (pi-coding-agent 1.5.2 `dist/core/tools/bash.js:303`)
+ * Runs one shell tool call, ending its timeout error with pi's sentence (pi-coding-agent 1.8.0 `dist/core/tools/bash.js:310`)
  * when its shell exited before the deadline. pi writes it only for its own backend's `ShellTimeoutError`, which it does not export.
  */
 export async function withShellExitReport<T>(run: () => Promise<T>): Promise<T> {
@@ -140,8 +143,6 @@ export function shellExitClock(shell: LaunchedProcess): { atDeadline: () => void
   };
 }
 
-type ShellConfig = ReturnType<PiCodingAgentModule['getShellConfig']>;
-
 /**
  * pi's shell choice, with the bash found by `findBash` so pi never looks one up itself. Without one, POSIX gets pi's
  * `sh` fallback; on Windows pi would only search further where Damocles never runs a tool from (the working folder).
@@ -177,23 +178,28 @@ export function createTrackedBashOperations(
       if (signal?.aborted) throw new Error('aborted');
       // Omitting it makes spawn inherit the extension host environment, which holds provider credentials.
       if (env === undefined) throw new Error('bash exec requires an explicit environment');
-      const shellConfig = await shellConfigFor(pi, getShellOptions().shellPath);
+      const { commandPrefix, shellPath } = getShellOptions();
+      // pi runs `${commandPrefix}\n${command}`, and the control-file gate parses no longer command than the agent's own
+      if (command.length - (commandPrefix ? commandPrefix.length + 1 : 0) > MAX_PARSED_COMMAND_LENGTH) throw new Error(COMMAND_TOO_LONG);
+      const shellConfig = await shellConfigFor(pi, shellPath);
       try {
         await access(cwd, constants.F_OK);
       } catch {
         throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
       }
 
-      const commandFromStdin = shellConfig.commandTransport === 'stdin';
+      const transport = shellConfig.commandTransport ?? 'argv';
+      const commandFromStdin = transport === 'stdin';
       const msysRuntime = await loadsMsysRuntime(shellConfig.shell);
       const lease = currentShellLease();
       const shell = processLauncher().launch({
         file: shellConfig.shell,
-        args: commandFromStdin ? shellConfig.args : [...shellConfig.args, command],
+        args: transport === 'argv' ? [...shellConfig.args, command] : shellConfig.args,
         cwd,
         // POSIX gets its own process group here; that group is what makes backgrounded jobs killable.
         detached: process.platform !== 'win32',
-        env,
+        // Every transport drops an inherited copy, so no shell reads a value the control-file gate never sees.
+        env: withEnvOverrides<string | undefined>(env, { [pi.SHELL_COMMAND_ENV_VAR]: transport === 'env' ? command : undefined }, process.platform),
         stdio: [commandFromStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         windowsHide: true,
         exitOutputIdleMs: SHELL_EXIT_OUTPUT_GRACE_MS,
@@ -226,7 +232,7 @@ export function createTrackedBashOperations(
           else signal.addEventListener('abort', killShell, { once: true });
         }
         const exit = await waitForShellExit(shell).catch((err: unknown) => {
-          throw isCommandLineTooLong(err) ? new Error(COMMAND_TOO_LONG) : err;
+          throw isCommandLineTooLong(err) ? new Error(commandPrefix ? PREFIXED_COMMAND_TOO_LONG : COMMAND_TOO_LONG) : err;
         });
         if (signal?.aborted) throw new Error('aborted');
         if (timedOut) throw exitClock.timeoutError(timeout, exit);

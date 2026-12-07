@@ -502,6 +502,7 @@ export class TeamRunner {
         // A specialist's slot is resolved at spawn. Until then bill as a charge, since understating a
         // real cost is the worse error.
         dollarBilled: spec.role === 'lead' ? lead.dollarBilled : true,
+        ...(spec.role === 'lead' && lead.estimatedCharge ? { estimatedCharge: true as const } : {}),
         effort: null,
         costUsd: 0,
         finalResponse: null,
@@ -549,6 +550,7 @@ export class TeamRunner {
       task: leadAgent.task,
       model: leadAgent.model,
       dollarBilled: leadAgent.dollarBilled,
+      ...(leadAgent.estimatedCharge ? { estimatedCharge: true as const } : {}),
       attempt: leadAgent.attempt,
       timestamp: leadSpawnedAt.toISOString(),
     });
@@ -1016,6 +1018,8 @@ export class TeamRunner {
     this.coverage.declare(name, declared);
     agent.model = resolution.modelLabel ?? '';
     agent.dollarBilled = resolution.dollarBilled;
+    if (resolution.estimatedCharge) agent.estimatedCharge = true;
+    else delete agent.estimatedCharge;
 
     this.appendEntry({
       type: 'agent-spawned',
@@ -1028,6 +1032,7 @@ export class TeamRunner {
       task,
       model: agent.model,
       dollarBilled: agent.dollarBilled,
+      ...(agent.estimatedCharge ? { estimatedCharge: true as const } : {}),
       profileId: agent.profileId,
       attempt: agent.attempt,
       kind: kind ?? 'implementor',
@@ -1043,6 +1048,7 @@ export class TeamRunner {
       description,
       task,
       dollarBilled: agent.dollarBilled,
+      ...(agent.estimatedCharge ? { estimatedCharge: true as const } : {}),
       attempt: agent.attempt,
       ...(agent.model ? { model: agent.model } : {}),
       stopwatch: stopwatchOf(agent),
@@ -1424,6 +1430,8 @@ export class TeamRunner {
     agent.profileId = profileId ?? null;
     agent.model = resolution.modelLabel ?? '';
     agent.dollarBilled = resolution.dollarBilled;
+    if (resolution.estimatedCharge) agent.estimatedCharge = true;
+    else delete agent.estimatedCharge;
     agent.effort = null;
 
     // The `reattempt: true` marker is informational: the loader's agent-spawned branch re-sets
@@ -1439,6 +1447,7 @@ export class TeamRunner {
       task,
       model: agent.model,
       dollarBilled: agent.dollarBilled,
+      ...(agent.estimatedCharge ? { estimatedCharge: true as const } : {}),
       profileId: agent.profileId,
       attempt: agent.attempt,
       kind: kind ?? 'implementor',
@@ -1458,6 +1467,7 @@ export class TeamRunner {
       description,
       task,
       dollarBilled: agent.dollarBilled,
+      ...(agent.estimatedCharge ? { estimatedCharge: true as const } : {}),
       attempt: agent.attempt,
       ...(agent.model ? { model: agent.model } : {}),
       stopwatch: stopwatchOf(agent),
@@ -2463,6 +2473,7 @@ export class TeamRunner {
         ...member.usage,
         carriedUsage: { ...member.usage },
         dollarBilled: spawn?.dollarBilled ?? true,
+        ...(spawn?.estimatedCharge ? { estimatedCharge: true as const } : {}),
         effort: log.efforts.get(member.agentId) ?? null,
         finalResponse: summaries.get(member.name) ?? log.lastResults.get(member.name) ?? null,
         result: log.lastResults.get(member.name) ?? null,
@@ -3124,6 +3135,7 @@ export class TeamRunner {
       cacheCreationTokens: a.cacheCreationTokens,
       costUsd: a.costUsd,
       dollarBilled: a.dollarBilled,
+      ...(a.estimatedCharge ? { estimatedCharge: true as const } : {}),
       effort: a.effort,
       progressSummary: null,
       result: a.result,

@@ -163,7 +163,7 @@ describe('ChatGPT sign-in messages reaching the settings store', () => {
     const ctx = openaiContext();
     const before = { ...ctx.stores.settingsStore.$state };
 
-    dispatch({ type: 'openaiAuthRequired', modelValue: 'gpt-6.1-sol' }, ctx);
+    dispatch({ type: 'openaiAuthRequired', modelValue: 'gpt-6.2-sol' }, ctx);
 
     expect(ctx.stores.uiStore.showSettingsModal).toBe(true);
     expect(ctx.stores.uiStore.settingsTarget).toEqual({ section: 'accounts', account: 'openai' });

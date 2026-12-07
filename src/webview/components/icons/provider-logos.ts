@@ -64,7 +64,7 @@ const PROVIDER_LOGO: Readonly<Record<string, ProviderLogoId>> = {
   sglang: 'sglang',
   llamacpp: 'llamacpp',
   litellm: 'litellm',
-  // pi's other built-in providers (getBuiltinProviders in pi-ai 1.5.2); radius has no logo in the vendored set
+  // pi's other built-in providers (getBuiltinProviders in pi-ai 1.8.0); radius has no logo in the vendored set
   'amazon-bedrock': 'bedrock',
   'ant-ling': 'ling',
   azure: 'azure',

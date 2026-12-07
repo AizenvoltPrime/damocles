@@ -238,6 +238,17 @@ describe('router calls on the endpoint executor', () => {
     expect(models[4]!.download).toEqual({ done: 100, total: 400 });
     expect(models[5]!.chat).toBe(false);
   });
+
+  it('takes an unloaded model\'s trained context from the context_length the router reports for it, and a running model\'s from its meta', () => {
+    const models = parseRouterModels(JSON.stringify({
+      data: [
+        { id: 'cold', status: { value: 'unloaded' }, context_length: 262144 },
+        { id: 'warm', status: { value: 'loaded' }, context_length: 262144, meta: { n_ctx: 8192, n_ctx_train: 131072 } },
+        { id: 'none', status: { value: 'unloaded' }, context_length: 0 },
+      ],
+    }))!;
+    expect(models.map((m) => m.trainedContext)).toEqual([262144, 131072, undefined]);
+  });
 });
 
 describe('LlamaRouters', () => {

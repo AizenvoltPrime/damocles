@@ -2,7 +2,7 @@
 import { computed, useId } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import type { AutoCompactConfig } from '@shared/types/settings';
+import { NOTICE_KINDS, type AutoCompactConfig, type NoticeKind } from '@shared/types/settings';
 import { SUBAGENT_CONCURRENCY_MAX, SUBAGENT_CONCURRENCY_MIN } from '@shared/types/constants';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useSettingsStore } from '@/stores/useSettingsStore';
@@ -13,6 +13,7 @@ import SettingSwitch from '../controls/SettingSwitch.vue';
 import SettingSlider from '../controls/SettingSlider.vue';
 import SettingInput from '../controls/SettingInput.vue';
 import { parseBudgetUsd, parseTaskBudget } from '../parsers';
+import { SETTINGS_ROWS } from '../settings-rows';
 import { useSettingWrite } from '../settings-writes';
 import { useSettingsFiles, useSettingsPage } from '../settings-view';
 
@@ -61,17 +62,13 @@ function setMaxConcurrent(count: number): void {
   });
 }
 
-function setCacheMissNotices(enabled: boolean): void {
-  write('damocles.showCacheMissNotices', { type: 'setShowCacheMissNotices', enabled }, {
-    apply: () => settingsStore.setSetting('showCacheMissNotices', enabled),
-    revert: () => settingsStore.setSetting('showCacheMissNotices', !enabled),
-  });
-}
+const noticeLabel = (notice: NoticeKind): string => SETTINGS_ROWS.find((meta) => meta.id === `damocles.notices.${notice}`)!.label;
 
-function setThinkingDroppedNotices(enabled: boolean): void {
-  write('damocles.showThinkingDroppedNotices', { type: 'setShowThinkingDroppedNotices', enabled }, {
-    apply: () => settingsStore.setSetting('showThinkingDroppedNotices', enabled),
-    revert: () => settingsStore.setSetting('showThinkingDroppedNotices', !enabled),
+function setNoticeEnabled(notice: NoticeKind, enabled: boolean): void {
+  const apply = (value: boolean): void => settingsStore.setSetting('notices', { ...currentSettings.value.notices, [notice]: value });
+  write(`damocles.notices.${notice}`, { type: 'setNoticeEnabled', notice, enabled }, {
+    apply: () => apply(enabled),
+    revert: () => apply(!enabled),
   });
 }
 </script>
@@ -147,20 +144,16 @@ function setThinkingDroppedNotices(enabled: boolean): void {
       @update:model-value="setMaxConcurrent"
     />
   </SettingsRow>
-  <SettingsRow id="damocles.showCacheMissNotices">
+  <SettingsRow
+    v-for="notice in NOTICE_KINDS"
+    :id="`damocles.notices.${notice}`"
+    :key="notice"
+  >
     <SettingSwitch
-      :model-value="currentSettings.showCacheMissNotices"
-      :label="t('settingsModal.rows.cacheMissNotices.label')"
+      :model-value="currentSettings.notices[notice]"
+      :label="t(noticeLabel(notice))"
       :disabled="!workspaceWritable"
-      @update:model-value="setCacheMissNotices"
-    />
-  </SettingsRow>
-  <SettingsRow id="damocles.showThinkingDroppedNotices">
-    <SettingSwitch
-      :model-value="currentSettings.showThinkingDroppedNotices"
-      :label="t('settingsModal.rows.thinkingDroppedNotices.label')"
-      :disabled="!workspaceWritable"
-      @update:model-value="setThinkingDroppedNotices"
+      @update:model-value="(enabled) => setNoticeEnabled(notice, enabled)"
     />
   </SettingsRow>
   <template v-if="fileValues.length > 0 && !page.query">

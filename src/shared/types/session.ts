@@ -57,6 +57,17 @@ export interface CacheMissNotice {
   timestamp: number;
 }
 
+export interface CacheWarmingNotice {
+  id: string;
+  /** USD */
+  cost: number;
+  /** pi's qualifier for the warm, such as "extension override" */
+  note?: LocalizedText;
+  timestamp: number;
+  /** The transcript message it follows, null before the first; a replayed assistant message is stamped when replayed, so time cannot place it. */
+  afterMessageId: string | null;
+}
+
 export interface CompactionAbortedNotice {
   id: string;
   trigger: CompactionTrigger;
@@ -65,16 +76,20 @@ export interface CompactionAbortedNotice {
   timestamp: number;
 }
 
-/** One reason Anthropic gave for dropping thinking blocks, and how many of the notice's blocks it dropped. */
+/** One reason the provider gave for dropping reasoning, and how many of the notice's blocks it dropped. */
 export interface ThinkingDroppedReason {
   text: LocalizedText;
   count: number;
 }
 
+/** A provider that reports the reasoning it withheld from a request. */
+export type ReasoningDropProvider = 'anthropic' | 'openai';
+
 export interface ThinkingDroppedNotice {
   id: string;
+  provider: ReasoningDropProvider;
   count: number;
-  // each distinct reason once, in the order Anthropic first gave it
+  // each distinct reason once, in the order the provider first gave it
   reasons: ThinkingDroppedReason[];
   timestamp: number;
 }

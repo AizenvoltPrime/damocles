@@ -91,8 +91,8 @@ describe('piModelToModelInfo', () => {
   });
 
   it('reconciles a codex model id back to its Damocles value', () => {
-    const info = piModelToModelInfo(model('openai-codex', 'gpt-6.1-sol'));
-    expect(info.value).toBe('gpt-6.1-sol');
+    const info = piModelToModelInfo(model('openai-codex', 'gpt-6.2-sol'));
+    expect(info.value).toBe('gpt-6.2-sol');
     expect(info.backend).toBe('openai');
   });
 
@@ -129,7 +129,7 @@ describe('recordedReasoning', () => {
   });
 
   it('leaves the effort of a GPT model without none to the panel', () => {
-    expect(recordedReasoning('gpt-6.1-sol', 'off')).toEqual({});
+    expect(recordedReasoning('gpt-6.2-sol', 'off')).toEqual({});
   });
 });
 
@@ -138,41 +138,41 @@ describe('resolvePiModel — GPT two-namespace routing (US-P1-7)', () => {
     // Only sol is registered on the codex namespace here; luna is a real catalog id that the
     // subscription hasn't provisioned. With codex auth and no api key, that gap must surface as
     // authRequired (the bare {authRequired:true} branch), NOT a soft {} — preserving auth-gate coverage.
-    const reg = registry([['openai-codex', 'gpt-6.1-sol']]);
+    const reg = registry([['openai-codex', 'gpt-6.2-sol']]);
     const status = { apiKey: false, chatgpt: false, codex: true };
 
-    expect(resolvePiModel('gpt-6.1-sol', reg, status).model?.provider).toBe('openai-codex');
+    expect(resolvePiModel('gpt-6.2-sol', reg, status).model?.provider).toBe('openai-codex');
     expect(resolvePiModel('gpt-6-luna', reg, status)).toEqual({ authRequired: true });
   });
 
   it('api-key: every GPT value resolves to the openai provider', () => {
     const reg = registry([
-      ['openai', 'gpt-6-astra'],
-      ['openai', 'gpt-6.1-sol'],
+      ['openai', 'gpt-6.2-astra'],
+      ['openai', 'gpt-6.2-sol'],
       ['openai', 'gpt-6-luna'],
     ]);
     const status = { apiKey: true, chatgpt: false, codex: false };
 
-    for (const value of ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna']) {
+    for (const value of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna']) {
       expect(resolvePiModel(value, reg, status).model?.provider).toBe('openai');
     }
   });
 
   it('prefers codex over api-key when both are configured and the id exists in codex', () => {
     const reg = registry([
-      ['openai', 'gpt-6.1-sol'],
-      ['openai-codex', 'gpt-6.1-sol'],
+      ['openai', 'gpt-6.2-sol'],
+      ['openai-codex', 'gpt-6.2-sol'],
     ]);
-    expect(resolvePiModel('gpt-6.1-sol', reg, { apiKey: true, chatgpt: false, codex: true }).model?.provider).toBe('openai-codex');
+    expect(resolvePiModel('gpt-6.2-sol', reg, { apiKey: true, chatgpt: false, codex: true }).model?.provider).toBe('openai-codex');
   });
 
   it('orders GPT credentials: preferred key, ChatGPT, Codex, key, then authRequired on openai', () => {
     const reg = registry([
-      ['openai', 'gpt-6.1-sol'],
-      ['openai-codex', 'gpt-6.1-sol'],
+      ['openai', 'gpt-6.2-sol'],
+      ['openai-codex', 'gpt-6.2-sol'],
     ]);
     const provider = (status: { apiKey: boolean; chatgpt: boolean; codex: boolean }, prefer: boolean) =>
-      resolvePiModel('gpt-6.1-sol', reg, status, prefer);
+      resolvePiModel('gpt-6.2-sol', reg, status, prefer);
 
     expect(provider({ apiKey: true, chatgpt: true, codex: true }, true)).toEqual({ model: expect.objectContaining({ provider: 'openai' }), authed: true });
     expect(provider({ apiKey: true, chatgpt: true, codex: true }, false).model?.provider).toBe('openai');
@@ -191,7 +191,7 @@ describe('resolvePiModel — GPT two-namespace routing (US-P1-7)', () => {
 describe('modelValueOfPiModel, the model value a recorded pi model names', () => {
   it('inverts resolvePiModel for every catalog model and both OpenAI providers', () => {
     expect(modelValueOfPiModel('anthropic', 'claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
-    expect(modelValueOfPiModel('openai', 'gpt-6.1-sol')).toBe('gpt-6.1-sol');
+    expect(modelValueOfPiModel('openai', 'gpt-6.2-sol')).toBe('gpt-6.2-sol');
     expect(modelValueOfPiModel('openai-codex', 'gpt-6-luna')).toBe('gpt-6-luna');
     expect(modelValueOfPiModel('deepseek', 'deepseek-v4-pro')).toBe('deepseek-v4-pro');
     expect(modelValueOfPiModel('stepfun', 'step-5-preview')).toBe('step-5-preview');
@@ -423,7 +423,7 @@ describe('DEFAULT_MODELS: thinkingAlwaysOn agrees with the installed pi metadata
 
 // `minimal` has no EffortLevel name. pi's `off` is offered as `none` exactly where both catalogs send it as reasoning
 // effort `none`; where `off` is null pi clamps it up to a real level, so offering it would mislabel what runs.
-describe.each(['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna'])('DEFAULT_MODELS: %s agrees with both installed OpenAI catalogs', (id) => {
+describe.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])('DEFAULT_MODELS: %s agrees with both installed OpenAI catalogs', (id) => {
   const info = DEFAULT_MODELS.find((m) => m.value === id);
 
   function catalogEntry(file: string, api: string): Model<Api> | undefined {
@@ -554,7 +554,7 @@ describe('no model Damocles offers is sent with a server-side fallback list', ()
 
 describe('providerDisplayName', () => {
   it('maps each backend/piProvider to its display name', () => {
-    expect(providerDisplayName(DEFAULT_MODELS.find((m) => m.value === 'gpt-6.1-sol'))).toBe('OpenAI');
+    expect(providerDisplayName(DEFAULT_MODELS.find((m) => m.value === 'gpt-6.2-sol'))).toBe('OpenAI');
     expect(providerDisplayName(DEFAULT_MODELS.find((m) => m.value === 'step-5-preview'))).toBe('StepFun');
     expect(providerDisplayName(DEFAULT_MODELS.find((m) => m.value === 'deepseek-v4-pro'))).toBe('DeepSeek');
     expect(providerDisplayName(DEFAULT_MODELS.find((m) => m.value === 'MiniMax-M3.1-Flash'))).toBe('MiniMax');
@@ -596,8 +596,8 @@ describe('isDollarBilled', () => {
     expect(isDollarBilled(find('claude-opus-5-5'), 'apikey')).toBe(true);
     expect(isDollarBilled(find('claude-opus-5-5'), 'extra')).toBe(true);
     expect(isDollarBilled(find('claude-opus-5-5'), 'allowance')).toBe(false);
-    expect(isDollarBilled(find('gpt-6.1-sol'), 'openai-api-key')).toBe(true);
-    expect(isDollarBilled(find('gpt-6.1-sol'), 'codex-oauth')).toBe(false);
+    expect(isDollarBilled(find('gpt-6.2-sol'), 'openai-api-key')).toBe(true);
+    expect(isDollarBilled(find('gpt-6.2-sol'), 'codex-oauth')).toBe(false);
   });
 });
 
@@ -615,8 +615,8 @@ function copilotRegistry(plan: readonly string[] | undefined): ModelLookup {
 }
 
 describe('GitHub Copilot catalog values', () => {
-  it('lists eight flagships, each valued github-copilot/<pi id> and billed flat', () => {
-    expect(COPILOT.map((m) => m.piModelId)).toEqual(['claude-opus-5.5', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gemini-4-argon', 'gemini-3.8-flash']);
+  it('lists eleven flagships, each valued github-copilot/<pi id> and billed flat', () => {
+    expect(COPILOT.map((m) => m.piModelId)).toEqual(['claude-fable-5.2', 'claude-opus-5.5', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gemini-4-argon', 'gemini-3.8-flash']);
     for (const info of COPILOT) {
       expect(info.value).toBe(`github-copilot/${info.piModelId}`);
       expect(info.flatFee).toBe(true);
@@ -648,16 +648,21 @@ describe('GitHub Copilot catalog values', () => {
 
   it('copies each Claude and GPT entry\'s knowledge cutoff from its first-party counterpart', () => {
     const counterpart: Record<string, string> = {
+      'claude-fable-5.2': 'claude-fable-5-2',
       'claude-opus-5.5': 'claude-opus-5-5',
       'claude-sonnet-5.5': 'claude-sonnet-5-5',
       'claude-haiku-5.5': 'claude-haiku-5-5',
-      'gpt-6-astra': 'gpt-6-astra',
-      'gpt-6.1-sol': 'gpt-6.1-sol',
+      'gpt-6.2-astra': 'gpt-6.2-astra',
+      'gpt-6.2-sol': 'gpt-6.2-sol',
       'gpt-6-luna': 'gpt-6-luna',
     };
+    // Their first-party entries are retired; the cutoff is the one those entries carried.
+    const retiredCounterpart: Record<string, string> = { 'gpt-6-astra': 'April 2026', 'gpt-6.1-sol': 'April 2026' };
     for (const info of COPILOT) {
       const first = counterpart[info.piModelId!];
-      if (first === undefined) expect(info.knowledgeCutoff).toBeUndefined();
+      const retired = retiredCounterpart[info.piModelId!];
+      if (retired !== undefined) expect(info.knowledgeCutoff).toBe(retired);
+      else if (first === undefined) expect(info.knowledgeCutoff).toBeUndefined();
       else expect(info.knowledgeCutoff).toBe(DEFAULT_MODELS.find((m) => m.value === first)!.knowledgeCutoff);
     }
   });
@@ -671,7 +676,7 @@ describe('recordedModelValue', () => {
   });
 
   it('migrates a retired value only to a successor the recorded provider serves', () => {
-    expect(recordedModelValue('openai', 'gpt-5.5')).toBe('gpt-6.1-sol');
+    expect(recordedModelValue('openai', 'gpt-5.5')).toBe('gpt-6.2-sol');
     expect(recordedModelValue('anthropic', 'claude-opus-5')).toBe('claude-opus-5-5');
     expect(recordedModelValue('github-copilot', 'gpt-5.5')).toBeUndefined();
     expect(recordedModelValue('github-copilot', 'gpt-5-mini')).toBeUndefined();
@@ -771,14 +776,14 @@ describe('markHostCredentialModels', () => {
 
   it('marks a model of a provider a host pi package sends that the host has no credential of its own for, and leaves the rest', () => {
     const lookup: ModelLookup = {
-      ...registry([['pkg', 'm1', 'openai-completions'], ['signed', 'm1', 'openai-completions'], ['lab', 'm1', 'openai-completions'], ['openai', 'gpt-6-astra'], ['anthropic', 'claude-opus-5-5', 'anthropic-messages']]),
+      ...registry([['pkg', 'm1', 'openai-completions'], ['signed', 'm1', 'openai-completions'], ['lab', 'm1', 'openai-completions'], ['openai', 'gpt-6.2-astra'], ['anthropic', 'claude-opus-5-5', 'anthropic-messages']]),
       routeRefusal: () => undefined,
     };
     const info = (provider: string, kind: 'extension' | 'user'): ModelInfo =>
       ({ value: `${provider}/m1`, displayName: 'M1', description: '', origin: { kind, provider, providerName: `${provider} name` } });
     const [pkg, signed, lab] = [info('pkg', 'extension'), info('signed', 'extension'), info('lab', 'user')];
     const planned = { ...info('pkg', 'extension'), unavailable: { reason: 'not-in-plan' as const, provider: 'github-copilot' as const } };
-    const gpt = DEFAULT_MODELS.find((m) => m.value === 'gpt-6-astra')!;
+    const gpt = DEFAULT_MODELS.find((m) => m.value === 'gpt-6.2-astra')!;
     const opus = DEFAULT_MODELS.find((m) => m.value === 'claude-opus-5-5')!;
     // a package re-registers openai: the device's own key, which reads as authed, does not serve it
     const sends = (provider: string) => ['pkg', 'signed', 'openai'].includes(provider);
@@ -798,8 +803,9 @@ describe('effortBadgeApplies', () => {
   const copilotEntry = (api: Api, id: string) => readChatCatalog<Model<Api>>(fileURLToPath(new URL('../../../../node_modules/@earendil-works/pi-ai/dist/providers/data/github-copilot.json', import.meta.url)))[api]![id]!;
 
   it('applies to a reasoning model unless its catalog entry offers no effort', () => {
-    expect(effortBadgeApplies(copilotEntry('openai-completions', 'gemini-4-argon'))).toBe(false);
-    expect(effortBadgeApplies(copilotEntry('openai-completions', 'gemini-3.8-flash'))).toBe(false);
+    expect(effortBadgeApplies(copilotEntry('openai-completions', 'gemini-4-argon'))).toBe(true);
+    expect(effortBadgeApplies(copilotEntry('openai-completions', 'gemini-3.8-flash'))).toBe(true);
+    expect(effortBadgeApplies({ provider: 'openai', id: 'gpt-6.2-sol', reasoning: true, compat: { supportsReasoningEffort: false } } as Model<Api>)).toBe(false);
     expect(effortBadgeApplies(copilotEntry('openai-responses', 'gpt-6-luna'))).toBe(true);
     expect(effortBadgeApplies({ provider: 'anthropic', id: 'claude-sonnet-5-5', reasoning: true })).toBe(true);
     expect(effortBadgeApplies({ provider: 'openrouter', id: 'some/reasoner', reasoning: true })).toBe(true);
@@ -807,15 +813,13 @@ describe('effortBadgeApplies', () => {
     expect(effortBadgeApplies(undefined)).toBe(false);
   });
 
-  // pi sends no level to a model whose compat says it takes no reasoning effort (openai-completions.js:703-712 in pi-ai 1.5.2).
+  // pi sends no level to a model whose compat says it takes no reasoning effort (api/openai-completions.js:653-662 in pi-ai 1.8.0).
   it('applies to no model outside the catalog that reasons but takes no effort, by pi\'s own compat', () => {
     const kimiCoding = readChatCatalog<Model<Api>>(fileURLToPath(new URL('../../../../node_modules/@earendil-works/pi-ai/dist/providers/data/kimi-coding.json', import.meta.url)));
-    const k3 = copilotEntry('openai-completions', 'kimi-k3');
     const highspeed = kimiCoding['openai-completions']!['kimi-for-coding-highspeed']!;
-    expect([k3.reasoning, highspeed.reasoning]).toEqual([true, true]);
-    expect(effortBadgeApplies(k3)).toBe(false);
+    expect(highspeed.reasoning).toBe(true);
     expect(effortBadgeApplies(highspeed)).toBe(false);
-    expect(effortBadgeApplies({ ...k3, compat: { supportsReasoningEffort: true } } as Model<Api>)).toBe(true);
+    expect(effortBadgeApplies({ ...highspeed, compat: { supportsReasoningEffort: true } } as Model<Api>)).toBe(true);
   });
 });
 
@@ -853,19 +857,15 @@ describe('DEFAULT_MODELS: GitHub Copilot entries agree with the installed pi cat
     expect(info.supportedEffortLevels).toEqual(getSupportedThinkingLevels(entryOf(id)!).filter((level) => level !== 'off' && level !== 'minimal'));
   });
 
-  // pi sends a Copilot Gemini model no reasoning parameter (openai-completions.js:718-727 needs compat.supportsReasoningEffort), so no level reaches it.
-  it.each(['gemini-4-argon', 'gemini-3.8-flash'])('%s offers no effort, since pi sends it none', (id) => {
+  it.each(['gemini-4-argon', 'gemini-3.8-flash'])('%s offers low, medium and high, which pi sends it as reasoning effort', (id) => {
     const info = COPILOT.find((m) => m.piModelId === id)!;
     const entry = entryOf(id)!;
-    expect(entry.compat?.supportsReasoningEffort).toBe(false);
-    expect(entry.thinkingLevelMap).toBeUndefined();
-    expect(info.supportsEffort).toBe(false);
-    expect(info.supportsAdaptiveThinking).toBe(false);
-    expect(info.supportedEffortLevels).toBeUndefined();
+    expect(entry.compat?.supportsReasoningEffort).toBe(true);
+    expect(info.supportedEffortLevels).toEqual(['low', 'medium', 'high']);
     expect(info.thinkingAlwaysOn).toBe(true);
   });
 
-  // Copilot's responses path sends no reasoning for off (openai-responses.js:303), so Luna reasons at its default although pi maps off to none.
+  // Copilot's responses path sends no reasoning for off (openai-responses.js:295), so Luna reasons at its default although pi maps off to none.
   it('marks Copilot GPT-6 Luna always thinking and offers no none, unlike OpenAI\'s', () => {
     const info = COPILOT.find((m) => m.piModelId === 'gpt-6-luna')!;
     expect(entryOf('gpt-6-luna')!.thinkingLevelMap?.off).toBe('none');

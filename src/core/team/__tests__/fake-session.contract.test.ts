@@ -35,7 +35,7 @@ beforeAll(async () => {
 });
 
 /**
- * Holds `FakeSession` to pi 1.5.2: each scenario runs against a real `AgentSession` on pi-ai's faux provider and
+ * Holds `FakeSession` to pi 1.8.0: each scenario runs against a real `AgentSession` on pi-ai's faux provider and
  * against the fake, and the two must report the same events, busy state and resolutions. The real session is built
  * the way `FolderRuntime.createSubagentSession` builds a team specialist's (steering drained whole, compaction off),
  * loading the extension `PiSession.buildTeamEngine` hands it: `createSubagentExtensionFactory` with hooks dispatch
@@ -435,7 +435,7 @@ async function contract(scenario: Scenario, options: SubjectOptions = {}): Promi
 const steer = { streamingBehavior: 'steer' } as const;
 const followUp = { streamingBehavior: 'followUp' } as const;
 
-describe('FakeSession matches pi 1.5.2', () => {
+describe('FakeSession matches pi 1.8.0', () => {
   it('runs an idle prompt busy from its start until agent_settled, and resolves prompt() after agent_settled', async () => {
     const log = await contract(async ({ subject, s, mark }) => {
       let resolved = false;

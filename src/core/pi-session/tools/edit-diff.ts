@@ -1,5 +1,5 @@
 /**
- * Ports of pi's `applyReplacementsToOriginal` and of the patch half of its `generateEditDiff` (pi-coding-agent 1.5.2
+ * Ports of pi's `applyReplacementsToOriginal` and of the patch half of its `generateEditDiff` (pi-coding-agent 1.8.0
  * `dist/core/tools/edit-diff.js:18` and `:452`), which its package does not export. The patch is split in two: the windows
  * around the replacements, linear, which a host thread computes, and their line diffs, which only the diff worker runs
  * (`windowedEditPatch`, `src/core/diff/jobs.ts`).

@@ -7,6 +7,13 @@ import { initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { TOOL_BASH } from '../../../shared/tool-names';
 import { GIT_FSTAB, gitBashInstall } from './git-bash-fixture';
+import { lookUpBash } from '../../system-tools';
+
+// Passthrough, so a test can make one lookup give no answer.
+vi.mock('../../system-tools', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../system-tools')>();
+  return { ...actual, lookUpBash: vi.fn(actual.lookUpBash) };
+});
 
 beforeAll(async () => {
   await initPiLoader();
@@ -252,5 +259,14 @@ describe.runIf(process.platform === 'win32')('a Git Bash word, read as Git Bash\
     for (const command of ['cat /etc/hosts', 'ls src']) {
       expect({ command, verdict: await controlFileVerdict(TOOL_BASH, { command }, project, { bash: unreadableBash, mcpReadOnly: false }) }).toEqual({ command, verdict: { reason } });
     }
+  });
+
+  // The Bash tool reads the same lookup, so it fails the call too, and a later call asks git again.
+  it('blocks a command when the git on PATH gave no answer about the Git Bash the tool runs, and only a command it places a path for', async () => {
+    vi.mocked(lookUpBash).mockResolvedValueOnce(undefined);
+    const reason = 'Damocles could not locate Git Bash, which decides where this command\'s paths lead, so it was blocked. Try again.';
+    expect(await controlFileVerdict(TOOL_BASH, { command: 'cat /etc/hosts' }, project, { mcpReadOnly: false })).toEqual({ reason });
+    vi.mocked(lookUpBash).mockResolvedValueOnce(undefined);
+    expect(await controlFileVerdict('PowerShell', { command: 'Get-Content src\\a.ts' }, project, { mcpReadOnly: false })).toBeUndefined();
   });
 });

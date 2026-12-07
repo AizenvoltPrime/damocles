@@ -362,9 +362,9 @@ function confirmRevert(): void {
                 v-else-if="estimate.costUsd !== null"
                 class="mt-0.5 font-mono text-[1.0625rem] font-semibold tabular-nums"
                 data-estimate="cost"
-                :title="costTitle(estimate.model.dollarBilled)"
+                :title="costTitle(estimate.model.dollarBilled, estimate.model.estimatedCharge, estimate.model.provider)"
               >
-                {{ costLabel(estimate.costUsd, estimate.model.dollarBilled) }}
+                {{ costLabel(estimate.costUsd, estimate.model.dollarBilled, estimate.model.estimatedCharge) }}
               </dd>
             </div>
           </dl>

@@ -76,6 +76,12 @@ const isShell = computed(() => isShellTool(props.toolName ?? ''));
 const isGenerateImage = computed(() => props.toolName === TOOL_GENERATE_IMAGE);
 // An image for a theme names no file: it goes into the theme and nothing is written in the project.
 const isThemeImage = computed(() => isGenerateImage.value && !props.filePath);
+const imageInput = (key: 'aspect_ratio' | 'size'): string | undefined => {
+  const value = isGenerateImage.value ? props.toolInput?.[key] : undefined;
+  return typeof value === 'string' ? value : undefined;
+};
+const imageAspectRatio = computed(() => imageInput('aspect_ratio'));
+const imageSize = computed(() => imageInput('size'));
 const isEditOrWrite = computed(() => props.toolName === TOOL_EDIT || props.toolName === TOOL_WRITE);
 // An Edit or Write core titled (its path may reach a network host, so core read no file for a patch) shows core's card, not a diff.
 const isFileChange = computed(() => isEditOrWrite.value && props.title === undefined);
@@ -550,6 +556,20 @@ watch(() => props.toolUseId, resetState);
             data-testid="image-permission-model"
           >
             {{ t('permission.imageModel') }} <span class="font-mono break-all text-(--d-text)">{{ imageModel }}</span>
+          </div>
+          <div
+            v-if="imageAspectRatio"
+            class="text-xs text-(--d-muted)"
+            data-testid="image-permission-aspect-ratio"
+          >
+            {{ t('permission.imageAspectRatio') }} <span class="font-mono text-(--d-text)">{{ imageAspectRatio }}</span>
+          </div>
+          <div
+            v-if="imageSize"
+            class="text-xs text-(--d-muted)"
+            data-testid="image-permission-size"
+          >
+            {{ t('permission.imageSize') }} <span class="font-mono text-(--d-text)">{{ imageSize }}</span>
           </div>
           <div
             class="text-xs text-(--d-muted)"

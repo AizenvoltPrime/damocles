@@ -169,7 +169,7 @@ export const settingsViewHandlers: SettingsViewHandlers = {
   setShownProviderModelsAck: acknowledgedByPanel,
   addUserModelToHostResult: acknowledgedByPanel,
   memoryJudgeStatus: (msg, ctx) => {
-    ctx.stores.settingsStore.setMemoryJudgeStatus(msg.memoryJudge, msg.classifierCredentials);
+    ctx.stores.settingsStore.setMemoryJudgeStatus(msg.memoryJudge, msg.classifierCredentials, msg.classifierModels);
   },
   extensionUiRequest: (msg, ctx) => {
     ctx.stores.extensionUiStore.setRequest({

@@ -77,6 +77,7 @@ const { items } = useVirtualizedMessages({
   cacheMissNotices: cacheMissNoticesRef,
   compactionAbortedNotices: compactionAbortedNoticesRef,
   thinkingDroppedNotices: thinkingDroppedNoticesRef,
+  cacheWarmingNotices: computed(() => sessionStore.cacheWarmingNotices),
   designCards: computed(() => designStore.cards),
   streamingMessageId: streamingIdRef,
 });

@@ -182,7 +182,7 @@ describe('system prompt sections — the preamble depends on no runtime input', 
   it('builds one preamble across every combination of inputs', () => {
     const preambles = new Set<string>();
     const flags = [false, true];
-    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-6-astra', 'unknown-model']) {
+    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'unknown-model']) {
       for (const place of [{}, { cwd: '/other', isGitRepo: false, platform: 'darwin', shell: '/bin/zsh', osVersion: 'macOS 26' }]) {
         for (const thinkingDisabled of flags) {
           for (const compassEnabled of flags) {

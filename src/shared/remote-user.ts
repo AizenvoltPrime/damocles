@@ -64,7 +64,8 @@ export function brokerEnvOf(value: unknown): Record<string, string> | undefined 
  * the provider with an API key (`apiKeyAnswerOf` of pi's runtime key, else its stored `api_key` credential, which a key-less
  * one such as a Bedrock AWS profile is not), and its change drops the cached credential; keySaved: OpenAI's or a key
  * provider's key is saved in Damocles, applied or outranked by a sign-in (absent before the client's first key read);
- * flatFee: the applied key bills a flat subscription;
+ * flatFee: the applied key bills a flat subscription; tokenBilled: the provider bills this sign-in by tokens though its catalog
+ * says flat (`PiRuntime.tokenBilledProviders`, absent: it does not or is not known to);
  * allowance: the client bills this OAuth sign-in to its subscription's included allowance (Claude's allowance plugin is
  * active there); availableModelIds: the models the OAuth sign-in lists for the user's plan (GitHub Copilot); preferApiKey:
  * the client prefers its key saved in Damocles over a sign-in for OpenAI or a key provider (absent: it does not).
@@ -76,6 +77,7 @@ export interface ClientAuthEntry {
   readonly hasKey: boolean;
   readonly keySaved?: boolean;
   readonly flatFee: boolean;
+  readonly tokenBilled?: boolean;
   readonly allowance?: boolean;
   readonly availableModelIds?: readonly string[];
   readonly preferApiKey?: boolean;
@@ -118,6 +120,7 @@ export interface HeldAuthEntry {
   readonly hasKey: boolean;
   readonly keySaved?: boolean;
   readonly flatFee: boolean;
+  readonly tokenBilled?: boolean;
   readonly allowance?: boolean;
   readonly availableModelIds?: readonly string[];
   readonly preferApiKey?: boolean;

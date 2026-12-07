@@ -7,7 +7,8 @@ import { BUNDLED_TREES, REPO_ROOT, backendSourceFiles } from '../../__mocks__/so
 /**
  * pi's run state is read only through `pi-session/run-lifecycle.ts` (docs/invariants.md, "pi's run lifecycle"). This guard
  * is syntactic: it flags every read of a property named `isStreaming` or `isIdle` and every reference to `waitForIdle`,
- * on any receiver, direct, optional-chained, by string key, destructured in a declaration or in an assignment, in the
+ * on any receiver, and every read of `signal` on a receiver named `agent` (pi's run abort signal; an extension handler's
+ * `ctx.signal` is its own), direct, optional-chained, by string key, destructured in a declaration or in an assignment, in the
  * source esbuild bundles into the extension and desktop hosts, where pi sessions live. src/webview is out: it holds no pi
  * session and its view models have `isStreaming` fields of their own. A call such as the MCP server manager's
  * `isIdle(name, timeoutMs)` is not a read of pi's getters and passes. Its limits: a same-named getter on a non-pi object is
@@ -20,14 +21,26 @@ const GETTERS = new Set(['isStreaming', 'isIdle']);
 const WAIT = 'waitForIdle';
 const NAMES = [...GETTERS, WAIT];
 
+const AGENT = 'agent';
+const SIGNAL = 'signal';
+
 const flagged = (name: string, called: boolean): boolean => name === WAIT || (GETTERS.has(name) && !called);
 
 const isCallee = (node: ts.Node): boolean => ts.isCallExpression(node.parent) && node.parent.expression === node;
 
+/** `agent`, `x.agent` or `x['agent']`, optional-chained or not. */
+const isAgent = (node: ts.Node): boolean =>
+  (ts.isIdentifier(node) && node.text === AGENT)
+  || (ts.isPropertyAccessExpression(node) && node.name.text === AGENT)
+  || (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === AGENT);
+
+/** The read is `signal` and its receiver is an `agent`. */
+const agentSignal = (name: string, receiver: ts.Node | undefined): boolean => name === SIGNAL && receiver !== undefined && isAgent(receiver);
+
 /** Each read of pi's run state in `source`, as `<line>: <text>`. */
 function runStateReads(source: string): string[] {
   // A file without a watched name in its text needs no parse; the walk would flag only an escaped spelling there, a listed miss.
-  if (!NAMES.some((name) => source.includes(name))) return [];
+  if (!NAMES.some((name) => source.includes(name)) && !(source.includes(AGENT) && source.includes(SIGNAL))) return [];
   const file = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const found: string[] = [];
   const report = (node: ts.Node): void => {
@@ -35,15 +48,17 @@ function runStateReads(source: string): string[] {
     found.push(`${line}: ${node.getText(file).replace(/\s+/g, ' ')}`);
   };
   const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAccessExpression(node) && flagged(node.name.text, isCallee(node))) report(node);
-    else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && flagged(node.argumentExpression.text, isCallee(node))) report(node);
+    if (ts.isPropertyAccessExpression(node) && (flagged(node.name.text, isCallee(node)) || agentSignal(node.name.text, node.expression))) report(node);
+    else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
+      && (flagged(node.argumentExpression.text, isCallee(node)) || agentSignal(node.argumentExpression.text, node.expression))) report(node);
     else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
       const key = node.propertyName ?? node.name;
-      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && flagged(key.text, false)) report(node);
+      const initializer = ts.isVariableDeclaration(node.parent.parent) ? node.parent.parent.initializer : undefined;
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && (flagged(key.text, false) || agentSignal(key.text, initializer))) report(node);
     } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(node.left)) {
       for (const property of node.left.properties) {
         const key = ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property) ? property.name : undefined;
-        if (key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && flagged(key.text, false)) report(property);
+        if (key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && (flagged(key.text, false) || agentSignal(key.text, node.right))) report(property);
       }
     }
     ts.forEachChild(node, visit);
@@ -67,6 +82,11 @@ const CAUGHT: readonly { readonly name: string; readonly source: string }[] = [
   { name: 'a destructured waitForIdle', source: 'const { waitForIdle } = session;' },
   { name: 'a destructuring assignment', source: 'let isStreaming = false;\n({ isStreaming } = session);' },
   { name: 'a renamed destructuring assignment', source: 'let idle = false;\n({ isIdle: idle } = session);' },
+  { name: "a read of the agent's run signal", source: 'if (session.agent.signal?.aborted === true) return;' },
+  { name: "an optional-chained read of the agent's run signal", source: 'if (this.session?.agent?.signal?.aborted) return;' },
+  { name: "a read of the agent's run signal by string key", source: "const s = session['agent']['signal'];" },
+  { name: "the agent's run signal destructured", source: 'const { signal } = session.agent;' },
+  { name: "the agent's run signal in a destructuring assignment", source: 'let signal;\n({ signal } = agent);' },
 ];
 
 const IGNORED: readonly { readonly name: string; readonly source: string }[] = [
@@ -78,10 +98,12 @@ const IGNORED: readonly { readonly name: string; readonly source: string }[] = [
   { name: 'a local of the same name', source: 'const isStreaming = false;\nlet isIdle = isStreaming;' },
   { name: "the MCP manager's isIdle method call", source: 'if (timeout > 0 && this.manager.isIdle(name, timeout)) close();' },
   { name: 'a method declaration', source: 'class Manager { isIdle(name: string, timeoutMs: number): boolean { return name.length > timeoutMs; } }' },
+  { name: "an extension handler's own signal", source: "pi.on('tool_result', (event, ctx) => ctx.signal?.aborted === true);" },
+  { name: 'a signal on another receiver', source: 'const { signal } = options;\nconst agent = { id: 1 };\nfetch(url, { signal: controller.signal });' },
 ];
 
 describe("pi's run state is read only through the run lifecycle module", () => {
-  it('finds no read of isStreaming, isIdle or waitForIdle in bundled host source outside run-lifecycle.ts', () => {
+  it("finds no read of isStreaming, isIdle, waitForIdle or the agent's signal in bundled host source outside run-lifecycle.ts", () => {
     const files = backendSourceFiles(REPO_ROOT, BUNDLED_TREES).filter((file) => file.rel !== MODULE && !file.rel.endsWith('.test.ts') && !file.rel.endsWith('.d.ts'));
     const offenders = files.flatMap((file) => runStateReads(readFileSync(file.path, 'utf8')).map((hit) => `${file.rel}:${hit}`));
     expect(offenders).toEqual([]);

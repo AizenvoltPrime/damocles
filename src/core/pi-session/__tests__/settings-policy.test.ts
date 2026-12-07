@@ -20,9 +20,8 @@ function callArguments(text: string, start: number): string {
 
 /**
  * Every pi session Damocles builds delivers all steers pending at a boundary together, and all follow-ups
- * pending when a run would stop together, with install telemetry (and so pi's request attribution) off,
- * whatever the Damocles agent settings file or a trusted project's `.pi/settings.json` says, and keeps
- * doing so after pi re-reads its settings.
+ * pending when a run would stop together, whatever the Damocles agent settings file or a trusted project's
+ * `.pi/settings.json` says, and keeps doing so after pi re-reads its settings.
  */
 describe('the pi settings policy', () => {
   const made: string[] = [];
@@ -35,11 +34,11 @@ describe('the pi settings policy', () => {
     return dir;
   };
 
-  /** A workspace and agent dir that both ask pi for one steer per boundary, one follow-up per stop and install telemetry. */
+  /** A workspace and agent dir that both ask pi for one steer per boundary and one follow-up per stop. */
   const oneAtATimeEverywhere = (): { workspace: string; agentDir: string } => {
     const workspace = tempDir('damocles-settings-ws-');
     const agentDir = tempDir('damocles-settings-agent-');
-    const settings = JSON.stringify({ steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time', enableInstallTelemetry: true });
+    const settings = JSON.stringify({ steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time' });
     fs.mkdirSync(path.join(workspace, '.pi'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.pi', 'settings.json'), settings);
     fs.writeFileSync(path.join(agentDir, 'settings.json'), settings);
@@ -78,21 +77,20 @@ describe('the pi settings policy', () => {
     await session.reload();
     expect(session.steeringMode).toBe('all');
     expect(session.followUpMode).toBe('all');
-    expect(session.settingsManager.getProjectSettings().enableInstallTelemetry).toBe(true);
-    expect(session.settingsManager.getEnableInstallTelemetry()).toBe(false);
   }, 60_000);
 
-  it('keeps install telemetry off when the agent settings file cannot be read, which pi then loads nothing from', async () => {
+  it('keeps both modes when the agent settings file cannot be read, which pi then loads nothing from', async () => {
     const workspace = tempDir('damocles-settings-ws-');
     const agentDir = tempDir('damocles-settings-agent-');
-    const broken = '{ "enableInstallTelemetry": true, ';
+    const broken = '{ "steeringMode": "all", ';
     fs.writeFileSync(path.join(agentDir, 'settings.json'), broken);
     const runtime = PiRuntime.get(agentDir);
     const folder = await runtime.folder(workspace);
 
     expect(fs.readFileSync(path.join(agentDir, 'settings.json'), 'utf8')).toBe(broken);
     expect(folder.services.settingsManager.getGlobalSettings()).toEqual({});
-    expect(folder.services.settingsManager.getEnableInstallTelemetry()).toBe(false);
+    expect(folder.services.settingsManager.getSteeringMode()).toBe('all');
+    expect(folder.services.settingsManager.getFollowUpMode()).toBe('all');
   }, 60_000);
 
   it('warns once, naming the agent settings file, only when pi itself cannot load it', async () => {
@@ -127,7 +125,6 @@ describe('the pi settings policy', () => {
     sessions.push(nested);
     expect(nested.steeringMode).toBe('all');
     expect(nested.followUpMode).toBe('all');
-    expect(nested.settingsManager.getEnableInstallTelemetry()).toBe(false);
   }, 60_000);
 
   it('is applied to every pi settings manager the extension creates', () => {

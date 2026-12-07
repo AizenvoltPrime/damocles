@@ -170,7 +170,7 @@ async function runGrep(
   const noteLeftOut = (filePath: string): void => {
     if (!credentialFiles.has(filePath)) leftOut = true;
   };
-  // Clamped as pi 1.5.2 does (`dist/core/tools/grep.js:77-78`), so String() never gives exponent notation, which rg rejects.
+  // Clamped as pi 1.8.0 does (`dist/core/tools/grep.js:77-78`), so String() never gives exponent notation, which rg rejects.
   const contextValue = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
   const effectiveLimit = Math.max(1, Math.floor(limit ?? GREP_DEFAULT_LIMIT));
   const formatPath = (filePath: string): string => {
@@ -206,7 +206,7 @@ async function runGrep(
     outputLineCount++;
   };
 
-  // pi 1.5.2's limit window (`dist/core/tools/grep.js:139-204`): rg still sends the last allowed match's
+  // pi 1.8.0's limit window (`dist/core/tools/grep.js:139-204`): rg still sends the last allowed match's
   // trailing context, and only one more match proves that the limit cut results off. It spans rg's runs.
   let lastFile: string | undefined;
   let limitHit = false;
@@ -366,13 +366,12 @@ async function exists(filePath: string): Promise<boolean> {
 const toPosix = (filePath: string): string => filePath.split(path.sep).join('/');
 
 /**
- * fd's `--glob` matching as pi's `find` drives it: smart case, dotfiles included, a pattern without
- * `/` matched against the name, one with `/` against the full path with `**\/` in front unless it is
- * anchored or already starts with it. On Windows `\` is a separator, elsewhere an escape
- * (pi 1.5.2 `dist/core/tools/find.js:156`).
+ * fd's `--glob` matching as pi's `find` drives it: smart case, dotfiles included, a leading `./` dropped, a pattern without
+ * `/` matched against the name, an absolute one against the full path, and any other against the path below `searchPath`.
+ * On Windows `\` is a separator, elsewhere an escape (pi 1.8.0 `dist/core/tools/find.js:155-197`).
  */
-export function fdGlobMatcher(rawPattern: string): (absolutePath: string) => boolean {
-  const separated = process.platform === 'win32' ? rawPattern.replaceAll('\\', '/') : rawPattern;
+export function fdGlobMatcher(rawPattern: string, searchPath: string): (absolutePath: string) => boolean {
+  const separated = (process.platform === 'win32' ? rawPattern.replaceAll('\\', '/') : rawPattern).replace(/^(?:\.\/)+/, '');
   // fd reads `(`, `)` and `|` literally, where picomatch would build a regex group from them.
   const pattern = separated.replace(/\\.|[()|]/g, (token) => (token.length === 2 ? token : `\\${token}`));
   // fd's glob dialect has no leading-`!` negation and no extglobs; `[!a]` negates a class (`posix`), and `[ab]` is only a class.
@@ -390,11 +389,10 @@ export function fdGlobMatcher(rawPattern: string): (absolutePath: string) => boo
     const matches = picomatch.makeRe(pattern, options);
     return (absolutePath) => matches.test(path.basename(absolutePath));
   }
-  const anchored = pattern.startsWith('/') || pattern.startsWith('**/') || pattern === '**' || path.isAbsolute(pattern);
-  // picomatch's `dir/**` also matches `dir` itself and fd's does not (pi 1.5.2 `dist/core/tools/find.js:171`).
-  const fdPattern = pattern.replace(/\/\*\*$/, '/**/*');
-  const matches = picomatch.makeRe(anchored ? fdPattern : `**/${fdPattern}`, options);
-  return (absolutePath) => matches.test(toPosix(absolutePath));
+  // picomatch's `dir/**` also matches `dir` itself and fd's does not (pi 1.8.0 `dist/core/tools/find.js:173`).
+  const matches = picomatch.makeRe(pattern.replace(/\/\*\*$/, '/**/*'), options);
+  if (pattern.startsWith('/') || path.isAbsolute(pattern)) return (absolutePath) => matches.test(toPosix(absolutePath));
+  return (absolutePath) => matches.test(toPosix(path.relative(searchPath, absolutePath)));
 }
 
 /**
@@ -427,7 +425,7 @@ async function listMatchingPaths(
   const [credentials, covered] = await Promise.all([credentialExclusions(searchPath, cwd), readRules(searchPath)]);
   if (signal?.aborted) throw aborted();
   const walk = walkHost().walk({ root: searchPath, requireGit: 'insideRepo', ignore: ALL_IGNORE_FILES, gitFolders: 'skip', overrides: [...options.ignore.map((glob) => `!${glob}`), ...credentials.overrides], allowedHosts: await walkHosts(allowedHosts) }, signal);
-  const matches = fdGlobMatcher(pattern);
+  const matches = fdGlobMatcher(pattern, searchPath);
   const seenDirectories = new Set<string>();
   const results: string[] = [];
   let listedAny = false;
@@ -479,7 +477,7 @@ function walkFindOperations(
   };
 }
 
-/** pi 1.5.2's hook branch (`dist/core/tools/find.js:107`) drops the retry hint its fd branch gives (`find.js:264`); this puts it back. */
+/** pi 1.8.0's hook branch (`dist/core/tools/find.js:107`) drops the retry hint its fd branch gives (`find.js:275`); this puts it back. */
 function withLimitHint(result: AgentToolResult<FindToolDetails | undefined>): AgentToolResult<FindToolDetails | undefined> {
   const limit = result.details?.resultLimitReached;
   if (limit === undefined) return result;

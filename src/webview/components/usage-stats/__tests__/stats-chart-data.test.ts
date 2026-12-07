@@ -10,7 +10,7 @@ function point(bucket: string, modelKey: string | null, cost: number): UsageStat
 }
 
 const model = (key: string, cost: number): UsageStatsModelRow => ({
-  key, label: key, cost, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
+  key, label: key, cost, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
 });
 
 describe('chartRows', () => {

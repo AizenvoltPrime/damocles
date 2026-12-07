@@ -402,17 +402,10 @@ export function createSettingsHandlers(deps: HandlerDependencies): Partial<Handl
       await settingsManager.sendCurrentSettings(ctx.host, ctx.permissionHandler, ctx.folder);
     },
 
-    setShowCacheMissNotices: async (msg, ctx) => {
-      if (msg.type !== "setShowCacheMissNotices") return;
-      await writeSetting(deps, ctx, "damocles.showCacheMissNotices", (detail) => l("Failed to save the cost notice setting: {0}", detail), () =>
-        settingsManager.handleSetShowCacheMissNotices(msg.enabled, ctx.folder));
-      await settingsManager.sendCurrentSettings(ctx.host, ctx.permissionHandler, ctx.folder);
-    },
-
-    setShowThinkingDroppedNotices: async (msg, ctx) => {
-      if (msg.type !== "setShowThinkingDroppedNotices") return;
-      await writeSetting(deps, ctx, "damocles.showThinkingDroppedNotices", (detail) => l("Failed to save the dropped thinking notice setting: {0}", detail), () =>
-        settingsManager.handleSetShowThinkingDroppedNotices(msg.enabled, ctx.folder));
+    setNoticeEnabled: async (msg, ctx) => {
+      if (msg.type !== "setNoticeEnabled") return;
+      await writeSetting(deps, ctx, `damocles.notices.${msg.notice}`, (detail) => l("Failed to save the notice setting: {0}", detail), () =>
+        settingsManager.handleSetNoticeEnabled(msg.notice, msg.enabled, ctx.folder));
       await settingsManager.sendCurrentSettings(ctx.host, ctx.permissionHandler, ctx.folder);
     },
 
@@ -590,7 +583,7 @@ export function createSettingsHandlers(deps: HandlerDependencies): Partial<Handl
     mcpUpdateServer: async (msg, ctx) => {
       if (msg.type !== "mcpUpdateServer") return;
       await runMcpWrite(ctx, msg.requestId, msg.serverName, "updating", async () => {
-        await settingsManager.updateMcpServer(ctx.folder.key, msg.serverName, msg.newServerName, msg.config);
+        await settingsManager.updateMcpServer(ctx.folder.key, msg.serverName, msg.newServerName, msg.config, msg.fields);
       });
     },
 

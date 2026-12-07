@@ -61,7 +61,7 @@ function heldEngine(posted: ExtensionToWebviewMessage[]): { engine: SubagentEngi
     disposeBrowserScope: () => {},
     cancelAgentDialogs: () => {},
     resolveModel: () => ({}),
-    modelDollarBilled: () => true,
+    modelBilling: () => ({ dollarBilled: true }),
     onSubagentCost: () => {},
     onRunsChanged: () => {},
   };

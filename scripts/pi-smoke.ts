@@ -62,6 +62,8 @@ try {
     'ModelRuntime',
     'defineTool',
     'VERSION',
+    'getShellConfig',
+    'SHELL_COMMAND_ENV_VAR',
   ] as const;
   for (const name of expected) {
     assert(pi[name] !== undefined, `pi exports ${name}`);
@@ -87,6 +89,28 @@ try {
   assert(typeof oauth === 'object' && oauth !== null, 'import @earendil-works/pi-ai/oauth');
 } catch (err) {
   bad(`import pi-ai / pi-ai/oauth — ${errorText(err)}`);
+}
+
+try {
+  // MCP's connect path reads these values off the dynamically imported bundle (`server-manager.ts`).
+  const mcp = await import('@earendil-works/pi-mcp');
+  const expected = [
+    'McpClient',
+    'PipeTransport',
+    'StreamableHttpTransport',
+    'McpError',
+    'McpTimeoutError',
+    'McpInitializeRejectedError',
+    'McpAuthRequiredError',
+    'McpSessionExpiredError',
+    'STATELESS_PROTOCOL_VERSION',
+  ] as const;
+  for (const name of expected) {
+    assert(mcp[name] !== undefined, `pi-mcp exports ${name}`);
+  }
+  assert(typeof mcp.McpClient.prototype.listen === 'function', 'McpClient.prototype.listen (function)');
+} catch (err) {
+  bad(`import @earendil-works/pi-mcp — ${errorText(err)}`);
 }
 
 console.log('\n== B3: Damocles-owned agent dir disables auto-compaction ==');

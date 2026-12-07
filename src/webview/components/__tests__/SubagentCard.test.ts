@@ -140,6 +140,34 @@ describe('a subagent card’s usage', () => {
     expect(restored.replace(/\d+s/, '')).toBe(live.replace(/\d+s/, ''));
   });
 
+  // A GitHub Copilot account billed by tokens: a charge, which the card still labels an estimate, live and after a reload.
+  it('labels an estimated charge an estimate live and after a reload, and drops it when the billing changes', async () => {
+    const store = useSubagentStore();
+    store.registerAgentTool('sub-1', { subagent_type: 'Explore', description: 'find' });
+    store.updateSubagentModel('sub-1', 'github-copilot/claude-haiku-5.5');
+    store.updateSubagentUsage('sub-1', USAGE, true, true);
+    const wrapper = mountFromStore('sub-1');
+    expect(wrapper.text()).toContain('~$0.37 est.');
+    expect(wrapper.get('[data-usage="cost"]').attributes('title')).toBe('Estimated at API rates. GitHub bills this account by tokens, at its own rates.');
+    store.updateSubagentUsage('sub-1', USAGE);
+    expect(store.subagents['sub-1']?.estimatedCharge).toBe(true);
+    store.updateSubagentUsage('sub-1', USAGE, true);
+    await wrapper.setProps({ subagent: store.subagents['sub-1']! });
+    expect(wrapper.text()).toContain('$0.37');
+    expect(wrapper.text()).not.toContain('est.');
+
+    setActivePinia(createPinia());
+    useSubagentStore().restoreSubagentFromHistory({
+      id: 'sub-1',
+      name: 'Agent',
+      input: { subagent_type: 'Explore', description: 'find' },
+      agentUsage: USAGE,
+      agentDollarBilled: true,
+      agentEstimatedCharge: true,
+    });
+    expect(mountFromStore('sub-1').get('[data-testid="subagent-stats"]').text()).toContain('~$0.37 est.');
+  });
+
   // A joining view replays a run that has not ended; its clock runs until the live messages end the card.
   it('keeps counting the duration of a running agent a joining view restored', async () => {
     vi.useFakeTimers();

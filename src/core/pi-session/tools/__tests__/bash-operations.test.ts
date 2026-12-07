@@ -1,11 +1,12 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 // The REAL pi operations, because the point of these cases is parity with the implementation replaced.
-import { createBashToolDefinition, createLocalBashOperations, getShellConfig, type BashOperations, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createBashToolDefinition, createLocalBashOperations, getShellConfig, SHELL_COMMAND_ENV_VAR, type BashOperations, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { PiCodingAgentModule } from '../../pi-loader';
-import { COMMAND_TOO_LONG, createBashTool, createTrackedBashOperations } from '../bash-tool';
+import { COMMAND_TOO_LONG, createBashTool, createTrackedBashOperations, PREFIXED_COMMAND_TOO_LONG } from '../bash-tool';
+import { MAX_PARSED_COMMAND_LENGTH } from '../../readonly-shell';
 import { createShellJob, killProcessTree } from '../process-tree';
 import { spawn } from 'child_process';
 import { setInterval as timersSetInterval } from 'node:timers';
@@ -58,7 +59,7 @@ vi.mock('../process-tree', async (importOriginal) => {
  * the thrown messages and renders whatever streams through `onData`. Every case below runs both
  * implementations against the same command and compares.
  */
-const pi = { getShellConfig } as unknown as PiCodingAgentModule;
+const pi = { getShellConfig, SHELL_COMMAND_ENV_VAR } as unknown as PiCodingAgentModule;
 
 const CWD = process.cwd();
 
@@ -325,25 +326,98 @@ describe('the command reaches bash as written', () => {
   });
 
   it('keeps backslashes, quotes, braces and a tilde', async () => {
-    const command = `printf %s "$BASH_EXECUTION_STRING" # a\\\\b \\" {x,y} ~ 'q' @payload *`;
+    const command = `printf '%s|' a\\\\b \\" {x,y} 'q' @payload *; [ ~ = "$HOME" ] && printf '~'`;
     const result = await run(ops, command, { cwd: dir });
-    expect(result.output).toBe(command);
+    expect(result.output).toBe('a\\b|"|x|y|q|@payload|echo|echoB|payload|~');
   });
 
   it('keeps them under MSYS=noglob too, which every program the command starts inherits', async () => {
-    const command = `printf %s "$BASH_EXECUTION_STRING" # a\\\\b \\" x"y 'q' '' "" @payload *`;
+    const command = `printf '%s|' a\\\\b \\" x"y" 'q' '' "" @payload *`;
     const result = await run(ops, command, { cwd: dir, env: { ...process.env, MSYS: 'noglob' } });
-    expect(result.output).toBe(command);
+    expect(result.output).toBe('a\\b|"|xy|q|||@payload|echo|echoB|payload|');
   });
 
-  // Git Bash's glob cuts an argument past 8186 characters, which would run the start of the command alone.
-  it.runIf(process.platform === 'win32')('refuses a command longer than Git Bash passes whole, running none of it, and says what to do', async () => {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(msys|lang|lc_all|lc_ctype)$/i.test(name)));
-    const result = await run(ops, `touch ran; : ${'y'.repeat(9000)}`, { cwd: dir, env });
+  // Git Bash's own command-line parsing would cut a quoted argument past 8186 characters and run the start of the command alone.
+  it('runs a command over 8 KB whole', async () => {
+    const result = await run(ops, `touch ran; x='${'y'.repeat(9000)}'; printf '%s' "\${#x}"`, { cwd: dir, env: withoutMsysOrLocale() });
+    expect(result).toEqual({ exitCode: 0, output: '9000', error: undefined });
+    expect(existsSync(join(dir, 'ran'))).toBe(true);
+  }, 30_000);
+
+  // Git Bash's own command-line parsing would split an unquoted argument at each newline.
+  it('runs every newline-separated word', async () => {
+    const result = await run(ops, 'printf one\nprintf " two"\nprintf " three"', { cwd: dir });
+    expect(result.output).toBe('one two three');
+  });
+
+  // The longest command Git Bash runs; past 8 KB its own command-line parsing would have cut it.
+  it.runIf(process.platform === 'win32').each([20_480, MAX_PARSED_COMMAND_LENGTH])('runs a command of %i characters whole', async (length) => {
+    const head = `touch ran; x='`;
+    const tail = `'; printf '%s' "\${#x}"`;
+    const fill = length - head.length - tail.length;
+    const command = `${head}${'y'.repeat(fill)}${tail}`;
+    expect(command).toHaveLength(length);
+    const result = await run(ops, command, { cwd: dir, env: withoutMsysOrLocale() });
+    expect(result).toEqual({ exitCode: 0, output: String(fill), error: undefined });
+    expect(existsSync(join(dir, 'ran'))).toBe(true);
+  }, 30_000);
+
+  // pi runs `${commandPrefix}\n${command}`, and the control-file gate parses the command alone.
+  it.runIf(process.platform === 'win32')('runs a command at the bound whole after the command prefix', async () => {
+    const prefixed = createTrackedBashOperations(pi, () => ({ commandPrefix: 'touch prefixed' }), undefined);
+    const head = `touch ran; x='`;
+    const tail = `'; printf '%s' "\${#x}"`;
+    const fill = MAX_PARSED_COMMAND_LENGTH - head.length - tail.length;
+    const result = await run(prefixed, `touch prefixed\n${head}${'y'.repeat(fill)}${tail}`, { cwd: dir, env: withoutMsysOrLocale() });
+    expect(result).toEqual({ exitCode: 0, output: String(fill), error: undefined });
+    expect(existsSync(join(dir, 'prefixed'))).toBe(true);
+  }, 30_000);
+
+  // A shell's own limit, here an msys2 shell's argument past 8 KB, that only the prefix pushed the command over.
+  it.runIf(process.platform === 'win32')('names the command prefix when the command with it is too long for the shell', async () => {
+    const sh = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe');
+    const prefix = `: ${'p'.repeat(5000)}`;
+    const argvOps = createTrackedBashOperations(pi, () => ({ shellPath: sh, commandPrefix: prefix }), undefined);
+    const result = await run(argvOps, `${prefix}\ntouch ran; : ${'y'.repeat(4000)}`, { cwd: dir, env: withoutMsysOrLocale() });
+    expect(result.error).toBe(PREFIXED_COMMAND_TOO_LONG);
+    expect(existsSync(join(dir, 'ran'))).toBe(false);
+  });
+
+  // The control-file gate parses no longer command, so no shell runs one it judged by its free-text reading alone, on any
+  // transport. The env variable itself would carry these whole: Windows caps one set through its API at 32,767 characters,
+  // not one a child starts with.
+  it.each([MAX_PARSED_COMMAND_LENGTH + 1, 33_000, 1_000_000])('refuses a command of %i characters before it starts, and says what to do', async (length) => {
+    const command = `touch ran; : ${'y'.repeat(length - 13)}`;
+    expect(command).toHaveLength(length);
+    const result = await run(ops, command, { cwd: dir });
+    expect(result.error).toBe(COMMAND_TOO_LONG);
+    expect(existsSync(join(dir, 'ran'))).toBe(false);
+  }, 30_000);
+
+  // The control-file gate judges the environment without it, so no shell may read an inherited copy.
+  it('runs the command with no PI_BASH_COMMAND from the environment it was given, on every transport', async () => {
+    const sh = process.platform === 'win32' ? join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe') : '/bin/sh';
+    const env = { ...process.env, [SHELL_COMMAND_ENV_VAR]: 'inherited' };
+    for (const transportOps of [ops, createTrackedBashOperations(pi, () => ({ shellPath: sh }), undefined)]) {
+      const result = await run(transportOps, `printf '[%s]' "$${SHELL_COMMAND_ENV_VAR}"`, { cwd: dir, env });
+      expect(result.output).toBe('[]');
+    }
+  });
+
+  // A shell not named bash keeps pi's argv transport, where the msys2 runtime's glob would cut the argument.
+  it.runIf(process.platform === 'win32')('refuses a command longer than an msys2 shell on argv passes whole, running none of it, and says what to do', async () => {
+    const sh = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe');
+    const argvOps = createTrackedBashOperations(pi, () => ({ shellPath: sh }), undefined);
+    const result = await run(argvOps, `touch ran; : ${'y'.repeat(9000)}`, { cwd: dir, env: withoutMsysOrLocale() });
     expect(result.error).toBe(COMMAND_TOO_LONG);
     expect(existsSync(join(dir, 'ran'))).toBe(false);
   });
 });
+
+/** The environment without the variables that change how the msys2 runtime reads its command line. */
+function withoutMsysOrLocale(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(msys|lang|lc_all|lc_ctype)$/i.test(name)));
+}
 
 /**
  * Acceptance criterion 6, restated: no background timer, interval or process-table poll exists in the
@@ -407,11 +481,11 @@ describe.runIf(process.platform === 'win32')("the reported repro, end to end", (
 });
 
 /**
- * pi #11613 (pi 1.5.2 `test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts:16`): a background process that keeps writing to the shell's
+ * pi #11613 (pi 1.8.0 `test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts:16`): a background process that keeps writing to the shell's
  * pipes holds the call past the shell's exit, and a timeout that passes then names the shell's own exit, as pi's tool does.
  */
 describe('a timeout after the shell exited', () => {
-  const tool = createBashTool({ getShellConfig, createBashToolDefinition } as unknown as PiCodingAgentModule, CWD, { getShellOptions: () => ({}), shellJob: undefined });
+  const tool = createBashTool({ getShellConfig, SHELL_COMMAND_ENV_VAR, createBashToolDefinition } as unknown as PiCodingAgentModule, CWD, { getShellOptions: () => ({}), shellJob: undefined });
   const pis = createBashToolDefinition(CWD);
   // A background loop writes about every 10 ms, more often than the exit's output grace, for as long as `mark` exists, while
   // the shell waits 0.2 s and exits. Every wait reads bash's own clock (`EPOCHREALTIME`), so nothing starts a process.

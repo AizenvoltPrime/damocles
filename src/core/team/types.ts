@@ -42,6 +42,8 @@ export interface ResolvedTeamModel {
   /** Whether this role's model bills real dollars, so its cost is a charge rather than an estimate. A
    *  role can run a metered model inside a flat-subscription panel, so the panel value does not answer it. */
   dollarBilled: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  estimatedCharge?: true;
   /** Set when a CONFIGURED slot is unavailable / unauthed — a blocking error the caller throws (team
    *  creation for the lead, spawn-tool error for a specialist). Never set for an unset (fail-soft) slot. */
   error?: string;
@@ -170,6 +172,8 @@ export interface TeamAgent {
   carriedUsage: AgentUsageTotals;
   /** Whether this agent's resolved model bills real dollars, so the card labels its cost a charge. */
   dollarBilled: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  estimatedCharge?: true;
   /** A work field: the attempt's session's published effort, null until that session exists. */
   effort: EffortBadgeLevel | null;
   finalResponse: string | null;
@@ -518,6 +522,7 @@ export interface TeamLogSpawn {
   task: string | null;
   model: string;
   dollarBilled: boolean;
+  estimatedCharge?: true;
   profileId: string | null;
   attempt: number;
   timestamp: number;

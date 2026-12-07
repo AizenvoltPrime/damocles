@@ -38,6 +38,8 @@ export interface TeamAgent {
   /** Whether this agent's model bills real dollars. Its role model can differ from the panel model, so
    *  the panel-level billing flag cannot label this agent's cost. */
   dollarBilled: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  estimatedCharge?: true;
   /** A work field of the current attempt: its session's published effort, from the `agent-session-started` log entry. */
   effort: EffortBadgeLevel | null;
   progressSummary: string | null;

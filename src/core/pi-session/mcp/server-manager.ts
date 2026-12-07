@@ -10,6 +10,7 @@ import type {
   ListResourcesResult,
   ListResourceTemplatesResult,
   McpClient,
+  McpProtocolMode,
   McpRequestOptions,
   McpTransport,
   ReadResourceResult,
@@ -31,6 +32,7 @@ import { resolveMcpServerValues } from './config-value';
 import { hasScopeChallenge } from './mcp-auth-flow';
 import { failureForLog, McpServerConnectError } from './connect-failure';
 import { launcherPipe } from './launcher-transport';
+import { stableStringify } from './metadata-cache';
 import { NpxInstallError, resolveNpxBinary } from './npx-resolver';
 import { stdioEnvironment } from './stdio-env';
 import { stripBidiControls, stripControlChars } from '../untrusted-text';
@@ -44,6 +46,14 @@ export const DEFAULT_MCP_TIMEOUT_MS = 120_000;
 export const HEALTH_PING_TIMEOUT_MS = 10_000;
 /** After a stdio server's stdin closes, how long it may take to exit before its pipe stops its tree. */
 const STDIN_CLOSE_GRACE_MS = 500;
+/** Bounds `server/discover` of a stdio server started again after it rejected `initialize` (pi's `RESTART_CONNECT_TIMEOUT_MS`). */
+export const RESTART_CONNECT_TIMEOUT_MS = 10_000;
+/**
+ * Delays before reopening a 2026-07-28 server's tool change subscription, by ends in a row (pi's
+ * `LISTEN_RETRY_DELAYS_MS`). One open longer than the last delay resets the count; past the last delay,
+ * tool changes are not followed until the next connection.
+ */
+export const LISTEN_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
 // MCP caps one completion reply at 100 values.
 const MAX_COMPLETION_VALUES = 100;
 
@@ -119,6 +129,8 @@ export class McpServerManager {
   private closeRequested = new Set<string>();
   /** Per-server serialized refetch chain so racing list_changed notifications can't resolve out of order. */
   private refetchChains = new Map<string, Promise<void>>();
+  /** Ends a connection's tool change subscription and its reopen waits. */
+  private toolWatches = new WeakMap<ServerConnection, AbortController>();
 
   constructor(options: McpServerManagerOptions) {
     this.bundle = options.client;
@@ -158,6 +170,7 @@ export class McpServerManager {
         throw new Error(`MCP server "${name}" was closed during connect`);
       }
       this.connections.set(name, connection);
+      if (connection.status === 'connected') this.watchToolChanges(name, connection);
       return connection;
     } finally {
       this.connectPromises.delete(name);
@@ -183,20 +196,26 @@ export class McpServerManager {
     const definition = normalizeServerConfig(resolution.config);
     const authProvider = definition.url ? this.authProviderFactory?.(name, definition.url, definition) : undefined;
 
-    let transport: McpTransport;
-    if (this.transportFactory) transport = await this.transportFactory(name, definition);
-    else if (definition.command) transport = await this.createStdioTransport(name, definition);
-    else if (definition.url) transport = this.createHttpTransport(name, definition, authProvider);
-    else throw new Error(`MCP server "${name}" has no command or url`);
+    if (definition.command) {
+      const start = (): McpTransport | Promise<McpTransport> =>
+        this.transportFactory ? this.transportFactory(name, definition) : this.createStdioTransport(name, definition);
+      return this.establish(name, definition, await start(), authProvider !== undefined, start);
+    }
+    if (!definition.url) throw new Error(`MCP server "${name}" has no command or url`);
+    const transport = this.transportFactory
+      ? await this.transportFactory(name, definition)
+      : this.createHttpTransport(name, definition, authProvider);
     return this.establish(name, definition, transport, authProvider !== undefined);
   }
 
-  private createClient(serverName: string, definition: McpServerDefinition): McpClient {
+  private createClient(serverName: string, definition: McpServerDefinition, protocol: McpProtocolMode, connectTimeoutMs?: number): McpClient {
     // Advertise elicitation (form only) when wired; never advertise sampling (US-014.1).
     const client = new this.bundle.mcp.McpClient({
       name: 'Damocles',
       version: this.clientVersion,
+      protocol,
       requestTimeoutMs: timeoutMsOf(definition),
+      ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
       ...(this.elicitationHandler ? { capabilities: { elicitation: { form: {} } } } : {}),
     });
     const handler = this.elicitationHandler;
@@ -210,49 +229,24 @@ export class McpServerManager {
    * Connect a fresh client over `transport`, list its tools, and build the live connection. Resources
    * are listed only when a tool asks for them, so a slow `resources/list` never delays the tools.
    * With an auth provider, an authorization failure resolves to a `needs-auth` connection (already torn
-   * down); any other failure tears down and throws, carrying a stdio server's stderr tail.
+   * down); any other failure tears down and throws, carrying a stdio server's stderr tail. `restart`
+   * starts a stdio server's process again.
    */
   private async establish(
     name: string,
     definition: McpServerDefinition,
     transport: McpTransport,
     authenticates: boolean,
+    restart?: () => McpTransport | Promise<McpTransport>,
   ): Promise<ServerConnection> {
-    const client = this.createClient(name, definition);
+    const client = this.createClient(name, definition, definition.protocol ?? 'auto');
     try {
-      await client.connect(transport);
-      this.attachListChangedHandlers(name, client);
-
-      // Servers without a capability do not answer its list method.
-      const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
-
-      const connection: ServerConnection = {
-        client,
-        transport,
-        definition,
-        tools: tools as McpTool[],
-        hasResources: Boolean(client.serverCapabilities?.resources),
-        lastUsedAt: Date.now(),
-        inFlight: 0,
-        status: 'connected',
-        authenticates,
-      };
-      const serverInfo = client.serverInfo;
-      if (serverInfo) connection.serverInfo = { name: serverInfo.name, version: serverInfo.version };
-      const instructions = client.instructions?.trim();
-      if (instructions) connection.instructions = instructions;
-      // A deliberate close() deletes the connection from the map (or marks it needs-auth) first, so the
-      // guard fires the lost-callback only for an unsolicited drop, never for our own teardown.
-      client.onClose(() => {
-        if (this.connections.get(name) !== connection || connection.status !== 'connected') return;
-        connection.status = 'closed';
-        this.connections.delete(name);
-        this.refetchChains.delete(name);
-        this.onConnectionLost?.(name);
-      });
-      return connection;
+      return await this.open(name, definition, client, transport, authenticates);
     } catch (error) {
       await this.tearDown(client);
+      if (restart && (definition.protocol ?? 'auto') === 'auto' && this.restartsStateless(error) && !this.closeRequested.has(name)) {
+        return this.establishRestarted(name, definition, restart, error, transport);
+      }
       if (authenticates && this.isAuthRequired(error)) {
         const connection: ServerConnection = {
           client,
@@ -270,10 +264,86 @@ export class McpServerManager {
         if (errorInfo) connection.errorInfo = errorInfo;
         return connection;
       }
-      const stderrTail = transport instanceof this.bundle.mcp.PipeTransport ? sanitizeStderrTail(transport.stderr) : undefined;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new McpServerConnectError(message, { ...(stderrTail ? { stderrTail } : {}), logText: failureForLog(error) });
+      throw this.connectError(error, transport);
     }
+  }
+
+  /**
+   * A stdio server that speaks only 2026-07-28 may exit after rejecting `initialize`, or refuse it on
+   * the process that saw it, so it starts once more on that revision. A failure reports the rejection.
+   */
+  private async establishRestarted(
+    name: string,
+    definition: McpServerDefinition,
+    restart: () => McpTransport | Promise<McpTransport>,
+    rejection: unknown,
+    rejectedTransport: McpTransport,
+  ): Promise<ServerConnection> {
+    log('[McpServerManager] %s rejected initialize; starting it again on MCP %s', name, this.bundle.mcp.STATELESS_PROTOCOL_VERSION);
+    const connectTimeoutMs = Math.min(RESTART_CONNECT_TIMEOUT_MS, timeoutMsOf(definition));
+    const client = this.createClient(name, definition, this.bundle.mcp.STATELESS_PROTOCOL_VERSION, connectTimeoutMs);
+    let transport: McpTransport | undefined;
+    try {
+      transport = await restart();
+      return await this.open(name, definition, client, transport, false);
+    } catch (error) {
+      await this.tearDown(client);
+      log('[McpServerManager] %s failed again on MCP %s: %s', name, this.bundle.mcp.STATELESS_PROTOCOL_VERSION, failureForLog(error));
+      throw this.connectError(rejection, transport ?? rejectedTransport);
+    }
+  }
+
+  /** Connect `client` over `transport`, list its tools, and build the live connection. */
+  private async open(
+    name: string,
+    definition: McpServerDefinition,
+    client: McpClient,
+    transport: McpTransport,
+    authenticates: boolean,
+  ): Promise<ServerConnection> {
+    await client.connect(transport);
+    this.attachListChangedHandlers(name, client);
+
+    // Servers without a capability do not answer its list method.
+    const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
+
+    const connection: ServerConnection = {
+      client,
+      transport,
+      definition,
+      tools: tools as McpTool[],
+      hasResources: Boolean(client.serverCapabilities?.resources),
+      lastUsedAt: Date.now(),
+      inFlight: 0,
+      status: 'connected',
+      authenticates,
+    };
+    const serverInfo = client.serverInfo;
+    if (serverInfo) connection.serverInfo = { name: serverInfo.name, version: serverInfo.version };
+    const instructions = client.instructions?.trim();
+    if (instructions) connection.instructions = instructions;
+    // A deliberate close() deletes the connection from the map (or marks it needs-auth) first, so the
+    // guard fires the lost-callback only for an unsolicited drop, never for our own teardown.
+    client.onClose(() => {
+      this.stopWatching(connection);
+      if (this.connections.get(name) !== connection || connection.status !== 'connected') return;
+      connection.status = 'closed';
+      this.connections.delete(name);
+      this.refetchChains.delete(name);
+      this.onConnectionLost?.(name);
+    });
+    return connection;
+  }
+
+  /** Not after a timeout of `server/discover`: that server ignores requests it does not know. */
+  private restartsStateless(error: unknown): boolean {
+    return error instanceof this.bundle.mcp.McpInitializeRejectedError && !(error.discoverError instanceof this.bundle.mcp.McpTimeoutError);
+  }
+
+  private connectError(error: unknown, transport: McpTransport): McpServerConnectError {
+    const stderrTail = transport instanceof this.bundle.mcp.PipeTransport ? sanitizeStderrTail(transport.stderr) : undefined;
+    const message = error instanceof Error ? error.message : String(error);
+    return new McpServerConnectError(message, { ...(stderrTail ? { stderrTail } : {}), logText: failureForLog(error) });
   }
 
   private isAuthRequired(error: unknown): boolean {
@@ -356,6 +426,54 @@ export class McpServerManager {
     });
   }
 
+  /**
+   * A 2026-07-28 server sends tool list changes only on a `subscriptions/listen` stream, whose
+   * notifications reach the `onNotification` listener. Keep one open while `connection` is current,
+   * reopen it after it ends, and refetch the tools after each acknowledgement, the first included, since
+   * a change made while no subscription was open was sent on no stream. Ported from pi 1.8.0
+   * `extensions/mcp/runtime.ts` `watchToolChanges`, which refetches only after a reopen.
+   */
+  private watchToolChanges(name: string, connection: ServerConnection): void {
+    const { client } = connection;
+    if (client.protocolVersion !== this.bundle.mcp.STATELESS_PROTOCOL_VERSION || !client.serverCapabilities?.tools?.listChanged) return;
+    const controller = new AbortController();
+    this.toolWatches.set(connection, controller);
+    const { signal } = controller;
+    const current = () =>
+      !signal.aborted && this.connections.get(name) === connection && connection.status === 'connected' && client.connectionState === 'connected';
+    const lastDelay = LISTEN_RETRY_DELAYS_MS[LISTEN_RETRY_DELAYS_MS.length - 1] ?? 0;
+    void (async () => {
+      let ends = 0;
+      while (current()) {
+        const openedAt = Date.now();
+        try {
+          const subscription = await client.listen({ toolsListChanged: true }, { signal });
+          if (!subscription.notifications.toolsListChanged) {
+            subscription.close();
+            return;
+          }
+          this.queueRefetch(name, () => this.refetchTools(name));
+          await subscription.closed;
+        } catch (error) {
+          if (current()) log('[McpServerManager] the tool change subscription of %s failed: %s', name, failureForLog(error));
+        }
+        ends = Date.now() - openedAt > lastDelay ? 1 : ends + 1;
+        const delay = LISTEN_RETRY_DELAYS_MS[ends - 1];
+        if (!current()) return;
+        if (delay === undefined) {
+          log('[McpServerManager] %s ended its tool change subscription %d times; tool changes are followed again after it reconnects', name, ends);
+          return;
+        }
+        await abortableDelay(delay, signal);
+      }
+    })();
+  }
+
+  private stopWatching(connection: ServerConnection): void {
+    this.toolWatches.get(connection)?.abort();
+    this.toolWatches.delete(connection);
+  }
+
   /** Append a refetch to the server's serialized chain so paginated fetches can't interleave (L7). */
   private queueRefetch(serverName: string, task: () => Promise<void>): void {
     const prev = this.refetchChains.get(serverName) ?? Promise.resolve();
@@ -366,7 +484,9 @@ export class McpServerManager {
     const connection = this.connections.get(serverName);
     if (!connection || connection.status !== 'connected') return;
     try {
-      connection.tools = (await connection.client.listTools()) as McpTool[];
+      const tools = (await connection.client.listTools()) as McpTool[];
+      if (stableStringify(tools) === stableStringify(connection.tools)) return;
+      connection.tools = tools;
       this.onListChanged?.(serverName);
     } catch (error) {
       log('[McpServerManager] refetch tools failed for %s: %s', serverName, failureForLog(error));
@@ -556,6 +676,19 @@ export class McpServerManager {
     if (connection.inFlight > 0) return false;
     return Date.now() - connection.lastUsedAt > timeoutMs;
   }
+}
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 /** The server's `timeout` in milliseconds, else the default. */

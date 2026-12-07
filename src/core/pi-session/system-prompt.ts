@@ -36,6 +36,8 @@ const RETIRED_MODELS: ReadonlyArray<{ id: RegExp; name: string | null; cutoff: s
   { id: retiredId("claude-haiku-4", true), name: "Haiku 4", cutoff: "February 2025" },
   { id: retiredId("claude-opus-4", true), name: null, cutoff: "January 2025" },
   { id: retiredId("claude-sonnet-4", true), name: null, cutoff: "January 2025" },
+  { id: retiredId("gpt-6-astra"), name: "GPT-6 Astra", cutoff: "April 2026" },
+  { id: retiredId("gpt-6.1-sol"), name: "GPT-6.1 Sol", cutoff: "April 2026" },
   { id: retiredId("gpt-6-sol"), name: "GPT-6 Sol", cutoff: "April 2026" },
   { id: retiredId("gpt-5.6-sol"), name: "GPT-5.6 Sol", cutoff: "February 2026" },
   { id: retiredId("gpt-5.6-luna"), name: "GPT-5.6 Luna", cutoff: "February 2026" },

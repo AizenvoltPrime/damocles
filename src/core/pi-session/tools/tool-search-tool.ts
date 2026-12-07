@@ -47,9 +47,10 @@ export interface DeferrableSnapshot {
 }
 
 const UNAVAILABLE_TEXT: Readonly<Record<Extract<ToolGroupInertReason, { kind: 'unavailable' }>['reason'], string>> = {
-  noModel: 'Image generation has no model; the user picks an OpenRouter image model in Settings.',
-  unknownModel: 'The image model chosen in Settings is not one Damocles offers; the user picks another OpenRouter image model.',
+  noModel: 'Image generation has no model; the user picks an image model in Settings.',
+  unknownModel: 'The image model chosen in Settings is not one Damocles offers; the user picks another image model.',
   noOpenRouterKey: 'Image generation needs an OpenRouter key, which the user adds in Settings.',
+  noRadiusCredential: 'Image generation needs a Radius key or sign-in, which the user adds in Settings.',
   noResourceServer: 'No enabled MCP server offers resources.',
 };
 

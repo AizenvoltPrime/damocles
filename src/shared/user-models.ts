@@ -556,10 +556,10 @@ export interface ClientModelsSource {
   shown: Record<string, string[]>;
 }
 
-/** A remote engine's verdict on one relayed definition it does not run for that client. */
+/** A remote engine's verdict on one relayed definition, or one model of it, it does not run for that client. */
 export interface ClientModelVerdict {
   reason: UserModelUnavailableReason;
-  /** `definition-conflict`: the field that differs from the registration another device holds. */
+  /** `definition-conflict`: the field that differs from the registration another device holds; `route-unroutable-model-id`: the model id. */
   field?: string;
 }
 
@@ -576,6 +576,7 @@ export const USER_MODEL_UNAVAILABLE_REASONS = [
   'endpoint-host-offline',
   'endpoint-device-offline',
   'route-unsupported-api',
+  'route-unroutable-model-id',
   'definition-conflict',
   'defined-on-host',
   'add-to-host',

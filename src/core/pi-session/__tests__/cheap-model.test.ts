@@ -30,7 +30,7 @@ describe('resolveCheapModelFor (§4.9)', () => {
   });
 
   it('an OpenAI main model resolves to the OpenAI cheap model (gpt-6-luna)', () => {
-    const res = resolveCheapModelFor('gpt-6.1-sol', makeRegistry(), OPENAI_OK, false);
+    const res = resolveCheapModelFor('gpt-6.2-sol', makeRegistry(), OPENAI_OK, false);
     expect(res.value).toBe(PI_SMALL_FAST_OPENAI);
   });
 

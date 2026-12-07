@@ -65,7 +65,7 @@ export function withPerCallCancel(definition: ToolDefinition, registry: ShellCan
         }
         const linked = signal ? AbortSignal.any([signal, perCall.signal]) : perCall.signal;
         const startedAt = Date.now();
-        // The last partial carries the truncation state and `fullOutputPath`, which the thrown/returned
+        // The last partial carries the truncation state, `fullOutputPath` and `fullOutputError`, which the thrown/returned
         // abort body does not, so the composed result reuses its `details`.
         let lastPartial: AgentToolResult<unknown> | undefined;
         const captureUpdate = onUpdate

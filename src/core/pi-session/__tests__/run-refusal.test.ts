@@ -4,7 +4,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { promptRefusable, RunRefused } from '../run-refusal';
 import { heldSettleSessions } from './held-settle-fixture';
 
-/** A refused run against a real pi 1.5.2 session with patches/README.md's 002, held open by a user extension's handlers. */
+/** A refused run against a real pi 1.8.0 session with patches/README.md's prestart-throw, held open by a user extension's handlers. */
 
 const sessions = heldSettleSessions();
 afterEach(() => sessions.dispose());

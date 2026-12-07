@@ -290,6 +290,25 @@ describe('cache_warming_decision (budget + disposal policy)', () => {
     expect(await handler(handlers, 'cache_warming_decision')(warmEvent, ctxFor('A'))).toEqual({ action: 'stop' });
   });
 
+  // Damocles warms only a provider billed by tokens (docs/compaction.md "Prompt cache warming").
+  it('warms a Copilot model only on an account billed by tokens, and leaves an Anthropic one to pi', async () => {
+    const on = (provider: string) => ({ ...(ctxFor('A') as object), model: { provider, id: 'claude-sonnet-5.5' } });
+    const decide = async (billed: boolean | undefined, provider: string): Promise<unknown> => {
+      const handlers: Handlers = {};
+      const asked = vi.fn(async () => billed === true);
+      const panelOf = billed === undefined ? panelWithBudget(false) : { ...panelWithBudget(false), accountBilledByTokens: asked };
+      createDamoclesExtensionFactory(readerOf(panelOf), noCheckpoints())(fakePi(handlers) as never);
+      const result = await handler(handlers, 'cache_warming_decision')(warmEvent, on(provider));
+      if (provider !== 'github-copilot') expect(asked).not.toHaveBeenCalled();
+      return result;
+    };
+
+    expect(await decide(true, 'github-copilot')).toBeUndefined();
+    expect(await decide(false, 'github-copilot')).toEqual({ action: 'stop' });
+    expect(await decide(undefined, 'github-copilot')).toEqual({ action: 'stop' });
+    expect(await decide(false, 'anthropic')).toBeUndefined();
+  });
+
   it('stops the refresh when no panel is registered for the session', async () => {
     const handlers: Handlers = {};
     createDamoclesExtensionFactory(reader(), noCheckpoints())(fakePi(handlers) as never);
@@ -306,6 +325,36 @@ describe('cache_warming_decision (budget + disposal policy)', () => {
     await handler(handlers, 'session_shutdown')({ type: 'session_shutdown', reason: 'quit' }, ctxFor('A'));
 
     expect(await handler(handlers, 'cache_warming_decision')(warmEvent, ctxFor('A'))).toBeUndefined();
+  });
+});
+
+// pi ends a call an abort skipped with no `durationMs` (agent-loop.js:481-487); a gate block also has none, but under a live signal.
+describe('tool_execution_end records a call pi ended unexecuted under an aborted run', () => {
+  const ended = (durationMs?: number) => ({ type: 'tool_execution_end', toolCallId: 'c1', toolName: 'read', result: {}, isError: true, ...(durationMs === undefined ? {} : { durationMs }) });
+  const ctx = (sessionId: string, aborted: boolean) => ({ ...(ctxFor(sessionId) as object), signal: aborted ? AbortSignal.abort() : new AbortController().signal });
+
+  it('hands the call to its own panel, and only that one', async () => {
+    const handlers: Handlers = {};
+    const recordA = vi.fn();
+    const recordB = vi.fn();
+    const panels = new Map([['A', { ...panel('allow'), recordAbortSettledCall: recordA }], ['B', { ...panel('allow'), recordAbortSettledCall: recordB }]]);
+    createDamoclesExtensionFactory(reader(panels), noCheckpoints())(fakePi(handlers) as never);
+
+    await handler(handlers, 'tool_execution_end')(ended(), ctx('A', true));
+
+    expect(recordA).toHaveBeenCalledWith('c1');
+    expect(recordB).not.toHaveBeenCalled();
+  });
+
+  it('records nothing for a call that ran, nor for a block under a live run', async () => {
+    const handlers: Handlers = {};
+    const record = vi.fn();
+    createDamoclesExtensionFactory(readerOf({ ...panel('allow'), recordAbortSettledCall: record }), noCheckpoints())(fakePi(handlers) as never);
+
+    await handler(handlers, 'tool_execution_end')(ended(5), ctx('A', true));
+    await handler(handlers, 'tool_execution_end')(ended(), ctx('A', false));
+
+    expect(record).not.toHaveBeenCalled();
   });
 });
 
@@ -917,6 +966,7 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
         agentDir: '/tmp/agent',
         modelRuntime: {} as ModelRuntime,
         planModelIds: () => undefined,
+        accountBilledByTokens: async () => false,
         userMcp: new McpClientManager({ clientVersion: 'test' }),
         createFolderMcp: (reservedToolNames) => new McpClientManager({ clientVersion: 'test', reservedToolNames }),
         noticeMemory: { has: () => false, add: async () => {} },

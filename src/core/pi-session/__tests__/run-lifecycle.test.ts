@@ -6,9 +6,9 @@ import { promptRefusable, RunRefused } from '../run-refusal';
 import { heldSettleSessions } from './held-settle-fixture';
 
 /**
- * The run lifecycle read against a real pi 1.5.2 session, whose user extension holds each window open: the
+ * The run lifecycle read against a real pi 1.8.0 session, whose user extension holds each window open: the
  * `agent_before_settle` handlers (pi still streams), the `agent_settled` handlers (pi is idle but defers a prompt,
- * agent-session.js:740-744, :1696-1698), and the run pi opens after a settle from a prompt it deferred into it (:750-758).
+ * agent-session.js:757-761, :1719-1721), and the run pi opens after a settle from a prompt it deferred into it (:767-775).
  */
 
 const sessions = heldSettleSessions();
@@ -131,6 +131,26 @@ describe('the run lifecycle of a real pi session', () => {
 
     await within(held.session.prompt('second'), 10_000, 'the next prompt');
     expect(order).toEqual(['agent_settled']);
+    run.dispose();
+  }, 30_000);
+
+  it('reports an aborted run until that run ends, and none while idle', async () => {
+    const held = await sessions.boot([fauxAssistantMessage('First.')]);
+    const run = trackRunLifecycle(held.session);
+    expect(run.runAborted).toBe(false);
+    // The agent loop publishes `agent_start` inside the agent's run, whose signal pi's `abort()` aborts before its first await.
+    const seen: boolean[] = [];
+    let stopped: Promise<void> | undefined;
+    held.session.subscribe((event) => {
+      if (event.type !== 'agent_start') return;
+      seen.push(run.runAborted);
+      stopped = held.session.abort();
+      seen.push(run.runAborted);
+    });
+    await within(held.session.prompt('first'), 10_000, 'the prompt');
+    await within(stopped!, 10_000, 'the abort');
+    expect(seen).toEqual([false, true]);
+    expect(run.runAborted).toBe(false);
     run.dispose();
   }, 30_000);
 

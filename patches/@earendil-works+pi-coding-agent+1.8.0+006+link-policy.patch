@@ -1,5 +1,5 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js
-index 71a876d..4a65ac3 100644
+index 266e27e..3b1516f 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js
 @@ -53,13 +53,16 @@ function applyExtensionFlagValues(resourceLoader, extensionFlagValues) {
@@ -72,7 +72,7 @@ index 6fffeba..c2b599e 100644
      /**
       * Reload credentials from storage.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
-index c5f31f5..c134e42 100644
+index 909484a..20396ef 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
 @@ -10,6 +10,7 @@ import { getAgentDir } from "../config.js";
@@ -80,7 +80,7 @@ index c5f31f5..c134e42 100644
  import { getFileRevision, normalizePath } from "../utils/paths.js";
  import { stripBom } from "../utils/text.js";
 +import { admitsPath, assertPathAdmitted } from "./link-policy.js";
- import { isCommandConfigValue, resolveConfigValue, resolveConfigValueAsync } from "./resolve-config-value.js";
+ import { clearConfigValueCacheEntry, isCommandConfigValue, resolveConfigValue, resolveConfigValueAsync, } from "./resolve-config-value.js";
  // On Windows, a just-removed lock directory can stay "delete pending" while another process
  // (antivirus, indexer, another pi checking the lock) still has it open. mkdir then fails with
 @@ -28,8 +29,10 @@ const AUTH_FILE_WRITE_OPTIONS = { encoding: "utf-8", mode: 0o600 };
@@ -195,8 +195,8 @@ index c5f31f5..c134e42 100644
 +        this.assertWriteAdmitted();
          let latestData = this.readState.data;
          let revision;
-         const result = await this.storage.withLockAsync(async (content) => {
-@@ -391,7 +406,7 @@ export class AuthStorage {
+         let written;
+@@ -392,7 +407,7 @@ export class AuthStorage {
              const next = await fn(currentData[provider]);
              if (next === undefined) {
                  latestData = currentData;
@@ -205,7 +205,7 @@ index c5f31f5..c134e42 100644
                  return { result: currentData[provider] };
              }
              const merged = { ...currentData, [provider]: next };
-@@ -402,6 +417,7 @@ export class AuthStorage {
+@@ -408,6 +423,7 @@ export class AuthStorage {
          return result;
      }
      async delete(provider, options) {
@@ -236,13 +236,13 @@ index a5cfa0e..f9c5477 100644
   * Provides git branch and extension statuses - data not otherwise accessible to extensions.
   * Context usage on ctx.getContextUsage(), token stats on ctx.sessionManager.getEntries(), model info on ctx.model.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/footer-data-provider.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/footer-data-provider.js
-index efc80fe..a1e2e19 100644
+index 354936a..0c2b548 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/footer-data-provider.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/footer-data-provider.js
-@@ -2,14 +2,21 @@ import { execFile, spawnSync } from "child_process";
- import { existsSync, readFileSync, statSync, unwatchFile, watchFile } from "fs";
+@@ -3,14 +3,21 @@ import { existsSync, readFileSync, statSync, unwatchFile, watchFile } from "fs";
  import { dirname, join, resolve } from "path";
  import { closeWatcher, FS_WATCH_RETRY_DELAY_MS, watchWithErrorHandler } from "../utils/fs-watch.js";
+ import { isWSL } from "../utils/wsl.js";
 +import { admitsEntry, admitsPath } from "./link-policy.js";
 +const GIT_METADATA_REFUSED = "git metadata not read: the link policy refuses it";
  /**
@@ -262,7 +262,7 @@ index efc80fe..a1e2e19 100644
          if (existsSync(gitPath)) {
              try {
                  const stat = statSync(gitPath);
-@@ -18,18 +25,22 @@ export function findGitPaths(cwd) {
+@@ -19,18 +26,22 @@ export function findGitPaths(cwd) {
                      if (content.startsWith("gitdir: ")) {
                          const gitDir = resolve(dir, content.slice(8).trim());
                          const headPath = join(gitDir, "HEAD");
@@ -372,7 +372,7 @@ index 0000000..c777165
 +//# sourceMappingURL=link-policy.js.map
 \ No newline at end of file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.d.ts
-index 3870536..015f15b 100644
+index 68a02ce..8aecd57 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.d.ts
 @@ -1,5 +1,6 @@
@@ -382,7 +382,7 @@ index 3870536..015f15b 100644
  declare const ModelDefinitionSchema: Type.TObject<{
      id: Type.TString;
      name: Type.TOptional<Type.TString>;
-@@ -2004,7 +2005,10 @@ export declare class ModelConfig {
+@@ -2040,7 +2041,10 @@ export declare class ModelConfig {
      private readonly providers;
      private readonly error;
      private constructor();
@@ -453,7 +453,7 @@ index 3a04f6f..12cad78 100644
      private config;
      private snapshot;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
-index d97f080..9e0c32d 100644
+index 24506e6..d6ab8d7 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
 @@ -51,6 +51,7 @@ export class ModelRuntime {
@@ -505,7 +505,7 @@ index d97f080..9e0c32d 100644
          runtime.configureRadiusProviders();
          runtime.rebuildProviders();
          const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
-@@ -595,7 +600,7 @@ export class ModelRuntime {
+@@ -599,7 +604,7 @@ export class ModelRuntime {
          });
      }
      async refresh(options = {}) {
@@ -607,7 +607,7 @@ index 9cc01b8..a481b60 100644
          await this.storage.withLockAsync(async (content) => {
              const current = this.parse(content);
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.d.ts
-index ef4b947..f122bd1 100644
+index 21b0cd9..9b3351d 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.d.ts
 @@ -1,3 +1,5 @@
@@ -632,8 +632,8 @@ index ef4b947..f122bd1 100644
  }
  /** A configured package that could not be installed while resolving resources. */
  export interface PackageInstallFailure {
-@@ -89,6 +100,8 @@ interface PackageManagerOptions {
-     settingsManager: SettingsManager;
+@@ -99,6 +110,8 @@ interface PackageManagerOptions {
+     commandOutput?: PackageCommandOutput;
      /** Names of built-in extensions, resolved as `builtin:<name>` extension resources. */
      builtinExtensions?: string[];
 +    /** Consulted before a resource walk follows a link (see `LinkPolicy`). */
@@ -641,7 +641,7 @@ index ef4b947..f122bd1 100644
  }
  type SourceScope = "user" | "project" | "temporary";
  export declare function getExtensionTempFolder(agentDir: string): string;
-@@ -97,6 +110,7 @@ export declare class DefaultPackageManager implements PackageManager {
+@@ -107,6 +120,7 @@ export declare class DefaultPackageManager implements PackageManager {
      private agentDir;
      private settingsManager;
      private builtinExtensions;
@@ -649,7 +649,7 @@ index ef4b947..f122bd1 100644
      private globalNpmRoot;
      private globalNpmRootCommandKey;
      private progressCallback;
-@@ -226,6 +240,7 @@ export declare class DefaultPackageManager implements PackageManager {
+@@ -237,6 +251,7 @@ export declare class DefaultPackageManager implements PackageManager {
      private resolveLocalEntries;
      private addAutoDiscoveredResources;
      private collectFilesFromPaths;
@@ -658,7 +658,7 @@ index ef4b947..f122bd1 100644
      private addResource;
      private createAccumulator;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js
-index ca3f474..b5b342a 100644
+index f3f5bc6..9067758 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js
 @@ -22,13 +22,14 @@ function getEnv() {
@@ -669,7 +669,7 @@ index ca3f474..b5b342a 100644
 +import { Minimatch, minimatch } from "minimatch";
  import { gt, maxSatisfying, rcompare, satisfies, valid, validRange } from "semver";
  import { CONFIG_DIR_NAME } from "../config.js";
- import { spawnProcess, spawnProcessSync } from "../utils/child-process.js";
+ import { spawnProcess, spawnProcessSync, waitForChildProcess } from "../utils/child-process.js";
  import { parseGitUrl } from "../utils/git.js";
  import { canonicalizePath, getPathComparisonKey, isLocalPath, markPathIgnoredByCloudSync, normalizePath, pathsEqual, resolvePath, } from "../utils/paths.js";
  import { stripBom } from "../utils/text.js";
@@ -677,7 +677,7 @@ index ca3f474..b5b342a 100644
  import { isStdoutTakenOver } from "./output-guard.js";
  import { readPiManifest } from "./pi-manifest.js";
  import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.js";
-@@ -110,12 +111,12 @@ function prefixIgnorePattern(line, prefix) {
+@@ -124,12 +125,12 @@ function prefixIgnorePattern(line, prefix) {
      const prefixed = prefix ? `${prefix}${pattern}` : pattern;
      return negated ? `!${prefixed}` : prefixed;
  }
@@ -692,7 +692,7 @@ index ca3f474..b5b342a 100644
              continue;
          try {
              const content = readFileSync(ignorePath, "utf-8");
-@@ -139,10 +140,83 @@ function isOverridePattern(s) {
+@@ -153,10 +154,83 @@ function isOverridePattern(s) {
  function hasGlobPattern(s) {
      return s.includes("*") || s.includes("?");
  }
@@ -779,7 +779,7 @@ index ca3f474..b5b342a 100644
          .filter((path) => relative(root, path)
          .split(sep)
          .every((segment) => segment === ".." || !segment.startsWith(".")))
-@@ -161,13 +235,17 @@ function splitPatterns(entries) {
+@@ -175,13 +249,17 @@ function splitPatterns(entries) {
      }
      return { plain, patterns };
  }
@@ -799,7 +799,7 @@ index ca3f474..b5b342a 100644
      try {
          const entries = readdirSync(dir, { withFileTypes: true });
          for (const entry of entries) {
-@@ -179,6 +257,8 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
+@@ -193,6 +271,8 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
              let isDir = entry.isDirectory();
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -808,7 +808,7 @@ index ca3f474..b5b342a 100644
                  try {
                      const stats = statSync(fullPath);
                      isDir = stats.isDirectory();
-@@ -193,7 +273,7 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
+@@ -207,7 +287,7 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
              if (ig.ignores(ignorePath))
                  continue;
              if (isDir) {
@@ -817,7 +817,7 @@ index ca3f474..b5b342a 100644
              }
              else if (isFile && filePattern.test(entry.name)) {
                  files.push(fullPath);
-@@ -205,13 +285,17 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
+@@ -219,13 +299,17 @@ function collectFiles(dir, filePattern, skipNodeModules = true, ignoreMatcher, r
      }
      return files;
  }
@@ -837,7 +837,7 @@ index ca3f474..b5b342a 100644
      try {
          const dirEntries = readdirSync(dir, { withFileTypes: true });
          for (const entry of dirEntries) {
-@@ -221,6 +305,8 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
+@@ -235,6 +319,8 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
              const fullPath = join(dir, entry.name);
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -846,7 +846,7 @@ index ca3f474..b5b342a 100644
                  try {
                      isFile = statSync(fullPath).isFile();
                  }
-@@ -243,6 +329,8 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
+@@ -257,6 +343,8 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
              let isDir = entry.isDirectory();
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -855,7 +855,7 @@ index ca3f474..b5b342a 100644
                  try {
                      const stats = statSync(fullPath);
                      isDir = stats.isDirectory();
-@@ -265,7 +353,7 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
+@@ -279,7 +367,7 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
                  continue;
              if (ig.ignores(`${relPath}/`))
                  continue;
@@ -864,7 +864,7 @@ index ca3f474..b5b342a 100644
          }
      }
      catch {
-@@ -273,13 +361,15 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
+@@ -287,13 +375,15 @@ function collectSkillEntries(dir, mode, ignoreMatcher, rootDir) {
      }
      return entries;
  }
@@ -884,7 +884,7 @@ index ca3f474..b5b342a 100644
              return dir;
          }
          const parent = dirname(dir);
-@@ -289,10 +379,10 @@ function findGitRepoRoot(startDir) {
+@@ -303,10 +393,10 @@ function findGitRepoRoot(startDir) {
          dir = parent;
      }
  }
@@ -897,7 +897,7 @@ index ca3f474..b5b342a 100644
      let dir = resolvedStartDir;
      while (true) {
          skillDirs.push(join(dir, ".agents", "skills"));
-@@ -307,12 +397,12 @@ function collectAncestorAgentsSkillDirs(startDir) {
+@@ -321,12 +411,12 @@ function collectAncestorAgentsSkillDirs(startDir) {
      }
      return skillDirs;
  }
@@ -913,7 +913,7 @@ index ca3f474..b5b342a 100644
      try {
          const dirEntries = readdirSync(dir, { withFileTypes: true });
          for (const entry of dirEntries) {
-@@ -323,6 +413,8 @@ function collectAutoPromptEntries(dir) {
+@@ -337,6 +427,8 @@ function collectAutoPromptEntries(dir) {
              const fullPath = join(dir, entry.name);
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -922,7 +922,7 @@ index ca3f474..b5b342a 100644
                  try {
                      isFile = statSync(fullPath).isFile();
                  }
-@@ -343,12 +435,12 @@ function collectAutoPromptEntries(dir) {
+@@ -357,12 +449,12 @@ function collectAutoPromptEntries(dir) {
      }
      return entries;
  }
@@ -938,7 +938,7 @@ index ca3f474..b5b342a 100644
      try {
          const dirEntries = readdirSync(dir, { withFileTypes: true });
          for (const entry of dirEntries) {
-@@ -359,6 +451,8 @@ function collectAutoThemeEntries(dir) {
+@@ -373,6 +465,8 @@ function collectAutoThemeEntries(dir) {
              const fullPath = join(dir, entry.name);
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -947,7 +947,7 @@ index ca3f474..b5b342a 100644
                  try {
                      isFile = statSync(fullPath).isFile();
                  }
-@@ -379,15 +473,15 @@ function collectAutoThemeEntries(dir) {
+@@ -393,15 +487,15 @@ function collectAutoThemeEntries(dir) {
      }
      return entries;
  }
@@ -966,7 +966,7 @@ index ca3f474..b5b342a 100644
                      entries.push(resolvedExtPath);
                  }
              }
-@@ -398,26 +492,26 @@ function resolveExtensionEntries(dir) {
+@@ -412,26 +506,26 @@ function resolveExtensionEntries(dir) {
      }
      const indexTs = join(dir, "index.ts");
      const indexJs = join(dir, "index.js");
@@ -999,7 +999,7 @@ index ca3f474..b5b342a 100644
      try {
          const dirEntries = readdirSync(dir, { withFileTypes: true });
          for (const entry of dirEntries) {
-@@ -429,6 +523,8 @@ function collectAutoExtensionEntries(dir) {
+@@ -443,6 +537,8 @@ function collectAutoExtensionEntries(dir) {
              let isDir = entry.isDirectory();
              let isFile = entry.isFile();
              if (entry.isSymbolicLink()) {
@@ -1008,7 +1008,7 @@ index ca3f474..b5b342a 100644
                  try {
                      const stats = statSync(fullPath);
                      isDir = stats.isDirectory();
-@@ -446,7 +542,7 @@ function collectAutoExtensionEntries(dir) {
+@@ -460,7 +556,7 @@ function collectAutoExtensionEntries(dir) {
                  entries.push(fullPath);
              }
              else if (isDir) {
@@ -1017,7 +1017,7 @@ index ca3f474..b5b342a 100644
                  if (resolvedEntries) {
                      entries.push(...resolvedEntries);
                  }
-@@ -462,14 +558,14 @@ function collectAutoExtensionEntries(dir) {
+@@ -476,14 +572,14 @@ function collectAutoExtensionEntries(dir) {
   * Collect resource files from a directory based on resource type.
   * Extensions use smart discovery (index.ts in subdirs), others use recursive collection.
   */
@@ -1036,7 +1036,7 @@ index ca3f474..b5b342a 100644
  }
  // A `pi` object counts as an explicit resource manifest only when it lists resources. Packages whose
  // `pi` object holds only metadata (changelogPath, gallery image/video) still use directory auto-discovery.
-@@ -480,13 +576,14 @@ function isPathInside(parent, child) {
+@@ -494,13 +590,14 @@ function isPathInside(parent, child) {
      const relativePath = relative(parent, child);
      return (relativePath !== "" && relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
  }
@@ -1053,7 +1053,7 @@ index ca3f474..b5b342a 100644
      const canonicalPackageRoot = canonicalizePath(packageRoot);
      const canonicalChangelogPath = canonicalizePath(resolvedPath);
      if (!isPathInside(canonicalPackageRoot, canonicalChangelogPath))
-@@ -637,6 +734,7 @@ export class DefaultPackageManager {
+@@ -651,6 +748,7 @@ export class DefaultPackageManager {
      agentDir;
      settingsManager;
      builtinExtensions;
@@ -1061,15 +1061,15 @@ index ca3f474..b5b342a 100644
      globalNpmRoot;
      globalNpmRootCommandKey;
      progressCallback;
-@@ -645,6 +743,7 @@ export class DefaultPackageManager {
-         this.agentDir = resolvePath(options.agentDir);
+@@ -661,6 +759,7 @@ export class DefaultPackageManager {
          this.settingsManager = options.settingsManager;
          this.builtinExtensions = options.builtinExtensions ?? [];
+         this.commandOutput = options.commandOutput ?? "inherit";
 +        this.linkPolicy = options.linkPolicy;
      }
      setProgressCallback(callback) {
          this.progressCallback = callback;
-@@ -701,16 +800,16 @@ export class DefaultPackageManager {
+@@ -717,16 +816,16 @@ export class DefaultPackageManager {
          const parsed = this.parseSource(source);
          if (parsed.type === "npm") {
              const path = this.getNpmInstallPath(parsed, scope);
@@ -1089,7 +1089,7 @@ index ca3f474..b5b342a 100644
          }
          return undefined;
      }
-@@ -750,16 +849,17 @@ export class DefaultPackageManager {
+@@ -766,16 +865,17 @@ export class DefaultPackageManager {
              const target = this.getTargetMap(accumulator, resourceType);
              const globalEntries = (globalSettings[resourceType] ?? []);
              const projectEntries = (projectSettings[resourceType] ?? []);
@@ -1109,7 +1109,7 @@ index ca3f474..b5b342a 100644
          }
          this.addAutoDiscoveredResources(accumulator, globalSettings, projectSettings, globalBaseDir, projectBaseDir);
          // Built-in extensions are enabled unless the user `extensions` setting excludes them, for example
-@@ -823,6 +923,7 @@ export class DefaultPackageManager {
+@@ -839,6 +939,7 @@ export class DefaultPackageManager {
              }
              if (parsed.type === "local") {
                  const resolved = this.resolvePath(parsed.path);
@@ -1117,7 +1117,7 @@ index ca3f474..b5b342a 100644
                  if (!existsSync(resolved)) {
                      throw new Error(`Path does not exist: ${resolved}`);
                  }
-@@ -948,7 +1049,9 @@ export class DefaultPackageManager {
+@@ -964,7 +1065,9 @@ export class DefaultPackageManager {
          const updated = [];
          for (const { entry } of npmUpdates) {
              const installedPath = this.getManagedNpmInstallPath(entry.parsed, entry.scope);
@@ -1128,7 +1128,7 @@ index ca3f474..b5b342a 100644
              if (to !== entry.installedVersion) {
                  updated.push({ source: entry.source, type: "npm", scope: entry.scope, from: entry.installedVersion, to });
              }
-@@ -972,7 +1075,7 @@ export class DefaultPackageManager {
+@@ -988,7 +1091,7 @@ export class DefaultPackageManager {
          }
      }
      async getGitHead(targetDir) {
@@ -1137,7 +1137,7 @@ index ca3f474..b5b342a 100644
              return undefined;
          try {
              const head = await this.runCommandCapture("git", ["rev-parse", "HEAD"], {
-@@ -987,6 +1090,9 @@ export class DefaultPackageManager {
+@@ -1003,6 +1106,9 @@ export class DefaultPackageManager {
      }
      async shouldUpdateNpmSource(source, scope) {
          const installedPath = this.getManagedNpmInstallPath(source, scope);
@@ -1147,7 +1147,7 @@ index ca3f474..b5b342a 100644
          const installedVersion = existsSync(installedPath) ? this.getInstalledNpmVersion(installedPath) : undefined;
          if (!installedVersion) {
              return { shouldUpdate: true };
-@@ -1007,6 +1113,9 @@ export class DefaultPackageManager {
+@@ -1023,6 +1129,9 @@ export class DefaultPackageManager {
          const sourceLabel = sources.length === 1 ? sources[0].source : `${scope} npm packages`;
          const message = sources.length === 1 ? `Updating ${sources[0].source}...` : `Updating ${scope} npm packages...`;
          const specs = sources.map((entry) => (entry.parsed.version ? entry.parsed.spec : `${entry.parsed.name}@latest`));
@@ -1157,7 +1157,7 @@ index ca3f474..b5b342a 100644
          await this.withProgress("update", sourceLabel, message, async () => {
              await this.installNpmBatch(specs, scope);
          });
-@@ -1063,7 +1172,7 @@ export class DefaultPackageManager {
+@@ -1079,7 +1188,7 @@ export class DefaultPackageManager {
              }
              if (parsed.type === "npm") {
                  const installedPath = this.getNpmInstallPath(parsed, entry.scope);
@@ -1166,7 +1166,7 @@ index ca3f474..b5b342a 100644
                      return undefined;
                  }
                  const hasUpdate = await this.npmHasAvailableUpdate(parsed, installedPath);
-@@ -1078,7 +1187,7 @@ export class DefaultPackageManager {
+@@ -1094,7 +1203,7 @@ export class DefaultPackageManager {
                  };
              }
              const installedPath = this.getGitInstallPath(parsed, entry.scope);
@@ -1175,7 +1175,7 @@ index ca3f474..b5b342a 100644
                  return undefined;
              }
              const hasUpdate = await this.gitHasAvailableUpdate(installedPath);
-@@ -1137,6 +1246,8 @@ export class DefaultPackageManager {
+@@ -1153,6 +1262,8 @@ export class DefaultPackageManager {
              };
              if (parsed.type === "npm") {
                  let installedPath = this.getNpmInstallPath(parsed, resolvedScope);
@@ -1184,7 +1184,7 @@ index ca3f474..b5b342a 100644
                  const needsInstall = !existsSync(installedPath) || !(await this.installedNpmMatchesConfiguredVersion(parsed, installedPath));
                  if (!needsInstall &&
                      resolvedScope === "temporary" &&
-@@ -1166,6 +1277,8 @@ export class DefaultPackageManager {
+@@ -1182,6 +1293,8 @@ export class DefaultPackageManager {
              }
              if (parsed.type === "git") {
                  const installedPath = this.getGitInstallPath(parsed, resolvedScope);
@@ -1193,7 +1193,7 @@ index ca3f474..b5b342a 100644
                  if (!existsSync(installedPath)) {
                      const installed = await installMissing();
                      if (!installed)
-@@ -1191,7 +1304,7 @@ export class DefaultPackageManager {
+@@ -1207,7 +1320,7 @@ export class DefaultPackageManager {
      }
      resolveLocalExtensionSource(source, accumulator, filter, metadata, baseDir) {
          const resolved = this.resolvePathFromBase(source.path, baseDir);
@@ -1202,7 +1202,7 @@ index ca3f474..b5b342a 100644
              return;
          }
          try {
-@@ -1340,7 +1453,7 @@ export class DefaultPackageManager {
+@@ -1356,7 +1469,7 @@ export class DefaultPackageManager {
      }
      getInstalledNpmVersion(installedPath) {
          const packageJsonPath = join(installedPath, "package.json");
@@ -1211,7 +1211,7 @@ index ca3f474..b5b342a 100644
              return undefined;
          try {
              const content = readFileSync(packageJsonPath, "utf-8");
-@@ -1653,12 +1766,15 @@ export class DefaultPackageManager {
+@@ -1669,12 +1782,15 @@ export class DefaultPackageManager {
          return ["install", ...specs, "--prefix", installRoot, "--legacy-peer-deps", "--no-audit", "--no-fund"];
      }
      async installNpm(source, scope, temporary) {
@@ -1227,7 +1227,7 @@ index ca3f474..b5b342a 100644
          if (!existsSync(root)) {
              return;
          }
-@@ -1677,6 +1793,7 @@ export class DefaultPackageManager {
+@@ -1693,6 +1809,7 @@ export class DefaultPackageManager {
      }
      async installGit(source, scope) {
          const targetDir = this.getGitInstallPath(source, scope);
@@ -1235,7 +1235,7 @@ index ca3f474..b5b342a 100644
          if (existsSync(targetDir)) {
              if (source.ref) {
                  await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
-@@ -1698,7 +1815,7 @@ export class DefaultPackageManager {
+@@ -1714,7 +1831,7 @@ export class DefaultPackageManager {
                  await this.runCommand("git", ["checkout", source.ref], { cwd: targetDir });
              }
              const packageJsonPath = join(targetDir, "package.json");
@@ -1244,7 +1244,7 @@ index ca3f474..b5b342a 100644
                  await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
              }
          }
-@@ -1710,6 +1827,7 @@ export class DefaultPackageManager {
+@@ -1726,6 +1843,7 @@ export class DefaultPackageManager {
      }
      async updateGit(source, scope) {
          const targetDir = this.getGitInstallPath(source, scope);
@@ -1252,7 +1252,7 @@ index ca3f474..b5b342a 100644
          if (!existsSync(targetDir)) {
              await this.installGit(source, scope);
              return;
-@@ -1723,7 +1841,7 @@ export class DefaultPackageManager {
+@@ -1739,7 +1857,7 @@ export class DefaultPackageManager {
      }
      hasMissingGitDependencies(targetDir) {
          const packageJsonPath = join(targetDir, "package.json");
@@ -1261,7 +1261,7 @@ index ca3f474..b5b342a 100644
              return false;
          try {
              const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8")));
-@@ -1737,7 +1855,7 @@ export class DefaultPackageManager {
+@@ -1753,7 +1871,7 @@ export class DefaultPackageManager {
                  const dependencyPath = resolve(nodeModulesDir, name);
                  if (!dependencyPath.startsWith(`${nodeModulesDir}${sep}`))
                      return false;
@@ -1270,7 +1270,7 @@ index ca3f474..b5b342a 100644
              });
          }
          catch {
-@@ -1772,7 +1890,7 @@ export class DefaultPackageManager {
+@@ -1788,7 +1906,7 @@ export class DefaultPackageManager {
              });
          }
          const packageJsonPath = join(targetDir, "package.json");
@@ -1279,7 +1279,7 @@ index ca3f474..b5b342a 100644
              await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
          }
          if (cleaned) {
-@@ -1831,6 +1949,7 @@ export class DefaultPackageManager {
+@@ -1847,6 +1965,7 @@ export class DefaultPackageManager {
      }
      async removeGit(source, scope) {
          const targetDir = this.getGitInstallPath(source, scope);
@@ -1287,7 +1287,7 @@ index ca3f474..b5b342a 100644
          rmSync(targetDir, { recursive: true, force: true });
          rmSync(this.getGitUpdateMarkerPath(targetDir), { force: true });
          this.pruneEmptyGitParents(targetDir, this.getGitInstallRoot(scope));
-@@ -1859,6 +1978,7 @@ export class DefaultPackageManager {
+@@ -1875,6 +1994,7 @@ export class DefaultPackageManager {
          }
      }
      ensureNpmProject(installRoot) {
@@ -1295,7 +1295,7 @@ index ca3f474..b5b342a 100644
          if (!existsSync(installRoot)) {
              mkdirSync(installRoot, { recursive: true });
          }
-@@ -1938,11 +2058,12 @@ export class DefaultPackageManager {
+@@ -1954,11 +2074,12 @@ export class DefaultPackageManager {
      }
      getNpmInstallPath(source, scope) {
          const managedPath = this.getManagedNpmInstallPath(source, scope);
@@ -1310,7 +1310,7 @@ index ca3f474..b5b342a 100644
      }
      getGitInstallPath(source, scope) {
          if (scope === "temporary") {
-@@ -1998,8 +2119,12 @@ export class DefaultPackageManager {
+@@ -2014,8 +2135,12 @@ export class DefaultPackageManager {
          return resolvePath(input, baseDir, { homeDir: getHomeDir(), trim: true });
      }
      collectPackageResources(packageRoot, accumulator, filter, metadata) {
@@ -1325,7 +1325,7 @@ index ca3f474..b5b342a 100644
          if (changelogPath) {
              metadata.changelogPath = changelogPath;
          }
-@@ -2010,14 +2135,15 @@ export class DefaultPackageManager {
+@@ -2026,14 +2151,15 @@ export class DefaultPackageManager {
              for (const resourceType of RESOURCE_TYPES) {
                  const patterns = filter[resourceType];
                  const target = this.getTargetMap(accumulator, resourceType);
@@ -1344,7 +1344,7 @@ index ca3f474..b5b342a 100644
                  }
              }
              return true;
-@@ -2025,16 +2151,17 @@ export class DefaultPackageManager {
+@@ -2041,16 +2167,17 @@ export class DefaultPackageManager {
          if (manifest && hasManifestResourceFields(manifest)) {
              for (const resourceType of RESOURCE_TYPES) {
                  const entries = manifest[resourceType];
@@ -1365,7 +1365,7 @@ index ca3f474..b5b342a 100644
                  for (const f of files) {
                      this.addResource(this.getTargetMap(accumulator, resourceType), f, metadata, true);
                  }
-@@ -2043,24 +2170,24 @@ export class DefaultPackageManager {
+@@ -2059,24 +2186,24 @@ export class DefaultPackageManager {
          }
          return hasAnyDir;
      }
@@ -1397,7 +1397,7 @@ index ca3f474..b5b342a 100644
          if (userPatterns.length === 0) {
              // Empty array explicitly disables all resources of this type
              for (const f of allFiles) {
-@@ -2075,11 +2202,11 @@ export class DefaultPackageManager {
+@@ -2091,11 +2218,11 @@ export class DefaultPackageManager {
              this.addResource(target, f, metadata, enabled);
          }
      }
@@ -1411,7 +1411,7 @@ index ca3f474..b5b342a 100644
          const enabledByUser = applyAutoloadDisabledPatterns(allFiles, userPatterns, packageRoot);
          for (const [filePath, enabled] of enabledByUser) {
              this.addResource(target, filePath, metadata, enabled);
-@@ -2090,26 +2217,26 @@ export class DefaultPackageManager {
+@@ -2106,26 +2233,26 @@ export class DefaultPackageManager {
       * Returns { allFiles, enabledByManifest } where enabledByManifest is the set of files
       * that pass the manifest's own patterns.
       */
@@ -1445,7 +1445,7 @@ index ca3f474..b5b342a 100644
          const patterns = entries.filter(isOverridePattern);
          const enabledPaths = applyPatterns(allFiles, patterns, root);
          for (const f of allFiles) {
-@@ -2118,23 +2245,23 @@ export class DefaultPackageManager {
+@@ -2134,23 +2261,23 @@ export class DefaultPackageManager {
              }
          }
      }
@@ -1474,7 +1474,7 @@ index ca3f474..b5b342a 100644
          // Determine which files are enabled based on patterns
          const enabledPaths = applyPatterns(allFiles, patterns, baseDir);
          // Add all files with their enabled state
-@@ -2182,7 +2309,7 @@ export class DefaultPackageManager {
+@@ -2198,7 +2325,7 @@ export class DefaultPackageManager {
          const userAgentsSkillsDir = join(getHomeDir(), ".agents", "skills");
          const projectTrusted = this.settingsManager.isProjectTrusted();
          const projectAgentsSkillDirs = projectTrusted
@@ -1483,7 +1483,7 @@ index ca3f474..b5b342a 100644
              : [];
          const addResources = (resourceType, paths, metadata, overrides, baseDir) => {
              const target = this.getTargetMap(accumulator, resourceType);
-@@ -2193,9 +2320,9 @@ export class DefaultPackageManager {
+@@ -2209,9 +2336,9 @@ export class DefaultPackageManager {
          };
          if (projectTrusted) {
              // Project extensions from .pi/
@@ -1495,7 +1495,7 @@ index ca3f474..b5b342a 100644
          }
          // Project skills from .agents/ (each with its own baseDir)
          for (const agentsSkillsDir of projectAgentsSkillDirs) {
-@@ -2204,30 +2331,30 @@ export class DefaultPackageManager {
+@@ -2220,30 +2347,30 @@ export class DefaultPackageManager {
                  ...projectMetadata,
                  baseDir: agentsBaseDir,
              };
@@ -1536,7 +1536,7 @@ index ca3f474..b5b342a 100644
                  continue;
              try {
                  const stats = statSync(p);
-@@ -2235,7 +2362,7 @@ export class DefaultPackageManager {
+@@ -2251,7 +2378,7 @@ export class DefaultPackageManager {
                      files.push(p);
                  }
                  else if (stats.isDirectory()) {
@@ -1545,7 +1545,7 @@ index ca3f474..b5b342a 100644
                  }
              }
              catch {
-@@ -2244,6 +2371,9 @@ export class DefaultPackageManager {
+@@ -2260,6 +2387,9 @@ export class DefaultPackageManager {
          }
          return files;
      }
@@ -1555,7 +1555,7 @@ index ca3f474..b5b342a 100644
      getTargetMap(accumulator, resourceType) {
          switch (resourceType) {
              case "extensions":
-@@ -2271,6 +2401,7 @@ export class DefaultPackageManager {
+@@ -2287,6 +2417,7 @@ export class DefaultPackageManager {
              skills: new Map(),
              prompts: new Map(),
              themes: new Map(),
@@ -1563,7 +1563,7 @@ index ca3f474..b5b342a 100644
          };
      }
      toResolvedPaths(accumulator) {
-@@ -2295,6 +2426,7 @@ export class DefaultPackageManager {
+@@ -2311,6 +2442,7 @@ export class DefaultPackageManager {
              skills: mapToResolved(accumulator.skills),
              prompts: mapToResolved(accumulator.prompts),
              themes: mapToResolved(accumulator.themes),
@@ -1658,7 +1658,7 @@ index b945e3a..5648382 100644
              else if (stats.isFile() && resolvedPath.endsWith(".md")) {
                  const result = loadTemplateFromFile(resolvedPath, getSourceInfo(resolvedPath));
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.d.ts
-index 8d3c16d..f6dcbd8 100644
+index a8230b4..1995036 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.d.ts
 @@ -3,6 +3,7 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
@@ -1666,7 +1666,7 @@ index 8d3c16d..f6dcbd8 100644
  import { type EventBus } from "./event-bus.ts";
  import type { ExtensionFactory, InlineExtension, LoadExtensionsResult } from "./extensions/types.ts";
 +import { type LinkPolicy } from "./link-policy.ts";
- import { type PackageInstallFailure, type PathMetadata } from "./package-manager.ts";
+ import { type PackageCommandOutput, type PackageInstallFailure, type PathMetadata, type ProgressCallback } from "./package-manager.ts";
  import type { PromptTemplate } from "./prompt-templates.ts";
  import { SettingsManager } from "./settings-manager.ts";
 @@ -51,6 +52,8 @@ export interface ResourceLoader {
@@ -1692,7 +1692,7 @@ index 8d3c16d..f6dcbd8 100644
  }): Array<{
      path: string;
      content: string;
-@@ -123,6 +133,12 @@ export interface DefaultResourceLoaderOptions {
+@@ -127,6 +137,12 @@ export interface DefaultResourceLoaderOptions {
      };
      systemPromptOverride?: (base: string | undefined) => string | undefined;
      appendSystemPromptOverride?: (base: string[]) => string[];
@@ -1705,7 +1705,7 @@ index 8d3c16d..f6dcbd8 100644
  }
  export declare class DefaultResourceLoader implements ResourceLoader {
      private cwd;
-@@ -151,6 +167,8 @@ export declare class DefaultResourceLoader implements ResourceLoader {
+@@ -155,6 +171,8 @@ export declare class DefaultResourceLoader implements ResourceLoader {
      private agentsFilesOverride?;
      private systemPromptOverride?;
      private appendSystemPromptOverride?;
@@ -1714,7 +1714,7 @@ index 8d3c16d..f6dcbd8 100644
      private extensionsResult;
      private skills;
      private skillDiagnostics;
-@@ -159,6 +177,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
+@@ -163,6 +181,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
      private themes;
      private themeDiagnostics;
      private agentsFiles;
@@ -1722,7 +1722,7 @@ index 8d3c16d..f6dcbd8 100644
      private systemPrompt?;
      private systemPromptSourcePath?;
      private appendSystemPrompt;
-@@ -191,6 +210,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
+@@ -195,6 +214,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
              content: string;
          }>;
      };
@@ -1731,7 +1731,7 @@ index 8d3c16d..f6dcbd8 100644
      getSystemPromptSource(): {
          path: string;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js
-index 120a7c7..9b22791 100644
+index 379db9e..b318531 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js
 @@ -4,11 +4,12 @@ import { detectCapabilities, getTerminalColorMode } from "@earendil-works/pi-tui
@@ -1877,15 +1877,15 @@ index 120a7c7..9b22791 100644
          this.eventBus = options.eventBus ?? createEventBus();
          const factories = options.extensionFactories ?? [];
          this.extensionFactories = factories.filter((input) => !isBuiltinExtension(input));
-@@ -268,6 +296,7 @@ export class DefaultResourceLoader {
-             agentDir: this.agentDir,
+@@ -269,6 +297,7 @@ export class DefaultResourceLoader {
              settingsManager: this.settingsManager,
              builtinExtensions: [...this.builtinExtensions.keys()],
+             commandOutput: options.packageCommandOutput,
 +            linkPolicy: this.linkPolicy,
          });
+         this.packageManager.setProgressCallback(options.onPackageProgress);
          this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
-         this.additionalSkillPaths = options.additionalSkillPaths ?? [];
-@@ -296,6 +325,7 @@ export class DefaultResourceLoader {
+@@ -298,6 +327,7 @@ export class DefaultResourceLoader {
          this.themes = [];
          this.themeDiagnostics = [];
          this.agentsFiles = [];
@@ -1893,7 +1893,7 @@ index 120a7c7..9b22791 100644
          this.appendSystemPrompt = [];
          this.appendSystemPromptSourcePaths = [];
          this.lastSkillPaths = [];
-@@ -305,6 +335,7 @@ export class DefaultResourceLoader {
+@@ -307,6 +337,7 @@ export class DefaultResourceLoader {
          this.resourceMetadataByPath = new Map();
          this.lastPromptPaths = [];
          this.lastThemePaths = [];
@@ -1901,7 +1901,7 @@ index 120a7c7..9b22791 100644
          this.loaded = false;
      }
      getExtensions() {
-@@ -322,6 +353,9 @@ export class DefaultResourceLoader {
+@@ -324,6 +355,9 @@ export class DefaultResourceLoader {
      getAgentsFiles() {
          return { agentsFiles: this.agentsFiles };
      }
@@ -1911,7 +1911,7 @@ index 120a7c7..9b22791 100644
      getSystemPrompt() {
          return this.systemPrompt;
      }
-@@ -385,6 +419,13 @@ export class DefaultResourceLoader {
+@@ -387,6 +421,13 @@ export class DefaultResourceLoader {
              temporary: true,
          });
          const installWarnings = collectPackageInstallWarnings(resolvedPaths.installFailures, cliExtensionPaths.installFailures);
@@ -1925,7 +1925,7 @@ index 120a7c7..9b22791 100644
          // Kept on the instance so post-reload passes (extendResources) can still resolve package metadata.
          this.resourceMetadataByPath = new Map();
          const metadataByPath = this.resourceMetadataByPath;
-@@ -423,13 +464,13 @@ export class DefaultResourceLoader {
+@@ -425,13 +466,13 @@ export class DefaultResourceLoader {
          const cliEnabledThemes = getEnabledPaths(cliExtensionPaths.themes);
          const extensionPaths = (this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)).filter((path) => !path.startsWith(BUILTIN_PATH_PREFIX) ||
              !this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length)));
@@ -1942,7 +1942,7 @@ index 120a7c7..9b22791 100644
                      extensionsResult.errors.push({ path: resolved, error: `Extension path does not exist: ${resolved}` });
                  }
              }
-@@ -444,7 +485,9 @@ export class DefaultResourceLoader {
+@@ -446,7 +487,9 @@ export class DefaultResourceLoader {
          for (const p of this.additionalSkillPaths) {
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
@@ -1953,7 +1953,7 @@ index 120a7c7..9b22791 100644
                      this.skillDiagnostics.push({ type: "error", message: "Skill path does not exist", path: resolved });
                  }
              }
-@@ -457,7 +500,9 @@ export class DefaultResourceLoader {
+@@ -459,7 +502,9 @@ export class DefaultResourceLoader {
          for (const p of this.additionalPromptTemplatePaths) {
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
@@ -1964,7 +1964,7 @@ index 120a7c7..9b22791 100644
                      this.promptDiagnostics.push({
                          type: "error",
                          message: "Prompt template path does not exist",
-@@ -473,28 +518,33 @@ export class DefaultResourceLoader {
+@@ -475,28 +520,33 @@ export class DefaultResourceLoader {
          this.updateThemesFromPaths(themePaths, metadataByPath);
          for (const p of this.additionalThemePaths) {
              const resolved = this.resolveResourcePath(p);
@@ -2001,7 +2001,7 @@ index 120a7c7..9b22791 100644
              appendSources = discoveredAppendSystemPromptFile ? [discoveredAppendSystemPromptFile] : [];
          }
          const baseAppend = appendSources
-@@ -506,6 +556,7 @@ export class DefaultResourceLoader {
+@@ -508,6 +558,7 @@ export class DefaultResourceLoader {
          this.appendSystemPromptSourcePaths = appendSources
              .filter((source) => existsSync(source))
              .map((source) => resolvePath(source));
@@ -2009,7 +2009,7 @@ index 120a7c7..9b22791 100644
          this.loaded = true;
      }
      async loadCurrentExtensionSet(options) {
-@@ -522,10 +573,11 @@ export class DefaultResourceLoader {
+@@ -524,10 +575,11 @@ export class DefaultResourceLoader {
              resource.path,
              resource.metadata,
          ]));
@@ -2023,7 +2023,7 @@ index 120a7c7..9b22791 100644
          if (!options.includeInlineFactories) {
              return extensionsResult;
          }
-@@ -621,7 +673,8 @@ export class DefaultResourceLoader {
+@@ -623,7 +675,8 @@ export class DefaultResourceLoader {
              return resource.path;
          }
          const skillFile = join(resource.path, "SKILL.md");
@@ -2033,7 +2033,7 @@ index 120a7c7..9b22791 100644
              if (!metadataByPath.has(skillFile)) {
                  metadataByPath.set(skillFile, resource.metadata);
              }
-@@ -646,12 +699,14 @@ export class DefaultResourceLoader {
+@@ -648,12 +701,14 @@ export class DefaultResourceLoader {
              skillsResult = { skills: [], diagnostics: [] };
          }
          else {
@@ -2049,7 +2049,7 @@ index 120a7c7..9b22791 100644
          }
          const resolvedSkills = this.skillsOverride ? this.skillsOverride(skillsResult) : skillsResult;
          this.skills = resolvedSkills.skills.map((skill) => ({
-@@ -673,11 +728,12 @@ export class DefaultResourceLoader {
+@@ -675,11 +730,12 @@ export class DefaultResourceLoader {
                  agentDir: this.agentDir,
                  promptPaths,
                  includeDefaults: false,
@@ -2063,7 +2063,7 @@ index 120a7c7..9b22791 100644
              };
          }
          const resolvedPrompts = this.promptsOverride ? this.promptsOverride(promptsResult) : promptsResult;
-@@ -702,7 +758,10 @@ export class DefaultResourceLoader {
+@@ -704,7 +760,10 @@ export class DefaultResourceLoader {
              });
              const loaded = this.loadThemes(themePaths, false, colorMode);
              const deduped = this.dedupeThemes(loaded.themes);
@@ -2075,7 +2075,7 @@ index 120a7c7..9b22791 100644
          }
          const resolvedThemes = this.themesOverride ? this.themesOverride(themesResult) : themesResult;
          this.themes = resolvedThemes.themes.map((theme) => {
-@@ -803,7 +862,10 @@ export class DefaultResourceLoader {
+@@ -805,7 +864,10 @@ export class DefaultResourceLoader {
          const seen = new Set();
          for (const p of [...primary, ...additional]) {
              const resolved = this.resolveResourcePath(p);
@@ -2087,7 +2087,7 @@ index 120a7c7..9b22791 100644
              if (seen.has(pathKey))
                  continue;
              seen.add(pathKey);
-@@ -825,6 +887,9 @@ export class DefaultResourceLoader {
+@@ -827,6 +889,9 @@ export class DefaultResourceLoader {
          }
          for (const p of paths) {
              const resolved = this.resolveResourcePath(p);
@@ -2097,7 +2097,7 @@ index 120a7c7..9b22791 100644
              if (!existsSync(resolved)) {
                  diagnostics.push({ type: "warning", message: "theme path does not exist", path: resolved });
                  continue;
-@@ -849,7 +914,7 @@ export class DefaultResourceLoader {
+@@ -851,7 +916,7 @@ export class DefaultResourceLoader {
          return { themes, diagnostics };
      }
      loadThemesFromDir(dir, themes, diagnostics, colorMode) {
@@ -2106,7 +2106,7 @@ index 120a7c7..9b22791 100644
              return;
          }
          try {
-@@ -857,6 +922,9 @@ export class DefaultResourceLoader {
+@@ -859,6 +924,9 @@ export class DefaultResourceLoader {
              for (const entry of entries) {
                  let isFile = entry.isFile();
                  if (entry.isSymbolicLink()) {
@@ -2116,7 +2116,7 @@ index 120a7c7..9b22791 100644
                      try {
                          isFile = statSync(join(dir, entry.name)).isFile();
                      }
-@@ -956,24 +1024,28 @@ export class DefaultResourceLoader {
+@@ -958,24 +1026,28 @@ export class DefaultResourceLoader {
          }
          return { themes: Array.from(seen.values()), diagnostics };
      }
@@ -2152,7 +2152,7 @@ index 120a7c7..9b22791 100644
          }
          return undefined;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.d.ts
-index 5d05602..e723f59 100644
+index e923b62..7f7df7b 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.d.ts
 @@ -1,6 +1,7 @@
@@ -2160,8 +2160,8 @@ index 5d05602..e723f59 100644
  import type { Model } from "@earendil-works/pi-ai";
  import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
 +import { type LinkPolicy } from "./link-policy.ts";
- import type { CacheWarmingMode, DefaultProjectTrust, FullscreenExitOutput, MermaidRenderingMode, PackageSource, QuietStartup, SessionShareDestination, Settings, ThinkingBudgetsSettings, TransportSetting, TuiMode, WarningSettings } from "./settings-schema.ts";
- export type { BranchSummarySettings, CacheWarmingMode, CodemodeMode, CodemodeSettings, CompactionModelOverride, CompactionSettings, DefaultProjectTrust, FullscreenExitOutput, ImageSettings, MarkdownSettings, MermaidRenderingMode, PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination, Settings, TerminalSettings, ThinkingBudgetsSettings, TransportSetting, TuiMode, WarningSettings, } from "./settings-schema.ts";
+ import type { CacheWarmingMode, DefaultProjectTrust, FullscreenExitOutput, MermaidRenderingMode, NoticeSettings, PackageSource, QuietStartup, SessionShareDestination, Settings, ThinkingBudgetsSettings, TransportSetting, TuiMode, WarningSettings } from "./settings-schema.ts";
+ export type { BranchSummarySettings, CacheWarmingMode, CodemodeMode, CodemodeSettings, CompactionModelOverride, CompactionSettings, DefaultProjectTrust, FullscreenExitOutput, ImageSettings, MarkdownSettings, MermaidRenderingMode, NoticeSettings, PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination, Settings, TerminalSettings, ThinkingBudgetsSettings, TransportSetting, TuiMode, WarningSettings, } from "./settings-schema.ts";
  /** Cache-warming profile. "idle" also warms between agent runs. */
 @@ -23,6 +24,11 @@ export declare function applyToolModifiers(base: readonly string[], entries: rea
  export type SettingsScope = "global" | "project";
@@ -2196,7 +2196,7 @@ index 5d05602..e723f59 100644
      /** Create a SettingsManager that loads from files */
      static create(cwd: string, agentDir?: string, options?: SettingsManagerCreateOptions): SettingsManager;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js
-index 1a02347..5726942 100644
+index f5da15c..cb69c7e 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js
 @@ -6,6 +6,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "../config.js";
@@ -2265,7 +2265,7 @@ index 1a02347..5726942 100644
      }
      /** Create an in-memory SettingsManager (no file I/O) */
      static inMemory(settings = {}, options = {}) {
-@@ -447,6 +453,9 @@ export class SettingsManager {
+@@ -460,6 +466,9 @@ export class SettingsManager {
          return snapshot;
      }
      persistScopedSettings(scope, snapshotSettings, modifiedFields, modifiedNestedFields) {
@@ -2304,7 +2304,7 @@ index 4d13be8..fe6b768 100644
  /**
   * Load skills from all configured locations.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/skills.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/skills.js
-index b1600f5..d1d4135 100644
+index 1f1cc20..f279bef 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/skills.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/skills.js
 @@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from "path";
@@ -2392,7 +2392,7 @@ index b1600f5..d1d4135 100644
                  skills.push(...subResult.skills);
                  diagnostics.push(...subResult.diagnostics);
                  continue;
-@@ -314,7 +331,7 @@ function escapeXml(str) {
+@@ -319,7 +336,7 @@ function escapeXml(str) {
   * Returns skills and any validation diagnostics.
   */
  export function loadSkills(options) {
@@ -2401,7 +2401,7 @@ index b1600f5..d1d4135 100644
      // Resolve agentDir - if not provided, use default from config
      const resolvedCwd = resolvePath(options.cwd);
      const resolvedAgentDir = resolvePath(agentDir ?? getAgentDir());
-@@ -352,8 +369,8 @@ export function loadSkills(options) {
+@@ -357,8 +374,8 @@ export function loadSkills(options) {
          }
      }
      if (includeDefaults) {
@@ -2412,7 +2412,7 @@ index b1600f5..d1d4135 100644
      }
      const userSkillsDir = join(resolvedAgentDir, "skills");
      const projectSkillsDir = resolve(resolvedCwd, CONFIG_DIR_NAME, "skills");
-@@ -368,6 +385,9 @@ export function loadSkills(options) {
+@@ -373,6 +390,9 @@ export function loadSkills(options) {
      };
      for (const rawPath of skillPaths) {
          const resolvedPath = resolvePath(rawPath, resolvedCwd, { trim: true });
@@ -2422,7 +2422,7 @@ index b1600f5..d1d4135 100644
          if (!existsSync(resolvedPath)) {
              allDiagnostics.push({ type: "warning", message: "skill path does not exist", path: resolvedPath });
              continue;
-@@ -376,7 +396,7 @@ export function loadSkills(options) {
+@@ -381,7 +401,7 @@ export function loadSkills(options) {
              const stats = statSync(resolvedPath);
              const source = getSource(resolvedPath);
              if (stats.isDirectory()) {

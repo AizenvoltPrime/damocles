@@ -40,7 +40,7 @@ Each rule's rationale is in the named section of `docs/invariants.md`; read that
 
 Engine and sessions:
 - Core never renders user-facing text: it sends `LocalizedText` (`l()`) and views render it ("Engine and message contract").
-- Read pi's run state only through the session's `RunLifecycle`, never `isStreaming`, `isIdle` or `waitForIdle` ("pi's run lifecycle").
+- Read pi's run state only through the session's `RunLifecycle`, never `isStreaming`, `isIdle`, `waitForIdle` or `agent.signal` ("pi's run lifecycle").
 - Each published state has one publisher (`publishAccountInfo`, `publishSessionState`, `publishModel`, `publishDesignState`, `SessionWorktree.publish` and the rest); the webview never infers or pre-shows it.
 - The pi extension is process-global: no instance-wide session state, route on `ctx.sessionManager.getSessionId()`.
 - The system prompt is built only in `agent-start.ts`, except a page model call's tool-less prompt (`runPageModel`, D122); returning `systemPrompt` drops every section.

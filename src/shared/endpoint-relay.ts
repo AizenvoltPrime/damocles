@@ -34,6 +34,10 @@ export const ENDPOINT_URL_MAX = 4096;
 export const ENDPOINT_HANDLE_PATTERN: RegExp = /^[0-9a-f]{32}$/;
 /** The token this computer's engine answers a relayed route's credential ask with: `dmr_` and 32 random bytes in base64url. */
 export const ENDPOINT_TOKEN_PATTERN: RegExp = /^dmr_[A-Za-z0-9_-]{43}$/;
+/** An app whose attach lists it serves a relay route of Google Generative AI; a host routes Google through no other app. */
+export const USER_ENDPOINT_GOOGLE_FEATURE = 'user.endpoint.google';
+/** An app whose attach lists it serves a built-in route's image requests; a host routes an image API through no other app. */
+export const USER_ENDPOINT_IMAGES_FEATURE = 'user.endpoint.images';
 
 /**
  * Who asks `endpoint.serve.*`: main sets it on every call from the connection the `user.endpoint.*` call arrived on, never

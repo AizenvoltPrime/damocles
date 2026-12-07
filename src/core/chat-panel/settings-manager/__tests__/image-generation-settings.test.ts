@@ -17,11 +17,13 @@ import { installFakePlatform } from "../../../../__mocks__/fake-platform";
 import type { ExtensionToWebviewMessage } from "../../../../shared/types/messages";
 import type { PanelHost } from "../../../../platform/window-service";
 
-function imageModel(id: string, input: number, output: number): ImageModel<ImageApi> {
-  return { id, name: `${id} name`, provider: "openrouter", api: "openrouter-images", type: "image", output: ["image"], cost: { input, output, cacheRead: 0, cacheWrite: 0 } } as unknown as ImageModel<ImageApi>;
+function imageModel(id: string, input: number, output: number, provider = "openrouter", imageOutput?: number): ImageModel<ImageApi> {
+  return { id, name: `${id} name`, provider, api: "openrouter-images", type: "image", output: ["image"], cost: { input, output, cacheRead: 0, cacheWrite: 0, ...(imageOutput === undefined ? {} : { imageOutput }) } } as unknown as ImageModel<ImageApi>;
 }
 
 const CATALOG = [imageModel("google/gemini-image", 0.3, 30), imageModel("openrouter/auto", -1_000_000, -1_000_000), imageModel("black-forest-labs/flux", 0, 0), imageModel("microsoft/mai-image-2.5", 5, 0)];
+const RADIUS = [imageModel("flux-3-image", 0, 0, "radius", 9.82), imageModel("unpriced", 0, 0, "radius")];
+const catalogOf = (provider?: string) => [...CATALOG, ...RADIUS].filter((model) => model.provider === provider);
 
 function manager(init: Parameters<typeof installFakePlatform>[0] = {}) {
   const platform = installFakePlatform(init);
@@ -33,9 +35,9 @@ function manager(init: Parameters<typeof installFakePlatform>[0] = {}) {
 const host = {} as PanelHost;
 
 describe("image generation settings", () => {
-  it("lists only token-priced catalog models, with the setting values and pi's OpenRouter auth", () => {
-    runtime.current = { getModelsOfType: () => CATALOG, hasConfiguredAuth: (provider: string) => provider === "openrouter" };
-    const { settings, posted } = manager({ settings: { user: { "damocles.imageGeneration.enabled": true, "damocles.imageGeneration.model": "google/gemini-image" } } });
+  it("lists only token-priced catalog models of each image provider under provider-qualified values, with each provider's auth", () => {
+    runtime.current = { getModelsOfType: (_type: string, provider?: string) => catalogOf(provider), hasConfiguredAuth: (provider: string) => provider === "openrouter" };
+    const { settings, posted } = manager({ settings: { user: { "damocles.imageGeneration.enabled": true, "damocles.imageGeneration.model": "radius/flux-3-image" } } });
 
     settings.sendImageGenerationSettings(host);
 
@@ -43,11 +45,24 @@ describe("image generation settings", () => {
       type: "imageGenerationSettings",
       settings: {
         enabled: true,
-        model: "google/gemini-image",
-        imageModels: [{ id: "google/gemini-image", name: "google/gemini-image name" }],
+        model: "radius/flux-3-image",
+        imageModels: [
+          { id: "openrouter/google/gemini-image", name: "google/gemini-image name", provider: "openrouter", providerName: "OpenRouter" },
+          { id: "radius/flux-3-image", name: "flux-3-image name", provider: "radius", providerName: "Radius" },
+        ],
         openRouterConfigured: true,
+        radiusConfigured: false,
       },
     }]);
+  });
+
+  it("sends a bare OpenRouter id an unmigrated setting holds as its qualified value, so the list shows it chosen", () => {
+    runtime.current = { getModelsOfType: (_type: string, provider?: string) => catalogOf(provider), hasConfiguredAuth: () => true };
+    const { settings, posted } = manager({ settings: { user: { "damocles.imageGeneration.model": "google/gemini-image" } } });
+
+    settings.sendImageGenerationSettings(host);
+
+    expect(posted).toMatchObject([{ settings: { model: "openrouter/google/gemini-image" } }]);
   });
 
   it("posts nothing before pi's runtime exists", () => {

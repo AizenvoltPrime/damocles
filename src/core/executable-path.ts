@@ -1,4 +1,5 @@
-// How an executable's path is read before any file system call: terminal profiles, and the git every host spawns.
+// How an executable's path is read before any file system call, and found in PATH's folders: terminal profiles, and the git every host spawns.
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 // Windows opens these names as devices in every folder and with any extension.
@@ -43,4 +44,23 @@ export function searchPathEntries(platform: NodeJS.Platform, env: Readonly<Recor
     .split(windows ? ';' : ':')
     .map((entry) => executablePathForm(entry.replace(/^"(.*)"$/, '$1'), platform))
     .flatMap((form) => (form.kind === 'absolute' ? [form.file] : []));
+}
+
+/**
+ * The first absolute PATH folder's `fileName` as an absolute path, or undefined. A bare name would also search relative
+ * entries (`.`, `bin`), which resolve against the spawn's working folder, often a repository.
+ */
+export function findOnAbsolutePath(fileName: string, platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  return searchPathEntries(platform, env)
+    .map((dir) => join(dir, fileName))
+    .find(isFile);
+}
+
+export function isFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
 }

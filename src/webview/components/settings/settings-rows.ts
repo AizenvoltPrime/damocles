@@ -113,8 +113,10 @@ export const SETTINGS_ROWS: readonly SettingsRowMeta[] = [
   row('workspace', 'damocles.autoCompact.triggerPercent', 'autoCompactTrigger', ['damocles.autoCompact.triggerPercent']),
   row('workspace', 'damocles.taskBudget', 'taskBudget', ['damocles.taskBudget']),
   row('workspace', 'damocles.subagents.maxConcurrent', 'subagentsMaxConcurrent', ['damocles.subagents.maxConcurrent']),
-  row('workspace', 'damocles.showCacheMissNotices', 'cacheMissNotices', ['damocles.showCacheMissNotices']),
-  row('workspace', 'damocles.showThinkingDroppedNotices', 'thinkingDroppedNotices', ['damocles.showThinkingDroppedNotices']),
+  row('workspace', 'damocles.notices.cacheMisses', 'noticesCacheMisses', ['damocles.notices.cacheMisses']),
+  row('workspace', 'damocles.notices.cacheWarming', 'noticesCacheWarming', ['damocles.notices.cacheWarming']),
+  row('workspace', 'damocles.notices.compactionCosts', 'noticesCompactionCosts', ['damocles.notices.compactionCosts']),
+  row('workspace', 'damocles.notices.reasoningDrops', 'noticesReasoningDrops', ['damocles.notices.reasoningDrops']),
 
   row('application', 'damocles.cacheWarming', 'cacheWarming', ['damocles.cacheWarming']),
   row('application', 'damocles.checkpoints.retentionDays', 'checkpointRetention', ['damocles.checkpoints.retentionDays']),

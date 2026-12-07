@@ -30,9 +30,10 @@ import { inertToolListEntry } from '../permission-handler/mcp-resource-rule';
 import { RuleFileNotWritable } from '../permission-handler/permission-settings';
 import { agentConfigBases, ConfigWriteRefused, configLinkPolicy, isWithin, noticeRefusedConfigRead, userConfigBase, type ConfigNotices } from '../config/local-config-path';
 import { piSupportedModels, stripServerSideFallbacks, type ModelLookup } from './pi-models';
-import { piModelDollarBilled } from './account-billing';
+import { piModelBilling } from './account-billing';
 import { flatFeeKeyProviders, syncCustomProviders, type SecretResolver } from './custom-providers';
-import { keyProviderOfSecret } from './provider-defs';
+import { BILLING_BY_ACCOUNT_PROVIDERS, keyProviderOfSecret } from './provider-defs';
+import { accountBillingOf } from './copilot-billing';
 import {
   resolveAutomaticModel,
   resolveBackgroundModel,
@@ -52,15 +53,15 @@ import {
   CLASSIFIER_PROVIDERS,
   classifierCredential,
   classifierFailureCause,
-  classifierModelOf,
+  classifierModelsOf,
   memoryJudgeOf,
   pickClassifierModel,
   type ClassifierModelRef,
 } from './classifier-model';
 import { CLASSIFIER_PROBE_AFTER_MS, createClassifierBreakers, credentialRejectionOf, type ClassifierOutcome } from './classifier-breaker';
-import type { ClassifierCredential, ClassifierProvider, EffortLevel, MemoryJudge, MemoryJudgeUnavailable, ModelInfo } from '../../shared/types/settings';
-import { MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING, forcedClassifierOf, isKnownMemoryJudgeChoice } from '../../shared/memory-judge';
-import { DEFAULT_MODELS, migrateLegacyModelValue } from '../../shared/types/constants';
+import type { ClassifierCredential, ClassifierModelInfo, ClassifierProvider, CostBilling, EffortLevel, MemoryJudge, MemoryJudgeUnavailable, ModelInfo } from '../../shared/types/settings';
+import { MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING, forcedClassifierOf, isKnownMemoryJudgeChoice, memoryJudgeChoiceOf } from '../../shared/memory-judge';
+import { DEFAULT_MODELS } from '../../shared/types/constants';
 import {
   LEGACY_SUBSCRIPTION_REPOS,
   classifySubscriptionSource,
@@ -146,6 +147,7 @@ import {
   type ServedDefinition,
   apiDisplayName,
   bindStoredSecretsToOrigin,
+  withoutProviderAttribution,
   userModelInfo,
   builtinModelInfos,
   extensionModelInfos,
@@ -202,6 +204,7 @@ function notifyClientAuthListeners(): void {
     }
   }
 }
+const tokenBillingListeners = new Set<() => void>();
 const actingClientListeners = new Set<() => void>();
 function notifyActingClientListeners(): void {
   for (const listener of [...actingClientListeners]) {
@@ -441,7 +444,7 @@ function settingsErrorName(error: Error): string {
   return (error as NodeJS.ErrnoException).code ?? error.name;
 }
 
-// pi's refusal of a file its link policy refuses (patch 007), which no fix of the file's text answers.
+// pi's refusal of a file its link policy refuses (the link-policy patch), which no fix of the file's text answers.
 function refusedByLinkPolicy(err: PiSettingsError): boolean {
   return (err.error as NodeJS.ErrnoException).code === 'ELINKPOLICY';
 }
@@ -706,6 +709,14 @@ export class PiRuntime {
   private _customProvidersSynced = false;
   /** A sign-in or sign-out changed the account state; the next custom-provider sync's end publishes it with its own changes. */
   private _accountChangeUnpublished = false;
+  /** This computer's providers billed by account that bill the signed-in account by tokens, as last answered (`refreshTokenBilling`). */
+  private _tokenBilledProviders: ReadonlySet<string> = new Set();
+  /** Numbers each `refreshTokenBilling`, so only the latest one's answer is kept. */
+  private _tokenBillingAsk = 0;
+  /** The latest `refreshTokenBilling`'s ask, which `tokenBillingReady` waits for. */
+  private _tokenBillingAsking: Promise<void> = Promise.resolve();
+  /** Whether `_tokenBilledProviders` answers for the sign-in the latest key sync left, which may have changed it. */
+  private _tokenBillingAnswered = false;
   /** Read once from the host-installed accessor: this process singleton has no owner to inject it. */
   private readonly _platform: Platform;
   /** Cancels an in-flight custom-provider credential sync on dispose, so a closing window does not
@@ -942,6 +953,17 @@ export class PiRuntime {
     clientAuthListeners.add(listener);
     return () => {
       clientAuthListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Fires once the runtime published the sessions it holds for a changed answer of `refreshTokenBilling`, so a panel whose
+   * session has not started publishes its own. Subscribing does not create the singleton.
+   */
+  static onTokenBillingChange(listener: () => void): () => void {
+    tokenBillingListeners.add(listener);
+    return () => {
+      tokenBillingListeners.delete(listener);
     };
   }
 
@@ -1182,6 +1204,7 @@ export class PiRuntime {
     const infos = relayedModelInfos({
       value,
       verdicts: relay.verdictsOf(clientId),
+      modelVerdicts: relay.modelVerdictsOf(clientId),
       serves: (provider) => relay.serves(clientId, provider),
       attached: remote.clients.attached(clientId),
       modelInfo: (provider, modelId, providerName) => {
@@ -1324,7 +1347,7 @@ export class PiRuntime {
         const definition = this._relayedUserDefinition(id);
         return definition?.baseUrl === undefined
           ? this._servedBuiltinRoute(id)
-          : { id, baseUrl: definition.baseUrl, api: definition.api, ...(definition.authHeader !== undefined ? { authHeader: definition.authHeader } : {}), location: definition.location };
+          : { id, baseUrl: definition.baseUrl, api: definition.api, ...(definition.authHeader !== undefined ? { authHeader: definition.authHeader } : {}), location: definition.location, modelIds: definition.models.map((model) => model.id) };
       },
       credential: async (id) => {
         await this.init();
@@ -1370,6 +1393,7 @@ export class PiRuntime {
       return value;
     };
     let signIns: ProviderSignIns | undefined;
+    let keysChanged: readonly string[] = [];
     // a daemon's core applies its own list's keys too, which the host tab stores through its clients (platform.secrets)
     if (applied && this._apiStream) {
       try {
@@ -1390,7 +1414,7 @@ export class PiRuntime {
       try {
         signIns = readProviderSignIns(this._agentDir);
         const read = signIns;
-        await syncPiProviderKeys({
+        keysChanged = await syncPiProviderKeys({
           modelRuntime,
           providerIds: piProviders(modelRuntime, this._builtinProviderIds).map((provider) => provider.id),
           getSecret,
@@ -1402,6 +1426,8 @@ export class PiRuntime {
       }
     }
     if (this._disposed) return;
+    // the judge status reads a classifier provider's credential from the key just applied
+    if (keysChanged.some((provider) => (CLASSIFIER_PROVIDERS as readonly string[]).includes(provider))) notifyMemoryJudgeListeners();
     try {
       const piModel = (provider: string, id: string): Model<Api> | undefined => modelRuntime.getModel(provider, id);
       const builtinAddresses = this._builtinAddresses;
@@ -1639,6 +1665,7 @@ export class PiRuntime {
       agentDir: this._agentDir,
       modelRuntime: this._modelRuntime,
       planModelIds: (provider) => this.planModelIds(provider),
+      accountBilledByTokens: (provider) => this.accountBilledByTokens(provider),
       userMcp: this._userMcp,
       createFolderMcp: (reservedToolNames, shellPath) =>
         newMcpManager({ clientVersion: this._platform.appInfo.version, shellPath, reservedToolNames }),
@@ -2139,10 +2166,11 @@ export class PiRuntime {
       modelRuntime.registerProvider('anthropic', ownRegistration(allowanceProvider(remote, await builtinAnthropicTransport(), shaped)));
     }
     stripServerSideFallbacks(modelRuntime);
+    withoutProviderAttribution(modelRuntime);
     // every API of a routed built-in provider: a host's snapshot holds no built-in address, and this computer's sends every API
     // to the provider-level one
     routeRequests(modelRuntime, remote
-      ? pinnedBuiltinRoute({ routeOf: (clientId, provider) => this._relay?.routeOf(clientId, provider), apiBases: (provider) => this.builtinApiBases(provider), endpoint: (clientId) => remote.endpoint(clientId) })
+      ? pinnedBuiltinRoute({ routeOf: (clientId, provider) => this._relay?.routeOf(clientId, provider), apiBases: (provider) => this.builtinApiBases(provider), endpoint: (clientId) => remote.endpoint(clientId), features: (clientId) => this._relay?.featuresOf(clientId) })
       : localBuiltinRoute(() => this._userModels.current, (provider) => this.builtinApiBases(provider), (provider) => this._builtinAddresses?.(provider) ?? new Set()));
     if (remote) {
       routeHostCredential(modelRuntime, {
@@ -2465,6 +2493,9 @@ export class PiRuntime {
         log('[PiRuntime] custom provider sync listener failed: %O', err);
       }
     }
+    // every sign-in, sign-out and auth.json change ends in a sync, which may have changed the account the billing check reads
+    this._tokenBillingAnswered = false;
+    void this.refreshTokenBilling();
     if (this._platform.remote) return;
     if (preferRecorded) this._providerPreferRetry.reset();
     if (!preferUnapplied) return;
@@ -3329,6 +3360,7 @@ export class PiRuntime {
         hasKey,
         ...(keySaved !== undefined ? { keySaved } : {}),
         flatFee: flatFee.has(id),
+        ...(this._tokenBilledProviders.has(id) ? { tokenBilled: true } : {}),
         ...(stored?.type === 'oauth' && typeof stored.expires === 'number' ? { expires: stored.expires } : {}),
         ...(id === 'anthropic' && type === 'oauth' && claudeAllowance ? { allowance: true } : {}),
         ...(plan ? { availableModelIds: plan } : {}),
@@ -3459,7 +3491,7 @@ export class PiRuntime {
   }
 
   // pi reports a failed write only through drainErrors and drops every write while its last load failed
-  // (settings-manager.js:474-478), so this refuses first: no step may change, reload or delete on top of a dropped write.
+  // (settings-manager.js:487-491), so this refuses first: no step may change, reload or delete on top of a dropped write.
   private async _writeUserSettings(write: () => void): Promise<void> {
     if (this._userSettingsLoadError) {
       const file = this._userSettingsPath(this._userSettingsLoadError);
@@ -3739,6 +3771,76 @@ export class PiRuntime {
   }
 
   /**
+   * The providers billed by account (`BILLING_BY_ACCOUNT_PROVIDERS`) that bill the signed-in account by tokens, so its models
+   * bill dollars: this computer's last answer of `refreshTokenBilling`, and on a daemon's core, which holds no sign-in, the pinned
+   * (else acting) client's clientAuth `tokenBilled`.
+   */
+  tokenBilledProviders(): ReadonlySet<string> {
+    const remote = this._platform.remote;
+    if (!remote) return this._tokenBilledProviders;
+    const clientId = currentPin(remote).clientId;
+    const providers = clientId === undefined ? undefined : remote.clients.auth(clientId)?.providers;
+    return new Set(BILLING_BY_ACCOUNT_PROVIDERS.filter((provider) => providers?.[provider]?.tokenBilled === true));
+  }
+
+  /**
+   * Undefined when `tokenBilledProviders()` answers for the current sign-in, which is then asked again in the background; else
+   * the wait for that answer, each ask bounded by the check's fetch timeout. A run start awaits it before its budget check, and
+   * a cache-warming decision before it reads the answer. Always undefined on a daemon's core, which reads its clients' answers.
+   */
+  tokenBillingReady(): Promise<void> | undefined {
+    if (this._platform.remote || this._disposed) return undefined;
+    if (this._tokenBillingAnswered) {
+      void this.refreshTokenBilling();
+      return undefined;
+    }
+    if (this._tokenBillingAsk === 0) void this.refreshTokenBilling();
+    return this._untilTokenBillingAnswered();
+  }
+
+  private async _untilTokenBillingAnswered(): Promise<void> {
+    // a newer ask supersedes the one awaited, so the wait follows the latest
+    while (!this._tokenBillingAnswered && !this._disposed) await this._tokenBillingAsking;
+  }
+
+  /** Whether the signed-in account of `provider` bills by tokens, from the answer billing reads, once `tokenBillingReady` has it. */
+  async accountBilledByTokens(provider: string): Promise<boolean> {
+    const ready = this.tokenBillingReady();
+    if (ready) await ready;
+    return this.tokenBilledProviders().has(provider);
+  }
+
+  /**
+   * Asks again whether each provider billed by account bills this computer's sign-in by tokens (`accountBillingOf`, one request
+   * per account per hour), and on a changed answer republishes every account state: the sessions the runtime holds and clientAuth
+   * here, then the `onTokenBillingChange` listeners. Called at the end of every key sync and by `tokenBillingReady`.
+   */
+  refreshTokenBilling(): Promise<void> {
+    if (this._platform.remote || this._disposed) return Promise.resolve();
+    const asking = this._askTokenBilling(++this._tokenBillingAsk);
+    this._tokenBillingAsking = asking;
+    return asking;
+  }
+
+  private async _askTokenBilling(ask: number): Promise<void> {
+    const billedByTokens = accountBillingOf(this._agentDir);
+    const answers = await Promise.all(BILLING_BY_ACCOUNT_PROVIDERS.map(async (provider) => ((await billedByTokens(provider)) ? [provider] : [])));
+    if (this._disposed || ask !== this._tokenBillingAsk) return;
+    this._tokenBillingAnswered = true;
+    const next = new Set<string>(answers.flat());
+    if (next.size === this._tokenBilledProviders.size && [...next].every((provider) => this._tokenBilledProviders.has(provider))) return;
+    this._tokenBilledProviders = next;
+    this._publishAccountStateToSessions();
+    for (const listener of [...tokenBillingListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        log('[PiRuntime] token billing listener failed: %O', err);
+      }
+    }
+  }
+
+  /**
    * Where the credential pi sends `provider` comes from when Damocles did not apply it, or null. pi reports Damocles'
    * runtime key ahead of any other, and a models.json key naming an environment variable as `environment` (model-runtime.js:441-450).
    * A stored sign-in is no key, and pi resolves it before an environment or models.json key, so it reads as none.
@@ -3755,7 +3857,7 @@ export class PiRuntime {
    * whether its credential bills dollars, and the level it thinks at (unclamped until pi-ai has loaded).
    * `null` when no sub-call model is configured.
    */
-  describeSubCallModel(): { provider: string; id: string; inputPerMTok: number; outputPerMTok: number; dollarBilled: boolean; effort: ModelThinkingLevel } | null {
+  describeSubCallModel(): ({ provider: string; id: string; inputPerMTok: number; outputPerMTok: number; effort: ModelThinkingLevel } & CostBilling) | null {
     const choice = this.subCallModelFor('memory-audit');
     if (!choice) return null;
     const { model } = choice;
@@ -3763,15 +3865,16 @@ export class PiRuntime {
     const clamp = loadedPiAi()?.clampThinkingLevel;
     const effort = clamp ? clamp(model, level) : model.reasoning ? level : 'off';
     // The API key and ChatGPT share `openai`, so the provider alone does not name the credential; the rule does.
-    const dollarBilled = piModelDollarBilled(model, {
+    const billing = piModelBilling(model, {
       modelInfo: (value) => this.modelInfoFor(value),
       claudeAuthMode: this.getClaudeAuthStatus().mode,
       openai: this.getOpenAIAuthStatus(),
       preferApiKey: this.preferOpenAIApiKey(),
       registry: this.modelLookup ?? undefined,
       flatFeeKeyProviders: this.flatFeeKeyProviders(),
+      tokenBilledProviders: this.tokenBilledProviders(),
     });
-    return { provider: model.provider, id: model.id, inputPerMTok: model.cost.input, outputPerMTok: model.cost.output, dollarBilled, effort };
+    return { provider: model.provider, id: model.id, inputPerMTok: model.cost.input, outputPerMTok: model.cost.output, ...billing, effort };
   }
 
   /**
@@ -3871,33 +3974,38 @@ export class PiRuntime {
     return Object.fromEntries(CLASSIFIER_PROVIDERS.map((provider) => [provider, this._classifierCredential(provider, openai)])) as Record<ClassifierProvider, ClassifierCredential>;
   }
 
+  /** The classifier models pi's catalog lists for each classifier provider, Radius's as its gateway last reported; none before the model runtime exists. */
+  classifierModels(): ClassifierModelInfo[] {
+    const registry = this._modelRuntime;
+    return registry ? classifierModelsOf((provider) => registry.getModelsOfType('classifier', provider)) : [];
+  }
+
   /**
    * The Memory judge, through `damocles.memory.judge*` (user settings only). Automatic is the first classifier whose
    * credential serves it, whose breaker `isOpen` does not report and whose model is in the catalog, else Automatic's small model. A chosen classifier
    * or model that cannot run gives `none`, never another judge. Models need a folder runtime, as the Background model does.
    */
-  private _resolveMemoryJudge(isOpen: (provider: ClassifierProvider) => boolean, openai: OpenAIAuthInputs): MemoryJudgeResolution {
+  private _resolveMemoryJudge(isOpen: (ref: ClassifierModelRef) => boolean, openai: OpenAIAuthInputs): MemoryJudgeResolution {
     const registry = this._modelRuntime;
     const settings = this._platform.settings;
-    const choice = migrateLegacyModelValue(settings.get<string>(MEMORY_JUDGE_SETTING, ''));
+    const choice = memoryJudgeChoiceOf(settings.get<string>(MEMORY_JUDGE_SETTING, ''));
     if (!isKnownMemoryJudgeChoice(choice, this._userModelInfos)) return { kind: 'none', forced: { choice, reason: 'unrecognized' } };
     const models = this._folders.size > 0 ? this.modelLookup : null;
     const classifierOf = (ref: ClassifierModelRef) => registry?.getModelOfType('classifier', ref.provider, ref.id);
     if (choice === '') {
       const automatic = models ? resolveAutomaticModel(models, openai.status, openai.preferApiKey) : null;
       const ref = pickClassifierModel(
-        (candidate) => this._classifierCredential(candidate.provider, openai) === 'ok' && !isOpen(candidate.provider) && classifierOf(candidate) !== undefined,
+        (candidate) => this._classifierCredential(candidate.provider, openai) === 'ok' && !isOpen(candidate) && classifierOf(candidate) !== undefined,
       );
       const model = ref ? classifierOf(ref) : undefined;
       if (ref && model) return { kind: 'classifier', ref, model, fallback: automatic };
       return automatic ? { kind: 'model', ...automatic } : { kind: 'none' };
     }
-    const forcedProvider = forcedClassifierOf(choice);
-    if (forcedProvider) {
-      const credential = this._classifierCredential(forcedProvider, openai);
+    const ref = forcedClassifierOf(choice);
+    if (ref) {
+      const credential = this._classifierCredential(ref.provider, openai);
       if (credential !== 'ok') return { kind: 'none', forced: { choice, reason: credential } };
-      if (isOpen(forcedProvider)) return { kind: 'none', forced: { choice, reason: 'rejected' } };
-      const ref = classifierModelOf(forcedProvider);
+      if (isOpen(ref)) return { kind: 'none', forced: { choice, reason: 'rejected' } };
       const model = classifierOf(ref);
       return model ? { kind: 'classifier', ref, model, fallback: null } : { kind: 'none', forced: { choice, reason: 'not-in-catalog' } };
     }
@@ -3908,7 +4016,7 @@ export class PiRuntime {
 
   /** The Memory judge the next merge or rerank runs on; a breaker past its cooldown admits its probe. */
   resolveMemoryJudge(): MemoryJudgeResolution {
-    return this._resolveMemoryJudge((provider) => !this._classifierBreakers.admits(provider), this._openaiAuthInputs());
+    return this._resolveMemoryJudge((ref) => !this._classifierBreakers.admits(ref), this._openaiAuthInputs());
   }
 
   /** Whether the memory judges may send their next request to a classifier. */
@@ -3923,11 +4031,11 @@ export class PiRuntime {
    */
   describeMemoryJudge(): MemoryJudge {
     const openai = this._openaiAuthInputs();
-    const judge = this._resolveMemoryJudge((provider) => !this._classifierBreakers.admits(provider), openai);
+    const judge = this._resolveMemoryJudge((ref) => !this._classifierBreakers.admits(ref), openai);
     const judgedBy = judge.kind === 'classifier' ? judge.ref.provider : undefined;
     const rejected = CLASSIFIER_PROVIDERS.flatMap((provider) => {
       if (provider === judgedBy || this._classifierCredential(provider, openai) !== 'ok') return [];
-      const reason = this._classifierBreakers.rejection(provider);
+      const reason = this._classifierBreakers.providerRejection(provider);
       return reason ? [{ via: provider, reason }] : [];
     });
     if (judge.kind === 'classifier') return memoryJudgeOf(judge.ref, null, rejected);
@@ -3962,7 +4070,7 @@ export class PiRuntime {
     const picked = this.resolveMemoryJudge();
     if (!modelRuntime || picked.kind !== 'classifier') return null;
     // Claimed in the same tick as the pick, so a breaker past its cooldown hands out exactly one probe.
-    const ticket = this._classifierBreakers.claim(picked.ref.provider);
+    const ticket = this._classifierBreakers.claim(picked.ref);
     let outcome: ClassifierOutcome = { kind: 'failed' };
     try {
       const deadline = AbortSignal.timeout(req.timeoutMs);
@@ -3989,11 +4097,11 @@ export class PiRuntime {
       log('[PiRuntime] runClassification failed: %s', describeAuthError(err));
       return null;
     } finally {
-      const before = this._classifierBreakers.rejection(ticket.provider);
+      const before = this._classifierBreakers.rejection(picked.ref);
       this._classifierBreakers.settle(ticket, outcome);
-      const after = this._classifierBreakers.rejection(ticket.provider);
+      const after = this._classifierBreakers.rejection(picked.ref);
       if (after !== undefined && after !== before) {
-        log('[PiRuntime] memory judges skip %s (%s) until its key changes or a probe in %d min succeeds', ticket.provider, after, CLASSIFIER_PROBE_AFTER_MS / 60_000);
+        log('[PiRuntime] memory judges skip %s/%s (%s) until its key changes or a probe in %d min succeeds', picked.ref.provider, picked.ref.id, after, CLASSIFIER_PROBE_AFTER_MS / 60_000);
       }
     }
   }
@@ -4025,7 +4133,7 @@ export class PiRuntime {
       }
       await folder.dispose();
     }
-    // pi waits for credential writes only in AgentSessionRuntime.dispose (agent-session-runtime.js:317); this model runtime
+    // pi waits for credential writes only in AgentSessionRuntime.dispose (agent-session-runtime.js:337); this model runtime
     // also serves sub-calls with no session open, and a refresh one started has spent its single-use refresh token.
     await this._modelRuntime?.settleCredentialWrites();
     if (this._userMcp) {

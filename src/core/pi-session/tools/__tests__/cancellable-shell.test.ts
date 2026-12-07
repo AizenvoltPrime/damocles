@@ -141,6 +141,34 @@ describe('withPerCallCancel: user cancel', () => {
     expect(onUpdate).toHaveBeenCalledWith({ content: [{ type: 'text', text: 'line 1\nline 2' }], details: { truncation: { truncated: true }, fullOutputPath: '/tmp/full.log' } });
   });
 
+  // pi 1.6.1 puts `fullOutputError` where `fullOutputPath` would be when its temp file could not be written.
+  it('keeps the partial\'s full-output error on a cancelled result, as it keeps the full-output path', async () => {
+    const { store, registry } = boundStore();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const definition: ToolDefinition = {
+      name: 'bash',
+      label: 'Bash',
+      description: 'a shell whose full output could not be saved',
+      parameters: shellSchema,
+      async execute(_toolCallId, _params, signal, onUpdate) {
+        onUpdate?.({ content: [{ type: 'text', text: 'tail' }], details: { truncation: { truncated: true }, fullOutputError: 'ENOSPC: no space left on device' } });
+        markStarted();
+        await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
+        throw new Error('tail\n\nCommand aborted');
+      },
+    };
+    const pending = withPerCallCancel(definition, registry).execute('call-e', { command: 'yes' }, new AbortController().signal, vi.fn(), ctx);
+    await started;
+    expect(store.cancel('call-e')).toBe(true);
+
+    expect((await pending).details).toEqual({
+      truncation: { truncated: true },
+      fullOutputError: 'ENOSPC: no space left on device',
+      [CANCELLED_TOOL_DETAIL_KEY]: true,
+    });
+  });
+
   it('composes the trailer with no follow-up promise when the user sent no note', async () => {
     vi.useFakeTimers();
     const { store, registry } = boundStore();

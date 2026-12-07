@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import type { PortsView } from '../../src/desktop/preload/ports-channels';
@@ -28,6 +30,7 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const LOCAL_MODEL = { id: 'local-model', name: 'Model Here' };
 const HOST_MODEL = { id: 'host-model', name: 'Model On Host' };
 const GOOGLE_MODEL = { id: 'gemini-local', name: 'Gemini Here' };
+const TUNED_GOOGLE_MODEL = { id: 'tunedModels/gemini-local', name: 'Gemini Tuned Here' };
 const HOST_STUB = fs.readFileSync(path.join(import.meta.dirname, 'support', 'target-model-stub.cjs'), 'utf8');
 
 type Location = { kind: 'thisComputer' } | { kind: 'host'; hostId: string };
@@ -139,6 +142,39 @@ const hostKeys = async (fixture: Pick<SshdFixture, 'sh'>, prompt: string): Promi
 
 const listening = async (shell: Page, hostId: string): Promise<number[]> =>
   ((await shell.evaluate((id) => window.damoclesShell!.ports.get(id), hostId)) as PortsView | null)?.rows.map((row) => row.remotePort).sort((a, b) => a - b) ?? [];
+
+interface GoogleRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly googKey: string | undefined;
+  readonly authorization: string | undefined;
+  readonly prompt: string;
+}
+
+/** A fake Google AI Studio on this computer's loopback: each POST streams `Echo: <last user text>` as one SSE event. */
+async function startGoogleStub(requireKey: string): Promise<{ baseUrl: string; requests: GoogleRequest[]; close: () => Promise<void> }> {
+  const requests: GoogleRequest[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => (body += chunk));
+    req.on('end', () => {
+      const contents = (JSON.parse(body || '{}') as { contents?: Array<{ role: string; parts?: Array<{ text?: string }> }> }).contents ?? [];
+      const prompt = contents.filter((content) => content.role === 'user').at(-1)?.parts?.map((part) => part.text ?? '').join('') ?? '';
+      const header = (name: string): string | undefined => (typeof req.headers[name] === 'string' ? req.headers[name] : undefined);
+      requests.push({ url: req.url ?? '', method: req.method ?? '', googKey: header('x-goog-api-key'), authorization: header('authorization'), prompt });
+      if (header('x-goog-api-key') !== requireKey) {
+        res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":{"code":401,"message":"API key not valid","status":"UNAUTHENTICATED"}}');
+        return;
+      }
+      const event = { candidates: [{ content: { parts: [{ text: `Echo: ${prompt}` }], role: 'model' }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } };
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify(event)}\n\n`);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { baseUrl: `http://127.0.0.1:${port}/v1beta`, requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
 
 function heldReply(chunks: [string, string]): { reply: StubReply; release: () => void; sent: Promise<void> } {
   let release!: () => void;
@@ -290,7 +326,51 @@ test('a model on the host that waits two minutes before its first byte still ans
   }
 });
 
-test('with this computer gone under Keep running, a host chat on its model ends with the device-offline reason, and a Google API model that would need a route shows route-unsupported-api', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+test('a chat on the host streams a reply from this computer\'s Google AI Studio model with this computer\'s key, and the host may ask nothing but that model\'s stream', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(900_000);
+  const fixture = await sshd('prod-1');
+  const google = await startGoogleStub(LOCAL_KEY);
+  try {
+    writeLocalModels(home, {
+      'gemini-here': { name: 'Gemini here', baseUrl: google.baseUrl, apiKey: LOCAL_KEY, model: GOOGLE_MODEL, location: { kind: 'thisComputer' }, api: 'google-generative-ai' },
+    });
+    const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+    const { hostId, key } = await connect(app, 'prod-1');
+    const tab = await newRemoteChat(app, key);
+    await pickModel(tab, GOOGLE_MODEL.name, 'Runs on this computer. This chat reaches it through this computer.');
+    await sendAndAwait(tab, 'Host chat to the Google model');
+
+    // every request is the model's one stream, with this computer's key in x-goog-api-key and no other credential
+    const asked = google.requests.filter((request) => request.prompt.includes('Host chat to the Google model'));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const request of google.requests) {
+      expect(request).toMatchObject({ method: 'POST', url: `/v1beta/models/${GOOGLE_MODEL.id}:streamGenerateContent?alt=sse`, googKey: LOCAL_KEY, authorization: undefined });
+    }
+
+    // what the host's engine could ask with this computer's key: nothing but that model's stream
+    const count = google.requests.length;
+    for (const suffix of [
+      '/models/gemini-other:streamGenerateContent?alt=sse',
+      `/models/${GOOGLE_MODEL.id}:generateContent`,
+      `/models/${GOOGLE_MODEL.id}:countTokens`,
+      `/models/${GOOGLE_MODEL.id}:streamGenerateContent?alt=sse&x=1`,
+      `/models/${GOOGLE_MODEL.id}:streamGenerateContent?alt=sse&key=k`,
+      `/models/${GOOGLE_MODEL.id}%2F..%2Fx:streamGenerateContent?alt=sse`,
+      `/models/gemini%2Elocal:streamGenerateContent?alt=sse`,
+      `/models/${GOOGLE_MODEL.id}%25:streamGenerateContent?alt=sse`,
+      '/models',
+    ]) {
+      expect(await endpointOpenAsHost(app, hostId, 'gemini-here', suffix), suffix).toBe('outside-base');
+    }
+    expect(google.requests).toHaveLength(count);
+    expect(await hostFilesHolding(fixture, LOCAL_KEY)).toEqual([]);
+    await shutdownHostDaemon(app, hostId, fixture);
+  } finally {
+    await google.close();
+  }
+});
+
+test('with this computer gone under Keep running, a host chat on its model ends with the device-offline reason, and a Google model whose id the route cannot confine shows route-unroutable-model-id', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
   const local = await startOpenAIStub({ models: [LOCAL_MODEL], requireKey: LOCAL_KEY });
@@ -298,17 +378,18 @@ test('with this computer gone under Keep running, a host chat on its model ends 
   try {
     writeLocalModels(home, {
       'here-box': { name: 'Here box', baseUrl: local.baseUrl, apiKey: LOCAL_KEY, model: LOCAL_MODEL, location: { kind: 'thisComputer' } },
-      'gemini-here': { name: 'Gemini here', baseUrl: 'http://127.0.0.1:9/v1beta', apiKey: LOCAL_KEY, model: GOOGLE_MODEL, location: { kind: 'thisComputer' }, api: 'google-generative-ai' },
+      'gemini-tuned': { name: 'Gemini tuned', baseUrl: 'http://127.0.0.1:9/v1beta', apiKey: LOCAL_KEY, model: TUNED_GOOGLE_MODEL, location: { kind: 'thisComputer' }, api: 'google-generative-ai' },
     });
     const env = { env: remoteEnv(ssh, mirror) };
     const first = await launch(env);
     const { hostId, key } = await connect(first.app, 'prod-1');
     const tab = await newRemoteChat(first.app, key);
 
+    // the SDK sends a `tunedModels/…` id as a resource name of its own, outside the `/models/<id>` path a route confines
     const menu = await openPicker(tab);
-    const google = option(menu, GOOGLE_MODEL.name);
-    await expect(google).toHaveAttribute('data-unavailable', 'route-unsupported-api', { timeout: 30_000 });
-    await expect(google.getByTestId('composer-model-reason')).toContainText("Google Generative AI models can't be reached through another machine");
+    const google = option(menu, TUNED_GOOGLE_MODEL.name);
+    await expect(google).toHaveAttribute('data-unavailable', 'route-unroutable-model-id', { timeout: 30_000 });
+    await expect(google.getByTestId('composer-model-reason')).toContainText(`Model id ${TUNED_GOOGLE_MODEL.id} can't be reached through another machine`);
     await tab.keyboard.press('Escape');
     await expect(menu).toBeHidden();
 

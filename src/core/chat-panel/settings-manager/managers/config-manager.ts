@@ -3,7 +3,7 @@ import type { SettingsFolder, SettingsStore } from "../../../../platform/setting
 import type { ChatSession } from "../../../chat-session";
 import type { PermissionHandler } from "../../../permission-handler";
 import type { PanelHost } from "../../../../platform/window-service";
-import type { ExtensionSettings, PermissionMode, AutoCompactConfig, CacheWarmingMode, EffortLevel, TeamRoleSettings } from "../../../../shared/types/settings";
+import { isNoticeKind, type ExtensionSettings, type PermissionMode, type AutoCompactConfig, type CacheWarmingMode, type EffortLevel, type NoticeKind, type TeamRoleSettings } from "../../../../shared/types/settings";
 import type { PostMessageFn } from "../types";
 import { updateConfigAtEffectiveScope, assertEffortSupported, assertKnownModel, assertRoleEffortSupported, coerceRoleEffortForModel, type SettingWrite } from "../utils";
 import { PiRuntime } from "../../../pi-session/pi-runtime";
@@ -30,11 +30,11 @@ import {
 } from "../../../../shared/types/constants";
 import type { TeamRole } from "../../../pi-session/team-model-resolution";
 import { BACKGROUND_EFFORT_SETTING, BACKGROUND_MODEL_SETTING } from "../../../pi-session/subcall-model";
-import { MEMORY_INJECT_RERANK_SETTING, MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING, injectRerankBlocking, isKnownMemoryJudgeChoice } from "../../../../shared/memory-judge";
+import { MEMORY_INJECT_RERANK_SETTING, MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING, injectRerankBlocking, isKnownMemoryJudgeChoice, memoryJudgeChoiceOf } from "../../../../shared/memory-judge";
 import { readExploreSetting } from "../../../pi-session/subagents/cheap-model";
 import type { SettingSource } from "../../../../shared/types/messages";
 import { readContributedConfiguration } from "../../../config/read-contributed-configuration";
-import { CHAT_SETTING_KEYS } from "../../../config/chat-settings";
+import { CHAT_SETTING_KEYS, inspectSetting, readNoticeSettings } from "../../../config/chat-settings";
 import { MODEL_PICKER_SETTING, isModelVendor } from "../../../../shared/model-vendor";
 import { l } from "../../../l10n";
 import { LocalizedError } from "../../../../shared/localized-text";
@@ -125,7 +125,7 @@ export class ConfigManager {
     // Application scope: read with no folder, since a project file never applies.
     const backgroundModel = migrateLegacyModelValue(config.get<string>(BACKGROUND_MODEL_SETTING, ""));
     const background = { model: backgroundModel, effort: supportedRoleEffort(backgroundModel, config.get<string>(BACKGROUND_EFFORT_SETTING, ""), PiRuntime.modelInfo(backgroundModel)) };
-    const judgeChoice = migrateLegacyModelValue(config.get<string>(MEMORY_JUDGE_SETTING, ""));
+    const judgeChoice = memoryJudgeChoiceOf(config.get<string>(MEMORY_JUDGE_SETTING, ""));
     const judge = { choice: judgeChoice, effort: supportedRoleEffort(judgeChoice, config.get<string>(MEMORY_JUDGE_EFFORT_SETTING, ""), PiRuntime.modelInfo(judgeChoice)) };
 
     const settings: ExtensionSettings = {
@@ -135,8 +135,7 @@ export class ConfigManager {
       defaultPermissionMode: config.get<PermissionMode>("damocles.permissionMode", "default", folder),
       autoCompact: config.get<AutoCompactConfig>("damocles.autoCompact", defaultAutoCompact, folder),
       subagentsMaxConcurrent: clampSubagentConcurrency(config.get<unknown>("damocles.subagents.maxConcurrent", DEFAULT_SUBAGENT_CONCURRENCY, folder)),
-      showCacheMissNotices: config.get<boolean>("damocles.showCacheMissNotices", false, folder),
-      showThinkingDroppedNotices: config.get<boolean>("damocles.showThinkingDroppedNotices", true, folder),
+      notices: readNoticeSettings(config, folder),
       assetSourcePrecedence: parseAssetSourcePrecedence(config.get<string>("damocles.assetSourcePrecedence", "claude")),
       memoryAutoExtract: config.get<boolean>("damocles.memory.autoExtract.enabled", true),
       memoryProfile: config.get<boolean>("damocles.memory.profile.enabled", true),
@@ -169,7 +168,7 @@ export class ConfigManager {
     const sources: Record<string, SettingSource> = {};
     for (const key of readContributedConfiguration(this.platform.paths.resourceRoot).keys) {
       const keyFolder = CHAT_SETTING_KEYS.has(key) ? folder : undefined;
-      const inspection = config.inspect(key, keyFolder);
+      const inspection = inspectSetting(config, key, keyFolder);
       const scope = "localValue" in inspection ? "local" : "projectValue" in inspection ? "project" : undefined;
       if (scope === undefined) continue;
       const path = config.scopeFile(scope, keyFolder);
@@ -275,7 +274,7 @@ export class ConfigManager {
   }
 
   async handleSetMemoryJudgeEffort(effort: EffortLevel | null): Promise<SettingWrite> {
-    const choice = migrateLegacyModelValue(this.platform.settings.get<string>(MEMORY_JUDGE_SETTING, ""));
+    const choice = memoryJudgeChoiceOf(this.platform.settings.get<string>(MEMORY_JUDGE_SETTING, ""));
     if (effort !== null && PiRuntime.modelInfo(choice) === undefined) {
       throw new LocalizedError(l("Only a model chosen as the memory judge takes an effort. Choose a model to set one."));
     }
@@ -303,14 +302,10 @@ export class ConfigManager {
     return updateConfigAtEffectiveScope(this.platform, "damocles.subagents.maxConcurrent", count, this.workspaceScope(folder));
   }
 
-  async handleSetShowCacheMissNotices(enabled: boolean, folder: SettingsFolder | undefined): Promise<SettingWrite> {
+  async handleSetNoticeEnabled(notice: NoticeKind, enabled: boolean, folder: SettingsFolder | undefined): Promise<SettingWrite> {
+    if (!isNoticeKind(notice)) throw new LocalizedError(l("There is no transcript notice named {0}", String(notice)));
     assertBoolean(enabled);
-    return updateConfigAtEffectiveScope(this.platform, "damocles.showCacheMissNotices", enabled, this.workspaceScope(folder));
-  }
-
-  async handleSetShowThinkingDroppedNotices(enabled: boolean, folder: SettingsFolder | undefined): Promise<SettingWrite> {
-    assertBoolean(enabled);
-    return updateConfigAtEffectiveScope(this.platform, "damocles.showThinkingDroppedNotices", enabled, this.workspaceScope(folder));
+    return updateConfigAtEffectiveScope(this.platform, `damocles.notices.${notice}`, enabled, this.workspaceScope(folder));
   }
 
   /** One sweep covers every project's checkpoints, so retention is user-level only (application scope). */

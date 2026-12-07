@@ -58,11 +58,12 @@ export function toolsDisabledWith(held: unknown, toolName: string, enabled: bool
 }
 
 /**
- * Why a group cannot run. Image: no model chosen, a model pi's image catalog does not have, or no OpenRouter credential.
+ * Why a group cannot run. Image: no model chosen, a model pi's image catalog does not have, or no credential for the
+ * model's provider (OpenRouter or Radius).
  * GitHub and GitLab: no account on the computer whose accounts the chat uses, or that computer's servers are not read yet.
  * Theme, in a chat on a remote host: the Damocles app the tools change is closed, or too old to be changed from there.
  */
-export type ToolGroupUnavailableReason = 'noModel' | 'unknownModel' | 'noOpenRouterKey' | 'noForgeAccount' | 'forgeServersUnread' | 'themeAppClosed' | 'themeAppOutdated';
+export type ToolGroupUnavailableReason = 'noModel' | 'unknownModel' | 'noOpenRouterKey' | 'noRadiusCredential' | 'noForgeAccount' | 'forgeServersUnread' | 'themeAppClosed' | 'themeAppOutdated';
 
 /** A tool's static identity: its active-set name, panel label, blurb, group, and whether it toggles. */
 export interface ToolCatalogEntry {

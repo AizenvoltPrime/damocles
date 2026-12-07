@@ -23,7 +23,7 @@ function ctx(toolUseID: string, controller = new AbortController()): CanUseToolC
 }
 
 describe('GenerateImage approval', () => {
-  it('default mode prompts with the path, the prompt and the billed model and no diff, registered as a pending prompt', async () => {
+  it('default mode prompts with the path, the prompt and the billed model (a bare stored id with its provider named) and no diff, registered as a pending prompt', async () => {
     const { handler, messages } = handlerWith();
     const pending = handler.canUseTool('GenerateImage', INPUT, ctx('g1'));
 
@@ -35,7 +35,7 @@ describe('GenerateImage approval', () => {
       toolInput: INPUT,
       filePath: 'assets/fox.png',
       prompt: 'a red fox in the snow',
-      imageModel: 'openai/gpt-image-1',
+      imageModel: 'openrouter/openai/gpt-image-1',
       owner: { kind: 'main' },
       parentToolUseId: null,
     });
@@ -58,7 +58,7 @@ describe('GenerateImage approval', () => {
     await handler.resolveApproval('g9', true);
     expect((await pending).behavior).toBe('allow');
 
-    expect(handler.takeApprovedImageModel('g9')).toBe('openai/gpt-image-1');
+    expect(handler.takeApprovedImageModel('g9')).toBe('openrouter/openai/gpt-image-1');
     expect(handler.takeApprovedImageModel('g9')).toBeUndefined();
   });
 

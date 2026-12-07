@@ -7,6 +7,7 @@ import AgentUsageStats from './AgentUsageStats.vue';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useSubagentStop } from '@/composables/useSubagentStop';
 import { useModelIdentity } from '@/composables/useModelIdentity';
+import { useCostLabel } from '@/composables/useCostLabel';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { subagentStatusChip, subagentStopReasonKey } from '@/composables/useTeamFormatting';
 import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
@@ -19,6 +20,7 @@ import { agentHookStatus } from '@/composables/useToolCardStatus';
 const { t } = useI18n();
 const { postMessage } = usePlatformBridge();
 const modelIdentity = useModelIdentity();
+const { providerOf } = useCostLabel();
 const backgroundTaskStore = useBackgroundTaskStore();
 const subagentStop = useSubagentStop();
 
@@ -246,6 +248,8 @@ function stop(): void {
         v-if="subagent.usage"
         :usage="subagent.usage"
         :dollar-billed="subagent.dollarBilled"
+        :estimated-charge="subagent.estimatedCharge"
+        :provider="providerOf(subagent.model)"
         variant="card"
         separator-class="hidden"
         cost-class="text-(--d-muted)"

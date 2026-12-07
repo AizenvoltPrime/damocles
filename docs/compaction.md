@@ -16,7 +16,7 @@ Automatic context compaction is optional (`damocles.autoCompact`; opt-in, disabl
 
 ## Compaction transparency
 
-The transcript says what a compaction did. A boundary card names the trigger (manual, threshold, or overflow) and, with `damocles.showCacheMissNotices` on, what the compaction itself billed. A compaction that aborted or failed leaves a card saying so and whether a retry is coming, instead of clearing its banner in silence.
+The transcript says what a compaction did. A boundary card names the trigger (manual, threshold, or overflow) and, with `damocles.notices.compactionCosts` on, what the compaction itself billed, live and after a reload. A compaction that aborted or failed leaves a card saying so and whether a retry is coming, instead of clearing its banner in silence.
 
 To recover the context a compaction summarized, see [Rewind to before compaction](checkpoints.md#rewind-to-before-compaction).
 
@@ -34,4 +34,6 @@ A warm request bills as a cache read of the full context plus one output token, 
 
 On a Claude subscription, warm requests count against the subscription's 5-hour usage window like any other request.
 
-Warming stops when the panel closes or the session's budget cap fires, because it bills against that same cap. The setting is application-scoped, so it lives in user settings and a repository cannot turn it on from `.vscode/settings.json`.
+Damocles warms only where the provider bills by tokens, in a chat and in the subagents, team members and `/btw` questions it starts. GitHub bills most Copilot plans in AI credits by tokens ([Usage-based billing for individuals](https://docs.github.com/en/copilot/concepts/billing/billing-for-individuals)), but a plan that kept premium requests counts each prompt as a request whatever its tokens ([Requests in GitHub Copilot](https://docs.github.com/en/copilot/concepts/billing/copilot-requests)), where a warm-up would spend a request and save nothing. So a Copilot chat is warmed only when GitHub reports `token_based_billing: true` for your account. Damocles reads that field from `copilot_internal/user` on your GitHub host with your Copilot sign-in, an undocumented endpoint that GitHub's own VS Code client reads, at startup, after a sign-in change and at most once an hour, or a minute after a failed request. Any other answer or a failed request (written to the log) means no warming. The same answer decides whether Copilot is dollar-billed ([authentication.md](authentication.md), GitHub Copilot), so a chat on a remote host follows the answer of the device whose sign-in it runs on, and is warmed when that device's account is billed by tokens.
+
+Warming stops when the panel closes or the chat's budget cap fires, in the chat and in the subagents, team members and `/btw` questions it started, because it bills against that same cap. The setting is application-scoped, so it lives in user settings and a repository cannot turn it on from `.vscode/settings.json`.

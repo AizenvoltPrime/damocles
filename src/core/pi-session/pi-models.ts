@@ -446,8 +446,8 @@ export function providerDisplayName(info?: ModelInfo): string {
 
 /**
  * Whether an effort badge applies to a session's pi model: a reasoning model, unless its catalog entry offers no effort
- * or pi's own compat says it takes none (GitHub Copilot's Gemini and Kimi K3 models reason, but pi sends them no level,
- * so a badge would name one they never ran at). No model, no badge.
+ * or pi's own compat says it takes none (`supportsReasoningEffort: false`: pi sends such a model no level, so a badge
+ * would name one it never ran at). No model, no badge.
  */
 export function effortBadgeApplies(model: Pick<Model<Api>, 'provider' | 'id' | 'reasoning' | 'compat'> | undefined): boolean {
   if (model?.reasoning !== true || defaultInfoForPiModel(model)?.supportsEffort === false) return false;
@@ -466,7 +466,7 @@ export function withoutServerSideFallback<M extends Model<Api>>(model: M): M {
 
 /**
  * Sends every request of `runtime` without the model's server-side fallback list, which pi-ai turns into Anthropic's
- * `fallbacks` (anthropic-messages.js:1214-1217): a request the provider's classifiers refuse ends as a refusal, never as
+ * `fallbacks` (anthropic-messages.js:1124-1127): a request the provider's classifiers refuse ends as a refusal, never as
  * another model's answer. Sessions, the cache warmer, compaction and sub-calls all request through these two methods,
  * and `complete` and `completeSimple` call them.
  */
@@ -499,8 +499,9 @@ export function notInPlanClause(model: Model<Api>): string {
  * opposed to a flat subscription with no per-call dollar cost. piProvider models (StepFun, DeepSeek,
  * MiniMax, xAI, Kimi Code, Meta, GitHub Copilot) report their provider id as `apiKeySource`, not a first-party label, so they're
  * classified from the catalog: metered unless `flatFee` (StepFun, Kimi Code, GitHub Copilot). The provider comes first and is not read
- * here: `account-billing.ts` `dollarBilled` answers false for a provider that bills flat with every credential, whose
- * extra models carry no `flatFee`, and for one in `flatFeeKeyProviders` (a MiniMax Token Plan key). First-party models
+ * here: `account-billing.ts` `dollarBilled` answers true for one in `tokenBilledProviders` (a GitHub Copilot account GitHub
+ * bills by tokens), and false for a provider that bills flat with every credential, whose extra models carry no `flatFee`,
+ * and for one in `flatFeeKeyProviders` (a MiniMax Token Plan key). First-party models
  * fall back to the credential label.
  */
 export function isDollarBilled(info: ModelInfo | undefined, apiKeySource: string): boolean {

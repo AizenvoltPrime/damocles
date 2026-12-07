@@ -1,5 +1,5 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
-index 5c7609a..6c6a8a9 100644
+index ea7625e..3b8d9d9 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
 @@ -185,7 +185,12 @@ export interface PromptOptions {
@@ -16,7 +16,7 @@ index 5c7609a..6c6a8a9 100644
      preflightResult?: (disposition: PromptDisposition) => void;
  }
  /** Options for model/thinking mutations. */
-@@ -544,7 +549,8 @@ export declare class AgentSession {
+@@ -559,14 +564,15 @@ export declare class AgentSession {
       * Start a run from a user or custom message. The session counts as busy from here on, so
       * messages sent while before_agent_start handlers run are queued into this run instead of
       * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
@@ -26,7 +26,16 @@ index 5c7609a..6c6a8a9 100644
       */
      private _startRun;
      /**
-@@ -568,6 +574,11 @@ export declare class AgentSession {
+      * Prepare a run and return its starting messages: compact first when needed, emit
+      * before_agent_start, apply the run's prompt options and tool loadout, and build the starting
+-     * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+-     * system patch first when the prompt changed.
++     * message followed by pending nextTurn messages and handler messages, with a system patch first
++     * when the prompt changed. The nextTurn messages stay pending; nextTurnCount is how many it took.
+      */
+     private _prepareRun;
+     private _handlePostAgentRun;
+@@ -584,6 +590,11 @@ export declare class AgentSession {
       * @throws Error if no model selected or no API key available (when not streaming)
       */
      prompt(text: string, options?: PromptOptions): Promise<void>;
@@ -36,20 +45,20 @@ index 5c7609a..6c6a8a9 100644
 +     */
 +    private _promptDeferred;
      /**
-      * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-      * Returns the run trigger, or undefined when the prompt was handled or queued.
+      * Run input hooks and expand skills and templates.
+      * Returns the expanded prompt, or undefined when an input handler handled it.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-index 0aa9e8a..2693bbd 100644
+index 0d618ad..bd6e304 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-@@ -750,8 +750,21 @@ export class AgentSession {
+@@ -767,8 +767,21 @@ export class AgentSession {
          const deferred = this._deferredSettledActions.splice(0);
          if (deferred.length > 0) {
              try {
 -                for (const action of deferred)
 -                    await action();
-+                // A deferred action's caller already returned, so its error is reported here and must not
-+                // reject the settling run's caller or stop the actions after it.
++                // A deferred action's caller already returned, so its error must not reject the settling
++                // run's caller or stop the actions after it.
 +                for (const action of deferred) {
 +                    try {
 +                        await action();
@@ -66,7 +75,7 @@ index 0aa9e8a..2693bbd 100644
              }
              finally {
                  this._resolveIdleWaitIfIdle();
-@@ -1482,27 +1495,33 @@ export class AgentSession {
+@@ -1504,27 +1517,32 @@ export class AgentSession {
       * Start a run from a user or custom message. The session counts as busy from here on, so
       * messages sent while before_agent_start handlers run are queued into this run instead of
       * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
@@ -77,21 +86,20 @@ index 0aa9e8a..2693bbd 100644
      async _startRun(trigger, onStarted) {
          this._isAgentRunActive = true;
          this._agentRunAbortRequested = false;
--        let messages;
-+        let prepared;
+         let messages;
          try {
 -            messages = await this._prepareRun(trigger);
-+            prepared = await this._prepareRun(trigger);
++            const prepared = await this._prepareRun(trigger);
++            messages = prepared.messages;
 +            // Messages held while the run was starting go before its starting messages, as they would
 +            // have while idle. No run exists yet, so they cannot split a tool call from its result.
 +            this._flushPendingBashMessages();
 +            this._flushPendingCustomMessages();
 +            onStarted?.();
++            // Consumed only once the run starts, so a refused start leaves them for the next run.
++            this._pendingNextTurnMessages.splice(0, prepared.nextTurnCount);
          }
          catch (error) {
-+            // No run started: its nextTurn messages wait for the next run, and its prompt options are dropped.
-+            if (prepared)
-+                this._pendingNextTurnMessages.unshift(...prepared.nextTurnMessages);
 +            this._runSystemPromptOptions = undefined;
              this._isAgentRunActive = false;
              this._flushPendingBashMessages();
@@ -104,30 +112,40 @@ index 0aa9e8a..2693bbd 100644
 -        this._flushPendingBashMessages();
 -        this._flushPendingCustomMessages();
 -        onStarted?.();
-+        const { messages } = prepared;
          // Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
          this._failedResponse = undefined;
          this._recordSelection();
-@@ -1573,7 +1592,8 @@ export class AgentSession {
+@@ -1560,8 +1578,8 @@ export class AgentSession {
+     /**
+      * Prepare a run and return its starting messages: compact first when needed, emit
+      * before_agent_start, apply the run's prompt options and tool loadout, and build the starting
+-     * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+-     * system patch first when the prompt changed.
++     * message followed by pending nextTurn messages and handler messages, with a system patch first
++     * when the prompt changed. The nextTurn messages stay pending; nextTurnCount is how many it took.
+      */
+     async _prepareRun(trigger) {
+         // Check if we need to compact before sending (catches aborted responses).
+@@ -1595,8 +1613,8 @@ export class AgentSession {
              });
          }
          // Inject any pending "nextTurn" messages as context alongside the starting message
--        messages.push(...this._pendingNextTurnMessages);
-+        const nextTurnMessages = this._pendingNextTurnMessages;
-+        messages.push(...nextTurnMessages);
-         this._pendingNextTurnMessages = [];
++        const nextTurnCount = this._pendingNextTurnMessages.length;
+         messages.push(...this._pendingNextTurnMessages);
+-        this._pendingNextTurnMessages = [];
          for (const msg of result.messages) {
              messages.push({
-@@ -1590,7 +1610,7 @@ export class AgentSession {
+                 role: "custom",
+@@ -1612,7 +1630,7 @@ export class AgentSession {
          this._runSystemPromptOptions = result.systemPromptOptions;
          if (updateMessage)
              messages.unshift(updateMessage);
 -        return messages;
-+        return { messages, nextTurnMessages };
++        return { messages, nextTurnCount };
      }
      async _handlePostAgentRun() {
          const message = this._lastAssistantMessage;
-@@ -1694,7 +1714,7 @@ export class AgentSession {
+@@ -1717,7 +1735,7 @@ export class AgentSession {
       */
      async prompt(text, options) {
          if (this._isEmittingAgentSettled) {
@@ -136,9 +154,9 @@ index 0aa9e8a..2693bbd 100644
              return;
          }
          const expandPromptTemplates = options?.expandPromptTemplates ?? true;
-@@ -1732,6 +1752,34 @@ export class AgentSession {
+@@ -1763,6 +1781,34 @@ export class AgentSession {
          }
-         await this._startRun(trigger, () => preflightResult?.("started"));
+         await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () => preflightResult?.("started"));
      }
 +    /**
 +     * Run a prompt that was deferred past agent_settled. A throw from its own preflightResult, such as a
@@ -169,5 +187,5 @@ index 0aa9e8a..2693bbd 100644
 +        }
 +    }
      /**
-      * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-      * Returns the run trigger, or undefined when the prompt was handled or queued.
+      * Run input hooks and expand skills and templates.
+      * Returns the expanded prompt, or undefined when an input handler handled it.

@@ -5,8 +5,9 @@ import * as ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findBash,
-  findOnAbsolutePath,
   findPwsh,
+  GIT_BASH_UNKNOWN,
+  GIT_VAR_RETRY_MS,
   isFileOrAppAlias,
   openSshToolBeside,
   posixTool,
@@ -19,9 +20,17 @@ import {
   windowsSystemTool,
   type SshVersionReader,
 } from '../system-tools';
-import { windowsSystemDirectory } from '../executable-path';
+import { findOnAbsolutePath, windowsSystemDirectory } from '../executable-path';
+import { runProcess } from '../process-launcher';
+
+// Passthrough, so each process start stays countable.
+vi.mock('../process-launcher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../process-launcher')>();
+  return { ...actual, runProcess: vi.fn(actual.runProcess) };
+});
 
 const SRC = path.join(__dirname, '..', '..');
+const INSTALLED_GIT_CMD = path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'cmd');
 const GIT_FOR_WINDOWS_SSH = path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'ssh.exe');
 
 let root: string;
@@ -172,6 +181,46 @@ describe.runIf(process.platform === 'win32')('findBash', () => {
     expect(await findBash({ ProgramFiles: native, 'ProgramFiles(x86)': x86, PATH: onPath })).toBe(x86Bash);
     const nativeBash = gitBash(native);
     expect(await findBash({ ProgramFiles: native, 'ProgramFiles(x86)': x86, PATH: onPath })).toBe(nativeBash);
+  });
+
+  // This computer's Git for Windows stands in for one installed elsewhere: ProgramFiles names an empty folder, so only its git.exe on PATH leads to it.
+  it.skipIf(!fs.existsSync(INSTALLED_GIT_CMD))('takes the Git Bash of the git.exe on PATH over WSL\'s bash.exe earlier on PATH, starting git once per PATH', async () => {
+    const wsl = folder('System32', 'bash.exe');
+    const env = { ProgramFiles: folder('elsewhere'), PATH: [wsl, INSTALLED_GIT_CMD].join(';') };
+    const starts = vi.mocked(runProcess).mock.calls.length;
+    expect(await findBash(env)).toBe(path.join(path.dirname(INSTALLED_GIT_CMD), 'bin', 'bash.exe'));
+    expect(vi.mocked(runProcess).mock.calls.length).toBe(starts + 1);
+    expect(await findBash({ ...env })).toBe(path.join(path.dirname(INSTALLED_GIT_CMD), 'bin', 'bash.exe'));
+    expect(vi.mocked(runProcess).mock.calls.length).toBe(starts + 1);
+  }, 30_000);
+
+  // A git that gave no answer may name another Git Bash than PATH's bash, which may be WSL's, so nothing is chosen.
+  it('fails while a git.exe that did not start gives no answer, never taking PATH\'s bash, and starts it again only after the retry interval', async () => {
+    const broken = folder('broken-git', 'git.exe');
+    const msys = folder('msys', 'bash.exe');
+    const env = { ProgramFiles: folder('elsewhere'), PATH: [broken, msys].join(';') };
+    const starts = vi.mocked(runProcess).mock.calls.length;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(findBash(env)).rejects.toThrow(GIT_BASH_UNKNOWN);
+      await expect(findBash(env)).rejects.toThrow(GIT_BASH_UNKNOWN);
+      expect(vi.mocked(runProcess).mock.calls.length).toBe(starts + 1);
+      vi.setSystemTime(Date.now() + GIT_VAR_RETRY_MS);
+      await expect(findBash(env)).rejects.toThrow(GIT_BASH_UNKNOWN);
+      expect(vi.mocked(runProcess).mock.calls.length).toBe(starts + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
+  it('reads a git killed by a signal as no answer, and one that exits without a shell as none, taking PATH\'s bash', async () => {
+    const git = folder('killed-git', 'git.exe');
+    const msys = folder('msys', 'bash.exe');
+    const output = (code: number | null): Awaited<ReturnType<typeof runProcess>> => ({ exit: { code, signal: code === null ? 'SIGKILL' : null }, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    vi.mocked(runProcess).mockResolvedValueOnce(output(null));
+    await expect(findBash({ ProgramFiles: folder('elsewhere'), PATH: [git, msys].join(';') })).rejects.toThrow(GIT_BASH_UNKNOWN);
+    vi.mocked(runProcess).mockResolvedValueOnce(output(1));
+    expect(await findBash({ ProgramFiles: folder('elsewhere2'), PATH: [git, msys, root].join(';') })).toBe(path.join(msys, 'bash.exe'));
   });
 
   it('falls back to an absolute PATH folder, never a relative one or a relative Program Files', async () => {

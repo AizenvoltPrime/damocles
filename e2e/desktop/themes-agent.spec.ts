@@ -455,7 +455,8 @@ test('a generated image asks on the image card in plan mode, naming no file; No 
   await expect(card.getByTestId('permission-title')).toHaveText('Generate an image for a theme?');
   await expect(card.getByTestId('image-permission-theme')).toBeVisible();
   await expect(card.getByTestId('image-permission-path')).toHaveCount(0);
-  await expect(card.getByTestId('image-permission-prompt')).toHaveText('warm dunes at dusk\n\nAspect ratio 16:9 (width:height).');
+  await expect(card.getByTestId('image-permission-prompt')).toHaveText('warm dunes at dusk');
+  await expect(card.getByTestId('image-permission-aspect-ratio')).toContainText('16:9');
   await expect(previewCard(tab)).toHaveCount(0);
   // a No with no note ends the turn, as for any tool
   await clickAnswer(card.getByRole('option', { name: 'No', exact: true }));

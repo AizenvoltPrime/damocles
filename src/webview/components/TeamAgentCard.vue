@@ -8,6 +8,7 @@ import { agentStatusChip, formatElapsed, getAgentColor, teamAgentStopReasonKey }
 import AgentUsageStats from './AgentUsageStats.vue';
 import { useElapsedTimer } from '@/composables/useElapsedTimer';
 import { useModelIdentity } from '@/composables/useModelIdentity';
+import { useCostLabel } from '@/composables/useCostLabel';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useStopTeamAgent } from '@/composables/useStopTeam';
@@ -31,6 +32,7 @@ const teamStore = useTeamStore();
 const sessionStore = useSessionStore();
 const { postMessage } = usePlatformBridge();
 const modelIdentity = useModelIdentity();
+const { providerOf } = useCostLabel();
 
 function openAgentDetail(): void {
   teamStore.openAgentOverlay(props.agent.agentId);
@@ -184,6 +186,8 @@ function cancelAgent(): void {
       <AgentUsageStats
         :usage="agent"
         :dollar-billed="agent.dollarBilled"
+        :estimated-charge="agent.estimatedCharge"
+        :provider="providerOf(agent.model)"
         variant="card"
         separator-class="hidden"
         cost-class="text-(--d-muted)"

@@ -22,8 +22,12 @@ export interface CustomProviderDef {
   pickedOnly?: true;
   /** The provider limits its models per account plan, and its stored sign-in lists them (`availableModelIds`). */
   plan?: boolean;
-  /** Every credential bills a flat subscription, so none of its models bills dollars, in the catalog or not. Its catalog entries set `flatFee`. */
+  /** Every credential bills a flat subscription, so none of its models bills dollars, in the catalog or not, except on an account
+   *  `billingByAccount` finds billed by tokens. Its catalog entries set `flatFee`. */
   flatFee?: true;
+  /** The provider bills some accounts per request and others by tokens, so a prompt-cache warm-up saves anything only on an account it bills by tokens
+   *  (`cacheWarmingDecision`), and only such an account bills dollars (`PiRuntime.tokenBilledProviders`). Tokens for every account when absent. */
+  billingByAccount?: true;
 }
 
 /** A key Damocles stores in the host secret store and applies to pi only in memory. */
@@ -159,6 +163,7 @@ const ACCOUNT_PROVIDER_DEFS: { readonly [P in AccountProviderId]: AccountProvide
     signIn: { textPrompt: 'enterpriseDomain' },
     plan: true,
     flatFee: true,
+    billingByAccount: true,
   },
 };
 
@@ -189,10 +194,18 @@ export function providerPickedOnly(provider: string): boolean {
   return CUSTOM_PROVIDER_DEFS.some((def) => def.provider === provider && def.pickedOnly === true);
 }
 
-/** Whether every credential of a pi provider bills a flat subscription (`CustomProviderDef.flatFee`). */
+/** Whether the catalog bills a pi provider's credentials a flat subscription (`CustomProviderDef.flatFee`); a caller checks `tokenBilledProviders` first, which outranks it. */
 export function providerBillsFlat(provider: string): boolean {
   return CUSTOM_PROVIDER_DEFS.some((def) => def.provider === provider && def.flatFee === true);
 }
+
+/** Whether a pi provider bills by tokens only some of its accounts (`CustomProviderDef.billingByAccount`). */
+export function providerBillingByAccount(provider: string): boolean {
+  return CUSTOM_PROVIDER_DEFS.some((def) => def.provider === provider && def.billingByAccount === true);
+}
+
+/** The pi providers that bill by tokens only some of their accounts (`CustomProviderDef.billingByAccount`). */
+export const BILLING_BY_ACCOUNT_PROVIDERS: readonly AccountProviderId[] = CUSTOM_PROVIDER_DEFS.filter((def) => def.billingByAccount === true).map((def) => def.provider);
 
 /** The key provider whose key is stored under `secretKey`, if any. */
 export function keyProviderOfSecret(secretKey: string): KeyProviderId | undefined {

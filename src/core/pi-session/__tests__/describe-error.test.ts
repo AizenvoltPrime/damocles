@@ -3,8 +3,8 @@ import { describeCatalogError } from '../describe-error';
 
 describe('describeCatalogError', () => {
   it.each([
-    ['pi.dev catalog (remote-catalog-provider.js:173)', 'Model catalog request failed for openrouter: 503', 'Error (HTTP 503)'],
-    ["OpenRouter's /models/user (openrouter.js:32)", 'OpenRouter model list request failed: 500', 'Error (HTTP 500)'],
+    ['pi.dev catalog (remote-catalog-provider.js:194)', 'Model catalog request failed for openrouter: 503', 'Error (HTTP 503)'],
+    ["OpenRouter's /models/user (openrouter.js:33)", 'OpenRouter model list request failed: 500', 'Error (HTTP 500)'],
   ])("reads the status from pi's %s failure", (_source, message, described) => {
     expect(describeCatalogError(new Error(message))).toBe(described);
   });

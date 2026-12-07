@@ -11,7 +11,7 @@ import {
 } from '../cache-stats';
 
 /**
- * Unit tests for the port of pi's `dist/core/cache-stats.js` @1.5.2. They pin the exact
+ * Unit tests for the port of pi's `dist/core/cache-stats.js` @1.8.0. They pin the exact
  * detection thresholds and reset semantics: TTL-scale idle gaps, the 1024-token noise floor,
  * compaction/branch_summary/context_edit baseline resets, the sticky `reportedCache` behaviour on providers
  * that never report cache activity, cache-read-only total misses, the missed-cost math (paid rate
@@ -59,7 +59,7 @@ const compactionEntry = (): SessionEntry => ({ type: 'compaction' }) as unknown 
 const branchSummaryEntry = (): SessionEntry => ({ type: 'branch_summary' }) as unknown as SessionEntry;
 const contextEditEntry = (): SessionEntry =>
   ({ type: 'context_edit', targetId: 't1', replacement: { content: [{ type: 'text', text: '[Image removed]' }] } }) as unknown as SessionEntry;
-/** The entry shape pi's cache warmer appends (`dist/core/session-manager.js:864-878`). */
+/** The entry shape pi's cache warmer appends (`dist/core/session-manager.js:905-919`). */
 const cacheWarmEntry = (message: AssistantMessage): SessionEntry =>
   ({
     type: 'usage',

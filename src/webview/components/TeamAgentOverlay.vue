@@ -40,7 +40,7 @@ import { useStopTeam, useStopTeamAgent } from '@/composables/useStopTeam';
 
 const { t, locale } = useI18n();
 const { postMessage } = usePlatformBridge();
-const { costLabel, costTitle } = useCostLabel();
+const { costLabel, costTitle, providerOf } = useCostLabel();
 const modelIdentity = useModelIdentity();
 const teamStore = useTeamStore();
 const sessionStore = useSessionStore();
@@ -255,9 +255,9 @@ watch(() => selectedAgent.value?.status, (newStatus, oldStatus) => {
         v-if="selectedAgent.costUsd > 0"
         :icon="Receipt"
         data-usage="cost"
-        :value="costLabel(selectedAgent.costUsd, selectedAgent.dollarBilled)"
+        :value="costLabel(selectedAgent.costUsd, selectedAgent.dollarBilled, selectedAgent.estimatedCharge)"
         mono
-        :title="costTitle(selectedAgent.dollarBilled)"
+        :title="costTitle(selectedAgent.dollarBilled, selectedAgent.estimatedCharge, providerOf(selectedAgent.model))"
       />
     </div>
 

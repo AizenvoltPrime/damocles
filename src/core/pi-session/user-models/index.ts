@@ -11,6 +11,7 @@ export { baseUrlRefusal } from './validate';
 export {
   USER_MODEL_SECRET_PREFIX,
   bindStoredSecretsToOrigin,
+  withoutProviderAttribution,
   extensionProviderIds,
   overlayRefusal,
   secretsBoundTo,
@@ -83,6 +84,8 @@ export {
   routeRequests,
   servedBuiltinBases,
   type BuiltinApiBases,
+  type FetchWrapper,
+  type RoutedImagesOptions,
   type RoutedModel,
 } from './builtin-models';
 export {

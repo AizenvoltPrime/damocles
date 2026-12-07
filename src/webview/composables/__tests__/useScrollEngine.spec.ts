@@ -9,7 +9,7 @@ import { at } from '@/__tests__/helpers';
 
 /**
  * The engine measures an item only once it mounts, so a notice that never scrolls into view keeps
- * whatever the estimate reserved. These pin the two notice cards against the generic fallback.
+ * whatever the estimate reserved. These pin the notice cards against the generic fallback.
  */
 
 const anchor: ChatMessage = { id: 'a1', role: 'assistant', content: 'reply', timestamp: 100 };
@@ -52,14 +52,37 @@ describe('the height the engine reserves for a compaction-aborted notice', () =>
 describe('the height the engine reserves for a thinking-dropped notice', () => {
   it('reserves two text lines when the notice lists no reason', async () => {
     const item = baseItem('thinking-dropped-1', 'thinking-dropped-notice');
-    item.thinkingDropped = { id: '1', count: 1, reasons: [], timestamp: 100 };
+    item.thinkingDropped = { id: '1', provider: 'anthropic', count: 1, reasons: [], timestamp: 100 };
 
     expect(at(await heightsFor([item]), 0)).toBe(68);
   });
 
   it('reserves a third text line when the notice lists a reason', async () => {
     const item = baseItem('thinking-dropped-2', 'thinking-dropped-notice');
-    item.thinkingDropped = { id: '2', count: 2, reasons: [{ text: { message: 'the model rejected the thinking signature' }, count: 2 }], timestamp: 100 };
+    item.thinkingDropped = { id: '2', provider: 'anthropic', count: 2, reasons: [{ text: { message: 'the model rejected the thinking signature' }, count: 2 }], timestamp: 100 };
+
+    expect(at(await heightsFor([item]), 0)).toBe(86);
+  });
+});
+
+describe('the height the engine reserves for a cache notice', () => {
+  it('reserves a title and one text line for a cache warm', async () => {
+    const item = baseItem('cache-warming-1', 'cache-warming-notice');
+    item.cacheWarming = { id: '1', cost: 0.01, timestamp: 100, afterMessageId: 'a1' };
+
+    expect(at(await heightsFor([item]), 0)).toBe(68);
+  });
+
+  it('reserves a title and one text line for a cache miss without its idle hint', async () => {
+    const item = baseItem('cache-miss-1', 'cache-miss-notice');
+    item.notice = { id: '1', missedTokens: 50_000, missedCost: 0.2, idleMs: 1_000, modelChanged: false, timestamp: 100 };
+
+    expect(at(await heightsFor([item]), 0)).toBe(68);
+  });
+
+  it('reserves a third text line for a cache miss after an idle gap', async () => {
+    const item = baseItem('cache-miss-2', 'cache-miss-notice');
+    item.notice = { id: '2', missedTokens: 50_000, missedCost: 0.2, idleMs: 60 * 60_000, modelChanged: false, timestamp: 100 };
 
     expect(at(await heightsFor([item]), 0)).toBe(86);
   });

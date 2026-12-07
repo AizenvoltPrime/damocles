@@ -177,7 +177,7 @@ The theme card is your consent to the theme change, not to reading or fetching t
 | --- | --- | --- |
 | `file` | A `Read` of that path | Only when a `Read` ask rule covers it, or on Windows when the path may reach another computer (see [Network paths on Windows](#network-paths-on-windows)); a `Read` deny rule blocks it. Plan mode included |
 | `url` | A `WebFetch` of that URL | Only when a `WebFetch(domain:...)` ask rule names its host; a deny rule blocks it. Fetched only while Web search is on, over https, and no redirect is followed: the agent calls again with the address it was sent to, which the rules judge on its own |
-| `generate` | `GenerateImage` of its prompt | In Default and Plan mode, on the image card with the prompt and the model it is billed to; it says the image goes into the theme and nothing is saved in your project. Runs in Accept Edits and YOLO. Refused while image generation is off |
+| `generate` | `GenerateImage` of its prompt and aspect ratio | In Default and Plan mode, on the image card with the prompt, the aspect ratio and the model it is billed to; it says the image goes into the theme and nothing is saved in your project. Runs in Accept Edits and YOLO. Refused while image generation is off |
 | `attachment` | Nothing: an image you attached in this chat | Never |
 
 A `ThemeSet` deny or ask rule applies to every source too, the stricter rule deciding; a `ThemeSet` allow rule approves no read, fetch or generation. With a `generate` source, a `ThemeSet` ask rule asks once, on the image card. A source that cannot be used (Web search off, image generation off) is refused before anything asks.

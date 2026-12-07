@@ -184,7 +184,7 @@ function makeEngine(): { engine: SubagentEngine; gates: Gate[] } {
     // that quietly no-ops here would let the teardown call be deleted with every test still green.
     cancelAgentDialogs: (agentId: string) => cancelledDialogs.push(agentId),
     resolveModel: () => ({}),
-    modelDollarBilled: () => true,
+    modelBilling: () => ({ dollarBilled: true }),
     onSubagentCost: () => {},
     onRunsChanged: () => {},
   };
@@ -1038,6 +1038,26 @@ describe('AgentManager thinkingLevel precedence', () => {
       usage: { totalInputTokens: 10, totalOutputTokens: 20, cacheReadTokens: 300, cacheCreationTokens: 40, costUsd: 0.5 },
       dollarBilled: false,
     }]);
+    mgr.dispose();
+  });
+
+  it('records an estimated charge in the launch entry and hands it to the card beside the billing flag', async () => {
+    const { engine, gates } = makeEngine();
+    engine.resolveModel = () => ({ modelLabel: 'sonnet', dollarBilled: true, estimatedCharge: true });
+    const stats = withStats(engine);
+    const posted: ExtensionToWebviewMessage[] = [];
+    engine.postMessage = (m) => void posted.push(m);
+    const mgr = new AgentManager(engine, 2);
+    const id = await spawnId(mgr, spec(0));
+    await flush();
+
+    expect(customEntries[0]).toMatchObject({ customType: 'damocles-agent-launch', data: { agentId: id, dollarBilled: true, estimatedCharge: true } });
+    Object.assign(stats, { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0.5 });
+    gateAt(gates, 0).resolve();
+    await flush();
+    await flush();
+
+    expect(posted.filter((m) => m.type === 'subagentUsageUpdate')).toEqual([expect.objectContaining({ dollarBilled: true, estimatedCharge: true })]);
     mgr.dispose();
   });
 
@@ -2619,6 +2639,8 @@ describe('AgentManager resume', () => {
     // The reopened model decides, so a launch written before the flag existed still gets one.
     { recorded: undefined, model: { provider: 'openai-codex', id: 'gpt-6' }, expected: { dollarBilled: false } },
     { recorded: true, model: { provider: 'openai-codex', id: 'gpt-6' }, expected: { dollarBilled: false } },
+    // a GitHub Copilot account GitHub bills by tokens: a charge, priced at GitHub's own rates
+    { recorded: false, model: { provider: 'github-copilot', id: 'claude-sonnet-5' }, expected: { dollarBilled: true, estimatedCharge: true } },
   ])('a reopened agent card and its segment are labelled from the model it reopened on, else its launch flag ($recorded, $model)', async ({ recorded, model, expected }) => {
     const { engine, gates, dir } = resumeEngine();
     writeAgentFile(dir, { status: { status: 'stopped', stopReason: 'user' }, ...(recorded !== undefined ? { dollarBilled: recorded } : {}) });
@@ -2626,7 +2648,7 @@ describe('AgentManager resume', () => {
     const stats = withStats(engine);
     const create = engine.createSession;
     engine.createSession = async (opts) => Object.assign(await create(opts), { model });
-    engine.modelDollarBilled = (m) => m.provider !== 'openai-codex';
+    engine.modelBilling = (m) => (m.provider === 'github-copilot' ? { dollarBilled: true, estimatedCharge: true } : { dollarBilled: m.provider !== 'openai-codex' });
     const posted: ExtensionToWebviewMessage[] = [];
     engine.postMessage = (m) => void posted.push(m);
     const mgr = new AgentManager(engine);

@@ -95,7 +95,7 @@ describe('useSessionStore transcript notices', () => {
 
   it('stores the dropped-thinking reasons untouched', () => {
     const store = useSessionStore();
-    store.addThinkingDroppedNotice(2, [{ text: { message: 'signature mismatch at content[0]' }, count: 1 }, { text: { message: 'unknown reason' }, count: 1 }], 900);
+    store.addThinkingDroppedNotice('anthropic', 2, [{ text: { message: 'signature mismatch at content[0]' }, count: 1 }, { text: { message: 'unknown reason' }, count: 1 }], 900);
 
     expect(store.thinkingDroppedNotices[0]).toMatchObject({
       count: 2,
@@ -107,11 +107,31 @@ describe('useSessionStore transcript notices', () => {
   it('clears both new notice lists with the rest of the session data', () => {
     const store = useSessionStore();
     store.addCompactionAbortedNotice('manual', true, 1);
-    store.addThinkingDroppedNotice(1, [{ text: { message: 'unknown reason' }, count: 1 }], 2);
+    store.addThinkingDroppedNotice('anthropic', 1, [{ text: { message: 'unknown reason' }, count: 1 }], 2);
     store.clearSessionData();
 
     expect(store.compactionAbortedNotices).toHaveLength(0);
     expect(store.thinkingDroppedNotices).toHaveLength(0);
+  });
+
+  it('clears the cache warming notices with the session data and with a full reset', () => {
+    const store = useSessionStore();
+    store.addCacheWarmingNotice(0.01, undefined, 1, null);
+    store.clearSessionData();
+    expect(store.cacheWarmingNotices).toHaveLength(0);
+
+    store.addCacheWarmingNotice(0.01, { message: 'extension override' }, 2, null);
+    store.$reset();
+    expect(store.cacheWarmingNotices).toHaveLength(0);
+  });
+
+  it('drops the cache warming notices a compaction cut off and keeps the later ones', () => {
+    const store = useSessionStore();
+    store.addCacheWarmingNotice(0.01, undefined, 100, 'a1');
+    store.addCacheWarmingNotice(0.02, undefined, 300, 'a2');
+    store.dropTruncatedNotices(200);
+
+    expect(store.cacheWarmingNotices.map((n) => n.timestamp)).toEqual([300]);
   });
 });
 

@@ -333,18 +333,19 @@ describe('overlayRefusal', () => {
     const stream = vi.fn((() => 'stream') as unknown as StreamSimple);
     const hostFetch = vi.fn(() => (async () => new Response()) as typeof fetch);
     const state = applied(
-      { nas: provider(), gem: provider('google-generative-ai'), here: provider(), plain: provider() },
-      { nas: entry({ location: { kind: 'host', hostId: 'h2' } }), gem: entry({ location: { kind: 'host', hostId: 'h2' } }), here: entry({ location: { kind: 'thisComputer' } }), plain: entry() },
+      { nas: provider(), gem: provider('google-generative-ai'), bedrock: provider('bedrock-converse-stream'), here: provider(), plain: provider() },
+      { nas: entry({ location: { kind: 'host', hostId: 'h2' } }), gem: entry({ location: { kind: 'host', hostId: 'h2' } }), bedrock: entry({ location: { kind: 'host', hostId: 'h2' } }), here: entry({ location: { kind: 'thisComputer' } }), plain: entry() },
     );
     const result = await syncUserModels(state, { ...deps(runtime, {}, stream), hostFetch });
-    expect(result.overlays).toEqual(['nas']);
+    expect(result.overlays).toEqual(['nas', 'gem']);
     const config = runtime.registerProvider.mock.calls[0]![1] as ProviderConfigInput;
     config.streamSimple!({ id: 'qwen3-32b', provider: 'nas', api: 'openai-completions' } as never, { messages: [] } as never, {} as never);
     expect(hostFetch).toHaveBeenCalledWith('h2', 'nas');
     expect((stream.mock.calls[0] as unknown[])[2]).toHaveProperty('fetch');
     const pi = runtime as unknown as UserModelSyncRuntime;
     expect(overlayRefusal(pi, 'nas', { api: 'openai-completions' })).toBeUndefined();
-    expect(overlayRefusal(pi, 'gem', { api: 'google-generative-ai' })).toBe('uncovered');
+    expect(overlayRefusal(pi, 'gem', { api: 'google-generative-ai' })).toBeUndefined();
+    expect(overlayRefusal(pi, 'bedrock', { api: 'bedrock-converse-stream' })).toBe('uncovered');
     expect(overlayRefusal(pi, 'here', { api: 'openai-completions' })).toBeUndefined();
     expect(overlayRefusal(pi, 'plain', { api: 'openai-completions' })).toBeUndefined();
 

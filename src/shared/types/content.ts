@@ -129,6 +129,8 @@ export interface HistoryToolCall {
   agentUsage?: AgentUsageTotals;
   /** Whether the agent's model bills real dollars; unset when its launch record predates the flag. */
   agentDollarBilled?: boolean;
+  /** That charge is priced at the provider's own token rates (`CostBilling.estimatedCharge`). */
+  agentEstimatedCharge?: true;
   /** The effort this invocation's own run ran at, from its segment record, else its launch record. */
   agentEffort?: import('../effort-badge').EffortBadgeLevel;
   metadata?: ToolResultMetadata;

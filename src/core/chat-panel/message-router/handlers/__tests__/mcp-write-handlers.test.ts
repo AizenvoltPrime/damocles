@@ -164,17 +164,17 @@ describe("mcpAddServer / mcpUpdateServer / mcpDeleteServer — success", () => {
   it("passes the pre-rename name and the new name through to the update", async () => {
     const { run, settingsManager } = setup();
 
-    await run({ type: "mcpUpdateServer", requestId: REQ, serverName: "docs", newServerName: "handbook", config: STDIO });
+    await run({ type: "mcpUpdateServer", requestId: REQ, serverName: "docs", newServerName: "handbook", config: STDIO, fields: ["command"] });
 
-    expect(settingsManager.updateMcpServer).toHaveBeenCalledWith("a", "docs", "handbook", STDIO);
+    expect(settingsManager.updateMcpServer).toHaveBeenCalledWith("a", "docs", "handbook", STDIO, ["command"]);
   });
 
-  it("passes undefined as the new name for an in-place edit", async () => {
+  it("passes undefined as the new name for an in-place edit, and no field list from a form that sent none", async () => {
     const { run, settingsManager } = setup();
 
     await run({ type: "mcpUpdateServer", requestId: REQ, serverName: "docs", config: STDIO });
 
-    expect(settingsManager.updateMcpServer).toHaveBeenCalledWith("a", "docs", undefined, STDIO);
+    expect(settingsManager.updateMcpServer).toHaveBeenCalledWith("a", "docs", undefined, STDIO, undefined);
   });
 
   it("applies the same reload-and-refeed sequence on delete", async () => {

@@ -236,7 +236,7 @@ function closeWhenIdle(settling?: ServerResponse): void {
   idle.close((err) => {
     if (err) log('[McpCallbackServer] close failed: %O', err);
   });
-  // A browser may hold a spare connection open for minutes, which close() waits for (pi-mcp 1.5.2 `src/oauth/callback.ts:113-115`).
+  // A browser may hold a spare connection open for minutes, which close() waits for (pi-mcp 1.8.0 `src/oauth/callback.ts:113-118`).
   // 'close', not 'finish': a response whose connection drops before it is sent emits only 'close'.
   if (settling && !settling.writableFinished) settling.once('close', () => idle.closeAllConnections());
   else idle.closeAllConnections();

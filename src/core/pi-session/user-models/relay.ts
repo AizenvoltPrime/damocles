@@ -37,7 +37,7 @@ import { BUILTIN_ACCOUNTS, routedRequestAddress, unroutedApiRefusal, type Builti
 import { own, type BuiltinAddresses, type SidecarEntry, type UserModelsApplied } from './definitions-store';
 import type { ModelHost } from './model-info';
 import { escapeControlText } from './endpoint-executor';
-import { apiDisplayName, routedApi, routedFetch } from './route';
+import { apiDisplayName, builtinRoutedApi, clientServesRoute, routedDefinition, routedFetch } from './route';
 import { singleApiOf, userModelSecretKey, type ApiStreamSimple } from './sync';
 
 export { RELAYED_HEADER_ENV_PREFIX };
@@ -391,7 +391,7 @@ export interface RouteReach {
  */
 export function routedStream(definition: RelayedDefinition & { baseUrl: string }, apiStream: (api: string) => ApiStreamSimple | undefined, reach: RouteReach): ApiStreamSimple {
   const stream = relayedStream(definition.id, undefined, apiStream, definition.baseUrl);
-  const target = { id: definition.id, baseUrl: definition.baseUrl, api: definition.api };
+  const target = { id: definition.id, baseUrl: definition.baseUrl, api: definition.api, modelIds: definition.models.map((model) => model.id) };
   return (model, context, options) => {
     const clientId = runPin()?.clientId;
     if (clientId === undefined) throw endpointRefusal('endpoint-device-offline');
@@ -475,7 +475,7 @@ export interface RelayRegistrarDeps {
   hostBuiltinEntry: (provider: string) => Record<string, unknown> | undefined;
   /** A registration changed or went: every credential cached for the id was resolved for another version of it. */
   registrationChanged: (id: string) => void;
-  /** The registrations or a client's verdicts changed: the model lists follow. */
+  /** The registrations, a client's built-in routes or its verdicts changed: the model lists follow. */
   changed: () => void;
 }
 
@@ -493,6 +493,9 @@ function verdictsKey(verdicts: ClientModelVerdicts): string {
   return canonicalJson(verdicts);
 }
 
+/** The models of a relayed definition a host does not run for a client while it runs the definition's others, by definition id, then model id. */
+export type ModelVerdicts = Record<string, Record<string, ClientModelVerdict>>;
+
 /** The route kinds the gateway routes of one client take on this host, by built-in provider id. */
 type ClientRoutes = Map<string, { baseUrl: string; route: RelayedDefinition['route'] }>;
 
@@ -509,6 +512,10 @@ export class RelayRegistrar implements Disposable {
   private readonly arrival: string[] = [];
   private readonly registrations = new Map<string, Registration>();
   private readonly verdicts = new Map<string, ClientModelVerdicts>();
+  // read only by this host's pickers: `user.models.verdicts` carries a client its definitions' verdicts alone
+  private readonly modelVerdicts = new Map<string, ModelVerdicts>();
+  // each held client's FEATURES names as its latest attach listed them, kept while it is away
+  private readonly features = new Map<string, readonly string[]>();
   // verdictsKey of what each client was last sent
   private readonly sent = new Map<string, string>();
   private readonly routes = new Map<string, ClientRoutes>();
@@ -524,7 +531,7 @@ export class RelayRegistrar implements Disposable {
     const clients = deps.remote.clients;
     this.subscriptions = [
       clients.onDidChange((change) => {
-        if (change.clientId === undefined || (change.topic !== 'clientModels' && change.topic !== 'clientAuth')) return;
+        if (change.clientId === undefined || (change.topic !== 'clientModels' && change.topic !== 'clientAuth' && change.topic !== 'clientFeatures')) return;
         this.take(change.clientId, change.topic === 'clientModels');
       }),
       onPinReleased((pin) => {
@@ -550,13 +557,17 @@ export class RelayRegistrar implements Disposable {
   /** A new value replaces the held one, a pending one keeps it, one without a value goes once no turn is pinned to it. */
   private hold(clientId: string): void {
     const clients = this.deps.remote.clients;
-    const value = clients.attached(clientId) ? clients.models(clientId) : undefined;
+    const attached = clients.attached(clientId);
+    const features = attached ? clients.features(clientId) : undefined;
+    if (features !== undefined) this.features.set(clientId, features);
+    const value = attached ? clients.models(clientId) : undefined;
     if (value !== undefined && value.pending === undefined) {
       this.held.set(clientId, value);
       if (!this.arrival.includes(clientId)) this.arrival.push(clientId);
     } else if (value === undefined && !pinnedClients().has(clientId)) {
       // gone, or attached without the feature or before its clientModels arrived, with no turn of its own left
       this.held.delete(clientId);
+      this.features.delete(clientId);
       const at = this.arrival.indexOf(clientId);
       if (at >= 0) this.arrival.splice(at, 1);
     }
@@ -585,12 +596,14 @@ export class RelayRegistrar implements Disposable {
     const deny = (clientId: string, id: string, verdict: ClientModelVerdict): void => {
       verdictOf(clientId).definitions[id] = verdict;
     };
+    const modelVerdicts = new Map<string, ModelVerdicts>();
     const routable = new Set(BUILTIN_ACCOUNTS.filter((account) => account.supports.route).map((account) => account.provider));
     for (const clientId of this.arrival) {
       const value = this.held.get(clientId);
       if (!value) continue;
       verdictOf(clientId);
-      for (const definition of value.definitions) {
+      for (const relayed of value.definitions) {
+        let definition = relayed;
         if (definition.builtinBaseUrl !== undefined) {
           if (!routable.has(definition.id)) continue;
           const clientRoutes = routes.get(clientId) ?? new Map();
@@ -603,10 +616,23 @@ export class RelayRegistrar implements Disposable {
           deny(clientId, definition.id, { reason: 'defined-on-host' });
           continue;
         }
-        // a relay route runs only through a custom fetch, which only an allowlisted API sends every request through
-        if (definition.route === 'relay' && !routedApi(definition.api)) {
-          deny(clientId, definition.id, { reason: 'route-unsupported-api', field: definition.api });
-          continue;
+        if (definition.route === 'relay') {
+          // a relay route runs only through a custom fetch, which only an allowlisted API sends every request through, and only
+          // from an app that serves the API's route
+          const routedIds = routedDefinition(definition.api, definition.models.map((model) => model.id));
+          if (routedIds === undefined || !clientServesRoute(definition.api, this.features.get(clientId))) {
+            deny(clientId, definition.id, { reason: 'route-unsupported-api', field: definition.api });
+            continue;
+          }
+          // each request goes to a path its computer confines: a model whose id that path cannot name runs nowhere
+          const refused = definition.models.filter((model) => !routedIds.includes(model.id));
+          if (refused.length > 0) {
+            const clientVerdicts = modelVerdicts.get(clientId) ?? {};
+            clientVerdicts[definition.id] = Object.fromEntries(refused.map((model) => [model.id, { reason: 'route-unroutable-model-id' as const, field: model.id }]));
+            modelVerdicts.set(clientId, clientVerdicts);
+            definition = { ...definition, models: definition.models.filter((model) => routedIds.includes(model.id)) };
+            if (definition.models.length === 0) continue;
+          }
         }
         if (definition.route === 'relay' && definition.endpointHost?.connected === false) {
           deny(clientId, definition.id, { reason: 'endpoint-host-offline' });
@@ -629,10 +655,15 @@ export class RelayRegistrar implements Disposable {
         verdictOf(clientId).builtins[entry.provider] = this.hostHolds(entry) ? 'present' : 'add-to-host';
       }
     }
-    this.apply(next);
+    const routesKey = (all: ReadonlyMap<string, ClientRoutes>): string => canonicalJson(Object.fromEntries([...all].map(([clientId, clientRoutes]) => [clientId, Object.fromEntries(clientRoutes)])));
+    // a model list reads the registrations and the routes as well as the verdicts
+    let changed = this.apply(next) || routesKey(routes) !== routesKey(this.routes);
     this.routes.clear();
     for (const [clientId, clientRoutes] of routes) this.routes.set(clientId, clientRoutes);
-    let changed = false;
+    const modelVerdictsKey = (all: ReadonlyMap<string, ModelVerdicts>): string => canonicalJson(Object.fromEntries(all));
+    if (modelVerdictsKey(modelVerdicts) !== modelVerdictsKey(this.modelVerdicts)) changed = true;
+    this.modelVerdicts.clear();
+    for (const [clientId, clientVerdicts] of modelVerdicts) this.modelVerdicts.set(clientId, clientVerdicts);
     for (const clientId of new Set([...verdicts.keys(), ...this.verdicts.keys()])) {
       const after = verdicts.get(clientId);
       const before = this.verdicts.get(clientId);
@@ -670,9 +701,12 @@ export class RelayRegistrar implements Disposable {
     return entry.models.every((model) => models.some((held) => held['id'] === model.id)) && Object.keys(entry.modelOverrides).every((id) => Object.hasOwn(overrides, id));
   }
 
-  private apply(next: Map<string, { definition: RelayedDefinition; holders: Set<string> }>): void {
+  /** Registers `next` in place of the registrations; whether any registration or its holders changed. */
+  private apply(next: Map<string, { definition: RelayedDefinition; holders: Set<string> }>): boolean {
+    let changed = false;
     for (const [id, registration] of [...this.registrations]) {
       if (next.has(id)) continue;
+      changed = true;
       this.registrations.delete(id);
       this.deps.registrationChanged(id);
       // a pi package's registration that replaced this one is the package's to keep
@@ -683,7 +717,9 @@ export class RelayRegistrar implements Disposable {
     for (const [id, { definition, holders }] of next) {
       const registered = canonicalJson(definition);
       const previous = this.registrations.get(id);
+      if (previous === undefined || previous.holders.size !== holders.size || [...holders].some((clientId) => !previous.holders.has(clientId))) changed = true;
       if (previous?.registered !== registered) {
+        changed = true;
         try {
           // pi merges a re-registration over the previous one, so a field the merge dropped must go with an unregister first
           if (previous) this.deps.runtime.unregisterProvider(id);
@@ -700,6 +736,7 @@ export class RelayRegistrar implements Disposable {
       }
       this.registrations.set(id, { definition, holders, registered });
     }
+    return changed;
   }
 
   /** Whether the client's own credential may serve `providerId`: only through a registration it holds, while the host does not define the id. */
@@ -727,14 +764,26 @@ export class RelayRegistrar implements Disposable {
     return this.verdicts.get(clientId);
   }
 
+  /** The models of the client's registered definitions this host does not run for it. */
+  modelVerdictsOf(clientId: string): ModelVerdicts | undefined {
+    return this.modelVerdicts.get(clientId);
+  }
+
+  /** The FEATURES names the client's latest attach listed of those core reads; kept while it is away and held. */
+  featuresOf(clientId: string): readonly string[] | undefined {
+    return this.features.get(clientId);
+  }
+
   /**
    * Why a model must not run for the client: a relayed id no registration it holds serves, or a model of a built-in provider the
-   * client routes through its computer whose API's stream takes no routed fetch (`pinnedBuiltinRoute`).
+   * client routes through its computer whose API a built-in route does not take (`builtinRoutedApi`) or its app does not serve
+   * (`clientServesRoute`), as `pinnedBuiltinRoute` refuses it.
    */
   routeRefusal(clientId: string | undefined, providerId: string, api: string): 'uncovered' | undefined {
     if (this.deps.builtinIds().has(providerId)) {
       const route = clientId === undefined ? undefined : this.routeOf(clientId, providerId);
-      return route?.route === 'relay' && !routedApi(api) ? 'uncovered' : undefined;
+      if (clientId === undefined || route?.route !== 'relay') return undefined;
+      return builtinRoutedApi(api) && clientServesRoute(api, this.features.get(clientId)) ? undefined : 'uncovered';
     }
     if (!this.registrations.has(providerId)) return undefined;
     return clientId !== undefined && this.serves(clientId, providerId) ? undefined : 'uncovered';
@@ -801,6 +850,8 @@ export interface PinnedBuiltinRouteDeps {
   apiBases: (provider: string) => BuiltinApiBases | undefined;
   /** The client's `user.endpoint` calls, which a route through its computer sends each request over. */
   endpoint: (clientId: string) => EndpointRelayCalls<UserEndpointTarget>;
+  /** The FEATURES names the client's attach listed, which say what its computer serves (`clientServesRoute`). */
+  features: (clientId: string) => readonly string[] | undefined;
 }
 
 /**
@@ -816,8 +867,8 @@ export function pinnedBuiltinRoute(deps: PinnedBuiltinRouteDeps): RequestRoute {
     if (clientId === undefined || route === undefined) return undefined;
     const baseUrl = routedRequestAddress(route.baseUrl, deps.apiBases(model.provider), model.api);
     if (route.route === 'direct') return { baseUrl };
-    if (!routedApi(model.api)) throw unroutedApiRefusal(model.api);
-    return { baseUrl, fetch: routedFetch({ id: model.provider, baseUrl, api: model.api }, deps.endpoint(clientId)) };
+    if (!builtinRoutedApi(model.api) || !clientServesRoute(model.api, deps.features(clientId))) throw unroutedApiRefusal(model.api);
+    return { baseUrl, fetch: routedFetch({ id: model.provider, baseUrl, api: model.api, modelIds: [] }, deps.endpoint(clientId)) };
   };
 }
 
@@ -866,6 +917,7 @@ function relayedModelInfo(provider: string, providerName: string, model: UserMod
 export interface RelayedModelInfosInputs {
   value: ClientModels | undefined;
   verdicts: ClientModelVerdicts | undefined;
+  modelVerdicts?: ModelVerdicts | undefined;
   /** The client may run the id through a registration it holds. */
   serves: (providerId: string) => boolean;
   /** pi's composed model of a registered id, as the picker reads it. */
@@ -918,10 +970,11 @@ export function relayedModelInfos(inputs: RelayedModelInfosInputs): ModelInfo[] 
     // a relay route of a client gone under Keep running cannot run until it is back
     const verdict = inputs.verdicts?.definitions[definition.id] ?? (definition.route === 'relay' && !inputs.attached ? { reason: 'endpoint-device-offline' as const } : undefined);
     for (const model of definition.models) {
-      if (verdict === undefined && inputs.serves(definition.id)) {
+      const own = inputs.modelVerdicts?.[definition.id]?.[model.id] ?? verdict;
+      if (own === undefined && inputs.serves(definition.id)) {
         const info = inputs.modelInfo(definition.id, model.id, definition.name);
         add(info && { ...info, ...relayedReach(definition) });
-      } else if (verdict !== undefined) add(relayedModelInfo(definition.id, definition.name, model, 'user', { reason: verdict.reason }, verdictDetail(definition, verdict)));
+      } else if (own !== undefined) add(relayedModelInfo(definition.id, definition.name, model, 'user', { reason: own.reason }, verdictDetail(definition, own)));
     }
   }
   for (const entry of value.builtinEntries) {
@@ -1013,6 +1066,8 @@ export function verdictText(verdict: ClientModelVerdict, providerName: string, h
       return l('Needs {0}, which is offline', computer);
     case 'route-unsupported-api':
       return l('{0} models can\'t be reached through another machine', apiDisplayName(verdict.field ?? ''));
+    case 'route-unroutable-model-id':
+      return l('Model id {0} can\'t be reached through another machine', verdict.field ?? '');
     case 'definition-conflict':
       return l('Your other device defines {0} differently ({1})', providerName, verdict.field ?? '');
     case 'defined-on-host':

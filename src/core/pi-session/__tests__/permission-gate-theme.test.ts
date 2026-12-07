@@ -317,7 +317,7 @@ describe("ThemeSet's asset sources at the gate", () => {
       const { panel, prompts } = gate({ mode });
       expect(await runPermissionGate(setWith(`gen-${mode}`, { generate: { prompt: 'warm dunes at dusk', aspect: '16:9' } }), panel, undefined), mode).toBeUndefined();
       expect(prompts, mode).toHaveLength(1);
-      expect(prompts[0]).toMatchObject({ toolName: 'GenerateImage', prompt: 'warm dunes at dusk\n\nAspect ratio 16:9 (width:height).' });
+      expect(prompts[0]).toMatchObject({ toolName: 'GenerateImage', prompt: 'warm dunes at dusk', toolInput: { prompt: 'warm dunes at dusk', aspect_ratio: '16:9' } });
       expect(prompts[0]!.filePath).toBeUndefined();
       const no = gate({ mode }, false);
       expectUserDeny(await runPermissionGate(setWith(`gen-no-${mode}`, { generate: { prompt: 'dunes' } }), no.panel, undefined));

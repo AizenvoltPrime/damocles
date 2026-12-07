@@ -315,6 +315,7 @@ const ENTRY_COLUMNS = [
   'entry_key', 'ts_ms', 'session_id', 'agent_session_id', 'session_started_ms', 'project_key', 'origin', 'kind', 'detail',
   'provider', 'model', 'model_key', 'input', 'output', 'cache_read', 'cache_write', 'cache_write_1h', 'reasoning',
   'cost_input', 'cost_output', 'cost_cache_read', 'cost_cache_write', 'cost_total', 'stop_reason', 'file_id', 'credential_source',
+  'image_output',
 ] as const;
 
 // A copied entry belongs to the oldest top-level session; equal start times fall back to session id, the
@@ -331,6 +332,7 @@ interface Statements {
   insertFile: StatementSync;
   updateFile: StatementSync;
   upsertEntry: StatementSync;
+  fillImageOutput: StatementSync;
   upsertProject: StatementSync;
   selectSession: StatementSync;
   upsertSession: StatementSync;
@@ -350,6 +352,8 @@ function prepareStatements(db: UsageDatabase): Statements {
       model_provider = ?, model_id = ?, size = ?, mtime_ms = ?, byte_offset = ?, tail_hash = ?, missing = 0, parse_errors = ?,
       client_providers = ? WHERE file_id = ?`),
     upsertEntry: db.prepare(UPSERT_ENTRY_SQL),
+    // A row an older build indexed without image_output (MIGRATION_V4) takes its split; the upsert never rewrites it.
+    fillImageOutput: db.prepare('UPDATE entries SET image_output = ? WHERE entry_key = ? AND image_output = 0'),
     upsertProject: db.prepare('INSERT INTO projects (project_key, cwd, host_id) VALUES (?, ?, ?) ON CONFLICT(project_key) DO NOTHING'),
     selectSession: db.prepare('SELECT started_ms, project_key FROM sessions WHERE session_id = ?'),
     upsertSession: db.prepare(`INSERT INTO sessions (session_id, project_key, title, started_ms, file_id, missing) VALUES (?, ?, NULL, ?, ?, 0)
@@ -607,12 +611,14 @@ class Indexer {
     // A row keeps the time this write gave it: the upsert never rewrites a row from its own file, so a later skew moves only
     // rows indexed after it. session_started_ms stays the host's own clock, an ordering key compared only within one host.
     const tsMs = line.tsMs - (at.target.clockSkewMs ?? 0);
+    const entryKey = `${line.id}|${line.timestamp}`;
     this.stmts.upsertEntry.run(
-      `${line.id}|${line.timestamp}`, tsMs, at.sessionId, at.agentSessionId, at.startedMs, at.projectKey, at.origin,
+      entryKey, tsMs, at.sessionId, at.agentSessionId, at.startedMs, at.projectKey, at.origin,
       line.entryKind, at.detail, at.provider, at.model, modelKey, u.input, u.output, u.cacheRead, u.cacheWrite,
       u.cacheWrite1h, u.reasoning, u.cost.input, u.cost.output, u.cost.cacheRead, u.cost.cacheWrite, u.cost.total,
-      line.stopReason, at.fileId, at.credentialSource, at.target.path,
+      line.stopReason, at.fileId, at.credentialSource, line.imageOutput, at.target.path,
     );
+    if (line.imageOutput > 0) this.stmts.fillImageOutput.run(line.imageOutput, entryKey);
   }
 
   /** Spend rows stay; a vanished conversation loses its title and reads as deleted. */

@@ -7,7 +7,7 @@ import type { DesignReferenceNote } from '../shared/types/design';
 import type { CheckpointsOffReason } from '../shared/types/session';
 import type { DesignMarkupNote } from '../shared/design-markup';
 import type { TweakKept } from './design/tweaks';
-import type { PermissionMode, ModelInfo } from '../shared/types/settings';
+import type { PermissionMode, ModelInfo, NoticeSettings } from '../shared/types/settings';
 import type { SlashCommandInfo } from '../shared/types/commands';
 import type { MemoryInjectionDisplay } from '../shared/types/context-injection';
 import type { SteerTargetInfo } from '../shared/types/subagents';
@@ -318,6 +318,8 @@ export interface ChatSession extends ActivitySource {
   readonly checkpointsOff: CheckpointsOffReason | undefined;
   /** The folder this chat's checkpoints capture: its design folder in a design chat, else its working folder. */
   checkpointFolder(): string;
+  /** This chat's `damocles.notices.*` switches, read for its folder at each call. */
+  notices(): NoticeSettings;
   /** Aborted once this panel's session is disposed, ending the waits it started for its own views. */
   readonly lifetime: AbortSignal;
   getAccumulatedCost(): number;

@@ -2,6 +2,7 @@ import type { TextContent, ImageContent } from '@earendil-works/pi-ai';
 import type { RelayedMcpServer } from '../../../shared/remote-user';
 import type {
   McpOAuthConfig,
+  McpProtocolSetting,
   McpServerConfig,
   McpToolExposure,
   McpToolExposureSetting,
@@ -71,6 +72,7 @@ export interface McpServerDefinition {
   timeout?: number;
   exposure?: McpToolExposure;
   toolExposure?: Record<string, McpToolExposure>;
+  protocol?: McpProtocolSetting;
 }
 
 /**

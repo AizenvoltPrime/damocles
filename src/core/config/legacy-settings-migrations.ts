@@ -6,9 +6,12 @@ import type { LocalizedText } from "../../shared/localized-text";
 import { userSettingsFileName } from "./user-settings-write";
 import { OPENAI_PREFER_API_KEY_SETTING } from "../pi-session/openai-auth";
 import { PREFER_API_KEY_SETTINGS } from "../pi-session/provider-auth";
+import { IMAGE_MODEL_SETTING, qualifiedImageModel } from "../pi-session/tools/image-tool-specs";
 import { DEFAULT_FALLBACK_MODEL, LEGACY_EFFORT_VALUE_MAP, LEGACY_MODEL_MAP, carryRetiredEffort, supportedStoredEffort } from "../../shared/types/constants";
 import type { EffortLevel } from "../../shared/types/settings";
+import { RETIRED_NOTICE_SETTINGS } from "./chat-settings";
 import { EXPLORE_EFFORT_SETTING, EXPLORE_MODEL_SETTING } from "../../shared/explore-settings";
+import { LEGACY_MEMORY_JUDGE_CLASSIFIERS, MEMORY_JUDGE_SETTING } from "../../shared/memory-judge";
 
 // A store reports a local value only where it can write one: the desktop local file of a trusted project.
 const MIGRATED_SCOPES: readonly SettingsScope[] = ["user", "project", "local"];
@@ -89,7 +92,7 @@ async function migrateLegacyModelScope(
     mapChanged = true;
     // Non-clobber: keep an existing entry for the mapped id, whether it was present in the stored
     // map OR already written by an earlier legacy id this pass. Two legacy ids can map to the same
-    // successor (gpt-5.5 + gpt-5.3-codex → gpt-6.1-sol); testing nextMap makes that first-wins and
+    // successor (gpt-5.5 + gpt-5.3-codex → gpt-6.2-sol); testing nextMap makes that first-wins and
     // deterministic (testing currentMap would let the later id clobber the earlier, last-wins).
     // effortByModelEntry reads an unmigrated map with the same first-wins rule.
     if (Object.hasOwn(nextMap, mappedId)) continue;
@@ -112,6 +115,65 @@ async function migrateLegacyModelScope(
   if (mapChanged) {
     await settings.update("damocles.effortByModel", nextMap, scope);
     log(`[Migration] Migrated damocles.effortByModel legacy entries (retired-model re-key / renamed effort levels) (scope=${scope})`);
+  }
+}
+
+/** Rewrites each scope's retired classifier value of `damocles.memory.judge` to its `classifier:<provider>/<id>` value. */
+export async function migrateMemoryJudgeClassifier(settings: SettingsStore): Promise<void> {
+  const inspect = settings.inspect<string>(MEMORY_JUDGE_SETTING);
+  for (const scope of MIGRATED_SCOPES) {
+    const value = inspect[SCOPE_VALUE[scope]];
+    const mapped = typeof value === "string" && Object.hasOwn(LEGACY_MEMORY_JUDGE_CLASSIFIERS, value) ? LEGACY_MEMORY_JUDGE_CLASSIFIERS[value] : undefined;
+    if (mapped === undefined) continue;
+    await inScope(MEMORY_JUDGE_SETTING, scope, async () => {
+      await settings.update(MEMORY_JUDGE_SETTING, mapped, scope);
+      log(`[Migration] ${MEMORY_JUDGE_SETTING}=${value} → ${mapped} (scope=${scope})`);
+    });
+  }
+}
+
+/**
+ * Moves each scope's retired notice switch to that scope's `damocles.notices.*` switches, then removes it. A switch the
+ * scope already sets wins, as in pi's own `showCacheMissNotices` migration. It reaches the user layer and the window's
+ * folder only; `inspectSetting` reads a retired switch another project still holds.
+ */
+export async function migrateNoticeSettings(settings: SettingsStore): Promise<void> {
+  for (const [retired, notices] of RETIRED_NOTICE_SETTINGS) {
+    const inspect = settings.inspect<unknown>(retired);
+    for (const scope of MIGRATED_SCOPES) {
+      const value = inspect[SCOPE_VALUE[scope]];
+      if (value === undefined) continue;
+      await inScope(retired, scope, async () => {
+        if (typeof value === "boolean") {
+          for (const notice of notices) {
+            const key = `damocles.notices.${notice}`;
+            if (settings.inspect<unknown>(key)[SCOPE_VALUE[scope]] !== undefined) continue;
+            await settings.update(key, value, scope);
+            log(`[Migration] ${retired}=${value} → ${key} (scope=${scope})`);
+          }
+        }
+        await settings.update(retired, undefined, scope);
+        log(`[Migration] Removed ${retired} (scope=${scope})`);
+      });
+    }
+  }
+}
+
+/**
+ * Names the provider in each scope's `damocles.imageGeneration.model`: a bare OpenRouter id becomes `openrouter/<id>`, and a
+ * value already starting with an image provider stays. One way: an older version reads the qualified value as an unknown model.
+ */
+export async function migrateImageModelSetting(settings: SettingsStore): Promise<void> {
+  const inspect = settings.inspect<unknown>(IMAGE_MODEL_SETTING);
+  for (const scope of MIGRATED_SCOPES) {
+    const value = inspect[SCOPE_VALUE[scope]];
+    if (typeof value !== "string") continue;
+    const qualified = qualifiedImageModel(value);
+    if (qualified === value) continue;
+    await inScope(IMAGE_MODEL_SETTING, scope, async () => {
+      await settings.update(IMAGE_MODEL_SETTING, qualified, scope);
+      log(`[Migration] ${IMAGE_MODEL_SETTING}=${value} → ${qualified} (scope=${scope})`);
+    });
   }
 }
 
@@ -247,8 +309,11 @@ export async function runLegacySettingsMigrations(settings: SettingsStore, stepf
   const migrations: readonly (readonly [string, () => Promise<void>])[] = [
     ["damocles.effort", () => migrateLegacyEffortSetting(settings)],
     ["retired model ids", () => migrateLegacyModelSetting(settings)],
+    ["retired memory judge classifier values", () => migrateMemoryJudgeClassifier(settings)],
     ["unread settings", () => removeUnreadSettings(settings)],
     ["retired Explore provider settings", () => migrateExploreSettings(settings, stepfunKeyStored)],
+    ["retired notice settings", () => migrateNoticeSettings(settings)],
+    [IMAGE_MODEL_SETTING, () => migrateImageModelSetting(settings)],
   ];
   for (const [name, migrate] of migrations) {
     try {

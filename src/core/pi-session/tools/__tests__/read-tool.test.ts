@@ -229,7 +229,7 @@ describe('the read override\'s text stream', () => {
     expect(fs.readFileSync(file, 'utf-8')).toBe('new\n');
   });
 
-  // pi 1.5.2 `test/read-streaming.test.ts:224`.
+  // pi 1.8.0 `test/read-streaming.test.ts:236`.
   it('reads a file up to its size when opened, as readFile does', async () => {
     const cwd = tempDir();
     const file = path.join(cwd, 'growing.txt');

@@ -44,6 +44,7 @@ const USER_REASON_KEYS: Readonly<Record<UserModelUnavailableReason, string>> = {
   'endpoint-host-offline': 'endpointHostOffline',
   'endpoint-device-offline': 'endpointDeviceOffline',
   'route-unsupported-api': 'routeUnsupportedApi',
+  'route-unroutable-model-id': 'routeUnroutableModelId',
   'definition-conflict': 'definitionConflict',
   'defined-on-host': 'definedOnHost',
   'add-to-host': 'addToHost',

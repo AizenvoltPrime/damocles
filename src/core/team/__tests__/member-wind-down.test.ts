@@ -83,7 +83,7 @@ describe("a member's Stop while a pi extension holds its run's wind-down", () =>
     stop.abort();
     await sleep(WIND_DOWN_NOTICE_MS - 1_000);
     expect(published).toEqual([]);
-    // pi already ended the run, so only its agent_settled handlers are left (agent-session.js:740-745 in pi 1.5.2).
+    // pi already ended the run, so only its agent_settled handlers are left (agent-session.js:757-762 in pi 1.8.0).
     await vi.waitFor(() => expect(published).toEqual([{ phase: 'settle', events: ['agent_settled'], extensions: [held.extensionPath] }]), { timeout: 3_000 });
 
     settle.release();

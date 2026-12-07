@@ -853,7 +853,7 @@ describe("llama.cpp routers", () => {
     expect(models.providers["home"]).toMatchObject({
       baseUrl: `${router.origin}/v1`,
       api: "openai-completions",
-      compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+      compat: { supportsStore: false, maxTokensField: "max_tokens" },
       models: [{ id: "org/Qwen3-4B-GGUF:Q4_K_M", name: "Qwen3-4B", input: ["text"], contextWindow: 32768 }],
     });
     const sidecar = JSON.parse(fs.readFileSync(path.join(h.agentDir, "models.damocles.json"), "utf8")) as { providers: Record<string, Record<string, unknown>> };

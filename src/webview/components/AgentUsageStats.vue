@@ -15,11 +15,14 @@ const props = withDefaults(defineProps<{
   usage: AgentUsageTotals;
   // Absent means the panel's flag answers; the explicit undefined default stops Vue casting it to false.
   dollarBilled?: boolean | undefined;
+  estimatedCharge?: boolean | undefined;
+  // The pi provider whose account an estimated charge is billed by, which its tooltip names.
+  provider?: string | undefined;
   variant: 'card' | 'subtitle';
   separator?: string;
   separatorClass?: string;
   costClass?: string;
-}>(), { dollarBilled: undefined, separator: '•', separatorClass: 'text-foreground/40', costClass: '' });
+}>(), { dollarBilled: undefined, estimatedCharge: undefined, provider: undefined, separator: '•', separatorClass: 'text-foreground/40', costClass: '' });
 
 const { t, locale } = useI18n();
 const { costLabel, costTitle } = useCostLabel();
@@ -69,8 +72,8 @@ const costClasses = computed(() => (props.variant === 'card' ? `font-medium ${pr
       <span
         data-usage="cost"
         :class="costClasses"
-        :title="costTitle(dollarBilled)"
-      >{{ costLabel(usage.costUsd, dollarBilled) }}</span>
+        :title="costTitle(dollarBilled, estimatedCharge, provider)"
+      >{{ costLabel(usage.costUsd, dollarBilled, estimatedCharge) }}</span>
     </template>
   </span>
 </template>

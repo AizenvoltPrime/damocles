@@ -319,7 +319,7 @@ describe.runIf(process.platform === 'win32')('provenReadOnlyShell: a drive Windo
       for (const spy of spies) spy.mockRestore();
     });
     // the chat's own lookup: both reads come from the one environment the shell tools start with
-    const pi = { getAgentDir: () => root };
+    const pi = { getAgentDir: () => root, SHELL_COMMAND_ENV_VAR: 'PI_BASH_COMMAND' as const };
     const chat = (pathValue: string): ChatMachine => {
       const extra = { PATH: pathValue, ProgramFiles: root };
       return {

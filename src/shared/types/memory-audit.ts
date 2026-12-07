@@ -22,6 +22,8 @@ export interface MemoryAuditModel {
   outputPerMTok: number;
   /** False on a flat subscription, where `costUsd` is an API-equivalent figure rather than a charge (useCostLabel). */
   dollarBilled: boolean;
+  /** A charge priced at the provider's own token rates, so `costUsd` estimates it (`AccountInfo.estimatedCharge`). */
+  estimatedCharge?: true;
   /** The thinking level a grading call runs at, after pi clamps it to the model. */
   effort: EffortBadgeLevel;
 }

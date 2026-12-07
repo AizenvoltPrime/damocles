@@ -37,7 +37,7 @@ const VALID: UsageStatsQuery = {
 
 const REPORT: UsageStatsReport = {
   range: { startMs: 1_000, endMs: 2_000 },
-  totals: { cost: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 1, unpricedTokens: 0, netCacheSavings: 0, requests: 1, sessions: 1, activeDays: 1 },
+  totals: { cost: 1, input: 1, output: 1, imageOutput: 0, cacheRead: 1, cacheWrite: 1, unpricedTokens: 0, netCacheSavings: 0, requests: 1, sessions: 1, activeDays: 1 },
   previousTotals: null,
   filterOptions: { models: [], projects: [] },
   indexedAtMs: 5,
@@ -62,7 +62,7 @@ function setup(query: QueryFn, folderOf: (sessionId: string) => Promise<unknown>
 
 const topSession = (sessionId: string, missing: boolean): UsageStatsTopSession => ({
   sessionId, title: null, projectKey: "p", cwd: "/p", lastActiveMs: 1, missing, openable: false,
-  cost: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
+  cost: 1, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
 });
 
 describe("parseUsageStatsQuery", () => {
@@ -234,7 +234,7 @@ describe("requestUsageStats handler", () => {
 describe("withOpenableSessions", () => {
   const top = (sessionId: string, missing: boolean): UsageStatsTopSession => ({
     sessionId, title: null, projectKey: "p", cwd: "/p", lastActiveMs: 1, missing, openable: false,
-    cost: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
+    cost: 1, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
   });
 
   it("opens only a live conversation held by a folder open in this window", async () => {

@@ -35,7 +35,7 @@ describe('openUsageDatabase', () => {
     const dbPath = tempDbPath();
     const db = openUsageDatabase(dbPath, () => {});
     expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 });
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
     expect(db.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
     expect(db.prepare('PRAGMA secure_delete').get()).toEqual({ secure_delete: 1 });
     db.close();
@@ -49,6 +49,33 @@ describe('openUsageDatabase', () => {
     const second = openUsageDatabase(dbPath, () => {});
     expect(second.prepare('SELECT value FROM meta').get()).toEqual({ value: '7' });
     second.close();
+  });
+
+  it('migrates a v3 index to v4, keeping its rows with no image output', () => {
+    const dbPath = tempDbPath();
+    const v4 = openUsageDatabase(dbPath, () => {});
+    v4.exec('ALTER TABLE entries DROP COLUMN image_output');
+    v4.exec('PRAGMA user_version = 3');
+    v4.prepare(`INSERT INTO entries (entry_key, ts_ms, session_started_ms, project_key, origin, kind, input, output, cache_read, cache_write,
+      cache_write_1h, reasoning, cost_input, cost_output, cost_cache_read, cost_cache_write, cost_total, file_id)
+      VALUES ('e1', 1, 0, 'p', 'main', 'assistant', 10, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1)`).run();
+    v4.close();
+    const db = openUsageDatabase(dbPath, () => {});
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
+    expect(db.prepare('SELECT entry_key, output, image_output FROM entries').all()).toEqual([{ entry_key: 'e1', output: 20, image_output: 0 }]);
+    db.close();
+  });
+
+  it('has every file read again from byte 0 after the v4 migration, so lines an older build indexed get their image output', () => {
+    const dbPath = tempDbPath();
+    const v4 = openUsageDatabase(dbPath, () => {});
+    v4.exec('ALTER TABLE entries DROP COLUMN image_output');
+    v4.exec('PRAGMA user_version = 3');
+    v4.prepare("INSERT INTO files (path, kind, size, mtime_ms, byte_offset, tail_hash) VALUES ('/s/a.jsonl', 'main', 900, 5, 900, 'abc')").run();
+    v4.close();
+    const db = openUsageDatabase(dbPath, () => {});
+    expect(db.prepare('SELECT size, mtime_ms, byte_offset, tail_hash FROM files').all()).toEqual([{ size: -1, mtime_ms: 5, byte_offset: 0, tail_hash: null }]);
+    db.close();
   });
 
   it('moves a corrupt file aside, logs the loss, keeps only the newest aside copy and opens a fresh index', () => {

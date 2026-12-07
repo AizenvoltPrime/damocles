@@ -6,6 +6,7 @@ import { log } from "../../logger";
 import { personalConfigRoot } from "../../worktrees/personal-config";
 import { writeJsonConfig } from "../../config/json-config-write";
 import { parseSettingsText } from "../../config/settings-file";
+import { inspectSetting } from "../../config/chat-settings";
 import { errorTextOf, l } from "../../l10n";
 import { LocalizedError, type LocalizedText } from "../../../shared/localized-text";
 import { settingsViewWriteScope } from "../settings-view-scope";
@@ -92,7 +93,7 @@ const SCOPE_RANK: Readonly<Record<SettingsScope, number>> = { user: 0, project: 
 
 /** The highest scope holding a value for the key, which is the one its effective value comes from; undefined when only the default applies. */
 export function effectiveScope(platform: Pick<Platform, "settings">, fullKey: string, folder: SettingsFolder | undefined): SettingsScope | undefined {
-  const inspection = platform.settings.inspect<unknown>(fullKey, folder);
+  const inspection = inspectSetting(platform.settings, fullKey, folder);
   if (inspection.localValue !== undefined) return "local";
   if (inspection.projectValue !== undefined) return "project";
   if (inspection.userValue !== undefined) return "user";

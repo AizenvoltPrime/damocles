@@ -30,15 +30,14 @@ import { OPENAI_API_KEY_SECRET, OPENAI_API_PROVIDER, readPreferOpenAIApiKey } fr
 import { MEMORY_JUDGE_EFFORT_SETTING, MEMORY_JUDGE_SETTING } from "../../shared/memory-judge";
 import { PiRuntime } from "../pi-session/pi-runtime";
 import { effortBadgeApplies } from "../pi-session/pi-models";
-import { memoryJudgeStatus } from "./settings-manager/managers/memory-judge-status";
+import { isClassifierSecret, memoryJudgeStatus } from "./settings-manager/managers/memory-judge-status";
 import { providerAuthStatus } from "./settings-manager/managers/provider-keys";
-import { keyProviderOfSecret, TYPESAFE_SECRET_KEY } from "../pi-session/provider-defs";
+import { keyProviderOfSecret } from "../pi-session/provider-defs";
 import { ACCOUNT_PROVIDER_IDS, type AccountProviderId, type SettingsSectionId } from "../../shared/settings-sections";
 import { broadcastImageGenerationState } from "./message-router/handlers/settings-handlers";
 import { publishPanelsAccountInfo, publishUnstartedPanelsAccountInfo, republishAccountInfo } from "./message-router/handlers/account-info";
 import { openaiAuthStatusMessage } from "./message-router/handlers/openai-handlers";
 import { MODEL_PICKER_SETTING } from "../../shared/model-vendor";
-import { PROVIDER_SECRET_KEYS } from "../pi-session/explore-providers";
 import { SessionMetaIndex } from "../pi-session/session-store";
 import { WorkspaceFolderRegistry } from "../workspace-folders/folder-registry";
 import type { FolderTarget } from "../workspace-folders/folder-registry";
@@ -52,6 +51,7 @@ import { log } from "../logger";
 import { perfSpan } from "../perf";
 import { checkpointMaxFileSizeBytes } from "../pi-session/checkpoint-service";
 import { allJsonConfigWritesSettled } from "../config/json-config-write";
+import { readNoticeSettings } from "../config/chat-settings";
 import { installWorktreeProjectLookup } from "../worktrees/personal-config";
 import { openAppSettingsFor } from "./open-app-settings";
 import { openTranscriptView } from "./transcript-view";
@@ -194,6 +194,7 @@ export class ChatPanelProvider {
     this.historyManager = new HistoryManager({
       postMessage,
       maxCheckpointFileSizeBytes: () => checkpointMaxFileSizeBytes(platform.settings),
+      windowNotices: () => readNoticeSettings(platform.settings, undefined),
       modelReasons: async () => {
         // A panel restored at startup replays before its session creates the runtime, so the replay may create it.
         const models = await PiRuntime.unlessRetired()?.modelRuntimeReady();
@@ -297,7 +298,7 @@ export class ChatPanelProvider {
         return;
       }
       if (PiRuntime.observesSecrets) return;
-      if (key === TYPESAFE_SECRET_KEY || key === PROVIDER_SECRET_KEYS.openrouter) this.broadcastMemoryJudge();
+      if (isClassifierSecret(key)) this.broadcastMemoryJudge();
     }));
     // Image settings, Tools status and the key statuses' environment flag read the credentials pi holds, which only a finished sync reflects.
     const stopSyncUpdates = PiRuntime.onCustomProvidersSynced(({ accountChanged }) => {
@@ -307,6 +308,9 @@ export class ChatPanelProvider {
       if (accountChanged) publishUnstartedPanelsAccountInfo(getPanels);
     });
     this.subscriptions.push({ dispose: stopSyncUpdates });
+    // GitHub's billing answer arrives after the sync that asked for it; the runtime published the sessions it holds.
+    const stopTokenBilling = PiRuntime.onTokenBillingChange(() => publishUnstartedPanelsAccountInfo(() => this.panelManager.getPanels()));
+    this.subscriptions.push({ dispose: stopTokenBilling });
     // The one publisher of a tool switch change, whichever writer made it: a chat, Settings, a hand edit, another window.
     this.subscriptions.push(platform.settings.onDidChange("damocles", (change) => this.toolSettingsChanged(change)));
     // the Tools panel's status follows the Git hosting accounts too

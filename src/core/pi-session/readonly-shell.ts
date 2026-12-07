@@ -3893,6 +3893,9 @@ function isPsContentReader(stage: { readonly cmd: string }): boolean {
  */
 export const MAX_COMMAND_LENGTH = 8192;
 
+/** The longest bash text the control-file gate parses: the Bash tool refuses a longer command on every shell and transport, so the gate parses every command a shell runs. */
+export const MAX_PARSED_COMMAND_LENGTH = 24_576;
+
 /**
  * Classify a shell command as provably read-only (safe to auto-run in plan mode) or not. Fails closed:
  * any command not positively recognized as read-only returns a DENY verdict with a category-naming
@@ -4086,6 +4089,8 @@ export interface ShellStructure {
    * command's closing word, a heredoc without its end, a function or `case`.
    */
   readonly unparsable: boolean;
+  /** The parse stopped where expansions nest deeper than MAX_EXPANSION_NESTING, which bash still runs. */
+  readonly tooDeep?: true;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -4173,18 +4178,38 @@ function ansiCText(body: string): string | undefined {
 const PATTERN_SPECIAL = /[\\*?[\]{},$'"`()<>!\s]/g;
 const PATTERN_SPECIAL_OR_NAME = /[\\*?[\]{},$'"`()<>!\s\w]/g;
 
+// How deep the closers below may nest into each other's expansions; deeper, a text reads as unbalanced, since each level takes call stack.
+export const MAX_EXPANSION_NESTING = 512;
+let expansionNesting = 0;
+// How many times the bound stopped a closer, which tells `parseShellStructure` that it did (`ShellStructure.tooDeep`).
+let nestingStops = 0;
+
+/** `end()` one nesting level deeper; -1 past MAX_EXPANSION_NESTING. */
+function nestedEnd(end: () => number): number {
+  if (expansionNesting >= MAX_EXPANSION_NESTING) {
+    nestingStops++;
+    return -1;
+  }
+  expansionNesting++;
+  try {
+    return end();
+  } finally {
+    expansionNesting--;
+  }
+}
+
 /** End index of the `$()`, `${}` or backtick expansion starting at `at`, `at` itself when none starts there, -1 when unbalanced. */
-function expansionEnd(text: string, at: number): number {
+export function expansionEnd(text: string, at: number): number {
   if (text[at] === '`') return closingBacktick(text, at);
   if (text[at] !== '$') return at;
-  if (text[at + 1] === '(') return substitutionEnd(text, at);
-  if (text[at + 1] === '{') return closingBrace(text, at + 1);
+  if (text[at + 1] === '(') return nestedEnd(() => substitutionEnd(text, at));
+  if (text[at + 1] === '{') return nestedEnd(() => closingBrace(text, at + 1));
   if (text[at + 1] === "'") return closingAnsiQuote(text, at + 1);
   return at;
 }
 
 /** Index of the `"` closing the one at `open`, skipping escapes and the expansions inside; -1 when unbalanced. */
-function closingDoubleQuote(text: string, open: number): number {
+export function closingDoubleQuote(text: string, open: number): number {
   for (let i = open + 1; i < text.length; i++) {
     if (text[i] === '\\') {
       i++;
@@ -4258,7 +4283,8 @@ function closingParen(text: string, open: number, script: boolean): number {
       continue;
     }
     if (script && ch === '$' && text[i + 1] === '(') {
-      i = substitutionEnd(text, i);
+      const dollar = i;
+      i = nestedEnd(() => substitutionEnd(text, dollar));
       if (i < 0) return -1;
       continue;
     }
@@ -4284,7 +4310,7 @@ function closingParen(text: string, open: number, script: boolean): number {
 }
 
 /** Index of the `}` closing the `${` whose brace is at `open`; bash counts no bare `{` inside, and skips quotes even within double quotes. */
-function closingBrace(text: string, open: number): number {
+export function closingBrace(text: string, open: number): number {
   for (let i = open + 1; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\') {
@@ -4483,11 +4509,12 @@ function heredocDelimiter(text: string): { delimiter: string; quoted: boolean; l
   return i === blanks ? undefined : { delimiter, quoted, length: i };
 }
 
-/** The bash structure of `command`, for checks that need the targets of particular commands; see ShellStructure. Bounded by MAX_COMMAND_LENGTH like the classifier. */
-export function parseShellStructure(command: string, depth = 0): ShellStructure {
-  if (command.length > MAX_COMMAND_LENGTH || depth > MAX_SHELL_DEPTH) {
+/** The bash structure of `command`, for checks that need the targets of particular commands; see ShellStructure. A text longer than `maxLength` is unparsable. */
+export function parseShellStructure(command: string, maxLength: number = MAX_COMMAND_LENGTH, depth = 0): ShellStructure {
+  if (command.length > maxLength || depth > MAX_SHELL_DEPTH) {
     return { segments: [], redirects: [], loops: [], subshells: [], branches: [], inert: [], processSubstitutions: false, promptExpansions: false, unparsable: true };
   }
+  const stops = nestingStops;
   const segments: ShellSegment[] = [];
   const structureRedirects: ShellRedirect[] = [];
   const inert: Array<readonly [number, number]> = [];
@@ -4575,14 +4602,14 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
 
   // `at`: the body's offset in this text, where the body is that text as written
   const sub = (body: string, into: ShellStructure[] = substitutions, at?: number): ShellStructure => {
-    const parsed = parseShellStructure(body, depth + 1);
+    const parsed = parseShellStructure(body, maxLength, depth + 1);
     if (parsed.unparsable) unparsable = true;
     if (parsed.promptExpansions) promptExpansions = true;
     if (at !== undefined) inert.push(...parsed.inert.map(([start, end]) => [at + start, at + end] as const));
     into.push(parsed);
     return parsed;
   };
-  const failed = (): ShellStructure => ({ segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable: true });
+  const failed = (): ShellStructure => ({ segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable: true, ...(nestingStops !== stops ? { tooDeep: true as const } : {}) });
   /**
    * Notes text bash expands again (`ShellStructure.promptExpansions`) in `text`, which bash expands: a prompt expansion, or a
    * `$'...'` (`reexpandedTexts`) where `again` holds, or `text` holds a double quote, a subscript or arithmetic.
@@ -5160,7 +5187,7 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
       // An array assignment: its elements are data, but the substitutions among them run.
       const end = closingParen(command, i, true);
       if (end < 0) return failed();
-      const elements = parseShellStructure(command.slice(i + 1, end), depth + 1);
+      const elements = parseShellStructure(command.slice(i + 1, end), maxLength, depth + 1);
       if (elements.unparsable) unparsable = true;
       if (elements.processSubstitutions) processSubstitutions = true;
       if (elements.promptExpansions) promptExpansions = true;
@@ -5269,5 +5296,5 @@ export function parseShellStructure(command: string, depth = 0): ShellStructure 
   }
   endSegment(command.length);
   if (heredocs.length > 0 || compounds.length > 0) unparsable = true;
-  return { segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable };
+  return { segments, redirects: structureRedirects, loops, subshells, branches, inert, processSubstitutions, promptExpansions, unparsable, ...(nestingStops !== stops ? { tooDeep: true as const } : {}) };
 }

@@ -14,7 +14,7 @@ import type {
 import type { SlashCommandInfo, SlashCommandItem, CustomAgentInfo, WithheldRootInfo, WorkspaceFileInfo } from './commands';
 import type { Question, PermissionUpdate, QuestionAnnotations, PromptOwner, PendingPromptOwner, PromptApprover, PermissionDetail, ControlFilePrompt } from './permissions';
 import type { FormSchema, FormValues } from './forms';
-import type { PermissionMode, ExtensionSettings, ModelInfo, AccountInfo, ContextWarningLevel, AutoCompactConfig, AssetSourcePrecedence, CacheWarmingMode, EffortLevel, PanelThinkingState, TeamRole, MemoryJudge, ClassifierProvider, ClassifierCredential, ImageGenerationSettings, ProviderSignInState } from './settings';
+import type { PermissionMode, ExtensionSettings, ModelInfo, AccountInfo, ContextWarningLevel, AutoCompactConfig, AssetSourcePrecedence, CacheWarmingMode, EffortLevel, PanelThinkingState, TeamRole, MemoryJudge, ClassifierProvider, ClassifierCredential, ClassifierModelInfo, ImageGenerationSettings, ProviderSignInState, NoticeKind } from './settings';
 import type {
   SystemInitData,
   QueuedMessage,
@@ -33,6 +33,7 @@ import type {
   ToolResultOwner,
   ToolAbandonReason,
   ThinkingDroppedReason,
+  ReasoningDropProvider,
 } from './session';
 import type { SubscriptionUsageData } from './usage';
 import type { UsageStatsQuery, UsageStatsReport } from './usage-stats';
@@ -137,8 +138,7 @@ export type WebviewToExtensionMessage =
   | { type: "setAutoCompact"; config: AutoCompactConfig }
   | { type: "setCacheWarming"; mode: CacheWarmingMode }
   | { type: "setSubagentsMaxConcurrent"; count: number }
-  | { type: "setShowCacheMissNotices"; enabled: boolean }
-  | { type: "setShowThinkingDroppedNotices"; enabled: boolean }
+  | { type: "setNoticeEnabled"; notice: NoticeKind; enabled: boolean }
   | { type: "setAssetSourcePrecedence"; precedence: AssetSourcePrecedence }
   | { type: "setMemoryAutoExtract"; enabled: boolean }
   | { type: "setMemoryProfile"; enabled: boolean }
@@ -260,8 +260,9 @@ export type WebviewToExtensionMessage =
   // read-only imports and the workspace `.mcp.json` is the project's file. `serverName` on
   // `mcpUpdateServer` is the CURRENT (pre-rename) name; `newServerName` is present only on a rename.
   // `requestId` is echoed back in `mcpWriteResult` so the form knows which of its sends settled.
+  // `fields` names the fields the sending form manages (`MCP_FORM_FIELDS`); core keeps every stored field outside them.
   | { type: "mcpAddServer"; requestId: string; serverName: string; config: McpServerConfig }
-  | { type: "mcpUpdateServer"; requestId: string; serverName: string; newServerName?: string; config: McpServerConfig }
+  | { type: "mcpUpdateServer"; requestId: string; serverName: string; newServerName?: string; config: McpServerConfig; fields?: string[] }
   | { type: "mcpDeleteServer"; requestId: string; serverName: string }
   | { type: "toggleTool"; toolName: string; enabled: boolean }
   | { type: "toggleToolGroup"; group: ToolGroup; enabled: boolean }
@@ -870,7 +871,7 @@ export type ExtensionToWebviewMessage =
   | { type: "stopInfo"; lastAssistantMessage?: string }
   | { type: "subagentModelUpdate"; agentToolId: string; model?: string; effort?: import('../effort-badge').EffortBadgeLevel }
   | { type: "subagentTemplateUpdate"; agentToolId: string; templatePath: string }
-  | { type: "subagentUsageUpdate"; agentToolId: string; usage: AgentUsageTotals; dollarBilled?: boolean }
+  | { type: "subagentUsageUpdate"; agentToolId: string; usage: AgentUsageTotals; dollarBilled?: boolean; estimatedCharge?: true }
   | { type: "subagentMessagesUpdate"; agentToolId: string; messages: HistoryAgentMessage[] }
   | { type: "sessionCancelled" }
   | { type: "sessionStart"; source: "startup" | "resume" | "clear" | "compact" }
@@ -878,7 +879,9 @@ export type ExtensionToWebviewMessage =
   | { type: "compactBoundary"; preTokens: number; postTokens?: number; trigger: CompactionTrigger; summary?: string; timestamp?: number; isHistorical?: boolean; entryId?: string; billedTokens?: number; billedCost?: number }
   | { type: "compactionAborted"; trigger: CompactionTrigger; willRetry: boolean; errorMessage?: string; timestamp: number }
   | { type: "cacheMissNotice"; missedTokens: number; missedCost: number; idleMs: number; modelChanged: boolean; timestamp: number }
-  | { type: "thinkingDroppedNotice"; count: number; reasons: ThinkingDroppedReason[]; timestamp: number }
+  | { type: "thinkingDroppedNotice"; provider: ReasoningDropProvider; count: number; reasons: ThinkingDroppedReason[]; timestamp: number }
+  /** What one cache-warming request billed, in USD. */
+  | { type: "cacheWarmingNotice"; cost: number; note?: LocalizedText; timestamp: number }
   | { type: "compactSummary"; summary: string }
   | { type: "contextUsage"; data: ContextUsageData | null; reason?: "busy" | "noQuery" }
   | { type: "subscriptionUsage"; data: SubscriptionUsageData }
@@ -1140,7 +1143,7 @@ export type ExtensionToWebviewMessage =
   // A partial delta. An absent field means the sender has nothing new to say about it, not a reset.
   // `attempt` rides only on a launch, and an advance is what tells the card its work fields start over.
   // `result` is what the settle recorded in `agent-completed`, so the card matches a reload. `stopReason` null ends a rejection's park.
-  | { type: "teamAgentStatusUpdate"; teamId: string; agentId: string; status: import('./team').TeamAgentStatus; description?: string | null; task?: string | null; progressSummary?: string; logFilePath?: string | null; model?: string; dollarBilled?: boolean; attempt?: number; effort?: import('../effort-badge').EffortBadgeLevel | null; stopwatch?: import('../team-stopwatch').Stopwatch; result?: string | null; stopReason?: import('./team').TeamStopReason | null }
+  | { type: "teamAgentStatusUpdate"; teamId: string; agentId: string; status: import('./team').TeamAgentStatus; description?: string | null; task?: string | null; progressSummary?: string; logFilePath?: string | null; model?: string; dollarBilled?: boolean; estimatedCharge?: true; attempt?: number; effort?: import('../effort-badge').EffortBadgeLevel | null; stopwatch?: import('../team-stopwatch').Stopwatch; result?: string | null; stopReason?: import('./team').TeamStopReason | null }
   | { type: "teamAgentToolCall"; teamId: string; agentId: string; toolName: string; toolInput: Record<string, unknown> }
   | { type: "teamMessage"; teamId: string; message: import('./team').TeamMessage }
   | { type: "teamScratchpadUpdate"; teamId: string; entry: import('./team').ScratchpadEntry }
@@ -1358,8 +1361,8 @@ export type ExtensionToWebviewMessage =
    * `auth.json` holds an oauth credential. `active` is absent when a daemon's core reports it.
    */
   | { type: "providerAuthStatusChanged"; provider: AccountProviderId | PiProviderId; configured: boolean; external: ExternalKeySource | null; externalText?: LocalizedText; signedIn: boolean; signedInExpiresAt?: number; preferApiKey: boolean; active?: ProviderCredentialActive }
-  /** `classifierCredentials`: whether each classifier provider's credential can serve a Memory judge choice. */
-  | { type: "memoryJudgeStatus"; memoryJudge: MemoryJudge; classifierCredentials: Record<ClassifierProvider, ClassifierCredential> }
+  /** `classifierCredentials`: whether each classifier provider's credential can serve a Memory judge choice; `classifierModels`: the choices pi's catalog lists. */
+  | { type: "memoryJudgeStatus"; memoryJudge: MemoryJudge; classifierCredentials: Record<ClassifierProvider, ClassifierCredential>; classifierModels: ClassifierModelInfo[] }
   | { type: "openaiChatGPTAuthStarted" }
   | { type: "openaiChatGPTAuthCompleted" }
   | { type: "openaiChatGPTAuthFailed"; error: LocalizedText }

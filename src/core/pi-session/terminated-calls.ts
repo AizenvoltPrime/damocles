@@ -38,7 +38,7 @@ export function takeTerminatedCalls(sessionId: string): TerminatedCall[] {
 /**
  * The recorded call that ended a run, when every result of the run's last tool batch (the tool results after its last
  * assistant message) is a recorded call. That is pi's rule for ending a run after a batch: `shouldTerminateToolBatch`
- * requires every result to terminate (`agent-loop.js:472` in pi-agent-core 1.5.2). The first such result names the call.
+ * requires every result to terminate (`agent-loop.js:463` in pi-agent-core 1.8.0). The first such result names the call.
  */
 export function rejectionEndingRun(messages: readonly unknown[], calls: readonly TerminatedCall[]): TerminatedCall | undefined {
   if (calls.length === 0) return undefined;

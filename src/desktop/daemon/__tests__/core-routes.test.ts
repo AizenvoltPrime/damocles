@@ -33,6 +33,7 @@ import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../share
 import { THEMES_FEATURE } from '../../../shared/themes/relay';
 import { WINDOWS_LINKS_FEATURE } from '../../../shared/windows-links';
 import { USER_FORGE_PAGE_FEATURE } from '../../../shared/forge/tools';
+import { USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE } from '../../../shared/endpoint-relay';
 import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE } from '../../../shared/types/artifacts';
 import { ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACTS_CHECK_FEATURE, ARTIFACTS_STATE_SNAPSHOT_FEATURE } from '../../../shared/artifact-check';
 import { systemTheme } from '../../../shared/themes/system-theme';
@@ -1283,13 +1284,13 @@ describe('core routes', () => {
     const h = setUp();
     const deltas: unknown[] = [];
     h.core.onMirror('clientFeatures', (patch) => deltas.push(patch));
-    const current = h.client('connection-1', { clientId: 'device-a', features: [USER_FORGE_PAGE_FEATURE, THEMES_FEATURE, 'user.forge'] });
+    const current = h.client('connection-1', { clientId: 'device-a', features: [USER_ENDPOINT_IMAGES_FEATURE, USER_FORGE_PAGE_FEATURE, THEMES_FEATURE, 'user.forge', USER_ENDPOINT_GOOGLE_FEATURE] });
     h.client('connection-2', { clientId: 'device-b', features: ['user.forge'] });
     await flush();
     current.detach();
     await flush();
     expect(deltas).toEqual([
-      { clientId: 'device-a', value: { features: [THEMES_FEATURE, USER_FORGE_PAGE_FEATURE] } },
+      { clientId: 'device-a', value: { features: [THEMES_FEATURE, USER_FORGE_PAGE_FEATURE, USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE] } },
       { clientId: 'device-b', value: { features: [] } },
       { clientId: 'device-a' },
     ]);

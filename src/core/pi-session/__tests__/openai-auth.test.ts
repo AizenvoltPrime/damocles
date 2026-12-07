@@ -46,6 +46,8 @@ import {
 import type { ClassifierBreakers } from '../classifier-breaker';
 import { LocalizedError } from '../../../shared/localized-text';
 
+const LUNA = { provider: 'openai', id: 'gpt-6-luna' };
+
 type Cred = { type: string; key?: string; expires?: number };
 
 const DEVICE_ID = '0b9c2f2e-6a0c-4c5e-9d41-3f1f0e6c2a11';
@@ -296,13 +298,13 @@ describe('PiRuntime OpenAI auth', () => {
 
     await platform.secrets.store(OPENAI_API_KEY_SECRET, 'sk-new');
     await vi.waitFor(() => expect(mock.modelRuntime.setRuntimeApiKey).toHaveBeenLastCalledWith('openai', 'sk-new'));
-    const sentWithOldKey = breakers.claim('openai');
+    const sentWithOldKey = breakers.claim(LUNA);
     breakers.settle(sentWithOldKey, { kind: 'rejected', reason: 'unauthorized' });
     applyNewKey();
 
     await vi.waitFor(() => expect(mock.modelRuntime.runtimeKeys.get('openai')).toBe('sk-new'));
-    await vi.waitFor(() => expect(breakers.rejection('openai')).toBeUndefined());
-    expect(breakers.admits('openai')).toBe(true);
+    await vi.waitFor(() => expect(breakers.rejection(LUNA)).toBeUndefined());
+    expect(breakers.admits(LUNA)).toBe(true);
   });
 
   // The toggle's own write publishes through its Settings handler, so the failure leaves nothing for the settings listener to apply.
@@ -311,7 +313,7 @@ describe('PiRuntime OpenAI auth', () => {
     const rt = PiRuntime.get(agentDir);
     await rt.init();
     const breakers = (rt as unknown as { _classifierBreakers: ClassifierBreakers })._classifierBreakers;
-    breakers.settle(breakers.claim('openai'), { kind: 'rejected', reason: 'unauthorized' });
+    breakers.settle(breakers.claim(LUNA), { kind: 'rejected', reason: 'unauthorized' });
     const sync = vi.spyOn(rt as unknown as { _syncOpenAIRuntimeKeyNow: () => Promise<void> }, '_syncOpenAIRuntimeKeyNow');
     const heard = vi.fn();
     const stop = PiRuntime.onOpenAICredentialChange(heard);
@@ -323,7 +325,7 @@ describe('PiRuntime OpenAI auth', () => {
     expect(platform.settings.inspect(OPENAI_PREFER_API_KEY_SETTING).userValue).toBe(false);
     expect(sync).toHaveBeenCalledTimes(1);
     expect(heard).not.toHaveBeenCalled();
-    expect(breakers.rejection('openai')).toBeUndefined();
+    expect(breakers.rejection(LUNA)).toBeUndefined();
     stop();
   });
 
@@ -365,14 +367,14 @@ describe('PiRuntime OpenAI auth', () => {
     it('from another window clears the OpenAI breaker once its sync settled', async () => {
       const { rt, stop } = await signedInWithKey();
       const breakers = (rt as unknown as { _classifierBreakers: ClassifierBreakers })._classifierBreakers;
-      breakers.settle(breakers.claim('openai'), { kind: 'rejected', reason: 'unauthorized' });
-      expect(breakers.rejection('openai')).toBeDefined();
+      breakers.settle(breakers.claim(LUNA), { kind: 'rejected', reason: 'unauthorized' });
+      expect(breakers.rejection(LUNA)).toBeDefined();
 
       await platform.settings.update(OPENAI_PREFER_API_KEY_SETTING, true, 'user');
 
       await vi.waitFor(() => expect(mock.modelRuntime.runtimeKeys.get('openai')).toBe('sk-test'));
-      await vi.waitFor(() => expect(breakers.rejection('openai')).toBeUndefined());
-      expect(breakers.admits('openai')).toBe(true);
+      await vi.waitFor(() => expect(breakers.rejection(LUNA)).toBeUndefined());
+      expect(breakers.admits(LUNA)).toBe(true);
       stop();
     });
 

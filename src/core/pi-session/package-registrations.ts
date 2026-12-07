@@ -15,7 +15,7 @@ export function ownRegistration<T extends object>(registration: T): T {
 }
 
 /**
- * Records, per provider id, the package registrations pi composes now, mirroring pi-coding-agent 1.5.2's `model-runtime.js`:
+ * Records, per provider id, the package registrations pi composes now, mirroring pi-coding-agent 1.8.0's `model-runtime.js`:
  * a config merges over the previous one and drops a whole provider, a whole provider drops every config, an unregister both.
  */
 export function trackPackageRegistrations(

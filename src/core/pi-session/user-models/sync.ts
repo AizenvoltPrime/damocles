@@ -1,10 +1,10 @@
-import type { Api, Model } from '@earendil-works/pi-ai';
+import type { Api, ClientIdentity, Model } from '@earendil-works/pi-ai';
 import type { ModelRuntime, ProviderConfig } from '@earendil-works/pi-coding-agent';
 import type { UserModelSecretSlot } from '../../../shared/user-models';
 import { log } from '../../logger';
 import { describeCatalogError, isCredentialSyncError } from '../describe-error';
 import { own, type SidecarEntry, type SidecarLocation, type UserModelsApplied } from './definitions-store';
-import { routedApi } from './route';
+import { routedChatApi } from './route';
 import { ownRegistration } from '../package-registrations';
 
 export type ApiStreamSimple = NonNullable<ProviderConfig['streamSimple']>;
@@ -118,9 +118,25 @@ export function storedSecretsWithheld(runtime: object, model: Pick<Model<Api>, '
   return bound !== undefined && originOf(model.baseUrl) !== bound;
 }
 
-type RequestMethod = 'stream' | 'streamSimple' | 'streamDeferred' | 'fetchDeferred' | 'cancelDeferred' | 'generateImages' | 'classify';
-// every public request method of pi's model runtime, each resolving its auth with `options.apiKey` first (prepareRequest)
-const REQUEST_METHODS: readonly RequestMethod[] = ['stream', 'streamSimple', 'streamDeferred', 'fetchDeferred', 'cancelDeferred', 'generateImages', 'classify'];
+export type RequestMethod = 'stream' | 'streamSimple' | 'streamDeferred' | 'fetchDeferred' | 'cancelDeferred' | 'generateImages' | 'classify';
+// every public request method of pi's model runtime, each resolving its auth with `options.apiKey` first (prepareRequest); pinned by builtin-route-drift.test.ts
+export const REQUEST_METHODS: readonly RequestMethod[] = ['stream', 'streamSimple', 'streamDeferred', 'fetchDeferred', 'cancelDeferred', 'generateImages', 'classify'];
+
+/** Each of REQUEST_METHODS on `runtime` passes the options `wrap` returns for the request's model; `complete` and `completeSimple` call them. */
+function wrapRequestOptions<O>(runtime: Pick<ModelRuntime, RequestMethod>, wrap: (model: Model<Api>, options: O | undefined) => O | undefined): void {
+  for (const method of REQUEST_METHODS) {
+    const call = (runtime[method] as (model: Model<Api>, input: unknown, options?: O) => unknown).bind(runtime);
+    (runtime as Record<RequestMethod, unknown>)[method] = (model: Model<Api>, input: unknown, options?: O) => call(model, input, wrap(model, options));
+  }
+}
+
+/**
+ * Every request of `runtime` without pi's provider attribution headers, which pi's sessions ask for on each request (sdk.js:205)
+ * and an identity's `attribution: null` turns off (pi-ai `ClientIdentity`).
+ */
+export function withoutProviderAttribution(runtime: Pick<ModelRuntime, RequestMethod>): void {
+  wrapRequestOptions<{ identity?: ClientIdentity }>(runtime, (_model, options) => ({ ...options, identity: { ...options?.identity, attribution: null } }));
+}
 
 /**
  * pi resolves a provider's key for all its models; a request to a model whose own address is at another origin than the stored
@@ -128,11 +144,7 @@ const REQUEST_METHODS: readonly RequestMethod[] = ['stream', 'streamSimple', 'st
  * included). Its secret header values are left out by the overlay (`overlayStream`).
  */
 export function bindStoredSecretsToOrigin(runtime: Pick<ModelRuntime, RequestMethod>): void {
-  for (const method of REQUEST_METHODS) {
-    const call = (runtime[method] as (model: Model<Api>, input: unknown, options?: Record<string, unknown>) => unknown).bind(runtime);
-    (runtime as Record<RequestMethod, unknown>)[method] = (model: Model<Api>, input: unknown, options?: Record<string, unknown>) =>
-      call(model, input, storedSecretsWithheld(runtime, model) ? { ...options, apiKey: KEYLESS_PLACEHOLDER_KEY } : options);
-  }
+  wrapRequestOptions<Record<string, unknown>>(runtime, (model, options) => (storedSecretsWithheld(runtime, model) ? { ...options, apiKey: KEYLESS_PLACEHOLDER_KEY } : options));
 }
 
 /** The API key pi's source names for a models.json `apiKey` it resolved (provider-composer.js), pinned by sync.test.ts. */
@@ -218,7 +230,7 @@ export async function syncUserModels(applied: UserModelsApplied, deps: SyncUserM
       const single = needsOverlay.has(id) && provider !== undefined ? singleApiOf(provider) : undefined;
       const hostId = location.kind === 'host' ? location.hostId : undefined;
       // a routed provider is registered only where its requests can go through the host, and only for an API that takes a fetch
-      const api = single !== undefined && (!routed || (hostId !== undefined && deps.hostFetch !== undefined && routedApi(single))) ? single : undefined;
+      const api = single !== undefined && (!routed || (hostId !== undefined && deps.hostFetch !== undefined && routedChatApi(single))) ? single : undefined;
       if (key !== previous.key) {
         if (key !== undefined) {
           await applyCredential(() => runtime.setRuntimeApiKey(id, key, ...options));

@@ -85,7 +85,7 @@ function aborted(): Error {
   return new Error('Operation aborted');
 }
 
-/** pi 1.5.2's `decodeRgText` (`dist/core/tools/grep.js:31`): rg sends non-UTF-8 text base64-encoded in `bytes`. */
+/** pi 1.8.0's `decodeRgText` (`dist/core/tools/grep.js:31`): rg sends non-UTF-8 text base64-encoded in `bytes`. */
 export function decodeRgText(data: RgText | undefined): string {
   if (typeof data?.text === 'string') return data.text;
   if (typeof data?.bytes === 'string') return Buffer.from(data.bytes, 'base64').toString('utf-8');

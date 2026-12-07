@@ -24,7 +24,13 @@ vi.mock('@/composables/usePlatformBridge', () => ({
   }),
 }));
 
-const CREDENTIALS = { typesafe: 'ok', openrouter: 'ok', openai: 'ok', 'github-copilot': 'ok' } as const;
+const CREDENTIALS = { typesafe: 'ok', openrouter: 'ok', openai: 'ok', 'github-copilot': 'ok', opencode: 'ok', 'opencode-go': 'ok', baseten: 'ok', radius: 'ok' } as const;
+const CLASSIFIERS = [
+  { provider: 'typesafe', id: 'jev-latest', name: 'Jev' },
+  { provider: 'openrouter', id: '~typesafe/jev-latest', name: 'TypeSafe: Jev Latest' },
+  { provider: 'openai', id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+] as const;
+const MODELS = CLASSIFIERS.map((model) => ({ ...model }));
 
 function setStatus(provider: AccountProviderId, status: Partial<KeyProviderStatus>): void {
   useSettingsStore().setKeyProviderStatus(provider, { configured: false, external: null, signedIn: false, preferApiKey: false, ...status });
@@ -52,25 +58,25 @@ describe('CustomProviderAuthPanel (TypeSafe)', () => {
     const wrapper = mountPanel('typesafe');
     const store = useSettingsStore();
 
-    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openrouter' }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' }, CREDENTIALS, MODELS);
     await nextTick();
-    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: Jev (OpenRouter)');
+    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: TypeSafe: Jev Latest on OpenRouter');
     expect(wrapper.find('[role="status"] [data-testid="memory-judge"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="memory-judge-rejected"]').exists()).toBe(false);
 
-    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'typesafe' }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' }, CREDENTIALS, MODELS);
     await nextTick();
-    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: Jev (TypeSafe)');
+    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: Jev on TypeSafe');
 
-    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openai' }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'classifier', via: 'openai', id: 'gpt-6-luna' }, CREDENTIALS, MODELS);
     await nextTick();
-    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: GPT-6 Luna (Decisions API)');
+    expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: GPT-6 Luna on OpenAI');
 
-    store.setMemoryJudgeStatus({ kind: 'model', model: 'anthropic/claude-haiku-5-5' }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'model', model: 'anthropic/claude-haiku-5-5' }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: Haiku 5.5');
 
-    store.setMemoryJudgeStatus({ kind: 'model', model: 'openai-codex/gpt-6-luna' }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'model', model: 'openai-codex/gpt-6-luna' }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: GPT-6 Luna');
   });
@@ -78,19 +84,19 @@ describe('CustomProviderAuthPanel (TypeSafe)', () => {
   it('says why a chosen judge cannot run instead of naming another', async () => {
     const wrapper = mountPanel('typesafe');
     const store = useSettingsStore();
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'jev-typesafe', reason: 'no-key' } }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'classifier:typesafe/jev-latest', reason: 'no-key' } }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe(
-      'Memory judge: none. Jev (TypeSafe) is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.',
+      'Memory judge: none. Jev on TypeSafe is the chosen judge but cannot run: its key is not set. Merges and reranks wait until it can.',
     );
 
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'gpt-6-luna-classifier', reason: 'chatgpt-active' } }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'classifier:openai/gpt-6-luna', reason: 'chatgpt-active' } }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toContain(
-      'GPT-6 Luna (Decisions API) is the chosen judge but cannot run: Sign in with ChatGPT is the active OpenAI credential, and the Decisions API accepts only an API key.',
+      'GPT-6 Luna on OpenAI is the chosen judge but cannot run: Sign in with ChatGPT is the active OpenAI credential, and the Decisions API accepts only an API key.',
     );
 
-    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-sonnet-5-5', reason: 'signed-out' } }, CREDENTIALS);
+    store.setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-sonnet-5-5', reason: 'signed-out' } }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toContain('Sonnet 5.5 is the chosen judge but cannot run: its provider is signed out.');
     applyLocale('el');
@@ -102,7 +108,7 @@ describe('CustomProviderAuthPanel (TypeSafe)', () => {
 
   it('names a stored judge outside the catalog by its value and says this version does not offer it', async () => {
     const wrapper = mountPanel('typesafe');
-    useSettingsStore().setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } }, CREDENTIALS);
+    useSettingsStore().setMemoryJudgeStatus({ kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe(
       'Memory judge: none. claude-opus-1 is the chosen judge but cannot run: this version of Damocles does not offer it. Merges and reranks wait until it can.',
@@ -124,20 +130,20 @@ describe('CustomProviderAuthPanel (TypeSafe)', () => {
         { via: 'openrouter', reason: 'payment-required' },
         { via: 'openai', reason: 'forbidden' },
       ],
-    }, CREDENTIALS);
+    }, CREDENTIALS, MODELS);
     await nextTick();
 
     const lines = wrapper.findAll('[role="status"] [data-testid="memory-judge-rejected"]').map((line) => line.text());
     expect(lines).toEqual([
-      'Jev (TypeSafe) skipped: the key was not accepted. Damocles tries it again in 5 minutes, or at once when you save its key.',
-      'Jev (OpenRouter) skipped: the account has no credit. Damocles tries it again in 5 minutes, or at once when you save its key.',
-      'GPT-6 Luna (Decisions API) skipped: the key has no access to the classifier. Damocles tries it again in 5 minutes, or at once when you save its key.',
+      'TypeSafe skipped: the key was not accepted. Damocles tries it again in 5 minutes, or at once when you save its key.',
+      'OpenRouter skipped: the account has no credit. Damocles tries it again in 5 minutes, or at once when you save its key.',
+      'OpenAI skipped: the key has no access to the classifier. Damocles tries it again in 5 minutes, or at once when you save its key.',
     ]);
   });
 
   it('says the judge model is not known yet instead of claiming none is configured', async () => {
     const wrapper = mountPanel('typesafe');
-    useSettingsStore().setMemoryJudgeStatus({ kind: 'unknown' }, CREDENTIALS);
+    useSettingsStore().setMemoryJudgeStatus({ kind: 'unknown' }, CREDENTIALS, MODELS);
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').text()).toBe('Memory judge: the judge model, shown once a chat has started');
     applyLocale('el');
@@ -176,7 +182,7 @@ describe('CustomProviderAuthPanel (TypeSafe)', () => {
   });
 
   it('shows no judge line on other providers', async () => {
-    useSettingsStore().setMemoryJudgeStatus({ kind: 'classifier', via: 'typesafe' }, CREDENTIALS);
+    useSettingsStore().setMemoryJudgeStatus({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' }, CREDENTIALS, MODELS);
     const wrapper = mountPanel('deepseek');
     await nextTick();
     expect(wrapper.find('[data-testid="memory-judge"]').exists()).toBe(false);

@@ -13,7 +13,7 @@ import {
 import type { Usage } from '@earendil-works/pi-ai';
 import { openUsageDatabase, type UsageDatabase } from '../database';
 import { indexUsage } from '../indexer';
-import { loadRates, queryTotals } from '../queries';
+import { loadRates, queryBySource, queryTotals } from '../queries';
 import type { UsageStatsModel } from '../worker-protocol';
 import { SubagentStreamBridge } from '../../pi-session/subagents/subagent-stream-bridge';
 import { readAgentFile } from '../../pi-session/agent-records';
@@ -95,6 +95,14 @@ describe('pi parity', () => {
       role: 'toolResult', toolCallId: 'call-1', toolName: 'Agent', content: [{ type: 'text', text: 'done' }], isError: false,
       usage: usage(50, 20, 0, 0, 0.0007), timestamp: Date.now(),
     } as never);
+    // GenerateImage bills its own model on the tool result; most of its output is image tokens.
+    sm.appendMessage({
+      role: 'toolResult', toolCallId: 'call-2', toolName: 'GenerateImage', content: [{ type: 'text', text: 'saved' }], isError: false,
+      details: { provider: 'openrouter', model: 'google/gemini-2.5-flash-image' },
+      usage: { ...usage(30, 1300, 0, 0, 0.039), imageOutput: 1290 }, timestamp: Date.now(),
+    } as never);
+    // What an extension's `pi.appendUsage()` writes.
+    sm.appendUsage('my_ext', 'anthropic', 'claude-haiku-4-5', { ...usage(600, 150, 0, 0, 0.0014), imageOutput: 40 }, 'side call');
     sm.appendMessage(assistant('aborted', usage(400, 10, 9000, 0, 0.0043)));
     sm.appendMessage(assistant('error', usage(700, 0, 0, 0, 0.0021)));
     // Tokens with no recorded price: pi adds zero cost, and so must the index.
@@ -125,7 +133,7 @@ describe('pi parity', () => {
     // The fork holds billed copies, so a double count would show.
     expect(piFork.cost).toBeGreaterThan(0);
     // Every entry kind above is billed by pi, including the abandoned branch.
-    expect(pi.cost).toBeCloseTo(0.0421 + 0.0007 + 0.0043 + 0.0021 + 0 + 0.003 + 0.072 + 0.0077 + 0.018 + 0.0052, 12);
+    expect(pi.cost).toBeCloseTo(0.0421 + 0.0007 + 0.039 + 0.0014 + 0.0043 + 0.0021 + 0 + 0.003 + 0.072 + 0.0077 + 0.018 + 0.0052, 12);
 
     expect(indexed.cost).toBeCloseTo(pi.cost, 12);
     expect({ input: indexed.input, output: indexed.output, cacheRead: indexed.cacheRead, cacheWrite: indexed.cacheWrite }).toEqual({
@@ -133,6 +141,11 @@ describe('pi parity', () => {
     });
     expect(indexed.unpricedTokens).toBe(120);
     expect(indexed.sessions).toBe(1);
+    expect(indexed.imageOutput).toBe(1290 + 40);
+    const extension = queryBySource(db, { startMs: 0, endMs: Number.MAX_SAFE_INTEGER }, { modelKeys: [], projectKeys: [] })
+      .filter((r) => r.source === 'extensionUsage');
+    expect(extension).toMatchObject([{ detail: 'my_ext', requests: 1, input: 600, output: 150, imageOutput: 40 }]);
+    expect(extension[0]!.cost).toBeCloseTo(0.0014, 12);
   });
 
   it('a resumed subagent card shows the same usage live, from pi\'s totals, as its segment reads back after a reload', async () => {
@@ -153,7 +166,7 @@ describe('pi parity', () => {
     const readings: AgentUsageTotals[] = [];
     const bridge = new SubagentStreamBridge({
       parentToolUseId: 'tc-resume', agentId: 'agent-1', agentType: 'Explore', isBackground: false,
-      getSessionId: () => 'parent', postMessage: () => {}, onUsage: (u) => readings.push(u),
+      getSessionId: () => 'parent', postMessage: () => {}, onUsage: (u) => readings.push(u), runAborted: () => false,
     });
     bridge.attach(session);
     const before = session.getSessionStats();

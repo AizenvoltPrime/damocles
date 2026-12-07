@@ -4,7 +4,8 @@ import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { CircleAlert, CircleArrowUp, CircleCheck, CloudOff, Download, Ellipsis, FileJson, KeyRound, LoaderCircle, Plus, Cpu, RefreshCw, TriangleAlert, Unplug, Upload } from 'lucide-vue-next';
 import { ACCOUNT_PROVIDER_IDS, isKeyProviderId, type AccountProviderId, type SettingsAccountId } from '@shared/settings-sections';
-import { MEMORY_JUDGE_CLASSIFIERS } from '@shared/memory-judge';
+import { classifierChoice, forcedClassifierOf } from '@shared/memory-judge';
+import type { ClassifierModelRef } from '@shared/types/settings';
 import { isModelVendor, modelVendor, MODEL_PICKER_SETTING, type ModelVendor } from '@shared/model-vendor';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import type { LocalizedText } from '@shared/localized-text';
@@ -15,6 +16,7 @@ import { useSettingsStore, type KeyProviderStatus } from '@/stores/useSettingsSt
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { MENU_CONTENT, MENU_ITEM } from '@/components/chat-header/menuStyles';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
+import { hasProviderLogo } from '@/components/icons/provider-logos';
 import SettingsRow from '../SettingsRow.vue';
 import AddModelPage from '../models/AddModelPage.vue';
 import BuiltinHostRow from '../models/BuiltinHostRow.vue';
@@ -63,6 +65,7 @@ const {
   openaiChatGPTAuthInFlight,
   keyProviderStatus,
   classifierCredentials,
+  classifierModels,
   memoryJudge,
   currentSettings,
   accountInfo,
@@ -544,20 +547,30 @@ const judge = useModelEffortPair({
   effortMessage: (effort) => ({ type: 'setMemoryJudgeEffort', effort }),
   effortUnsetLabel: () => t('settings.background.effortPerJob'),
 });
-const { classifierName, judgeText } = useMemoryJudgeNames();
-// A classifier whose key is missing stays listed, disabled with the reason, so the choice is discoverable.
-const judgeChoices = computed(() => [
-  { value: UNSET_OPTION, label: t('settings.memoryJudge.automatic') },
-  ...MEMORY_JUDGE_CLASSIFIERS.map(({ choice, provider }) => {
-    const credential = classifierCredentials.value?.[provider] ?? 'ok';
-    return {
-      value: choice,
-      label: classifierName(provider),
-      ...(credential === 'ok' ? {} : { disabled: true, hint: t(`settings.memoryJudge.unavailable.${credential}`) }),
-    };
-  }),
-  ...modelChoices.value,
-]);
+const { providerName, judgeText } = useMemoryJudgeNames();
+function classifierOption(ref: ClassifierModelRef, label: string, hint: string | undefined) {
+  return {
+    value: classifierChoice(ref),
+    label,
+    group: { key: `classifier:${ref.provider}`, label: t('settings.memoryJudge.classifierGroup', { provider: providerName(ref.provider) }), logo: hasProviderLogo(ref.provider) ? ref.provider : undefined },
+    ...(hint === undefined ? {} : { disabled: true, hint }),
+  };
+}
+// A classifier whose key is missing stays listed, disabled with the reason, so the choice is discoverable; a chosen one the
+// catalog no longer lists stays shown as unavailable.
+const judgeChoices = computed(() => {
+  const listed = classifierModels.value.map((model) => {
+    const credential = classifierCredentials.value?.[model.provider] ?? 'ok';
+    return classifierOption(model, model.name, credential === 'ok' ? undefined : t(`settings.memoryJudge.unavailable.${credential}`));
+  });
+  const chosen = forcedClassifierOf(currentSettings.value.judge.choice);
+  // until the host's first status no catalog is known, so the choice shows without a verdict
+  const statusKnown = classifierCredentials.value !== null;
+  const missing = chosen && !classifierModels.value.some((model) => model.provider === chosen.provider && model.id === chosen.id)
+    ? [classifierOption(chosen, chosen.id, statusKnown ? t('settings.memoryJudge.unavailable.not-in-catalog') : undefined)]
+    : [];
+  return [{ value: UNSET_OPTION, label: t('settings.memoryJudge.automatic') }, ...listed, ...missing, ...modelChoices.value];
+});
 // The host's reason the chosen judge cannot run, shown where the choice is made.
 const judgeWarning = computed(() => {
   const status = memoryJudge.value;

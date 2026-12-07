@@ -29,7 +29,7 @@ function point(bucket: string, modelKey: string | null, over: Partial<UsageStats
 }
 
 const model = (key: string | null, label: string | null, cost: number): UsageStatsModelRow => ({
-  key, label, cost, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
+  key, label, cost, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 1,
 });
 
 // Jan 13 to Jan 19 2025 by day, with usage on two days only.

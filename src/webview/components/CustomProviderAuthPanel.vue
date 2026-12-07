@@ -54,7 +54,7 @@ watch(showPreferSwitch, (shown) => {
   preferError.value = null;
 });
 
-const { classifierName, judgeText } = useMemoryJudgeNames();
+const { providerName, judgeText } = useMemoryJudgeNames();
 
 const memoryJudgeText = computed(() => {
   const judge = memoryJudge.value;
@@ -67,7 +67,7 @@ const rejectedJudgeLines = computed(() => {
   return judge.rejected.map(({ via, reason }) => ({
     via,
     text: t("typesafe.memoryJudge.rejected", {
-      provider: classifierName(via),
+      provider: providerName(via),
       reason: t(`typesafe.memoryJudge.rejection.${reason}`),
     }),
   }));

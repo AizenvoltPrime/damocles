@@ -27,7 +27,7 @@ vi.mock("node:os", async (importOriginal) => {
 const logMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../../logger", () => ({ log: logMock }));
 
-import type { McpServerConfig, McpServerSource, McpStdioServerConfig } from "../../../../../shared/types/mcp";
+import { MCP_FORM_FIELDS, type McpServerConfig, type McpServerSource, type McpStdioServerConfig } from "../../../../../shared/types/mcp";
 import {
   addDamoclesMcpServer,
   updateDamoclesMcpServer,
@@ -302,6 +302,22 @@ describe("validation — nothing is written when a definition is rejected", () =
     expect(readServers()).toEqual({ typeless: { url: "https://mcp.example.com/mcp", headers: { "X-Team": "core" } } });
   });
 
+  it("writes a protocol on either transport, and offers it to the form", async () => {
+    const local: McpServerConfig = { command: "x", protocol: "2026-07-28" };
+    const remote: McpServerConfig = { type: "http", url: "https://mcp.example.com/mcp", protocol: "auto" };
+    expect(isFormEditableMcpServerConfig(local)).toBe(true);
+    await addDamoclesMcpServer("local", local, NO_SHADOWING_NAMES);
+    await addDamoclesMcpServer("remote", remote, NO_SHADOWING_NAMES);
+    expect(readServers()).toEqual({ local, remote });
+  });
+
+  it("rejects a protocol pi-mcp does not know", async () => {
+    await expectNoWrite(
+      () => addDamoclesMcpServer("docs", { command: "x", protocol: "2025-06-18" } as unknown as McpServerConfig, NO_SHADOWING_NAMES),
+      /protocol must be "auto" or "2026-07-28"/,
+    );
+  });
+
   it("no longer accepts oauth.redirectUri, which the owned-file migration renamed to callbackUrl", async () => {
     await expectNoWrite(
       () => addDamoclesMcpServer("docs", { type: "http", url: "https://x.invalid", oauth: { redirectUri: "http://localhost:1/cb" } } as unknown as McpServerConfig, NO_SHADOWING_NAMES),
@@ -523,6 +539,49 @@ describe("update and delete", () => {
       .rejects.toThrow(/already exists in ~\/\.damocles\/mcp\.json/);
 
     expect(readServers()).toEqual({ docs: { command: "a" }, handbook: { command: "b" } });
+  });
+
+  it("keeps a stored protocol when the edit comes from a form that does not manage it", async () => {
+    const olderForm = MCP_FORM_FIELDS.filter(field => field !== "protocol");
+    writeConfigFile(JSON.stringify({ mcpServers: { docs: { command: "old", protocol: "2026-07-28" }, other: { command: "o", protocol: "auto" } } }));
+
+    await updateDamoclesMcpServer("docs", undefined, { command: "new" }, NO_SHADOWING_NAMES, olderForm);
+    // a renderer that sends no field list predates `protocol`
+    await updateDamoclesMcpServer("other", undefined, { command: "o2" }, NO_SHADOWING_NAMES);
+
+    expect(readServers()).toEqual({ docs: { command: "new", protocol: "2026-07-28" }, other: { command: "o2", protocol: "auto" } });
+  });
+
+  it("removes a protocol, env or headers the current form cleared", async () => {
+    writeConfigFile(JSON.stringify({ mcpServers: {
+      docs: { command: "old", env: { A: "1" }, protocol: "2026-07-28" },
+      remote: { type: "http", url: "https://example.test/mcp", headers: { H: "v" }, protocol: "auto" },
+    } }));
+
+    await updateDamoclesMcpServer("docs", undefined, { command: "old" }, NO_SHADOWING_NAMES, MCP_FORM_FIELDS);
+    await updateDamoclesMcpServer("remote", undefined, { type: "http", url: "https://example.test/mcp" }, NO_SHADOWING_NAMES, MCP_FORM_FIELDS);
+
+    expect(readServers()).toEqual({ docs: { command: "old" }, remote: { type: "http", url: "https://example.test/mcp" } });
+  });
+
+  it("keeps stored fields no form manages through an edit and a rename", async () => {
+    writeConfigFile(JSON.stringify({ mcpServers: { docs: { command: "old", args: ["a"], futureField: { nested: true } } } }));
+
+    await updateDamoclesMcpServer("docs", "handbook", { type: "http", url: "https://example.test/mcp" }, NO_SHADOWING_NAMES, MCP_FORM_FIELDS);
+
+    expect(readServers()).toEqual({ handbook: { type: "http", url: "https://example.test/mcp", futureField: { nested: true } } });
+  });
+
+  it("rejects a field list that is not a list of names, leaving the file untouched", async () => {
+    const before = JSON.stringify({ mcpServers: { docs: { command: "old" } } });
+    writeConfigFile(before);
+
+    const err = await updateDamoclesMcpServer("docs", undefined, { command: "new" }, NO_SHADOWING_NAMES, "protocol" as unknown as string[])
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(McpWriteError);
+    expect((err as McpWriteError).info.code).toBe("invalidDefinition");
+    expect(fs.readFileSync(MCP_PATH, "utf-8")).toBe(before);
   });
 
   it("removes only the named server and preserves unknown top-level keys", async () => {

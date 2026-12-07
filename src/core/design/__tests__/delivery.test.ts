@@ -49,6 +49,23 @@ describe('design results reach the parent exactly once per branch (PD-20, PD-27)
     expect(cards(parent)).toHaveLength(1);
   });
 
+  // The run's budget check reads GitHub's billing answer, which a sign-in change leaves unknown until it arrives.
+  it('waits for the billing answer before a delivery that may run, and a prompt\'s reconcile does not', async () => {
+    const parent = fakeSession('parent-1', [link('parent-1')]);
+    let answer!: () => void;
+    const billingReady = vi.fn(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const h = designHarness({ session: parent, billingReady });
+    await finish(1);
+    const reconciling = h.design.reconcile('live');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.delivered).toEqual([]);
+    answer();
+    await reconciling;
+    expect(h.delivered.map((d) => d.run)).toEqual([true]);
+    await h.design.reconcile('prompt');
+    expect(billingReady).toHaveBeenCalledTimes(1);
+  });
+
   it('reconciles each of the parent\'s own links once, and none whose link.json names another main chat', async () => {
     const imported = 'parent-1.checkout-i0a1b2c3d';
     const moved = 'parent-1.moved-i0b1c2d3e';

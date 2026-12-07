@@ -64,7 +64,7 @@ afterAll(() => {
 /** Device-a and device-b each with a user layer, device-a acting, and a settings store reading them as a daemon's core does. */
 function twoDevices(platform: Pick<FakePlatform, 'fileWatchers' | 'workspaceFolders' | 'localization'>) {
   const remote = createFakeRemoteHost();
-  for (const [device, model] of [['device-a', 'claude-opus-5-5'], ['device-b', 'gpt-6.1-sol']] as const) {
+  for (const [device, model] of [['device-a', 'claude-opus-5-5'], ['device-b', 'gpt-6.2-sol']] as const) {
     remote.set('clientAuth', device, { providers: {} });
     remote.set('clientUser', device, { settings: { 'damocles.model': model }, permissionRules: [] });
   }
@@ -83,7 +83,7 @@ function twoDevices(platform: Pick<FakePlatform, 'fileWatchers' | 'workspaceFold
   disposables.push(store);
   // device-b changes its own layer while device-a stays the acting client
   const changeOnB = (settings: Record<string, unknown>) =>
-    remote.set('clientUser', 'device-b', { settings: { 'damocles.model': 'gpt-6.1-sol', ...settings }, permissionRules: [] });
+    remote.set('clientUser', 'device-b', { settings: { 'damocles.model': 'gpt-6.2-sol', ...settings }, permissionRules: [] });
   return { remote, store, changeOnB };
 }
 
@@ -167,7 +167,7 @@ describe('the default model, the memory judge and the account state of a chat', 
   it('re-send device-b\'s memory judge status to its views alone, without dropping a broadcast to every device already reading', async () => {
     const { changeOnB, of } = provider();
 
-    changeOnB({ 'damocles.memory.judge': 'jev-typesafe' });
+    changeOnB({ 'damocles.memory.judge': 'classifier:typesafe/jev-latest' });
     await vi.waitFor(() => expect(of('view-b', 'memoryJudgeStatus')).toHaveLength(1));
     expect(of('view-a', 'memoryJudgeStatus')).toEqual([]);
 

@@ -1,13 +1,13 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
-index 597523b..c5f31f5 100644
+index 771c474..909484a 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
 @@ -10,7 +10,7 @@ import { getAgentDir } from "../config.js";
  import { raceWithAbortSignal } from "../utils/abort.js";
  import { getFileRevision, normalizePath } from "../utils/paths.js";
  import { stripBom } from "../utils/text.js";
--import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.js";
-+import { isCommandConfigValue, resolveConfigValue, resolveConfigValueAsync } from "./resolve-config-value.js";
+-import { clearConfigValueCacheEntry, isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.js";
++import { clearConfigValueCacheEntry, isCommandConfigValue, resolveConfigValue, resolveConfigValueAsync, } from "./resolve-config-value.js";
  // On Windows, a just-removed lock directory can stay "delete pending" while another process
  // (antivirus, indexer, another pi checking the lock) still has it open. mkdir then fails with
  // EPERM until that handle closes. Retry this briefly so real permission errors still fail fast.
@@ -47,7 +47,7 @@ index f0c364a..3a04f6f 100644
      isUsingSubscription(providerId: string): boolean;
      hasConfiguredAuth(providerId: string): boolean;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
-index 112c95e..d97f080 100644
+index f279342..24506e6 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
 @@ -372,7 +372,7 @@ export class ModelRuntime {
@@ -60,10 +60,10 @@ index 112c95e..d97f080 100644
              ...resolution,
              auth: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
-index bb37057..cf3f482 100644
+index 3bb65e4..ebf583c 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
-@@ -70,12 +70,12 @@ export declare const clearApiKeyCache: typeof clearConfigValueCache;
+@@ -71,12 +71,12 @@ export declare const clearApiKeyCache: typeof clearConfigValueCache;
  export declare function validateExtensionProvider(providerId: string, base: Provider | undefined, modelsConfig: ModelsJsonProvider | undefined, extension: ProviderConfigInput): void;
  /** Compose built-in, models.json, and extension layers without reading credentials. */
  export declare function composeModelProvider(providerId: string, base: Provider | undefined, modelConfig: ModelConfig, extension: ProviderConfigInput | undefined): Provider;
@@ -80,7 +80,7 @@ index bb37057..cf3f482 100644
  //# sourceMappingURL=provider-composer.d.ts.map
 \ No newline at end of file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js
-index dd78ccb..4feb460 100644
+index 4216056..54ff869 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js
 @@ -1,7 +1,7 @@
@@ -92,7 +92,7 @@ index dd78ccb..4feb460 100644
  export const clearApiKeyCache = clearConfigValueCache;
  function getAllProviderModels(provider) {
      return provider ? (provider.getAllModels?.() ?? provider.getModels()) : [];
-@@ -292,7 +292,7 @@ function composeApiKeyAuth(providerId, base, config, extension) {
+@@ -293,7 +293,7 @@ function composeApiKeyAuth(providerId, base, config, extension) {
              }
              else if (rawKey !== undefined) {
                  const env = await configContextEnv([rawKey], input.ctx);
@@ -101,7 +101,7 @@ index dd78ccb..4feb460 100644
                  result = inherited
                      ? await inherited.resolve({ ...input, credential: { type: "api_key", key } })
                      : { auth: { apiKey: key }, source: "configured API key" };
-@@ -304,7 +304,7 @@ function composeApiKeyAuth(providerId, base, config, extension) {
+@@ -305,7 +305,7 @@ function composeApiKeyAuth(providerId, base, config, extension) {
                  return undefined;
              const explicitEnv = { ...(input.credential?.env ?? {}), ...(result.env ?? {}) };
              const headerEnv = await configContextEnv(Object.values(rawHeaders ?? {}), input.ctx, explicitEnv);
@@ -110,7 +110,7 @@ index dd78ccb..4feb460 100644
              return { ...result, auth: withConfiguredAuth(result.auth, headers, authHeader) };
          },
      };
-@@ -320,7 +320,7 @@ function composeOAuthAuth(providerId, base, config, extension) {
+@@ -321,7 +321,7 @@ function composeOAuthAuth(providerId, base, config, extension) {
          toAuth: async (credential) => {
              const auth = await oauth.toAuth(credential);
              const env = credential.env;
@@ -119,7 +119,7 @@ index dd78ccb..4feb460 100644
              return withConfiguredAuth(auth, headers, authHeader);
          },
      };
-@@ -468,10 +468,10 @@ export function composeModelProvider(providerId, base, modelConfig, extension) {
+@@ -469,10 +469,10 @@ export function composeModelProvider(providerId, base, modelConfig, extension) {
      return provider;
  }
  export function resolveConfiguredModelHeaders(model, config, extension, env) {
@@ -134,7 +134,7 @@ index dd78ccb..4feb460 100644
          headers: model.headers || configured ? { ...model.headers, ...configured } : undefined,
          authHeader: extension?.authHeader ?? config?.authHeader ?? false,
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.d.ts
-index ecb4722..0ef6403 100644
+index 322eaf9..dc38ab0 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.d.ts
 @@ -15,16 +15,27 @@ export declare function isConfigValueConfigured(config: string, env?: Record<str
@@ -162,12 +162,11 @@ index ecb4722..0ef6403 100644
  export declare function resolveHeadersOrThrow(headers: Record<string, string> | undefined, description: string, env?: Record<string, string>): Record<string, string> | undefined;
 +/** Like {@link resolveHeadersOrThrow}, but runs commands without blocking the event loop. */
 +export declare function resolveHeadersOrThrowAsync(headers: Record<string, string> | undefined, description: string, env?: Record<string, string>): Promise<Record<string, string> | undefined>;
+ /** Forget the cached result of one config value, so its next resolution runs the command again. */
+ export declare function clearConfigValueCacheEntry(config: string): void;
  /** Clear the config value command cache. Exported for testing. */
- export declare function clearConfigValueCache(): void;
- //# sourceMappingURL=resolve-config-value.d.ts.map
-\ No newline at end of file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.js
-index 9075eb6..482a61b 100644
+index e3cf298..114cdc4 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.js
 @@ -2,10 +2,15 @@
@@ -176,7 +175,7 @@ index 9075eb6..482a61b 100644
   */
 -import { execSync, spawnSync } from "child_process";
 +import { execSync, spawn, spawnSync } from "child_process";
- import { getShellConfig } from "../utils/shell.js";
+ import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.js";
  // Cache for shell command results (persists for process lifetime)
  const commandResultCache = new Map();
 +// Async resolutions of commands not cached yet, so concurrent callers run each command once.
@@ -187,7 +186,7 @@ index 9075eb6..482a61b 100644
  const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
  const ENV_VAR_NAME_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
  function appendLiteral(parts, value) {
-@@ -127,30 +132,55 @@ export function resolveConfigValue(config, env) {
+@@ -127,32 +132,61 @@ export function resolveConfigValue(config, env) {
      }
      return resolveTemplate(reference.parts, env);
  }
@@ -204,11 +203,12 @@ index 9075eb6..482a61b 100644
 +}
 +function configuredShellInvocation(command) {
 +    const { shell, args, commandTransport } = getShellConfig();
-+    const commandFromStdin = commandTransport === "stdin";
++    const transport = commandTransport ?? "argv";
 +    return {
 +        shell,
-+        args: commandFromStdin ? args : [...args, command],
-+        input: commandFromStdin ? command : undefined,
++        args: transport === "argv" ? [...args, command] : args,
++        env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
++        input: transport === "stdin" ? command : undefined,
 +    };
 +}
 +/** A configured shell that does not exist did not execute, so the default shell runs the command instead. */
@@ -222,14 +222,17 @@ index 9075eb6..482a61b 100644
  function executeWithConfiguredShell(command) {
      try {
 -        const { shell, args, commandTransport } = getShellConfig();
--        const commandFromStdin = commandTransport === "stdin";
--        const result = spawnSync(shell, commandFromStdin ? args : [...args, command], {
-+        const { shell, args, input } = configuredShellInvocation(command);
+-        const transport = commandTransport ?? "argv";
+-        const commandFromStdin = transport === "stdin";
+-        const result = spawnSync(shell, transport === "argv" ? [...args, command] : args, {
++        const { shell, args, env, input } = configuredShellInvocation(command);
 +        const result = spawnSync(shell, args, {
              encoding: "utf-8",
+-            env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
 -            input: commandFromStdin ? command : undefined,
 -            timeout: 10000,
 -            stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
++            env,
 +            input,
 +            timeout: COMMAND_TIMEOUT_MS,
 +            stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
@@ -248,7 +251,11 @@ index 9075eb6..482a61b 100644
 -        }
 -        const value = (result.stdout ?? "").trim();
 -        return { executed: true, value: value || undefined };
-+        return configuredShellResult({ error: result.error, status: result.status, stdout: result.stdout ?? "" });
++        return configuredShellResult({
++            error: result.error,
++            status: result.status,
++            stdout: result.stdout ?? "",
++        });
 +    }
 +    catch {
 +        return { executed: false, value: undefined };
@@ -256,12 +263,12 @@ index 9075eb6..482a61b 100644
 +}
 +async function executeWithConfiguredShellAsync(command) {
 +    try {
-+        const { shell, args, input } = configuredShellInvocation(command);
-+        return configuredShellResult(await runCommand(shell, args, { shell: false, input, windowsHide: true }));
++        const { shell, args, env, input } = configuredShellInvocation(command);
++        return configuredShellResult(await runCommand(shell, args, { shell: false, env, input, windowsHide: true }));
      }
      catch {
          return { executed: false, value: undefined };
-@@ -160,7 +190,7 @@ function executeWithDefaultShell(command) {
+@@ -162,7 +196,7 @@ function executeWithDefaultShell(command) {
      try {
          const output = execSync(command, {
              encoding: "utf-8",
@@ -270,7 +277,7 @@ index 9075eb6..482a61b 100644
              stdio: ["ignore", "pipe", "ignore"],
          });
          return output.trim() || undefined;
-@@ -169,6 +199,61 @@ function executeWithDefaultShell(command) {
+@@ -171,6 +205,62 @@ function executeWithDefaultShell(command) {
          return undefined;
      }
  }
@@ -293,6 +300,7 @@ index 9075eb6..482a61b 100644
 +    return new Promise((resolve) => {
 +        const child = spawn(file, args, {
 +            shell: options.shell,
++            env: options.env,
 +            stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
 +            windowsHide: options.windowsHide,
 +        });
@@ -332,7 +340,7 @@ index 9075eb6..482a61b 100644
  function executeCommandUncached(commandConfig) {
      const command = commandConfig.slice(1);
      return process.platform === "win32"
-@@ -178,6 +263,13 @@ function executeCommandUncached(commandConfig) {
+@@ -180,6 +270,13 @@ function executeCommandUncached(commandConfig) {
          })()
          : executeWithDefaultShell(command);
  }
@@ -346,7 +354,7 @@ index 9075eb6..482a61b 100644
  function executeCommand(commandConfig) {
      if (commandResultCache.has(commandConfig)) {
          return commandResultCache.get(commandConfig);
-@@ -186,6 +278,23 @@ function executeCommand(commandConfig) {
+@@ -188,6 +285,24 @@ function executeCommand(commandConfig) {
      commandResultCache.set(commandConfig, result);
      return result;
  }
@@ -358,6 +366,7 @@ index 9075eb6..482a61b 100644
 +    if (pending)
 +        return pending;
 +    const result = executeCommandUncachedAsync(commandConfig).then((value) => {
++        // A cache clear while the command ran drops this entry, so its stale result is not cached.
 +        if (pendingCommandResults.get(commandConfig) === result) {
 +            pendingCommandResults.delete(commandConfig);
 +            commandResultCache.set(commandConfig, value);
@@ -370,7 +379,7 @@ index 9075eb6..482a61b 100644
  /**
   * Resolve all header values using the same resolution logic as API keys.
   */
-@@ -196,25 +305,44 @@ export function resolveConfigValueUncached(config, env) {
+@@ -198,25 +313,44 @@ export function resolveConfigValueUncached(config, env) {
      }
      return resolveTemplate(reference.parts, env);
  }
@@ -419,7 +428,7 @@ index 9075eb6..482a61b 100644
  }
  /**
   * Resolve all header values using the same resolution logic as API keys.
-@@ -240,8 +368,19 @@ export function resolveHeadersOrThrow(headers, description, env) {
+@@ -242,12 +376,24 @@ export function resolveHeadersOrThrow(headers, description, env) {
      }
      return Object.keys(resolved).length > 0 ? resolved : undefined;
  }
@@ -433,6 +442,11 @@ index 9075eb6..482a61b 100644
 +    }
 +    return Object.keys(resolved).length > 0 ? resolved : undefined;
 +}
+ /** Forget the cached result of one config value, so its next resolution runs the command again. */
+ export function clearConfigValueCacheEntry(config) {
+     commandResultCache.delete(config);
++    pendingCommandResults.delete(config);
+ }
  /** Clear the config value command cache. Exported for testing. */
  export function clearConfigValueCache() {
      commandResultCache.clear();

@@ -182,9 +182,9 @@ describe('piMessagesToHistoryAgentMessages: a failed model call', () => {
     ]);
   });
 
-  // pi finalizes the call it was running and starts none after it (agent-loop.js:408-410, :435-437, :455-457),
-  // then drains steers (:191) and makes the next call under the aborted signal, which ends aborted (:146-157);
-  // a request setup the signal rejects first ends it on an error stop instead (pi-ai lazy.js:57-62).
+  // A pi 1.5.2 file: pi finalized the call it was running, started none after it, drained steers and made the next call
+  // under the aborted signal, which ended aborted, or on an error stop where a request setup the signal rejected first.
+  // pi 1.8.0 answers every skipped call (agent-loop.js:481-487), which the turn-stopped record names.
   it('marks the calls an abort skipped in a tool batch stopped when the aborted call follows', () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'ls' } });
     const out = piMessagesToHistoryAgentMessages([
@@ -229,7 +229,7 @@ describe('piMessagesToHistoryAgentMessages: a Stop\'s wind-down error', () => {
   const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'sleep 20' } });
   const batch = { role: 'assistant', content: [call('ran'), call('skipped')], stopReason: 'toolUse' };
   const killed = { role: 'toolResult', toolCallId: 'ran', content: [{ type: 'text', text: 'Command aborted' }], details: { damoclesCancelled: true }, isError: true, durationMs: 700 };
-  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.5.2).
+  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.8.0).
   const windDown = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'This operation was aborted' };
 
   it('maps no error for a wind-down error and stops the calls the abort skipped, as for an aborted stop', () => {

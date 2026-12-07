@@ -853,12 +853,12 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
     });
   });
 
-  describe('with GPT-6 Astra selected', () => {
-    const prompt = fullPrompt({ ...baseOptions, model: 'gpt-6-astra', compassEnabled: false });
+  describe('with GPT-6.2 Astra selected', () => {
+    const prompt = fullPrompt({ ...baseOptions, model: 'gpt-6.2-astra', compassEnabled: false });
 
-    it('reports the GPT-6 Astra identity and April 2026 cutoff', () => {
-      expect(prompt).toContain('You are powered by the model named GPT-6 Astra. The exact model ID is gpt-6-astra.');
-      expect(prompt).toContain('Assistant knowledge cutoff is April 2026.');
+    it('reports the GPT-6.2 Astra identity and May 2026 cutoff', () => {
+      expect(prompt).toContain('You are powered by the model named GPT-6.2 Astra. The exact model ID is gpt-6.2-astra.');
+      expect(prompt).toContain('Assistant knowledge cutoff is May 2026.');
     });
 
     it('does not report the GPT-5.6 identity or cutoff', () => {
@@ -867,9 +867,9 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
     });
   });
 
-  describe('with GPT-6.1 Sol or GPT-6 Luna selected', () => {
+  describe('with GPT-6.2 Sol or GPT-6 Luna selected', () => {
     it.each([
-      ['gpt-6.1-sol', 'GPT-6.1 Sol', 'April 2026'],
+      ['gpt-6.2-sol', 'GPT-6.2 Sol', 'June 2026'],
       ['gpt-6-luna', 'GPT-6 Luna', 'May 2026'],
     ])('reports the %s identity and its own cutoff', (model, displayName, cutoff) => {
       const prompt = fullPrompt({ ...baseOptions, model, compassEnabled: false });
@@ -898,10 +898,12 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
   });
 
   // Same reason as the retired Opus ids: these only migrate where `migrateLegacyModelValue` runs.
-  describe('with a retired Sonnet 5 or GPT-6 Sol id', () => {
+  describe('with a retired Sonnet 5, GPT-6 Sol, GPT-6.1 Sol or GPT-6 Astra id', () => {
     it.each([
       ['claude-sonnet-5', 'Sonnet 5', 'January 2026'],
       ['gpt-6-sol', 'GPT-6 Sol', 'April 2026'],
+      ['gpt-6.1-sol', 'GPT-6.1 Sol', 'April 2026'],
+      ['gpt-6-astra', 'GPT-6 Astra', 'April 2026'],
     ])('still reports the %s identity and its own cutoff', (model, displayName, cutoff) => {
       const prompt = fullPrompt({ ...baseOptions, model, compassEnabled: false });
       expect(prompt).toContain(`You are powered by the model named ${displayName}. The exact model ID is ${model}.`);

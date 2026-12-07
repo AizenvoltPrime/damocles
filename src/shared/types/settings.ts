@@ -32,6 +32,18 @@ export type CacheWarmingMode = (typeof CACHE_WARMING_MODES)[number];
 /** Which compat asset source wins on a name collision between equivalently-shaped Claude and Codex assets. */
 export type AssetSourcePrecedence = (typeof ASSET_SOURCE_PRECEDENCES)[number];
 
+/** The transcript notices a chat shows, each switched by `damocles.notices.<kind>`. */
+export const NOTICE_KINDS = ["cacheMisses", "cacheWarming", "compactionCosts", "reasoningDrops"] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number];
+export type NoticeSettings = Record<NoticeKind, boolean>;
+
+// Equal to the defaults package.json declares for `damocles.notices.*`.
+export const NOTICE_DEFAULTS: Readonly<NoticeSettings> = { cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: true };
+
+export function isNoticeKind(value: unknown): value is NoticeKind {
+  return (NOTICE_KINDS as readonly unknown[]).includes(value);
+}
+
 export type ContextWarningLevel = 'none' | 'warning' | 'soft' | 'critical';
 
 export interface SessionSettings {
@@ -47,10 +59,8 @@ export interface ExtensionSettings {
   autoCompact: AutoCompactConfig;
   /** `damocles.subagents.maxConcurrent`, read for the chat's folder. */
   subagentsMaxConcurrent: number;
-  /** `damocles.showCacheMissNotices`, read for the chat's folder. */
-  showCacheMissNotices: boolean;
-  /** `damocles.showThinkingDroppedNotices`, read for the chat's folder. */
-  showThinkingDroppedNotices: boolean;
+  /** `damocles.notices.*`, read for the chat's folder. */
+  notices: NoticeSettings;
   assetSourcePrecedence: AssetSourcePrecedence;
   /** `damocles.memory.autoExtract.enabled` */
   memoryAutoExtract: boolean;
@@ -97,13 +107,17 @@ export interface ExploreSettings {
   effort: EffortLevel | null;
 }
 
-/** One OpenRouter image model from pi's image catalog. */
+/** One OpenRouter or Radius image model from pi's image catalog. */
 export interface ImageModelOption {
+  /** The `damocles.imageGeneration.model` value, `<provider>/<id>`. */
   id: string;
   name: string;
+  /** The pi provider the list groups it under, and its name; absent from an older core, whose ids are OpenRouter's own. */
+  provider?: string;
+  providerName?: string;
 }
 
-/** The image generation section: `damocles.imageGeneration.enabled` and `.model`, the catalog, and OpenRouter auth. */
+/** The image generation section: `damocles.imageGeneration.enabled` and `.model`, the catalog, and each provider's auth. */
 export interface ImageGenerationSettings {
   enabled: boolean;
   /** "" when none is chosen. */
@@ -111,6 +125,8 @@ export interface ImageGenerationSettings {
   imageModels: ImageModelOption[];
   /** pi's `hasConfiguredAuth('openrouter')`, the same check the tool's eligibility uses. */
   openRouterConfigured: boolean;
+  /** pi's `hasConfiguredAuth('radius')`; absent from an older core. */
+  radiusConfigured?: boolean;
 }
 
 /**
@@ -176,7 +192,8 @@ export interface ModelInfo {
   /** True when the provider bills a flat subscription (no per-token dollar cost), so dollar-budget
    *  enforcement does not apply. Set for StepFun, Kimi Code and GitHub Copilot, with every credential; unset (metered) for
    *  DeepSeek, MiniMax, xAI and Meta. A MiniMax model also bills flat while its applied key is a subscription
-   *  key (`CustomProviderDef.flatFeeKey`). */
+   *  key (`CustomProviderDef.flatFeeKey`), and a GitHub Copilot model bills dollars while GitHub bills the account by
+   *  tokens (`PiRuntime.tokenBilledProviders`). */
   flatFee?: boolean;
   /** The model's training-data cutoff as the system prompt states it ("June 2026"); unset when unknown, which states none. */
   knowledgeCutoff?: string;
@@ -210,11 +227,19 @@ export interface ModelInfo {
   unavailableDetail?: { host?: string; hostId?: string; computer?: string; field?: string; api?: string };
 }
 
+/** How a credential pays for the cost recorded at API rates: a charge (`dollarBilled`, the budget applies), and of that, one priced at the provider's own rates (`estimatedCharge`). */
+export interface CostBilling {
+  dollarBilled: boolean;
+  estimatedCharge?: true;
+}
+
 export interface AccountInfo {
   organization?: string;
   model?: string;
   /** False on a flat subscription, where a rendered dollar cost is an estimate rather than a charge. */
   dollarBilled: boolean;
+  /** A charge the provider prices at its own token rates (a GitHub Copilot account GitHub bills by tokens), so the cost recorded at API rates is an estimate of it. */
+  estimatedCharge?: true;
   /** A remote host's Claude chat bills extra usage although its client chose the allowance: the host's bundled plugin did not load. */
   allowanceUnavailable?: true;
   /** The vendors the chat's model picker lists (`PiRuntime.pickerProviders`); absent before the model runtime exists. */
@@ -241,14 +266,25 @@ export type ProviderSignInState =
   | { phase: "browser"; paste: boolean; invalid?: true }
   | { phase: "finishing" };
 
-/** A provider that serves a memory-judge classifier: Jev on TypeSafe or OpenRouter, GPT-6 Luna on OpenAI, Microsoft-Decision-1 on GitHub Copilot. */
-export type ClassifierProvider = "typesafe" | "openrouter" | "openai" | "github-copilot";
+/** A pi provider whose classifier models can serve the memory judges; its credential is the provider's own. */
+export type ClassifierProvider = "typesafe" | "openrouter" | "openai" | "github-copilot" | "opencode" | "opencode-go" | "baseten" | "radius";
+
+/** A classifier model in pi's catalog, addressed as `getModelOfType('classifier', provider, id)`. */
+export interface ClassifierModelRef {
+  provider: ClassifierProvider;
+  id: string;
+}
+
+/** A classifier model the Memory judge select offers; `name` is the catalog's. */
+export interface ClassifierModelInfo extends ClassifierModelRef {
+  name: string;
+}
 
 /** Why a classifier provider's credential was refused: HTTP 401, 402 or 403. */
 export type ClassifierRejection = "unauthorized" | "payment-required" | "forbidden";
 
-/** Why a classifier cannot serve the memory judges: no key, ChatGPT is the active OpenAI credential, or no sign-in (GitHub Copilot). */
-export type ClassifierCredential = "ok" | "no-key" | "chatgpt-active" | "signed-out";
+/** Why a classifier cannot serve the memory judges: no key, neither key nor sign-in (OpenRouter, Radius), ChatGPT is the active OpenAI credential, or no sign-in (GitHub Copilot). */
+export type ClassifierCredential = "ok" | "no-key" | "no-key-or-sign-in" | "chatgpt-active" | "signed-out";
 
 /** Why a Memory judge chosen in `damocles.memory.judge` cannot run; `unrecognized`: the stored value is no judge this version offers. */
 export type MemoryJudgeUnavailable = Exclude<ClassifierCredential, "ok"> | "rejected" | "not-in-plan" | "unrecognized" | "not-in-catalog";
@@ -259,7 +295,7 @@ export type MemoryJudgeUnavailable = Exclude<ClassifierCredential, "ok"> | "reje
  * judge that cannot run, which never falls back to another.
  */
 export type MemoryJudge = (
-  | { kind: "classifier"; via: ClassifierProvider }
+  | { kind: "classifier"; via: ClassifierProvider; id: string }
   | { kind: "model"; model: string }
   | { kind: "none"; forced?: { choice: string; reason: MemoryJudgeUnavailable } }
   | { kind: "unknown" }

@@ -1522,7 +1522,7 @@ These npm packages ship inside the VSIX, the desktop app or both. esbuild bundle
   — releases proper-lockfile's locks on exit; bundled with it.
 - **retry** (v0.12.0) — MIT, Copyright (c) 2011: Tim Koschützki (tim@debuggable.com), Felix Geisendörfer (felix@debuggable.com) — https://github.com/tim-kos/node-retry
   — proper-lockfile's retry backoff; bundled with it.
-- **undici** (v8.12.3) — MIT, Copyright (c) Matteo Collina and Undici contributors — https://github.com/nodejs/undici
+- **undici** (v8.12.4) — MIT, Copyright (c) Matteo Collina and Undici contributors — https://github.com/nodejs/undici
   — the desktop app's process-wide HTTP dispatcher and proxy support; bundled into `dist/desktop/main.js`.
 - **picomatch** (v4.0.7) — MIT, Copyright (c) 2017-present, Jon Schlinkert. — https://github.com/micromatch/picomatch
   — glob matching for the desktop file watchers; bundled into `dist/desktop/main.js`.

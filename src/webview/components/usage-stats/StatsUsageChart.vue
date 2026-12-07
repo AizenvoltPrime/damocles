@@ -25,7 +25,7 @@ const split = ref<StatsSplit>('model');
 const { t, locale } = useI18n();
 const format = useStatsFormat();
 const labels = useStatsLabels();
-const { costLabel, spendLabel, panelDollarBilled } = useCostLabel();
+const { costLabel, spendLabel, panelDollarBilled, panelEstimatedCharge } = useCostLabel();
 const headingId = useId();
 const tableId = useId();
 
@@ -237,7 +237,7 @@ const tableCaption = computed(() => t('usageStats.chart.tableCaption', labelPart
           :items="legendItems"
           :index="TITLE_KEY"
           :custom-tooltip="Tooltip"
-          :tooltip-key="`${locale}:${panelDollarBilled}`"
+          :tooltip-key="`${locale}:${panelDollarBilled}:${panelEstimatedCharge}`"
         />
       </VisXYContainer>
     </div>

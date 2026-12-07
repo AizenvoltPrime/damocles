@@ -142,7 +142,13 @@ export function createHistoryHandlers(): Partial<HandlerRegistry> {
     },
 
     thinkingDroppedNotice: (msg, ctx) => {
-      ctx.stores.sessionStore.addThinkingDroppedNotice(msg.count, msg.reasons, msg.timestamp);
+      ctx.stores.sessionStore.addThinkingDroppedNotice(msg.provider, msg.count, msg.reasons, msg.timestamp);
+    },
+
+    // Replayed messages are appended before any other type is handled, so the last one is the message the warm followed.
+    cacheWarmingNotice: (msg, ctx) => {
+      const { sessionStore, streamingStore } = ctx.stores;
+      sessionStore.addCacheWarmingNotice(msg.cost, msg.note, msg.timestamp, streamingStore.messages.at(-1)?.id ?? null);
     },
 
     compactSummary: (msg, ctx) => {

@@ -67,7 +67,7 @@
             null
           ]
         },
-        "description": "Per-model reasoning effort overrides. Keyed by model id (e.g. \"claude-opus-5-5\"). Values: none, low, medium, high, xhigh, max, ultracode. Supported levels vary by model: the Anthropic models (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5) support low through ultracode; GPT-6 Astra and GPT-6.1 Sol support low through max; GPT-6.1 Terra and GPT-6 Luna support none through max; Step 5 Preview supports low, medium and high; DeepSeek V4 Pro supports high and max; DeepSeek V4.1 Flash supports low, high and max; MiniMax M3.1 Flash supports low through max; Grok 4.7 supports low through xhigh; K3 and Kimi for Coding support low, high and max; Muse Spark 1.3 and Muse Wonder 1.0 support low through max; the GitHub Copilot Claude and GPT models (keyed \"github-copilot/<id>\") support low through max, and its Gemini models take no level. Unsupported levels are ignored for that model. At a given level Opus 5.5 thinks more per turn than Opus 5 did, so keep xhigh and max for work where a quality gain has been measured."
+        "description": "Per-model reasoning effort overrides. Keyed by model id (e.g. \"claude-opus-5-5\"). Values: none, low, medium, high, xhigh, max, ultracode. Supported levels vary by model: the Anthropic models (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5) support low through ultracode; GPT-6.2 Astra and GPT-6.2 Sol support low through max; GPT-6.1 Terra and GPT-6 Luna support none through max; Step 5 Preview supports low, medium and high; DeepSeek V4 Pro supports high and max; DeepSeek V4.1 Flash supports low, high and max; MiniMax M3.1 Flash supports low through max; Grok 4.7 supports low through xhigh; K3 and Kimi for Coding support low, high and max; Muse Spark 1.3 and Muse Wonder 1.0 support low through max; the GitHub Copilot Claude and GPT models (keyed \"github-copilot/<id>\") support low through max, and its Gemini models take low, medium and high. Unsupported levels are ignored for that model. At a given level Opus 5.5 thinks more per turn than Opus 5 did, so keep xhigh and max for work where a quality gain has been measured."
       },
       "damocles.checkpoints.retentionDays": {
         "type": "number",
@@ -89,15 +89,25 @@
         "maximum": 2048,
         "description": "Files larger than this many megabytes are left out of checkpoints. A rewind never changes, deletes or restores them, and the rewind view lists them."
       },
-      "damocles.showCacheMissNotices": {
+      "damocles.notices.cacheMisses": {
         "type": "boolean",
         "default": false,
-        "description": "Show the token and cost figures the transcript otherwise leaves out. Damocles adds an inline notice when a prompt-cache miss re-bills tokens, for example after a long idle gap. It also puts what the summarizing call billed on the compaction boundary card. Off by default."
+        "description": "Show an inline notice in the transcript when a prompt-cache miss re-bills tokens, for example after a long idle gap or a model switch, with what it cost. Off by default."
       },
-      "damocles.showThinkingDroppedNotices": {
+      "damocles.notices.cacheWarming": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show an inline notice in the transcript each time cache warming keeps the prompt cache alive, with what the warming request cost. Back-to-back warms share one notice. Off by default."
+      },
+      "damocles.notices.compactionCosts": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show on the compaction boundary card how many tokens the summarizing call billed and what it cost. Off by default."
+      },
+      "damocles.notices.reasoningDrops": {
         "type": "boolean",
         "default": true,
-        "description": "Show an inline notice in the transcript when Anthropic drops thinking blocks from the request because the conversation prefix changed (e.g. after you toggle plan mode or activate a tool group). On by default."
+        "description": "Show an inline notice in the transcript when Anthropic or OpenAI drops earlier reasoning from the request, for example because the conversation changed after you toggled plan mode or activated a tool group. On by default."
       },
       "damocles.dangerouslySkipPermissions": {
         "type": "boolean",
@@ -283,15 +293,15 @@
       },
       "damocles.team.leadModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -303,9 +313,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -331,15 +344,15 @@
       },
       "damocles.team.implementorModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -351,9 +364,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -379,15 +395,15 @@
       },
       "damocles.team.reviewerModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -399,9 +415,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -637,12 +656,12 @@
       "damocles.imageGeneration.enabled": {
         "type": "boolean",
         "default": false,
-        "description": "Let the agent generate images with an OpenRouter image model and save them as new files at the path you approve (the GenerateImage tool). Each image is billed to your OpenRouter key. Read from your user settings only, so a repository cannot turn it on."
+        "description": "Let the agent generate images with an OpenRouter or Radius image model and save them as new files at the path you approve (the GenerateImage tool). Each image is billed to your account with the model's provider. Read from your user settings only, so a repository cannot turn it on."
       },
       "damocles.imageGeneration.model": {
         "type": "string",
         "default": "",
-        "description": "The OpenRouter image model GenerateImage uses, by its id in pi's image catalog. Empty means no model is chosen and the tool stays unavailable. Read from your user settings only, so a repository cannot choose what you are billed for."
+        "description": "The image model GenerateImage uses, as `<provider>/<id>` with its provider (`openrouter` or `radius`) and its id in pi's image catalog, for example `openrouter/google/gemini-2.5-flash-image`. Empty means no model is chosen and the tool stays unavailable. Read from your user settings only, so a repository cannot choose what you are billed for."
       },
       "damocles.assetSourcePrecedence": {
         "type": "string",
@@ -705,15 +724,15 @@
       },
       "damocles.explore.model": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -725,9 +744,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -753,15 +775,15 @@
       },
       "damocles.background.model": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -773,9 +795,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -801,19 +826,18 @@
       },
       "damocles.memory.judge": {
         "type": "string",
-        "pattern": "^(?:jev-typesafe|jev-openrouter|gpt-6-luna-classifier|decision-1-copilot|claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
-        "patternErrorMessage": "Not a judge Damocles offers. Use a classifier such as jev-typesafe, a catalog model id such as claude-haiku-5-5, or <provider>/<model> for a model added in Damocles.",
+        "pattern": "^(?:classifier:typesafe/jev-latest|classifier:openrouter/~typesafe/jev-latest|classifier:openai/gpt-6-luna|claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "patternErrorMessage": "Not a judge Damocles offers. Use a classifier such as classifier:typesafe/jev-latest, a catalog model id such as claude-haiku-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
-          "jev-typesafe",
-          "jev-openrouter",
-          "gpt-6-luna-classifier",
-          "decision-1-copilot",
+          "classifier:typesafe/jev-latest",
+          "classifier:openrouter/~typesafe/jev-latest",
+          "classifier:openai/gpt-6-luna",
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -825,9 +849,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -835,7 +862,7 @@
           "github-copilot/gemini-3.8-flash"
         ],
         "default": "",
-        "description": "What judges memory contradictions and reranks memories. The value is a classifier (jev-typesafe, jev-openrouter, gpt-6-luna-classifier or decision-1-copilot), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
+        "description": "What judges memory contradictions and reranks memories. The value is a classifier in pi's catalog as classifier:<provider>/<model> (such as classifier:typesafe/jev-latest or classifier:opencode/jev-1.14, on TypeSafe, OpenRouter, OpenAI, GitHub Copilot, OpenCode Zen, OpenCode Go, Baseten or Radius), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Every other classifier runs only when you choose it, with the contradiction thresholds calibrated on Jev. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
       },
       "damocles.memory.judgeEffort": {
         "type": "string",
@@ -1970,7 +1997,7 @@
             null
           ]
         },
-        "description": "Per-model reasoning effort overrides. Keyed by model id (e.g. \"claude-opus-5-5\"). Values: none, low, medium, high, xhigh, max, ultracode. Supported levels vary by model: the Anthropic models (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5) support low through ultracode; GPT-6 Astra and GPT-6.1 Sol support low through max; GPT-6.1 Terra and GPT-6 Luna support none through max; Step 5 Preview supports low, medium and high; DeepSeek V4 Pro supports high and max; DeepSeek V4.1 Flash supports low, high and max; MiniMax M3.1 Flash supports low through max; Grok 4.7 supports low through xhigh; K3 and Kimi for Coding support low, high and max; Muse Spark 1.3 and Muse Wonder 1.0 support low through max; the GitHub Copilot Claude and GPT models (keyed \"github-copilot/<id>\") support low through max, and its Gemini models take no level. Unsupported levels are ignored for that model. At a given level Opus 5.5 thinks more per turn than Opus 5 did, so keep xhigh and max for work where a quality gain has been measured."
+        "description": "Per-model reasoning effort overrides. Keyed by model id (e.g. \"claude-opus-5-5\"). Values: none, low, medium, high, xhigh, max, ultracode. Supported levels vary by model: the Anthropic models (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5) support low through ultracode; GPT-6.2 Astra and GPT-6.2 Sol support low through max; GPT-6.1 Terra and GPT-6 Luna support none through max; Step 5 Preview supports low, medium and high; DeepSeek V4 Pro supports high and max; DeepSeek V4.1 Flash supports low, high and max; MiniMax M3.1 Flash supports low through max; Grok 4.7 supports low through xhigh; K3 and Kimi for Coding support low, high and max; Muse Spark 1.3 and Muse Wonder 1.0 support low through max; the GitHub Copilot Claude and GPT models (keyed \"github-copilot/<id>\") support low through max, and its Gemini models take low, medium and high. Unsupported levels are ignored for that model. At a given level Opus 5.5 thinks more per turn than Opus 5 did, so keep xhigh and max for work where a quality gain has been measured."
       },
       "damocles.checkpoints.retentionDays": {
         "not": {},
@@ -1992,15 +2019,25 @@
         "maximum": 2048,
         "description": "Files larger than this many megabytes are left out of checkpoints. A rewind never changes, deletes or restores them, and the rewind view lists them."
       },
-      "damocles.showCacheMissNotices": {
+      "damocles.notices.cacheMisses": {
         "type": "boolean",
         "default": false,
-        "description": "Show the token and cost figures the transcript otherwise leaves out. Damocles adds an inline notice when a prompt-cache miss re-bills tokens, for example after a long idle gap. It also puts what the summarizing call billed on the compaction boundary card. Off by default."
+        "description": "Show an inline notice in the transcript when a prompt-cache miss re-bills tokens, for example after a long idle gap or a model switch, with what it cost. Off by default."
       },
-      "damocles.showThinkingDroppedNotices": {
+      "damocles.notices.cacheWarming": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show an inline notice in the transcript each time cache warming keeps the prompt cache alive, with what the warming request cost. Back-to-back warms share one notice. Off by default."
+      },
+      "damocles.notices.compactionCosts": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show on the compaction boundary card how many tokens the summarizing call billed and what it cost. Off by default."
+      },
+      "damocles.notices.reasoningDrops": {
         "type": "boolean",
         "default": true,
-        "description": "Show an inline notice in the transcript when Anthropic drops thinking blocks from the request because the conversation prefix changed (e.g. after you toggle plan mode or activate a tool group). On by default."
+        "description": "Show an inline notice in the transcript when Anthropic or OpenAI drops earlier reasoning from the request, for example because the conversation changed after you toggled plan mode or activated a tool group. On by default."
       },
       "damocles.dangerouslySkipPermissions": {
         "not": {},
@@ -2185,15 +2222,15 @@
       },
       "damocles.team.leadModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -2205,9 +2242,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -2233,15 +2273,15 @@
       },
       "damocles.team.implementorModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -2253,9 +2293,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -2281,15 +2324,15 @@
       },
       "damocles.team.reviewerModel": {
         "type": "string",
-        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
+        "pattern": "^(?:claude-fable-5-2|claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5|gpt-6\\.2-astra|gpt-6\\.2-sol|gpt-6\\.1-terra|gpt-6-luna|step-5-preview|deepseek-v4-pro|deepseek-flash|MiniMax-M3\\.1-Flash|grok-4\\.7|k3|kimi-for-coding|muse-spark-1\\.3|muse-wonder-1\\.0|github-copilot/claude-fable-5\\.2|github-copilot/claude-opus-5\\.5|github-copilot/claude-sonnet-5\\.5|github-copilot/claude-haiku-5\\.5|github-copilot/gpt-6\\.2-astra|github-copilot/gpt-6\\.2-sol|github-copilot/gpt-6-astra|github-copilot/gpt-6\\.1-sol|github-copilot/gpt-6-luna|github-copilot/gemini-4-argon|github-copilot/gemini-3\\.8-flash|[^/]+/.*\\S.*)?$",
         "patternErrorMessage": "Not a model Damocles offers. Use a catalog model id, such as claude-sonnet-5-5, or <provider>/<model> for a model added in Damocles.",
         "examples": [
           "claude-fable-5-2",
           "claude-opus-5-5",
           "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "gpt-6-astra",
-          "gpt-6.1-sol",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
           "gpt-6.1-terra",
           "gpt-6-luna",
           "step-5-preview",
@@ -2301,9 +2344,12 @@
           "kimi-for-coding",
           "muse-spark-1.3",
           "muse-wonder-1.0",
+          "github-copilot/claude-fable-5.2",
           "github-copilot/claude-opus-5.5",
           "github-copilot/claude-sonnet-5.5",
           "github-copilot/claude-haiku-5.5",
+          "github-copilot/gpt-6.2-astra",
+          "github-copilot/gpt-6.2-sol",
           "github-copilot/gpt-6-astra",
           "github-copilot/gpt-6.1-sol",
           "github-copilot/gpt-6-luna",
@@ -2532,13 +2578,13 @@
         "not": {},
         "errorMessage": "damocles.imageGeneration.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.imageGeneration.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nLet the agent generate images with an OpenRouter image model and save them as new files at the path you approve (the GenerateImage tool). Each image is billed to your OpenRouter key. Read from your user settings only, so a repository cannot turn it on."
+        "description": "damocles.imageGeneration.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nLet the agent generate images with an OpenRouter or Radius image model and save them as new files at the path you approve (the GenerateImage tool). Each image is billed to your account with the model's provider. Read from your user settings only, so a repository cannot turn it on."
       },
       "damocles.imageGeneration.model": {
         "not": {},
         "errorMessage": "damocles.imageGeneration.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.imageGeneration.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nThe OpenRouter image model GenerateImage uses, by its id in pi's image catalog. Empty means no model is chosen and the tool stays unavailable. Read from your user settings only, so a repository cannot choose what you are billed for."
+        "description": "damocles.imageGeneration.model applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nThe image model GenerateImage uses, as `<provider>/<id>` with its provider (`openrouter` or `radius`) and its id in pi's image catalog, for example `openrouter/google/gemini-2.5-flash-image`. Empty means no model is chosen and the tool stays unavailable. Read from your user settings only, so a repository cannot choose what you are billed for."
       },
       "damocles.assetSourcePrecedence": {
         "not": {},
@@ -2595,7 +2641,7 @@
         "not": {},
         "errorMessage": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nWhat judges memory contradictions and reranks memories. The value is a classifier (jev-typesafe, jev-openrouter, gpt-6-luna-classifier or decision-1-copilot), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Microsoft-Decision-1 through a GitHub Copilot sign-in runs only when you choose it, since GitHub does not price it. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
+        "description": "damocles.memory.judge applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nWhat judges memory contradictions and reranks memories. The value is a classifier in pi's catalog as classifier:<provider>/<model> (such as classifier:typesafe/jev-latest or classifier:opencode/jev-1.14, on TypeSafe, OpenRouter, OpenAI, GitHub Copilot, OpenCode Zen, OpenCode Go, Baseten or Radius), a catalog model id, or <provider>/<model> for a model added in Damocles; empty is Automatic. Automatic uses the first available classifier of Jev on TypeSafe, Jev on OpenRouter and GPT-6 Luna on the Decisions API (which needs the OpenAI API key as the active OpenAI credential), skipping one whose key was refused, and otherwise the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model. Every other classifier runs only when you choose it, with the contradiction thresholds calibrated on Jev. A chosen classifier or model that cannot run leaves merges and reranks waiting; it never falls back to another judge. Applies from user settings only."
       },
       "damocles.memory.judgeEffort": {
         "not": {},

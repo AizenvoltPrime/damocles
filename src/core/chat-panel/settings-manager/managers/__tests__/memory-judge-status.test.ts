@@ -1,10 +1,12 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createFakePlatform } from '../../../../../__mocks__/fake-platform';
 import { memoryJudgeStatus } from '../memory-judge-status';
 import { PiRuntime } from '../../../../pi-session/pi-runtime';
 import { PI_AGENT_DIR } from '../../../../pi-session/agent-dir';
+import { builtinClassifierModels } from '../../../../pi-session/classifier-model';
+import type { ClassifierModelInfo } from '../../../../../shared/types/settings';
 
 /** A runtime whose model runtime is set but which no chat has started. */
 function loadedRuntime(): void {
@@ -20,11 +22,18 @@ function writeAuthFile(entries: Record<string, unknown>): void {
   fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
   fs.writeFileSync(path.join(PI_AGENT_DIR, 'auth.json'), JSON.stringify(entries));
 }
+const NO_CREDENTIALS = {
+  typesafe: 'no-key', openrouter: 'no-key-or-sign-in', openai: 'no-key', 'github-copilot': 'signed-out', opencode: 'no-key', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key-or-sign-in',
+} as const;
 const CHATGPT_GRANT = { openai: { type: 'oauth', access: 'a', refresh: 'r', expires: 9_999_999_999_999 } };
 
 describe('memory-judge status', () => {
+  let SHIPPED: ClassifierModelInfo[] = [];
+  beforeAll(async () => {
+    SHIPPED = await builtinClassifierModels();
+  });
   beforeEach(() => {
-    for (const name of ['TYPESAFE_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'COPILOT_GITHUB_TOKEN']) vi.stubEnv(name, '');
+    for (const name of ['TYPESAFE_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'COPILOT_GITHUB_TOKEN', 'OPENCODE_API_KEY', 'BASETEN_API_KEY', 'RADIUS_API_KEY']) vi.stubEnv(name, '');
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -37,8 +46,9 @@ describe('memory-judge status', () => {
     const platform = createFakePlatform({ secrets: { 'damocles.explore.apiKey.openrouter': 'or-key' } });
     expect(await memoryJudgeStatus(platform)).toEqual({
       type: 'memoryJudgeStatus',
-      memoryJudge: { kind: 'classifier', via: 'openrouter' },
-      classifierCredentials: { typesafe: 'no-key', openrouter: 'ok', openai: 'no-key', 'github-copilot': 'signed-out' },
+      memoryJudge: { kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' },
+      classifierCredentials: { ...NO_CREDENTIALS, openrouter: 'ok' },
+      classifierModels: SHIPPED,
     });
 
     await platform.secrets.store('damocles.typesafe.apiKey', 'ts-key');
@@ -51,20 +61,21 @@ describe('memory-judge status', () => {
 
   it('counts a stored OpenRouter sign-in before pi starts', async () => {
     const platform = createFakePlatform();
-    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' }, classifierCredentials: { openrouter: 'no-key' } });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' }, classifierCredentials: { openrouter: 'no-key-or-sign-in' } });
 
     writeAuthFile({ openrouter: { type: 'oauth', access: 'a', refresh: 'r', expires: 9_999_999_999_999 } });
     expect(await memoryJudgeStatus(platform)).toEqual({
       type: 'memoryJudgeStatus',
-      memoryJudge: { kind: 'classifier', via: 'openrouter' },
-      classifierCredentials: { typesafe: 'no-key', openrouter: 'ok', openai: 'no-key', 'github-copilot': 'signed-out' },
+      memoryJudge: { kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' },
+      classifierCredentials: { ...NO_CREDENTIALS, openrouter: 'ok' },
+      classifierModels: SHIPPED,
     });
   });
 
   it('counts a stored GitHub Copilot sign-in before pi starts, for the chosen Microsoft-Decision-1 only', async () => {
-    const platform = createFakePlatform({ settings: { user: { 'damocles.memory.judge': 'decision-1-copilot' } } });
+    const platform = createFakePlatform({ settings: { user: { 'damocles.memory.judge': 'classifier:github-copilot/microsoft-decision-1' } } });
     expect(await memoryJudgeStatus(platform)).toMatchObject({
-      memoryJudge: { kind: 'none', forced: { choice: 'decision-1-copilot', reason: 'signed-out' } },
+      memoryJudge: { kind: 'none', forced: { choice: 'classifier:github-copilot/microsoft-decision-1', reason: 'signed-out' } },
       classifierCredentials: { 'github-copilot': 'signed-out' },
     });
     writeAuthFile({ 'github-copilot': { type: 'oauth', access: 'a', refresh: 'r', expires: 9_999_999_999_999 } });
@@ -100,15 +111,53 @@ describe('memory-judge status', () => {
   it('reports a chosen classifier that cannot run as no judge before pi starts, never another classifier', async () => {
     const platform = createFakePlatform({
       secrets: { 'damocles.explore.apiKey.openrouter': 'or-key' },
-      settings: { user: { 'damocles.memory.judge': 'jev-typesafe' } },
+      settings: { user: { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' } },
     });
-    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'none', forced: { choice: 'jev-typesafe', reason: 'no-key' } } });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'none', forced: { choice: 'classifier:typesafe/jev-latest', reason: 'no-key' } } });
 
-    await platform.settings.update('damocles.memory.judge', 'jev-openrouter', 'user');
+    await platform.settings.update('damocles.memory.judge', 'classifier:openrouter/~typesafe/jev-latest', 'user');
     expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'classifier', via: 'openrouter' } });
 
     await platform.settings.update('damocles.memory.judge', 'claude-sonnet-5-5', 'user');
     expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' } });
+  });
+
+  it('counts a stored OpenCode key before pi starts, for a chosen OpenCode classifier only', async () => {
+    const platform = createFakePlatform({
+      secrets: { 'damocles.piProvider.opencode/apiKey': 'oc-key' },
+      settings: { user: { 'damocles.memory.judge': 'classifier:opencode/jev-1.14' } },
+    });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({
+      memoryJudge: { kind: 'classifier', via: 'opencode', id: 'jev-1.14' },
+      classifierCredentials: { opencode: 'ok', 'opencode-go': 'no-key' },
+    });
+    await platform.settings.update('damocles.memory.judge', 'classifier:opencode-go/jev-1.14', 'user');
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'none', forced: { choice: 'classifier:opencode-go/jev-1.14', reason: 'no-key' } } });
+    await platform.settings.update('damocles.memory.judge', '', 'user');
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'unknown' } });
+  });
+
+  it("reports a chosen classifier pi's shipped catalog does not list as not in the catalog before pi starts", async () => {
+    const platform = createFakePlatform({
+      secrets: { 'damocles.piProvider.baseten/apiKey': 'bt-key' },
+      settings: { user: { 'damocles.memory.judge': 'classifier:baseten/no-such-model' } },
+    });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'none', forced: { choice: 'classifier:baseten/no-such-model', reason: 'not-in-catalog' } } });
+  });
+
+  it("lists pi's shipped classifiers as the choices before pi starts", async () => {
+    const status = await memoryJudgeStatus(createFakePlatform());
+    expect(status.classifierModels).toEqual(SHIPPED);
+    expect(status.classifierModels).toContainEqual({ provider: 'opencode', id: 'jev-1.14', name: 'Jev 1.14' });
+  });
+
+  // the startup rewrite can fail, as on a settings.json with parse errors, and leave the earlier value stored
+  it('reads an earlier classifier value as the classifier it migrates to before pi starts', async () => {
+    const platform = createFakePlatform({
+      secrets: { 'damocles.typesafe.apiKey': 'ts-key', 'damocles.explore.apiKey.openrouter': 'or-key' },
+      settings: { user: { 'damocles.memory.judge': 'jev-openrouter' } },
+    });
+    expect(await memoryJudgeStatus(platform)).toMatchObject({ memoryJudge: { kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' } });
   });
 
   it('reports a stored judge outside the catalog as unrecognized before pi starts', async () => {

@@ -11,10 +11,10 @@ import { folderKey } from '../workspace-folders/folder-key';
  * per-directory candidate order and the linked-worktree shadow suppression stay pi's, so project
  * discovery is unchanged. An untrusted workspace contributes no context file at all.
  *
- * Tracks pi `@earendil-works/pi-coding-agent@1.5.2`. Citations are line numbers in the shipped
+ * Tracks pi `@earendil-works/pi-coding-agent@1.8.0`. Citations are line numbers in the shipped
  * `dist/core/resource-loader.js`, not the `.ts` lines its source maps carry: `:130` candidate
  * names, `:150-178` the linked-worktree shadow suppression, `:179-210` `loadProjectContextFiles` (global
- * entry first, then ancestors root-first via `unshift`), `:480-488` where `agentsFilesOverride` is
+ * entry first, then ancestors root-first via `unshift`), `:482-490` where `agentsFilesOverride` is
  * applied, after the `noContextFiles` check. Recheck these on a pi upgrade.
  */
 

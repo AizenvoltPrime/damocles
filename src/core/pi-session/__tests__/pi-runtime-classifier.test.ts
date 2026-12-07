@@ -4,7 +4,7 @@ import * as path from 'path';
 import type { ClassifierContext, ClassifierResult } from '@earendil-works/pi-ai';
 import { installLogSink } from '../../logger';
 import { PiRuntime, type ClassificationRequest } from '../pi-runtime';
-import { DECISION_1_VIA_COPILOT, JEV_VIA_OPENROUTER, JEV_VIA_TYPESAFE, classifierFailureCause, memoryJudgeOf, pickClassifierModel } from '../classifier-model';
+import { CLASSIFIER_MODELS, CLASSIFIER_PROVIDERS, JEV_VIA_OPENROUTER, classifierCredential, JEV_VIA_TYPESAFE, builtinClassifierModels, classifierFailureCause, memoryJudgeOf, pickClassifierModel } from '../classifier-model';
 import { SUBCALL_USAGE_LEDGER_PATH } from '../../paths';
 import { CLASSIFIER_PROBE_AFTER_MS } from '../classifier-breaker';
 import { PI_AGENT_DIR } from '../agent-dir';
@@ -26,6 +26,18 @@ describe('pickClassifierModel', () => {
     expect(pickClassifierModel(() => false)).toBeNull();
   });
 
+  it('says a provider without a credential lacks a key, or a key or sign-in where pi offers both', () => {
+    const none = { status: { apiKey: false, chatgpt: false }, preferApiKey: false };
+    const credentials = Object.fromEntries(CLASSIFIER_PROVIDERS.map((provider) => [provider, classifierCredential(provider, () => false, none)]));
+    expect(credentials).toEqual({
+      typesafe: 'no-key', openrouter: 'no-key-or-sign-in', openai: 'no-key', 'github-copilot': 'signed-out', opencode: 'no-key', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key-or-sign-in',
+    });
+  });
+
+  it("lists Automatic's providers first among the classifier providers, in its order", () => {
+    expect(CLASSIFIER_PROVIDERS.slice(0, CLASSIFIER_MODELS.length)).toEqual(CLASSIFIER_MODELS.map((ref) => ref.provider));
+  });
+
   it('never picks Microsoft-Decision-1, which runs only when chosen', () => {
     expect(pickClassifierModel((ref) => ref.provider === 'github-copilot')).toBeNull();
   });
@@ -33,7 +45,7 @@ describe('pickClassifierModel', () => {
   it('serves Microsoft-Decision-1 from the pi-ai catalog through GitHub Copilot', () => {
     const url = new URL('../../../../node_modules/@earendil-works/pi-ai/dist/providers/data/github-copilot.json', import.meta.url);
     const catalog = JSON.parse(fs.readFileSync(url, 'utf8')) as Record<string, Record<string, unknown>>;
-    expect(catalog['typesafe-system-one']?.['classifier:microsoft-decision-1']).toMatchObject({ type: 'classifier', provider: 'github-copilot', id: DECISION_1_VIA_COPILOT.id });
+    expect(catalog['typesafe-system-one']?.['classifier:microsoft-decision-1']).toMatchObject({ type: 'classifier', provider: 'github-copilot', id: 'microsoft-decision-1' });
   });
 
   it('serves GPT-6 Luna from the pi-ai catalog on the Decisions API', () => {
@@ -42,8 +54,22 @@ describe('pickClassifierModel', () => {
     expect(catalog['openai-decisions']?.['classifier:gpt-6-luna']).toMatchObject({ type: 'classifier', provider: 'openai', id: 'gpt-6-luna', api: 'openai-decisions' });
   });
 
+  it('serves Jev 1.14 from the pi-ai catalog through OpenCode Zen', () => {
+    const url = new URL('../../../../node_modules/@earendil-works/pi-ai/dist/providers/data/opencode.json', import.meta.url);
+    const catalog = JSON.parse(fs.readFileSync(url, 'utf8')) as Record<string, Record<string, unknown>>;
+    expect(catalog['typesafe-system-one']?.['classifier:jev-1.14']).toMatchObject({ type: 'classifier', provider: 'opencode', id: 'jev-1.14', name: 'Jev 1.14' });
+  });
+
+  it('lists the shipped classifiers of every classifier provider, providers in order', async () => {
+    const listed = await builtinClassifierModels();
+    expect([...new Set(listed.map((model) => model.provider))]).toEqual(['typesafe', 'openrouter', 'openai', 'github-copilot', 'opencode', 'opencode-go', 'baseten', 'radius']);
+    expect(listed).toContainEqual({ provider: 'opencode-go', id: 'jev-1.14', name: 'Jev 1.14' });
+    expect(listed).toContainEqual({ provider: 'github-copilot', id: 'gpt-6-luna-decisions', name: 'GPT-6 Luna Decisions' });
+    expect(listed.filter((model) => model.provider === 'baseten').map((model) => model.name).sort()).toEqual(['bison-1', 'elephant-1', 'groundhog-1', 'joey-1', 'mammoth-1']);
+  });
+
   it('names the memory judge', () => {
-    expect(memoryJudgeOf(JEV_VIA_OPENROUTER, { provider: 'anthropic', id: 'claude-haiku-5-5' })).toEqual({ kind: 'classifier', via: 'openrouter' });
+    expect(memoryJudgeOf(JEV_VIA_OPENROUTER, { provider: 'anthropic', id: 'claude-haiku-5-5' })).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
     expect(memoryJudgeOf(null, { provider: 'anthropic', id: 'claude-haiku-5-5' })).toEqual({ kind: 'model', model: 'anthropic/claude-haiku-5-5' });
     expect(memoryJudgeOf(null, null)).toEqual({ kind: 'none' });
   });
@@ -113,7 +139,7 @@ describe('PiRuntime.runClassification', () => {
     const { runtime } = runtimeWith(['openrouter'], () => ({ answers: { contradicts: { type: 'bool', probability: 0.9 } }, usage: USAGE }));
     await runtime.runClassification({ ...REQ, purpose: 'memory-rerank' });
     expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-rerank', provider: 'openrouter', model: '~typesafe/jev-latest' })]);
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
   });
 
   it('returns null without a classifier key and calls nothing', async () => {
@@ -151,7 +177,7 @@ describe('PiRuntime.runClassification', () => {
       expect(classify).toHaveBeenCalledTimes(1);
       expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', rejected: [{ via: 'openrouter', reason: 'payment-required' }] });
       expect(changes).toHaveBeenCalledTimes(1);
-      expect(logLines.join('\n')).toContain('memory judges skip openrouter (payment-required)');
+      expect(logLines.join('\n')).toContain('memory judges skip openrouter/~typesafe/jev-latest (payment-required)');
       stop();
     });
 
@@ -188,7 +214,7 @@ describe('PiRuntime.runClassification', () => {
 
       runtime.resetClassifierBreaker('typesafe');
       expect(runtime.hasClassifier()).toBe(true);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
     });
 
     it('logs no skip for a refusal that arrives after a reset made its request stale', async () => {
@@ -216,7 +242,7 @@ describe('PiRuntime.runClassification', () => {
       expect(await runtime.runClassification(REQ)).toBeNull();
       expect(await runtime.runClassification(REQ)).toEqual(answers);
       expect(classify.mock.calls.map((call) => call[0].provider)).toEqual(['typesafe', 'openrouter']);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', rejected: [{ via: 'typesafe', reason: 'unauthorized' }] });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest', rejected: [{ via: 'typesafe', reason: 'unauthorized' }] });
     });
 
     it('never opens on a rate limit or a server error', async () => {
@@ -225,7 +251,7 @@ describe('PiRuntime.runClassification', () => {
       await runtime.runClassification(REQ);
       expect(classify).toHaveBeenCalledTimes(2);
       expect(runtime.hasClassifier()).toBe(true);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
     });
 
     it('sends one probe after the cooldown and recovers when it is answered', async () => {
@@ -239,7 +265,7 @@ describe('PiRuntime.runClassification', () => {
       const probes = [runtime.runClassification(REQ), runtime.runClassification(REQ)];
       expect(await Promise.all(probes)).toEqual([answers, null]);
       expect(classify).toHaveBeenCalledTimes(2);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
     });
 
     it('while a probe is due the status names the classifier the probe goes to, and while it runs the fallback', async () => {
@@ -249,10 +275,10 @@ describe('PiRuntime.runClassification', () => {
       let answer: (result: Partial<ClassifierResult>) => void = () => {};
       const { runtime, classify } = runtimeWith(['typesafe', 'openrouter'], () => (classify.mock.calls.length === 1 ? REFUSED(402) : { answers }));
       await runtime.runClassification(REQ);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', rejected: [{ via: 'typesafe', reason: 'payment-required' }] });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest', rejected: [{ via: 'typesafe', reason: 'payment-required' }] });
 
       now += CLASSIFIER_PROBE_AFTER_MS;
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
 
       classify.mockImplementationOnce(
         (model) => new Promise((resolve) => {
@@ -261,11 +287,11 @@ describe('PiRuntime.runClassification', () => {
       );
       const probe = runtime.runClassification(REQ);
       expect(classify.mock.calls.at(-1)![0]).toMatchObject({ provider: 'typesafe' });
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', rejected: [{ via: 'typesafe', reason: 'payment-required' }] });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest', rejected: [{ via: 'typesafe', reason: 'payment-required' }] });
 
       answer({ answers });
       expect(await probe).toEqual(answers);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
     });
 
     it('tells judge listeners when a refused provider becomes due for its probe', async () => {
@@ -296,7 +322,7 @@ describe('PiRuntime.runClassification', () => {
       await runtime.syncCustomProviders(async (key) => (key === 'damocles.explore.apiKey.openrouter' ? 'sk-or-new' : undefined));
 
       expect(runtime.hasClassifier()).toBe(true);
-      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+      expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
       await runtime.runClassification(REQ);
       expect(classify).toHaveBeenCalledTimes(2);
     });
@@ -390,11 +416,11 @@ describe('PiRuntime memory judge', () => {
 
   it('Automatic takes TypeSafe, then OpenRouter, then GPT-6 Luna, then the small-model order', () => {
     const { runtime, configured } = judged({ configured: ['typesafe', 'openrouter', 'openai', 'anthropic'], openaiKey: true });
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
     configured.delete('typesafe');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
     configured.delete('openrouter');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai', id: 'gpt-6-luna' });
     configured.delete('openai');
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'model', model: 'anthropic/claude-haiku-5-5' });
     expect(runtime.hasClassifier()).toBe(false);
@@ -402,7 +428,9 @@ describe('PiRuntime memory judge', () => {
 
   it('judges on GPT-6 Luna through the Decisions API with only an OpenAI API key, and bills it to openai/gpt-6-luna', async () => {
     const { runtime, fake } = judged({ configured: ['openai'], openaiKey: true });
-    expect(runtime.classifierCredentials()).toEqual({ typesafe: 'no-key', openrouter: 'no-key', openai: 'ok', 'github-copilot': 'signed-out' });
+    expect(runtime.classifierCredentials()).toEqual({
+      typesafe: 'no-key', openrouter: 'no-key-or-sign-in', openai: 'ok', 'github-copilot': 'signed-out', opencode: 'no-key', 'opencode-go': 'no-key', baseten: 'no-key', radius: 'no-key-or-sign-in',
+    });
     expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
     expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'openai', id: 'gpt-6-luna', api: 'openai-decisions' });
     expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-rerank', provider: 'openai', model: 'gpt-6-luna' })]);
@@ -417,11 +445,11 @@ describe('PiRuntime memory judge', () => {
     expect(fake.classify).not.toHaveBeenCalled();
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'model', model: 'openai/gpt-6-luna' });
 
-    await platform.settings.update('damocles.memory.judge', 'gpt-6-luna-classifier', 'user');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'gpt-6-luna-classifier', reason: 'chatgpt-active' } });
+    await platform.settings.update('damocles.memory.judge', 'classifier:openai/gpt-6-luna', 'user');
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:openai/gpt-6-luna', reason: 'chatgpt-active' } });
 
     await platform.settings.update('damocles.openai.preferApiKey', true, 'user');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai', id: 'gpt-6-luna' });
   });
 
   it('a 401 on GPT-6 Luna opens its breaker, Automatic moves on, and an OpenAI credential change closes it', async () => {
@@ -435,7 +463,7 @@ describe('PiRuntime memory judge', () => {
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'model', model: 'anthropic/claude-haiku-5-5', rejected: [{ via: 'openai', reason: 'unauthorized' }] });
 
     (runtime as unknown as { _openaiCredentialChanged: () => void })._openaiCredentialChanged();
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openai', id: 'gpt-6-luna' });
   });
 
   it('Automatic moves on to the next classifier when one has no model in the catalog', async () => {
@@ -443,17 +471,17 @@ describe('PiRuntime memory judge', () => {
     Object.assign(fake, {
       getModelOfType: (type: string, provider: string, id: string) => (provider === 'typesafe' ? undefined : { type, provider, id, api: 'typesafe-system-one' }),
     });
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
     expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
     expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'openrouter' });
   });
 
   it('a chosen classifier with its key but no model in the catalog is reported as missing from the catalog, not keyless', async () => {
-    const { runtime, fake } = judged({ configured: ['typesafe', 'openrouter', 'anthropic'], settings: { 'damocles.memory.judge': 'jev-typesafe' } });
+    const { runtime, fake } = judged({ configured: ['typesafe', 'openrouter', 'anthropic'], settings: { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' } });
     Object.assign(fake, {
       getModelOfType: (type: string, provider: string, id: string) => (provider === 'typesafe' ? undefined : { type, provider, id, api: 'typesafe-system-one' }),
     });
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'jev-typesafe', reason: 'not-in-catalog' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:typesafe/jev-latest', reason: 'not-in-catalog' } });
     expect(await runtime.runClassification(REQ)).toBeNull();
     expect(fake.classify).not.toHaveBeenCalled();
   });
@@ -462,6 +490,13 @@ describe('PiRuntime memory judge', () => {
     const { runtime } = judged({ configured: ['anthropic', 'typesafe'], settings: { 'damocles.memory.judge': 'claude-opus-1' } });
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'claude-opus-1', reason: 'unrecognized' } });
     expect(runtime.hasAuthedSubCallModel('memory-merge')).toBe(false);
+  });
+
+  it('reads an earlier classifier value the startup rewrite left stored as the classifier it migrates to', async () => {
+    const { runtime, fake } = judged({ configured: ['typesafe', 'openrouter', 'anthropic'], settings: { 'damocles.memory.judge': 'jev-openrouter' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'openrouter', id: '~typesafe/jev-latest' });
+    expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
+    expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'openrouter', id: '~typesafe/jev-latest' });
   });
 
   it('a chosen catalog model whose provider is signed out is reported as signed out', () => {
@@ -476,18 +511,84 @@ describe('PiRuntime memory judge', () => {
     expect(runtime.hasAuthedSubCallModel('memory-merge')).toBe(false);
   });
 
+  it('runs a memory merge on a chosen Jev 1.14 on OpenCode with only an OpenCode key, and bills it to opencode/jev-1.14', async () => {
+    const { runtime, fake } = judged({ configured: ['opencode'], settings: { 'damocles.memory.judge': 'classifier:opencode/jev-1.14' } });
+    expect(runtime.classifierCredentials()).toMatchObject({ opencode: 'ok', 'opencode-go': 'no-key', typesafe: 'no-key' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'opencode', id: 'jev-1.14' });
+
+    const runner = createMemorySubCallRunner(new AbortController().signal);
+    expect(await classifyContradiction(runner, 'the API runs on port 8080', 'the API runs on port 3000')).toBe(true);
+    expect(fake.classify).toHaveBeenCalledTimes(1);
+    expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'opencode', id: 'jev-1.14' });
+    expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-merge', provider: 'opencode', model: 'jev-1.14', usage: USAGE })]);
+  });
+
+  it('a chosen classifier the catalog does not list is unavailable as not in the catalog, and nothing is sent', async () => {
+    const { runtime, fake } = judged({ configured: ['opencode', 'typesafe'], settings: { 'damocles.memory.judge': 'classifier:opencode/jev-0.1' } });
+    Object.assign(fake, {
+      getModelOfType: (type: string, provider: string, id: string) => (id === 'jev-0.1' ? undefined : { type, provider, id, api: 'typesafe-system-one' }),
+    });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:opencode/jev-0.1', reason: 'not-in-catalog' } });
+    expect(await runtime.runClassification(REQ)).toBeNull();
+    expect(fake.classify).not.toHaveBeenCalled();
+  });
+
+  it('a classifier choice of a provider that serves no memory judge is unrecognized', () => {
+    const { runtime } = judged({ configured: ['vercel-ai-gateway'], settings: { 'damocles.memory.judge': 'classifier:vercel-ai-gateway/typesafe-ai/jev' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:vercel-ai-gateway/typesafe-ai/jev', reason: 'unrecognized' } });
+  });
+
+  it('Automatic never judges on a classifier outside its three, even when it is the only one with a credential', () => {
+    const { runtime } = judged({ configured: ['opencode', 'opencode-go', 'baseten', 'radius'] });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none' });
+    expect(runtime.hasClassifier()).toBe(false);
+  });
+
+  it("lists each classifier provider's catalog classifiers with their names, providers in order", () => {
+    const { runtime, fake } = judged({ configured: [] });
+    const catalog: Record<string, { id: string; name: string }[]> = {
+      radius: [{ id: 'clef', name: 'Clef' }],
+      typesafe: [{ id: 'jev-latest', name: 'Jev' }],
+      opencode: [{ id: 'jev-1.14', name: 'Jev 1.14' }],
+      'vercel-ai-gateway': [{ id: 'typesafe-ai/jev', name: 'Jev' }],
+    };
+    Object.assign(fake, { getModelsOfType: (_type: string, provider: string) => catalog[provider] ?? [] });
+    expect(runtime.classifierModels()).toEqual([
+      { provider: 'typesafe', id: 'jev-latest', name: 'Jev' },
+      { provider: 'opencode', id: 'jev-1.14', name: 'Jev 1.14' },
+      { provider: 'radius', id: 'clef', name: 'Clef' },
+    ]);
+  });
+
   it('judges on Microsoft-Decision-1 when chosen with a Copilot sign-in, and bills it to github-copilot', async () => {
-    const { runtime, fake } = judged({ configured: ['github-copilot'], settings: { 'damocles.memory.judge': 'decision-1-copilot' } });
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'github-copilot' });
+    const { runtime, fake } = judged({ configured: ['github-copilot'], settings: { 'damocles.memory.judge': 'classifier:github-copilot/microsoft-decision-1' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'github-copilot', id: 'microsoft-decision-1' });
     expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
     expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'github-copilot', id: 'microsoft-decision-1' });
     expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-rerank', provider: 'github-copilot', model: 'microsoft-decision-1' })]);
   });
 
+  it('a 403 for one GitHub Copilot classifier the plan lacks leaves another chosen afterwards admitted', async () => {
+    let refuse = true;
+    const { runtime, platform, fake } = judged({
+      configured: ['github-copilot'],
+      settings: { 'damocles.memory.judge': 'classifier:github-copilot/microsoft-decision-1' },
+      classify: () => (refuse ? { stopReason: 'error', errorMessage: 'GitHub Copilot error (403): {"error":{"message":"refused"}}' } : { answers: ANSWERS }),
+    });
+    await runtime.runClassification(REQ);
+    expect(runtime.describeMemoryJudge()).toMatchObject({ kind: 'none', forced: { choice: 'classifier:github-copilot/microsoft-decision-1', reason: 'rejected' } });
+
+    refuse = false;
+    await platform.settings.update('damocles.memory.judge', 'classifier:github-copilot/gpt-6-luna-decisions', 'user');
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'github-copilot', id: 'gpt-6-luna-decisions' });
+    expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
+    expect(fake.classify.mock.calls.map((call) => call[0].id)).toEqual(['microsoft-decision-1', 'gpt-6-luna-decisions']);
+  });
+
   it('a chosen Microsoft-Decision-1 without a Copilot sign-in is no judge, reported as signed out', () => {
-    const { runtime } = judged({ configured: ['typesafe'], settings: { 'damocles.memory.judge': 'decision-1-copilot' } });
+    const { runtime } = judged({ configured: ['typesafe'], settings: { 'damocles.memory.judge': 'classifier:github-copilot/microsoft-decision-1' } });
     expect(runtime.classifierCredentials()['github-copilot']).toBe('signed-out');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'decision-1-copilot', reason: 'signed-out' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:github-copilot/microsoft-decision-1', reason: 'signed-out' } });
   });
 
   it('a chosen GitHub Copilot model outside the plan of the stored sign-in is reported as not in the plan', () => {
@@ -551,8 +652,8 @@ describe('PiRuntime memory judge', () => {
   });
 
   it('a chosen Jev on TypeSafe with no key is no judge, and merges defer without a request to anything else', async () => {
-    const { runtime, fake } = judged({ configured: ['openrouter', 'openai', 'anthropic'], openaiKey: true, settings: { 'damocles.memory.judge': 'jev-typesafe' } });
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'jev-typesafe', reason: 'no-key' } });
+    const { runtime, fake } = judged({ configured: ['openrouter', 'openai', 'anthropic'], openaiKey: true, settings: { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' } });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'none', forced: { choice: 'classifier:typesafe/jev-latest', reason: 'no-key' } });
     expect(runtime.hasAuthedSubCallModel('memory-merge')).toBe(false);
     expect(runtime.hasAuthedSubCallModel('memory-rerank')).toBe(false);
     expect(runtime.hasAuthedSubCallModel('memory-extract')).toBe(true);
@@ -568,20 +669,20 @@ describe('PiRuntime memory judge', () => {
   it('a chosen classifier whose key was refused is no judge until its key changes', async () => {
     const { runtime, fake } = judged({
       configured: ['typesafe', 'openrouter'],
-      settings: { 'damocles.memory.judge': 'jev-typesafe' },
+      settings: { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' },
       classify: () => ({ stopReason: 'error', errorMessage: 'System One API error (402): {}' }),
     });
     await runtime.runClassification(REQ);
     expect(runtime.describeMemoryJudge()).toEqual({
       kind: 'none',
-      forced: { choice: 'jev-typesafe', reason: 'rejected' },
+      forced: { choice: 'classifier:typesafe/jev-latest', reason: 'rejected' },
       rejected: [{ via: 'typesafe', reason: 'payment-required' }],
     });
     expect(await runtime.runClassification(REQ)).toBeNull();
     expect(fake.classify).toHaveBeenCalledTimes(1);
 
     runtime.resetClassifierBreaker('typesafe');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
   });
 
   it('a chosen Sonnet 5.5 at High runs merge and rerank as structured completions at high, and the writing jobs stay on the Background model', async () => {
@@ -610,7 +711,7 @@ describe('PiRuntime memory judge', () => {
     expect(runtime.describeMemoryJudge()).toEqual({ kind: 'model', model: 'anthropic/claude-haiku-5-5' });
     await runtime.runStructuredCompletion({ ...SUB_CALL, purpose: 'memory-merge' });
     configured.add('typesafe');
-    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe' });
+    expect(runtime.describeMemoryJudge()).toEqual({ kind: 'classifier', via: 'typesafe', id: 'jev-latest' });
     await runtime.runStructuredCompletion({ ...SUB_CALL, purpose: 'memory-rerank' });
     await runtime.runStructuredCompletion({ ...SUB_CALL, purpose: 'session-title' });
     // Merge and rerank run with thinking off, which Haiku 5.5 sends as no reasoning.
@@ -626,7 +727,7 @@ describe('PiRuntime memory judge', () => {
     const named = (runtime: PiRuntime): string[] => [...new Set(runtime.subCallProviders())].sort();
 
     it('names a chosen Microsoft-Decision-1 as github-copilot, beside the Background model', () => {
-      const { runtime } = judged({ configured: ['github-copilot', 'anthropic'], settings: { 'damocles.memory.judge': 'decision-1-copilot' } });
+      const { runtime } = judged({ configured: ['github-copilot', 'anthropic'], settings: { 'damocles.memory.judge': 'classifier:github-copilot/microsoft-decision-1' } });
       expect(named(runtime)).toEqual(['anthropic', 'github-copilot']);
     });
 
@@ -641,7 +742,7 @@ describe('PiRuntime memory judge', () => {
     });
 
     it('names no classifier that cannot judge, and nothing with no sign-in', () => {
-      const { runtime, configured } = judged({ configured: ['anthropic'], settings: { 'damocles.memory.judge': 'jev-typesafe' } });
+      const { runtime, configured } = judged({ configured: ['anthropic'], settings: { 'damocles.memory.judge': 'classifier:typesafe/jev-latest' } });
       expect(named(runtime)).toEqual(['anthropic']);
       configured.clear();
       expect(named(runtime)).toEqual([]);

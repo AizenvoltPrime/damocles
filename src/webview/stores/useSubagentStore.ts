@@ -791,6 +791,7 @@ export const useSubagentStore = defineStore('subagent', () => {
         ...(tool.agentTemplatePath !== undefined && { templatePath: tool.agentTemplatePath }),
         ...(tool.agentUsage !== undefined && { usage: tool.agentUsage }),
         ...(tool.agentDollarBilled !== undefined && { dollarBilled: tool.agentDollarBilled }),
+        ...(tool.agentEstimatedCharge === true && { estimatedCharge: true }),
         ...(restoredAgentId !== undefined && { sdkAgentId: restoredAgentId }),
         messagesSealed: false,
         ...(isBackground ? { isBackground: true } : {}),
@@ -839,12 +840,15 @@ export const useSubagentStore = defineStore('subagent', () => {
     }
   }
 
-  function updateSubagentUsage(agentToolId: string, usage: AgentUsageTotals, dollarBilled?: boolean): void {
+  function updateSubagentUsage(agentToolId: string, usage: AgentUsageTotals, dollarBilled?: boolean, estimatedCharge?: boolean): void {
     const subagent = subagents.value[agentToolId];
     if (!subagent) return;
+    // the billing flags travel together, so a new dollarBilled replaces the held estimatedCharge
+    const { estimatedCharge: heldEstimate, ...rest } = subagent;
+    const estimated = dollarBilled === undefined ? heldEstimate === true : estimatedCharge === true;
     subagents.value = {
       ...subagents.value,
-      [agentToolId]: { ...subagent, usage, ...(dollarBilled !== undefined && { dollarBilled }) },
+      [agentToolId]: { ...rest, usage, ...(dollarBilled !== undefined && { dollarBilled }), ...(estimated && { estimatedCharge: true }) },
     };
   }
 

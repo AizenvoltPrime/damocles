@@ -614,6 +614,37 @@ describe('indexUsage entry kinds', () => {
       { id: 'a0000004', modelKey: 'anthropic/claude-sonnet-4-5' },
     ]);
   });
+
+  it('fills the image output a v3 build indexed without, once the v4 migration has every file reparsed, counting nothing twice', async () => {
+    const file = mainPath('sess-i');
+    writeLines(file, [
+      header('sess-i', at(0)),
+      assistant('a0000001', at(1), 0.01),
+      {
+        type: 'message', id: 'a0000002', parentId: null, timestamp: at(2),
+        message: { role: 'toolResult', toolCallId: 't1', toolName: 'GenerateImage', content: [], isError: false, details: { provider: 'openrouter', model: 'google/gemini-image' }, usage: { ...usage(0.04, { output: 1300 }), imageOutput: 1290 }, timestamp: T0 },
+      },
+    ]);
+    await scan();
+    const before = totals();
+    // What a v3 build leaves: the same rows and offsets, without the column.
+    const dbPath = path.join(env.root, 'usage', 'usage.db');
+    env.db.exec('ALTER TABLE entries DROP COLUMN image_output');
+    env.db.exec('PRAGMA user_version = 3');
+    env.db.close();
+    env.db = openUsageDatabase(dbPath, (m) => env.logs.push(m));
+
+    await scan();
+
+    expect(env.db.prepare('SELECT entry_key, image_output FROM entries ORDER BY entry_key').all()).toEqual([
+      { entry_key: `a0000001|${at(1)}`, image_output: 0 },
+      { entry_key: `a0000002|${at(2)}`, image_output: 1290 },
+    ]);
+    const after = totals();
+    expect(after).toMatchObject({ requests: before.requests, input: before.input, output: before.output, imageOutput: 1290 });
+    expect(after.cost).toBeCloseTo(before.cost, 12);
+    expect(fileRow(file)).toMatchObject({ byte_offset: fs.statSync(file).size, size: fs.statSync(file).size, parse_errors: 0 });
+  });
 });
 
 describe('indexUsage malformed input', () => {

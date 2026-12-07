@@ -7,7 +7,7 @@ import { OPEN_READ_NONBLOCKING, readOpenedFile } from '../../file-bytes';
 import type { PiCodingAgentModule } from '../pi-loader';
 
 /*
- * pi's default file operations (pi-coding-agent 1.5.2 with patches/README.md 004), written here so the build gives them
+ * pi's default file operations (pi-coding-agent 1.8.0 with patches/README.md tool-fs-operations), written here so the build gives them
  * `original-fs` under Electron: pi's own run on the patched `fs` an external gets, which opens and holds a user's `.asar`
  * (docs/invariants.md "Tool overrides"). An override passes every operation pi's tool takes, `exists` and `realpath` included.
  * Edit's and write's reads and writes go through checked handles instead of pi's `readFile` and `writeFile`.

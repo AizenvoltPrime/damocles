@@ -19,7 +19,7 @@ const UTF8_OUTPUT_PREFIX = 'try { [Console]::OutputEncoding=[System.Text.Encodin
 
 /**
  * Windows PowerShell 5.1 turns redirected native stderr into error records and sets $? to false, so a native command that
- * exited 0 exits 1 (pi #8842). pi-coding-agent 1.5.2 `dist/core/tools/powershell.js:11`, which its package does not export.
+ * exited 0 exits 1 (pi #8842). pi-coding-agent 1.8.0 `dist/core/tools/powershell.js:11`, which its package does not export.
  */
 const WINDOWS_POWERSHELL_EXIT_SUFFIX = '\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and ("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1';
 
@@ -40,21 +40,22 @@ async function powerShellExecutables(env: NodeJS.ProcessEnv): Promise<string[]> 
 
 /**
  * The environment both shell tools start with: pi's `getShellEnv` (`dist/utils/shell.js`), its bin folder ahead of
- * `process.env`'s PATH, under `extraEnv`. Kept in step with pi's `getShellEnv`.
+ * `process.env`'s PATH, under `extraEnv`, without the variable pi's Git Bash runner carries the command in, which both
+ * shell tools drop. Kept in step with pi's `getShellEnv`.
  */
-export function shellToolEnv(pi: Pick<PiCodingAgentModule, 'getAgentDir'>, extraEnv: Readonly<Record<string, string | undefined>> | undefined): NodeJS.ProcessEnv {
+export function shellToolEnv(pi: Pick<PiCodingAgentModule, 'getAgentDir' | 'SHELL_COMMAND_ENV_VAR'>, extraEnv: Readonly<Record<string, string | undefined>> | undefined): NodeJS.ProcessEnv {
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   const current = process.env[pathKey] ?? '';
   const binDir = piBinDir(pi);
   const piPath = current.split(delimiter).filter(Boolean).includes(binDir) ? current : [binDir, current].filter(Boolean).join(delimiter);
-  return withEnvOverrides<string | undefined>({ ...process.env, [pathKey]: piPath }, extraEnv ?? {}, process.platform);
+  return withEnvOverrides<string | undefined>({ ...process.env, [pathKey]: piPath }, { ...extraEnv, [pi.SHELL_COMMAND_ENV_VAR]: undefined }, process.platform);
 }
 
 /**
  * Where the PowerShell this tool starts looks a program up: the PATH and PATHEXT of `shellToolEnv`, and pwsh's own folder,
  * which pwsh puts ahead of PATH. Finding pwsh reads the PATH folders, so a caller places them first (`shellLookupFolders`).
  */
-export async function powerShellSearch(pi: Pick<PiCodingAgentModule, 'getAgentDir'>, extraEnv: Readonly<Record<string, string | undefined>> | undefined): Promise<PowerShellSearch> {
+export async function powerShellSearch(pi: Pick<PiCodingAgentModule, 'getAgentDir' | 'SHELL_COMMAND_ENV_VAR'>, extraEnv: Readonly<Record<string, string | undefined>> | undefined): Promise<PowerShellSearch> {
   const env = shellToolEnv(pi, extraEnv);
   const variable = (name: string): string | undefined => env[Object.keys(env).find((key) => key.toLowerCase() === name) ?? name];
   const pwsh = await findPwsh(env);
@@ -203,7 +204,8 @@ export function createTrackedPowerShellOperations(shellJob: SessionJob | undefin
  * the exact spelling. `pi-session.test.ts` pins that the two never converge.
  */
 export function createPowerShellTool(pi: PiCodingAgentModule, cwd: string, shellJob: SessionJob | undefined, extraEnv?: () => Readonly<Record<string, string | undefined>> | undefined, credentials?: ShellCredentials): ToolDefinition {
-  const operations = createTrackedPowerShellOperations(shellJob, extraEnv);
+  // The control-file gate judges `shellToolEnv`, which holds no copy of the variable pi's Git Bash runner carries the command in.
+  const operations = createTrackedPowerShellOperations(shellJob, () => ({ ...extraEnv?.(), [pi.SHELL_COMMAND_ENV_VAR]: undefined }));
   const definition: AnyToolDefinition = pi.createPowerShellToolDefinition(cwd, { operations });
   return {
     ...definition,

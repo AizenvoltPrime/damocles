@@ -35,6 +35,7 @@ interface Seed {
   modelKey?: string | null;
   input?: number;
   output?: number;
+  imageOutput?: number;
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total: number };
@@ -58,15 +59,15 @@ afterEach(() => {
 function seed(rows: readonly Seed[]): void {
   const insert = db.prepare(`INSERT INTO entries (entry_key, ts_ms, session_id, agent_session_id, session_started_ms, project_key, origin, kind,
     detail, provider, model, model_key, input, output, cache_read, cache_write, cache_write_1h, reasoning, cost_input, cost_output,
-    cost_cache_read, cost_cache_write, cost_total, stop_reason, file_id)
-    VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, 'stop', 1)`);
+    cost_cache_read, cost_cache_write, cost_total, stop_reason, file_id, image_output)
+    VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, 'stop', 1, ?)`);
   for (const r of rows) {
     const c = r.cost ?? { total: 0 };
     insert.run(
       r.key, r.tsMs, r.sessionId === undefined ? 'S1' : r.sessionId, r.projectKey ?? P1, r.origin ?? 'main', r.kind ?? 'assistant', r.detail ?? null,
       r.modelKey === undefined ? SONNET : r.modelKey,
       r.input ?? 0, r.output ?? 0, r.cacheRead ?? 0, r.cacheWrite ?? 0,
-      c.input ?? 0, c.output ?? 0, c.cacheRead ?? 0, c.cacheWrite ?? 0, c.total,
+      c.input ?? 0, c.output ?? 0, c.cacheRead ?? 0, c.cacheWrite ?? 0, c.total, r.imageOutput ?? 0,
     );
   }
 }
@@ -152,7 +153,7 @@ describe('queryTotals D5 math', () => {
 
   it('answers an empty range with zeros', () => {
     expect(totals({ startMs: noon(2030, 1, 1), endMs: noon(2030, 1, 2) })).toEqual({
-      cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 0, sessions: 0, activeDays: 0,
+      cost: 0, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, netCacheSavings: 0, requests: 0, sessions: 0, activeDays: 0,
     });
   });
 });
@@ -231,28 +232,60 @@ const SOURCE_ROWS: Seed[] = [
   { key: 's-bg-rerank', tsMs: noon(2025, 1, 18) + 2, origin: 'background', kind: 'subcall', detail: 'memory-rerank', sessionId: null, projectKey: P2, modelKey: 'local/llama', input: 70, output: 7, cost: { total: 0 } },
 ];
 
+// A GenerateImage tool result, whose output is mostly image tokens.
+const IMAGE_ROW: Seed = { key: 's-gen-image', tsMs: noon(2025, 1, 18) + 3, kind: 'tool_result', modelKey: 'openai/gpt-5', input: 15, output: 1300, imageOutput: 1290, cost: priced(0.008) };
+
+// `pi.appendUsage()` entries an extension wrote, in each file kind; the kind wins over the file, as cache warming does.
+const EXTENSION_ROWS: Seed[] = [
+  { key: 'x-main', tsMs: noon(2025, 1, 18) + 4, kind: 'usage:my_ext', input: 50, output: 120, imageOutput: 100, cost: priced(0.005) },
+  { key: 'x-sub', tsMs: noon(2025, 1, 18) + 5, origin: 'subagent', detail: 'Explore', kind: 'usage:my_ext', modelKey: 'openai/gpt-5', input: 30, output: 10, cost: priced(0.004) },
+  { key: 'x-team', tsMs: noon(2025, 1, 18) + 6, origin: 'team', detail: 'Backend Architect', kind: 'usage:other:ext', projectKey: P2, sessionId: 'S4', input: 20, output: 5, cost: priced(0.002) },
+  { key: 'x-unnamed', tsMs: noon(2025, 1, 18) + 7, kind: 'usage:', sessionId: null, projectKey: NO_PROJECT_KEY, input: 9, output: 1, cost: { total: 0 } },
+  { key: 'x-long', tsMs: noon(2025, 1, 18) + 8, kind: `usage:${'k'.repeat(300)}`, input: 1, output: 1, cost: priced(0.001) },
+  // A kind whose `_` a LIKE pattern would take as any character.
+  { key: 'x-lookalike', tsMs: noon(2025, 1, 18) + 9, kind: 'usageXmy_ext', input: 4, output: 2, cost: priced(0.001) },
+];
+
 const tokensOf = (a: { input: number; output: number; cacheRead: number; cacheWrite: number }): number => a.input + a.output + a.cacheRead + a.cacheWrite;
 
 function sumAggregates(rows: readonly UsageStatsAggregate[]): UsageStatsAggregate {
   return rows.reduce<UsageStatsAggregate>(
     (acc, r) => ({
-      cost: acc.cost + r.cost, input: acc.input + r.input, output: acc.output + r.output, cacheRead: acc.cacheRead + r.cacheRead,
-      cacheWrite: acc.cacheWrite + r.cacheWrite, unpricedTokens: acc.unpricedTokens + r.unpricedTokens, requests: acc.requests + r.requests,
+      cost: acc.cost + r.cost, input: acc.input + r.input, output: acc.output + r.output, imageOutput: acc.imageOutput + r.imageOutput,
+      cacheRead: acc.cacheRead + r.cacheRead, cacheWrite: acc.cacheWrite + r.cacheWrite, unpricedTokens: acc.unpricedTokens + r.unpricedTokens,
+      requests: acc.requests + r.requests,
     }),
-    { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 },
+    { cost: 0, input: 0, output: 0, imageOutput: 0, cacheRead: 0, cacheWrite: 0, unpricedTokens: 0, requests: 0 },
   );
 }
 
 function expectSumsTo(label: string, sum: UsageStatsAggregate, total: UsageStatsTotals): void {
   expect(sum.cost, `${label} cost`).toBeCloseTo(total.cost, 12);
-  expect({ input: sum.input, output: sum.output, cacheRead: sum.cacheRead, cacheWrite: sum.cacheWrite, unpricedTokens: sum.unpricedTokens, requests: sum.requests }, label)
-    .toEqual({ input: total.input, output: total.output, cacheRead: total.cacheRead, cacheWrite: total.cacheWrite, unpricedTokens: total.unpricedTokens, requests: total.requests });
+  expect({
+    input: sum.input, output: sum.output, imageOutput: sum.imageOutput, cacheRead: sum.cacheRead, cacheWrite: sum.cacheWrite,
+    unpricedTokens: sum.unpricedTokens, requests: sum.requests,
+  }, label).toEqual({
+    input: total.input, output: total.output, imageOutput: total.imageOutput, cacheRead: total.cacheRead, cacheWrite: total.cacheWrite,
+    unpricedTokens: total.unpricedTokens, requests: total.requests,
+  });
 }
 
 describe('breakdowns', () => {
-  beforeEach(() => seed([...D5_ROWS, ...SOURCE_ROWS]));
+  const ROWS = [...D5_ROWS, ...SOURCE_ROWS, IMAGE_ROW, ...EXTENSION_ROWS];
+  beforeEach(() => seed(ROWS));
 
   const JAN = { startMs: noon(2025, 1, 1), endMs: noon(2025, 2, 1) };
+
+  const cases: Array<[string, UsageStatsQuery['bucket'], { startMs: number; endMs: number }, { modelKeys: string[]; projectKeys: string[] }]> = [
+    ['everything', 'month', ALL, NO_FILTER],
+    ['a day range', 'day', { startMs: noon(2025, 1, 11), endMs: noon(2025, 1, 17) }, NO_FILTER],
+    ['one model', 'week', JAN, { modelKeys: [SONNET], projectKeys: [] }],
+    ['two models', 'day', JAN, { modelKeys: ['openai/gpt-5', 'local/llama'], projectKeys: [] }],
+    ['one project', 'day', JAN, { modelKeys: [], projectKeys: [P2] }],
+    ['no project', 'day', JAN, { modelKeys: [], projectKeys: [NO_PROJECT_KEY] }],
+    ['a model and a project', 'week', JAN, { modelKeys: [SONNET], projectKeys: [P1] }],
+    ['an empty range', 'day', { startMs: noon(2030, 1, 1), endMs: noon(2030, 1, 2) }, NO_FILTER],
+  ];
 
   function sourcesOf(range = ALL, filters: { modelKeys: string[]; projectKeys: string[] } = NO_FILTER) {
     loadRates(db, MODELS);
@@ -270,6 +303,10 @@ describe('breakdowns', () => {
       'cacheWarm:team',
       'compaction:branch_summary',
       'compaction:compaction',
+      'extensionUsage:-',
+      `extensionUsage:${'k'.repeat(128)}`,
+      'extensionUsage:my_ext',
+      'extensionUsage:other:ext',
       'main:-',
       'subagent:-',
       'subagent:Explore',
@@ -281,6 +318,36 @@ describe('breakdowns', () => {
     expect(byKey.get('compaction:compaction')).toMatchObject({ requests: 2, input: 900 });
     expect(byKey.get('cacheWarm:subagent')).toMatchObject({ requests: 1, cacheRead: 700 });
     expect(byKey.get('team:Backend Architect')).toMatchObject({ requests: 1, input: 60 });
+  });
+
+  it('lists an extension\'s usage entries under their own kind, whichever file holds them, and never as main chat', () => {
+    const extension = sourcesOf().filter((r) => r.source === 'extensionUsage');
+    expect(extension.map((r) => [r.detail, r.requests, r.input])).toEqual([
+      ['my_ext', 2, 80],
+      ['other:ext', 1, 20],
+      ['k'.repeat(128), 1, 1],
+      [null, 1, 9],
+    ]);
+    expect(extension[0]!.cost).toBeCloseTo(0.009, 12);
+    expect(extension[3]).toMatchObject({ cost: 0, unpricedTokens: 10 });
+    expect(sourcesOf().find((r) => r.source === 'main')).toMatchObject({ requests: 7, input: 1000 + 300 + 100 + 100 + 15 + 4 });
+  });
+
+  it.each(cases)('keeps the extension usage rows under its source: %s', (_label, _bucket, range, filters) => {
+    const expected = EXTENSION_ROWS.filter((r) => r.kind!.startsWith('usage:') && r.tsMs >= range.startMs && r.tsMs < range.endMs
+      && (filters.modelKeys.length === 0 || filters.modelKeys.includes(r.modelKey ?? SONNET))
+      && (filters.projectKeys.length === 0 || filters.projectKeys.includes(r.projectKey ?? P1)));
+    const rows = sourcesOf(range, filters).filter((r) => r.source === 'extensionUsage');
+    expect(rows.reduce((acc, r) => acc + r.requests, 0)).toBe(expected.length);
+    expect(rows.reduce((acc, r) => acc + r.input, 0)).toBe(expected.reduce((acc, r) => acc + (r.input ?? 0), 0));
+  });
+
+  it('sums image output tokens as a part of output, in the totals and per model and source', () => {
+    const report = buildReport(db, { ...ALL, previous: null, ...NO_FILTER, bucket: 'day', timeZone: HOST_ZONE, scan: false }, MODELS);
+    expect(report.totals.imageOutput).toBe(1290 + 100);
+    expect(report.byModel!.find((r) => r.key === 'openai/gpt-5')).toMatchObject({ imageOutput: 1290 });
+    expect(report.bySource!.find((r) => r.source === 'extensionUsage' && r.detail === 'my_ext')).toMatchObject({ imageOutput: 100 });
+    expect(report.bySource!.find((r) => r.source === 'main')).toMatchObject({ imageOutput: 1290 });
   });
 
   it('lists background tasks as ledger rows by purpose, keeping unpriced ones apart', () => {
@@ -332,17 +399,6 @@ describe('breakdowns', () => {
     expect([...new Set(month.points.map((p) => p.bucket))]).toEqual(['2025-01']);
   });
 
-  const cases: Array<[string, UsageStatsQuery['bucket'], { startMs: number; endMs: number }, { modelKeys: string[]; projectKeys: string[] }]> = [
-    ['everything', 'month', ALL, NO_FILTER],
-    ['a day range', 'day', { startMs: noon(2025, 1, 11), endMs: noon(2025, 1, 17) }, NO_FILTER],
-    ['one model', 'week', JAN, { modelKeys: [SONNET], projectKeys: [] }],
-    ['two models', 'day', JAN, { modelKeys: ['openai/gpt-5', 'local/llama'], projectKeys: [] }],
-    ['one project', 'day', JAN, { modelKeys: [], projectKeys: [P2] }],
-    ['no project', 'day', JAN, { modelKeys: [], projectKeys: [NO_PROJECT_KEY] }],
-    ['a model and a project', 'week', JAN, { modelKeys: [SONNET], projectKeys: [P1] }],
-    ['an empty range', 'day', { startMs: noon(2030, 1, 1), endMs: noon(2030, 1, 2) }, NO_FILTER],
-  ];
-
   it.each(cases)('sums every breakdown and the series to the totals: %s', (_label, bucket, range, filters) => {
     const report = buildReport(db, { ...range, previous: null, ...filters, bucket, timeZone: HOST_ZONE, scan: false }, MODELS);
     const total = report.totals;
@@ -364,7 +420,7 @@ describe('breakdowns', () => {
 
   it('keeps the source rows mutually exclusive: no entry is counted twice', () => {
     const rows = sourcesOf();
-    expect(rows.reduce((acc, r) => acc + r.requests, 0)).toBe(D5_ROWS.length + SOURCE_ROWS.length);
+    expect(rows.reduce((acc, r) => acc + r.requests, 0)).toBe(ROWS.length);
     expect(new Set(rows.map((r) => `${r.source}:${r.detail}`)).size).toBe(rows.length);
   });
 });

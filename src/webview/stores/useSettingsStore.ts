@@ -1,6 +1,6 @@
 import { ref, computed, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
-import type { ExtensionSettings, ModelInfo, AccountInfo, PermissionMode, AutoCompactConfig, CacheWarmingMode, ContextWarningLevel, PanelThinkingState, MemoryJudge, ClassifierProvider, ClassifierCredential, ImageGenerationSettings, ProviderSignInState } from '@shared/types/settings';
+import { NOTICE_DEFAULTS, type ExtensionSettings, type ModelInfo, type AccountInfo, type PermissionMode, type AutoCompactConfig, type CacheWarmingMode, type ContextWarningLevel, type PanelThinkingState, type MemoryJudge, type ClassifierProvider, type ClassifierCredential, type ClassifierModelInfo, type ImageGenerationSettings, type ProviderSignInState } from '@shared/types/settings';
 import { renamedRuleNoticeKey, type McpConfigError, type McpRenamedToolRuleNotice, type McpServerStatusInfo, type McpToolExposureScope, type McpWriteErrorInfo } from '@shared/types/mcp';
 import type { ToolGroup, ToolsSnapshot } from '@shared/types/tools';
 import type { VoiceConfig, VoiceRuntimeStatus } from '@shared/types/voice';
@@ -66,8 +66,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   defaultPermissionMode: 'default',
   autoCompact: DEFAULT_AUTO_COMPACT,
   subagentsMaxConcurrent: DEFAULT_SUBAGENT_CONCURRENCY,
-  showCacheMissNotices: false,
-  showThinkingDroppedNotices: true,
+  notices: { ...NOTICE_DEFAULTS },
   assetSourcePrecedence: 'claude',
   memoryAutoExtract: true,
   memoryProfile: true,
@@ -214,6 +213,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const memoryJudge = ref<MemoryJudge | null>(null);
   // Null until the host's first `memoryJudgeStatus`.
   const classifierCredentials = ref<Record<ClassifierProvider, ClassifierCredential> | null>(null);
+  const classifierModels = ref<ClassifierModelInfo[]>([]);
   // Null until the host's first `imageGenerationSettings`, which waits for the pi runtime.
   const imageGeneration = ref<ImageGenerationSettings | null>(null);
   const workspaceFolders = ref<WorkspaceFolderInfo[]>([]);
@@ -563,9 +563,10 @@ export const useSettingsStore = defineStore('settings', () => {
     forgeSignIns.value = { ...forgeSignIns.value, [serverId]: state };
   }
 
-  function setMemoryJudgeStatus(judge: MemoryJudge, credentials: Record<ClassifierProvider, ClassifierCredential>) {
+  function setMemoryJudgeStatus(judge: MemoryJudge, credentials: Record<ClassifierProvider, ClassifierCredential>, models: ClassifierModelInfo[]) {
     memoryJudge.value = judge;
     classifierCredentials.value = credentials;
+    classifierModels.value = models;
   }
 
   function setImageGeneration(settings: ImageGenerationSettings) {
@@ -633,6 +634,7 @@ export const useSettingsStore = defineStore('settings', () => {
     forgeSignIns.value = {};
     memoryJudge.value = null;
     classifierCredentials.value = null;
+    classifierModels.value = [];
     imageGeneration.value = null;
     workspaceFolders.value = [];
     panelWorkspaceFolderKey.value = "";
@@ -744,6 +746,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setForgeSignInState,
     memoryJudge,
     classifierCredentials,
+    classifierModels,
     setMemoryJudgeStatus,
     imageGeneration,
     setImageGeneration,

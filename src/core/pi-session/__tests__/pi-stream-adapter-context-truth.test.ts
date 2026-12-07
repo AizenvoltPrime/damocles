@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { log } from '../../logger';
 import { PiStreamAdapter } from '../pi-stream-adapter';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
-import type { ModelInfo } from '../../../shared/types/settings';
+import { NOTICE_DEFAULTS, type ModelInfo, type NoticeSettings } from '../../../shared/types/settings';
 import { englishText } from '../../../shared/localized-text';
 
 vi.mock('../../logger', () => ({ log: vi.fn() }));
@@ -34,7 +34,7 @@ function fakeSession(events: unknown[], branch: unknown[] = [USER_ENTRY]) {
 
 function makeAdapter(
   out: ExtensionToWebviewMessage[],
-  gates?: { showCacheMissNotices?: () => boolean; showThinkingDroppedNotices?: () => boolean },
+  notices?: Partial<NoticeSettings>,
 ): PiStreamAdapter {
   const models: ModelInfo[] = [{ value: 'claude-opus-4-8', displayName: 'Opus 4.8', description: '' }];
   return new PiStreamAdapter({
@@ -46,23 +46,23 @@ function makeAdapter(
     permissionMode: () => 'default',
     budgetLimit: () => null,
     sessionCost: () => 0,
-    // Both gates default to the values the shipped settings default to, so a test that says nothing is
+    // The switches default to the shipped settings' defaults, so a test that says nothing is
     // testing what a user with untouched settings gets.
-    showCacheMissNotices: gates?.showCacheMissNotices ?? (() => false),
-    showThinkingDroppedNotices: gates?.showThinkingDroppedNotices ?? (() => true),
+    notices: () => ({ ...NOTICE_DEFAULTS, ...notices }),
     onBudgetStop: () => undefined,
     onUserMessageDelivered: () => null,
     onMidStreamEntryCommitted: () => undefined,
     promptEntryId: () => null,
     onTurnStateChanged: () => undefined,
     turnRunning: () => false,
+    runAborted: () => false,
   });
 }
 
 /** Run the events through a subscribed adapter and return everything that reached the webview. */
-function drive(events: unknown[], gates?: Parameters<typeof makeAdapter>[1], branch?: unknown[]): ExtensionToWebviewMessage[] {
+function drive(events: unknown[], notices?: Parameters<typeof makeAdapter>[1], branch?: unknown[]): ExtensionToWebviewMessage[] {
   const out: ExtensionToWebviewMessage[] = [];
-  const adapter = makeAdapter(out, gates);
+  const adapter = makeAdapter(out, notices);
   const session = fakeSession(events, branch);
   adapter.subscribe(session as never);
   adapter.beginTurn('c');
@@ -172,7 +172,7 @@ describe('PiStreamAdapter: the compaction reports what it billed (3C)', () => {
   const endWithUsage = { type: 'compaction_end', reason: 'manual', aborted: false, willRetry: false, result: { summary: 'done', firstKeptEntryId: 'k1', tokensBefore: 43000, usage } };
 
   it('sums the four billed token buckets and sends the raw cost when the gate is on', () => {
-    const out = drive([endWithUsage], { showCacheMissNotices: () => true });
+    const out = drive([endWithUsage], { compactionCosts: true });
 
     expect(out.find((m) => m.type === 'compactBoundary')).toMatchObject({ billedTokens: 2500, billedCost: 0.03 });
   });
@@ -181,7 +181,7 @@ describe('PiStreamAdapter: the compaction reports what it billed (3C)', () => {
     const cheap = { ...usage, cost: { ...usage.cost, total: 0.004 } };
     const out = drive(
       [{ ...endWithUsage, result: { summary: 'done', firstKeptEntryId: 'k1', tokensBefore: 43000, usage: cheap } }],
-      { showCacheMissNotices: () => true },
+      { compactionCosts: true },
     );
 
     expect(out.find((m) => m.type === 'compactBoundary')).toMatchObject({ billedTokens: 2500, billedCost: 0.004 });
@@ -199,7 +199,7 @@ describe('PiStreamAdapter: the compaction reports what it billed (3C)', () => {
   it('never fabricates billing when pi reports no usage', () => {
     const out = drive(
       [{ type: 'compaction_end', reason: 'manual', aborted: false, willRetry: false, result: { summary: 'done', firstKeptEntryId: 'k1', tokensBefore: 43000 } }],
-      { showCacheMissNotices: () => true },
+      { compactionCosts: true },
     );
 
     const boundary = out.find((m) => m.type === 'compactBoundary');
@@ -230,6 +230,7 @@ describe('PiStreamAdapter: dropped thinking blocks reach the transcript (3B)', (
 
     expect(out.find((m) => m.type === 'thinkingDroppedNotice')).toEqual({
       type: 'thinkingDroppedNotice',
+      provider: 'anthropic',
       count: 1,
       reasons: [{ text: { message: 'the conversation changed since the reasoning was written' }, count: 1 }],
       timestamp: 1_700_000_000_000,
@@ -238,7 +239,8 @@ describe('PiStreamAdapter: dropped thinking blocks reach the transcript (3B)', (
     expect(out.some((m) => m.type === 'cacheMissNotice')).toBe(false);
     // The log line is what tells a drop apart from a 400 or a compaction in a user's log, by Anthropic's own code.
     expect(log).toHaveBeenCalledWith(
-      '[PiStreamAdapter] anthropic dropped %d new thinking block(s), %d in the request: %s',
+      '[PiStreamAdapter] %s dropped %d new reasoning block(s), %d in the request: %s',
+      'anthropic',
       1,
       1,
       'prefix_binding_mismatch x1',
@@ -266,7 +268,7 @@ describe('PiStreamAdapter: dropped thinking blocks reach the transcript (3B)', (
         { text: { message: 'a different model wrote the reasoning, and the requested model may not read it' }, count: 2 },
       ],
     });
-    expect(log).toHaveBeenCalledWith(expect.any(String), 7, 7, 'prefix_binding_mismatch x5, model_binding_mismatch x2');
+    expect(log).toHaveBeenCalledWith(expect.any(String), 'anthropic', 7, 7, 'prefix_binding_mismatch x5, model_binding_mismatch x2');
   });
 
   it('explains all four binding-check codes rather than printing the enum', () => {
@@ -322,8 +324,8 @@ describe('PiStreamAdapter: dropped thinking blocks reach the transcript (3B)', (
     });
   });
 
-  it('suppresses the notice when showThinkingDroppedNotices is false', () => {
-    const out = drive([assistantMessageEnd(oneDrop)], { showThinkingDroppedNotices: () => false });
+  it('suppresses the notice when notices.reasoningDrops is false', () => {
+    const out = drive([assistantMessageEnd(oneDrop)], { reasoningDrops: false });
 
     expect(out.some((m) => m.type === 'thinkingDroppedNotice')).toBe(false);
     // Nothing else changes: the turn's own messages still arrive.
@@ -471,5 +473,156 @@ describe('PiStreamAdapter: a dropped thinking block is reported once', () => {
     );
 
     expect(notice(out)).toMatchObject({ count: 1, reasons: [{ text: { message: 'the conversation changed since the reasoning was written' }, count: 1 }] });
+  });
+});
+
+describe('PiStreamAdapter: a cache warm reaches the transcript', () => {
+  const warm = (cost: number, note?: string) => ({
+    type: 'entry_appended',
+    entry: {
+      type: 'usage',
+      id: `w-${cost}`,
+      parentId: 'u-entry',
+      timestamp: '2026-01-02T03:04:05.000Z',
+      kind: 'cache_warm',
+      provider: 'anthropic',
+      model: 'claude-opus-4-8',
+      usage: { input: 0, output: 1, cacheRead: 50_000, cacheWrite: 0, totalTokens: 50_001, cost: { input: 0, output: 0, cacheRead: cost, cacheWrite: 0, total: cost } },
+      ...(note ? { note } : {}),
+    },
+  });
+
+  it('sends each warm\'s cost and note, timed by its entry, with cache warming notices on', () => {
+    const out = drive([warm(0.015), warm(0.02, 'extension override')], { cacheWarming: true });
+
+    expect(out.filter((m) => m.type === 'cacheWarmingNotice')).toEqual([
+      { type: 'cacheWarmingNotice', cost: 0.015, timestamp: Date.parse('2026-01-02T03:04:05.000Z') },
+      { type: 'cacheWarmingNotice', cost: 0.02, note: { message: 'extension override' }, timestamp: Date.parse('2026-01-02T03:04:05.000Z') },
+    ]);
+  });
+
+  it('sends a note pi does not write as the extension wrote it', () => {
+    const out = drive([warm(0.02, 'held by my-extension')], { cacheWarming: true });
+
+    expect(out.find((m) => m.type === 'cacheWarmingNotice')).toMatchObject({ note: { message: '{0}', args: ['held by my-extension'] } });
+  });
+
+  it('survives a warm whose usage or timestamp is malformed, sending a zero cost at a real time, or nothing without usage', () => {
+    const empty = { ...warm(0.015), entry: { ...warm(0.015).entry, usage: {}, timestamp: 'not a date' } };
+    const missing = { ...warm(0.015), entry: { ...warm(0.015).entry, usage: null } };
+
+    const sent = drive([empty, missing], { cacheWarming: true }).filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'cacheWarmingNotice' }> => m.type === 'cacheWarmingNotice');
+
+    expect(sent).toMatchObject([{ type: 'cacheWarmingNotice', cost: 0 }]);
+    expect(Number.isFinite(sent[0]?.timestamp)).toBe(true);
+  });
+
+  it('sends none with cache warming notices off, their default', () => {
+    expect(drive([warm(0.015)]).some((m) => m.type === 'cacheWarmingNotice')).toBe(false);
+  });
+
+  it('sends none for a usage entry of another kind', () => {
+    const other = { ...warm(0.015), entry: { ...warm(0.015).entry, kind: 'background' } };
+    expect(drive([other], { cacheWarming: true }).some((m) => m.type === 'cacheWarmingNotice')).toBe(false);
+  });
+});
+
+/**
+ * pi records the reasoning items an OpenAI Responses request withheld as `openai_input_transformations`, and OpenAI
+ * reports a removed item again on every later request that replays it, so only an item id the previous response did not
+ * report is news.
+ */
+describe('PiStreamAdapter: OpenAI reasoning removals reach the transcript', () => {
+  const withheld = (...items: Array<[id: string | undefined, reason: string]>) => [
+    {
+      type: 'openai_input_transformations',
+      timestamp: 1,
+      details: { transformations: items.map(([id, reason]) => ({ type: 'reasoning', ...(id === undefined ? {} : { id }), action: 'removed', reason })) },
+    },
+  ];
+  const removals = (...reasons: string[]) => withheld(...reasons.map((reason, index): [string, string] => [`rs_${index}`, reason]));
+  const earlierRequest = (diagnostics: unknown) => ({
+    type: 'message',
+    id: 'a-prev',
+    parentId: 'u-entry',
+    timestamp: '',
+    message: { role: 'assistant', content: [], stopReason: 'toolUse', timestamp: 1, diagnostics },
+  });
+  const notices = (out: ExtensionToWebviewMessage[]) => out.filter((m) => m.type === 'thinkingDroppedNotice');
+
+  it('shows one notice naming each reason for a turn that lost reasoning', () => {
+    const out = drive([assistantMessageEnd(removals('prefix_mismatch', 'organization_mismatch'))]);
+
+    expect(notices(out)).toEqual([{
+      type: 'thinkingDroppedNotice',
+      provider: 'openai',
+      count: 2,
+      reasons: [
+        { text: { message: 'the conversation changed since the reasoning was written' }, count: 1 },
+        { text: { message: 'the reasoning was written under a different organization' }, count: 1 },
+      ],
+      timestamp: 1_700_000_000_000,
+    }]);
+  });
+
+  it('shows none for a response that re-reports the previous response\'s count', () => {
+    const out = drive(
+      [assistantMessageEnd(removals('prefix_mismatch', 'prefix_mismatch'))],
+      undefined,
+      [USER_ENTRY, earlierRequest(removals('prefix_mismatch', 'prefix_mismatch'))],
+    );
+
+    expect(notices(out)).toEqual([]);
+  });
+
+  it('reports only the items the previous response had not withheld, with only their reasons', () => {
+    const out = drive(
+      [assistantMessageEnd(withheld(['rs_a', 'prefix_mismatch'], ['rs_b', 'prefix_mismatch'], ['rs_c', 'organization_mismatch']))],
+      undefined,
+      [USER_ENTRY, earlierRequest(withheld(['rs_a', 'prefix_mismatch'], ['rs_b', 'prefix_mismatch']))],
+    );
+
+    expect(notices(out)).toEqual([{
+      type: 'thinkingDroppedNotice',
+      provider: 'openai',
+      count: 1,
+      reasons: [{ text: { message: 'the reasoning was written under a different organization' }, count: 1 }],
+      timestamp: 1_700_000_000_000,
+    }]);
+  });
+
+  it('reports a newly withheld item though as many items are withheld as before', () => {
+    const out = drive(
+      [assistantMessageEnd(withheld(['rs_a', 'prefix_mismatch'], ['rs_c', 'model_mismatch']))],
+      undefined,
+      [USER_ENTRY, earlierRequest(withheld(['rs_a', 'prefix_mismatch'], ['rs_b', 'prefix_mismatch']))],
+    );
+
+    expect(notices(out)).toMatchObject([{ provider: 'openai', count: 1, reasons: [{ text: { message: 'a different model wrote the reasoning, and the requested model may not read it' }, count: 1 }] }]);
+  });
+
+  it('counts items without an id against the previous response\'s items without one', () => {
+    const out = drive(
+      [assistantMessageEnd(withheld([undefined, 'prefix_mismatch'], [undefined, 'prefix_mismatch'], [undefined, 'prefix_mismatch']))],
+      undefined,
+      [USER_ENTRY, earlierRequest(withheld([undefined, 'prefix_mismatch'], [undefined, 'prefix_mismatch']))],
+    );
+
+    expect(notices(out)).toMatchObject([{ provider: 'openai', count: 1 }]);
+  });
+
+  it('compares only with an earlier report from the same provider', () => {
+    const anthropicDrops = [{
+      type: 'anthropic_input_transformations',
+      timestamp: 1,
+      details: { transformations: [1, 2, 3].map((index) => ({ type: 'thinking_dropped', path: `messages.${index}.content.0`, reason: 'model_binding_mismatch' })) },
+    }];
+    const out = drive([assistantMessageEnd(removals('model_mismatch'))], undefined, [USER_ENTRY, earlierRequest(anthropicDrops)]);
+
+    expect(notices(out)).toMatchObject([{ provider: 'openai', count: 1, reasons: [{ text: { message: 'a different model wrote the reasoning, and the requested model may not read it' }, count: 1 }] }]);
+  });
+
+  it('stays silent when reasoning drop notices are off', () => {
+    expect(notices(drive([assistantMessageEnd(removals('prefix_mismatch'))], { reasoningDrops: false }))).toEqual([]);
   });
 });

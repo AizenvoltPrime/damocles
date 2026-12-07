@@ -9,7 +9,7 @@ const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 /**
  * A fake session that lets the test drive turn_end events and observe steer/abort. A prompt holds the session busy
  * until `finishPrompt`, which ends a run whose `agent_start` the test emitted as pi does: `agent_end`, then
- * `agent_settled` once the busy flag dropped, before `prompt()` resolves (`agent-session.js:738-761`, `:1487-1537` in pi 1.5.2).
+ * `agent_settled` once the busy flag dropped, before `prompt()` resolves (`agent-session.js:755-778`, `:1509-1559` in pi 1.8.0).
  */
 function makeSession() {
   const cbs: ((e: unknown) => void)[] = [];
@@ -70,7 +70,7 @@ function makeSession() {
     emit: (event: unknown) => cbs.forEach((fn) => fn(event)),
     emitTurnEnd: () => emit({ type: 'turn_end' }),
     emitAgentStart,
-    /** pi reports `started` and opens the run, unless the preflight throws, which refuses it (patches/README.md, 002); true when it opened. */
+    /** pi reports `started` and opens the run, unless the preflight throws, which refuses it (patches/README.md, prestart-throw); true when it opened. */
     openRun: (): boolean => {
       try {
         promptOptions?.preflightResult?.('started');

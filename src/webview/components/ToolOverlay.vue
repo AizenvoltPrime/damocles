@@ -7,7 +7,7 @@ import { TEAM_TOOL_LABELS } from '@shared/team-tool-labels';
 import { cronToIntervalLabel } from '@shared/utils/cron';
 import {
   Ban, Bot, Check, ChevronRight, CircleCheck, CircleX, Clock, Code, Copy, CornerDownRight, ExternalLink, FileText, Globe,
-  ImagePlus, LoaderCircle, Search, SquareTerminal,
+  ImagePlus, LoaderCircle, Search, SquareTerminal, TriangleAlert,
 } from 'lucide-vue-next';
 import LiveOutputPane from './LiveOutputPane.vue';
 import MarkdownRenderer from './MarkdownRenderer.vue';
@@ -284,6 +284,13 @@ interface InputRow {
 
 const shellCommand = computed(() => (isShellTool(props.tool.name) ? String(props.tool.input.command ?? '') : ''));
 
+/** pi's reason a truncated shell result has no full-output file (`BashToolDetails.fullOutputError`), shown as written. */
+const fullOutputError = computed(() => {
+  if (!isShellTool(props.tool.name)) return '';
+  const error = props.tool.metadata?.fullOutputError;
+  return typeof error === 'string' ? error : '';
+});
+
 function present(value: unknown): value is string | number | boolean {
   return value !== undefined && value !== null && value !== '';
 }
@@ -501,6 +508,22 @@ function handleFilePathClick(filePath: string): void {
           </div>
         </Transition>
       </section>
+
+      <div
+        v-if="fullOutputError"
+        class="flex items-start gap-2 rounded-10 bg-[color-mix(in_srgb,var(--d-warning-fill)_10%,transparent)] px-3 py-2.25 text-xs text-(--d-warning-text)"
+        role="note"
+        data-testid="tool-overlay-full-output-error"
+      >
+        <TriangleAlert
+          class="mt-0.5 size-3.5 flex-none"
+          aria-hidden="true"
+        />
+        <span class="flex min-w-0 flex-wrap gap-x-1.5 wrap-break-word">
+          <span class="font-semibold">{{ t('toolOverlay.fullOutputNotSaved') }}</span>
+          <span class="min-w-0 font-mono">{{ fullOutputError }}</span>
+        </span>
+      </div>
 
       <div
         v-if="readMeta"

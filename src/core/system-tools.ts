@@ -1,22 +1,12 @@
 // The operating system tools Damocles spawns, as absolute paths: docs/invariants.md "Source control", the git spawn bullet.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { executablePathForm, searchPathEntries, windowsSystemDirectory } from './executable-path';
+import { executablePathForm, findOnAbsolutePath, isFile, searchPathEntries, windowsSystemDirectory } from './executable-path';
+import { resolveGitExecutable } from './git-executable';
 import { log } from './logger';
 import { runProcess } from './process-launcher';
 
 type Env = Readonly<Record<string, string | undefined>>;
-
-/**
- * The first absolute PATH folder's `fileName` as an absolute path, or undefined. A bare name would also search relative
- * entries (`.`, `bin`), which resolve against the spawn's working folder, often a repository.
- */
-export function findOnAbsolutePath(fileName: string, platform: NodeJS.Platform, env: Env): string | undefined {
-  const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  return searchPathEntries(platform, env)
-    .map((dir) => join(dir, fileName))
-    .find(isFile);
-}
 
 /**
  * findOnAbsolutePath without blocking the thread on a slow PATH folder, such as a disconnected network drive. With several
@@ -46,18 +36,89 @@ function isFileAsync(candidate: string): Promise<boolean> {
   return fs.promises.stat(candidate).then((stat) => stat.isFile(), () => false);
 }
 
-/**
- * The bash pi's `getShellConfig` would pick, found without its synchronous `where`/`which` start, which on Windows runs
- * outside the spawn lock and can hold the thread for its 5 s timeout: Git Bash where Git for Windows installs, then an
- * absolute PATH folder's bash. Windows' own System32\bash.exe on PATH is WSL's, which pi runs with the command on stdin.
- */
+/** findBash's failure where the git.exe on PATH gave no answer about its Git Bash, so no shell is known until a later lookup asks again. */
+export const GIT_BASH_UNKNOWN = 'Damocles could not locate Git Bash: the git on PATH did not say where it is installed. Try again.';
+
+/** lookUpBash's bash; throws GIT_BASH_UNKNOWN where git gave it no answer. */
 export async function findBash(env: Env = process.env): Promise<string | undefined> {
-  if (process.platform !== 'win32') return (await isFileAsync('/bin/bash')) ? '/bin/bash' : findOnAbsolutePathAsync('bash', process.platform, env);
+  const found = await lookUpBash(env);
+  if (found === undefined) throw new Error(GIT_BASH_UNKNOWN);
+  return found.bash;
+}
+
+/**
+ * The bash pi's `getShellConfig` would pick, found without its synchronous `where`/`which` starts, which on Windows run
+ * outside the spawn lock and can hold the thread for their 5 s timeout: Git Bash where Git for Windows installs, then the
+ * Git Bash of the git.exe on PATH (`findGitBashOfGitOnPath`, utils/shell.js:103-115), then an absolute PATH folder's bash.
+ * Windows' own System32\bash.exe on PATH is WSL's, which pi runs with the command on stdin. Undefined where that git gave
+ * no answer, which leaves every later choice unknown.
+ */
+export async function lookUpBash(env: Env = process.env): Promise<{ readonly bash: string | undefined } | undefined> {
+  if (process.platform !== 'win32') return { bash: (await isFileAsync('/bin/bash')) ? '/bin/bash' : await findOnAbsolutePathAsync('bash', process.platform, env) };
   const installed = [env['ProgramFiles'], env['ProgramFiles(x86)']]
     .filter((root): root is string => root !== undefined && executablePathForm(root, 'win32').kind === 'absolute')
     .map((root) => path.win32.join(root, 'Git', 'bin', 'bash.exe'));
-  for (const candidate of installed) if (await isFileAsync(candidate)) return candidate;
-  return findOnAbsolutePathAsync('bash.exe', 'win32', env);
+  for (const candidate of installed) if (await isFileAsync(candidate)) return { bash: candidate };
+  const gitBash = await gitBashOfGitOnPath(env);
+  if (gitBash === undefined) return undefined;
+  return { bash: gitBash.bash ?? (await findOnAbsolutePathAsync('bash.exe', 'win32', env)) };
+}
+
+// Git for Windows reports its POSIX shell as `<root>\usr\bin\sh.exe`; its `<root>\bin\bash.exe` sets up MSYSTEM and PATH.
+const GIT_FOR_WINDOWS_SHELL_SUFFIX = path.win32.join('usr', 'bin', 'sh.exe');
+// pi's spawnSync timeout for `git var`.
+const GIT_VAR_TIMEOUT_MS = 5_000;
+/** The least time between two starts of a git that gave no answer for the same PATH. */
+export const GIT_VAR_RETRY_MS = 10_000;
+
+/** git's answer about its Git Bash (`bash` undefined: none), undefined for no answer. */
+type GitBashAnswer = { readonly bash: string | undefined } | undefined;
+
+let gitBashMemo: { readonly key: string; readonly answer: Promise<GitBashAnswer>; failedAt?: number } | undefined;
+// a run of lookups git gave no answer to logs once
+let failureLogged = false;
+
+/**
+ * The Git Bash of the git.exe on PATH, from `git var GIT_SHELL_PATH` (Git 2.47+), once per PATH value: kept where git answered
+ * (or none is on PATH), and where it gave no answer (no start, a timeout, a signal) kept as none for GIT_VAR_RETRY_MS.
+ */
+function gitBashOfGitOnPath(env: Env): Promise<GitBashAnswer> {
+  const key = searchPathEntries('win32', env).join('\0');
+  const memo = gitBashMemo;
+  if (memo?.key === key && (memo.failedAt === undefined || Date.now() - memo.failedAt < GIT_VAR_RETRY_MS)) return memo.answer;
+  const entry: NonNullable<typeof gitBashMemo> = {
+    key,
+    answer: askGitForBash(resolveGitExecutable('win32', env)).then((answer) => {
+      if (answer === undefined) entry.failedAt = Date.now();
+      return answer;
+    }),
+  };
+  gitBashMemo = entry;
+  return entry.answer;
+}
+
+async function askGitForBash(git: string | undefined): Promise<GitBashAnswer> {
+  if (git === undefined) return { bash: undefined };
+  let output: Awaited<ReturnType<typeof runProcess>>;
+  try {
+    output = await runProcess({ file: git, args: ['var', 'GIT_SHELL_PATH'], stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }, { timeoutMs: GIT_VAR_TIMEOUT_MS });
+  } catch (err) {
+    return noAnswer(git, err);
+  }
+  // a timeout leaves no exit, a signal no code
+  if (output.exit?.code == null) return noAnswer(git, output.exit);
+  failureLogged = false;
+  if (output.exit.code !== 0) return { bash: undefined };
+  const shell = path.win32.normalize(output.stdout.toString('utf8').trim());
+  if (!shell.toLowerCase().endsWith(`\\${GIT_FOR_WINDOWS_SHELL_SUFFIX}`)) return { bash: undefined };
+  const bash = path.win32.join(shell.slice(0, -GIT_FOR_WINDOWS_SHELL_SUFFIX.length), 'bin', 'bash.exe');
+  return { bash: (await isFileAsync(bash)) ? bash : undefined };
+}
+
+function noAnswer(git: string, why: unknown): undefined {
+  if (!failureLogged) log('[findBash] %s gave no answer about its Git Bash: %O', git, why);
+  failureLogged = true;
+  return undefined;
 }
 
 /**
@@ -274,12 +335,4 @@ export function posixTool(name: PosixToolName, env: Env = process.env, folders: 
 /** posixTool without blocking the thread, for a process whose main thread serves others (the daemon). */
 export async function posixToolAsync(name: PosixToolName, env: Env = process.env, folders: readonly string[] = POSIX_TOOL_FOLDERS[name]): Promise<string | undefined> {
   return (await findOnAbsolutePathAsync(name, process.platform, env)) ?? firstFile(folders.map((dir) => path.posix.join(dir, name)));
-}
-
-function isFile(candidate: string): boolean {
-  try {
-    return fs.statSync(candidate).isFile();
-  } catch {
-    return false;
-  }
 }

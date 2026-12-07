@@ -689,6 +689,20 @@ describe('useTeamStore.handleAgentStatusUpdate across attempts', () => {
     expect(effort()).toBe('medium');
   });
 
+  it('takes the estimated charge with the billing flag, keeps it across updates without one, and drops it with a new flag', () => {
+    const store = useTeamStore();
+    seedRunningAgent(store);
+    const agent = () => store.teams[TEAM]?.agents[0];
+
+    store.handleAgentStatusUpdate(TEAM, AGENT, 'running', undefined, undefined, 'sonnet', true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+    expect(agent()).toMatchObject({ dollarBilled: true, estimatedCharge: true });
+    store.handleAgentStatusUpdate(TEAM, AGENT, 'standby', 'waiting');
+    expect(agent()?.estimatedCharge).toBe(true);
+    store.handleAgentStatusUpdate(TEAM, AGENT, 'running', undefined, undefined, 'sonnet', true, 1);
+    expect(agent()?.dollarBilled).toBe(true);
+    expect(agent()?.estimatedCharge).toBeUndefined();
+  });
+
   it('takes the result a settle sends, keeps it across updates without one, and drops it when the attempt advances', () => {
     const store = useTeamStore();
     seedRunningAgent(store);

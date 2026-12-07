@@ -24,6 +24,7 @@ import { registerIdentityPromptFold } from './identity-prompt-fold';
 import { registerKnownSecretMasking } from './known-secret-masking';
 import { createToolSearchTool } from './tools/tool-search-tool';
 import { ownDefinition } from './tool-identity';
+import { cacheWarmingDecision } from './cache-warming-policy';
 
 /**
  * The configured-hooks wiring threaded from `FolderRuntime` (US-004/005/006). Optional — the factory works
@@ -231,7 +232,11 @@ export function createDamoclesExtensionFactory(
 
     // A `tool_call` handler of another extension can block a call this gate allowed, so pi never executes it.
     pi.on('tool_execution_end', (event, ctx) => {
-      registry.get(ctx.sessionManager.getSessionId())?.shellCancel.releaseAdmitted(event.toolCallId);
+      const panel = registry.get(ctx.sessionManager.getSessionId());
+      panel?.shellCancel.releaseAdmitted(event.toolCallId);
+      // pi ends a call an abort skipped with no `durationMs` (agent-loop.js:435-438, :481-487, :506-510), and runs this before
+      // session listeners get the end, so the record is on the branch when they read it. The panel appends it: this extension is process-global.
+      if (event.durationMs === undefined && ctx.signal?.aborted === true) panel?.recordAbortSettledCall?.(event.toolCallId);
     });
 
     pi.on('before_agent_start', async (event, ctx) => {
@@ -276,7 +281,7 @@ export function createDamoclesExtensionFactory(
       const panel = registry.get(ctx.sessionManager.getSessionId());
       // No registered panel means the session's panel was disposed; pi keeps warming until told to stop.
       if (!panel || panel.budgetStopRequested()) return { action: 'stop' };
-      return undefined;
+      return cacheWarmingDecision(ctx, panel.accountBilledByTokens);
     });
 
     // The two continuation holds: wait for background subagents and carry their results into one more

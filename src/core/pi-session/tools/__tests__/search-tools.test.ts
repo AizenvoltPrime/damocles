@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TestContext } from 'vitest';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
@@ -531,8 +531,10 @@ describe('find', () => {
     expect(await lines({ pattern: '*.d.ts', path: 'node_modules/pkg' })).toEqual(['lib/types.d.ts']);
   });
 
-  it('matches a path pattern at any depth', async () => {
-    expect(await lines({ pattern: 'deep/*.ts' })).toEqual(['src/deep/util.spec.ts']);
+  it('anchors a path pattern at the search folder, a leading **/ matching at any depth and a leading ./ dropped', async () => {
+    expect(await find({ pattern: 'deep/*.ts' })).toBe('No files found matching pattern');
+    expect(await lines({ pattern: '**/deep/*.ts' })).toEqual(['src/deep/util.spec.ts']);
+    expect(await lines({ pattern: './src/deep/*.ts' })).toEqual(['src/deep/util.spec.ts']);
     expect(await lines({ pattern: 'src/**/*.spec.ts' })).toEqual(['src/deep/util.spec.ts']);
   });
 
@@ -607,23 +609,97 @@ describe('find', () => {
 });
 
 describe('fdGlobMatcher', () => {
-  it('anchors a path pattern only when it already starts at the root', () => {
-    expect(fdGlobMatcher('src/*.ts')('/work/repo/src/a.ts')).toBe(true);
-    expect(fdGlobMatcher('/work/*/src/*.ts')('/work/repo/src/a.ts')).toBe(true);
-    expect(fdGlobMatcher('/src/*.ts')('/work/repo/src/a.ts')).toBe(false);
+  it('anchors a relative path pattern at the search folder and an absolute one at the root', () => {
+    expect(fdGlobMatcher('src/*.ts', '/work/repo')('/work/repo/src/a.ts')).toBe(true);
+    expect(fdGlobMatcher('src/*.ts', '/work/repo')('/work/repo/pkg/src/a.ts')).toBe(false);
+    expect(fdGlobMatcher('**/src/*.ts', '/work/repo')('/work/repo/pkg/src/a.ts')).toBe(true);
+    expect(fdGlobMatcher('repo/src/*.ts', '/work/repo')('/work/repo/src/a.ts')).toBe(false);
+    expect(fdGlobMatcher('/work/*/src/*.ts', '/work/repo')('/work/repo/src/a.ts')).toBe(true);
+    expect(fdGlobMatcher('/src/*.ts', '/work/repo')('/work/repo/src/a.ts')).toBe(false);
   });
 
   it('reads brackets, parentheses and pipes as fd does', () => {
-    expect(fdGlobMatcher('[!a]*.ts')('/r/a.ts')).toBe(false);
-    expect(fdGlobMatcher('[!a]*.ts')('/r/b.ts')).toBe(true);
-    expect(fdGlobMatcher('[ab].ts')('/r/[ab].ts')).toBe(false);
-    expect(fdGlobMatcher('a (1).ts')('/r/a (1).ts')).toBe(true);
-    expect(fdGlobMatcher('a|b.ts')('/r/a|b.ts')).toBe(true);
-    expect(fdGlobMatcher('a|b.ts')('/r/a')).toBe(false);
+    expect(fdGlobMatcher('[!a]*.ts', '/r')('/r/a.ts')).toBe(false);
+    expect(fdGlobMatcher('[!a]*.ts', '/r')('/r/b.ts')).toBe(true);
+    expect(fdGlobMatcher('[ab].ts', '/r')('/r/[ab].ts')).toBe(false);
+    expect(fdGlobMatcher('a (1).ts', '/r')('/r/a (1).ts')).toBe(true);
+    expect(fdGlobMatcher('a|b.ts', '/r')('/r/a|b.ts')).toBe(true);
+    expect(fdGlobMatcher('a|b.ts', '/r')('/r/a')).toBe(false);
   });
 });
 
-/** pi 1.5.2's `test/suite/regressions/3302-find-path-glob.test.ts`, run against Damocles' find. */
+/** pi 1.8.0's `test/suite/regressions/12066-find-ancestor-glob.test.ts`, run against Damocles' find. */
+describe('pi find ancestor glob regressions', () => {
+  let tempRoot: string;
+
+  beforeEach(() => {
+    tempRoot = realpathSync(mkdtempSync(join(tmpdir(), 'damocles-12066-')));
+  });
+  afterEach(() => {
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  function createProject(at: string): void {
+    for (const dir of ['src', 'lib', 'test', 'pkg/src']) mkdirSync(join(at, dir), { recursive: true });
+    writeFileSync(join(at, 'src', 'a.ts'), '');
+    writeFileSync(join(at, 'lib', 'b.ts'), '');
+    writeFileSync(join(at, 'test', 'c.ts'), '');
+    writeFileSync(join(at, 'pkg', 'src', 'd.ts'), '');
+  }
+
+  async function runFind(searchPath: string, pattern: string): Promise<string[]> {
+    const result = await createFindTool(pi, searchPath, noReadRules, noHosts).execute('call', { pattern } as never, undefined, undefined, { cwd: searchPath } as never);
+    const found = text(result as AnyResult);
+    if (found === 'No files found matching pattern') return [];
+    return found.split('\n').sort();
+  }
+
+  it('does not match through an ancestor folder with the same name', async () => {
+    const project = join(tempRoot, 'src', 'app');
+    createProject(project);
+    expect(await runFind(project, 'src/**/*.ts')).toEqual(['src/a.ts']);
+    expect(await runFind(project, 'app/**/*.ts')).toEqual([]);
+  });
+
+  it('anchors path patterns at the search path; a leading **/ matches at any depth', async () => {
+    const project = join(tempRoot, 'src', 'app');
+    createProject(project);
+    expect(await runFind(project, 'src/*.ts')).toEqual(['src/a.ts']);
+    expect(await runFind(project, './src/*.ts')).toEqual(['src/a.ts']);
+    expect(await runFind(project, 'pkg/src/*.ts')).toEqual(['pkg/src/d.ts']);
+    expect(await runFind(project, '**/src/*.ts')).toEqual(['pkg/src/d.ts', 'src/a.ts']);
+    expect(await runFind(project, '**/src/**/*.ts')).toEqual(['pkg/src/d.ts', 'src/a.ts']);
+    expect(await runFind(project, '*.ts')).toEqual(['lib/b.ts', 'pkg/src/d.ts', 'src/a.ts', 'test/c.ts']);
+    expect(await runFind(project, `${project.replaceAll('\\', '/')}/lib/*.ts`)).toEqual(['lib/b.ts']);
+  });
+
+  it('treats glob characters in the search path literally', async () => {
+    // `*` and `?` are not allowed in Windows file names.
+    const project = join(tempRoot, process.platform === 'win32' ? 'w[1]{x,y}' : 'w*?[1]{x,y}', 'src');
+    createProject(project);
+    expect(await runFind(project, 'src/*.ts')).toEqual(['src/a.ts']);
+  });
+
+  it('keeps smart case when the search path has upper-case letters', async () => {
+    const project = join(tempRoot, 'Upper');
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, 'src', 'A.ts'), '');
+    writeFileSync(join(project, 'src', 'b.ts'), '');
+    expect(await runFind(project, 'src/a.ts')).toEqual(['src/A.ts']);
+    expect(await runFind(project, 'src/B.ts')).toEqual([]);
+  });
+
+  it('works through a linked search path', async () => {
+    const project = join(tempRoot, 'src', 'app');
+    createProject(project);
+    const link = join(tempRoot, 'src', 'link');
+    // A junction on Windows needs no symlink privilege; the type is ignored elsewhere.
+    symlinkSync(project, link, 'junction');
+    expect(await runFind(link, 'src/**/*.ts')).toEqual(['src/a.ts']);
+  });
+});
+
+/** pi 1.8.0's `test/suite/regressions/3302-find-path-glob.test.ts`, run against Damocles' find. */
 describe('pi find path glob regressions', () => {
   let tempRoot: string;
 

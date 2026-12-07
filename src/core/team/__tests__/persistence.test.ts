@@ -227,7 +227,7 @@ describe('member card history from the member pi session file', () => {
     const sm = SessionManager.create(cwd, dir, { id: teamMemberSessionId(AGENT_ID, 0) });
     sm.appendCustomEntry(DAMOCLES_AGENT_LAUNCH_ENTRY, launch(0, 'fix the parser'));
     const task = sm.appendMessage(userMessage('fix the parser'));
-    // `_prepareRetry` omits the attempt it re-runs (`agent-session.js:3110`).
+    // `_prepareRetry` omits the attempt it re-runs (`agent-session.js:3253`).
     sm.appendContextEdit(sm.appendMessage(failed('Let me', '529 overloaded_error')), null);
     const final = sm.appendMessage(failed('Now I will', '400 invalid_request_error'));
 
@@ -462,6 +462,30 @@ describe('TeamPersistence team state round trip', () => {
 
     // A mixed-billing team is the case a single panel-level flag gets wrong.
     expect(state?.agents.map(a => [a.name, a.dollarBilled])).toEqual([['lead', false], ['dev', true]]);
+  });
+
+  it('restores an estimated charge with its billing flag, and only beside a charge', async () => {
+    const persistence = new TeamPersistence(join(DAMOCLES_HOME_DIR, 'team-billing-estimate'), SESSION_ID);
+    persistence.initTeamFile(TEAM_ID);
+    persistence.appendTeamEntry({
+      type: 'team-created', teamId: TEAM_ID, title: 'Slice 3', toolUseId: 'tu-1',
+      agents: [{ name: 'lead', role: 'lead', model: 'opus' }, { name: 'dev', role: 'specialist' }],
+      timestamp: '2026-08-26T00:00:00.000Z',
+    });
+    persistence.appendTeamEntry({
+      type: 'agent-spawned', teamId: TEAM_ID, agentId: AGENT_ID, name: 'lead',
+      specialization: 'orchestrate', model: 'copilot', dollarBilled: true, estimatedCharge: true,
+      timestamp: '2026-08-26T00:00:01.000Z',
+    });
+    persistence.appendTeamEntry({
+      type: 'agent-spawned', teamId: TEAM_ID, agentId: 'agent-2', name: 'dev',
+      specialization: 'build it', model: 'copilot', dollarBilled: false, estimatedCharge: true,
+      timestamp: '2026-08-26T00:00:02.000Z',
+    });
+
+    const state = await persistence.loadTeamState(TEAM_ID);
+
+    expect(state?.agents.map(a => [a.name, a.dollarBilled, a.estimatedCharge])).toEqual([['lead', true, true], ['dev', false, undefined]]);
   });
 
   it('shows the card label a spawn recorded, and none for a spawn written before labels', async () => {
@@ -1178,6 +1202,20 @@ describe('parseTeamEventLog reviewer pairs', () => {
     ['pairs with no kind', { reviews: ['backend'] }],
   ])('refuses %s', (_label, spawn) => {
     expect(() => parseTeamEventLog(TEAM_ID, lines(spawn))).toThrow('line 2: "reviews" is invalid');
+  });
+});
+
+// A resumed member's charge label comes from its spawn entry.
+describe('parseTeamEventLog billing flags', () => {
+  const lines = (spawn: Record<string, unknown>): string => [
+    { type: 'team-created', teamId: TEAM_ID, title: 't', brief: 'b', toolUseId: 'tu', agents: [{ name: 'dev', role: 'specialist' }], timestamp: '2026-09-01T10:00:00.000Z' },
+    { type: 'agent-spawned', teamId: TEAM_ID, agentId: AGENT_ID, name: 'dev', role: 'specialist', specialization: 'build it', model: 'copilot', attempt: 0, timestamp: '2026-09-01T10:00:01.000Z', ...spawn },
+  ].map((e) => JSON.stringify(e)).join('\n');
+
+  it('reads an estimated charge beside its charge flag, and none beside a flat one', () => {
+    expect(parseTeamEventLog(TEAM_ID, lines({ dollarBilled: true, estimatedCharge: true })).spawns[0]).toMatchObject({ dollarBilled: true, estimatedCharge: true });
+    expect(parseTeamEventLog(TEAM_ID, lines({ dollarBilled: false, estimatedCharge: true })).spawns[0]).not.toHaveProperty('estimatedCharge');
+    expect(parseTeamEventLog(TEAM_ID, lines({ dollarBilled: true })).spawns[0]).not.toHaveProperty('estimatedCharge');
   });
 });
 

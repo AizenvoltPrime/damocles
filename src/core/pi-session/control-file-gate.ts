@@ -13,7 +13,7 @@ import { pathOpenerOf, type PathOpener, type PathQueries } from '../canonical-pa
 import { placedReads } from '../mapped-drives';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
 import { DESIGN_PI_TOOL_NAMES } from '../design/rule-set';
-import { argumentRoles, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, implicitRoot, innerCommands, optionPosition, parallelCommands, parseShellStructure, PROCESS_ID, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
+import { argumentRoles, closingBrace, closingDoubleQuote, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, expansionEnd, implicitRoot, innerCommands, MAX_PARSED_COMMAND_LENGTH, optionPosition, parallelCommands, parseShellStructure, PROCESS_ID, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
 import { userDatabase, userIn } from './user-homes';
 import { braceCover, braceExpansion } from './bash-braces';
 import { bashGlob, type BashGlobOptions } from './bash-glob';
@@ -28,7 +28,7 @@ import { toolCategory } from './tool-normalization';
 import { BASH_UNREAD, drivesOf, msysCommandLine, nativeArgumentReadings, onChatHosts, SHELL_SET_VARIABLE, toolShell } from './worktree-isolation';
 import { DEFAULT_MOUNTS, gitBashMounts, gitBashNamespace, type GitBashMounts, type GitBashNamespace, type GitBashUnreadable } from './git-bash-mounts';
 import { argumentKept, msysArgument } from './git-bash-arguments';
-import { findBash } from '../system-tools';
+import { lookUpBash } from '../system-tools';
 import { destinationOf, followsLinks, listsBelow, type Destination } from './link-following';
 import { personalConfigRoot } from '../worktrees/personal-config';
 import { credentialLinkReads, linkIndexFor, LinkReads, type IndexedLink, type PlaceFolders } from '../link-index';
@@ -40,7 +40,7 @@ export type ControlVerdict = { readonly block?: ControlFileBlock; readonly reaso
 export interface ControlCallFacts {
   /** A shell call's `provenReadOnlyShell` verdict; without one the command may write. */
   readonly shellVerdict?: ReadOnlyVerdict;
-  /** The bash the Bash tool starts, the chat's `shellPath`; absent, the one `findBash` finds. */
+  /** The bash the Bash tool starts, the chat's `shellPath`; absent, the one `lookUpBash` finds. */
   readonly bash?: string;
   /** The text pi's bash tool runs before each command (`${commandPrefix}\n${command}`). */
   readonly commandPrefix?: string;
@@ -82,6 +82,13 @@ const UNREADABLE_CALL = l('Damocles could not tell which files this call opens, 
 const unreadLinks = (folder: string): LocalizedText => l('Damocles could not read every link below {0} that this call may follow, so it was blocked. Name the files it opens, or point it at a smaller folder.', folder);
 // An fstab of the chat's Git Bash that the runtime may read where the check could not, so no Git Bash path can be placed.
 const unreadFstab = (file: string, error: string): LocalizedText => l('Damocles could not read {0} ({1}), which decides where Git Bash\'s paths lead, so this command was blocked. Make the file readable.', file, error);
+// A Bash command longer than the gate parses, which the Bash tool refuses with the same guidance (`COMMAND_TOO_LONG`).
+const TOO_LONG_COMMAND = l('This command is longer than Damocles checks for sign-in and settings files, so it was blocked. Write long content to a file with the Write tool, then run it as a script file.');
+// The git on PATH gave no answer about the Git Bash the shell tools run (`lookUpBash`), which a later call asks again.
+const UNLOCATED_SHELL = l('Damocles could not locate Git Bash, which decides where this command\'s paths lead, so it was blocked. Try again.');
+const UNLOCATED = { unlocated: true } as const;
+/** What places a Git Bash word (`TextScan.msys`): its bash's mounts, an fstab it could not read, or UNLOCATED. */
+type ShellMounts = GitBashMounts | GitBashUnreadable | typeof UNLOCATED;
 // An extension's tool given a folder above a credential may open every file below it.
 const HOLDS_SIGN_INS = l('This call names a folder that holds your sign-ins and keys, and the tool may open any file below it, so it was blocked. Name the files it opens instead.');
 
@@ -128,16 +135,17 @@ interface Judged {
 }
 
 /**
- * The mounts of the bash the shell tools run (`gitBashMounts`): `bash`, else the one `findBash` finds, else Git's default table
- * over an unknown install folder; none for WSL's bash, which no msys2 runtime starts.
+ * The mounts of the bash the shell tools run (`gitBashMounts`): `bash`, else the one `lookUpBash` finds, else Git's default table
+ * over an unknown install folder; none for WSL's bash, which no msys2 runtime starts. UNLOCATED where lookUpBash cannot tell.
  */
-async function shellMounts(bash: string | undefined): Promise<GitBashMounts | GitBashUnreadable | undefined> {
-  const found = bash ?? (await findBash());
-  if (found === undefined) return DEFAULT_MOUNTS;
-  return toolShell(found) === 'wsl' ? undefined : gitBashMounts(found);
+async function shellMounts(bash: string | undefined): Promise<ShellMounts | undefined> {
+  const found = bash === undefined ? await lookUpBash() : { bash };
+  if (found === undefined) return UNLOCATED;
+  if (found.bash === undefined) return DEFAULT_MOUNTS;
+  return toolShell(found.bash) === 'wsl' ? undefined : gitBashMounts(found.bash);
 }
 
-function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads, gitBash: GitBashMounts | GitBashUnreadable | undefined): Judged {
+function verdictOf(name: string, input: Record<string, unknown>, cwd: string, facts: ControlCallFacts, index: ControlIndex, links: LinkReads, gitBash: ShellMounts | undefined): Judged {
   if (facts.foreign ?? (!name.startsWith('mcp__') && !damoclesTool(name))) return extensionVerdict(input, cwd, index, links);
   if (SHELL_TOOLS.has(name)) return shellVerdict(name, input, cwd, index, facts, links, gitBash);
   const named = namedPaths(name, input, cwd);
@@ -374,14 +382,18 @@ function stringsOf(value: unknown, depth = 0): string[] | undefined {
 }
 
 const CD_COMMANDS: ReadonlySet<string> = new Set(['cd', 'pushd', 'chdir', 'sl', 'set-location', 'push-location']);
+// A wrapper's word that may drop or replace inherited variables: env's `-i`, `-u`, `-S`, a lone `-`, their long forms, exec's
+// `-c`, and a `NAME=value` word.
+const DROPS_INHERITED = /^(?:-(?:$|[^-]*[iuSc]|-[ius])|[A-Za-z_]\w*\+?=)/;
 // Variables bash reads at start that run code or define functions before the command (bash's `run_startup_files`, `initialize_shell_functions`).
 const STARTUP_CODE = /^(?:BASH_ENV|ENV|BASH_FUNC_.*%%)$/i;
 
 /** A command proven read-only may read state and authority files, never a credential. */
-function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, facts: ControlCallFacts, links: LinkReads, gitBash: GitBashMounts | GitBashUnreadable | undefined): Judged {
+function shellVerdict(name: string, input: Record<string, unknown>, cwd: string, index: ControlIndex, facts: ControlCallFacts, links: LinkReads, gitBash: ShellMounts | undefined): Judged {
   const command = typeof input['command'] === 'string' ? input['command'] : '';
   const dialect = name === TOOL_BASH ? 'bash' : 'powershell';
   const environment = facts.shellEnv ?? process.env;
+  if (dialect === 'bash' && command.length > MAX_PARSED_COMMAND_LENGTH) return { verdict: { reason: englishText(TOO_LONG_COMMAND) }, settled: true };
   const scan = new TextScan(index, cwd, dialect, links, gitBash, cwd, environment, facts.shellVerdict?.readOnly !== true);
   // a prefix or startup code may rename any command or set any variable, so no command name is known
   const opaque = (facts.commandPrefix ?? '') !== '' || Object.entries(environment).some(([key, value]) => STARTUP_CODE.test(key) && value !== undefined && value !== '');
@@ -446,7 +458,7 @@ function renamesCommands(text: string, structure: ShellStructure): boolean {
     return /[$`]/.test(name!) || RENAMING_VARIABLES.has(name!);
   };
   for (const parsed of structures) for (const loop of parsed.loops) if (loop.variable !== undefined) set(loop.variable, undefined);
-  for (const [, name] of live.matchAll(DEFAULT_ASSIGNMENT)) set(name!, undefined);
+  for (const [, indirect, name] of live.matchAll(DEFAULT_ASSIGNMENT)) if (indirect === '') set(name!, undefined);
   const segments = structures.flatMap((parsed) => parsed.segments);
   for (const segment of segments) {
     const { words } = segment;
@@ -497,7 +509,7 @@ function renamesCommands(text: string, structure: ShellStructure): boolean {
   // a name arithmetic reads evaluates its value as arithmetic too, so a variable the text sets may hold an assignment
   const arithmetic = (body: string, seen: ReadonlySet<string> = new Set()): boolean => /\$\(|`/.test(body) || [...body.matchAll(/[A-Za-z_]\w*/g)].some(([name]) => RENAMING_VARIABLES.has(name)
     || (!seen.has(name) && (sets.get(name) ?? []).some((value) => value === undefined || arithmetic(value, new Set([...seen, name])))));
-  return evaluated.some((body) => arithmetic(body)) || [...live.matchAll(DEFAULT_ASSIGNMENT)].some(([, name]) => RENAMING_VARIABLES.has(name!));
+  return evaluated.some((body) => arithmetic(body)) || [...live.matchAll(DEFAULT_ASSIGNMENT)].some(([, indirect, name]) => indirect === '!' || RENAMING_VARIABLES.has(name!));
 }
 
 /**
@@ -658,7 +670,7 @@ function readsToolOutput(command: string, structure: ShellStructure, scan: TextS
     if (text.undecided === true || text.dialect !== undefined || text.flavor !== undefined) return false;
     const hosted = text.unknownFolder ? [undefined] : (text.folders ?? []).map((folder) => (folder === undefined ? undefined : texts(folder, undefined, undefined)[0]?.known));
     const inner = hosted.length > 0 ? hosted.flatMap((folder) => (folder !== undefined && absolute(folder) ? [resolvedSpelling(bashFolder(folder))] : [...folders].map((each) => (folder === undefined || each === undefined ? undefined : resolvedSpelling(`${each}/${folder}`))))) : [...folders];
-    return readsToolOutput(text.text, parseShellStructure(text.text), scan, inner, depth + 1);
+    return readsToolOutput(text.text, parseShellStructure(text.text, MAX_PARSED_COMMAND_LENGTH), scan, inner, depth + 1);
   }));
   return nested || redirects.some((target) => target.kind === 'file' && target.operator.includes('<') && names(target.word, target.template, target.pattern))
     || segments.some((segment) => {
@@ -751,6 +763,169 @@ function readableStdin(segment: ShellSegment, segments: readonly ShellSegment[],
   return files;
 }
 
+// An array subscript the readings place, one nested subscript deep.
+const SUBSCRIPT = String.raw`\[(?:[^\][]|\[[^\][]*\])*\]`;
+// A `${...}` that may give its word (`-`, `=`, `+`, each also after `:`) or its value (`?`): a name, an element, positional
+// digits, `@`, `*` or `#`, any of them after the `!` of indirection. `DEFAULT_ASSIGNMENT` matches its assigning forms.
+const DEFAULT_FORM = new RegExp(String.raw`\$\{(!?)([A-Za-z_]\w*(?:${SUBSCRIPT})?|\d+|[@*#])(:?[-=+?])`, 'y');
+// A form bash may read the same way that `DEFAULT_FORM` does not place: another special parameter, or a deeper subscript.
+const UNPLACED_FORM = new RegExp(String.raw`\$\{!?(?:[?$!-]:?[-=+?]|[A-Za-z_]\w*(?!${SUBSCRIPT})\[)`, 'y');
+// A form's word with none of these and no leading `-`, standing as a word of its own, is a bare word. Past the readings' bounds,
+// such forms whose value the scan cannot read are read as one group, all words or all values (`defaultWordReadings`).
+const PATH_CHARACTERS = /[/\\~$`.*?[]/;
+// Variables bash unsets at start when not interactive, whatever it inherits.
+const NONINTERACTIVE_UNSET = /^PS[12]$/;
+// The readings one decision reads at most (`defaultWordReadings`), each a full parse on Core's thread; past it, undecided.
+const MAX_DEFAULT_READINGS = 64;
+// The characters those readings hold together at most, as each reading is a full re-parse; past it, undecided.
+const MAX_DEFAULT_READING_LENGTH = 2 * MAX_PARSED_COMMAND_LENGTH;
+
+interface DefaultForm {
+  readonly start: number;
+  readonly end: number;
+  /** As written after `${`, its `!` included: `A`, `A[0]`, `1`, `@`, `!n`. */
+  readonly parameter: string;
+  readonly op: string;
+  readonly word: string;
+}
+
+/**
+ * Every form of bash `text` that `DEFAULT_FORM` matches, with its word as written up to the `}` bash closes it at, in quotes,
+ * comments and heredoc bodies too, where bash never expands it; there it may close past a real form, which its word then holds.
+ * One no `}` closes is left out, as bash runs nothing from it on. Undefined for a form `UNPLACED_FORM` matches, and for a second
+ * form left open, since each one left open is read to the end of the text.
+ */
+function defaultForms(text: string): DefaultForm[] | undefined {
+  const forms: DefaultForm[] = [];
+  let open = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (text[i] !== '$' || text[i + 1] !== '{') continue;
+    UNPLACED_FORM.lastIndex = i;
+    if (UNPLACED_FORM.test(text)) return undefined;
+    DEFAULT_FORM.lastIndex = i;
+    const head = DEFAULT_FORM.exec(text);
+    if (!head) continue;
+    const end = closingBrace(text, i + 1);
+    if (end < 0) {
+      if (open) return undefined;
+      open = true;
+      continue;
+    }
+    forms.push({ start: i, end: end + 1, parameter: head[1]! + head[2]!, op: head[3]!, word: text.slice(i + head[0].length, end) });
+    i = end;
+  }
+  return forms;
+}
+
+/**
+ * The texts bash `text` may run once each `DEFAULT_FORM` gives its word, nothing or its parameter's value: by a name's inherited
+ * value where neither this text nor the command around it may set it, no wrapper may have dropped it (`TextScan.inheritedUnknown`),
+ * bash does not set or unset it itself and the value tells (an inherited empty value reads as unset), else each way, every
+ * combination where it fits the readings' bounds and else the groupable bare words' forms together (`PATH_CHARACTERS`); a word
+ * holding `${` also where its form never gives it. A leading `~` of the word is
+ * the shell's HOME, in quotes too, where bash keeps it.
+ * An assigning form's reading also sets its name to the word, quotes removed as bash removes them, before the command it is in
+ * (`commandStart`). Undefined past `budget` readings or where `defaultForms` is; `[text]` where it holds none.
+ */
+function defaultWordReadings(text: string, structure: ShellStructure, scan: TextScan, budget: number): string[] | undefined {
+  const forms = defaultForms(text);
+  if (forms === undefined) return undefined;
+  if (forms.length === 0) return [text];
+  // each form's texts, the value's first; `groupable`: a bare word's form whose value the scan cannot read
+  const groupable: boolean[] = [];
+  const choices = forms.map((form, k) => {
+    const word = /^~(?=$|\/)/.test(form.word) ? `\${HOME}${form.word.slice(1)}` : form.word;
+    const colon = form.op.startsWith(':');
+    const kind = form.op.slice(-1);
+    const own = `\${${form.parameter}}`;
+    const name = /^[A-Za-z_]\w*$/.test(form.parameter) ? form.parameter : undefined;
+    const value = name === undefined ? undefined : scan.inheritedValue(name);
+    const known = name !== undefined && !scan.inheritedUnknown && !SHELL_SET_VARIABLE.test(name) && !BASH_UNREAD.test(name) && !NONINTERACTIVE_UNSET.test(name)
+      && !scan.assigns(name) && text.split(new RegExp(`\\b${name}\\b`)).length - 1 <= 1 && (colon || value !== undefined);
+    const set = value !== undefined && value !== '';
+    const alone = /^[\s=;&|(<>"']?$/.test(text[form.start - 1] ?? '') && /^[\s;&|)<>"']?$/.test(text[form.end] ?? '');
+    groupable[k] = kind !== '?' && !known && alone && !PATH_CHARACTERS.test(word) && !word.startsWith('-') && name !== undefined && scan.computesValue(name);
+    const options = kind === '?' ? [own] : known ? [kind === '+' ? (set ? word : '') : set ? own : word] : [kind === '+' ? '' : own, word];
+    // a form read where bash expands nothing may close past a real form, which then only its word holds
+    return form.word.includes('${') && !options.includes(word) ? [...options, word] : options;
+  });
+  // where an assigning form's assignment goes: before its command, past any form that spans that command's start
+  const assignedAt = new Map<number, number>();
+  const assignment = (k: number): number => {
+    if (!assignedAt.has(k)) {
+      const start = commandStart(structure, forms[k]!.start);
+      assignedAt.set(k, forms.find((other) => other.start < start && start < other.end)?.end ?? start);
+    }
+    return assignedAt.get(k)!;
+  };
+  // `grouped` forms are read together, every one its value and then every one its word; each other form each way
+  const readingsOf = (grouped: readonly boolean[]): string[] | undefined => {
+    const groups = grouped.includes(true) ? 2 : 1;
+    if (groups * choices.reduce((count, options, k) => count * (grouped[k] ? 1 : options.length), 1) > budget) return undefined;
+    let picks: number[][] = Array.from({ length: groups }, (_, group) => forms.map((_, k) => (grouped[k] ? group : 0)));
+    forms.forEach((_, k) => {
+      if (!grouped[k]) picks = picks.flatMap((pick) => choices[k]!.map((_, n) => pick.map((at, j) => (j === k ? n : at))));
+    });
+    return [...new Set(picks.map(assembled))];
+  };
+  const assembled = (pick: readonly number[]): string => {
+    // each edit replaces `text` from `at` to `end`; an assignment replaces nothing, and goes before a form at its offset
+    const edits = forms.flatMap((form, k) => {
+      const choice = choices[k]![pick[k]!]!;
+      const replaced = { at: form.start, end: form.end, text: choice };
+      const name = /^[A-Za-z_]\w*(?:\[|$)/.test(form.parameter) ? form.parameter : undefined;
+      if (name === undefined || !form.op.endsWith('=') || choice === `\${${name}}`) return [replaced];
+      return [{ at: assignment(k), end: assignment(k), text: `${name}=${assignedWord(choice)}; ` }, replaced];
+    }).sort((a, b) => a.at - b.at || Number(b.end === b.at) - Number(a.end === a.at));
+    let reading = '';
+    let at = 0;
+    for (const edit of edits) {
+      reading += text.slice(at, edit.at) + edit.text;
+      at = edit.end;
+    }
+    return reading + text.slice(at);
+  };
+  // every combination where it fits both bounds; past them the groupable forms read together: a mixed reading's values are unknown
+  // and its words bare names, which the check places in no folder an unknown value leads to (`resolveExpanded`)
+  const every = readingsOf(forms.map(() => false));
+  if (every !== undefined && every.reduce((sum, reading) => sum + reading.length, 0) <= MAX_DEFAULT_READING_LENGTH - scan.defaultReadingLength) return every;
+  return readingsOf(groupable);
+}
+
+/** Where the top-level command holding offset `at` of the parsed text starts; 0 where none holds it (a comment). */
+function commandStart(structure: ShellStructure, at: number): number {
+  for (const segment of structure.unparsable ? [] : structure.segments) {
+    const spans = [
+      ...segment.offsets.map((offset, k): [number, number] => [offset, offset + segment.rawWords[k]!.length]),
+      ...segment.assignments.map(({ offset, name, append, raw }): [number, number] => [offset, offset + name.length + (append ? 2 : 1) + (raw?.length ?? 0)]),
+      ...segment.redirects.map(({ offset, raw }): [number, number] => [offset, offset + raw.length]),
+      ...segment.heredocs.map(({ offset, body }): [number, number] => [offset, offset + body.length]),
+    ];
+    if (spans.length === 0) continue;
+    const start = Math.min(...spans.map(([from]) => from));
+    if (start <= at && at < Math.max(...spans.map(([, to]) => to))) return start;
+  }
+  return 0;
+}
+
+/** `word` as an assignment's value, which bash gives the text the unquoted word gives: each blank or operator outside its quotes and expansions quoted. */
+function assignedWord(word: string): string {
+  let value = '';
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i]!;
+    const end = ch === '\\' ? i + 1 : ch === "'" ? word.indexOf("'", i + 1) : ch === '"' ? closingDoubleQuote(word, i) : expansionEnd(word, i);
+    if (end > i) {
+      value += word.slice(i, end + 1);
+      i = end;
+    } else value += /[\s;&|<>()]/.test(ch) ? `"${ch}"` : ch;
+  }
+  return value;
+}
+
 /**
  * A bash text into `scan`: each parsed word by its command's role (`argumentRoles`), code given to a shell parsed in turn,
  * and as free text everything no role read. `mayExempt`: what the text prints reaches no other command, so a word its
@@ -759,12 +934,38 @@ function readableStdin(segment: ShellSegment, segments: readonly ShellSegment[],
  * shell tools start theirs with none.
  */
 function bashText(command: string, scan: TextScan, mayExempt: boolean, names: boolean, depth: number, input: readonly string[] | undefined = []): void {
-  if (depth > MAX_NESTED_SHELLS) {
+  // a longer text, a default form's reading included, is more than the parse reads
+  if (depth > MAX_NESTED_SHELLS || command.length > MAX_PARSED_COMMAND_LENGTH) {
     scan.undecided = true;
     return;
   }
-  const structure = parseShellStructure(command);
+  const structure = parseShellStructure(command, MAX_PARSED_COMMAND_LENGTH);
+  // bash runs a text nested that deep, which the free-text reading of an unparsable one does not decode
+  if (structure.tooDeep) {
+    scan.undecided = true;
+    return;
+  }
   markInheritedUses(command, structure, scan);
+  // The parse reads `${NAME:-word}` as one computed part; each text it may give is read too, so the stricter verdict stands.
+  const readings = defaultWordReadings(command, structure, scan, MAX_DEFAULT_READINGS - scan.defaultReadings);
+  if (readings === undefined) {
+    scan.undecided = true;
+    return;
+  }
+  if (readings.length !== 1 || readings[0] !== command) {
+    scan.defaultReadings += readings.length;
+    scan.defaultReadingLength += readings.reduce((sum, reading) => sum + reading.length, 0);
+    if (scan.defaultReadingLength > MAX_DEFAULT_READING_LENGTH) {
+      scan.undecided = true;
+      return;
+    }
+    for (const reading of readings) scan.inCdScope(() => bashText(reading, scan, mayExempt, names, depth, input));
+  }
+  parsedBashText(command, structure, scan, mayExempt, names, depth, input);
+}
+
+/** `bashText` of one text as the parse reads it, its inherited uses marked. */
+function parsedBashText(command: string, structure: ShellStructure, scan: TextScan, mayExempt: boolean, names: boolean, depth: number, input: readonly string[] | undefined): void {
   const segments: ShellSegment[] = [];
   const redirects: ShellRedirect[] = [];
   const loops: ShellLoop[] = [];
@@ -865,6 +1066,7 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
   // the Bash tool's own text alone hands its words to the programs it starts, whose conversion settings its words give
   const receivers = depth === 0 && named && process.platform === 'win32';
   const bashOpens: ProgramChain | undefined = receivers ? { settings: new Map(), shell: true } : undefined;
+  const { inheritedUnknown, homeUnknown } = scan;
   for (const segment of segments) {
     const first = segment.words[0]?.toLowerCase();
     const cd = first !== undefined && CD_COMMANDS.has(first);
@@ -872,6 +1074,12 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
     const writtenWords = writtenOf(segment);
     // a wrapper's command runs in the folders it names (`env -C`), resolved as a cd's, and in a home it logs in to
     const wrapped = wrapping(words, 'bash');
+    // a shell this command starts may lack any inherited variable where a wrapper's word may drop or replace them, or a user
+    // switch resets them (sudo's env_reset)
+    const drops = words.slice(1, wrapped.names.at(-1)).map((word, n) => ({ word, at: n + 1 })).filter(({ word }) => word === undefined || DROPS_INHERITED.test(word));
+    scan.inheritedUnknown = inheritedUnknown || wrapped.user !== undefined || drops.length > 0;
+    // a user switch sets the home its words give, so only a wrapper after it may drop HOME
+    scan.homeUnknown = homeUnknown || drops.some(({ word, at }) => (wrapped.user === undefined || at >= wrapped.userAt) && (word === undefined || !/^[A-Za-z_]\w*\+?=/.test(word) || /^HOME\+?=/.test(word)));
     for (const folder of wrapped.folders) scan.word(folder ?? '$()', { cd: true });
     for (const login of wrapped.logins) scan.withHomes([scan.loginHome(login)], () => scan.word('~', { cd: true }));
     for (const file of wrapped.writes) scan.word(file, {});
@@ -1057,6 +1265,8 @@ function bashText(command: string, scan: TextScan, mayExempt: boolean, names: bo
       if (own.has(segment)) read.push([assignment.offset, assignment.offset + assignment.name.length + (assignment.append ? 2 : 1) + assignment.raw.length]);
     }
   }
+  scan.inheritedUnknown = inheritedUnknown;
+  scan.homeUnknown = homeUnknown;
   // a list the parse did not itemise (a glob, a brace) gives the `for` variable names on disk no value lists, so its patterns
   // count as paths and stay free text too
   for (const loop of loops) {
@@ -1141,7 +1351,7 @@ const MOVING_BUILTINS: ReadonlySet<string> = new Set(['shift', 'set', 'eval', 's
  * one is in a substitution or the text loops, or the parse cannot follow the text, such as a function's body. Undefined for none.
  */
 function movedFrom(text: string): number | undefined {
-  const structure = parseShellStructure(text);
+  const structure = parseShellStructure(text, MAX_PARSED_COMMAND_LENGTH);
   if (structure.unparsable) return 0;
   const moves = (segment: ShellSegment): boolean => {
     if (segment.words.length === 0) return false;
@@ -1504,8 +1714,8 @@ const TEST_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\
 const TESTED = new RegExp(String.raw`(${TEST_WORD})\s+-(?:eq|ne|lt|le|gt|ge)\s+(${TEST_WORD})|(?<!\S)-v\s+(${TEST_WORD})`, 'g');
 // A name arithmetic may assign: one no `$` expands.
 const ARITHMETIC_NAME = /(?<![$\w{])[A-Za-z_]\w*/g;
-// `${X=...}` and `${X:=...}`, an array element's included, assign X where it is unset (or empty).
-const DEFAULT_ASSIGNMENT = /\$\{([A-Za-z_]\w*)(?:\[[^}]*\])?:?=/g;
+// `${X=...}` and `${X:=...}`, an array element's included, assign X where it is unset (or empty); after `!`, the variable X names.
+const DEFAULT_ASSIGNMENT = new RegExp(String.raw`\$\{(!?)([A-Za-z_]\w*)(?:${SUBSCRIPT})?:?=`, 'g');
 
 /** The texts bash evaluates as arithmetic (`ARITHMETIC`), found in `located` and read from `read` at the same offsets. */
 function arithmeticTexts(located: string, read: string): string[] {
@@ -1611,7 +1821,10 @@ function markInheritedUses(command: string, structure: ShellStructure, scan: Tex
     }
   }
   for (const body of arithmeticTexts(command, command)) for (const [name] of body.matchAll(ARITHMETIC_NAME)) computed.add(name);
-  for (const [, name] of command.matchAll(DEFAULT_ASSIGNMENT)) computed.add(name!);
+  for (const [, indirect, name] of command.matchAll(DEFAULT_ASSIGNMENT)) {
+    if (indirect === '!') anyName = true;
+    else computed.add(name!);
+  }
   // a word whose text may start with `-` may be an option that names any variable (`printf "$X"` with `X=-vY`)
   const mayLeadWithDash = (template: readonly ShellPart[] | undefined): boolean => {
     if (template === undefined) return true;
@@ -1647,7 +1860,9 @@ function markInheritedUses(command: string, structure: ShellStructure, scan: Tex
   }
   for (const use of command.matchAll(VARIABLE_USE)) {
     const name = use[1] ?? use[2]!;
-    if (anyName) scan.computes(name);
+    // a shell a wrapper started may lack or hold any value the text's own shell inherited, but those bash reads its own way,
+    // HOME among them only where a user switch, not a dropped variable, decides it
+    if (anyName || (scan.inheritedUnknown && !BASH_UNREAD.test(name)) || (name === 'HOME' && scan.homeUnknown)) scan.computes(name);
     const end = assignedBy.get(name);
     if (end === undefined || use.index < end) scan.inherits(name);
   }
@@ -2951,6 +3166,11 @@ const NAMES = 1;
 const CONTENTS = 2;
 type Reach = typeof ENTRIES | typeof NAMES | typeof CONTENTS;
 
+/** The cds of one default-word reading (`TextScan.inCdScope`), inside the scope `around`; the outermost has none. */
+interface CdScope {
+  readonly around: CdScope | undefined;
+}
+
 /** The strictest control match of the paths a text names. */
 class TextScan {
   match: ControlMatch | undefined;
@@ -2961,6 +3181,14 @@ class TextScan {
   /** The strictest match of the words the command writes (`WordOptions.writes`). */
   written: ControlMatch | undefined;
   undecided = false;
+  /** The default-word readings this decision has read (`defaultWordReadings`), bounded by MAX_DEFAULT_READINGS. */
+  defaultReadings = 0;
+  /** Their characters together, bounded by MAX_DEFAULT_READING_LENGTH. */
+  defaultReadingLength = 0;
+  /** While the text read now runs in a shell a wrapper may have started without some inherited variables (`DROPS_INHERITED`). */
+  inheritedUnknown = false;
+  /** Of those, while a wrapper's word may drop or replace HOME itself, which a user switch's home does not stand for. */
+  homeUnknown = false;
   /** Of `undecided`: why a part only known at run time decides what the command opens (`cannotTell`), rather than a bound of the check. */
   unreadable: LocalizedText | undefined;
   /** While `finish` resolves a word the command writes. */
@@ -2990,7 +3218,9 @@ class TextScan {
   /** Each base's spellings in Git Bash (`ShellFolder.spelled`), undefined for one its runtime spells through its mounts. */
   private readonly baseSpellings = new Map<string, Set<string | undefined>>();
   /** The cd targets, one per cd in the order the text gives them, with the homes `~` may be, and the other words, each with its home, which `finish` resolves. */
-  private readonly cdTargets: { readonly written: string; readonly homes: readonly string[]; readonly dialect: ScanDialect; readonly builtin: boolean }[] = [];
+  private readonly cdTargets: { readonly written: string; readonly homes: readonly string[]; readonly dialect: ScanDialect; readonly builtin: boolean; readonly scope: CdScope }[] = [];
+  /** The scope the cds recorded now lead from (`inCdScope`). */
+  private cdScope: CdScope = { around: undefined };
   private readonly pending: { readonly written: string; readonly options: WordOptions; readonly home: string; readonly dialect: ScanDialect }[] = [];
   /** A command reads the history or work tree of the repository a folder of the text lies in; `unknownRepository`: of one the check cannot place. */
   private readsRepository = false;
@@ -3036,7 +3266,7 @@ class TextScan {
   /** The environment the scanned program starts with, each variable looked up once per call: on win32 a lookup lists the whole environment. */
   private readonly inheritedEnvironment: Readonly<Record<string, string | undefined>>;
   private readonly environment = new Map<string, string | undefined>();
-  private readonly gitBash: GitBashMounts | GitBashUnreadable | undefined;
+  private readonly gitBash: ShellMounts | undefined;
   private gitBashPaths: GitBashNamespace | undefined;
   /** While `finish` resolves a word: how it is read (`Receiver`); undefined, every way. */
   private receiver: Receiver | undefined;
@@ -3048,7 +3278,7 @@ class TextScan {
    * process's folder for a tool that resolves such a word with `path.resolve`. `environment`: the one the program starts with.
    * `mayWrite`: the command is not proven read-only, so it may make a file under any name it computes.
    */
-  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: GitBashMounts | GitBashUnreadable, driveFolder = process.cwd(), environment: Readonly<Record<string, string | undefined>> = process.env, mayWrite = false) {
+  constructor(index: ControlIndex, cwd: string, dialect: ShellKind, links?: LinkReads, gitBash?: ShellMounts, driveFolder = process.cwd(), environment: Readonly<Record<string, string | undefined>> = process.env, mayWrite = false) {
     this.index = index;
     this.cwd = cwd;
     this.dialect = dialect;
@@ -3073,6 +3303,10 @@ class TextScan {
   /** Git Bash's namespace where the words recorded now are its bash's; its `/tmp` is GetTempPathW's folder in this environment. */
   private get msys(): GitBashNamespace | undefined {
     if (this.dialect !== 'bash' || this.gitBash === undefined) return undefined;
+    if ('unlocated' in this.gitBash) {
+      this.cannotTell(UNLOCATED_SHELL);
+      return undefined;
+    }
     if ('unreadable' in this.gitBash) {
       this.cannotTell(unreadFstab(this.gitBash.unreadable.file, this.gitBash.unreadable.error));
       return undefined;
@@ -3128,7 +3362,7 @@ class TextScan {
    */
   private argumentKeptAsWritten(arg: string, chain: ProgramChain): boolean {
     const may = (name: string, test: (value: string) => boolean): boolean => [...this.shellSettings(name), ...(chain.settings.get(name) ?? [])].some((value) => value === null || (value !== undefined && test(value)));
-    const cygexec = this.gitBash !== undefined && !('unreadable' in this.gitBash) && this.gitBash.cygexec;
+    const cygexec = this.gitBash !== undefined && !('unreadable' in this.gitBash) && !('unlocated' in this.gitBash) && this.gitBash.cygexec;
     // any value, an empty one included, turns conversion off
     return may('MSYS_NO_PATHCONV', () => true)
       || may('MSYS2_ARG_CONV_EXCL', (value) => argumentKept(arg, value))
@@ -3279,6 +3513,17 @@ class TextScan {
     return this.cdTargets.length === 0 ? this.cwd : undefined;
   }
 
+  /** `run`'s cds form a scope: they lead on from the folders the scopes around it reach, and no cd outside it leads on from theirs. */
+  inCdScope(run: () => void): void {
+    const saved = this.cdScope;
+    this.cdScope = { around: saved };
+    try {
+      run();
+    } finally {
+      this.cdScope = saved;
+    }
+  }
+
   /** `run`'s words read as `dialect` reads them: text one shell gives another (`pwsh -Command`, `bash -c`). */
   withDialect<T>(dialect: ScanDialect, run: () => T): T {
     const saved = this.dialect;
@@ -3350,6 +3595,11 @@ class TextScan {
   /** The value `name` has in the environment the shell tools start with. */
   inheritedValue(name: string): string | undefined {
     return this.variable(name);
+  }
+
+  /** Whether something the scan does not read as an assignment may set `name` (`computes`), so no value of it is known. */
+  computesValue(name: string): boolean {
+    return this.computed.has(name);
   }
 
   /** Whether the command may set `name` itself. */
@@ -3608,7 +3858,7 @@ class TextScan {
     const flags = `${this.dialect === 'powershell' ? 'P' : this.dialect === 'cmd' ? 'C' : ''}${options.windows ? 'w' : ''}${options.ancestors ? 'a' : ''}${options.glob ? 'g' : ''}${options.unbounded ? 'u' : ''}${options.cover === undefined ? '' : options.cover.dot ? 'V' : 'v'}${options.text ? 't' : ''}${options.bareIsName ? 'n' : ''}${options.code ? 'k' : ''}${options.shallow ? 's' : ''}${options.lists ? 'l' : ''}${options.provider ? 'p' : ''}${options.follows ? 'f' : ''}${options.destination ? 'd' : ''}${options.flat ? 'F' : ''}${options.writes ? 'W' : ''}${options.literal ? 'L' : ''}${options.piece ? 'q' : ''}${options.program === undefined ? '' : JSON.stringify([options.program.shell === true, [...options.program.settings], options.pieces ?? null])}`;
     // each cd is a step of its own, since a repeated one moves the shell again (`cd ..; cd ..`)
     if (options.cd) {
-      this.cdTargets.push({ written, homes: this.homes, dialect: this.dialect, builtin: options.builtin === true });
+      this.cdTargets.push({ written, homes: this.homes, dialect: this.dialect, builtin: options.builtin === true, scope: this.cdScope });
       return;
     }
     for (const home of this.homes) {
@@ -3619,12 +3869,19 @@ class TextScan {
     }
   }
 
-  /** cd targets first, in text order, then every other word against all bases, so a word before a cd (a loop, a script) counts. */
+  /**
+   * cd targets first, in text order, each from the folders its scope's cds and those of the scopes around it led to, then every
+   * other word against all bases, so a word before a cd (a loop, a script) counts.
+   */
   finish(): void {
-    for (const { written, homes, dialect, builtin } of this.cdTargets) {
+    const reached = new Map<CdScope, Set<string>>();
+    const basesOf = (scope: CdScope | undefined): string[] => (scope === undefined ? [this.cwd] : [...basesOf(scope.around), ...(reached.get(scope) ?? [])]);
+    for (const { written, homes, dialect, builtin, scope } of this.cdTargets) {
+      const from = [...new Set(basesOf(scope))];
       // each home is one reading of the same cd, so all are resolved from the folders before it
-      const targets = this.withDialect(dialect, () => homes.flatMap((home) => this.cdTargetsOf(written, home, builtin)));
+      const targets = this.withDialect(dialect, () => homes.flatMap((home) => this.cdTargetsOf(written, home, builtin, from)));
       for (const target of targets) {
+        reached.set(scope, (reached.get(scope) ?? new Set()).add(target.path));
         if (!this.bases.includes(target.path)) {
           if (this.bases.length >= MAX_BASES || !this.counted()) {
             this.undecided = true;
@@ -3856,8 +4113,8 @@ class TextScan {
     into.set(folder, Math.max(reach, into.get(folder) ?? ENTRIES) as Reach);
   }
 
-  /** The folders a cd target may lead to from the folders known so far; none for a target the check cannot spell out. `builtin`: the shell's own cd. */
-  private cdTargetsOf(written: string, home: string, builtin: boolean): ShellFolder[] {
+  /** The folders a cd target may lead to from the folders `bases`; none for a target the check cannot spell out. `builtin`: the shell's own cd. */
+  private cdTargetsOf(written: string, home: string, builtin: boolean, bases: readonly string[]): ShellFolder[] {
     const targets: ShellFolder[] = [];
     for (const expanded of this.expansions(written, home).flatMap((text) => this.pathForms(text))) {
       const plain = unmarked(expanded);
@@ -3880,7 +4137,7 @@ class TextScan {
       }
       // bash and pwsh look a target that does not start with `.` up in each CDPATH folder too
       const searched = isAbsoluteSpelling(expanded) || /^\.\.?(?:[\\/]|$)/.test(expanded) ? [] : this.cdPath(builtin);
-      const from = isAbsoluteSpelling(expanded) ? this.absoluteBases(expanded) : [...this.bases, ...searched];
+      const from = isAbsoluteSpelling(expanded) ? this.absoluteBases(expanded) : [...bases, ...searched];
       // a folder on a drive the check cannot name is no base, though the cd into it may reach a credential folder
       this.possibly(() => {
         const drives = this.runtimeCd(plain, builtin) ? [] : this.unknownDrives(plain);

@@ -20,7 +20,7 @@ import type { ClaudeAuthMode } from '../subscription';
 import { headerValueForView, own, type UserModelsApplied } from './definitions-store';
 import { escapeControlText, hasControlOrBidi, hostPortOf } from './endpoint-executor';
 import { userModelEffortLevels, userModelInfo } from './model-info';
-import { apiDisplayName, ROUTED_APIS } from './route';
+import { apiDisplayName, builtinRequestOf, routedImageApi, ROUTED_APIS } from './route';
 import { baseUrlRefusal } from './validate';
 import { SHOWN_ACCOUNT_PROVIDERS } from './pi-providers';
 
@@ -154,11 +154,19 @@ export function routedRequestAddress(gateway: string, bases: BuiltinApiBases | u
 }
 
 /**
- * Where this computer serves a host's request on a built-in provider's gateway route, per routed API: the address
- * `pinnedBuiltinRoute` gives that API on the host, which also routes a host model of an API outside pi's catalog.
+ * Where this computer serves a host's request on a built-in provider's gateway route, per routed API whose request names no
+ * model (`builtinRoutedApi`): the address `pinnedBuiltinRoute` gives that API on the host, which also routes a host model of a
+ * chat API outside pi's catalog. An image API only where pi's catalog has the provider's image models of it, since the host's
+ * models.json adds no image model. Of APIs sharing a request, only the first: its address serves them all.
  */
 export function servedBuiltinBases(gateway: string, bases: BuiltinApiBases): Record<string, string> {
-  return Object.fromEntries([...ROUTED_APIS].map((api) => [api, routedRequestAddress(gateway, bases, api)]));
+  const served = new Map<string, string>();
+  for (const api of ROUTED_APIS) {
+    const request = builtinRequestOf(api);
+    if (request === undefined || [...served.values()].includes(request) || (routedImageApi(api) && !bases.bases.has(api))) continue;
+    served.set(api, request);
+  }
+  return Object.fromEntries([...served.keys()].map((api) => [api, routedRequestAddress(gateway, bases, api)]));
 }
 
 /** A request's address and transport in place of those pi composed; undefined leaves the request as it is. Throws a refusal. */
@@ -171,16 +179,24 @@ export interface RoutedModel {
   baseUrl: string;
 }
 
-/** The refusal of a request a route would send through another machine, whose API's stream takes no routed fetch. */
+/** The refusal of a request a route would send through another machine, whose API's stream that route cannot take. */
 export function unroutedApiRefusal(api: string): LocalizedError {
   return new LocalizedError(l('{0} models can\'t be reached through another machine', apiDisplayName(api)), { cause: 'credential' });
+}
+
+/** Reads what the fetch a request goes through answers, never sending anything itself. */
+export type FetchWrapper = (send: typeof fetch) => typeof fetch;
+
+/** `generateImages` options `routeRequests` reads: `wrapFetch` wraps the fetch the request goes through, a route's transport or the global one. */
+export interface RoutedImagesOptions {
+  wrapFetch?: FetchWrapper;
 }
 
 /**
  * Every request pi's model runtime makes, whatever the provider or API, goes where `route` says: pi's public request methods
  * all take the model first, and each passes it to the provider after its auth (`prepareRequest`, pinned by
- * builtin-route-drift.test.ts). A routed transport reaches only the streams, which take `options.fetch`; any other request a
- * route would send through another machine is refused.
+ * builtin-route-drift.test.ts). A routed transport reaches only the streams and image generation, which take `options.fetch`;
+ * any other request a route would send through another machine is refused.
  */
 export function routeRequests(runtime: ModelRuntime, route: RequestRoute): void {
   const streamed = <M extends RoutedModel, O>(model: M, options: O): [M, O] => {
@@ -211,7 +227,12 @@ export function routeRequests(runtime: ModelRuntime, route: RequestRoute): void 
   runtime.streamDeferred = (model, handle, options) => streamDeferred(addressed(model), handle, options);
   runtime.fetchDeferred = (model, handle, options) => fetchDeferred(addressed(model), handle, options);
   runtime.cancelDeferred = (model, handle, options) => cancelDeferred(addressed(model), handle, options);
-  runtime.generateImages = (model, context, options) => generateImages(addressed(model), context, options);
+  runtime.generateImages = (model, context, options?: Parameters<ModelRuntime['generateImages']>[2] & RoutedImagesOptions) => {
+    const [to, routed] = streamed(model, options);
+    if (routed?.wrapFetch === undefined) return generateImages(to, context, routed);
+    const { wrapFetch, ...rest } = routed;
+    return generateImages(to, context, { ...rest, fetch: wrapFetch(rest.fetch ?? globalThis.fetch) });
+  };
   runtime.classify = (model, context, options) => classify(addressed(model), context, options);
 }
 

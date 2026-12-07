@@ -36,7 +36,7 @@ describe('a model that needed OpenAI sign-in', () => {
     app = mount(App, { global: { plugins: [i18n] }, attachTo: document.body });
     await nextTick();
 
-    window.dispatchEvent(new MessageEvent('message', { data: { type: 'openaiAuthRequired', modelValue: 'gpt-6.1-sol' } }));
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'openaiAuthRequired', modelValue: 'gpt-6.2-sol' } }));
     await nextTick();
     settings.setOpenAIAuthStatus({ chatgpt: { signedIn: true }, codex: { signedIn: false }, apikey: { configured: false } }, false);
     await nextTick();

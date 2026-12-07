@@ -6,6 +6,7 @@ import type { PanelHost } from "../../platform/window-service";
 import { loadPiSessionHistory, getPiRewindHistory, getPiFileCheckpointContent, getPiSkippedFiles, replaySessionFileReadOnly } from "../pi-session/session-store";
 import { replayContext, replayLiveBranch, type ModelReasonsLookup, type ReplayContext } from "../pi-session/session-store/history-loader";
 import { snapshotMessageAtPost } from "../pi-session/pi-stream-adapter";
+import type { NoticeSettings } from "../../shared/types/settings";
 
 export interface HistoryManagerConfig {
   postMessage: (host: PanelHost, message: ExtensionToWebviewMessage) => void;
@@ -13,6 +14,8 @@ export interface HistoryManagerConfig {
   maxCheckpointFileSizeBytes: () => number;
   /** Resolves the registry lookup a replayed reply's effort is published under, as the live rule does. */
   modelReasons?: () => Promise<ModelReasonsLookup | undefined>;
+  /** The window's `damocles.notices.*` switches, for a transcript no chat of this window holds; their defaults when absent. */
+  windowNotices?: () => NoticeSettings;
 }
 
 /** Every read takes as `cwd` the folder whose session dir holds the session. */
@@ -20,6 +23,7 @@ export class HistoryManager {
   private readonly postMessage: HistoryManagerConfig["postMessage"];
   private readonly maxCheckpointFileSizeBytes: HistoryManagerConfig["maxCheckpointFileSizeBytes"];
   private readonly modelReasons: HistoryManagerConfig["modelReasons"];
+  private readonly windowNotices: HistoryManagerConfig["windowNotices"];
   // by the host replayed to: a panel's own host, or one view's of a panel several views show
   private readonly inflight = new Map<PanelHost, { readonly ctrl: AbortController; readonly done: Promise<void> }>();
   private readonly wiredHosts = new WeakSet<PanelHost>();
@@ -28,6 +32,7 @@ export class HistoryManager {
     this.postMessage = config.postMessage;
     this.maxCheckpointFileSizeBytes = config.maxCheckpointFileSizeBytes;
     this.modelReasons = config.modelReasons;
+    this.windowNotices = config.windowNotices;
   }
 
   /**
@@ -87,7 +92,7 @@ export class HistoryManager {
    */
   async replayLive(context: ReplayContext, cwd: string, session: ChatSession, host: PanelHost, post: (message: ExtensionToWebviewMessage) => void, live: LiveConversation): Promise<void> {
     const paced = (): Promise<void> => host.drained?.() ?? Promise.resolve();
-    await replayLiveBranch(context, cwd, live.sessionId, live.sessionManager, live.branch, post, session.fileCheckpoints, live.snapshot, paced, live.agents?.transcripts);
+    await replayLiveBranch(context, cwd, live.sessionId, live.sessionManager, live.branch, post, session.fileCheckpoints, live.snapshot, paced, live.agents?.transcripts, session.notices());
     for (const message of live.snapshot.messages) {
       await paced();
       post(snapshotMessageAtPost(live.snapshot, message));
@@ -113,7 +118,7 @@ export class HistoryManager {
     // on pi — a forked panel resumes an already-truncated branched session file (US-013c).
     let rewindableIds: string[] | null;
     try {
-      rewindableIds = await loadPiSessionHistory(cwd, sessionId, (m) => this.postMessage(host, m), ctrl.signal, this.modelReasons?.(), session.fileCheckpoints, () => host.drained?.() ?? Promise.resolve());
+      rewindableIds = await loadPiSessionHistory(cwd, sessionId, (m) => this.postMessage(host, m), ctrl.signal, this.modelReasons?.(), session.fileCheckpoints, () => host.drained?.() ?? Promise.resolve(), session.notices());
     } finally {
       finish();
     }
@@ -126,7 +131,7 @@ export class HistoryManager {
 
   /** A mirrored session file's replay for a read-only transcript view; resolves whether the file was read. */
   replayTranscript(filePath: string, sessionId: string, post: (message: ExtensionToWebviewMessage) => void, signal: AbortSignal): Promise<boolean> {
-    return replaySessionFileReadOnly(filePath, sessionId, post, signal, this.modelReasons?.());
+    return replaySessionFileReadOnly(filePath, sessionId, post, signal, this.modelReasons?.(), this.windowNotices?.());
   }
 
   async extractRewindHistory(cwd: string, sessionId: string, checkpointsOff: CheckpointsOffReason | undefined, checkpointFolder: string, stop: AbortSignal): Promise<{ items: RewindHistoryItem[]; restorePoints: RestorePoint[] }> {

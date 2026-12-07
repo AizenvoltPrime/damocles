@@ -235,6 +235,7 @@ describe('a daemon\'s core bills each Claude request as the client it runs for c
       openaiAuthStatus: runtime.getOpenAIAuthStatus(),
       preferApiKey: false,
       flatFeeKeyProviders: runtime.flatFeeKeyProviders(),
+      tokenBilledProviders: runtime.tokenBilledProviders(),
       allowanceUnavailable: status.allowanceUnavailable === true,
     });
 

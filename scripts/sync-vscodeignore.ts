@@ -202,8 +202,8 @@ function isUnwalkedPeer(json: PackageJson, dep: string): boolean {
 /**
  * Packages this project declares only in `devDependencies` that a shipped runtime package also requires,
  * with a top-level copy satisfying both ranges. Each was checked against the requiring package's declared
- * range: `@earendil-works/pi-coding-agent` requires `diff@8.0.4`, `@google/genai` requires `ws@^8.18.0` and
- * `openai` declares it as an optional peer `^8.21.0`, `@earendil-works/pi-mcp` requires `cross-spawn@7.0.6`,
+ * range: `@earendil-works/pi-coding-agent` requires `diff@8.0.4`, `@google/genai` requires `ws@^8.21.0` and
+ * `openai` declares it as an optional peer `^8.21.0`, `@earendil-works/pi-mcp` requires `cross-spawn@7.1.2`,
  * `protobufjs` requires `@types/node@>=13.7.0`, `@earendil-works/pi-coding-agent` requires `yaml@2.9.0`. They
  * ship because the runtime loads them, not because the build tooling does.
  */

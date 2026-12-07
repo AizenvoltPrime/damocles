@@ -160,7 +160,7 @@ const H = vi.hoisted(() => {
 
   function makeServices() {
     // pi's settings manager has a field asymmetry this fake reproduces on purpose: `applyOverrides`
-    // writes the effective `settings` object (dist/core/settings-manager.js:390 in pi 1.5.2) while
+    // writes the effective `settings` object (dist/core/settings-manager.js:403 in pi 1.8.0) while
     // `setCacheWarmingMode`/`getCacheWarmingMode` write and read `globalSettings` (:725-733). A mode
     // routed through `applyOverrides` is therefore invisible to the getter pi's CacheWarmer calls.
     const globalSettings: { cacheWarming?: string; compaction?: { enabled?: boolean } } = {};
@@ -259,7 +259,7 @@ const H = vi.hoisted(() => {
       captured.customTools = opts.customTools ?? [];
       const session = makeSession();
       // As pi's createAgentSession: given no model, it seats the session on one it picks itself, here the first of its
-      // available snapshot (findInitialModel, model-resolver.js:419-432 in pi-coding-agent 1.5.2).
+      // available snapshot (findInitialModel, model-resolver.js:411-424 in pi-coding-agent 1.8.0).
       session.model = opts.model ?? services.modelRuntime.getAvailableSnapshot()[0];
       return { session };
     }),
@@ -268,7 +268,7 @@ const H = vi.hoisted(() => {
       let before: (() => void) | undefined;
       let rebind: ((s: unknown) => Promise<void>) | undefined;
       let disposed = false;
-      // pi emits `session_shutdown` to the session it replaces or holds, then disposes it after the invalidate hook (agent-session-runtime.js:102-113, :309-318 in pi-coding-agent 1.5.2).
+      // pi emits `session_shutdown` to the session it replaces or holds, then disposes it after the invalidate hook (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.8.0).
       const invalidate = (): void => {
         captured.shutdowns.push(current);
         before?.();
@@ -1006,8 +1006,8 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
     it('refuses a built-in provider\'s model a host package re-registers, though the device holds its key', async () => {
       const { panel, messages, piPrompt } = await hostPanel(
         { providers: { openai: { type: 'api_key', hasKey: true, keySaved: true, flatFee: false } } },
-        { provider: 'openai', id: 'gpt-6-astra', api: 'openai-responses' },
-        'gpt-6-astra',
+        { provider: 'openai', id: 'gpt-6.2-astra', api: 'openai-responses' },
+        'gpt-6.2-astra',
       );
 
       expect(await panel.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
@@ -1021,10 +1021,10 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
 
     // a host takes no sign-in, so an OpenAI sign-in could not make the pick run
     it('refuses a pick of a re-registered built-in provider\'s model with the host-credential reason, never a sign-in', async () => {
-      const { panel, messages } = await hostPanel({ providers: {} }, { provider: 'openai', id: 'gpt-6-astra', api: 'openai-responses' }, 'claude-opus-5-5');
+      const { panel, messages } = await hostPanel({ providers: {} }, { provider: 'openai', id: 'gpt-6.2-astra', api: 'openai-responses' }, 'claude-opus-5-5');
       const before = testPlatform.notifications.calls.length;
 
-      await panel.setModel('gpt-6-astra');
+      await panel.setModel('gpt-6.2-astra');
 
       expect(messages.filter((m) => m.type === 'openaiAuthRequired')).toEqual([]);
       expect(testPlatform.notifications.calls.slice(before).map((call) => call.text)).toEqual([hostOnly('OpenAI')]);
@@ -1304,7 +1304,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     seedMcpNames(['mcp__ctx7__query_docs']);
     const live = H.getLastSession()!;
     const sm = H.getServices().settingsManager;
-    // pi's global layer, which its session reload replaces from the file (agent-session.js:3109); here a file
+    // pi's global layer, which its session reload replaces from the file (agent-session.js:3153); here a file
     // pi could not load at bind, so the values lived only in memory, then fixed with neither key in it.
     let global: { compaction?: { enabled?: boolean }; cacheWarming?: string } = { compaction: { enabled: false }, cacheWarming: 'idle' };
     sm.getGlobalSettings.mockImplementation(() => structuredClone(global));
@@ -1865,7 +1865,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
       (live.clearQueue as ReturnType<typeof vi.fn>).mockImplementation(() => ({ steering: [], followUp: followUps.splice(0) }));
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
-      // Runs pi opened. With patches/README.md's 002, a throw from `preflightResult('started')` refuses the run and rejects `prompt()`.
+      // Runs pi opened. With patches/README.md's prestart-throw, a throw from `preflightResult('started')` refuses the run and rejects `prompt()`.
       const runs: string[] = [];
       (live.prompt as ReturnType<typeof vi.fn>).mockImplementationOnce(async (text: string, opts: { preflightResult: (d: string) => void }) => {
         await held;
@@ -2519,7 +2519,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     (live.prompt as ReturnType<typeof vi.fn>).mockImplementation(async (_text: string, opts: unknown) => {
       // pi's input handlers hold the prompt, with no run yet, when the Stop lands.
       session.cancel();
-      // With patches/README.md's 002, a throw from `started` refuses the run and rejects `prompt()` with it.
+      // With patches/README.md's prestart-throw, a throw from `started` refuses the run and rejects `prompt()` with it.
       piRuns(opts, getBranch, [{ type: 'message', id: 'u-new', message: { role: 'user', content: [{ type: 'text', text: 'blocks then what failed?' }] } }]);
       runs += 1;
     });
@@ -3088,7 +3088,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
       await session.initializeEarly();
       const live = H.getLastSession()!;
       let start: (() => void) | undefined;
-      // A throw from `started` refuses the run and rejects `prompt()` with it (patches/README.md, 002).
+      // A throw from `started` refuses the run and rejects `prompt()` with it (patches/README.md, prestart-throw).
       (live.prompt as ReturnType<typeof vi.fn>).mockImplementation((_text: string, options: { preflightResult?: (d: string) => void }) =>
         new Promise<void>((resolve, reject) => {
           start = () => {
@@ -4776,11 +4776,11 @@ describe('PiSession — subagent model resolution', () => {
   const model = (provider: string, id: string) => ({ id, name: id, api: 'anthropic-messages', provider, contextWindow: 1_000_000 });
 
   it('runs Explore Default from an OpenAI chat on GPT-6 Luna at medium', async () => {
-    await withModels([model('openai', 'gpt-6.1-sol'), model('openai', 'gpt-6-luna')], async () => {
+    await withModels([model('openai', 'gpt-6.2-sol'), model('openai', 'gpt-6-luna')], async () => {
       const session = new PiSession(makeOptions([]));
       await session.initializeEarly();
       vi.spyOn(PiRuntime.get('/fake/agent'), 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: false });
-      await session.setModel('gpt-6.1-sol');
+      await session.setModel('gpt-6.2-sol');
       const res = resolve(session, { name: 'Explore', description: 'd' });
       expect(res.model).toMatchObject({ id: 'gpt-6-luna', provider: 'openai' });
       expect(res.thinkingLevel).toBe('medium');
@@ -4915,14 +4915,14 @@ describe('PiSession — subagent model resolution', () => {
   });
 
   describe('on GitHub Copilot, whose sign-in lists the plan', () => {
-    const copilotModels = [model('github-copilot', 'gpt-6.1-sol'), model('github-copilot', 'gpt-6-luna'), model('github-copilot', 'claude-haiku-5.5'), model('github-copilot', 'claude-opus-5.5'), model('github-copilot', 'gpt-5-mini'), model('anthropic', 'claude-haiku-5-5')];
+    const copilotModels = [model('github-copilot', 'gpt-6.2-sol'), model('github-copilot', 'gpt-6-luna'), model('github-copilot', 'claude-haiku-5.5'), model('github-copilot', 'claude-opus-5.5'), model('github-copilot', 'gpt-5-mini'), model('anthropic', 'claude-haiku-5-5')];
     async function onCopilot(plan: readonly string[], fn: (session: PiSession) => void | Promise<void>): Promise<void> {
       await withModels(copilotModels, async () => {
         const session = new PiSession(makeOptions([]));
         await session.initializeEarly();
         vi.spyOn(PiRuntime.get('/fake/agent'), 'planModelIds').mockImplementation((provider) => (provider === 'github-copilot' ? new Set(plan) : undefined));
-        await session.setModel('github-copilot/gpt-6.1-sol');
-        expect(session.currentModel).toBe('github-copilot/gpt-6.1-sol');
+        await session.setModel('github-copilot/gpt-6.2-sol');
+        expect(session.currentModel).toBe('github-copilot/gpt-6.2-sol');
         try {
           await fn(session);
         } finally {
@@ -4933,21 +4933,21 @@ describe('PiSession — subagent model resolution', () => {
 
     // The spend stays on the user's Copilot plan; Anthropic is signed in too and its Haiku is never picked.
     it("runs Explore Default from a Copilot GPT chat on Copilot's Haiku 5.5 when the plan includes it", async () => {
-      await onCopilot(['gpt-6.1-sol', 'claude-haiku-5.5'], (session) => {
+      await onCopilot(['gpt-6.2-sol', 'claude-haiku-5.5'], (session) => {
         expect(resolve(session, { name: 'Explore', description: 'd' })).toMatchObject({ model: { provider: 'github-copilot', id: 'claude-haiku-5.5' }, thinkingLevel: 'medium' });
       });
     });
 
     it("runs Explore Default on the chat's own model when the plan does not include Copilot's Haiku 5.5", async () => {
-      await onCopilot(['gpt-6.1-sol'], (session) => {
-        expect(resolve(session, { name: 'Explore', description: 'd' }).model).toMatchObject({ provider: 'github-copilot', id: 'gpt-6.1-sol' });
+      await onCopilot(['gpt-6.2-sol'], (session) => {
+        expect(resolve(session, { name: 'Explore', description: 'd' }).model).toMatchObject({ provider: 'github-copilot', id: 'gpt-6.2-sol' });
       });
     });
 
     it('fails an Explore spawn on a picked model outside the plan, naming the provider and the model by its label', async () => {
       await testPlatform.settings.update('damocles.explore.model', 'github-copilot/claude-opus-5.5', 'user');
       try {
-        await onCopilot(['gpt-6.1-sol'], (session) => {
+        await onCopilot(['gpt-6.2-sol'], (session) => {
           expect(resolve(session, { name: 'Explore', description: 'd' })).toEqual({ error: 'Explore cannot run: your GitHub Copilot plan does not include Opus 5.5 (GitHub Copilot), the model `damocles.explore.model` names. Choose another Explore model in Settings.' });
         });
       } finally {
@@ -4956,7 +4956,7 @@ describe('PiSession — subagent model resolution', () => {
     });
 
     it('fails a template pinned outside the plan, by its catalog value or by a direct provider/id pin', async () => {
-      await onCopilot(['gpt-6.1-sol'], (session) => {
+      await onCopilot(['gpt-6.2-sol'], (session) => {
         expect(resolve(session, { name: 'Game Designer', description: 'd', model: 'github-copilot/claude-opus-5.5', filePath: '/agents/gd.md' })).toEqual({
           error: 'Agent "Game Designer" cannot run: your GitHub Copilot plan does not include Opus 5.5 (GitHub Copilot), the model its `model:` field names. Change that field in /agents/gd.md.',
         });
@@ -4968,10 +4968,10 @@ describe('PiSession — subagent model resolution', () => {
 
     // The plan can shrink after the chat adopted its model; an inheriting agent is refused before pi calls the API.
     it("refuses an agent that inherits a chat model the plan no longer includes", async () => {
-      await onCopilot(['gpt-6.1-sol'], (session) => {
+      await onCopilot(['gpt-6.2-sol'], (session) => {
         vi.spyOn(PiRuntime.get('/fake/agent'), 'planModelIds').mockImplementation((provider) => (provider === 'github-copilot' ? new Set(['gpt-6-luna']) : undefined));
         expect(resolve(session, { name: 'Game Designer', description: 'd' })).toEqual({
-          error: 'Agent "Game Designer" cannot run: your GitHub Copilot plan does not include GPT-6.1 Sol (GitHub Copilot), this chat\'s model. Pick another model for the chat.',
+          error: 'Agent "Game Designer" cannot run: your GitHub Copilot plan does not include GPT-6.2 Sol (GitHub Copilot), this chat\'s model. Pick another model for the chat.',
         });
       });
     });
@@ -6482,7 +6482,7 @@ describe('PiSession — ToolSearch activation survives every recompute (Slice 2)
       browserOn = false;
       const after = new PiSession(makeOptions([]));
       await after.initializeEarly();
-      // pi drops the restored names that did not register once it opens the run (agent-session.js:1505-1511).
+      // pi drops the restored names that did not register once it opens the run (agent-session.js:1527-1533).
       H.getLastSession()!.prompt.mockImplementationOnce((async (_text: string, opts?: { preflightResult?: (d: string) => void }) => opts?.preflightResult?.('started')) as never);
       await after.sendMessage('go', undefined, 'c1', { content: 'go' });
       browserOn = true;
@@ -8122,6 +8122,86 @@ describe('PiSession — the on-disk invariant, against a REAL pi SessionManager'
     await session.dispose();
   });
 
+  // pi ends a call an abort skipped with no `durationMs`; the folder's extension hands it to the panel at that end.
+  it('records a call pi ended unexecuted under an aborted run, unless the Stop record names it, so a reload shows it stopped', async () => {
+    const { file } = await seededManager();
+    const live = realPi.SessionManager.open(file, dir);
+    live.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'read', arguments: { path: 'a.md' } }, { type: 'toolCall', id: 'tc-2', name: 'read', arguments: { path: 'b.md' } }], stopReason: 'toolUse', timestamp: 0 } as never);
+    H.setSessionManagerFactory(() => live);
+    H.setSessionSetup((s) => { (s as unknown as { sessionId: string }).sessionId = live.getSessionId(); });
+    try {
+      const session = new PiSession(makeOptions([]));
+      await session.initializeEarly();
+      const gate = (session as unknown as { registeredGate: PanelGateContext | null }).registeredGate!;
+      gate.recordAbortSettledCall!('tc-2');
+      live.appendMessage({ role: 'toolResult', toolCallId: 'tc-1', toolName: 'read', content: [{ type: 'text', text: 'a' }], isError: false, durationMs: 3, timestamp: 0 } as never);
+      live.appendMessage({ role: 'toolResult', toolCallId: 'tc-2', toolName: 'read', content: [{ type: 'text', text: 'Operation aborted' }], isError: true, timestamp: 0 } as never);
+
+      const { messages } = reconstructMessages(realPi.SessionManager.open(file, dir).getBranch());
+      const tools = messages.flatMap((m) => (m.kind === 'assistant' ? m.tools : []));
+      expect(tools.find((t) => t.id === 'tc-2')).toMatchObject({ abandoned: 'stopped' });
+      expect(tools.find((t) => t.id === 'tc-1')).toMatchObject({ result: 'a' });
+
+      // A call in flight at a Stop is named by the Stop's own record once the run settles.
+      H.fireEvent({ type: 'tool_execution_start', toolCallId: 'tc-3', toolName: 'read', args: { path: 'c.md' } });
+      (session as unknown as { stopTurn: () => unknown }).stopTurn();
+      const before = fsSync.readFileSync(file, 'utf8');
+      gate.recordAbortSettledCall!('tc-3');
+      expect(fsSync.readFileSync(file, 'utf8')).toBe(before);
+      await session.dispose();
+    } finally {
+      H.setSessionSetup(null);
+    }
+  });
+
+  // pi's extension runner drops a handler's throw when no error listener is bound, so the panel logs its own failure.
+  it('logs a failed write of an unexecuted call\'s record instead of throwing into pi\'s extension dispatch', async () => {
+    const { file } = await seededManager();
+    const live = realPi.SessionManager.open(file, dir);
+    H.setSessionManagerFactory(() => live);
+    H.setSessionSetup((s) => { (s as unknown as { sessionId: string }).sessionId = live.getSessionId(); });
+    const lines: string[] = [];
+    installLogSink({ appendLine: (line: string) => void lines.push(line), show: () => {}, dispose: () => {} });
+    try {
+      const session = new PiSession(makeOptions([]));
+      await session.initializeEarly();
+      const gate = (session as unknown as { registeredGate: PanelGateContext | null }).registeredGate!;
+      vi.spyOn(live, 'appendCustomEntry').mockImplementation(() => { throw new Error('EPERM: operation not permitted'); });
+
+      expect(() => gate.recordAbortSettledCall!('tc-2')).not.toThrow();
+      expect(lines.some((line) => line.includes('recording an abort-settled call failed') && line.includes('EPERM'))).toBe(true);
+      await session.dispose();
+    } finally {
+      installLogSink({ appendLine: () => undefined, show: () => undefined, dispose: () => undefined });
+      H.setSessionSetup(null);
+    }
+  });
+
+  it('an unexecuted end after the chat was deleted mid-batch records nothing, so the file stays gone', async () => {
+    const { file } = await seededManager();
+    const live = realPi.SessionManager.open(file, dir);
+    H.setSessionManagerFactory(() => live);
+    // Only the stored session has its id; the fresh one the detach installs gets its own, as pi's newSession does.
+    let made = 0;
+    H.setSessionSetup((s) => { if (made++ === 0) (s as unknown as { sessionId: string }).sessionId = live.getSessionId(); });
+    try {
+      const session = new PiSession(makeOptions([]));
+      await session.initializeEarly();
+      const record = (session as unknown as { persistAbortSettledCall: (sessionId: string, toolCallId: string) => void }).persistAbortSettledCall.bind(session);
+      H.fireEvent({ type: 'tool_execution_start', toolCallId: 'tc-1', toolName: 'read', args: { path: 'README.md' } });
+
+      await session.detachFromDeletedSession();
+      fsSync.rmSync(file);
+      record(live.getSessionId(), 'tc-2');
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(fsSync.existsSync(file)).toBe(false);
+      await session.dispose();
+    } finally {
+      H.setSessionSetup(null);
+    }
+  });
+
   it('a lost session lease stops the manager writing at once, then detaches and tells the user', async () => {
     const { file } = await seededManager();
     const live = realPi.SessionManager.open(file, dir);
@@ -8339,7 +8419,7 @@ describe('PiSession — the on-disk invariant, against a REAL pi SessionManager'
       const block = formatMcpResourceAttachmentBlock(logo, { images: { first: 2, count: 1 } });
 
       /**
-       * pi 1.5.2's `_startRun` (agent-session.js:1567-1573): the prompt's images through pi's own `_normalizePromptImages`
+       * pi 1.8.0's `_startRun` (agent-session.js:1589-1595): the prompt's images through pi's own `_normalizePromptImages`
        * (:1667-1684), which drops an image `processImage` refuses and appends its hint to the text, then the stored message.
        */
       function piStartsRun(live: realPi.SessionManager) {
@@ -10790,6 +10870,49 @@ describe('PiSession graceful budget stop (US-008)', () => {
     await session.dispose();
   });
 
+  // A GitHub Copilot account billed by tokens is capped, so a send after a sign-in change waits for GitHub's answer.
+  it('waits for the billing answer of a changed sign-in before the budget check, which then applies it', async () => {
+    const messages: ExtensionToWebviewMessage[] = [];
+    const session = new PiSession(makeOptions(messages));
+    await session.initializeEarly();
+    const live = H.getLastSession()!;
+    let tokenBilled = false;
+    const internals = session as unknown as { budgetLimitForEnforcement: () => number | null; cumulativeCostUsd: () => number };
+    vi.spyOn(internals, 'budgetLimitForEnforcement').mockImplementation(() => (tokenBilled ? 1 : null));
+    vi.spyOn(internals, 'cumulativeCostUsd').mockReturnValue(2);
+    let answer!: () => void;
+    vi.spyOn(PiRuntime.get('/fake/agent'), 'tokenBillingReady').mockReturnValue(new Promise<void>((resolve) => {
+      answer = () => {
+        tokenBilled = true;
+        resolve();
+      };
+    }));
+
+    const sending = session.sendMessage('again', undefined, 'c1', { content: 'again' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(messages.some((m) => m.type === 'budgetExceeded')).toBe(false);
+    answer();
+    await sending;
+
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(messages.find((m) => m.type === 'budgetExceeded')).toMatchObject({ finalSpend: 2, limit: 1 });
+    await session.dispose();
+  });
+
+  it('sends at once on a known billing answer', async () => {
+    const session = new PiSession(makeOptions([]));
+    await session.initializeEarly();
+    const live = H.getLastSession()!;
+    const ready = vi.spyOn(PiRuntime.get('/fake/agent'), 'tokenBillingReady').mockReturnValue(undefined);
+
+    await session.sendMessage('again', undefined, 'c1', { content: 'again' });
+
+    expect(ready).toHaveBeenCalled();
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    await session.dispose();
+  });
+
   it('admits a fork whose parent spent past the limit, because the gate counts only its own spend', async () => {
     const session = new PiSession(makeOptions([]));
     await session.initializeEarly();
@@ -11438,6 +11561,7 @@ describe('PiSession account state publication', () => {
       openaiAuthStatus: runtime.getOpenAIAuthStatus(),
       preferApiKey,
       flatFeeKeyProviders: runtime.flatFeeKeyProviders(),
+      tokenBilledProviders: runtime.tokenBilledProviders(),
     });
   }
 
@@ -11446,8 +11570,8 @@ describe('PiSession account state publication', () => {
     const registry = H.getServices().modelRuntime;
     const anthropicOnly = registry.getModel;
     registry.getModel = (provider: string, id: string) =>
-      (provider === 'openai' || (codex && provider === 'openai-codex')) && id === 'gpt-6.1-sol'
-        ? { id, name: 'GPT-6.1 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 }
+      (provider === 'openai' || (codex && provider === 'openai-codex')) && id === 'gpt-6.2-sol'
+        ? { id, name: 'GPT-6.2 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 }
         : anthropicOnly(provider, id);
   }
 
@@ -11493,10 +11617,10 @@ describe('PiSession account state publication', () => {
     vi.spyOn(runtime, 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: false });
     registerOpenAIModel();
 
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
 
     // The panel model was a subscription-billed Claude one; the switch target is metered by the key.
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: true });
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: true });
     await session.dispose();
   });
 
@@ -11506,7 +11630,7 @@ describe('PiSession account state publication', () => {
     await session.initializeEarly();
     const before = messages.filter((m) => m.type === 'accountInfo').length;
 
-    await session.setModel('gpt-6.1-sol'); // no OpenAI credential and no registry entry
+    await session.setModel('gpt-6.2-sol'); // no OpenAI credential and no registry entry
 
     expect(session.currentModel).toBe('claude-opus-5-5');
     expect(messages.filter((m) => m.type === 'accountInfo')).toHaveLength(before);
@@ -11565,6 +11689,33 @@ describe('PiSession account state publication', () => {
     await session.dispose();
   });
 
+  // GitHub bills some Copilot accounts by tokens: a charge the budget counts, which the cost label still calls an estimate.
+  it('bills a GitHub Copilot chat by whether GitHub bills the account by tokens, in the account state and the budget alike', async () => {
+    const messages: ExtensionToWebviewMessage[] = [];
+    const session = new PiSession(makeOptions(messages));
+    await session.initializeEarly();
+    const runtime = PiRuntime.get('/fake/agent');
+    const registry = H.getServices().modelRuntime;
+    const anthropicOnly = registry.getModel;
+    registry.getModel = (provider: string, id: string) =>
+      provider === 'github-copilot' && id === 'claude-sonnet-5.5'
+        ? { id, name: id, api: 'anthropic-messages', provider, contextWindow: 200_000 }
+        : anthropicOnly(provider, id);
+    vi.spyOn(testPlatform.settings, 'get').mockImplementation(settingsReader((key: string) => (key === 'damocles.maxBudgetUsd' ? 5 : undefined)));
+    const tokenBilled = vi.spyOn(runtime, 'tokenBilledProviders').mockReturnValue(new Set());
+    await session.setModel('github-copilot/claude-sonnet-5.5');
+    const budget = () => (session as unknown as { budgetLimitForEnforcement: () => number | null }).budgetLimitForEnforcement();
+
+    expect(published(messages)).toEqual({ model: 'github-copilot/claude-sonnet-5.5', dollarBilled: false });
+    expect(budget()).toBeNull();
+
+    tokenBilled.mockReturnValue(new Set(['github-copilot']));
+    session.publishAccountInfo();
+    expect(published(messages)).toEqual({ model: 'github-copilot/claude-sonnet-5.5', dollarBilled: true, estimatedCharge: true });
+    expect(budget()).toBe(5);
+    await session.dispose();
+  });
+
   it('republishes a prefer-API-key change with the new token source', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     let preferApiKey = false;
@@ -11573,13 +11724,13 @@ describe('PiSession account state publication', () => {
     const runtime = PiRuntime.get('/fake/agent');
     vi.spyOn(runtime, 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: true });
     registerOpenAIModel(true);
-    await session.setModel('gpt-6.1-sol');
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: false });
+    await session.setModel('gpt-6.2-sol');
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: false });
 
     preferApiKey = true;
     session.publishAccountInfo();
 
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: true });
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: true });
     await session.dispose();
   });
 
@@ -11591,15 +11742,15 @@ describe('PiSession account state publication', () => {
     await session.initializeEarly();
     vi.spyOn(PiRuntime.get('/fake/agent'), 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: true });
     registerOpenAIModel(true);
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
     const live = H.getLastSession()!;
-    expect(live.model).toMatchObject({ provider: 'openai-codex', id: 'gpt-6.1-sol' });
+    expect(live.model).toMatchObject({ provider: 'openai-codex', id: 'gpt-6.2-sol' });
     live.setModel.mockClear();
 
     preferApiKey = true;
     await session.sendMessage('go', undefined, 'c1', { content: 'go' });
 
-    expect(live.setModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: 'openai', id: 'gpt-6.1-sol' }));
+    expect(live.setModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: 'openai', id: 'gpt-6.2-sol' }));
     expect(live.prompt).toHaveBeenCalledOnce();
     expect(messages.some((m) => m.type === 'promptReturned')).toBe(false);
     await session.dispose();
@@ -11613,13 +11764,13 @@ describe('PiSession account state publication', () => {
     vi.spyOn(runtime, 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: true });
     registerOpenAIModel();
 
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
 
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: true });
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: true });
     await session.dispose();
   });
 
-  it('resolves GPT-6.1 Sol to openai under ChatGPT as a subscription, and the prefer toggle flips billing with no login', async () => {
+  it('resolves GPT-6.2 Sol to openai under ChatGPT as a subscription, and the prefer toggle flips billing with no login', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     let preferApiKey = false;
     const session = new PiSession(makeOptions(messages, { getPreferOpenAIApiKey: () => preferApiKey }));
@@ -11628,17 +11779,17 @@ describe('PiSession account state publication', () => {
     vi.spyOn(runtime, 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: true, codex: false });
     const signIn = vi.spyOn(runtime, 'signInChatGPT');
     registerOpenAIModel();
-    await session.setModel('gpt-6.1-sol');
-    expect(session.currentModel).toBe('gpt-6.1-sol');
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: false });
+    await session.setModel('gpt-6.2-sol');
+    expect(session.currentModel).toBe('gpt-6.2-sol');
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: false });
 
     preferApiKey = true;
     session.publishAccountInfo();
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: true });
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: true });
 
     preferApiKey = false;
     session.publishAccountInfo();
-    expect(published(messages)).toEqual({ model: 'gpt-6.1-sol', dollarBilled: false });
+    expect(published(messages)).toEqual({ model: 'gpt-6.2-sol', dollarBilled: false });
     expect(signIn).not.toHaveBeenCalled();
     await session.dispose();
   });
@@ -11656,7 +11807,7 @@ describe('PiSession account state publication', () => {
 
     vi.spyOn(runtime, 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: false });
     registerOpenAIModel();
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
     expect(published(messages)).toEqual(expectedFor(session));
     await session.dispose();
   });
@@ -11808,7 +11959,7 @@ describe('the chat model is what pi adopted, published after every switch attemp
     const { session, reported, piSetModel } = await started(messages);
     reported.length = 0;
 
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
 
     expect(piSetModel).not.toHaveBeenCalled();
     expect(session.currentModel).toBe('claude-opus-5-5');
@@ -11827,12 +11978,12 @@ describe('the chat model is what pi adopted, published after every switch attemp
     vi.spyOn(PiRuntime.get(), 'planModelIds').mockImplementation((provider) => (provider === 'github-copilot' ? new Set(['gpt-6-luna']) : undefined));
     reported.length = 0;
 
-    await session.setModel('github-copilot/gpt-6.1-sol');
+    await session.setModel('github-copilot/gpt-6.2-sol');
 
     expect(piSetModel).not.toHaveBeenCalled();
     expect(session.currentModel).toBe('claude-opus-5-5');
     expect(reported).toEqual(['claude-opus-5-5']);
-    expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Your GitHub Copilot plan does not include GPT-6.1 Sol (GitHub Copilot)' }));
+    expect(testPlatform.notifications.calls).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Your GitHub Copilot plan does not include GPT-6.2 Sol (GitHub Copilot)' }));
 
     await session.setModel('github-copilot/gpt-6-luna');
     expect(session.currentModel).toBe('github-copilot/gpt-6-luna');
@@ -11849,7 +12000,7 @@ describe('the chat model is what pi adopted, published after every switch attemp
 
     const models = messages.filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'availableModels' }> => m.type === 'availableModels').at(-1)!.models;
     expect(models.filter((m) => m.unavailable).map((m) => m.value)).toEqual(DEFAULT_MODELS.filter((m) => m.piProvider === 'github-copilot' && m.piModelId !== 'gpt-6-luna').map((m) => m.value));
-    expect(models.find((m) => m.value === 'github-copilot/gpt-6.1-sol')?.unavailable).toEqual({ reason: 'not-in-plan', provider: 'github-copilot' });
+    expect(models.find((m) => m.value === 'github-copilot/gpt-6.2-sol')?.unavailable).toEqual({ reason: 'not-in-plan', provider: 'github-copilot' });
     await session.dispose();
   });
 
@@ -11861,7 +12012,7 @@ describe('the chat model is what pi adopted, published after every switch attemp
     const opus = H.getServices().modelRuntime.getModel;
     const copilot = (id: string) => ({ id, name: id, api: 'openai-responses', provider: 'github-copilot', contextWindow: 1_000_000 });
     H.getServices().modelRuntime.getModel = (provider: string, id: string) => (provider === 'github-copilot' ? copilot(id) : opus(provider, id)) as never;
-    H.getServices().modelRuntime.getAvailableSnapshot = () => [copilot('gpt-6.1-sol')] as never;
+    H.getServices().modelRuntime.getAvailableSnapshot = () => [copilot('gpt-6.2-sol')] as never;
     (H.getServices().modelRuntime as { hasConfiguredAuth: (provider: string) => boolean }).hasConfiguredAuth = (provider) => provider === 'github-copilot';
   }
 
@@ -12338,14 +12489,14 @@ describe('the chat model is what pi adopted, published after every switch attemp
   it('refuses a send on a chat model the plan no longer includes, naming the plan', async () => {
     copilotOnly();
     const messages: ExtensionToWebviewMessage[] = [];
-    const { session } = await started(messages, { model: 'github-copilot/gpt-6.1-sol' });
+    const { session } = await started(messages, { model: 'github-copilot/gpt-6.2-sol' });
     const live = H.getLastSession()!;
     vi.spyOn(PiRuntime.get(), 'planModelIds').mockImplementation((provider) => (provider === 'github-copilot' ? new Set(['gpt-6-luna']) : undefined));
 
     expect(await session.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
     expect(live.prompt).not.toHaveBeenCalled();
     expect(returnedPrompts(messages)).toEqual([
-      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Your {0} plan does not include {1}', args: ['GitHub Copilot', 'GPT-6.1 Sol (GitHub Copilot)'] }, correlationId: 'c1' },
+      { type: 'promptReturned', content: [{ type: 'text', text: 'go' }], reason: 'modelUnavailable', detail: { message: 'Your {0} plan does not include {1}', args: ['GitHub Copilot', 'GPT-6.2 Sol (GitHub Copilot)'] }, correlationId: 'c1' },
       { type: 'openSettingsPanel', section: 'chat' },
     ]);
     await session.dispose();
@@ -12749,17 +12900,17 @@ describe('the chat model is what pi adopted, published after every switch attemp
   it('switches to a model whose sign-in the first attempt asked for, once signed in', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     const { session, reported } = await started(messages);
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
     expect(messages.some((m) => m.type === 'openaiAuthRequired')).toBe(true);
 
     vi.spyOn(PiRuntime.get('/fake/agent'), 'getOpenAIAuthStatus').mockReturnValue({ apiKey: true, chatgpt: false, codex: false });
     const anthropic = H.getServices().modelRuntime.getModel;
     H.getServices().modelRuntime.getModel = (provider: string, id: string) =>
-      (provider === 'openai' && id === 'gpt-6.1-sol' ? { id, name: 'GPT-6.1 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 } : anthropic(provider, id)) as never;
-    await session.setModel('gpt-6.1-sol');
+      (provider === 'openai' && id === 'gpt-6.2-sol' ? { id, name: 'GPT-6.2 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 } : anthropic(provider, id)) as never;
+    await session.setModel('gpt-6.2-sol');
 
-    expect(session.currentModel).toBe('gpt-6.1-sol');
-    expect(reported.at(-1)).toBe('gpt-6.1-sol');
+    expect(session.currentModel).toBe('gpt-6.2-sol');
+    expect(reported.at(-1)).toBe('gpt-6.2-sol');
     await session.dispose();
   });
 
@@ -12869,7 +13020,7 @@ describe('a model pick that asked for OpenAI sign-in', () => {
     await session.initializeEarly();
     const live = H.getLastSession()! as unknown as { model?: { provider: string; id: string }; setModel: ReturnType<typeof vi.fn> };
     live.model = OPUS;
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
     expect(messages.filter((m) => m.type === 'openaiAuthRequired')).toHaveLength(1);
     return { session, live };
   }
@@ -12891,20 +13042,20 @@ describe('a model pick that asked for OpenAI sign-in', () => {
     host.setActing('client-a');
     host.setActor('client-b');
 
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
 
     const asked = (shown: ExtensionToWebviewMessage[]) => shown.filter((m) => m.type === 'openaiAuthRequired');
-    expect([asked(toView.get('view-a')!), asked(toView.get('view-b')!), asked(messages)]).toEqual([[], [{ type: 'openaiAuthRequired', modelValue: 'gpt-6.1-sol' }], []]);
+    expect([asked(toView.get('view-a')!), asked(toView.get('view-b')!), asked(messages)]).toEqual([[], [{ type: 'openaiAuthRequired', modelValue: 'gpt-6.2-sol' }], []]);
     await session.dispose();
   });
 
-  /** What the sign-in leaves behind: an OpenAI credential, under which pi's catalog serves GPT-6.1 Sol. */
+  /** What the sign-in leaves behind: an OpenAI credential, under which pi's catalog serves GPT-6.2 Sol. */
   function signedIn(catalogServesGpt = true): void {
     vi.spyOn(PiRuntime.get('/fake/agent'), 'getOpenAIAuthStatus').mockReturnValue({ apiKey: false, chatgpt: true, codex: false });
     if (!catalogServesGpt) return;
     const anthropic = H.getServices().modelRuntime.getModel;
     H.getServices().modelRuntime.getModel = (provider: string, id: string) =>
-      (provider === 'openai' && id === 'gpt-6.1-sol' ? { id, name: 'GPT-6.1 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 } : anthropic(provider, id)) as never;
+      (provider === 'openai' && id === 'gpt-6.2-sol' ? { id, name: 'GPT-6.2 Sol', api: 'anthropic-messages', provider, contextWindow: 272_000 } : anthropic(provider, id)) as never;
   }
 
   it('is applied once the sign-in it asked for completes', async () => {
@@ -12913,7 +13064,7 @@ describe('a model pick that asked for OpenAI sign-in', () => {
 
     await session.openaiSignInEnded(true);
 
-    expect(session.currentModel).toBe('gpt-6.1-sol');
+    expect(session.currentModel).toBe('gpt-6.2-sol');
     await session.dispose();
   });
 
@@ -12947,7 +13098,7 @@ describe('a model pick that asked for OpenAI sign-in', () => {
     await session.initializeEarly();
     const live = H.getLastSession()! as unknown as { model?: { provider: string; id: string }; setModel: ReturnType<typeof vi.fn> };
     live.model = OPUS;
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
     reported.length = 0;
 
     await session.setModel('claude-opus-5-5');
@@ -12963,7 +13114,7 @@ describe('a model pick that asked for OpenAI sign-in', () => {
   it('is not armed by a refusal that a later pick already superseded', async () => {
     const session = new PiSession(makeOptions([]));
     await session.initializeEarly();
-    const refused = session.setModel('gpt-6.1-sol');
+    const refused = session.setModel('gpt-6.2-sol');
     const later = session.setModel('claude-sonnet-5-5');
     await Promise.all([refused, later]);
     signedIn();
@@ -13003,10 +13154,10 @@ describe('a model pick that asked for OpenAI sign-in', () => {
     signedIn(false);
 
     await session.openaiSignInEnded(true);
-    await session.setModel('gpt-6.1-sol');
+    await session.setModel('gpt-6.2-sol');
 
     expect(messages.filter((m) => m.type === 'openaiAuthRequired')).toHaveLength(1);
-    expect(testPlatform.notifications.calls.filter((call) => call.message.includes('GPT-6.1 Sol'))).toHaveLength(2);
+    expect(testPlatform.notifications.calls.filter((call) => call.message.includes('GPT-6.2 Sol'))).toHaveLength(2);
     expect(live.setModel).not.toHaveBeenCalled();
     expect(session.currentModel).toBe('claude-opus-5-5');
     await session.dispose();
@@ -13114,7 +13265,7 @@ describe('per-model auto-compact budgets reach pi', () => {
   });
 
   it('ignores an override keyed to a model other than the active one', async () => {
-    stubAutoCompact(() => ({ enabled: true, triggerPercent: 80, modelOverrides: { 'gpt-6.1-sol': { triggerPercent: 55 } } }));
+    stubAutoCompact(() => ({ enabled: true, triggerPercent: 80, modelOverrides: { 'gpt-6.2-sol': { triggerPercent: 55 } } }));
     const session = new PiSession(makeOptions([]));
     await session.initializeEarly();
 
@@ -13403,7 +13554,7 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
   type FakeSession = NonNullable<ReturnType<typeof H.getLastSession>>;
 
   /**
-   * pi 1.5.2's `prompt()` for a run it opens (`agent-session.js`), with patches/README.md's 002, which the panel calls once
+   * pi 1.8.0's `prompt()` for a run it opens (`agent-session.js`), with patches/README.md's prestart-throw, which the panel calls once
    * its wait is over: `_startRun` marks the session busy (:1488), then calls `preflightResult('started')`, whose throw
    * refuses the run and rejects `prompt()` with it. An `abort()` while busy marks the abort (:2074-2076) and waits for idle
    * (:2083), which resolves at once on an idle session (:2085-2089); a run that starts after it is aborted at `agent_start`
@@ -13574,7 +13725,7 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
     stubPanelMcp(connectingSource().source);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     live.extensionRunner.getCommand.mockImplementation((name: string) => (name === 'todos' ? { name } : undefined));
-    // pi runs an extension command inside prompt() and reports it handled (agent-session.js:1704-1709).
+    // pi runs an extension command inside prompt() and reports it handled (agent-session.js:1727-1732).
     live.prompt.mockImplementationOnce((async (_text: string, opts?: { preflightResult?: (d: string) => void }) => opts?.preflightResult?.('handled')) as never);
 
     expect(await session.sendMessage('/todos', undefined, 'c0', { content: '/todos' })).toBe('unsent');
@@ -13620,7 +13771,7 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
     const streaming = live as unknown as { isStreaming: boolean };
     let endRun!: () => void;
     const steered: Array<{ text: string; behavior?: string }> = [];
-    // pi 1.5.2: the prompt opens a run, busy from `_startRun` (agent-session.js:1488); a prompt while busy queues (:1749-1761).
+    // pi 1.8.0: the prompt opens a run, busy from `_startRun` (agent-session.js:1510); a prompt while busy queues (:1747-1749, :1806-1816).
     live.prompt.mockImplementation((async (text: string, opts?: { streamingBehavior?: string; preflightResult?: (d: string) => void }) => {
       if (streaming.isStreaming) {
         steered.push({ text, ...(opts?.streamingBehavior ? { behavior: opts.streamingBehavior } : {}) });
@@ -14460,7 +14611,7 @@ describe('a resumed conversation continues on the model and thinking level its f
   });
 
   it("publishes the recorded model with the window pi resolved for it when a started panel switches to the conversation", async () => {
-    const SOL = { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', api: 'anthropic-messages', provider: 'openai', contextWindow: 500_000 };
+    const SOL = { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', api: 'anthropic-messages', provider: 'openai', contextWindow: 500_000 };
     const lookup = H.getServices().modelRuntime.getModel;
     H.getServices().modelRuntime.getModel = (provider: string, id: string) => (provider === SOL.provider && id === SOL.id ? SOL : lookup(provider, id)) as never;
     vi.spyOn(PiRuntime.get('/fake/agent'), 'getOpenAIAuthStatus').mockReturnValue({ apiKey: false, chatgpt: true, codex: false });
@@ -14468,12 +14619,12 @@ describe('a resumed conversation continues on the model and thinking level its f
     const session = new PiSession(makeOptions([], { onModelChange: (model, contextWindow) => published.push([model, contextWindow]) }));
     await session.initializeEarly();
     const manager = H.fakePi.SessionManager.create.mock.results.at(-1)!.value as { getBranch: () => unknown[] };
-    manager.getBranch = () => recorded('openai', 'gpt-6.1-sol', 'high');
+    manager.getBranch = () => recorded('openai', 'gpt-6.2-sol', 'high');
 
     session.setResumeSession('stored');
     await session.whenReplaced();
 
-    expect(published.at(-1)).toEqual(['gpt-6.1-sol', 500_000]);
+    expect(published.at(-1)).toEqual(['gpt-6.2-sol', 500_000]);
     await session.dispose();
   });
 
@@ -14534,7 +14685,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
     const session = new PiSession(makeOptions(messages, { onRecordedSelection: restored, onModelChange: (model, contextWindow) => published.push([model, contextWindow]) }));
     await session.initializeEarly();
     const manager = H.fakePi.SessionManager.create.mock.results.at(-1)!.value as { getBranch: () => unknown[] };
-    // Only the switch opens the stored file; pi's newSession builds on a fresh manager (agent-session-runtime.js:155 in pi-coding-agent 1.5.2).
+    // Only the switch opens the stored file; pi's newSession builds on a fresh manager (agent-session-runtime.js:174 in pi-coding-agent 1.8.0).
     let opened = false;
     manager.getBranch = () => (opened ? [] : ((opened = true), STORED));
     const accountModels = () => messages.filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'accountInfo' }> => m.type === 'accountInfo').map((m) => m.data.model);
@@ -14572,7 +14723,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch pi refuses', async () => {
     const { session, restored, published } = await panelOnOpus();
-    // pi returns a session_before_switch cancel before teardown and createRuntime (agent-session-runtime.js:128-132 in pi-coding-agent 1.5.2).
+    // pi returns a session_before_switch cancel before teardown and createRuntime (agent-session-runtime.js:147-151 in pi-coding-agent 1.8.0).
     (session as unknown as Internals).runtime!.switchSession = async () => ({ cancelled: true });
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14582,7 +14733,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch whose session build throws', async () => {
     const { session, restored, published, accountModels } = await panelOnOpus();
-    // A createRuntime that rejects never reaches apply, so pi is left holding the session its teardown disposed (agent-session-runtime.js:136-137 in pi-coding-agent 1.5.2).
+    // A createRuntime that rejects never reaches apply, so pi is left holding the session its teardown disposed (agent-session-runtime.js:155-156 in pi-coding-agent 1.8.0).
     H.fakePi.createAgentSessionFromServices.mockRejectedValueOnce(new Error('an extension failed to load'));
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14594,7 +14745,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch whose rebind throws after pi installed its session', async () => {
     const { session, restored, published, accountModels } = await panelOnOpus();
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:114-127, :137-145 in pi-coding-agent 1.5.2).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error('the gate registry refused the session'); });
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14841,7 +14992,7 @@ describe('a start or rebind that fails once pi installed its session leaves no r
     seeded.appendMessage({ role: 'user', content: 'hello', timestamp: 1 } as never);
     const file = seeded.getSessionFile()!;
     const target = seeded.getSessionId();
-    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.5.2), one per open of the file.
+    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.8.0), one per open of the file.
     const opened: unknown[] = [];
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => {
       const manager = realPi.SessionManager.open(file, dir);
@@ -14916,7 +15067,7 @@ describe('a start or rebind that fails once pi installed its session leaves no r
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => ({ kind: 'opened', getBranch: () => [] });
     vi.mocked(resolvePiSessionFile).mockResolvedValue('/fake/agent/sessions/cwd/2026-01-01T00-00-00-000Z_stored.jsonl');
     H.setSessionSetup((s) => { (s as unknown as { sessionId: string }).sessionId = 'stored'; });
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:114-127, :137-145 in pi-coding-agent 1.5.2).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error(FAILURE); });
 
     session.setResumeSession('stored');
@@ -15020,7 +15171,7 @@ describe('a chat disposed while its resumed conversation starts takes on none of
     const stored = fsSync.readFileSync(file, 'utf8');
     const opened = realPi.SessionManager.open(file, dir);
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => opened;
-    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.5.2), so the panel's writes reach this file.
+    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.8.0), so the panel's writes reach this file.
     H.setSessionManagerFactory(() => opened);
     vi.mocked(resolvePiSessionFile).mockResolvedValue(file);
 
@@ -15666,7 +15817,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     fsSync.rmSync(dir, { recursive: true, force: true });
   });
 
-  /** A conversation pi stored: pi writes the file once it holds a user or assistant message (session-manager.js:795-811 in pi-coding-agent 1.5.2). */
+  /** A conversation pi stored: pi writes the file once it holds a user or assistant message (session-manager.js:823-844 in pi-coding-agent 1.8.0). */
   function stored(text: string): { id: string; file: string } {
     const sm = realPi.SessionManager.create('/cwd', dir);
     sm.appendMessage({ role: 'user', content: [{ type: 'text', text }], timestamp: 0 } as never);
@@ -15717,10 +15868,10 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
       fake.sessionId = fake.sessionManager.getSessionId();
       let disposed = false;
       fake.dispose.mockImplementation(() => { disposed = true; });
-      // pi emits the prompt's message_end, then appends it to the session's file (agent-session.js:810-826 in pi-coding-agent 1.5.2).
+      // pi emits the prompt's message_end, then appends it to the session's file (agent-session.js:827-843 in pi-coding-agent 1.8.0).
       fake.prompt.mockImplementation(async (text: string, opts?: { preflightResult?: (disposition: string) => void }) => {
         opts?.preflightResult?.('started');
-        // A disposed session is cut off from its agent and listeners, so its run reports and persists nothing (agent-session.js:1082-1083 in pi-coding-agent 1.5.2).
+        // A disposed session is cut off from its agent and listeners, so its run reports and persists nothing (agent-session.js:1099-1100 in pi-coding-agent 1.8.0).
         if (disposed) return;
         const message = { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() };
         H.fireEvent({ type: 'message_end', message });
@@ -15745,7 +15896,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     });
   }
 
-  /** pi's switchSession opens the target before it tears the bound session down, so a file it cannot read rejects with the old session still bound (agent-session-runtime.js:128-136 in pi-coding-agent 1.5.2). */
+  /** pi's switchSession opens the target before it tears the bound session down, so a file it cannot read rejects with the old session still bound (agent-session-runtime.js:147-155 in pi-coding-agent 1.8.0). */
   function switchesAsPi(session: PiSession): void {
     type Switching = { switchSession: (p: string, o?: { cwdOverride?: string }) => Promise<{ cancelled: boolean }> };
     const runtime = (session as unknown as { runtime: Switching }).runtime;
@@ -16083,7 +16234,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
         opensInOrder(b.file);
         filesOnDisk(b);
         if (failure === piThrows) {
-          // pi's createAgentSessionRuntime awaits the factory, so a throw building the session rejects it (agent-session-runtime.js:326-329 in pi-coding-agent 1.5.2).
+          // pi's createAgentSessionRuntime awaits the factory, so a throw building the session rejects it (agent-session-runtime.js:346-349 in pi-coding-agent 1.8.0).
           H.fakePi.createAgentSessionFromServices.mockRejectedValueOnce(new Error(failure.reason));
         }
         const session = recordsStart(reloadableSession());
@@ -16166,7 +16317,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     const a = created[0]!;
     expect(session.storedSessionId).toBe(a.getSessionId());
     filesAt({ [a.getSessionId()]: a.getSessionFile()!, [b.id]: b.file });
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:114-127, :137-145 in pi-coding-agent 1.5.2).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error('the gate registry refused the session'); });
 
     await resumeStoredSession(resumeDeps(session), 'p1', b.id);
@@ -16187,7 +16338,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     const BUILD_FAILURE = 'an extension failed to load';
     const panelRegistry = (): Map<string, unknown> => (cwdFolder() as unknown as { _panelRegistry: Map<string, unknown> })._panelRegistry;
 
-    /** Chat on stored conversation A whose next session build throws (once `gate` lets it) after pi tore A down (agent-session-runtime.js:136-137, :160-161 in pi-coding-agent 1.5.2). */
+    /** Chat on stored conversation A whose next session build throws (once `gate` lets it) after pi tore A down (agent-session-runtime.js:155-156, :179-180 in pi-coding-agent 1.8.0). */
     async function chatOnA(gate?: { building: () => void; held: Promise<void> }) {
       H.captured.shutdowns.length = 0;
       const created = opensWhatPiIsAsked();
@@ -16376,7 +16527,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
       entered();
       await held;
       const runtime = await base(...args);
-      // pi returns a session_before_switch cancel as is, with nothing replaced (agent-session-runtime.js:147-151 in pi-coding-agent 1.5.2).
+      // pi returns a session_before_switch cancel as is, with nothing replaced (agent-session-runtime.js:166-170 in pi-coding-agent 1.8.0).
       runtime.newSession = async () => ({ cancelled: true });
       return runtime;
     });

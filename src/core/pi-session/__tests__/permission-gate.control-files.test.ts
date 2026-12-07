@@ -8,6 +8,8 @@ import { pathToFileURL } from 'url';
 import { formatPolicyBlockReason, runPermissionGate, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
 import { clearControlFileBlocks, controlFileBlockOf, registerControlFileBlockDetails, withControlFileBlock } from '../control-file-blocks';
 import { controlFileVerdict } from '../control-file-gate';
+import { MAX_COMMAND_LENGTH, MAX_PARSED_COMMAND_LENGTH } from '../readonly-shell';
+import { shellToolEnv } from '../tools/powershell-tool';
 import { getPiCodingAgent, initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { computePlanFilePath, DAMOCLES_ARTIFACTS_DIR, DAMOCLES_DESIGNS_DIR, DAMOCLES_HOME_DIR, THEMES_DIR, WORKTREES_ROOT_DIR } from '../../paths';
@@ -3082,7 +3084,7 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       [`Bash\0X=/tmp/y; readarray -t X <<< '${agent}'; cat "$X/auth.json"`]: 'undecided',
       [`Bash\0X=/tmp/y; mapfile -t X <<< '${agent}'; cat "$X/auth.json"`]: 'undecided',
       [`Bash\0X=/tmp/y; printf -v X %s '${agent}'; cat "$X/auth.json"`]: 'credential',
-      [`Bash\0X=/tmp/y; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'undecided',
+      [`Bash\0X=/tmp/y; unset X; : \${X:=${agent}}; cat "$X/auth.json"`]: 'credential',
       'Bash\0cd ~/.damocles/pi/agent; X=/tmp/y; unset X; cat "${X}auth.json"': 'undecided',
       'Bash\0X=/tmp/y; . ./set.sh; cat "$X/auth.json"': 'undecided',
       'Bash\0X=/tmp/y; source ./set.sh; cat "$X/auth.json"': 'undecided',
@@ -3738,6 +3740,268 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
   });
+
+  // Git Bash on Windows runs a command of any length whole (the env transport), so the gate parses every command it may run.
+  it('reads quoting and expansion in a command longer than the classifier reads, and runs a long heredoc that opens no control file', async () => {
+    const padding = `; : ${'y'.repeat(MAX_COMMAND_LENGTH)}`;
+    const heredoc = `cat > notes.txt <<'EOF'\n${'a line of notes, $HOME {a,b} *\n'.repeat(700)}EOF`;
+    expect(heredoc.length).toBeGreaterThan(20_000);
+    const expected: Record<string, OutcomeKind> = {
+      [`Bash\0cat ~/.d$'\\x61'mocles/pi/agent/auth.js$'\\x6f'n${padding}`]: 'credential',
+      [`Bash\0cat ~/.d{a,}mocles/pi/agent/a{u,}th.json${padding}`]: 'credential',
+      [`Bash\0cat ~/.d?mocles/pi/agent/a?th.json${padding}`]: 'credential',
+      [`Bash\0X=amocles; cat ~/.d$X/pi/agent/auth.json${padding}`]: 'credential',
+      [`Bash\0${heredoc}`]: 'runs',
+      [`Bash\0cat src/a.ts${padding}`]: 'runs',
+    };
+    expect(await outcomes(Object.keys(expected))).toEqual(expected);
+  }, 30_000);
+
+  // No shell tool's environment holds the variable pi's Git Bash runner carries the command in, whatever this process's holds.
+  it('judges PI_BASH_COMMAND as the unset variable every shell tool sees', async () => {
+    vi.stubEnv('PI_BASH_COMMAND', path.join(os.homedir(), '.damocles', 'pi', 'agent', 'auth.json'));
+    try {
+      const root = project();
+      const shellEnv = shellToolEnv(getPiCodingAgent()!, undefined);
+      const verdict = (tool: string, command: string) => controlFileVerdict(tool, { command }, root, { mcpReadOnly: false, shellEnv });
+      expect(await verdict('Bash', 'cat "$PI_BASH_COMMAND"')).toEqual(await verdict('Bash', 'cat "$DAMOCLES_NEVER_SET_X"'));
+      expect(await verdict('PowerShell', 'Get-Content $env:PI_BASH_COMMAND')).toEqual(await verdict('PowerShell', 'Get-Content $env:DAMOCLES_NEVER_SET_X'));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // bash expands `${NAME:-word}` and `${NAME-word}` to the word where NAME is unset (`:-` also where it is empty), and `${NAME:+word}` to it where NAME is set.
+  it('reads the word a default or alternate expansion gives, and the variable\'s own value, by what the shell holds', async () => {
+    vi.stubEnv('DAMOCLES_GATE_SET', 'src/a.ts');
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const expected: Record<string, OutcomeKind> = {
+        'Bash\0cat "${DAMOCLES_GATE_UNSET:-$HOME/.damocles/pi/agent/auth.json}"': 'credential',
+        'Bash\0cat "${DAMOCLES_GATE_UNSET-$HOME/.damocles/pi/agent/auth.json}"': 'credential',
+        // judged as the quoted word it gives, which this check reads as a program that expands `~` itself would open it
+        'Bash\0cat "${DAMOCLES_GATE_UNSET:-~/.damocles/pi/agent/auth.json}"': 'credential',
+        'Bash\0cat "~/.damocles/pi/agent/auth.json"': 'credential',
+        'Bash\0cat ${DAMOCLES_GATE_UNSET:-~/.damocles/pi/agent/auth.json}': 'credential',
+        'Bash\0cat ~/.d${DAMOCLES_GATE_UNSET:-amocles}/pi/agent/auth.json': 'credential',
+        'Bash\0cat "${DAMOCLES_GATE_SET:+$HOME/.damocles/pi/agent/auth.json}"': 'credential',
+        'Bash\0X=$1; cat "${X:-$HOME/.damocles/pi/agent/auth.json}"': 'credential',
+        'Bash\0: "${DAMOCLES_GATE_UNSET:=$HOME/.damocles/pi/agent/auth.json}"; cat "$DAMOCLES_GATE_UNSET"': 'credential',
+        // the set variable's value is what bash reads, and no default reaches a control file
+        'Bash\0cat "${DAMOCLES_GATE_SET:-$HOME/.damocles/pi/agent/auth.json}"': 'runs',
+        'Bash\0cat "${DAMOCLES_GATE_UNSET:-src/a.ts}"': 'runs',
+        "Bash\0echo '${DAMOCLES_GATE_UNSET:-$HOME/.damocles/pi/agent/auth.json}'": 'runs',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+
+  it('reads a default form past an apostrophe in a comment or heredoc, set outside its text, or inherited empty, and bounds the readings', async () => {
+    vi.stubEnv('DAMOCLES_GATE_EMPTY', '');
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const nested = ['A', 'B', 'C', 'D'].map((n) => `\${${n}1-\${${n}2-\${${n}3-x}}}`).join('');
+      const expected: Record<string, OutcomeKind> = {
+        "Bash\0# Don't stop on errors\ncat ${DAMOCLES_GATE_UNSET:-~/.damocles/pi/agent/auth.json} # it's the agent's file": 'credential',
+        "Bash\0cat > notes.txt <<EOF\nit's here\nEOF\ncat ${DAMOCLES_GATE_UNSET:-~/.damocles/pi/agent/auth.json}": 'credential',
+        "Bash\0export X=1; bash -c 'cat ${X+~/.damocles/pi/agent/auth.json}'": 'credential',
+        "Bash\0X=1 bash -c 'cat ${X+~/.damocles/pi/agent/auth.json}'": 'credential',
+        'Bash\0cat ${DAMOCLES_GATE_EMPTY+~/.damocles/pi/agent/auth.json}': 'credential',
+        [`Bash\0A1=1 B1=1 C1=1 D1=1 A2=1 B2=1 C2=1 D2=1; echo ${nested}`]: 'undecided',
+        'Bash\0PORT=${PORT:-3000} HOST=${HOST:-x} DB=${DB:-y} USER_=${USER_:-z} node app.js': 'runs',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // bash gives the word wherever the variable may be unset: a computed unset, a wrapper that starts the shell without it, a
+  // variable bash itself drops (FUNCNAME outside a function); a `}` in quotes or a substitution does not end the word.
+  it('reads a default form\'s word where the shell may not hold the variable, up to the brace bash closes it at', async () => {
+    vi.stubEnv('DAMOCLES_GATE_SET', 'src/a.ts');
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    vi.stubEnv('FUNCNAME', 'src/a.ts');
+    try {
+      const auth = '~/.damocles/pi/agent/auth.json';
+      const expected: Record<string, OutcomeKind> = {
+        [`Bash\0n=DAMOCLES_GATE_SE; unset \${n}T; cat \${DAMOCLES_GATE_SET:-${auth}}`]: 'credential',
+        // these drop HOME too, which the word's `~` reads as, so the word spells the path out
+        [`Bash\0env -i bash -c 'cat \${DAMOCLES_GATE_SET:-${slashed(AUTH)}}'`]: 'credential',
+        [`Bash\0env -u DAMOCLES_GATE_S''ET bash -c 'cat \${DAMOCLES_GATE_SET:-${slashed(AUTH)}}'`]: 'credential',
+        [`Bash\0env -S'-u DAMOCLES_GATE_SET' bash -c 'cat \${DAMOCLES_GATE_SET:-${slashed(AUTH)}}'`]: 'credential',
+        [`Bash\0cat \${FUNCNAME:-${auth}}`]: 'credential',
+        [`Bash\0env -C src bash -c 'cat \${DAMOCLES_GATE_SET:-${auth}}'`]: 'runs',
+        [`Bash\0bash -c 'cat \${DAMOCLES_GATE_SET:-${auth}}'`]: 'runs',
+        'Bash\0cat ${DAMOCLES_GATE_UNSET:-$(: })$HOME/.damocles/pi/agent/auth.json}': 'credential',
+        'Bash\0cat ${DAMOCLES_GATE_UNSET:-`: }`$HOME/.damocles/pi/agent/auth.json}': 'credential',
+        'Bash\0mkdir -p \'}\' && printf x > ${DAMOCLES_GATE_UNSET:-"}"/../.mcp.json}': 'asks',
+        // echo prints the word, `}`, and the path it never opens
+        'Bash\0echo ${DAMOCLES_GATE_UNSET:-"}"} ~/.damocles/pi/agent/auth.json': 'runs',
+        "Bash\0echo ${DAMOCLES_GATE_UNSET:-'}'} ~/.damocles/pi/agent/auth.json": 'runs',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // pi's runners pass no arguments, so `$1`, `$@` and `$*` are unset at the top level; `$#` is set, so `+` gives the word.
+  it('reads the default forms of positional and special parameters, array elements and indirection, and cannot decide one it cannot place', async () => {
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const auth = '~/.damocles/pi/agent/auth.json';
+      const expected: Record<string, OutcomeKind> = {
+        [`Bash\0cat \${1:-${auth}}`]: 'credential',
+        [`Bash\0cat \${@:-${auth}}`]: 'credential',
+        [`Bash\0cat \${*-${auth}}`]: 'credential',
+        [`Bash\0cat \${#+${auth}}`]: 'credential',
+        [`Bash\0cat \${A[0]:-${auth}}`]: 'credential',
+        [`Bash\0cat \${A[\${B[0]}]=${auth}}`]: 'credential',
+        [`Bash\0n=DAMOCLES_GATE_UNSET; cat \${!n:-${auth}}`]: 'credential',
+        [`Bash\0cat \${?+${auth}}`]: 'undecided',
+        [`Bash\0cat \${A[\${B[\${C[0]}]}]:-${auth}}`]: 'undecided',
+        'Bash\0echo "${#X} ${X:1:2} ${X//-/_} ${A[$i]} ${!X} ${@}"': 'runs',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // `?` prints its word as an error and opens nothing; an escaped `\${` is no expansion; bash runs nothing from a form left open.
+  it('reads each operator\'s word as bash uses it, and a form bash does not expand as the text it is', async () => {
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const auth = '~/.damocles/pi/agent/auth.json';
+      const expected: Record<string, OutcomeKind> = {
+        [`Bash\0cat \${DAMOCLES_GATE_UNSET?${auth}}`]: 'runs',
+        [`Bash\0cat \${DAMOCLES_GATE_UNSET:?${auth}}`]: 'runs',
+        [`Bash\0cat \${DAMOCLES_GATE_UNSET=${auth}}`]: 'credential',
+        // the environment holds no empty variable apart from an unset one, so `+` reads both ways
+        [`Bash\0cat \${DAMOCLES_GATE_UNSET+${auth}}`]: 'credential',
+        // read as forms, these would pass the readings bound
+        'Bash\0A=1 B=1 C=1 D=1 E=1 F=1 G=1; echo \\${A:-./a} \\${B:-./b} \\${C:-./c} \\${D:-./d} \\${E:-./e} \\${F:-./f} \\${G:-./g}': 'runs',
+        'Bash\0cat ${DAMOCLES_GATE_UNSET:-src/a.ts': 'runs',
+        [`Bash\0echo '\${DAMOCLES_GATE_UNSET:-'; cat \${DAMOCLES_GATE_UNSET:-${auth}}`]: 'credential',
+        // a second form left open is past what the scan reads in one pass
+        [`Bash\0grep -e '\${A:-' -e '\${B:-' src/a.ts; cat \${DAMOCLES_GATE_UNSET:-${auth}}`]: 'undecided',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // bash assigns the word as the unquoted word expands, its quotes removed and its blanks kept.
+  it('reads an assigning form as setting its variable to its word', async () => {
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const auth = slashed(AUTH);
+      const expected: Record<string, OutcomeKind> = {
+        [`Bash\0echo \${DAMOCLES_GATE_UNSET:='${auth}'} >/dev/null; cat "$DAMOCLES_GATE_UNSET"`]: 'credential',
+        [`Bash\0echo "\${DAMOCLES_GATE_UNSET:=${auth}}" >/dev/null; cat "$DAMOCLES_GATE_UNSET"`]: 'credential',
+        'Bash\0: ${DAMOCLES_GATE_UNSET:=~/.damocles/pi/agent/auth.json src/a.ts}; cat $DAMOCLES_GATE_UNSET': 'credential',
+        'Bash\0: ${DAMOCLES_GATE_UNSET:="$HOME"/.d\'a\'mocles/pi/agent/auth.json}; cat "$DAMOCLES_GATE_UNSET"': 'credential',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // A reading longer than the gate parses, a command longer, or readings longer together than their budget, is undecided.
+  it('cannot decide a command or a reading of it longer than MAX_PARSED_COMMAND_LENGTH, or readings past their length budget', async () => {
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const padded = (head: string, length: number): string => `${head}; : ${'y'.repeat(length - head.length - 4)}`;
+      // its word's reading also sets the variable, 52 characters longer than the command
+      const assigned = `: \${DAMOCLES_GATE_UNSET:=~/.d$'\\x61'mocles/pi/agent/auth.js$'\\x6f'n}; cat "$DAMOCLES_GATE_UNSET"`;
+      const twoForms = 'X=1; Y=1; cat ${X:-src/a.ts} ${Y:-src/a.ts}';
+      const commands: Record<string, string> = {
+        'reading under the bound': padded(assigned, MAX_PARSED_COMMAND_LENGTH - 200),
+        'reading over the bound': padded(assigned, MAX_PARSED_COMMAND_LENGTH - 40),
+        'credential at the bound': padded('cat ~/.damocles/pi/agent/auth.json', MAX_PARSED_COMMAND_LENGTH),
+        'plain at the bound': padded('cat src/a.ts', MAX_PARSED_COMMAND_LENGTH),
+        // four readings, 20, 16, 16 and 12 characters shorter than the command
+        'readings at their length budget': padded(twoForms, (2 * MAX_PARSED_COMMAND_LENGTH + 64) / 4),
+        'readings past their length budget': padded(twoForms, (2 * MAX_PARSED_COMMAND_LENGTH + 64) / 4 + 1),
+      };
+      const expected: Record<string, OutcomeKind> = {
+        'readings at their length budget': 'runs',
+        'readings past their length budget': 'undecided',
+        'reading under the bound': 'credential',
+        'reading over the bound': 'undecided',
+        'credential at the bound': 'credential',
+        'plain at the bound': 'runs',
+      };
+      const actual = await outcomes(Object.values(commands).map((command) => `Bash\0${command}`));
+      expect(Object.fromEntries(Object.entries(commands).map(([label, command]) => [label, actual[`Bash\0${command}`]]))).toEqual(expected);
+      // the agent's own command past the bound is told what the Bash tool would tell it
+      const tooLong = 'This command is longer than Damocles checks for sign-in and settings files, so it was blocked. Write long content to a file with the Write tool, then run it as a script file.';
+      expect(await controlFileVerdict('Bash', { command: padded('cat src/a.ts', MAX_PARSED_COMMAND_LENGTH + 1) }, project(), { mcpReadOnly: false })).toEqual({ reason: tooLong });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  // bash drops what `env -i`, `-u`, `-S`, a `NAME=value` word, `exec -c` and sudo's reset replace, and unsets PS1 and PS2
+  // when not interactive; a bare word names a path below the shell's folder; a form in quotes may close past a real one.
+  it('reads a variable a wrapper or bash may drop as unknown, a bare default word as a path, and a real form inside a quoted one', async () => {
+    vi.stubEnv('DAMOCLES_GATE_SET', 'src/a.ts');
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    vi.stubEnv('DAMOCLES_GATE_DIR', '/tmp/');
+    vi.stubEnv('PS1', 'src/a.ts');
+    try {
+      const auth = '~/.damocles/pi/agent/auth.json';
+      const nested = `: ${'$(: '.repeat(600)}${')'.repeat(600)}; cat ~/.d$'\\x61'mocles/pi/agent/auth.json`;
+      const expected: Record<string, OutcomeKind> = {
+        "Bash\0cd ~/.damocles/pi/agent && env -u DAMOCLES_GATE_DIR bash -c 'cat ${DAMOCLES_GATE_DIR}auth.json'": 'undecided',
+        [`Bash\0env DAMOCLES_GATE_UN''SET=1 bash -c 'cat \${DAMOCLES_GATE_UNSET:+${auth}}'`]: 'credential',
+        [`Bash\0exec -c bash -c 'cat \${DAMOCLES_GATE_SET:-${slashed(AUTH)}}'`]: 'credential',
+        // bash leaves HOME empty where a wrapper drops it, so `${HOME}auth.json` is the agent folder's auth.json
+        "Bash\0cd ~/.damocles/pi/agent && env -u HOME bash -c 'cat ${HOME}auth.json'": 'undecided',
+        // the readings take every combination within their bounds, so HOME's value with the unset C's word is read
+        'Bash\0cd ${HOME:-h} && cd .damocles && cd ${DAMOCLES_GATE_UNSET-ssh} && cat id_ed25519': 'credential',
+        // past the bounds, only the forms whose value the scan cannot read go together; HOME and the unset name stay apart
+        'Bash\0unset A B C D E F G; cd ${HOME:-h} && cd .damocles && cd ${DAMOCLES_GATE_UNSET-ssh} && X1=${A:-a} X2=${B:-b} X3=${C:-c} X4=${D:-d} X5=${E:-e} X6=${F:-f} X7=${G:-g} && cat id_ed25519': 'credential',
+        [`Bash\0sudo bash -c 'cat \${DAMOCLES_GATE_SET:-${slashed(AUTH)}}'`]: 'credential',
+        [`Bash\0cat \${PS1:-${auth}}`]: 'credential',
+        'Bash\0cd ~/.damocles && cp -r ${DAMOCLES_GATE_UNSET:-ssh} /tmp/k': 'credential',
+        'Bash\0cd ~/.damocles && unset A B; cd ${A:-pi} && cd ${B:-agent} && cat auth.json': 'credential',
+        // the two mixed readings the bare forms' group leaves out, written out: a value the scan cannot read blocks each
+        'Bash\0cd ~/.damocles && unset A B; cd pi && cd ${B} && cat auth.json': 'undecided',
+        'Bash\0cd ~/.damocles && unset A B; cd ${A} && cd agent && cat auth.json': 'undecided',
+        [`Bash\0echo '\${A?'; cat \${DAMOCLES_GATE_UNSET:-${auth}}; echo '}'`]: 'credential',
+        [`Bash\0# \${A?\ncat \${DAMOCLES_GATE_UNSET:-${auth}}\n# }`]: 'credential',
+        [`Bash\0${nested}`]: 'undecided',
+      };
+      expect(await outcomes(Object.keys(expected))).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  it('reads a line of plain-valued defaults within the readings bound, and each reading\'s cd from the folder the text starts in', async () => {
+    vi.stubEnv('DAMOCLES_GATE_UNSET', undefined);
+    try {
+      const root = path.join(fs.mkdtempSync(path.join(DAMOCLES_HOME_DIR, 'cd-scope-')), 'a');
+      roots.push(path.dirname(root));
+      fs.mkdirSync(root);
+      const expected: Record<string, OutcomeKind> = {
+        // a prefix assignment's word reaches the program's environment, so each such form is read both ways: 64 readings for six
+        'Bash\0PORT=${PORT:-3000} HOST=${HOST:-localhost} DB=${DB:-app} LOG=${LOG:-info} MODE=${MODE:-dev} TZ_=${TZ_:-utc} node app.js': 'runs',
+        'Bash\0PORT=${PORT:-3000} HOST=${HOST:-localhost} DB=${DB:-app} LOG=${LOG:-info} MODE=${MODE:-dev} TZ_=${TZ_:-utc} LANG_=${LANG_:-en} node app.js': 'undecided',
+        'Bash\0cd ..; grep -r secret ${DAMOCLES_GATE_UNSET:-.}': 'runs',
+        'Bash\0cd ../..; grep -r secret ${DAMOCLES_GATE_UNSET:-.}': 'credential',
+      };
+      expect(await outcomes(Object.keys(expected), root)).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
 
   it('cannot decide a computed word that may split in find\'s words, and runs one after a shell\'s --', async () => {
     const expected: Record<string, OutcomeKind> = {

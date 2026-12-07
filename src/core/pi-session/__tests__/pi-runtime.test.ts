@@ -27,6 +27,7 @@ import { DEFAULT_MODELS } from '../../../shared/types/constants';
 import type { HeldAuthEntry } from '../../../shared/remote-user';
 import type { SettingsChange } from '../../../platform/settings-store';
 import { LocalizedError } from '../../../shared/localized-text';
+import { installCopilotBillingDeps, type CopilotBillingDeps } from '../copilot-billing-deps';
 import * as piMcp from '@earendil-works/pi-mcp';
 
 /** Lets a test make pi-ai fail to load; every other test loads the real module. */
@@ -543,6 +544,7 @@ describe('subscription plugin migration', () => {
           agentDir: root,
           modelRuntime: modelRuntime as unknown as ModelRuntime,
           planModelIds: () => undefined,
+          accountBilledByTokens: async () => false,
           userMcp: new McpClientManager({ clientVersion: 'test' }),
           createFolderMcp: (reservedToolNames) => new McpClientManager({ clientVersion: 'test', reservedToolNames }),
           noticeMemory: { has: () => false, add: async () => {} },
@@ -586,7 +588,7 @@ describe('subscription plugin migration', () => {
         h.disk = [...h.memory];
       },
       drainErrors: () => settingsErrors.splice(0),
-      // pi's reload awaits its write queue before it loads (settings-manager.js:363).
+      // pi's reload awaits its write queue before it loads (settings-manager.js:376).
       reload: async () => {
         await userSettings.flush();
         loadFailed = h.unloadable;
@@ -1177,6 +1179,7 @@ describe('subscription plugin migration', () => {
         openaiAuthStatus: h.runtime.getOpenAIAuthStatus(),
         preferApiKey: false,
         flatFeeKeyProviders: h.runtime.flatFeeKeyProviders(),
+        tokenBilledProviders: h.runtime.tokenBilledProviders(),
       };
       return { dollarBilled: dollarBilled(deps), subscription: subscriptionProvider(deps) };
     }
@@ -1841,6 +1844,193 @@ describe('PiRuntime.syncCustomProviders', () => {
     }
   });
 
+  describe("GitHub's token billing of the Copilot sign-in", () => {
+    const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    let tokens = 0;
+    let installedBilling: CopilotBillingDeps | undefined;
+    /** The runtime's billing check asks `fetch` instead of GitHub. */
+    const answerWith = (fetch: (url: string, init?: RequestInit) => Promise<Response>): void => {
+      const previous = installCopilotBillingDeps({ fetch: fetch as typeof globalThis.fetch, now: () => Date.now() });
+      installedBilling ??= previous;
+    };
+    const tokenOf = (init?: RequestInit): string => new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
+
+    afterEach(() => {
+      if (installedBilling) installCopilotBillingDeps(installedBilling);
+      installedBilling = undefined;
+    });
+
+    /** An agent folder signed in to github-copilot with a GitHub token no earlier test asked about. */
+    function signedInDir(): { dir: string; token: string } {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-token-billing-'));
+      const token = `gho_runtime_${process.pid}_${++tokens}`;
+      signIn(dir, token);
+      return { dir, token };
+    }
+    function signIn(dir: string, token: string): void {
+      fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ 'github-copilot': { type: 'oauth', refresh: token, access: 'copilot-access', expires: Date.now() + 3_600_000 } }));
+    }
+
+    // The answer arrives after the sync that asks for it, so the sessions and the panels without one hear it then.
+    it('republishes the account state once the answer arrives, and again only when it changes', async () => {
+      const { dir, token } = signedInDir();
+      const fetch = vi.fn(async (_url: string, init?: RequestInit) => json({ token_based_billing: tokenOf(init) === token }));
+      answerWith(fetch);
+      const runtime = PiRuntime.get(dir);
+      attach(runtime, fakeModelRuntime());
+      const publishAccountInfo = vi.fn();
+      runtime.registerSessionMutator('sess-copilot', { publishAccountInfo, publishAvailableModels: vi.fn() } as unknown as LiveSessionMutator);
+      const heard = vi.fn();
+      const stop = PiRuntime.onTokenBillingChange(heard);
+      try {
+        expect(runtime.tokenBilledProviders()).toEqual(new Set());
+        await runtime.syncCustomProviders(secrets({}));
+        await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
+        expect(runtime.tokenBilledProviders()).toEqual(new Set(['github-copilot']));
+        // the first sync's own publication, then the answer's
+        expect(publishAccountInfo).toHaveBeenCalledTimes(2);
+
+        await runtime.refreshTokenBilling();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(publishAccountInfo).toHaveBeenCalledTimes(2);
+        expect(heard).toHaveBeenCalledTimes(1);
+
+        // another account, billed per premium request
+        signIn(dir, `${token}_other`);
+        await runtime.refreshTokenBilling();
+        expect(runtime.tokenBilledProviders()).toEqual(new Set());
+        expect(publishAccountInfo).toHaveBeenCalledTimes(3);
+        expect(heard).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+        runtime.unregisterSessionMutator('sess-copilot', runtime.getSessionMutator('sess-copilot')!);
+      }
+    });
+
+    it('stays flat, publishing nothing more, when the check fails or there is no sign-in', async () => {
+      const { dir } = signedInDir();
+      answerWith(async () => json({ message: 'Bad credentials' }, 401));
+      const runtime = PiRuntime.get(dir);
+      attach(runtime, fakeModelRuntime());
+      const heard = vi.fn();
+      const stop = PiRuntime.onTokenBillingChange(heard);
+      try {
+        await runtime.refreshTokenBilling();
+        expect(runtime.tokenBilledProviders()).toEqual(new Set());
+        fs.rmSync(path.join(dir, 'auth.json'));
+        await runtime.refreshTokenBilling();
+        expect(runtime.tokenBilledProviders()).toEqual(new Set());
+        expect(heard).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    });
+
+    it("reads the pinned client's tokenBilled flag on a daemon's core, and asks GitHub nothing there", async () => {
+      const fetch = vi.fn(async () => json({ token_based_billing: true }));
+      answerWith(fetch);
+      const host = createFakeRemoteHost();
+      installPlatform({ ...createFakePlatform(), remote: host.remote });
+      try {
+        host.set('clientAuth', 'client-a', { providers: { 'github-copilot': { type: 'oauth', hasKey: false, flatFee: false, tokenBilled: true } } });
+        host.set('clientAuth', 'client-b', { providers: { 'github-copilot': { type: 'oauth', hasKey: false, flatFee: false } } });
+        host.setActing('client-a');
+        const runtime = PiRuntime.get();
+        expect(runtime.tokenBilledProviders()).toEqual(new Set(['github-copilot']));
+        // cache warming reads the same answer billing does
+        expect(runtime.tokenBillingReady()).toBeUndefined();
+        expect(await runtime.accountBilledByTokens('github-copilot')).toBe(true);
+        host.setActing('client-b');
+        expect(runtime.tokenBilledProviders()).toEqual(new Set());
+        expect(await runtime.accountBilledByTokens('github-copilot')).toBe(false);
+        await runtime.refreshTokenBilling();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        installFakePlatform();
+      }
+    });
+
+    // A run start's budget check reads this answer, so it waits for one that may belong to another sign-in, and only for that.
+    it('makes a run start wait for the answer after a key sync, and answers a known one at once while asking again', async () => {
+      const { dir, token } = signedInDir();
+      let release: (() => void) | undefined;
+      const fetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((resolve) => {
+        release = () => resolve(json({ token_based_billing: tokenOf(init) === token }));
+      }));
+      answerWith(fetch);
+      const runtime = PiRuntime.get(dir);
+      attach(runtime, fakeModelRuntime());
+
+      const first = runtime.tokenBillingReady();
+      expect(first).toBeInstanceOf(Promise);
+      let settled = false;
+      void first!.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      release!();
+      await first;
+      expect(runtime.tokenBilledProviders()).toEqual(new Set(['github-copilot']));
+
+      // known: no wait, and the background ask is served by the hour's answer
+      expect(runtime.tokenBillingReady()).toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      signIn(dir, `${token}_next`);
+      await runtime.syncCustomProviders(secrets({}));
+      const next = runtime.tokenBillingReady();
+      expect(next).toBeInstanceOf(Promise);
+      release!();
+      await next;
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(runtime.tokenBilledProviders()).toEqual(new Set());
+    });
+
+    it('keeps the later ask\'s answer when an earlier one resolves after it, publishing once', async () => {
+      const { dir, token: first } = signedInDir();
+      const pending = new Map<string, (billed: boolean) => void>();
+      answerWith((_url, init) => new Promise<Response>((resolve) => {
+        pending.set(tokenOf(init), (billed) => resolve(json({ token_based_billing: billed })));
+      }));
+      const runtime = PiRuntime.get(dir);
+      attach(runtime, fakeModelRuntime());
+      const publishAccountInfo = vi.fn();
+      runtime.registerSessionMutator('sess-order', { publishAccountInfo, publishAvailableModels: vi.fn() } as unknown as LiveSessionMutator);
+      const heard = vi.fn();
+      const stop = PiRuntime.onTokenBillingChange(heard);
+      try {
+        const earlier = runtime.refreshTokenBilling();
+        const second = `${first}_second`;
+        signIn(dir, second);
+        const later = runtime.refreshTokenBilling();
+        pending.get(second)!(true);
+        await later;
+        pending.get(first)!(false);
+        await earlier;
+        expect(runtime.tokenBilledProviders()).toEqual(new Set(['github-copilot']));
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(publishAccountInfo).toHaveBeenCalledTimes(1);
+
+        // in order too, the earlier answer is never published
+        const third = `${first}_third`;
+        signIn(dir, third);
+        const stale = runtime.refreshTokenBilling();
+        const fourth = `${first}_fourth`;
+        signIn(dir, fourth);
+        const latest = runtime.refreshTokenBilling();
+        pending.get(third)!(false);
+        await stale;
+        pending.get(fourth)!(true);
+        await latest;
+        expect(runtime.tokenBilledProviders()).toEqual(new Set(['github-copilot']));
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(publishAccountInfo).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+        runtime.unregisterSessionMutator('sess-order', runtime.getSessionMutator('sess-order')!);
+      }
+    });
+  });
+
   it('has no flat-fee key providers before the model runtime exists', () => {
     expect(PiRuntime.get().flatFeeKeyProviders()).toEqual(new Set());
   });
@@ -1965,13 +2155,13 @@ describe('PiRuntime.syncCustomProviders', () => {
     type RefreshResult = { aborted: boolean; errors: Map<string, Error> };
 
     /**
-     * pi 1.5.2's OpenRouter catalog refresh as its caller can observe it. A refresh that includes the provider supersedes
+     * pi 1.8.0's OpenRouter catalog refresh as its caller can observe it. A refresh that includes the provider supersedes
      * its running one (pi-ai models.js:127-142, 189-190), which then ends with no error and with `aborted` read off the
      * caller's signal alone (models.js:211-220, 234). Without `allowNetwork` the runtime's `PI_OFFLINE` switch applies
-     * (pi-coding-agent core/model-runtime.js:97, 610; models.js:204). A networked refresh still current when its fetch
-     * ends saves `{ models, checkedAt }` (remote-catalog-provider.js:180-188) under the provider id (models-store.js:92-101)
+     * (pi-coding-agent core/model-runtime.js:97, 614; models.js:204). A networked refresh still current when its fetch
+     * ends saves `{ models, checkedAt }` (remote-catalog-provider.js:201-209) under the provider id (models-store.js:92-101)
      * before it resolves (models.js:143-163). `registerProvider` and `unregisterProvider` each start an offline refresh of
-     * every provider (model-runtime.js:689, 696); a runtime key change refreshes only its own provider (model-runtime.js:411),
+     * every provider (model-runtime.js:693, 700); a runtime key change refreshes only its own provider (model-runtime.js:411),
      * and a runtime key is what `getProviderAuthStatus` reports first (model-runtime.js:448-450).
      */
     class PiOpenRouterModel {

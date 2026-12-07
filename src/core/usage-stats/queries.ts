@@ -1,4 +1,4 @@
-import { USAGE_STATS_TOP_SESSIONS } from '../../shared/types/usage-stats';
+import { USAGE_STATS_MAX_EXTENSION_KIND_LENGTH, USAGE_STATS_TOP_SESSIONS } from '../../shared/types/usage-stats';
 import type {
   UsageStatsAggregate,
   UsageStatsBucket,
@@ -125,6 +125,7 @@ SELECT
   coalesce(sum(e.cost_total), 0) AS cost,
   coalesce(sum(e.input), 0) AS input,
   coalesce(sum(e.output), 0) AS output,
+  coalesce(sum(e.image_output), 0) AS image_output,
   coalesce(sum(e.cache_read), 0) AS cache_read,
   coalesce(sum(e.cache_write), 0) AS cache_write,
   coalesce(sum(CASE WHEN e.cost_total = 0 THEN e.input + e.output + e.cache_read + e.cache_write ELSE 0 END), 0) AS unpriced_tokens,
@@ -140,6 +141,7 @@ interface TotalsRow {
   cost: number;
   input: number;
   output: number;
+  image_output: number;
   cache_read: number;
   cache_write: number;
   unpriced_tokens: number;
@@ -167,6 +169,7 @@ export function queryTotals(db: UsageDatabase, range: UsageStatsRange, filters: 
     cost: row.cost,
     input: row.input,
     output: row.output,
+    imageOutput: row.image_output,
     cacheRead: row.cache_read,
     cacheWrite: row.cache_write,
     unpricedTokens: row.unpriced_tokens,
@@ -182,6 +185,7 @@ const AGGREGATE_COLUMNS = `
   coalesce(sum(e.cost_total), 0) AS cost,
   coalesce(sum(e.input), 0) AS input,
   coalesce(sum(e.output), 0) AS output,
+  coalesce(sum(e.image_output), 0) AS image_output,
   coalesce(sum(e.cache_read), 0) AS cache_read,
   coalesce(sum(e.cache_write), 0) AS cache_write,
   coalesce(sum(CASE WHEN e.cost_total = 0 THEN e.input + e.output + e.cache_read + e.cache_write ELSE 0 END), 0) AS unpriced_tokens,
@@ -191,6 +195,7 @@ interface AggregateRow {
   cost: number;
   input: number;
   output: number;
+  image_output: number;
   cache_read: number;
   cache_write: number;
   unpriced_tokens: number;
@@ -201,6 +206,7 @@ const aggregateOf = (row: AggregateRow): UsageStatsAggregate => ({
   cost: row.cost,
   input: row.input,
   output: row.output,
+  imageOutput: row.image_output,
   cacheRead: row.cache_read,
   cacheWrite: row.cache_write,
   unpricedTokens: row.unpriced_tokens,
@@ -277,10 +283,12 @@ export function queryByProject(db: UsageDatabase, range: UsageStatsRange, filter
 }
 
 // One branch per entry, so the sources partition the totals: `docs/invariants.md`, "Usage accounting".
+// A `usage` entry's kind is stored as `usage:<kind>` (entry-parser.ts); substr, not LIKE, whose `_` is a wildcard.
 const SOURCE_SQL = `CASE
   WHEN e.origin = 'background' THEN 'background'
   WHEN e.kind IN ('compaction', 'branch_summary') THEN 'compaction'
   WHEN e.kind = 'usage:cache_warm' THEN 'cacheWarm'
+  WHEN substr(e.kind, 1, 6) = 'usage:' THEN 'extensionUsage'
   WHEN e.origin = 'subagent' THEN 'subagent'
   WHEN e.origin = 'team' THEN 'team'
   ELSE 'main' END`;
@@ -288,6 +296,7 @@ const SOURCE_DETAIL_SQL = `CASE
   WHEN e.origin = 'background' THEN e.detail
   WHEN e.kind IN ('compaction', 'branch_summary') THEN e.kind
   WHEN e.kind = 'usage:cache_warm' THEN e.origin
+  WHEN substr(e.kind, 1, 6) = 'usage:' THEN nullif(substr(e.kind, 7, ${USAGE_STATS_MAX_EXTENSION_KIND_LENGTH}), '')
   WHEN e.origin IN ('subagent', 'team') THEN e.detail
   ELSE NULL END`;
 

@@ -59,6 +59,25 @@ describe('ToolOverlay actions', () => {
     expect(response?.find('svg.lucide-circle-check').exists()).toBe(false);
   });
 
+  it.each(['Bash', 'PowerShell'])('says when %s could not save its full output, with the OS error as written', (name) => {
+    const wrapper = overlay({
+      id: 't-4', name, input: { command: 'yes' }, status: 'completed', result: 'y',
+      metadata: { truncation: { truncated: true }, fullOutputError: 'ENOSPC: no space left on device, write <b>' },
+    });
+    const note = wrapper.find('[data-testid="tool-overlay-full-output-error"]');
+
+    expect(note.findAll('span > span').map((part) => part.text())).toEqual([i18n.global.t('toolOverlay.fullOutputNotSaved'), 'ENOSPC: no space left on device, write <b>']);
+    expect(note.find('b').exists()).toBe(false);
+  });
+
+  it('shows no full-output note for a shell that saved its output, or for another tool', () => {
+    const saved = overlay({ id: 't-5', name: 'Bash', input: { command: 'yes' }, status: 'completed', result: 'y', metadata: { fullOutputPath: '/tmp/full.log' } });
+    const other = overlay({ id: 't-6', name: 'Read', input: { file_path: 'a' }, status: 'completed', result: 'a', metadata: { fullOutputError: 'x' } });
+
+    expect(saved.find('[data-testid="tool-overlay-full-output-error"]').exists()).toBe(false);
+    expect(other.find('[data-testid="tool-overlay-full-output-error"]').exists()).toBe(false);
+  });
+
   it('offers no Open file for a tool that names no file', () => {
     const wrapper = overlay({ id: 't-2', name: 'Bash', input: { command: 'ls' }, status: 'completed', result: 'a' });
 

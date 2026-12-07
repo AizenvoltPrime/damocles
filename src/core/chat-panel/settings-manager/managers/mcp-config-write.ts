@@ -1,6 +1,7 @@
 import { basename, dirname, resolve } from "path";
 import { existsSync, promises as fs } from "fs";
 import {
+  MCP_FORM_FIELDS,
   mcpServerNamespaceKey,
   type McpServerConfig,
   type McpServerSource,
@@ -193,18 +194,33 @@ export async function addDamoclesMcpServer(
   });
 }
 
+/** The fields of a form that sends no field list, which predates `protocol`. */
+const FIELDS_OF_UNLISTED_FORM = MCP_FORM_FIELDS.filter(field => field !== "protocol");
+
+function assertFieldList(fields: unknown): asserts fields is readonly string[] {
+  if (!Array.isArray(fields) || !fields.every(field => typeof field === "string")) throw new Error("the form's field list must be a list of names");
+}
+
+/** `config` plus every field of the stored entry outside `fields`, the fields the edit's form manages. */
+function editedEntry(stored: unknown, config: McpServerConfig, fields: readonly string[]): McpServerConfig {
+  if (!isPlainObject(stored)) return config;
+  const kept = Object.entries(stored).filter(([key]) => !fields.includes(key) && !Object.hasOwn(config, key));
+  return { ...config, ...Object.fromEntries(kept) };
+}
+
 /**
  * Edit a server, optionally renaming it. A rename is ONE write: the old key is removed and the new key
  * inserted inside the same critical section, so the file is never observably left with both entries or
- * with neither.
+ * with neither. `fields` names what the sending form manages; a stored field outside it is kept.
  */
 export async function updateDamoclesMcpServer(
   name: string,
   newName: string | undefined,
   config: McpServerConfig,
   shadowingNames: ReadonlyMap<string, McpServerSource>,
+  fields: readonly string[] = FIELDS_OF_UNLISTED_FORM,
 ): Promise<void> {
-  asInvalidDefinition(() => assertValidMcpServerConfig(config));
+  asInvalidDefinition(() => { assertValidMcpServerConfig(config); assertFieldList(fields); });
 
   // Only the name being WRITTEN is checked against the naming rules. `name` identifies a key that is
   // already in the file, and nothing on the import path imposes these rules — a hand-authored
@@ -227,8 +243,9 @@ export async function updateDamoclesMcpServer(
     }
     // Only a rename removes a key. An in-place edit assigns over the existing one, which keeps the
     // server where the user put it in the file instead of migrating it to the bottom on every save.
+    const entry = editedEntry(servers[name], config, fields);
     if (targetName !== name) delete servers[name];
-    servers[targetName] = config;
+    servers[targetName] = entry;
   });
 }
 

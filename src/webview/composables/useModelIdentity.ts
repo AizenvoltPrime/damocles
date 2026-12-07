@@ -62,9 +62,14 @@ export function useModelIdentity(): (model: string | null | undefined) => ModelI
   return (model) => {
     if (!model) return null;
     const listed = settings.availableModels;
-    const byLabel = listed.filter((candidate) => modelLabel(candidate) === model || listedModelLabel(candidate, listed) === model);
-    const info = listed.find((candidate) => candidate.value === model) ?? (byLabel.length === 1 ? byLabel[0] : undefined);
+    const info = listedModelOf(model, listed);
     if (!info) return { name: model, logoProvider: undefined };
     return { name: info.origin === undefined ? info.displayName : listedModelLabel(info, listed), logoProvider: modelLogo(info) };
   };
+}
+
+/** The listed model a model id or label names; undefined for an unlisted one and a label several listed models share. */
+export function listedModelOf(model: string, listed: readonly ModelInfo[]): ModelInfo | undefined {
+  const byLabel = listed.filter((candidate) => modelLabel(candidate) === model || listedModelLabel(candidate, listed) === model);
+  return listed.find((candidate) => candidate.value === model) ?? (byLabel.length === 1 ? byLabel[0] : undefined);
 }
