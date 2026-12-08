@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_CHECK_CLIENT_ABSENT, type ArtifactCheckNote, type ArtifactCheckResult, type ArtifactStateSnapshot } from '../../../shared/artifact-check';
+import { ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACT_CHECK_WAIT_MS, type ArtifactCheckNote, type ArtifactCheckResult, type ArtifactStateSnapshot } from '../../../shared/artifact-check';
 import { STEER_INSTRUCTION_PREFIX } from '../../../shared/steer';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
@@ -280,7 +280,7 @@ describe('the end-of-turn check', () => {
       });
       const pending = boundary(h);
       await vi.waitFor(() => expect(h.checked).toHaveLength(1));
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(ARTIFACT_CHECK_WAIT_MS);
       expect(await pending).toBeUndefined();
     } finally {
       vi.useRealTimers();
@@ -289,6 +289,29 @@ describe('the end-of-turn check', () => {
     await write(h, 'w2', '<title>A</title>');
     h.answer = async () => ({ errors: [THROWN], violations: [] });
     expect((await boundary(h))?.details).toMatchObject({ round: 1 });
+  });
+
+  it('checks a page main answers within its run\'s bound, however long the design renderer took to start', async () => {
+    const h = harness();
+    h.session.emit({ type: 'agent_start' });
+    await write(h, 'w1', '<title>A</title>');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // a cold renderer start of 15 s, then the page's own 15 s
+      h.answer = (_artifactId, signal) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ errors: [THROWN], violations: [], timedOut: true }), 30_000);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('aborted'));
+        });
+      });
+      const pending = boundary(h);
+      await vi.waitFor(() => expect(h.checked).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await pending)?.details).toMatchObject({ round: 1, pages: [{ errors: [THROWN], timedOut: true }] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('marks an imported page\'s title in the draft', async () => {

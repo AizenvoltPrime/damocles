@@ -11,7 +11,7 @@ import { agentRequests, call, startOpenAIStub, type OpenAIStub, type RecordedReq
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
 import { SHELL_URL, shellPage } from './support/shell';
-import { answerSaveDialog, awaitTurnEnd, chatInput, postFromWebview, saveDialogDefaults } from './support/ui';
+import { answerSaveDialog, awaitCheckedTurnEnd, chatInput, postFromWebview, saveDialogDefaults } from './support/ui';
 
 // A page's chat.send, openFile and model.complete, its downloads and its navigator.clipboard writes each need a click or key
 // press main saw in the page. A model call asks the user once per artifact in a bar over the dimmed page, in every mode, and
@@ -76,7 +76,7 @@ async function writePage(app: ElectronApplication, stub: OpenAIStub, tab: Page, 
   );
   await send(tab, 'Show the release as a dashboard');
   await expect(tab.getByText('Made the dashboard.', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await awaitTurnEnd(tab);
+  await awaitCheckedTurnEnd(tab);
   const shell = await shellPage(app);
   await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
   await expect.poll(() => inArtifactPage<string>(app, TITLE, 'document.getElementById("heading")?.textContent ?? ""')).toBe(TITLE);
@@ -103,7 +103,7 @@ test('send to chat and open file need a click; a model call asks once in a bar t
     await clickedCall(app, TITLE, 'send', 'damocles.chat.send("Add a burndown chart")');
     expect(await settledCall(app, TITLE, 'send')).toEqual({ value: null });
     await expect(tab.getByText('Added the chart.', { exact: true })).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     expect(chatTurns(stub).length).toBe(turns + 1);
     const prompt = lastUserText(chatTurns(stub).at(-1)!);
     expect(prompt.startsWith(`From the artifact "${TITLE}" (`)).toBe(true);

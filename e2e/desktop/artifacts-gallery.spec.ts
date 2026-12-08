@@ -15,7 +15,7 @@ import { openProjectChat, setPageSize } from './support/screenshots';
 import { applyUserSettings, setContentSize } from './support/settings';
 import { popupPage, pressKeys, PRIMARY, shellState } from './support/shell';
 import { chatRow, clickRowAction, cssString, readyShell } from './support/shell-ui';
-import { awaitTurnEnd, chatInput, sendAndAwaitEcho } from './support/ui';
+import { awaitCheckedTurnEnd, chatInput, sendAndAwaitEcho } from './support/ui';
 
 // A project's artifacts across its chats: the chat header's gallery panel, the gallery editor tab, the composer's @ picker,
 // and deleting a chat with or without its artifacts. Each design journey is ported step for step against the page that owns
@@ -320,9 +320,9 @@ test('deleting a chat moves its nested design chat up to the top level', async (
     stub.replies.push(call('StartDesign', { title: 'Release page', brief: 'Design the release page.' }));
     await chatInput(parent).fill('Design the release page');
     await chatInput(parent).press('Enter');
-    await awaitTurnEnd(parent);
+    await awaitCheckedTurnEnd(parent);
     const design = await designChatPage(app, [parent]);
-    await awaitTurnEnd(design);
+    await awaitCheckedTurnEnd(design);
     const nested = shell.locator(`[data-chat-id][data-nested="true"][data-design-of=${cssString(gallery.ids[RELEASE]!)}]`);
     await expect(nested).toHaveCount(1);
     const designId = (await nested.getAttribute('data-chat-id'))!;

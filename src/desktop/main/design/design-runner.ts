@@ -22,6 +22,7 @@ import {
   MAX_QUEUED_RUNS_PER_AUTHORITY,
   MAX_RENDER_SCALE,
   RENDER_FRAME_HEIGHT,
+  RUN_TIMEOUT_MS,
   renderScale,
   SETTLE_TIMEOUT_MS,
   STABLE_FRAME_TIMEOUT_MS,
@@ -46,7 +47,6 @@ import { DESIGN_PARTITION, type DesignViewTarget } from './design-session';
 export const MAX_CONCURRENT_RUNS = 2;
 // a core, a remote one included, queues at most this many runs behind the running ones; one past it is refused
 export { MAX_QUEUED_RUNS_PER_AUTHORITY };
-export const RUN_TIMEOUT_MS = 60_000;
 export const MAX_PROBE_OUTPUT_CHARS: number = 64 * 1024;
 const MAX_ATTRIBUTE_CHARS = 120;
 // a world of the runner's own, apart from Electron's (999) and the preview's (1001)

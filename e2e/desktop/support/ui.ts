@@ -1,4 +1,5 @@
 import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { ARTIFACT_CHECK_WAIT_MS } from '../../../src/shared/artifact-check';
 import { homeOf } from './app';
 import { writeUserSettings } from './hermetic';
 import { readyOverlay } from './overlay';
@@ -272,6 +273,11 @@ export async function clickAnswer(answer: Locator): Promise<void> {
  */
 export async function awaitTurnEnd(tab: Page): Promise<void> {
   await expect(tab.getByTestId('composer-send')).toHaveAttribute('aria-label', 'Send (Enter)');
+}
+
+/** awaitTurnEnd for a turn that wrote an artifact page: its end-of-turn check holds the turn open up to core's wait for the page. */
+export async function awaitCheckedTurnEnd(tab: Page): Promise<void> {
+  await expect(tab.getByTestId('composer-send')).toHaveAttribute('aria-label', 'Send (Enter)', { timeout: ARTIFACT_CHECK_WAIT_MS });
 }
 
 export async function sendAndAwaitEcho(tab: Page, text: string): Promise<void> {

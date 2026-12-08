@@ -12,7 +12,7 @@ import { agentRequests, call, lastToolResult, startOpenAIStub, type OpenAIStub, 
 import { readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
 import { popupPage, popupToasts, shellPage } from './support/shell';
-import { awaitTurnEnd } from './support/ui';
+import { awaitCheckedTurnEnd } from './support/ui';
 
 // Each run that changes an artifact records one version as it ends; the tab's version pill opens the history in the overlay,
 // where a version is restored (saved state kept) and older ones deleted; Edit source opens index.html and a save records "Your edit".
@@ -69,7 +69,7 @@ async function runTurn(chat: Chat, stub: OpenAIStub, prompt: string, replies: re
   stub.replies.push(...replies);
   await send(chat.tab, prompt);
   await expect(chat.tab.getByText(done, { exact: true })).toBeVisible({ timeout: 60_000 });
-  await awaitTurnEnd(chat.tab);
+  await awaitCheckedTurnEnd(chat.tab);
 }
 
 // The app's name, not the design journey's "Version 12, history": the visible "v12" must start the accessible name (WCAG 2.5.3).
@@ -221,7 +221,7 @@ test('a run with two end-of-turn rounds records one version holding the subagent
     };
     await send(chat.tab, 'Make the dashboard with a chart');
     await expect(chat.tab.getByText('Dashboard and chart done.', { exact: true })).toBeVisible({ timeout: 120_000 });
-    await awaitTurnEnd(chat.tab);
+    await awaitCheckedTurnEnd(chat.tab);
     expect(agentRequests(stub).some((request) => JSON.stringify(request.body).includes('you launched is no longer running'))).toBe(true);
 
     await expect.poll(() => versionsOnDisk(chat.folder), { timeout: 30_000 }).toEqual([1]);
@@ -244,7 +244,7 @@ test('a stopped run records what it wrote before the stop', async ({ home, launc
     expect(versionsOnDisk(chat.folder)).toEqual([]);
     // With an empty composer the send button is Stop while the run streams.
     await chat.tab.getByTestId('composer-send').click();
-    await awaitTurnEnd(chat.tab);
+    await awaitCheckedTurnEnd(chat.tab);
 
     await expect.poll(() => versionsOnDisk(chat.folder), { timeout: 30_000 }).toEqual([1]);
     expect(manifestTree(chat.folder, 1)).toEqual({ 'index.html': sha256(PAGE('partial')) });

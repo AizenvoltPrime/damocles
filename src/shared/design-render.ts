@@ -38,6 +38,8 @@ export const MAX_CHANGED_PATHS = 64;
 
 /** An app's design runner refuses one authority's run past this many queued (D85), so core asks at most this many at once. */
 export const MAX_QUEUED_RUNS_PER_AUTHORITY = 16;
+/** An app's design runner fails a run this long after its slot: the design renderer's start and the page's window are inside it. */
+export const RUN_TIMEOUT_MS = 60_000;
 /** A full-page or selector render returns at most this many RENDER_FRAME_HEIGHT frames. */
 export const MAX_FULL_PAGE_FRAMES = 4;
 /** Fonts, images and Web Animations settle within this bound, Playwright's `animations: 'disabled'`. */

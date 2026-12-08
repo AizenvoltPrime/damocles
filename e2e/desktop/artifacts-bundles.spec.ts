@@ -15,7 +15,7 @@ import { readyOverlay } from './support/overlay';
 import { setPageSize } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { popupPage, popupToasts, pressKeys, PRIMARY, shellPage, shellState } from './support/shell';
-import { awaitTurnEnd, chatInput } from './support/ui';
+import { awaitCheckedTurnEnd, chatInput } from './support/ui';
 
 // Artifact export and import: the tab's Export dialog and Open in browser, and a bundle reaching the import summary from the
 // gallery's Import, a drop on the chat, and a file the OS opened. The system Save and Open dialogs are stubbed in main.
@@ -66,7 +66,7 @@ async function runTurn(tab: Page, stub: OpenAIStub, prompt: string, replies: rea
   stub.replies.push(...replies);
   await send(tab, prompt);
   await expect(tab.getByText(done, { exact: true })).toBeVisible({ timeout: 60_000 });
-  await awaitTurnEnd(tab);
+  await awaitCheckedTurnEnd(tab);
 }
 
 /**
@@ -102,7 +102,7 @@ async function setup(home: HermeticHome, launch: Launch, stub: OpenAIStub): Prom
     targetId = (await shellState(app)).selected.chatId;
     return targetId !== undefined && !targetId.startsWith('new:') && targetId !== sourceId;
   }, { timeout: 60_000 }).toBe(true);
-  await awaitTurnEnd(target);
+  await awaitCheckedTurnEnd(target);
   expect(await shell.evaluate(([id, title]) => window.damoclesShell!.renameChat(id, title), [targetId!, TARGET] as const)).toEqual({ ok: true });
   return { app, shell, source, target, sourceId, targetId: targetId!, artifacts: path.dirname(folder), dir: home.project };
 }

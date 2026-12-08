@@ -9,7 +9,7 @@ import { agentRequests, call, startOpenAIStub, type OpenAIStub } from './support
 import { answerConfirm, confirmDialog, menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
 import { SHELL_URL, shellPage } from './support/shell';
-import { awaitTurnEnd } from './support/ui';
+import { awaitCheckedTurnEnd } from './support/ui';
 
 // A page saves state through window.damocles.state: core keeps it in the artifact's state.json, which outlives agent rewrites,
 // reloads and restarts, and main forwards only calls from the view's own main frame and origin.
@@ -44,7 +44,7 @@ async function writeChecklist(app: ElectronApplication, stub: OpenAIStub, tab: P
   stub.replies.push(call('write', { path: page, content: PAGE(heading) }), { chunks: [reply] });
   await send(tab, `Write the checklist (${heading})`);
   await expect(tab.getByText(reply)).toBeVisible({ timeout: 60_000 });
-  await awaitTurnEnd(tab);
+  await awaitCheckedTurnEnd(tab);
   const shell = await shellPage(app);
   await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
   await expect.poll(() => inArtifactView<string>(app, 'document.getElementById("heading")?.textContent ?? ""')).toBe(heading);

@@ -10,7 +10,7 @@ import { agentRequests, call, startOpenAIStub, type OpenAIStub, type RecordedReq
 import { setPageSize } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { shellPage } from './support/shell';
-import { awaitTurnEnd, chatInput, postFromWebview } from './support/ui';
+import { awaitCheckedTurnEnd, chatInput, postFromWebview } from './support/ui';
 
 // The end-of-turn check loads each page a run changed in the design renderer and sends its console errors and serious or
 // critical accessibility violations back to the agent, at most twice per run; an open tab's later errors show a bar whose
@@ -61,7 +61,7 @@ async function runTurn(chat: Chat, stub: OpenAIStub, prompt: string, replies: re
   stub.replies.push(...replies);
   await send(chat.tab, prompt);
   await expect(chat.tab.getByText(done, { exact: true })).toBeVisible({ timeout: 90_000 });
-  await awaitTurnEnd(chat.tab);
+  await awaitCheckedTurnEnd(chat.tab);
 }
 
 const bodyOf = (request: RecordedRequest): string => JSON.stringify(request.body);
@@ -199,7 +199,7 @@ test('a plan-mode hold at the same boundary goes first, and the check waits for 
     stub.replies.push({ chunks: ['Approved and done.'] }, { chunks: ['Noted the errors.'] });
     await chat.tab.getByRole('button', { name: 'Yes, manually approve' }).click();
     await expect(chat.tab.getByText('Noted the errors.', { exact: true })).toBeVisible({ timeout: 90_000 });
-    await awaitTurnEnd(chat.tab);
+    await awaitCheckedTurnEnd(chat.tab);
 
     const hold = firstWith(stub, 'You are still in plan mode');
     const check = firstWith(stub, checkText(1));
@@ -248,7 +248,7 @@ test('a later error shows the bar from a 390 px pane to xl; Show console, Dismis
     stub.replies.push({ chunks: ['Looking at the errors.'] });
     await shell.getByRole('button', { name: 'Fix with agent', exact: true }).click();
     await expect(tab.getByText('Looking at the errors.', { exact: true })).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     await expect(errorBar(shell)).toBeHidden();
     expect(agentRequests(stub).length).toBe(before + 1);
     const prompt = lastUserText(stub);

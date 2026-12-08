@@ -12,7 +12,7 @@ import { call, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
 import { popupPage, popupToasts, SHELL_URL, shellPage, shellState } from './support/shell';
-import { awaitTurnEnd, chatInput, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
+import { awaitCheckedTurnEnd, chatInput, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
 
 // A page's live data: damocles.tools.call reaches a GitHub or GitLab read tool or a read-only MCP tool, asks once per
 // artifact in a bar over the dimmed page, and reads again on every open. Settings deny and ask rules win over the grant;
@@ -104,7 +104,7 @@ async function writePage(app: ElectronApplication, stub: OpenAIStub, tab: Page, 
   stub.replies.push(call('write', { path: path.join(dir, 'index.html'), content: page }), { chunks: ['Made the board.'] });
   await send(tab, 'Show the open issues as a board');
   await expect(tab.getByText('Made the board.', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await awaitTurnEnd(tab);
+  await awaitCheckedTurnEnd(tab);
   const shell = await shellPage(app);
   await expect(artifactTabs(shell)).toHaveCount(1, { timeout: 30_000 });
   await expect.poll(() => inArtifactPage<string>(app, TITLE, 'document.getElementById("heading")?.textContent ?? ""')).toBe(TITLE);
@@ -306,7 +306,7 @@ test('a read-only MCP tool asks once and reads, one that is not read-only never 
       return targetId !== undefined && !targetId.startsWith('new:') && targetId !== sourceId;
     }, { timeout: 60_000 }).toBe(true);
     const target = await chatById(app, targetId!);
-    await awaitTurnEnd(target);
+    await awaitCheckedTurnEnd(target);
     expect(await shell.evaluate(([id, title]) => window.damoclesShell!.renameChat(id, title), [targetId!, TARGET] as const)).toEqual({ ok: true });
     await expect(chatInput(target)).toBeVisible();
     await target.getByRole('button', { name: /^Artifacts/ }).click();

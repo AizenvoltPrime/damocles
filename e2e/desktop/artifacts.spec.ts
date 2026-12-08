@@ -15,7 +15,7 @@ import { readyOverlay } from './support/overlay';
 import { setPageSize } from './support/screenshots';
 import { applyUserSettings, setContentSize } from './support/settings';
 import { SHELL_URL, shellPage } from './support/shell';
-import { awaitTurnEnd, sendAndAwaitEcho, setLook } from './support/ui';
+import { awaitCheckedTurnEnd, sendAndAwaitEcho, setLook } from './support/ui';
 
 // A page the agent writes under ~/.damocles/artifacts/<chat>/<name>/ opens in a sandboxed editor tab beside the chat, on main's
 // damocles-artifact scheme with the network off, and reloads whenever any writer changes one of its files.
@@ -46,7 +46,7 @@ async function writeDashboard(app: ElectronApplication, stub: OpenAIStub, tab: P
   stub.replies.push(call('write', { path: page, content: PAGE('v1') }), { chunks: ['Made the dashboard.'] });
   await send(tab, 'Show the release as a dashboard');
   await expect(tab.getByText('Made the dashboard.')).toBeVisible({ timeout: 60_000 });
-  await awaitTurnEnd(tab);
+  await awaitCheckedTurnEnd(tab);
   const shell = await shellPage(app);
   await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
   return page;
@@ -104,7 +104,7 @@ test('a Write opens one tab with no prompt; an Edit and another writer reload it
     stub.replies.push(call('Edit', { file_path: page, old_string: '>v1<', new_string: '>v2<' }), { chunks: ['Edited it.'] });
     await send(tab, 'Bump the heading');
     await expect(tab.getByText('Edited it.')).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     expect(fs.readFileSync(page, 'utf8'), lastToolResult(stub)).toContain('>v2<');
     await expect.poll(() => inArtifactView<string>(app, 'document.getElementById("heading")?.textContent ?? ""')).toBe('v2');
     expect(await loadedAt(app)).not.toBe(before);
@@ -184,7 +184,7 @@ test('the first card opens the tab; the toolbar keeps its names from a 390 px pa
     stub.replies.push(call('Edit', { file_path: page, old_string: '>v1<', new_string: '>v2<' }), { chunks: ['Edited it.'] });
     await send(tab, 'Bump the heading');
     await expect(tab.getByText('Edited it.')).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     await expect(tab.getByText('Updated artifact')).toBeVisible();
     await expect(tab.getByRole('button', { name: 'Open Release dashboard v2', exact: true })).toBeVisible();
 
@@ -264,7 +264,7 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
     stub.replies.push(call('write', { path: meta, content: '{}' }), { chunks: ['Tried meta.'] });
     await send(tab, 'Rewrite meta.json');
     await expect(tab.getByText('Tried meta.')).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     expect(lastToolResult(stub)).toContain('whose files Damocles writes');
     expect(fs.readFileSync(meta, 'utf8')).toBe(metaBefore);
 
@@ -273,7 +273,7 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
     stub.replies.push(call('write', { path: other, content: PAGE('elsewhere') }), { chunks: ['Tried another chat.'] });
     await send(tab, 'Write into another chat');
     await expect(tab.getByText('Tried another chat.')).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     expect(lastToolResult(stub)).toContain("is in another chat's artifact folder");
     expect(fs.existsSync(other)).toBe(false);
 
@@ -285,7 +285,7 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
       stub.replies.push(call('ToolSearch', { tools: ['artifacts'] }), call('ImportAsset', { file: logo, artifact: 'release-dashboard' }), { chunks: ['Imported the logo.'] });
       await send(tab, 'Import the logo');
       await expect(tab.getByText('Imported the logo.')).toBeVisible({ timeout: 60_000 });
-      await awaitTurnEnd(tab);
+      await awaitCheckedTurnEnd(tab);
       expect(lastToolResult(stub)).toContain('to assets/logo.png of the artifact');
       expect(fs.readFileSync(path.join(page, 'assets', 'logo.png'))).toEqual(PNG);
       await expect.poll(() => versionsOnDisk(page), { timeout: 30_000 }).toEqual([1, 2]);
@@ -295,7 +295,7 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
       stub.replies.push(call('bash', { command: `cp "${logo.replaceAll('\\', '/')}" "${copied.replaceAll('\\', '/')}"` }), { chunks: ['Tried the shell.'] });
       await send(tab, 'Copy it with the shell');
       await expect(tab.getByText('Tried the shell.')).toBeVisible({ timeout: 60_000 });
-      await awaitTurnEnd(tab);
+      await awaitCheckedTurnEnd(tab);
       expect(lastToolResult(stub)).toContain("Only Write and Edit write an artifact's page, and only Write, Edit, GenerateImage and ImportAsset its assets");
       expect(fs.existsSync(copied)).toBe(false);
     } finally {
@@ -328,7 +328,7 @@ test('the prompt lists the chat\'s artifact; turning artifacts off closes the ta
     stub.replies.push(call('write', { path: page, content: PAGE('off') }), { chunks: ['Tried while off.'] });
     await send(tab, 'Make another page');
     await expect(tab.getByText('Tried while off.')).toBeVisible({ timeout: 60_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     expect(lastToolResult(stub)).toContain('Artifacts are turned off in Settings');
     expect(fs.existsSync(page)).toBe(false);
     await expect(artifactTabs(shell)).toHaveCount(0);

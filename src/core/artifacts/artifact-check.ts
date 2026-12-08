@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { CustomMessageEntryDraft } from '@earendil-works/pi-coding-agent';
 import type { ArtifactPagesHost } from '../../platform/artifact-pages';
 import {
-  ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACT_CHECK_PAGE_MS, ARTIFACT_CHECK_ROUNDS, AXE_RULE_ID, KEPT_AXE_IMPACTS, MAX_AXE_HELP_CHARS, MAX_AXE_SELECTOR_CHARS,
+  ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACT_CHECK_PAGE_MS, ARTIFACT_CHECK_ROUNDS, ARTIFACT_CHECK_WAIT_MS, AXE_RULE_ID, KEPT_AXE_IMPACTS, MAX_AXE_HELP_CHARS, MAX_AXE_SELECTOR_CHARS,
   MAX_AXE_SELECTORS, MAX_AXE_VIOLATIONS, MAX_CHECKED_ARTIFACTS, MAX_CONSOLE_ERRORS, MAX_CONSOLE_LINE_CHARS,
   type ArtifactCheckNote, type ArtifactCheckPage, type ArtifactCheckResult, type ArtifactStateSnapshot, type ArtifactViolation,
 } from '../../shared/artifact-check';
@@ -18,10 +18,6 @@ import type { ArtifactCheckCandidates } from './session-artifacts';
 
 /** A check's record on the branch: a failed check's draft message (`details`), a clean or skipped one's hidden entry (`data`). */
 export const ARTIFACT_CHECK_ENTRY = 'damocles.artifact-check';
-
-// main's page bound counts from the page's load; this covers the state snapshot, the channel, the design renderer's start and
-// the page's window, and a page main answers after it is not checked
-const CORE_WAIT_GRACE_MS = 5_000;
 
 export interface ArtifactCheckDeps {
   readonly artifacts: {
@@ -40,7 +36,7 @@ type PageAnswer = ArtifactCheckResult | 'noClient' | undefined;
 
 async function loadPage(deps: ArtifactCheckDeps, host: ArtifactPagesHost, panelId: string, artifactId: string, signal: AbortSignal): Promise<PageAnswer> {
   const wait = new AbortController();
-  const timer = setTimeout(() => wait.abort(new Error('The artifact check waited too long')), ARTIFACT_CHECK_PAGE_MS + CORE_WAIT_GRACE_MS);
+  const timer = setTimeout(() => wait.abort(new Error('The artifact check waited too long')), ARTIFACT_CHECK_WAIT_MS);
   try {
     const state = await deps.artifacts.stateSnapshot(artifactId);
     return await host.check(panelId, artifactId, state, AbortSignal.any([signal, wait.signal]));
@@ -48,7 +44,7 @@ async function loadPage(deps: ArtifactCheckDeps, host: ArtifactPagesHost, panelI
     if (err instanceof Error && err.message === ARTIFACT_CHECK_CLIENT_ABSENT) return 'noClient';
     if (signal.aborted) return undefined;
     // only main's answer says a page timed out; a page core stopped waiting for is not checked
-    if (wait.signal.aborted) log('[ArtifactCheck] artifact %s was not checked: no answer within %d ms', artifactId, ARTIFACT_CHECK_PAGE_MS + CORE_WAIT_GRACE_MS);
+    if (wait.signal.aborted) log('[ArtifactCheck] artifact %s was not checked: no answer within %d ms', artifactId, ARTIFACT_CHECK_WAIT_MS);
     // the error can quote the page (a scan's exception), so only its name is logged
     else log('[ArtifactCheck] checking artifact %s failed: %s', artifactId, err instanceof Error ? err.name : typeof err);
     return undefined;

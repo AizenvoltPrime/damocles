@@ -10,7 +10,7 @@ import { readyOverlay } from './support/overlay';
 import { settled } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { overlayPage, shellPage, shellState } from './support/shell';
-import { answerSaveDialog, awaitTurnEnd, chatInput, postFromWebview } from './support/ui';
+import { answerSaveDialog, awaitCheckedTurnEnd, chatInput, postFromWebview } from './support/ui';
 
 // Every artifact state the other artifact specs reach, scanned with axe where they do not, and each state's animations under
 // damocles.desktop.reduceMotion with prefers-reduced-motion emulated: each one runs at once, once, and ends.
@@ -114,7 +114,7 @@ test('every artifact state passes axe, and under reduced motion each of its anim
     stub.replies.push(call('write', { path: path.join(folder, NAME, 'index.html'), content: PAGE }), { chunks: ['Made the board.'] });
     await send(tab, 'Show the open issues as a board');
     await expect(tab.getByText('Made the board.', { exact: true })).toBeVisible({ timeout: 90_000 });
-    await awaitTurnEnd(tab);
+    await awaitCheckedTurnEnd(tab);
     const toolAsk = shell.getByRole('alertdialog', { name: 'This page wants to use the MCP tool e2e_search (e2e).', exact: true });
     await expect(toolAsk).toBeVisible({ timeout: 60_000 });
     await scan(shell, '[data-testid="artifact-tab"]');
@@ -215,7 +215,7 @@ test('every artifact state passes axe, and under reduced motion each of its anim
       return targetId !== undefined && !targetId.startsWith('new:') && targetId !== chatId;
     }, { timeout: 60_000 }).toBe(true);
     const target = await chatById(app, targetId!);
-    await awaitTurnEnd(target);
+    await awaitCheckedTurnEnd(target);
     pages = await reduced(app, target);
     await app.evaluate(({ dialog }, pick) => {
       dialog.showOpenDialog = (() => Promise.resolve({ canceled: false, filePaths: [pick] })) as typeof dialog.showOpenDialog;

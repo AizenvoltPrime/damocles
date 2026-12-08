@@ -1,6 +1,6 @@
 // The end-of-turn check of artifact pages and their screenshots (docs/artifacts.md "End-of-turn check"): what core asks the
 // design renderer through main, and the bounds main's hostile parse, core's wire parser and the transcript notice share.
-import { MAX_CONSOLE_ERRORS } from './design-render';
+import { MAX_CONSOLE_ERRORS, RUN_TIMEOUT_MS } from './design-render';
 import type { LocalizedText } from './localized-text';
 import { isArtifactId, MAX_ARTIFACT_TITLE_CHARS } from './types/artifacts';
 import type { DesignRenderMedia } from './types/design';
@@ -43,6 +43,11 @@ export const ARTIFACT_CHECK_ROUNDS = 2;
 export const MAX_CHECKED_ARTIFACTS = 4;
 /** main aborts a page's check this long after its load started and answers `timedOut`. */
 export const ARTIFACT_CHECK_PAGE_MS = 15_000;
+/**
+ * Core waits this long for main's answer on one page: main's run bound, which holds the design renderer's start, the page's
+ * window and ARTIFACT_CHECK_PAGE_MS, plus a grace for the state snapshot and the channel. A page answered later is not checked.
+ */
+export const ARTIFACT_CHECK_WAIT_MS: number = RUN_TIMEOUT_MS + 5_000;
 /** A loaded page settles this long before its errors are read and it is scanned. */
 export const ARTIFACT_CHECK_SETTLE_MS = 2_000;
 
