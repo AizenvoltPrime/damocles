@@ -5,6 +5,7 @@ import { ShieldBan } from 'lucide-vue-next';
 import type { ToolAbandonReason, ToolCall } from '@shared/types/session';
 import { formatToolDuration, toolHookStatus, useToolCardStatus, useToolStatusNote } from '@/composables/useToolCardStatus';
 import { IN_TRANSCRIPT } from '@/composables/transcript-scope';
+import HookInputNote from './HookInputNote.vue';
 
 /**
  * The reference's tool card (Chat Panel.dc.html m.isTool): a 36px row with the tile, the name, a mono argument,
@@ -32,6 +33,8 @@ const props = withDefaults(defineProps<{
   /** Shows the note for a call that never ran, was cancelled or has no recorded outcome, under the card's body. */
   statusNote?: boolean;
   abandonReason?: ToolAbandonReason | undefined;
+  /** The model's own input of a call a PreToolUse hook rewrote (`modelInputOf`); the card shows the hook's. */
+  modelInput?: Record<string, unknown> | undefined;
 }>(), { expandable: false, tileClass: 'bg-(--d-accent-soft) text-(--d-accent)', statusNote: false });
 
 const emit = defineEmits<{
@@ -178,6 +181,11 @@ function handleNameKeydown(event: KeyboardEvent): void {
         <slot name="trailing" />
       </div>
       <CardBody><slot /></CardBody>
+      <HookInputNote
+        v-if="modelInput"
+        :model-input="modelInput"
+        :status="status"
+      />
       <div
         v-if="statusNote && note"
         class="flex items-start gap-2 border-t border-(--d-border) px-3 py-2 text-xs text-(--d-muted)"

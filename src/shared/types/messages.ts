@@ -1152,6 +1152,8 @@ export type ExtensionToWebviewMessage =
   | { type: "teamAgentAssistant"; teamId: string; agentId: string; messageId: string; content: import('./team').TeamAgentContentBlock[]; timestamp: number }
   | { type: "teamAgentUserMessage"; teamId: string; agentId: string; content: string; images?: ImageBlock[]; timestamp: number }
   | { type: "teamAgentToolProgress"; teamId: string; agentId: string; toolUseId: string; output: string; outputTruncated?: boolean }
+  // What the gate recorded for a member's running call (`gate-details.ts`), merged into its card's metadata.
+  | { type: "teamAgentToolMetadata"; teamId: string; agentId: string; toolUseId: string; metadata: ToolResultMetadata }
   // `metadata` is the team path's only carrier for a tool result's `details`; the other two producers emit `toolMetadata`.
   | { type: "teamAgentToolResult"; teamId: string; agentId: string; toolUseId: string; result: string; isError?: boolean; imageCount?: number; metadata?: Record<string, unknown> }
   | { type: "teamAgentUsageUpdate"; teamId: string; agentId: string; totalInputTokens: number; totalOutputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; costUsd: number }

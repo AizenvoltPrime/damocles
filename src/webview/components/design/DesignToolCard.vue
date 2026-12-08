@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { BookOpenCheck, Boxes, Camera, ChevronRight, Eye, FileDown, FileText, Images, Milestone, ScanSearch, SlidersHorizontal, SwatchBook, Trash2 } from 'lucide-vue-next';
@@ -138,7 +139,7 @@ function sourceText(source: DesignDecisionView['source']): string {
 }
 
 const arg = computed(() => {
-  const input = props.toolCall.input;
+  const input = ranInput(props.toolCall);
   const named = (ARG_KEYS[props.toolCall.name] ?? []).map((key) => input[key]).find((value) => typeof value === 'string');
   if (typeof named === 'string') return named;
   if (props.toolCall.name === TOOL_RECORD_DECISION && typeof input['title'] === 'string') return input['title'];
@@ -166,6 +167,7 @@ const arg = computed(() => {
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     :tool="toolCall.name"
     data-testid="design-tool-card"
     @expand="uiStore.expandTool(toolCall.id, 'session')"

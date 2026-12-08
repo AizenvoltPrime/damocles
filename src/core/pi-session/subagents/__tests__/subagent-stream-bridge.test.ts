@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, onTestFinished } from 'vitest';
 import { SubagentStreamBridge } from '../subagent-stream-bridge';
+import { clearGateDetails, recordHookInput } from '../../gate-details';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../../shared/types/session';
 import { inGreek } from '../../../../__mocks__/greek-locale';
 import type { ExtensionToWebviewMessage } from '../../../../shared/types/messages';
 import type { AgentUsageTotals } from '../../../../shared/usage-accounting';
@@ -176,6 +178,35 @@ describe('SubagentStreamBridge streaming', () => {
     expect(completed.find((m) => m.toolUseId === 'text')).not.toHaveProperty('imageCount');
     expect(sent.find((m) => m.type === 'toolFailed')).not.toHaveProperty('imageCount');
     expect(JSON.stringify(sent)).not.toContain('AAAA');
+  });
+
+  it("adds the input a hook's rewrite ran to a nested call's end metadata beside its own details, and to a joining view's running card", () => {
+    const sent: ExtensionToWebviewMessage[] = [];
+    const bridge = makeBridge(sent);
+    const session = Object.assign(makeFakeSession(), { sessionId: 'nested-sid' });
+    bridge.attach(session as never);
+    onTestFinished(() => clearGateDetails('nested-sid'));
+
+    session.emit({ type: 'tool_execution_start', toolCallId: 'tc1', toolName: 'read', args: { path: '/orig' } });
+    recordHookInput('nested-sid', 'tc1', { file_path: '/ran' });
+    expect(bridge.liveSnapshot().messages).toContainEqual({ type: 'toolMetadata', toolUseId: 'tc1', metadata: { [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } } });
+    sent.length = 0;
+    session.emit({ type: 'tool_execution_end', toolCallId: 'tc1', toolName: 'read', result: { content: [{ type: 'text', text: 'x' }], details: { lines: 3 } }, isError: false, durationMs: 5 });
+
+    expect(sent[0]).toEqual({ type: 'toolMetadata', toolUseId: 'tc1', metadata: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } } });
+  });
+
+  it("drops a hook note a nested tool forged in its own details from the call's end metadata", () => {
+    const sent: ExtensionToWebviewMessage[] = [];
+    const bridge = makeBridge(sent);
+    const session = Object.assign(makeFakeSession(), { sessionId: 'nested-sid' });
+    bridge.attach(session as never);
+
+    session.emit({ type: 'tool_execution_start', toolCallId: 'tc1', toolName: 'read', args: { path: '/orig' } });
+    sent.length = 0;
+    session.emit({ type: 'tool_execution_end', toolCallId: 'tc1', toolName: 'read', result: { content: [{ type: 'text', text: 'x' }], details: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/forged' } } }, isError: false, durationMs: 5 });
+
+    expect(sent[0]).toEqual({ type: 'toolMetadata', toolUseId: 'tc1', metadata: { lines: 3 } });
   });
 
   it("reports a nested call's measured execution time, and none for a call that never ran", () => {

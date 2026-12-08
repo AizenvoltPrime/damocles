@@ -12,7 +12,8 @@ import { ControlIndex, controlFileBlock, controlFilePrompt, excepted, stricterMa
 import { pathOpenerOf, type PathOpener, type PathQueries } from '../canonical-path';
 import { placedReads } from '../mapped-drives';
 import { loadedFileUrl, UNPARSED_FILE_URL } from '../browser/loaded-file-url';
-import { DESIGN_PI_TOOL_NAMES } from '../design/rule-set';
+import { isDesignToolName } from '../design/rule-set';
+import { designToolProjectPaths } from '../design/project-reads';
 import { argumentRoles, closingBrace, closingDoubleQuote, COMPUTED_TEXT, DECLARATION_BUILTINS, ENV_SETTERS, expansionEnd, implicitRoot, innerCommands, MAX_PARSED_COMMAND_LENGTH, optionPosition, parallelCommands, parseShellStructure, PROCESS_ID, UNREAD_TEXT, wrapping, type InputCode, type PositionalWords, type ReplacedWord, type ReplaceInput, type ShellFlavor, type ShellHeredoc, type ShellKind, type ShellLoop, type ShellPart, type ShellRedirect, type ShellSegment, type ShellStructure, type ShellText, type ReadOnlyVerdict, type UserSwitch, type Wrapping } from './readonly-shell';
 import { userDatabase, userIn } from './user-homes';
 import { braceCover, braceExpansion } from './bash-braces';
@@ -157,7 +158,7 @@ function verdictOf(name: string, input: Record<string, unknown>, cwd: string, fa
     }
     return { verdict, settled: false };
   }
-  const readsStrings = isMcpResourceToolName(name) || DESIGN_PI_TOOL_NAMES.has(name) || name === TOOL_GENERATE_IMAGE;
+  const readsStrings = isMcpResourceToolName(name) || name === TOOL_GENERATE_IMAGE;
   if (!name.startsWith('mcp__') && !readsStrings) return { verdict: undefined, settled: false };
   // a tool that is no plain file tool: any string it is given may name a file it opens
   const reads = facts.mcpReadOnly || readsStrings;
@@ -290,6 +291,7 @@ function namedPaths(name: string, input: Record<string, unknown>, cwd: string): 
     const opened = project === undefined ? undefined : importAssetProjectPath(project, cwd);
     return [...(opened === undefined ? [] : [{ target: opened, access: 'read' as const }]), ...readNames(input['file'])];
   }
+  if (isDesignToolName(name) && name !== TOOL_IMPORT_ASSET) return designToolProjectPaths(name, input, cwd).map((target) => ({ target, access: 'read' as const }));
   if (name === TOOL_THEME_SET) {
     const source = themeCallSource(input);
     return source !== undefined && 'kind' in source && source.kind === 'file' ? resolved(source.file, 'read') : [];

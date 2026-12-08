@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf } from '@/utils/hook-input';
 import { computed, inject, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AppWindow, ExternalLink } from 'lucide-vue-next';
@@ -145,6 +146,7 @@ const thumbnail = useArtifactThumbnail(
     :status="toolCall.status"
     tile-class="bg-[color-mix(in_srgb,var(--d-info-fill)_15%,transparent)] text-(--d-info-text)"
     :duration-ms="toolCall.durationMs"
+    :model-input="modelInputOf(toolCall)"
     data-testid="artifact-card"
     data-variant="compact"
     :data-artifact-id="meta.artifactId"

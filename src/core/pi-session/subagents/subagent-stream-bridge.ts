@@ -40,7 +40,7 @@ import { skippedToolCalls } from '../abandoned-tool-calls';
 import { turnStoppedToolCallIds, windDownRecorded } from '../session-store/turn-stopped';
 import type { ToolAbandonReason } from '../../../shared/types/session';
 import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
-import { withControlFileBlock } from '../control-file-blocks';
+import { withGateDetails } from '../gate-details';
 import { runUsageMeter, sameAgentUsage } from '../session-usage';
 import { emptyAgentUsage, type AgentUsageTotals } from '../../../shared/usage-accounting';
 import type { EffortBadgeLevel } from '../../../shared/effort-badge';
@@ -298,7 +298,7 @@ export class SubagentStreamBridge {
         } else {
           const resultText = joinResultText(event.result);
           const details = (event.result as { details?: unknown } | undefined)?.details;
-          const metadata = withControlFileBlock(this.session?.sessionId ?? '', event.toolCallId, details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined);
+          const metadata = withGateDetails(this.session?.sessionId ?? '', event.toolCallId, details && typeof details === 'object' ? normalizeToolDetails(details as Record<string, unknown>) : undefined);
           // The details go first, so a card never shows its end status without them, as in the main chat's adapter.
           // A stopped call lands as completed, and its marker alone tells the card apart from a success.
           if (event.isError && metadata?.[CANCELLED_TOOL_DETAIL_KEY] !== true) {
@@ -482,6 +482,8 @@ export class SubagentStreamBridge {
     for (const [toolUseId, call] of this.running) {
       const toolName = mapPiToolName(call.name);
       messages.push({ type: 'toolPending', toolUseId, toolName, input: call.input, parentToolUseId });
+      const decided = withGateDetails(this.session?.sessionId ?? '', toolUseId, undefined);
+      if (decided) messages.push({ type: 'toolMetadata', toolUseId, metadata: decided });
       if (call.output) messages.push({ type: 'toolProgress', toolUseId, toolName, parentToolUseId, elapsedTimeSeconds: this.elapsed(toolUseId), output: call.output.text, outputTruncated: call.output.truncated });
     }
     for (const ended of this.unstored.values()) messages.push(...ended);

@@ -10,6 +10,7 @@ import OverlayShell from './OverlayShell.vue';
 import ImageLightbox from './ImageLightbox.vue';
 import ToolResultImages from './ToolResultImages.vue';
 import { useToolStatusBadge } from '@/composables/useToolCardStatus';
+import { ranInput } from '@/utils/hook-input';
 
 const { t } = useI18n();
 
@@ -29,7 +30,7 @@ const ids = useId();
 const parsedToolName = computed(() => {
   const name = props.tool.name;
   if (isMcpResourceToolName(name)) {
-    const server = props.tool.input?.['server'];
+    const server = ranInput(props.tool)?.['server'];
     return { serverName: typeof server === 'string' ? server : '', toolName: name };
   }
   if (!name.startsWith('mcp__')) {
@@ -54,9 +55,11 @@ const statusBadge = useToolStatusBadge(() => props.tool.status);
 
 const hasResult = computed(() => Boolean(resultText.value.trim()) || (props.tool.imageCount ?? 0) > 0);
 
-const hasInput = computed(() => Object.keys(props.tool.input ?? {}).length > 0);
+const ran = computed(() => ranInput(props.tool));
 
-const inputAsJson = computed(() => JSON.stringify(props.tool.input ?? {}, null, 2));
+const hasInput = computed(() => Object.keys(ran.value ?? {}).length > 0);
+
+const inputAsJson = computed(() => JSON.stringify(ran.value ?? {}, null, 2));
 
 function tryParseJson(str: string): unknown | null {
   const trimmed = str.trim();

@@ -11,7 +11,8 @@ import { resolveResourceExposure, resolveToolExposure, type ToolExposureLayer } 
 import type { McpClientManager } from './mcp-client-manager';
 import { parseControlFileBlock } from '../../../shared/control-file-block';
 import type { McpResourceToolName } from '../../../shared/tool-names';
-import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { recordControlFileBlock } from '../gate-details';
 import { relayedControlRefusal, type RelayedRefusal } from '../relayed-control-check';
 
 // The scheme of a relayed server's placeholder url; no transport ever opens it (McpServerManager uses the relay instead).
@@ -158,10 +159,10 @@ export class RelayedRefusalError extends Error {
   }
 }
 
-/** A refused relayed request as its tool's result: a policy block whose details carry the card's line. */
-export function relayedRefusalResult<D extends object>(err: RelayedRefusalError, details: D): { content: Array<{ type: 'text'; text: string }>; details: D; isError: true } {
-  const block = err.refusal.block;
-  return { content: [{ type: 'text', text: err.refusal.text }], details: { ...details, ...(block ? { [CONTROL_FILE_BLOCK_DETAIL_KEY]: block } : {}) }, isError: true };
+/** A refused relayed request as call `toolCallId`'s result: a policy block, its card's line recorded as the gate records its own. */
+export function relayedRefusalResult<D extends object>(err: RelayedRefusalError, details: D, toolCallId: string, ctx: Pick<ExtensionContext, 'sessionManager'> | undefined): { content: Array<{ type: 'text'; text: string }>; details: D; isError: true } {
+  if (err.refusal.block && ctx) recordControlFileBlock(ctx.sessionManager.getSessionId(), toolCallId, err.refusal.block);
+  return { content: [{ type: 'text', text: err.refusal.text }], details, isError: true };
 }
 
 /** The placeholder config of a relayed server's entry: it names the server, its client's timeout and tool exposures, and opens nothing. */

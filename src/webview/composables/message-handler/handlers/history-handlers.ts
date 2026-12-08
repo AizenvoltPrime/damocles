@@ -8,6 +8,7 @@ import { isImageBlock } from "@shared/types/content";
 import { countReplayItem } from "@/utils/perf";
 import { buildMessage, buildSteerChip, buildUserMessage } from "@/stores/useStreamingStore";
 import { renderText } from "@/composables/useLocalizedText";
+import { ranInput } from "@/utils/hook-input";
 
 /** These append through the streaming store's replay queue; the dispatcher flushes it before any other type. */
 export const QUEUED_REPLAY_TYPES: ReadonlySet<ExtensionToWebviewMessage["type"]> = new Set(["userReplay", "assistantReplay", "errorReplay"]);
@@ -52,7 +53,7 @@ export function createHistoryHandlers(): Partial<HandlerRegistry> {
           if (tool.name === TEAM_CREATE_TOOL) {
             teamStore.registerTeamFromTool(
               tool.id,
-              tool.input as { title?: string; agents?: Array<{ name: string; role: string }> },
+              ranInput(tool) as { title?: string; agents?: Array<{ name: string; role: string }> },
               tool.live ? undefined : {
                 status: tool.isError ? 'failed' : tool.result ? 'completed' : 'cancelled',
                 ...(tool.result !== undefined && { result: tool.result }),

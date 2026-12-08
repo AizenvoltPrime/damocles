@@ -28,7 +28,7 @@ import { artifactListSection, artifactGuidanceSection, MAX_PROMPT_ARTIFACTS, typ
 import { artifactListChanged, listArtifacts, type ArtifactChat } from './artifact-list';
 import { accessGrantsOf, holdsAccess, withAccess } from './artifact-access';
 import { clearApprovedWrites, recordApprovedWrite, takeApprovedWrite, type ApprovedArtifactWrite } from './approved-writes';
-import { AssetRefusedError, storeAsset, type AssetBytes } from '../design/assets';
+import { AssetRefusedError, AssetRefusedSentenceError, storeAsset, type AssetBytes } from '../design/assets';
 import type { ImportAssetDetails } from '../../shared/types/design';
 import { englishText } from '../../shared/localized-text';
 import { createArtifactMeta, pageTitleOf, readArtifactMeta, updateArtifactGrants, updateArtifactMeta } from './artifact-meta';
@@ -208,7 +208,7 @@ export class SessionArtifacts {
    */
   async importAsset(request: { readonly artifact: string; readonly sessionId: string; readonly toolCallId: string }, read: () => Promise<AssetBytes>): Promise<Required<ImportAssetDetails>> {
     const scope = this.scope();
-    if ('refused' in scope) throw new AssetRefusedError(englishText(scope.refused));
+    if ('refused' in scope) throw new AssetRefusedSentenceError(englishText(scope.refused));
     const { artifact } = request;
     const artifactId = /[./\\]/.test(artifact) ? parsePageFolderId(artifact) && artifact : pageFolderId(scope.chatId, artifact);
     if (!artifactId) throw new AssetRefusedError(`${JSON.stringify(artifact.slice(0, 200))} names no artifact: give its name in this chat's artifacts folder, or its id <chat id>.<name>`);
@@ -216,7 +216,7 @@ export class SessionArtifacts {
     const refusal = async (relPath: string): Promise<void> => {
       const target = path.join(folder, ...relPath.split('/'));
       const refused = await artifactWriteBlock({ written: target, local: target }, scope, false);
-      if (refused !== undefined) throw new AssetRefusedError(englishText(refused));
+      if (refused !== undefined) throw new AssetRefusedSentenceError(englishText(refused));
     };
     if (!(await exists(path.join(folder, INDEX_FILE)))) throw new AssetRefusedError(`${artifactId} has no index.html yet: write its page first, then import into it`);
     await refusal(`${ASSETS_DIR}/${INDEX_FILE}`);

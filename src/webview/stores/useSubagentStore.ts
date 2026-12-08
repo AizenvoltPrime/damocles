@@ -8,6 +8,7 @@ import type { HistoryAgentMessage, HistoryToolCall, ContentBlock, ImageBlock, To
 import { replacesToolStatus, resolveCancelledStatus, TERMINAL_TOOL_STATUSES } from './tool-cancelled-status';
 import { extractDenialFeedback, refusedStatus } from '@/composables/message-handler/utils';
 import { windDownText } from '@/utils/windDownText';
+import { ranInput } from '@/utils/hook-input';
 import type { AgentWindDown } from '@shared/types/wind-down';
 import type { LocalizedText } from '@shared/localized-text';
 
@@ -208,6 +209,27 @@ export const useSubagentStore = defineStore('subagent', () => {
         messagesSealed: false,
         isBackground: input.run_in_background === true,
         ...(resumedFrom !== undefined ? { resume: { agentId: resumedFrom, loaded: known !== undefined } } : {}),
+      },
+    };
+  }
+
+  /** A PreToolUse hook rewrote the Agent call the card registered from: it shows the type, description and prompt the agent gets. */
+  function applyAgentHookInput(toolId: string, input: Record<string, unknown>): void {
+    const subagent = subagents.value[toolId];
+    if (!subagent) return;
+    const text = (key: string): string | undefined => {
+      const value = input[key];
+      return typeof value === 'string' && value !== '' ? value : undefined;
+    };
+    const agentType = text('subagent_type');
+    const description = text('description');
+    subagents.value = {
+      ...subagents.value,
+      [toolId]: {
+        ...subagent,
+        ...(agentType !== undefined && { agentType }),
+        ...(description !== undefined && { description }),
+        prompt: text(subagent.resume ? 'message' : 'prompt') ?? '',
       },
     };
   }
@@ -726,13 +748,14 @@ export const useSubagentStore = defineStore('subagent', () => {
     if (tool.id in subagents.value) return;
 
     const launch = tool.agentLaunch;
-    const resumedFrom = tool.agentResumedFrom ?? (typeof tool.input.resume === 'string' ? tool.input.resume : undefined);
+    const input = ranInput(tool);
+    const resumedFrom = tool.agentResumedFrom ?? (typeof input.resume === 'string' ? input.resume : undefined);
     const known = launch === undefined && resumedFrom !== undefined ? cardWithDetails(resumedFrom) : undefined;
-    const description = launch?.description ?? known?.description ?? ((tool.input.description as string) || '');
-    const prompt = resumedFrom !== undefined ? (tool.input.message as string) || '' : (tool.input.prompt as string) || '';
-    const subagentType = launch?.agentType ?? known?.agentType ?? ((tool.input.subagent_type as string) || undefined);
+    const description = launch?.description ?? known?.description ?? ((input.description as string) || '');
+    const prompt = resumedFrom !== undefined ? (input.message as string) || '' : (input.prompt as string) || '';
+    const subagentType = launch?.agentType ?? known?.agentType ?? ((input.subagent_type as string) || undefined);
 
-    const isBackground = launch?.background ?? Boolean(tool.input.run_in_background);
+    const isBackground = launch?.background ?? Boolean(input.run_in_background);
     const status = restoredSubagentStatus(tool);
 
     // The transcript's persisted final text is authoritative; a background spawn's tool.result is only the
@@ -903,6 +926,7 @@ export const useSubagentStore = defineStore('subagent', () => {
     streamingMessages,
 
     registerAgentTool,
+    applyAgentHookInput,
     resetToRunning,
     startSubagent,
     stopSubagent,

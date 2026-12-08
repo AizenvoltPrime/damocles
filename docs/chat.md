@@ -24,6 +24,7 @@ The pinned sticky header can be hidden entirely via the `×` button. When hidden
 ## Tool calls
 
 - **Tool visualization.** See what tools the agent is using in real time with expandable details. Each completed tool card shows a subtle duration badge (`123ms` / `1.2s` / `1m 23s`).
+- **Rewritten calls.** When a PreToolUse hook rewrites a call's input ([hooks](hooks.md)), its card, diff, file link and overlay show the hook's input, and a note under the card says a hook changed it. The note follows the card's status: "the input it runs with" while the call waits for approval or runs, "the input that ran" once it completed, "the changed input, which did not run" when it was blocked, rejected or not executed, and "the changed input" for a failed or stopped call. An `Agent` call's subagent card carries the same note, and the card and its **View prompt** show the type, description and prompt the agent got; a `create_team` card shows the title and roster the team starts with. **Model's input** on the note opens what the model asked for.
 - **Live shell output.** A running `Bash` or `PowerShell` call streams into a scrolling pane on its card and in the overlay, so a slow build and a hung command stop looking alike. The pane keeps a bounded tail and says when earlier output was dropped. This works in the main session, in subagents and in team agents.
 
 ### Stopping one command

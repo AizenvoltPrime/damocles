@@ -218,6 +218,7 @@ function makePanel(opts: {
     getPlanFilePath: () => opts.planFilePath ?? '/home/.damocles/plans/do-the-thing-sess1234.md',
     isTeamEnabled: () => Boolean(opts.teamEnabled),
     postMessage: (m) => messages.push(m),
+    showGateDetails: () => undefined,
   };
   return { panel, messages, persist, build };
 }

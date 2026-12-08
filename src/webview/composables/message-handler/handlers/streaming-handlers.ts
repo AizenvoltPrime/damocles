@@ -36,10 +36,6 @@ export function createStreamingHandlers(): Partial<HandlerRegistry> {
       const thinkingContent = streamingStore.extractThinkingContent(assistantMsg.message.content);
       const hasSubagent = parentToolUseId ? subagentStore.hasSubagent(parentToolUseId) : false;
 
-      for (const tool of toolCalls) {
-        sessionStore.trackFileAccess(tool.name, tool.input);
-      }
-
       if (parentToolUseId && hasSubagent) {
         const subagentContentBlocks = assistantMsg.message.content.filter(
           (block): block is

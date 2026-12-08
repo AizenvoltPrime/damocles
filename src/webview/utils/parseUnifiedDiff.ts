@@ -2,6 +2,7 @@ import { diffLines, parsePatch } from 'diff';
 import type { ToolCall } from '@shared/types/session';
 import type { FilePatchOmitted } from '@shared/types/file-patch';
 import type { PendingPermissionInfo } from '@shared/types/permissions';
+import { ranInput } from './hook-input';
 
 export interface DiffLine {
   oldLineNum: number | null;
@@ -71,7 +72,8 @@ function text(value: unknown): string {
  */
 export function fileChangeSource(toolCall: Pick<ToolCall, 'name' | 'input' | 'status' | 'metadata'>, approval: Pick<PendingPermissionInfo, 'patch' | 'patchOmitted'> | undefined): FileDiffSource {
   const isWrite = toolCall.name === 'Write';
-  const content = text(toolCall.input['content']);
+  const input = ranInput(toolCall);
+  const content = text(input['content']);
   const recorded = recordedSource(toolCall.metadata);
   if (recorded) return recorded;
   if (isWrite && toolCall.metadata?.['created'] === true) return { kind: 'newFile', content };
@@ -82,7 +84,7 @@ export function fileChangeSource(toolCall: Pick<ToolCall, 'name' | 'input' | 'st
     if (isWrite && approval.patch === undefined) return { kind: 'newFile', content };
   }
   if (isWrite) return { kind: 'change', oldText: '', newText: content };
-  return { kind: 'change', oldText: text(toolCall.input['old_string']), newText: text(toolCall.input['new_string']) };
+  return { kind: 'change', oldText: text(input['old_string']), newText: text(input['new_string']) };
 }
 
 /** Lines of `content`, without the empty string a final line end leaves after it. */

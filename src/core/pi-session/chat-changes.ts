@@ -16,6 +16,7 @@ import type { LineDiff, LineDiffJob } from '../diff';
 import { folderKey } from '../workspace-folders/folder-key';
 import { entryTimeOf } from '../worktrees/worktree-entry';
 import type { PersistedAgentMessage } from './agent-records';
+import { ranInputOf } from './ran-input';
 import { normalized } from './tools/file-patch';
 import { resolveToCwd } from './tools/search-tools';
 
@@ -71,32 +72,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// The record a successful Edit, Write or GenerateImage result makes, from its call's arguments and its details. Each path
-// resolves as its tool resolved it: pi's write and Edit through resolveToCwd, GenerateImage's details against the folder.
+// The record a successful Edit, Write or GenerateImage result makes: the file and a created file's content from the input the
+// call ran with (`ranInputOf`), resolved as each tool resolves it (resolveToCwd), and the change from the result's details.
 function recordOf(toolName: string, args: Record<string, unknown> | undefined, details: unknown, turn: string, folder: string): ChangeRecord | undefined {
-  const named = (key: string): string | undefined => (typeof args?.[key] === 'string' ? (args[key] as string) : undefined);
-  const resolve = (file: string | undefined): string | undefined => (file === undefined || file === '' ? undefined : path.resolve(folder, file));
-  if (toolName === TOOL_GENERATE_IMAGE) {
-    const file = resolve(isRecord(details) && typeof details['filePath'] === 'string' ? details['filePath'] : named('file_path'));
-    return file === undefined ? undefined : { turn, folder, file, binary: true, generated: true };
-  }
+  if (toolName !== TOOL_GENERATE_IMAGE && toolName !== TOOL_EDIT && toolName !== PI_WRITE && toolName !== TOOL_WRITE) return undefined;
+  const input = ranInputOf(toolName, args, details);
+  const named = (key: string): string | undefined => (typeof input?.[key] === 'string' ? (input[key] as string) : undefined);
+  const written = named('file_path') ?? named('path');
+  if (written === undefined || written === '') return undefined;
+  const file = resolveToCwd(written, folder);
+  if (toolName === TOOL_GENERATE_IMAGE) return { turn, folder, file, binary: true, generated: true };
   if (toolName === TOOL_EDIT) {
-    const written = named('file_path');
-    if (written === undefined || written === '') return undefined;
-    const file = resolveToCwd(written, folder);
     const patch = isRecord(details) && typeof details['patch'] === 'string' ? details['patch'] : undefined;
     return { turn, folder, file, ...(patch !== undefined ? { patch } : {}) };
   }
-  if (toolName === PI_WRITE || toolName === TOOL_WRITE) {
-    const written = named('path') ?? named('file_path');
-    if (written === undefined || written === '') return undefined;
-    const file = resolveToCwd(written, folder);
-    if (isRecord(details) && details['created'] === true) return { turn, folder, file, created: { content: named('content') ?? '' } };
-    if (isRecord(details) && typeof details['patch'] === 'string') return { turn, folder, file, patch: details['patch'] };
-    if (isRecord(details) && details['patchOmitted'] === 'binary') return { turn, folder, file, binary: true };
-    return { turn, folder, file };
-  }
-  return undefined;
+  if (isRecord(details) && details['created'] === true) return { turn, folder, file, created: { content: named('content') ?? '' } };
+  if (isRecord(details) && typeof details['patch'] === 'string') return { turn, folder, file, patch: details['patch'] };
+  if (isRecord(details) && details['patchOmitted'] === 'binary') return { turn, folder, file, binary: true };
+  return { turn, folder, file };
 }
 
 /** Tool calls' arguments by call id and the records of the successful file results, read message by message. */

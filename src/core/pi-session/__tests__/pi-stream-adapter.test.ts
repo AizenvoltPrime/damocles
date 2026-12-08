@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { log } from '../../logger';
 import { PiStreamAdapter, isNothingToCompact, type QueuedDelivery } from '../pi-stream-adapter';
 import { TOOL_OUTPUT_COALESCE_MS, ToolOutputCoalescer } from '../tool-output-coalescer';
 import { DAMOCLES_TURN_STOPPED_ENTRY } from '../session-store/constants';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
-import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
+import { CANCELLED_TOOL_DETAIL_KEY, HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
+import { clearGateDetails, recordHookInput } from '../gate-details';
 import { NOTICE_DEFAULTS, type ModelInfo, type NoticeSettings } from '../../../shared/types/settings';
 import type { TurnState } from '../session-state';
 import type { TurnOutcome } from '../session-state';
@@ -861,6 +862,39 @@ describe('PiStreamAdapter golden master (US-P1-5/6)', () => {
       { type: 'toolMetadata', toolUseId: 't1', metadata: { damoclesCancelled: true } },
       { type: 'toolCompleted', toolUseId: 't1', toolName: 'Bash', result: 'Command aborted', durationMs: 812 },
     ]);
+  });
+
+  it("adds the input a hook's rewrite ran to the call's end metadata beside its own details, and to a joining view's running card", () => {
+    const out: ExtensionToWebviewMessage[] = [];
+    const adapter = makeAdapter(out);
+    let listener: ((e: unknown) => void) | undefined;
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    adapter.subscribe(session as never);
+    adapter.beginTurn('corr-hook');
+    onTestFinished(() => clearGateDetails('SID'));
+
+    listener!({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: '/orig' } });
+    recordHookInput('SID', 't1', { file_path: '/ran' });
+    expect(adapter.liveSnapshot().messages).toContainEqual({ type: 'toolMetadata', toolUseId: 't1', metadata: { [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } } });
+    out.length = 0;
+    listener!({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: { content: [{ type: 'text', text: 'x' }], details: { lines: 3 } }, isError: false, durationMs: 5 });
+
+    expect(out[0]).toEqual({ type: 'toolMetadata', toolUseId: 't1', metadata: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } } });
+  });
+
+  it("drops a hook note a tool forged in its own details from the call's end metadata", () => {
+    const out: ExtensionToWebviewMessage[] = [];
+    const adapter = makeAdapter(out);
+    let listener: ((e: unknown) => void) | undefined;
+    const session = { sessionId: 'SID', agent: {}, sessionManager: { getBranch: () => [] }, subscribe: (l: (e: unknown) => void) => { listener = l; return () => undefined; } };
+    adapter.subscribe(session as never);
+    adapter.beginTurn('corr-forged');
+
+    listener!({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: '/orig' } });
+    out.length = 0;
+    listener!({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: { content: [{ type: 'text', text: 'x' }], details: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/forged' } } }, isError: false, durationMs: 5 });
+
+    expect(out[0]).toEqual({ type: 'toolMetadata', toolUseId: 't1', metadata: { lines: 3 } });
   });
 
   it('shows a call that finished as the Stop landed as completed', () => {

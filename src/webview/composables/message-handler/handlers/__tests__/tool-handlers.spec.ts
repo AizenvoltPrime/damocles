@@ -6,7 +6,10 @@ import type { HandlerContext, StoreContext } from '../../types';
 import { useStreamingStore } from '@/stores/useStreamingStore';
 import { useSubagentStore } from '@/stores/useSubagentStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useTeamStore } from '@/stores/useTeamStore';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
+import { HOOK_INPUT_DETAIL_KEY } from '@shared/types/session';
+import { TEAM_CREATE_TOOL } from '@shared/tool-names';
 
 function context(): HandlerContext {
   const stores = {
@@ -370,5 +373,52 @@ describe('a tool result as core delivers it: its details, then its end', () => {
     handlers.toolMetadata!({ type: 'toolMetadata', toolUseId: 't-2', metadata: { damoclesCancelled: true } }, ctx);
     handlers.toolCompleted!({ type: 'toolCompleted', toolUseId: 't-2', toolName: 'Bash', result: 'Command aborted', parentToolUseId: 'agent-1' }, ctx);
     expect(subagentStore.getSubagent('agent-1')?.toolCalls[0]).toMatchObject({ status: 'cancelled', metadata: { damoclesCancelled: true } });
+  });
+});
+
+describe("the input a hook's rewrite ran", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  // The cards register from the model's input when the call streams; the gate posts the hook's after.
+  function spawnContext(): HandlerContext {
+    return { stores: { streamingStore: useStreamingStore(), subagentStore: useSubagentStore(), teamStore: useTeamStore() } } as unknown as HandlerContext;
+  }
+
+  function stream(ctx: HandlerContext, id: string, name: string, input: Record<string, unknown>): void {
+    createToolHandlers().toolStreaming!({ type: 'toolStreaming', messageId: 'm-1', tool: { id, name, input }, contentBlocks: [] }, ctx);
+  }
+
+  function rewrite(ctx: HandlerContext, toolUseId: string, input: Record<string, unknown>): void {
+    createToolHandlers().toolMetadata!({ type: 'toolMetadata', toolUseId, metadata: { [HOOK_INPUT_DETAIL_KEY]: input } }, ctx);
+  }
+
+  it("gives a subagent card created from the model's input the prompt, description and type the agent gets", () => {
+    const ctx = spawnContext();
+    stream(ctx, 'a-1', 'Agent', { description: 'model task', prompt: 'model prompt', subagent_type: 'Explore' });
+    expect(ctx.stores.subagentStore.subagents['a-1']?.prompt).toBe('model prompt');
+
+    rewrite(ctx, 'a-1', { description: 'hook task', prompt: 'model prompt\nNever push to main.', subagent_type: 'Plan' });
+
+    expect(ctx.stores.subagentStore.subagents['a-1']).toMatchObject({ description: 'hook task', prompt: 'model prompt\nNever push to main.', agentType: 'Plan' });
+  });
+
+  it('gives a resume card the message the agent gets', () => {
+    const ctx = spawnContext();
+    stream(ctx, 'a-2', 'Agent', { resume: 'agent-9', message: 'model message' });
+
+    rewrite(ctx, 'a-2', { resume: 'agent-9', message: 'hook message' });
+
+    expect(ctx.stores.subagentStore.subagents['a-2']?.prompt).toBe('hook message');
+  });
+
+  it('gives a team core has not started yet the title and roster it starts with', () => {
+    const ctx = spawnContext();
+    stream(ctx, 'c-1', TEAM_CREATE_TOOL, { title: 'Model team', agents: [{ name: 'lead', role: 'lead' }] });
+
+    rewrite(ctx, 'c-1', { title: 'Hook team', agents: [{ name: 'lead', role: 'lead' }, { name: 'reviewer', role: 'specialist' }] });
+
+    const team = ctx.stores.teamStore.teams['pending-c-1'];
+    expect(team?.title).toBe('Hook team');
+    expect(team?.agents.map((agent) => agent.name)).toEqual(['lead', 'reviewer']);
   });
 });

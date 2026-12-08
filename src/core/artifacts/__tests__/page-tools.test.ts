@@ -120,11 +120,9 @@ describe('which tools qualify', () => {
 
 describe('the input', () => {
   it("is checked against the tool's own schema, as pi checks the agent's, before any target, rule or ask", async () => {
-    const refused = await call('ForgeIssues', { state: 'stale' });
-    expect(refused).toMatchObject({ refused: { message: 'The input does not fit the tool {0}: {1}', args: ['ForgeIssues', expect.stringContaining('Validation failed for tool "ForgeIssues"')] } });
-    expect(JSON.stringify(refused)).not.toContain('Received arguments');
-    expect(await call('ForgeIssues', { extra: 1 })).toHaveProperty('refused');
-    expect(await call(MCP_NAME, {})).toMatchObject({ refused: { args: [MCP_NAME, expect.stringContaining('query')] } });
+    const fit = (name: string, problems: string) => ({ refused: { message: 'The input does not fit the tool {0}: {1}', args: [name, problems] } });
+    expect(await call('ForgeIssues', { limit: 'many', extra: 1 })).toEqual(fit('ForgeIssues', 'limit: expected integer, got string; extra: unknown field'));
+    expect(await call(MCP_NAME, {})).toEqual(fit(MCP_NAME, 'query: missing'));
     expect(await call(MCP_NAME, { query: 'x', other: 2 })).toHaveProperty('refused');
     expect(forge.target).not.toHaveBeenCalled();
     expect(deps.verdict).not.toHaveBeenCalled();

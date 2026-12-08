@@ -249,6 +249,7 @@ const extensionPanel = (h: PermissionHandler): PanelGateContext => ({
   getSystemPromptEnv: () => ({ cwd: WS, model: 'claude-opus-4-8', isGitRepo: false, platform: process.platform, shell: 'bash', osVersion: 'test', compassEnabled: false, thinkingDisabled: false }),
   getPlanFilePath: () => path.join(DAMOCLES_PLANS_DIR, 'plan-test.md'),
   postMessage: () => undefined,
+  showGateDetails: () => undefined,
   shellCancel: newShellCancel(),
 });
 const toolCallHandler = (panel: PanelGateContext): ((event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string; terminate?: boolean } | undefined>) => {

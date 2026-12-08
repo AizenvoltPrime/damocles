@@ -293,7 +293,7 @@ describe('what the card says about the change', () => {
 
   it('keeps the unsaved changes the request names for the card', () => {
     const store = usePermissionStore();
-    const ctx = { stores: { permissionStore: store, streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} }, sessionStore: { trackFileAccess: () => {} }, subagentStore: {} } } as unknown as HandlerContext;
+    const ctx = { stores: { permissionStore: store, streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} }, subagentStore: {} } } as unknown as HandlerContext;
     const request = (toolUseId: string, unsaved: boolean): Extract<ExtensionToWebviewMessage, { type: 'requestPermission' }> => ({
       type: 'requestPermission', toolUseId, toolName: 'Edit', toolInput: {}, filePath: 'src/a.ts', patch: PATCH, owner: { kind: 'main' }, ...(unsaved ? { unsavedChanges: true as const } : {}),
     });
@@ -503,7 +503,7 @@ describe('a control-file prompt', () => {
 
   it('keeps the control-file data the request carries for the card', () => {
     const store = usePermissionStore();
-    const ctx = { stores: { permissionStore: store, streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} }, sessionStore: { trackFileAccess: () => {} }, subagentStore: {} } } as unknown as HandlerContext;
+    const ctx = { stores: { permissionStore: store, streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} }, subagentStore: {} } } as unknown as HandlerContext;
     createPermissionHandlers().requestPermission!({
       type: 'requestPermission', toolUseId: 't-1', toolName: 'Bash', toolInput: {}, command: 'x', owner: { kind: 'main' }, controlFile: SHELL_HOOKS,
       approvedStatus: { message: 'You allowed this command. The next change to this file asks again.' },

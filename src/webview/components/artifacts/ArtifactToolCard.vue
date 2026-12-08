@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AppWindow, Image } from 'lucide-vue-next';
@@ -31,7 +32,7 @@ const opened = computed(() => (isScreenshot.value ? undefined : parseOpenArtifac
 const arg = computed(() => {
   const title = screenshot.value?.title ?? opened.value?.title;
   if (title !== undefined) return visibleText(title);
-  const named = props.toolCall.input['artifact'];
+  const named = ranInput(props.toolCall)['artifact'];
   return typeof named === 'string' ? visibleText(named) : undefined;
 });
 
@@ -55,6 +56,7 @@ const imageCount = computed(() => props.toolCall.imageCount ?? 0);
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     data-testid="artifact-tool-card"
     @expand="uiStore.expandTool(toolCall.id, 'session')"
   >

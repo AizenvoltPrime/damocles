@@ -3,7 +3,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
 import type { SubagentState } from '@shared/types/subagents';
+import { HOOK_INPUT_DETAIL_KEY, type ToolCall } from '@shared/types/session';
 import SubagentCard from '../SubagentCard.vue';
+import ToolCallRouter from '../ToolCallRouter.vue';
 import { Badge } from '@/components/ui/badge';
 import { useSubagentStore } from '@/stores/useSubagentStore';
 import { i18n } from '@/i18n';
@@ -64,6 +66,35 @@ describe('a subagent typed after an Object.prototype member', () => {
 
     expect(wrapper.text()).toContain('Code Reviewer');
     expect(iconPaths(wrapper)).not.toEqual(iconPaths(card('something-invented')));
+  });
+});
+
+describe("an Agent call a hook's rewrite changed", () => {
+  const LEAD = "A PreToolUse hook changed this call's input. ";
+
+  function routed(status: SubagentState['status'], metadata?: Record<string, unknown>): VueWrapper {
+    const toolCall: ToolCall = { id: 'sub-1', name: 'Agent', input: { description: 'model task', prompt: 'model prompt' }, status: 'running', ...(metadata ? { metadata } : {}) };
+    return mount(ToolCallRouter, {
+      props: { toolCall, toolUseId: 'sub-1', toolName: 'Agent', message: { id: 'a1', role: 'assistant', content: '', timestamp: 1 }, subagents: { 'sub-1': { ...subagent('Explore'), status } } },
+      global: { plugins: [i18n], stubs: { MarkdownRenderer: true } },
+    });
+  }
+
+  it.each([
+    ['running', 'The card shows the input it runs with.'],
+    ['completed', 'The card shows the input that ran.'],
+    ['failed', 'The card shows the changed input.'],
+  ] as const)("says so on a %s card, by the card's own status, with the model's input on expand", async (status, text) => {
+    const wrapper = routed(status, { [HOOK_INPUT_DETAIL_KEY]: { description: 'hook task', prompt: 'hook prompt' } });
+    const note = wrapper.get('[data-testid="subagent-card"] [data-testid="tool-card-hook-input"]');
+
+    expect(note.get('p').text()).toBe(LEAD + text);
+    await note.get('[data-testid="tool-card-model-input-toggle"]').trigger('click');
+    expect(wrapper.get('[data-testid="tool-card-model-input"]').text()).toContain('model prompt');
+  });
+
+  it('shows no note on a call no hook rewrote', () => {
+    expect(routed('running').find('[data-testid="tool-card-hook-input"]').exists()).toBe(false);
   });
 });
 

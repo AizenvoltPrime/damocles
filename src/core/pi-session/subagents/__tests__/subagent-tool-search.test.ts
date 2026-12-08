@@ -55,6 +55,7 @@ function ctxWith(deferrableToolNames: readonly string[]): SubagentGateContext {
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     parentToolUseId: 'agent-7',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     deferrableToolNames,
   };
@@ -401,6 +402,7 @@ function registerWithMcp(opts: { mcp: NestedMcpToolset; builtinDeferrable?: read
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     parentToolUseId: 'agent-7',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     deferrableToolNames: deferrable,
     mcpDescriptions: opts.mcp.descriptions,

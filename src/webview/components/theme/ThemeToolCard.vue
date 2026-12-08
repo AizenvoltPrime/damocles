@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { CircleCheck, CircleX, Eye, ImageOff, MessageSquare, Palette, History, Undo2 } from 'lucide-vue-next';
@@ -23,6 +24,7 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 // A ThemeRead, ThemeSet or ThemeSchedule call: it waits on its card, then shows the outcome from the result's details.
 // Image bytes come only through ToolResultImages (requestToolResultImages), never from a store.
 const props = defineProps<{ toolCall: ToolCall }>();
+const input = computed(() => ranInput(props.toolCall));
 const emit = defineEmits<{ openLightbox: [image: string] }>();
 const { t, locale } = useI18n();
 const words = computed(() => ({ t, locale: locale.value }));
@@ -64,7 +66,7 @@ const TONE_TEXT: Record<Tone, string> = { success: 'text-(--d-success)', danger:
 const shotRefused = computed(() => details.value?.shotRefused);
 // A finished ThemeRead that asked for a screenshot and has no answer or refusal recorded: nobody answered its card, or the
 // window let go of the image.
-const shotNotSent = computed(() => props.toolCall.name === TOOL_THEME_READ && props.toolCall.input['screenshot'] === true && props.toolCall.status === 'completed'
+const shotNotSent = computed(() => props.toolCall.name === TOOL_THEME_READ && input.value['screenshot'] === true && props.toolCall.status === 'completed'
   && details.value !== undefined && details.value.screenshot === undefined && details.value.shotRefused === undefined);
 
 const mark = computed(() => {
@@ -85,17 +87,17 @@ const frameStatus = computed<ToolCall['status']>(() => {
   return props.toolCall.status;
 });
 
-const name = computed(() => details.value?.themeName ?? (typeof props.toolCall.input['name'] === 'string' ? props.toolCall.input['name'] : undefined));
+const name = computed(() => details.value?.themeName ?? (typeof input.value['name'] === 'string' ? input.value['name'] : undefined));
 // ThemeSet install's host, the part of its URL the card names; undefined for any other call.
 const installHost = computed(() => {
-  const install = props.toolCall.input['install'] as { url?: unknown } | undefined;
+  const install = input.value['install'] as { url?: unknown } | undefined;
   const url = typeof install?.url === 'string' && URL.canParse(install.url) ? new URL(install.url) : undefined;
   // a URL with no host (mailto:) names no install host
   return url !== undefined && url.host !== '' ? url.host : undefined;
 });
 const arg = computed(() => {
-  if (props.toolCall.name === TOOL_THEME_READ && props.toolCall.input['screenshot'] === true) return t('themeAgent.result.screenshotArg');
-  if (props.toolCall.input['undo'] === true) return t('themeAgent.result.undoArg');
+  if (props.toolCall.name === TOOL_THEME_READ && input.value['screenshot'] === true) return t('themeAgent.result.screenshotArg');
+  if (input.value['undo'] === true) return t('themeAgent.result.undoArg');
   if (installHost.value !== undefined) return t('themeAgent.result.installArg', { host: installHost.value });
   return name.value;
 });
@@ -148,7 +150,7 @@ const lines = computed<{ lead: string; quote?: string; sub?: string; more?: stri
     return { lead: t('themeAgent.result.undoRefused', { change: historyChangeText(words.value, value.laterChange.change), actor }) };
   }
   if (value.screenshot === 'sent') return { lead: t('themeAgent.result.sent'), sub: t('themeAgent.result.sentSub') };
-  if (value.screenshot === 'denied') return { lead: t('themeAgent.result.denied'), sub: t(typeof props.toolCall.input['preview'] === 'string' ? 'themeAgent.result.deniedSub' : 'themeAgent.result.deniedNoPreviewSub') };
+  if (value.screenshot === 'denied') return { lead: t('themeAgent.result.denied'), sub: t(typeof input.value['preview'] === 'string' ? 'themeAgent.result.deniedSub' : 'themeAgent.result.deniedNoPreviewSub') };
   if (value.shotRefused) return { lead: t('themeAgent.result.notTaken'), sub: t(`themeAgent.result.shotRefused.${value.shotRefused}`) };
   if (shotNotSent.value) return { lead: t('themeAgent.result.notSent'), sub: t('themeAgent.result.notSentSub') };
   return undefined;
@@ -176,6 +178,7 @@ const errorText = computed(() => (props.toolCall.status === 'failed' && !lines.v
     :duration-ms="toolCall.durationMs"
     :status-note="!mark"
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     :tool="toolCall.name"
     :data-outcome="outcome ?? details?.screenshot ?? (shotRefused ? 'notTaken' : shotNotSent ? 'notSent' : undefined)"
     data-testid="theme-tool-card"

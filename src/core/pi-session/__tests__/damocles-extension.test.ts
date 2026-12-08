@@ -10,7 +10,8 @@ import type { PanelGateContext } from '../permission-gate';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import * as piMcp from '@earendil-works/pi-mcp';
-import { clearControlFileBlocks, controlFileBlockOf, recordControlFileBlock } from '../control-file-blocks';
+import { clearGateDetails, recordControlFileBlock, recordHookInput, withGateDetails } from '../gate-details';
+import { CONTROL_FILE_BLOCK_DETAIL_KEY, HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
 
 // the gate's control-file check reads pi's bin folder from pi
 beforeAll(async () => {
@@ -109,6 +110,7 @@ function panel(evaluate: 'allow' | 'deny', plan = false): PanelGateContext {
     }),
     getPlanFilePath: () => '/home/.damocles/plans/plan-test.md',
     postMessage: () => undefined,
+    showGateDetails: () => undefined,
   };
 }
 
@@ -894,18 +896,21 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
       await expect(emit('session_shutdown', { type: 'session_shutdown', reason: 'quit' })).resolves.toBeUndefined();
     });
 
-    it("drops the ending session's control-file block records, and keeps them over a reload and for other sessions", async () => {
+    it("drops the ending session's gate records, and keeps them over a reload and for other sessions", async () => {
       const block = { kind: 'credential' as const, reason: { message: 'r' } };
       recordControlFileBlock('S', 'call_0', block);
       recordControlFileBlock('T', 'call_0', block);
+      recordHookInput('S', 'call_1', { file_path: '/ran' });
       const { emit } = build(republisherSeam());
 
       await emit('session_shutdown', { type: 'session_shutdown', reason: 'reload' }, ctxFor('S'));
-      expect(controlFileBlockOf('S', 'call_0')).toEqual(block);
+      expect(withGateDetails('S', 'call_0', undefined)).toEqual({ [CONTROL_FILE_BLOCK_DETAIL_KEY]: block });
+      expect(withGateDetails('S', 'call_1', undefined)).toEqual({ [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } });
       await emit('session_shutdown', { type: 'session_shutdown', reason: 'new' }, ctxFor('S'));
-      expect(controlFileBlockOf('S', 'call_0')).toBeUndefined();
-      expect(controlFileBlockOf('T', 'call_0')).toEqual(block);
-      clearControlFileBlocks('T');
+      expect(withGateDetails('S', 'call_0', undefined)).toBeUndefined();
+      expect(withGateDetails('S', 'call_1', undefined)).toBeUndefined();
+      expect(withGateDetails('T', 'call_0', undefined)).toEqual({ [CONTROL_FILE_BLOCK_DETAIL_KEY]: block });
+      clearGateDetails('T');
     });
 
     it('registers exactly ONE session_shutdown handler when no hooks are wired', () => {

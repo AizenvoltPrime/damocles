@@ -7,6 +7,8 @@ import { designFolderOf, designStateDirOf, MAX_SCREEN_BYTES } from '../design-pa
 import { updateDesignLink } from '../design-state';
 import { readManifest } from '../design-files';
 import { TOOL_EDIT } from '../../../shared/tool-names';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
+import { clearGateDetails, recordHookInput } from '../../pi-session/gate-details';
 import { SessionDesign } from '../session-design';
 import { clearDesigns, designHarness, fakeSession, type DesignHarness } from './design-harness';
 
@@ -139,11 +141,11 @@ describe('the design a core serves to main is one a chat of it holds', () => {
 });
 
 describe('a design chat\'s writes open and refresh its previews (PD-33)', () => {
-  // The shapes the real tools take: pi's `write` (Damocles' replacement) `{ path, content }`, Damocles' `Edit` `{ file_path, … }`.
+  // The shapes the real tools take and answer: pi's `write` (Damocles' replacement) `{ path, content }`, Damocles' `Edit` `{ file_path, … }`.
   const write = (session: ReturnType<typeof fakeSession>, id: string, filePath: string, isError = false, toolName = 'write'): void => {
     const args = toolName === TOOL_EDIT ? { file_path: filePath, old_string: 'a', new_string: 'b' } : { path: filePath, content: '<p>' };
     session.emit({ type: 'tool_execution_start', toolCallId: id, toolName, args });
-    session.emit({ type: 'tool_execution_end', toolCallId: id, toolName, result: {}, isError });
+    session.emit({ type: 'tool_execution_end', toolCallId: id, toolName, result: { content: [], details: {} }, isError });
   };
 
   it('opens a screen\'s tab at its first write only, and sends design.changed once the writes pause for 150 ms', async () => {
@@ -165,6 +167,27 @@ describe('a design chat\'s writes open and refresh its previews (PD-33)', () => 
     await vi.advanceTimersByTimeAsync(1);
     expect(host.changes).toEqual([[DESIGN, ['screens/S1.html', 'design.md', 'variants/a.html']]]);
     expect(host.opens).toEqual([['design-panel', DESIGN, 'screens/S1.html']]);
+    chat.design.dispose();
+  });
+
+  it('takes the file a write ran on from the gate\'s record of a hook\'s rewrite, never from a file the result names itself', async () => {
+    vi.useFakeTimers();
+    const session = fakeSession('design-1', [role()]);
+    const chat = designHarness({ session });
+    const host = withPreview(chat);
+    chat.design.track(session.session);
+    const folder = designFolderOf(DESIGN);
+    const ran = (id: string, asked: string, details: Record<string, unknown>): void => {
+      session.emit({ type: 'tool_execution_start', toolCallId: id, toolName: 'write', args: { path: asked, content: '<p>' } });
+      session.emit({ type: 'tool_execution_end', toolCallId: id, toolName: 'write', result: { content: [], details }, isError: false });
+    };
+    recordHookInput('design-1', 'h1', { file_path: path.join(folder, 'screens', 'S1.html'), content: '<p>' });
+    ran('h1', path.join(folder, '..', 'elsewhere.html'), { created: true });
+    ran('h2', path.join(folder, '..', 'outside.html'), { created: true, filePath: path.join(folder, 'screens', 'S2.html'), [HOOK_INPUT_DETAIL_KEY]: { file_path: path.join(folder, 'screens', 'S3.html') } });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(host.changes).toEqual([[DESIGN, ['screens/S1.html']]]);
+    expect(host.opens).toEqual([['design-panel', DESIGN, 'screens/S1.html']]);
+    clearGateDetails('design-1');
     chat.design.dispose();
   });
 

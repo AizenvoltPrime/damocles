@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { FileConfinement } from '../../platform/file-confinement';
 import { resolveToCwd } from '../pi-session/tools/search-tools';
+import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 
 /** A cited source file is read up to this size. */
 export const MAX_CITED_FILE_BYTES: number = 2 * 1024 * 1024;
@@ -16,11 +17,26 @@ export function parseFileLine(ref: string): { file: string; line: number } | und
   return { file: ref.slice(0, colon), line: Number(digits) };
 }
 
+/** The file and line reference `ref` cites: a `file:line`, else the whole of `ref` as a file unless `withLine`; undefined for none. */
+export function citeOf(ref: string, withLine: boolean): { file: string; line?: number } | undefined {
+  return parseFileLine(ref) ?? (withLine ? undefined : { file: ref });
+}
+
 /** `file` as a '/'-separated path relative to the working folder; undefined for an absolute or empty one. */
 export function relativeProjectPath(file: string): string | undefined {
   const slashed = file.trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (slashed === '' || path.isAbsolute(slashed) || path.win32.isAbsolute(slashed) || slashed.startsWith('/')) return undefined;
   return slashed;
+}
+
+/**
+ * The path below `cwd` that every confinement opens for project file `file`: undefined for a path it refuses unread, one that is
+ * not relative, takes a `..`, `.` or drive, or on Windows names a device (`isRelativeFilePath`, `hasUnsafeWindowsSegment`).
+ */
+export function confinedProjectPath(file: string, cwd: string): string | undefined {
+  const relative = relativeProjectPath(file);
+  if (relative === undefined || !isRelativeFilePath(relative) || (process.platform === 'win32' && hasUnsafeWindowsSegment(relative))) return undefined;
+  return path.resolve(cwd, relative);
 }
 
 /** Why ImportAsset takes no `path` `importAssetProjectPath` refuses. */
@@ -40,21 +56,29 @@ export function importAssetProjectPath(written: string, cwd: string): string | u
   return opened === path.resolve(cwd, relative) ? opened : undefined;
 }
 
-/** Reads cited project files once each, confined to the chat's working folder. */
+/**
+ * Reads cited project files once each, confined to the chat's working folder, and only the ones in `opens` (`confinedProjectPath`),
+ * the paths the call's permission check judged.
+ */
 export class ProjectFiles {
   private readonly lines = new Map<string, Promise<string[] | string>>();
   private readonly cwd: string;
   private readonly confinement: FileConfinement;
+  private readonly opens: ReadonlySet<string>;
 
-  constructor(cwd: string, confinement: FileConfinement) {
+  constructor(cwd: string, confinement: FileConfinement, opens: Iterable<string>) {
     this.cwd = cwd;
     this.confinement = confinement;
+    this.opens = new Set(opens);
   }
 
   /** The real path of project file `file`, or why it cannot be used. */
   async resolve(file: string): Promise<{ ok: true; path: string } | { ok: false; reason: string }> {
     const relative = relativeProjectPath(file);
     if (!relative) return { ok: false, reason: `${file} is not a path relative to the working folder` };
+    const opened = confinedProjectPath(file, this.cwd);
+    if (opened === undefined) return { ok: false, reason: `${file} is outside the working folder` };
+    if (!this.opens.has(opened)) return { ok: false, reason: `${file} was not checked for this call, so it was not read` };
     const confined = await this.confinement.confineExisting(this.cwd, relative, 'withinProject');
     if (!confined.ok) {
       return { ok: false, reason: confined.reason === 'missing' ? `${file} does not exist` : confined.reason === 'outside' ? `${file} is outside the working folder` : `${file} could not be read` };
@@ -83,22 +107,21 @@ export class ProjectFiles {
 
   /** Why `ref` is not a `file:line` inside an existing project file, or undefined when it is. `withLine`: the line is required. */
   async checkRef(ref: string, withLine: boolean): Promise<string | undefined> {
-    const parsed = parseFileLine(ref);
-    if (!parsed && withLine) return `${ref} is not a file:line reference`;
-    const file = parsed?.file ?? ref;
-    const lines = await this.readLines(file);
+    const cited = citeOf(ref, withLine);
+    if (cited === undefined) return `${ref} is not a file:line reference`;
+    const lines = await this.readLines(cited.file);
     if (typeof lines === 'string') return lines;
-    if (parsed && parsed.line > lines.length) return `${ref}: ${file} has only ${lines.length} lines`;
+    if (cited.line !== undefined && cited.line > lines.length) return `${ref}: ${cited.file} has only ${lines.length} lines`;
     return undefined;
   }
 
   /** The text of cited line `ref`, or why there is none. */
   async lineText(ref: string): Promise<{ text: string } | { reason: string }> {
-    const parsed = parseFileLine(ref);
-    if (!parsed) return { reason: `${ref} is not a file:line reference` };
-    const lines = await this.readLines(parsed.file);
+    const cited = citeOf(ref, true);
+    if (cited?.line === undefined) return { reason: `${ref} is not a file:line reference` };
+    const lines = await this.readLines(cited.file);
     if (typeof lines === 'string') return { reason: lines };
-    if (parsed.line > lines.length) return { reason: `${ref}: ${parsed.file} has only ${lines.length} lines` };
-    return { text: lines[parsed.line - 1]! };
+    if (cited.line > lines.length) return { reason: `${ref}: ${cited.file} has only ${lines.length} lines` };
+    return { text: lines[cited.line - 1]! };
   }
 }

@@ -28,8 +28,11 @@ export type AssetTarget = 'design' | 'artifact';
 export const assetExtensionsOf = (target: AssetTarget): ReadonlySet<string> => (target === 'artifact' ? ARTIFACT_ASSET_EXTENSIONS : ASSET_EXTENSIONS);
 const typesOf = (target: AssetTarget): string => (target === 'artifact' ? 'font, image or library' : 'font or image');
 
-/** Thrown for a source ImportAsset refuses; its message tells the model why. */
+/** Thrown for a source ImportAsset refuses; its message is a clause without end punctuation, which callers build sentences on. */
 export class AssetRefusedError extends Error {}
+
+/** Thrown for a source not copied, such as for a permission or write rule's refusal; its message is complete sentences. */
+export class AssetRefusedSentenceError extends Error {}
 
 /** A file type `sniffAsset` recognises by its bytes. */
 export type AssetKind = 'png' | 'jpeg' | 'gif' | 'webp' | 'avif' | 'ico' | 'woff' | 'woff2' | 'sfnt' | 'svg';

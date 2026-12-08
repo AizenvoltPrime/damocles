@@ -64,7 +64,7 @@ import type { FileWatcher, FileWatcherFactory } from '../../platform/file-watche
 import { personalConfigRoot, personalFilesTrusted, worktreeWalkOf } from '../worktrees/personal-config';
 import { modelInPlan, notInPlanClause } from './pi-models';
 import { clearTerminatedCalls } from './terminated-calls';
-import { clearControlFileBlocks } from './control-file-blocks';
+import { clearGateDetails } from './gate-details';
 import { readSessionFileEntries } from './session-store/session-file-entries';
 
 /**
@@ -210,7 +210,7 @@ function disposeSessionSafe(session: AgentSession): void {
 
 function disposeNestedSession(session: AgentSession): void {
   clearTerminatedCalls(session.sessionId);
-  clearControlFileBlocks(session.sessionId);
+  clearGateDetails(session.sessionId);
   disposeSessionSafe(session);
 }
 

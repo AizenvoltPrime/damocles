@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { clearGateDetails, withGateDetails } from '../../pi-session/gate-details';
 import type { RemoteHost } from '../../../platform/remote-host';
 import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING } from '../../../shared/remote-user';
@@ -9,7 +10,7 @@ import { ChatServedFiles, outsideRootsRefusal, SERVED_FILES_CLIENT_TOO_OLD, SERV
 
 interface ToolLike {
   name: string;
-  execute: (id: string, input: unknown, signal?: AbortSignal) => Promise<{ content: Array<{ type: string; text?: string }>; isError?: boolean }>;
+  execute: (id: string, input: unknown, signal?: AbortSignal, onUpdate?: undefined, ctx?: unknown) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown>; isError?: boolean }>;
 }
 
 const ROOTS: ServedFileRoots = { project: '/home/u/proj', designs: [{ designId: 'd1', folder: '/home/u/.damocles/designs/d1' }] };
@@ -189,13 +190,18 @@ describe('a remote chat\'s relayed browser tools', () => {
     expect(answer).toMatchObject({ isError: true, content: [{ type: 'text', text: SERVED_FOLDERS_CLIENT_TOO_OLD }] });
   });
 
-  it("puts the client's control-file block on the result's details, for the card", async () => {
+  it("records the client's control-file block for the call's card, as the gate records its own", async () => {
     const block = { kind: 'credential' as const, reason: { message: 'This call runs on the computer that shows this chat. {0}', args: [{ message: 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.' }] } };
     const text = 'This tool call was blocked automatically and the user was not consulted. Blocked by Damocles policy: x';
+    const ctx = { sessionManager: { getSessionId: () => 'relayed-browser' } };
+    onTestFinished(() => clearGateDetails('relayed-browser'));
     const tools = relayed(vi.fn(async () => ({ content: [{ type: 'text' as const, text }], isError: true, controlFileBlock: block })));
-    expect(await tools.get('BrowserNavigate')!.execute('t', { url: 'http://localhost:5173/' })).toEqual({ content: [{ type: 'text', text }], details: { [CONTROL_FILE_BLOCK_DETAIL_KEY]: block }, isError: true });
+    const blocked = await tools.get('BrowserNavigate')!.execute('t', { url: 'http://localhost:5173/' }, undefined, undefined, ctx);
+    expect(blocked).toEqual({ content: [{ type: 'text', text }], details: undefined, isError: true });
+    expect(withGateDetails('relayed-browser', 't', blocked.details)).toEqual({ [CONTROL_FILE_BLOCK_DETAIL_KEY]: block });
     const ok = relayed(vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] })));
-    expect(await ok.get('BrowserNavigate')!.execute('t', { url: 'http://localhost:5173/' })).toEqual({ content: [{ type: 'text', text: 'ok' }], details: undefined });
+    expect(await ok.get('BrowserNavigate')!.execute('u', { url: 'http://localhost:5173/' }, undefined, undefined, ctx)).toEqual({ content: [{ type: 'text', text: 'ok' }], details: undefined });
+    expect(withGateDetails('relayed-browser', 'u', undefined)).toBeUndefined();
   });
 
   it('asks to update an app too old to serve root files', async () => {

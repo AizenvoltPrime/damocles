@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { clearGateDetails, withGateDetails } from '../../gate-details';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -351,22 +352,18 @@ describe("this computer's control-file check of a relayed request", () => {
     await remote.manager.whenReady();
     remote.fake.callTool.mockResolvedValueOnce(answer as never);
     const tool = buildMcpPiTool(piStub, piMcp, remote.manager.getToolDescriptor('mcp__notes__search')!, remote.manager, { resourceReach: () => async () => NO_RESOURCE_READ });
-    const result = await (tool.execute as unknown as (id: string, params: unknown) => Promise<unknown>)('t', { q: AUTH });
-    expect(result).toEqual({
-      content: [{ type: 'text', text: relayedRefusalOf(answer)!.text }],
-      details: { isError: true, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(answer)!.block },
-      isError: true,
-    });
+    const ctx = { sessionManager: { getSessionId: () => 'relayed-mcp' } };
+    onTestFinished(() => clearGateDetails('relayed-mcp'));
+    const result = await (tool.execute as unknown as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<{ details?: Record<string, unknown> }>)('t', { q: AUTH }, undefined, undefined, ctx);
+    expect(result).toEqual({ content: [{ type: 'text', text: relayedRefusalOf(answer)!.text }], details: { isError: true }, isError: true });
+    expect(withGateDetails('relayed-mcp', 't', result.details)).toEqual({ isError: true, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(answer)!.block });
 
     const read = await relayedNotes().run({ kind: 'read', server: 'notes', uri: pathToFileURL(AUTH).href });
     remote.fake.readResource.mockResolvedValueOnce(read as never);
     const [, , readTool] = createMcpResourceTools({ mcp: piMcp, source: () => remote.manager, ruleFilter: async () => NO_RULES, disabledResource: () => disabledResourceMatcher([]) });
-    const readResult = await (readTool!.execute as unknown as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<unknown>)('t', { server: 'notes', uri: pathToFileURL(AUTH).href }, undefined, undefined, {});
-    expect(readResult).toEqual({
-      content: [{ type: 'text', text: relayedRefusalOf(read)!.text }],
-      details: { server: 'notes', tool: READ_MCP_RESOURCE_TOOL, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(read)!.block },
-      isError: true,
-    });
+    const readResult = await (readTool!.execute as unknown as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<{ details?: Record<string, unknown> }>)('r', { server: 'notes', uri: pathToFileURL(AUTH).href }, undefined, undefined, ctx);
+    expect(readResult).toEqual({ content: [{ type: 'text', text: relayedRefusalOf(read)!.text }], details: { server: 'notes', tool: READ_MCP_RESOURCE_TOOL }, isError: true });
+    expect(withGateDetails('relayed-mcp', 'r', readResult.details)).toEqual({ server: 'notes', tool: READ_MCP_RESOURCE_TOOL, [CONTROL_FILE_BLOCK_DETAIL_KEY]: relayedRefusalOf(read)!.block });
     await remote.manager.dispose();
 
     const local = managerWithFake({ notes: [{ name: 'search' }] });

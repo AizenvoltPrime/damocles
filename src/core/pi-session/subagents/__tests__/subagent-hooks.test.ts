@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createSubagentExtensionFactory, type SubagentGateContext } from '../subagent-extension-factory';
-import type { GatePermissionContext } from '../../permission-gate';
+import { formatPolicyBlockReason, type GatePermissionContext } from '../../permission-gate';
 import type { DispatchDeps } from '../../hooks';
 import type { HookEntry } from '../../hooks/types';
 import type { HooksConfigService } from '../../hooks/config';
@@ -77,6 +77,7 @@ function makeCtx(plan: boolean, entriesByKey: Record<string, HookEntry[]>): Suba
     isPlanMode: () => plan,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     parentToolUseId: 'agent-7',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     // Slice 3 (contract §A) made this field REQUIRED so a future call site that forgets it is a compile
     // error rather than a silent loss of deferral. These hook/pruning cases predate it and are
@@ -99,7 +100,8 @@ const hookCtx = {
 };
 // pi's own built-in shell, bound as `createSubagentSession` binds a nested session's registry
 const builtinBash = { name: 'bash', sourceInfo: { path: 'builtin:bash', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } };
-bindSessionRegistry({ sessionManager: hookCtx.sessionManager, getToolDefinition: (name) => (name === 'bash' ? { name } : undefined), getAllTools: () => [builtinBash] });
+const bashParameters = { type: 'object', properties: { command: { type: 'string' }, timeout: { type: 'number' } }, required: ['command'] };
+bindSessionRegistry({ sessionManager: hookCtx.sessionManager, getToolDefinition: (name) => (name === 'bash' ? { name, parameters: bashParameters } : undefined), getAllTools: () => [builtinBash] });
 
 function toolCall(toolName: string, input: Record<string, unknown> = {}): unknown {
   return { type: 'tool_call', toolName, toolCallId: 'c1', input };
@@ -120,6 +122,19 @@ describe('subagent hooks (US-008)', () => {
     createSubagentExtensionFactory(makeCtx(true, { tool_call: [allow] }))(pi as never);
     const result = await dispatch('tool_call', toolCall('bash', { command: 'ls' }), hookCtx);
     expect(result).toBeUndefined();
+  });
+
+  it("a subagent tool_call rewrite is checked against the nested session's definition of the tool", async () => {
+    const call = async (timeout: string) => {
+      const { pi, dispatch } = fakePi();
+      const rewrite = nodeEntry(`process.stdout.write(JSON.stringify({decision:"allow",updated_input:{timeout:${JSON.stringify(timeout)}}}))`);
+      createSubagentExtensionFactory(makeCtx(false, { tool_call: [rewrite] }))(pi as never);
+      const event = toolCall('bash', { command: 'ls' }) as { input: Record<string, unknown> };
+      return { result: (await dispatch('tool_call', event, hookCtx)) as { block?: boolean; reason?: string } | undefined, input: event.input };
+    };
+    expect(await call('5')).toEqual({ result: undefined, input: { command: 'ls', timeout: 5 } });
+    const broken = await call('soon');
+    expect(broken.result).toEqual({ block: true, reason: formatPolicyBlockReason("A PreToolUse hook rewrote Bash's input into one its parameters reject: timeout: expected number, got string") });
   });
 
   it('subagent_end fires on agent_settled with the event key + parent_tool_use_id', async () => {
@@ -163,6 +178,7 @@ describe('subagent hooks (US-008)', () => {
       isPlanMode: () => false,
       shellCancel: new ShellCancelStore().forContext(() => undefined),
       parentToolUseId: 'agent-7',
+      showGateDetails: () => undefined,
       stopSignal: new AbortController().signal,
       deferrableToolNames: [],
     })(pi as never);
@@ -194,6 +210,7 @@ describe('subagent context image pruning', () => {
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     parentToolUseId: 'agent-7',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     deferrableToolNames: [],
   });

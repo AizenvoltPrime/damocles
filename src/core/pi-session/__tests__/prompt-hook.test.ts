@@ -10,6 +10,8 @@ import { HOOK_CONTEXT_CUSTOM_TYPE, registerConfiguredHooks, type DispatchDeps } 
 import type { PiSession } from '../pi-session';
 import { bindPanel, blockingShell, callPowerShell, panelSession, realPiSessions, wire } from './real-pi-fixtures';
 import { englishText } from '../../../shared/localized-text';
+import { knownSecrets, MASK, resetKnownSecretsForTests } from '../../forge/known-secrets';
+import { PiRuntime } from '../pi-runtime';
 
 /** Damocles' UserPromptSubmit hook against pi's real prompt path, with a scripted model and real hook processes. */
 
@@ -248,6 +250,29 @@ describe('the UserPromptSubmit hook runs before pi', () => {
     expect(contexts[0]).toContain('user: CTX-ONE');
     expect(contexts[1]?.filter((line) => line === 'user: CTX-ONE')).toHaveLength(1);
     expect(hookContextEntries(session)).toEqual([expect.objectContaining({ customType: HOOK_CONTEXT_CUSTOM_TYPE, content: 'CTX-ONE', display: false })]);
+  });
+
+  it("masks a known secret in the hook's context, the session title and a block's reason", async () => {
+    const token = 'glpat-AbCdEfGhIjKlMnOpQrSt';
+    knownSecrets().setLive('acct', [token]);
+    const hook = judgingHook(`process.stdout.write(JSON.stringify(p === 'blocked' ? { decision: 'block', reason: 'reason ${token}' } : { context: 'context ${token}', session_title: 'title ${token}' }));`);
+    const { panel, session, contexts, emitted } = await hookedPanel(hook, say('One.'));
+    // after the boot, which seats the runtime
+    const rename = vi.spyOn(PiRuntime.get(), 'renameSession').mockResolvedValue(undefined);
+    try {
+
+      expect(await panel.sendMessage('blocked', undefined, 'c1', { content: 'blocked' })).toBe('unsent');
+      expect(await panel.sendMessage('one', undefined, 'c2', { content: 'one' })).toBe('sent');
+
+      expect(notices(emitted)).toContain(`reason ${MASK}`);
+      expect(contexts[0]).toContain(`user: context ${MASK}`);
+      expect(hookContextEntries(session)).toEqual([expect.objectContaining({ content: `context ${MASK}` })]);
+      expect(rename).toHaveBeenCalledWith(session.sessionId, expect.anything(), `title ${MASK}`);
+      expect(JSON.stringify([emitted, contexts, session.sessionManager.getEntries()])).not.toContain(token);
+    } finally {
+      rename.mockRestore();
+      resetKnownSecretsForTests();
+    }
   });
 
   it('runs no hook for an extension command, which pi runs before its input handlers', async () => {

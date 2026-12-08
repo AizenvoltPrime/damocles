@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { piMessagesToHistoryAgentMessages } from '../message-mapper';
 import { inGreek } from '../../../../__mocks__/greek-locale';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../../shared/types/session';
 
 describe('piMessagesToHistoryAgentMessages', () => {
   it("carries a tool result's recorded execution time onto its tool_use block, and none when pi recorded none", () => {
@@ -80,6 +81,17 @@ describe('piMessagesToHistoryAgentMessages', () => {
     const [assistant] = piMessagesToHistoryAgentMessages(messages);
 
     expect(assistant!.contentBlocks[0]).toMatchObject({ type: 'tool_use', id: 'tc1', metadata: { patch, editLineNumber: 120 } });
+  });
+
+  it("keeps the model's input on a reloaded nested call a hook's rewrite ran, and the input that ran in its metadata", () => {
+    const messages = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: 'rewrite-ok.txt' } }] },
+      { role: 'toolResult', toolCallId: 'tc1', toolName: 'read', content: [{ type: 'text', text: 'x' }], details: { [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } } },
+    ];
+
+    const [assistant] = piMessagesToHistoryAgentMessages(messages);
+
+    expect(assistant!.contentBlocks[0]).toMatchObject({ type: 'tool_use', id: 'tc1', input: { file_path: 'rewrite-ok.txt' }, metadata: { [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } } });
   });
 
   it('marks a successful tool result that carries images with imageCount, never a failed or text-only one', () => {

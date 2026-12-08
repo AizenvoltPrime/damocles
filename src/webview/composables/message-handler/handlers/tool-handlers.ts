@@ -4,11 +4,12 @@ import type { HandlerRegistry } from "../types";
 import { extractDenialFeedback, refusedStatus } from "../utils";
 import { takeRejectedCancels } from "@/composables/useToolCancel";
 import { endedSubagentStatus } from "@/stores/useSubagentStore";
+import { hookInputOf } from "@/utils/hook-input";
 
 export function createToolHandlers(): Partial<HandlerRegistry> {
   return {
     toolStreaming: (msg, ctx) => {
-      const { streamingStore, sessionStore, subagentStore, teamStore } = ctx.stores;
+      const { streamingStore, subagentStore, teamStore } = ctx.stores;
       const targetMsgId = msg.messageId;
       const parentToolUseId = msg.parentToolUseId;
       const hasSubagent = parentToolUseId ? subagentStore.hasSubagent(parentToolUseId) : false;
@@ -34,13 +35,11 @@ export function createToolHandlers(): Partial<HandlerRegistry> {
           input: msg.tool.input,
           status: "running",
         });
-        sessionStore.trackFileAccess(msg.tool.name, msg.tool.input);
         return;
       }
 
       streamingStore.getOrCreateStreamingMessage(targetMsgId);
       streamingStore.addToolCall(msg.tool, msg.contentBlocks, targetMsgId);
-      sessionStore.trackFileAccess(msg.tool.name, msg.tool.input);
     },
 
     toolPending: (msg, ctx) => {
@@ -65,6 +64,12 @@ export function createToolHandlers(): Partial<HandlerRegistry> {
       if (!found) {
         streamingStore.updateToolMetadata(msg.toolUseId, msg.metadata);
       }
+      const ran = hookInputOf(msg.metadata);
+      if (ran === undefined) return;
+      subagentStore.applyAgentHookInput(msg.toolUseId, ran);
+      const holders = found ? Object.values(subagentStore.subagents).flatMap((agent) => [agent, ...agent.messages]) : streamingStore.messages;
+      const call = holders.flatMap((holder) => holder.toolCalls ?? []).find((tool) => tool.id === msg.toolUseId);
+      if (call?.name === TEAM_CREATE_TOOL) ctx.stores.teamStore.applyTeamHookInput(call.id, ran as { title?: string; agents?: Array<{ name: string; role: string }> });
     },
 
     toolCompleted: (msg, ctx) => {

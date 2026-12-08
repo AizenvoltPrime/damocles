@@ -1413,7 +1413,12 @@
     "edited": "Edited",
     "ran": "Ran",
     "rejected": "Rejected",
-    "openModelsAndAccounts": "Open Models & accounts"
+    "openModelsAndAccounts": "Open Models & accounts",
+    "hookInputRuns": "A PreToolUse hook changed this call's input. The card shows the input it runs with.",
+    "hookInputRan": "A PreToolUse hook changed this call's input. The card shows the input that ran.",
+    "hookInputNotRun": "A PreToolUse hook changed this call's input. The card shows the changed input, which did not run.",
+    "hookInputChanged": "A PreToolUse hook changed this call's input. The card shows the changed input.",
+    "modelInput": "Model's input"
   },
   "questionTool": {
     "askingQuestion": "Asking a question",
@@ -1547,9 +1552,6 @@
       "emptyFile": "Empty file",
       "noChanges": "No changes"
     }
-  },
-  "fileTree": {
-    "title": "Files Accessed"
   },
   "thinking": {
     "thinking": "Thinking",

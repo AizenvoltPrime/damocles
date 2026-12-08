@@ -242,7 +242,7 @@ import { sameAccess, type ArtifactAccess, type ArtifactAccessNote, type Artifact
 import { NO_RESOURCE_READ, type ResourceReadReach } from "./mcp/content";
 import { isWebSearchEnabled } from "./web-access";
 import { WebviewExtensionUIContext, type AgentUiAttribution } from "./extension-ui-context";
-import { pageToolVerdict, userScopeRefusal, type CheckpointBaselineGate, type PanelGateContext, type SystemPromptEnv } from "./permission-gate";
+import { pageToolVerdict, projectAssetRefusal, userScopeRefusal, type CheckpointBaselineGate, type PanelGateContext, type SystemPromptEnv } from "./permission-gate";
 import { ownDefinitions, ownedByDamocles } from "./tool-identity";
 import { TOOL_GROUP_SETTINGS, type ToolsSnapshot } from "../../shared/types/tools";
 import {
@@ -1596,6 +1596,7 @@ export class PiSession implements ChatSession {
       getPlanFilePath: () => this.getPlanFilePath(),
       isTeamEnabled: () => this.teamToolEligible(),
       postMessage: (message) => this.emit(message),
+      showGateDetails: (toolUseId, metadata) => this.emit({ type: "toolMetadata", toolUseId, metadata }),
       budgetStopRequested: () => this._budgetStopRequested,
       recordAbortSettledCall: (toolCallId) => this.persistAbortSettledCall(sessionId, toolCallId),
       accountBilledByTokens: (provider) => PiRuntime.get().accountBilledByTokens(provider),
@@ -1606,6 +1607,7 @@ export class PiSession implements ChatSession {
         return descriptor ? { server: descriptor.serverName, tool: descriptor.rawToolName } : undefined;
       },
       ownTool: (name) => ownedByDamocles(session, name),
+      toolDefinition: (name) => session.getToolDefinition(name),
       deferrableTools: () => this.deferrableToolsSnapshot(),
       startingRunSignal: () => this.startingSendSignal(),
       mcpResourceReach: (server) => this.mcpResourceReach(server),
@@ -7300,6 +7302,7 @@ export class PiSession implements ChatSession {
         ...(this.forgeTools ? { forgeTools: this.forgeTools } : {}),
         readOnlyShell: readOnly,
         parentToolUseId: agent.agentId,
+        showGateDetails: agent.showGateDetails,
         stopSignal: agent.stopSignal,
         // `buildExtensionFactory` is invoked PER AGENT SPAWN, not once at buildTeamEngine() time, so
         // `teamAgentBaseToolNames()` must be called HERE to read live panel state at spawn. Hoisting it
@@ -7872,6 +7875,10 @@ export class PiSession implements ChatSession {
       openPreview: (designId, relPath) => this.design.openPreview(designId, relPath),
       webToolsEnabled: () => isWebSearchEnabled(),
       webHostFilter: () => this.options.permissionHandler.webHostFilter(),
+      projectAssetRefusal: async (written) => {
+        const refusal = await projectAssetRefusal(this.options.permissionHandler, written);
+        return refusal === undefined ? undefined : englishText(refusal);
+      },
       importArtifactAsset: (request, read) => this.artifacts.importAsset(request, read),
     };
     const questionDecisions: QuestionDecisions = {

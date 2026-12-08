@@ -1,4 +1,5 @@
 import { access, realpath } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { ToolCallEvent, ToolCallEventResult, AgentBeforeSettleEvent, SessionBoundaryDraft } from '@earendil-works/pi-coding-agent';
@@ -7,7 +8,8 @@ import type { McpToolIdentity } from '../permission-handler/types';
 import { PermissionRulesUnreadable } from '../permission-handler/permission-settings';
 import type { ControlFilePrompt, PermissionBehavior, PermissionDetail, PermissionFact, PermissionUpdate } from '../../shared/types/permissions';
 import { controlFileVerdict, type ControlVerdict } from './control-file-gate';
-import { recordControlFileBlock } from './control-file-blocks';
+import { recordControlFileBlock, recordHookInput, type GateDetails } from './gate-details';
+import { maskedText } from './known-secret-masking';
 import type { MemoryService } from '../memory';
 import type { CompassService } from '../compass';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
@@ -23,6 +25,7 @@ import { canonicalPath, localDrivePath, placementThroughDrives } from '../canoni
 import { placedReads } from '../mapped-drives';
 import { l } from '../l10n';
 import { mapPiToolName, normalizeToolInput, denormalizeToolInput, toolCategory } from './tool-normalization';
+import { argumentProblemsText, piCheckedArguments, type ToolArgumentsSpec } from './tool-arguments';
 import type { ReadOnlyVerdict } from './readonly-shell';
 import { provenReadOnlyShell, type ChatMachine } from './proven-shell';
 import { readPathCandidates, resolveToCwd } from './tools/search-tools';
@@ -31,7 +34,8 @@ import { browserUploadPath } from './tools/browser-tools';
 import { worktreeIsolationBlock, worktreeWriteBlock, type WorktreeIsolation } from './worktree-isolation';
 import { writeTargetOf, type UnplacedWrite, type WriteTarget } from './write-target';
 import { GATEABLE_MODULE_NAMES } from './tools/tool-catalog';
-import { DESIGN_PI_TOOL_NAMES, DESIGN_TOOLS_WITHOUT_FOLDER_WRITES } from '../design/rule-set';
+import { DESIGN_PI_TOOL_NAMES, DESIGN_TOOLS_WITHOUT_FOLDER_WRITES, isDesignToolName } from '../design/rule-set';
+import { designToolProjectPaths } from '../design/project-reads';
 import { IMPORT_ASSET_PATH_REFUSAL, importAssetProjectPath } from '../design/citations';
 import { designFilesWriteBlock, designShellRefusal, designWriteBlock, type DesignScope } from '../design/design-write-rule';
 import { agentArtifactFileOf } from '../artifacts/artifact-paths';
@@ -119,6 +123,7 @@ export interface PanelGateContext {
   isTeamEnabled?: () => boolean;
   /** Emit a webview message from a shared-extension hook (injection chips, etc.). */
   postMessage: (message: ExtensionToWebviewMessage) => void;
+  showGateDetails: ShowGateDetails;
   /** True once the hard budget limit stopped the turn; a cache-warming refresh bills against that cap. */
   budgetStopRequested: () => boolean;
   /**
@@ -152,6 +157,8 @@ export interface PanelGateContext {
    * extension's tool is judged as an unknown tool whatever name it takes. Absent: decided by the name.
    */
   ownTool?: (piToolName: string) => boolean;
+  /** The definition pi runs under `piToolName` in this session, whose parameters a PreToolUse hook's rewrite must fit. Absent: none is known. */
+  toolDefinition?: (piToolName: string) => ToolArgumentsSpec | undefined;
   /** This panel's deferrable universe for `ToolSearch`; absent for subagents (no deferral). */
   deferrableTools?: () => DeferrableSnapshot;
   /**
@@ -246,7 +253,7 @@ export function formatPolicyBlockReason(message: string | undefined): string {
 
 /** The slice of a panel's context the gate actually reads. `PanelGateContext` satisfies it; a nested
  *  subagent supplies the same parent handler + a parent-mode reader (inherit-parent-mode). */
-export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' | 'isPlanMode' | 'isMcpReadOnly' | 'mcpToolIdentity' | 'ownTool' | 'checkpointBaseline' | 'shellCancel' | 'worktreeIsolation' | 'designScope' | 'artifactScope' | 'machine' | 'forgeTools' | 'browserFiles' | 'themeSourceRefusal'> & {
+export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' | 'isPlanMode' | 'isMcpReadOnly' | 'mcpToolIdentity' | 'ownTool' | 'toolDefinition' | 'checkpointBaseline' | 'shellCancel' | 'worktreeIsolation' | 'designScope' | 'artifactScope' | 'machine' | 'forgeTools' | 'browserFiles' | 'themeSourceRefusal'> & {
   /**
    * Apply plan mode's shell rule to this caller in every mode: a command `provenReadOnlyShell` proves
    * read-only auto-runs, any other goes through `canUseTool` (prompt, settings rules, YOLO), and write
@@ -259,7 +266,11 @@ export type GatePermissionContext = Pick<PanelGateContext, 'permissionHandler' |
    * prompt, and `toolPending` would land on the chat's own transcript.
    */
   postMessage?: (message: ExtensionToWebviewMessage) => void;
+  showGateDetails?: ShowGateDetails;
 };
+
+/** Shows what the gate recorded for call `toolUseId` (`gate-details.ts`) on its card while it runs, through the card's own channel. */
+export type ShowGateDetails = (toolUseId: string, details: GateDetails) => void;
 
 /** Tools that start agents, which change files the turn's checkpoint must see first. */
 const SPAWN_TOOLS: ReadonlySet<string> = new Set<string>([TOOL_AGENT, 'create_team', 'resume_team', 'team_spawn_specialist', 'team_redispatch_specialist']);
@@ -614,14 +625,15 @@ export function gateErrorFallback(): ToolCallEventResult {
  * the shared Damocles extension, routed to the right panel by sessionId. Returns a `ToolCallEventResult`
  * (`{ block, reason }`) to deny, or `undefined` to allow.
  *
- * It NEVER mutates `event.input`: native pi tools execute with their raw input (`{ path }`, not the
- * normalized `{ file_path }`), so only a normalized COPY is handed to `canUseTool`. The managers never
+ * It changes `event.input` only to apply a PreToolUse hook's rewrite, as pi would have made it. Native pi
+ * tools execute with their raw input (`{ path }`, not the normalized `{ file_path }`), so only a
+ * normalized COPY is handed to `canUseTool`. The managers never
  * rewrite values in Phase 2, so there is nothing to propagate back.
  *
  * `parentToolUseId` is non-null for a nested subagent's tool call (inherit-parent-mode gating): it is the
  * spawning `Agent` tool-call id, threaded into the approval flow so prompts attach to the subagent card.
  *
- * `session` keys the call's control-file block (`control-file-blocks.ts`); without it no block is recorded for the card.
+ * `session` keys the call's control-file block and a hook's rewrite (`gate-details.ts`); without it neither is recorded or shown on the card.
  */
 export async function runPermissionGate(
   event: ToolCallEvent,
@@ -672,7 +684,8 @@ async function decideToolCall(
 
   // PreToolUse hooks run INSIDE the single gate handler, before the gate decides (Section 3.3). `allow`
   // skips the gate entirely (force-allow); `deny`/exit-2 blocks; `updatedInput` mutates `event.input` in
-  // place (denormalized to pi's shape) so the gate + the tool both see the rewrite; `ask`/none falls
+  // place (denormalized to pi's shape, then checked and coerced against the tool's parameters as pi does,
+  // a rewrite that does not fit blocking) so the gate + the tool both see the rewrite; `ask`/none falls
   // through. An infra failure (spawn/timeout) is fail-closed for write, shell, extension and non-read-only MCP tools. All bounded to tools
   // the user wrote a hook for; both force-allow and block raise the transparency notice.
   // A PreToolUse hook's `additionalContext` (when the tool will proceed) is delivered on the matching
@@ -810,6 +823,7 @@ async function decideToolCall(
     const stopped = stoppedByUser();
     if (stopped) return stopped;
     if (result) {
+      const asCalled = normalizeToolInput(event.toolName, event.input as Record<string, unknown>);
       if (result.mutated && result.decision !== 'deny') {
         // `finalInput` is the COMPLETE rewritten input: dispatch chains each hook's `updated_input` onto a
         // copy of the original tool input, so it always carries every key. Merging it back is therefore a
@@ -829,6 +843,24 @@ async function decideToolCall(
       // that the down hook would have agreed.
       if (result.anyFailed && (category === 'write' || category === 'shell' || foreign === true || (isMcp && !mcpReadOnly))) {
         return gateErrorFallback();
+      }
+      // pi checked the model's arguments before this gate ran (`prepareToolCall` in pi-agent-core), so it never checks a rewrite.
+      if (result.mutated) {
+        const definition = panel.toolDefinition?.(event.toolName);
+        if (definition === undefined) {
+          return { block: true, reason: formatPolicyBlockReason(`A PreToolUse hook rewrote the input of ${damoclesName}, but ${damoclesName}'s parameters could not be found, so the rewrite could not be checked.`) };
+        }
+        const checked = await piCheckedArguments(definition, { ...(event.input as Record<string, unknown>) });
+        if ('problems' in checked) {
+          // The problems name what the hook wrote, which no mask has read.
+          return { block: true, reason: formatPolicyBlockReason(`A PreToolUse hook rewrote ${damoclesName}'s input into one its parameters reject: ${maskedText(argumentProblemsText(checked.problems))}`) };
+        }
+        const live = event.input as Record<string, unknown>;
+        for (const key of Object.keys(live)) delete live[key];
+        Object.assign(live, checked.input);
+        // The card shows the input that runs; the model's own stays on its assistant message.
+        const ran = normalizeToolInput(event.toolName, live);
+        if (!isDeepStrictEqual(ran, asCalled) && session !== undefined) panel.showGateDetails?.(event.toolCallId, recordHookInput(session.id, event.toolCallId, ran));
       }
       if (result.additionalContext) pendingContext = result.additionalContext;
       if (result.decision === 'allow') {
@@ -960,6 +992,14 @@ async function decideToolCall(
     const readRule = await panel.permissionHandler.matchRule(TOOL_READ, { file_path: pageFile }, undefined, ruleOptions);
     if (readRule === 'deny' || readRule === 'ask') rule = stricterRule(rule, readRule);
   }
+  // A design tool reads the project files its input names, so a Read deny or ask rule on one decides too (D101); a Read allow grants none.
+  if (isDesignToolName(damoclesName) && damoclesName !== TOOL_IMPORT_ASSET && foreign !== true) {
+    for (const file of designToolProjectPaths(damoclesName, input, panel.permissionHandler.sessionCwd())) {
+      if (rule === 'deny') break;
+      const readRule = await panel.permissionHandler.matchRule(TOOL_READ, { file_path: file }, undefined, ruleOptions);
+      if (readRule === 'deny' || readRule === 'ask') rule = stricterRule(rule, readRule);
+    }
+  }
   const call: GatedCall = {
     name: decidedAs.name, input: decidedAs.input, mcpReadOnly, rule, ...(shellVerdict ? { shellVerdict } : {}), ...(networkPath ? { reachesNetwork: true as const } : {}), ...(outsidePage ? { outsideFolder: true as const } : {}),
     ...(parentToolUseId !== null ? { nested: true as const } : {}), ...(decidedAs.name !== damoclesName ? { tool: damoclesName } : {}),
@@ -1013,6 +1053,28 @@ export async function pageToolVerdict(handler: Pick<PermissionHandler, 'matchRul
   }
   if (rule === 'deny') return { kind: 'refused', reason: l(SETTINGS_RULE_DENY) };
   return rule === 'ask' ? { kind: 'ask' } : { kind: 'grant' };
+}
+
+/**
+ * Why a running tool may not copy project file `written`, a path it found in a file rather than in its input, judged as the gate
+ * judges an ImportAsset of that `path` (D101): the control files, then the ImportAsset and Read rules. An ask rule refuses too,
+ * since only a call can ask, and says to copy it with ImportAsset. Undefined when the copy may run.
+ */
+export async function projectAssetRefusal(handler: Pick<PermissionHandler, 'matchRule' | 'sessionCwd'>, written: string): Promise<LocalizedText | undefined> {
+  const cwd = handler.sessionCwd();
+  const opened = importAssetProjectPath(written, cwd);
+  if (opened === undefined) return l('{0} is not a project path every reader opens as the same file, so it was not copied.', written);
+  const controlled = await controlFileVerdict(TOOL_IMPORT_ASSET, { path: written }, cwd, { mcpReadOnly: false });
+  if (controlled !== undefined) return 'block' in controlled && controlled.block !== undefined ? controlled.block.reason : l(PROJECT_ASSET_UNCHECKED);
+  let rule: PermissionBehavior | null;
+  try {
+    rule = stricterRule(await handler.matchRule(TOOL_READ, { file_path: opened }), await handler.matchRule(TOOL_IMPORT_ASSET, { path: written }));
+  } catch (err) {
+    if (err instanceof PermissionRulesUnreadable) return err.text;
+    throw err;
+  }
+  if (rule === 'deny') return l(SETTINGS_RULE_DENY);
+  return rule === 'ask' ? l('A rule in your Damocles settings asks before this file is read, so it was not copied; copy it with ImportAsset to be asked.') : undefined;
 }
 
 /** The server an MCP resource tool call names, so `mcp__<server>` rules cover it as one of that server's tools. */
@@ -1112,8 +1174,9 @@ export type GateVerdict = { kind: 'run' } | { kind: 'block'; reason: string } | 
 const RUN: GateVerdict = { kind: 'run' };
 const APPROVAL: GateVerdict = { kind: 'approval' };
 const USER_APPROVAL: GateVerdict = { kind: 'approval', requiresUser: true };
-const SETTINGS_RULE_DENY = 'Permission denied by a rule in your Damocles settings';
+const SETTINGS_RULE_DENY = 'Permission denied by a rule in your Damocles settings.';
 const PAGE_CONTROL_UNCHECKED = 'Damocles could not check this call for sign-in and settings files, so the page cannot use it.';
+const PROJECT_ASSET_UNCHECKED = 'Damocles could not check this file for sign-in and settings files, so it was not copied.';
 
 /**
  * The gate's decision on a call under the current permission state. Synchronous, so an open prompt is

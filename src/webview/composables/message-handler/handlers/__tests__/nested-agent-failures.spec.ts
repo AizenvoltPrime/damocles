@@ -27,7 +27,7 @@ function context(): HandlerContext {
       teamStore: useTeamStore(),
       uiStore: useUIStore(),
       settingsStore: useSettingsStore(),
-      sessionStore: { setCurrentSession: () => undefined, trackFileAccess: () => undefined },
+      sessionStore: { setCurrentSession: () => undefined },
     } as unknown as StoreContext,
   } as unknown as HandlerContext;
 }

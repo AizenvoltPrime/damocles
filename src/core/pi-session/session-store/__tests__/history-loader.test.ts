@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import type { HistoryToolCall } from '@shared/types/content';
+import { HOOK_INPUT_DETAIL_KEY } from '@shared/types/session';
 
 // Hermetic fixtures for driving loadPiSessionHistory without the real pi runtime. Agent files are real
 // JSONL under a temp session dir, parsed by pi's own `parseSessionEntries`.
@@ -514,6 +515,13 @@ describe('reconstructMessages — failed model calls', () => {
       const result = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'slow', content: [{ type: 'text', text: 'y' }], details: { truncation: { truncated: true }, fullOutputError: 'ENOSPC' }, isError: false, durationMs: 9 } } as unknown as SessionEntry;
 
       expect(toolOf([userMsg('u1', 'go'), call('yes'), result])?.metadata).toEqual({ truncation: { truncated: true }, fullOutputError: 'ENOSPC' });
+    });
+
+    it("replays a call a hook's rewrite ran with the model's input and the input that ran", () => {
+      const read = { id: 'a1', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'slow', name: 'read', arguments: { path: 'rewrite-ok.txt' } }] } } as unknown as SessionEntry;
+      const result = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'slow', content: [{ type: 'text', text: 'x' }], details: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } }, isError: false, durationMs: 9 } } as unknown as SessionEntry;
+
+      expect(toolOf([userMsg('u1', 'go'), read, result])).toMatchObject({ input: { file_path: 'rewrite-ok.txt' }, metadata: { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } } });
     });
 
     it('replays a call pi never executed as abandoned, without the result pi wrote while stopping', () => {

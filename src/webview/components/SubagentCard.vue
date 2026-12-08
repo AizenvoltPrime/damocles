@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { SubagentState } from '@shared/types/subagents';
 import { Bot, ChevronRight, ClipboardList, Compass, Loader, LoaderCircle, Search, Square } from 'lucide-vue-next';
 import AgentUsageStats from './AgentUsageStats.vue';
+import HookInputNote from './HookInputNote.vue';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useSubagentStop } from '@/composables/useSubagentStop';
 import { useModelIdentity } from '@/composables/useModelIdentity';
@@ -26,6 +27,8 @@ const subagentStop = useSubagentStop();
 
 const props = defineProps<{
   subagent: SubagentState;
+  /** The model's own input of an Agent call a PreToolUse hook rewrote (`modelInputOf`); the card shows the hook's. */
+  modelInput?: Record<string, unknown> | undefined;
 }>();
 
 defineEmits<{
@@ -289,5 +292,10 @@ function stop(): void {
         />
       </button>
     </div>
+    <HookInputNote
+      v-if="modelInput"
+      :model-input="modelInput"
+      :status="subagent.status"
+    />
   </div>
 </template>

@@ -4387,7 +4387,7 @@ describe('PiSession end-of-turn artifact check in the settle chain', () => {
 
     it('refuses under a deny rule with a grant held, asking nothing; an allow rule still asks once', async () => {
       const denied = await toolSession('deny', [], [{ kind: 'tool', name: 'ForgeIssues' }]);
-      expect(await denied.call()).toEqual({ refused: { message: 'Permission denied by a rule in your Damocles settings' } });
+      expect(await denied.call()).toEqual({ refused: { message: 'Permission denied by a rule in your Damocles settings.' } });
       expect(denied.requestArtifactAccess).not.toHaveBeenCalled();
       expect(denied.forge.run).not.toHaveBeenCalled();
       await denied.session.dispose();

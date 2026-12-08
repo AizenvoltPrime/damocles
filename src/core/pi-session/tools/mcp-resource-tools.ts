@@ -349,7 +349,7 @@ export function createMcpResourceTools(options: McpResourceToolsOptions): ToolDe
     label: READ_MCP_RESOURCE_TOOL,
     description: 'Read a specific resource from an MCP server given the server name and resource URI.',
     parameters: readParameters,
-    execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
+    execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
       const serverName = stringArgument(params, 'server');
       const uri = stringArgument(params, 'uri');
       if (serverName === undefined) throw new Error('server must be provided');
@@ -363,7 +363,7 @@ export function createMcpResourceTools(options: McpResourceToolsOptions): ToolDe
       try {
         result = await requireSource().readResource(serverName, uri, callOptions(signal, uiOf(ctx), server));
       } catch (error) {
-        if (error instanceof RelayedRefusalError) return relayedRefusalResult(error, { server: serverName, tool: READ_MCP_RESOURCE_TOOL });
+        if (error instanceof RelayedRefusalError) return relayedRefusalResult(error, { server: serverName, tool: READ_MCP_RESOURCE_TOOL }, toolCallId, ctx);
         throw permanent(error);
       }
       const filter = await ruleFilter(READ_MCP_RESOURCE_TOOL);

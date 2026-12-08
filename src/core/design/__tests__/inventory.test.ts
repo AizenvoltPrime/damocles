@@ -3,7 +3,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createVsCodeFileConfinement } from '../../../vscode/platform/file-confinement';
-import { ProjectFiles } from '../citations';
+import type { ProjectFiles } from '../citations';
+import { designToolFiles } from '../project-reads';
+import { TOOL_INVENTORY } from '../../../shared/tool-names';
 import { MAX_INVENTORY_REFS } from '../../../shared/types/design';
 import { inventoryDetails, inventoryProblems, mergeInventory, readInventory, updateInventory, type InventoryInput } from '../inventory';
 
@@ -17,7 +19,7 @@ function designFolder(): string {
   folders.push(folder);
   return folder;
 }
-const files = (): ProjectFiles => new ProjectFiles(APP, createVsCodeFileConfinement());
+const files = (input: InventoryInput): ProjectFiles => designToolFiles(TOOL_INVENTORY, { ...input }, APP, createVsCodeFileConfinement());
 
 const INPUT: InventoryInput = {
   stack: 'Laravel 11, Inertia, Vue 3, Tailwind 4',
@@ -33,7 +35,7 @@ const INPUT: InventoryInput = {
 
 describe('Inventory', () => {
   it('accepts references that hold in the working folder and keeps ExtractTokens\' tokens and breakpoints', async () => {
-    expect(await inventoryProblems(INPUT, files())).toEqual([]);
+    expect(await inventoryProblems(INPUT, files(INPUT))).toEqual([]);
     const folder = designFolder();
     await updateInventory(folder, (current) => ({ ...current, tokens: { source: 'app.css', extractor: 'damocles-css-scan', count: 2, groups: { color: 2 } }, breakpoints: { source: 'Tailwind defaults', values: { md: 768 } } }));
     const written = await updateInventory(folder, (current) => mergeInventory(current, INPUT));
@@ -52,12 +54,13 @@ describe('Inventory', () => {
   });
 
   it('lists every reference that does not hold: a missing file, a line past the end, a path outside, a duplicate', async () => {
-    const problems = await inventoryProblems({
+    const broken: InventoryInput = {
       ...INPUT,
       components: [...INPUT.components, { name: 'Button', path: 'resources/js/components/ui/Missing.vue' }],
       types: [{ name: 'Contact', path: 'types/contact.ts:900', fields: [] }, { name: 'Bare', path: 'types/contact.ts', fields: [] }],
       stores: [{ name: 'contacts', path: '../outside.ts' }],
-    }, files());
+    };
+    const problems = await inventoryProblems(broken, files(broken));
     expect(problems).toEqual([
       'resources/js/components/ui/Missing.vue does not exist',
       'types/contact.ts:900: types/contact.ts has only 8 lines',

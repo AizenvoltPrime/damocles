@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { formatPolicyBlockReason, runPermissionGate, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
-import { clearControlFileBlocks, controlFileBlockOf, registerControlFileBlockDetails, withControlFileBlock } from '../control-file-blocks';
+import { clearGateDetails, registerGateDetails, withGateDetails } from '../gate-details';
 import { controlFileVerdict } from '../control-file-gate';
 import { MAX_COMMAND_LENGTH, MAX_PARSED_COMMAND_LENGTH } from '../readonly-shell';
 import { shellToolEnv } from '../tools/powershell-tool';
@@ -177,13 +177,16 @@ const UNREAD_LINKS = 'Damocles could not read every link below ';
 
 type OutcomeKind = ControlFileBlock['kind'] | 'undecided' | 'asks' | 'runs';
 
+/** The block line call `toolCallId`'s card gets, as the adapters read it. */
+const cardBlockOf = (toolCallId: string): ControlFileBlock | undefined => withGateDetails(SESSION, toolCallId, undefined)?.[CONTROL_FILE_BLOCK_DETAIL_KEY];
+
 /** `asks`, `runs`, or a policy block's kind: its control-file card's, or `undecided` for a check that could not decide. */
 function outcomeKind(outcome: Outcome, toolCallId: string): OutcomeKind | 'other' {
   if (!outcome.settled) return 'asks';
   if (outcome.result === undefined) return 'runs';
   if (outcome.result.block !== true || outcome.result.reason?.includes(POLICY_BLOCK_MARKER) !== true) return 'other';
   const undecided = [UNDECIDED, UNREADABLE, UNREAD_LINKS].some((reason) => outcome.result!.reason!.includes(reason));
-  return controlFileBlockOf(SESSION, toolCallId)?.kind ?? (undecided ? 'undecided' : 'other');
+  return cardBlockOf(toolCallId)?.kind ?? (undecided ? 'undecided' : 'other');
 }
 
 async function expectAsked(outcome: Outcome, c: ReturnType<typeof chat>): Promise<PermissionRequest> {
@@ -228,8 +231,8 @@ describe.each(MODES)('in %s', (_modeLabel, mode, yolo) => {
       const c = chat({ mode, yolo });
       const event = make();
       expectBlocked(await c.call(event, agent), CREDENTIAL);
-      expect(controlFileBlockOf(SESSION, event.toolCallId)).toEqual({ kind: 'credential', reason: expect.anything() });
-      expect(englishText(controlFileBlockOf(SESSION, event.toolCallId)!.reason)).toBe(CREDENTIAL);
+      expect(cardBlockOf(event.toolCallId)).toEqual({ kind: 'credential', reason: expect.anything() });
+      expect(englishText(cardBlockOf(event.toolCallId)!.reason)).toBe(CREDENTIAL);
       expect(c.prompts).toEqual([]);
     });
 
@@ -243,7 +246,7 @@ describe.each(MODES)('in %s', (_modeLabel, mode, yolo) => {
       const c = chat({ mode, yolo });
       const event = make();
       expectBlocked(await c.call(event, agent), reason);
-      expect(controlFileBlockOf(SESSION, event.toolCallId)).toMatchObject({ kind });
+      expect(cardBlockOf(event.toolCallId)).toMatchObject({ kind });
       const hook = hookAllow();
       expectBlocked(await c.call(make(), agent, hook.gate), reason);
       expect(hook.onDecision).not.toHaveBeenCalled();
@@ -438,7 +441,7 @@ describe.each(AGENTS)('npm\'s user config, under YOLO, for %s', (_agentLabel, ag
     const c = chat({ yolo: true });
     const event = make();
     expectBlocked(await c.call(event, agent), CREDENTIAL);
-    expect(controlFileBlockOf(SESSION, event.toolCallId)).toMatchObject({ kind: 'credential' });
+    expect(cardBlockOf(event.toolCallId)).toMatchObject({ kind: 'credential' });
     expect(c.prompts).toEqual([]);
   });
 
@@ -716,8 +719,8 @@ describe('the blocked call\'s card data', () => {
     const ordinary = ev('read', { path: path.join(c.root, 'src', 'a.ts') });
     expect((await c.call(ordinary)).settled).toBe(true);
 
-    expect(withControlFileBlock(SESSION, blocked.toolCallId, { other: 1 })).toEqual({ other: 1, [CONTROL_FILE_BLOCK_DETAIL_KEY]: { kind: 'model', reason: expect.anything() } });
-    expect(withControlFileBlock(SESSION, ordinary.toolCallId, { other: 1 })).toEqual({ other: 1 });
+    expect(withGateDetails(SESSION, blocked.toolCallId, { other: 1 })).toEqual({ other: 1, [CONTROL_FILE_BLOCK_DETAIL_KEY]: { kind: 'model', reason: expect.anything() } });
+    expect(withGateDetails(SESSION, ordinary.toolCallId, { other: 1 })).toEqual({ other: 1 });
 
     const handlers = sessionHandlers();
     const persisted = handlers.messageEnd(blockedResult(blocked.toolCallId), SESSION);
@@ -731,21 +734,20 @@ describe('the blocked call\'s card data', () => {
     const blocked = ev('write', { path: MODELS, content: '{}' });
     expectBlocked(await c.call(blocked), MODEL);
 
-    expect(controlFileBlockOf('session-b', blocked.toolCallId)).toBeUndefined();
-    expect(withControlFileBlock('session-b', blocked.toolCallId, { other: 1 })).toEqual({ other: 1 });
+    expect(withGateDetails('session-b', blocked.toolCallId, { other: 1 })).toEqual({ other: 1 });
     expect(sessionHandlers().messageEnd(blockedResult(blocked.toolCallId), 'session-b')).toBeUndefined();
 
-    clearControlFileBlocks(SESSION);
-    expect(controlFileBlockOf(SESSION, blocked.toolCallId)).toBeUndefined();
+    clearGateDetails(SESSION);
+    expect(cardBlockOf(blocked.toolCallId)).toBeUndefined();
   });
 });
 
 type MessageEndResult = { message: { details: Record<string, unknown> } } | undefined;
 
-/** The handler `registerControlFileBlockDetails` adds, called with the context of session `sessionId`. */
+/** The handler `registerGateDetails` adds, called with the context of session `sessionId`. */
 function sessionHandlers(): { messageEnd: (event: { message: Record<string, unknown> }, sessionId: string) => MessageEndResult } {
   const on = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-  registerControlFileBlockDetails({ on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { on.set(name, handler); } } as unknown as Parameters<typeof registerControlFileBlockDetails>[0]);
+  registerGateDetails({ on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { on.set(name, handler); } } as unknown as Parameters<typeof registerGateDetails>[0]);
   const ctx = (sessionId: string) => ({ sessionManager: { getSessionId: () => sessionId } });
   return { messageEnd: (event, sessionId) => on.get('message_end')!(event, ctx(sessionId)) as MessageEndResult };
 }
@@ -1614,7 +1616,7 @@ describe.each(AGENTS)('words bash expands, decodes or leaves as data, under YOLO
       for (const command of ['ls ~/.damocles/server/run-*', 'cat ~/.damocles/server/run-*/daemon.pid']) {
         const event = ev('bash', { command });
         expectBlocked(await c.call(event, agent), STATE_COMMAND);
-        expect(englishText(controlFileBlockOf(SESSION, event.toolCallId)!.reason)).toBe(STATE_COMMAND);
+        expect(englishText(cardBlockOf(event.toolCallId)!.reason)).toBe(STATE_COMMAND);
       }
     }
     const c = chat({ yolo: true });
@@ -4174,11 +4176,11 @@ describe('a word the command builds, prints, splits or hands a shell, read exact
     for (const command of ['cat "$X/auth.json"', 'cat ~/.damocles/pi/agent/$(printf auth).json']) {
       const event = ev('Bash', { command });
       const outcome = await c.call(event);
-      expect({ command, outcome: outcome.settled ? outcome.result : 'prompted', card: controlFileBlockOf(SESSION, event.toolCallId) }).toEqual({ command, outcome: { block: true, reason: formatPolicyBlockReason(UNREADABLE) }, card: undefined });
+      expect({ command, outcome: outcome.settled ? outcome.result : 'prompted', card: cardBlockOf(event.toolCallId) }).toEqual({ command, outcome: { block: true, reason: formatPolicyBlockReason(UNREADABLE) }, card: undefined });
     }
     const named = ev('Bash', { command: 'cat ~/.damocles/pi/agent/auth.json "$X"' });
     await c.call(named);
-    expect(controlFileBlockOf(SESSION, named.toolCallId)?.kind).toBe('credential');
+    expect(cardBlockOf(named.toolCallId)?.kind).toBe('credential');
   });
 
   it('says it could not tell which file a command opens where a part of it is only known when it runs', async () => {

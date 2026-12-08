@@ -73,6 +73,7 @@ import type { SteerTargetInfo } from '../../shared/types/subagents';
 import type { AgentWindDown } from '../../shared/types/wind-down';
 import type { ImageBlock } from '../../shared/types/content';
 import type { TerminatedCall } from '../pi-session/terminated-calls';
+import type { ShowGateDetails } from '../pi-session/permission-gate';
 import { buildRejectedResumePrompt, buildResumePrompt, withResumeNote, wrapSteerMessage } from '../../shared/steer';
 
 const MAX_AGENTS = 5;
@@ -2927,6 +2928,10 @@ export class TeamRunner {
     return browserScopeIdFor(agent, this.resumeCounts.get(agent.name) ?? 0);
   }
 
+  private showGateDetailsOf(agentId: string): ShowGateDetails {
+    return (toolUseId, metadata) => this.onMessage({ type: 'teamAgentToolMetadata', teamId: this.config.teamId, agentId, toolUseId, metadata });
+  }
+
   /** The lead's MCP context — full coordination surface (spawn/approve/synthesize/cancel/revise). */
   private buildLeadContext(agentId: string, browserScopeId: string, agentName: string, stopSignal: AbortSignal): AgentMcpContext {
     return {
@@ -2936,6 +2941,7 @@ export class TeamRunner {
       teamId: this.config.teamId,
       role: 'lead',
       stopSignal,
+      showGateDetails: this.showGateDetailsOf(agentId),
       messageBus: this.messageBus,
       scratchpad: this.scratchpad,
       deliverUserNote: (text) => this.noteSinks.get(agentId)?.(text) ?? false,
@@ -2989,6 +2995,7 @@ export class TeamRunner {
       teamId: this.config.teamId,
       role: 'specialist',
       stopSignal,
+      showGateDetails: this.showGateDetailsOf(agentId),
       kind: this.specialistKinds.get(agentName) ?? 'implementor',
       messageBus: this.messageBus,
       scratchpad: this.scratchpad,

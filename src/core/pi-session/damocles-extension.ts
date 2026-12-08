@@ -19,7 +19,7 @@ import { dispatchToolCall, type DispatchDeps } from './hooks/dispatch';
 import type { HookCommon } from './hooks/payload';
 import { registerTurnEndImagePruning, registerAgentStartImageReconcile } from './context-image-pruning';
 import { registerStoppedToolResultMarker, registerWindDownErrorRecord } from './stopped-tool-result';
-import { clearControlFileBlocks, registerControlFileBlockDetails } from './control-file-blocks';
+import { clearGateDetails, registerGateDetails } from './gate-details';
 import { registerIdentityPromptFold } from './identity-prompt-fold';
 import { registerKnownSecretMasking } from './known-secret-masking';
 import { createToolSearchTool } from './tools/tool-search-tool';
@@ -122,7 +122,7 @@ export function createDamoclesExtensionFactory(
     // Nested sessions register both in `subagents/subagent-extension-factory.ts`.
     registerStoppedToolResultMarker(pi);
     registerWindDownErrorRecord(pi);
-    registerControlFileBlockDetails(pi);
+    registerGateDetails(pi);
     // Only the main chat's transcript carries `MODEL_SECTION`; an agent inherits the parent's prompt without it (`inheritedParentPrompt`).
     registerIdentityPromptFold(pi);
 
@@ -205,8 +205,8 @@ export function createDamoclesExtensionFactory(
     pi.on('session_shutdown', (event, ctx) => {
       detachInstance?.();
       detachInstance = undefined;
-      // a reload keeps the session, so only the other reasons end its control-file block records
-      if (event.reason !== 'reload') clearControlFileBlocks(ctx.sessionManager.getSessionId());
+      // a reload keeps the session, so only the other reasons end its gate records
+      if (event.reason !== 'reload') clearGateDetails(ctx.sessionManager.getSessionId());
     });
 
     pi.on('tool_call', async (event, ctx) => {

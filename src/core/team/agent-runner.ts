@@ -27,7 +27,7 @@ import { failureOutcomeText } from '../pi-session/subagents/status-note';
 import { assistantContentBlocks, memberHistoryMessages, skippedCallIds, toolResultBlock, type PiAssistantBlock } from './content-blocks';
 import { agentLaunchOf, parseAgentEntries } from '../pi-session/agent-records';
 import { rejectionEndingRun, takeTerminatedCalls } from '../pi-session/terminated-calls';
-import { withControlFileBlock } from '../pi-session/control-file-blocks';
+import { withGateDetails } from '../pi-session/gate-details';
 
 /** A delivery handed to pi: its text as pi matches it, and the images and delivery ids it carries. */
 interface HandedMessage {
@@ -745,8 +745,8 @@ export class AgentRunner {
         }
         // The team path has no `toolMetadata` message, so the result's details ride on this one or reach the card never.
         const block = toolResultBlock(event.toolCallId, event.result, event.isError === true);
-        // tool_execution_end comes before the message_end that persists the gate's block, so the live card takes it from the record
-        const metadata = withControlFileBlock(cb.sessionId, event.toolCallId, block.metadata);
+        // tool_execution_end comes before the message_end that persists the gate's records, so the live card takes them from the record
+        const metadata = withGateDetails(cb.sessionId, event.toolCallId, block.metadata);
         const result: Extract<ExtensionToWebviewMessage, { type: 'teamAgentToolResult' }> = {
           type: 'teamAgentToolResult', teamId: config.teamId,
           agentId: config.agentId,
@@ -891,6 +891,10 @@ function memberTranscript(session: AgentSession, call: CurrentCall, attempt: num
     messages,
     ...(streaming ? { streaming } : {}),
     outputs: [...call.running].flatMap(([toolUseId, frame]) => (frame ? [{ toolUseId, ...frame }] : [])),
+    decided: [...call.running.keys()].flatMap((toolUseId) => {
+      const metadata = withGateDetails(session.sessionId, toolUseId, undefined);
+      return metadata ? [{ toolUseId, metadata }] : [];
+    }),
     results: [...call.unstored.values()],
   };
 }

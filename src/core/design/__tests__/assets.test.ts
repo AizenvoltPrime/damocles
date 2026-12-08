@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createVsCodeFileConfinement } from '../../../vscode/platform/file-confinement';
 import { assetExtensionsOf, AssetRefusedError, fileAsset, MAX_ASSET_BYTES, projectAsset, readAssetSource, sniffAsset, storeAsset, urlAsset, type AssetBytes, type StoredAsset } from '../assets';
 import { servedContentType } from '../../page-folders/serve-policy';
-import { ProjectFiles } from '../citations';
+import { confinedProjectPath, ProjectFiles } from '../citations';
 import { resolveReadPath, resolveToCwd } from '../../pi-session/tools/search-tools';
 
 const { lookup } = vi.hoisted(() => ({ lookup: vi.fn(async (_host: string, _options: unknown) => [{ address: '93.184.215.14', family: 4 }]) }));
@@ -29,13 +29,17 @@ async function copied(folder: string, read: Promise<AssetBytes>): Promise<Omit<S
   const { written: _written, ...details } = await storeAsset(folder, await read);
   return details;
 }
-const copyProject = (files: ProjectFiles, file: string, folder: string) => copied(folder, projectAsset(files, file));
+const copyProject = (files: ProjectFilesOf, file: string, folder: string) => copied(folder, projectAsset(files(file), file));
 const copyFile = (file: string, cwd: string, folder: string) => copied(folder, fileAsset(file, cwd));
 const copyUrl = (url: string, folder: string, signal: AbortSignal, hostRefused: (url: string) => boolean) => copied(folder, urlAsset(url, signal, hostRefused));
 
-function setUp(): { project: string; folder: string; files: ProjectFiles } {
+// the project files of a call that names `file`, as the permission check judged it
+type ProjectFilesOf = (file: string) => ProjectFiles;
+
+function setUp(): { project: string; folder: string; files: ProjectFilesOf } {
   const project = tempDir('design-assets-project-');
-  return { project, folder: tempDir('design-assets-folder-'), files: new ProjectFiles(project, createVsCodeFileConfinement()) };
+  const files = (file: string): ProjectFiles => new ProjectFiles(project, createVsCodeFileConfinement(), [confinedProjectPath(file, project) ?? []].flat());
+  return { project, folder: tempDir('design-assets-folder-'), files };
 }
 
 describe('ImportAsset (PD-46)', () => {
@@ -308,10 +312,10 @@ describe('ImportAsset of a library into an artifact', () => {
       fs.writeFileSync(path.join(project, name), bytes);
       fs.writeFileSync(path.join(elsewhere, name), bytes);
       const url = `https://cdn.example.com/npm/chart.js@4.4.1/dist/${name}`;
-      expect(await copied(projectAsset(files, name, 'artifact')), name).toEqual([name, bytes.toString('hex')]);
+      expect(await copied(projectAsset(files(name), name, 'artifact')), name).toEqual([name, bytes.toString('hex')]);
       expect(await copied(fileAsset(path.join(elsewhere, name), elsewhere, 'artifact')), name).toEqual([name, bytes.toString('hex')]);
       expect(await copied(urlAsset(url, signal, none, 'artifact')), name).toEqual([name, bytes.toString('hex')]);
-      await expect(projectAsset(files, name), name).rejects.toThrow(/is not a font or image ImportAsset copies/);
+      await expect(projectAsset(files(name), name), name).rejects.toThrow(/is not a font or image ImportAsset copies/);
       await expect(fileAsset(path.join(elsewhere, name), elsewhere), name).rejects.toThrow(/holds no font or image ImportAsset copies/);
       await expect(urlAsset(url, signal, none), name).rejects.toThrow(/holds no font or image ImportAsset copies/);
     }
@@ -330,7 +334,7 @@ describe('ImportAsset of a library into an artifact', () => {
     ];
     for (const [name, bytes, reason] of cases) {
       fs.writeFileSync(path.join(project, name), bytes);
-      for (const read of [() => projectAsset(files, name, 'artifact'), () => fileAsset(path.join(project, name), project, 'artifact')]) {
+      for (const read of [() => projectAsset(files(name), name, 'artifact'), () => fileAsset(path.join(project, name), project, 'artifact')]) {
         const refused = read();
         await expect(refused, name).rejects.toBeInstanceOf(AssetRefusedError);
         await expect(refused, name).rejects.toThrow(reason);
@@ -347,13 +351,13 @@ describe('ImportAsset of a library into an artifact', () => {
   it('keeps the 5 MiB cap and the link refusal for a library', async () => {
     const { project, files } = setUp();
     fs.writeFileSync(path.join(project, 'big.js'), Buffer.alloc(MAX_ASSET_BYTES + 1, 0x61));
-    await expect(projectAsset(files, 'big.js', 'artifact')).rejects.toThrow(/larger than 5 MiB/);
+    await expect(projectAsset(files('big.js'), 'big.js', 'artifact')).rejects.toThrow(/larger than 5 MiB/);
     await expect(fileAsset(path.join(project, 'big.js'), project, 'artifact')).rejects.toThrow(/larger than 5 MiB/);
     stubFetch(() => new Response(Buffer.alloc(MAX_ASSET_BYTES + 1, 0x61), { status: 200 }));
     await expect(urlAsset('https://cdn.example.com/big.js', signal, none, 'artifact')).rejects.toThrow(/Response too large/);
     fs.writeFileSync(path.join(project, 'a.js'), 'window.a = 1;');
     fs.linkSync(path.join(project, 'a.js'), path.join(project, 'b.js'));
-    await expect(projectAsset(files, 'b.js', 'artifact')).rejects.toThrow(/more than one hard link/);
+    await expect(projectAsset(files('b.js'), 'b.js', 'artifact')).rejects.toThrow(/more than one hard link/);
     await expect(fileAsset(path.join(project, 'b.js'), project, 'artifact')).rejects.toThrow(/more than one hard link/);
   });
 });

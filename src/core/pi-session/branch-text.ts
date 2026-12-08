@@ -3,6 +3,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import type { ImageContent } from '@earendil-works/pi-ai';
 import type { ContentInput } from '../session-types';
 import { isImageBlock, type ImageBlock, type UserContentBlock } from '../../shared/types/content';
+import { HOOK_INPUT_DETAIL_KEY } from '../../shared/types/session';
 import { withoutTerminalAttachments } from '../terminal-attachment';
 
 /**
@@ -54,7 +55,7 @@ export function piMessageText(content: unknown): string {
  * branch forward from that entry: user-role messages (the prompt plus any mid-turn steers and notes)
  * and assistant-role messages (including held-continuation synthesis rounds) are joined separately.
  * Skips custom_message entries (subagent results / plan-mode nudge are display:false custom messages,
- * not user turns). Null when the entry is not on the branch. `files` are the turn's tool-call paths
+ * not user turns). Null when the entry is not on the branch. `files` are the turn's tool-call paths as the calls ran
  * (up to 20), so extraction can tell which repo the turn touched.
  */
 export function turnExchangeFrom(
@@ -68,39 +69,57 @@ export function turnExchangeFrom(
   if (start === -1) return null;
   const userParts: string[] = [];
   const assistantParts: string[] = [];
-  const files = new Set<string>();
+  const calls: TurnToolCall[] = [];
+  // The calls of the latest assistant message: only its own results answer them, since a provider may reuse call ids across messages.
+  let open: TurnToolCall[] = [];
   for (let i = start; i < branch.length; i++) {
     const entry = branch[i];
     if (!entry || entry.type !== 'message') continue;
-    const message = (entry as { message?: { role?: string; content?: unknown } }).message;
+    const message = (entry as { message?: { role?: string; content?: unknown; toolCallId?: unknown; details?: Record<string, unknown> } }).message;
     if (message?.role === 'user') {
       const t = withoutTerminalAttachments(piMessageText(message.content));
       if (t) userParts.push(t);
     } else if (message?.role === 'assistant') {
       const t = piMessageText(message.content);
       if (t) assistantParts.push(t);
-      collectToolCallPaths(message.content, cwd, files);
+      open = toolCallsOf(message.content);
+      calls.push(...open);
+    } else if (message?.role === 'toolResult') {
+      const call = open.find((c) => c.id === message.toolCallId);
+      const input = message.details?.[HOOK_INPUT_DETAIL_KEY];
+      if (call !== undefined && input !== null && typeof input === 'object') call.input = input as Record<string, unknown>;
     }
   }
-  return { userText: userParts.join('\n\n'), assistantText: assistantParts.join('\n\n'), files: [...files] };
+  return { userText: userParts.join('\n\n'), assistantText: assistantParts.join('\n\n'), files: toolCallPaths(calls, cwd) };
 }
 
 const MAX_TURN_FILES = 20;
 
-/** Adds the `path`/`file_path` arguments of an assistant message's tool calls, resolved against `cwd`. */
-function collectToolCallPaths(content: unknown, cwd: string, into: Set<string>): void {
-  if (!Array.isArray(content)) return;
-  for (const block of content) {
-    if (into.size >= MAX_TURN_FILES) return;
-    const b = block as { type?: unknown; arguments?: Record<string, unknown> } | null;
-    if (b?.type !== 'toolCall' || !b.arguments) continue;
+/** A tool call of the turn, with the input it ran with once its result recorded a hook's rewrite. */
+interface TurnToolCall {
+  readonly id: unknown;
+  input: Record<string, unknown> | undefined;
+}
+
+function toolCallsOf(content: unknown): TurnToolCall[] {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((block): block is { type: 'toolCall'; id?: unknown; arguments?: Record<string, unknown> } => (block as { type?: unknown } | null)?.type === 'toolCall')
+    .map((block) => ({ id: block.id, input: block.arguments }));
+}
+
+/** The `path`/`file_path` of the calls' inputs, resolved against `cwd`, in call order, at most `MAX_TURN_FILES`. */
+function toolCallPaths(calls: readonly TurnToolCall[], cwd: string): string[] {
+  const files = new Set<string>();
+  for (const { input } of calls) {
     for (const key of ['path', 'file_path'] as const) {
-      const value = b.arguments[key];
+      const value = input?.[key];
       if (typeof value !== 'string' || !value.trim()) continue;
-      into.add(path.isAbsolute(value) ? path.normalize(value) : path.resolve(cwd, value));
-      if (into.size >= MAX_TURN_FILES) return;
+      files.add(path.isAbsolute(value) ? path.normalize(value) : path.resolve(cwd, value));
+      if (files.size >= MAX_TURN_FILES) return [...files];
     }
   }
+  return [...files];
 }
 
 /** The first user+assistant exchange (truncated) used as the title-generation input, or null. */

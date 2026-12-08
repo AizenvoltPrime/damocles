@@ -1,0 +1,84 @@
+diff --git a/node_modules/@earendil-works/pi-ai/dist/utils/validation.d.ts b/node_modules/@earendil-works/pi-ai/dist/utils/validation.d.ts
+index 0a72e9d..d91c312 100644
+--- a/node_modules/@earendil-works/pi-ai/dist/utils/validation.d.ts
++++ b/node_modules/@earendil-works/pi-ai/dist/utils/validation.d.ts
+@@ -1,4 +1,18 @@
+ import type { Tool, ToolCall } from "../types.ts";
++/** One reason a tool call's arguments were rejected: the dotted path (`root` for the whole input) and the validator's message. */
++export interface ToolArgumentsProblem {
++    readonly path: string;
++    readonly message: string;
++}
++/**
++ * Thrown by {@link validateToolArguments}. `errors` lists each schema error; for arguments that did not parse
++ * (`toolCall.argumentsError`) it holds one `root` entry with the parse error.
++ */
++export declare class ToolArgumentsError extends Error {
++    readonly toolName: string;
++    readonly errors: readonly ToolArgumentsProblem[];
++    constructor(message: string, toolName: string, errors: readonly ToolArgumentsProblem[]);
++}
+ /**
+  * Finds a tool by name and validates the tool call arguments against its JSON Schema
+  * @param tools Array of tool definitions
+@@ -14,7 +28,7 @@ export declare function validateToolCall(tools: Tool[], toolCall: ToolCall): any
+  * @param tool The tool definition with its JSON Schema
+  * @param toolCall The tool call from the LLM
+  * @returns The validated (and potentially coerced) arguments
+- * @throws Error with formatted message if validation fails
++ * @throws ToolArgumentsError with formatted message if validation fails
+  */
+ export declare function validateToolArguments(tool: Tool, toolCall: ToolCall): any;
+ //# sourceMappingURL=validation.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/@earendil-works/pi-ai/dist/utils/validation.js b/node_modules/@earendil-works/pi-ai/dist/utils/validation.js
+index 493c9d8..288bd60 100644
+--- a/node_modules/@earendil-works/pi-ai/dist/utils/validation.js
++++ b/node_modules/@earendil-works/pi-ai/dist/utils/validation.js
+@@ -23,6 +23,20 @@ function formatValidationPath(pointer) {
+         .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
+         .join(".");
+ }
++/**
++ * Thrown by {@link validateToolArguments}. `errors` lists each schema error; for arguments that did not parse
++ * (`toolCall.argumentsError`) it holds one `root` entry with the parse error.
++ */
++export class ToolArgumentsError extends Error {
++    toolName;
++    errors;
++    constructor(message, toolName, errors) {
++        super(message);
++        this.name = "ToolArgumentsError";
++        this.toolName = toolName;
++        this.errors = errors;
++    }
++}
+ /**
+  * Finds a tool by name and validates the tool call arguments against its JSON Schema
+  * @param tools Array of tool definitions
+@@ -44,19 +58,20 @@ export function validateToolCall(tools, toolCall) {
+  * @param tool The tool definition with its JSON Schema
+  * @param toolCall The tool call from the LLM
+  * @returns The validated (and potentially coerced) arguments
+- * @throws Error with formatted message if validation fails
++ * @throws ToolArgumentsError with formatted message if validation fails
+  */
+ export function validateToolArguments(tool, toolCall) {
+     if (toolCall.argumentsError) {
+-        throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
++        throw new ToolArgumentsError(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`, toolCall.name, [{ path: "root", message: toolCall.argumentsError }]);
+     }
+     // A copy, so tools that modify their arguments never modify the tool call in the transcript.
+     const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
+     if (result.ok) {
+         return result.value;
+     }
+-    const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");
++    const problems = result.errors.map((error) => ({ path: formatValidationPath(error.path), message: error.message }));
++    const errors = problems.map((problem) => `  - ${problem.path}: ${problem.message}`).join("\n");
+     const errorMessage = `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`;
+-    throw new Error(errorMessage);
++    throw new ToolArgumentsError(errorMessage, toolCall.name, problems);
+ }
+ //# sourceMappingURL=validation.js.map
+\ No newline at end of file

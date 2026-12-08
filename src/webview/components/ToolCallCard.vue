@@ -21,6 +21,7 @@ import ToolErrorStrip from "./ToolErrorStrip.vue";
 import ToolBlockedReason from "./ToolBlockedReason.vue";
 import ControlFileBlockedReason from "./ControlFileBlockedReason.vue";
 import { controlFileBlockOf } from "@/utils/control-file-block";
+import { modelInputOf, ranInput } from "@/utils/hook-input";
 import LiveOutputPane from "./LiveOutputPane.vue";
 import ToolCancelControl from "./ToolCancelControl.vue";
 import DiffView from "./DiffView.vue";
@@ -99,7 +100,8 @@ const displayName = computed(() => {
   return teamToolLabel.value ?? props.toolCall.name;
 });
 
-const structuredFields = computed(() => Object.keys(props.toolCall.input));
+const input = computed(() => ranInput(props.toolCall));
+const structuredFields = computed(() => Object.keys(input.value));
 
 function handleDiffClick(): void {
   if (diffSource.value && filePath.value) {
@@ -128,13 +130,13 @@ const isLs = computed(() => props.toolCall.name === "Ls");
 
 /** The directory the Ls tool lists; `path` is pi's field and may be omitted (defaults to the cwd). */
 const lsPath = computed(() => {
-  const p = props.toolCall.input.path;
+  const p = input.value.path;
   return typeof p === "string" && p.length > 0 ? p : ".";
 });
 
 const filePath = computed(() => {
-  if ("file_path" in props.toolCall.input) {
-    return props.toolCall.input.file_path as string;
+  if ("file_path" in input.value) {
+    return input.value.file_path as string;
   }
   return "";
 });
@@ -320,7 +322,7 @@ function formatInput(input: Record<string, unknown>): string {
 /** The header/IN summary line; empty when the tool takes no meaningful input (so the row is hidden). */
 const inputSummary = computed(() => {
   const presentation = teamPresentation.value;
-  return presentation ? presentation.summarizeInput(props.toolCall.input) : formatInput(props.toolCall.input);
+  return presentation ? presentation.summarizeInput(input.value) : formatInput(input.value);
 });
 
 const headerArg = computed(() => {
@@ -337,7 +339,7 @@ const resultSummary = computed(() => {
   if (result === undefined) return "";
   const presentation = teamPresentation.value;
   if (!presentation || props.toolCall.isError === true) return truncate(result, 200);
-  return presentation.summarizeResult(result, props.toolCall.input);
+  return presentation.summarizeResult(result, input.value);
 });
 
 const outputSummary = computed(() => {
@@ -370,6 +372,7 @@ const hasPeek = computed(() => !isFileOperation.value && !isStructuredOutput.val
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     :data-tool-call-id="toolCall.id"
     data-testid="tool-card"
     @expand="uiStore.expandTool(toolCall.id, source)"
@@ -470,7 +473,7 @@ const hasPeek = computed(() => !isFileOperation.value && !isStructuredOutput.val
       v-else-if="isStructuredOutput"
       class="space-y-2.5 border-t border-(--d-border) px-3 pt-2 pb-2.5"
     >
-      <StructuredResult :value="toolCall.input" />
+      <StructuredResult :value="input" />
       <div
         v-if="structuredFields.length === 0"
         class="text-xs text-(--d-faint) italic"

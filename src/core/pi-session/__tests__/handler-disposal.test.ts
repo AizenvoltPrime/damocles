@@ -180,6 +180,7 @@ function fakePanel(): PanelGateContext & { onBeforeSettle: ReturnType<typeof vi.
     }),
     getPlanFilePath: () => '/plans/plan.md',
     postMessage: vi.fn(),
+    showGateDetails: vi.fn(),
     budgetStopRequested: () => false,
     onBeforeSettle: vi.fn(async () => undefined),
   };
@@ -231,6 +232,7 @@ function buildSubagentExtension(): ReturnType<typeof fakePi> & { gate: ReturnTyp
     isPlanMode: () => false,
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     parentToolUseId: 'call-1',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     deferrableToolNames: [],
     hooks: { config: { getEntries: () => [], hasEntries: () => false } as unknown as HooksConfigService, workspaceRoot: '/repo', userHome: '/home/u' },

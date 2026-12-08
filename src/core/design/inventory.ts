@@ -119,15 +119,19 @@ export function updateInventory(folder: string, change: (current: DesignInventor
   });
 }
 
+/** Every file reference of `input`, each with whether it needs a line (`ProjectFiles.checkRef`). */
+export function inventoryRefs(input: InventoryInput): { ref: string; withLine: boolean }[] {
+  return [
+    ...input.components.map((component) => (component.line !== undefined ? { ref: `${component.path}:${component.line}`, withLine: true } : { ref: component.path, withLine: false })),
+    ...input.screens.map((screen) => ({ ref: screen.entry, withLine: false })),
+    ...input.types.map((type) => ({ ref: type.path, withLine: true })),
+    ...[...(input.stores ?? []), ...(input.actions ?? [])].map((ref) => ({ ref: ref.path, withLine: false })),
+  ];
+}
+
 /** Every reason the input's references do not hold in the working folder: a file that exists and a line within it. */
 export async function inventoryProblems(input: InventoryInput, files: ProjectFiles): Promise<string[]> {
-  const checks: Promise<string | undefined>[] = [];
-  for (const component of input.components) {
-    checks.push(component.line !== undefined ? files.checkRef(`${component.path}:${component.line}`, true) : files.checkRef(component.path, false));
-  }
-  for (const screen of input.screens) checks.push(files.checkRef(screen.entry, false));
-  for (const type of input.types) checks.push(files.checkRef(type.path, true));
-  for (const ref of [...(input.stores ?? []), ...(input.actions ?? [])]) checks.push(files.checkRef(ref.path, false));
+  const checks = inventoryRefs(input).map(({ ref, withLine }) => files.checkRef(ref, withLine));
   const problems = (await Promise.all(checks)).filter((problem): problem is string => problem !== undefined);
   const names = new Set<string>();
   for (const component of input.components) {

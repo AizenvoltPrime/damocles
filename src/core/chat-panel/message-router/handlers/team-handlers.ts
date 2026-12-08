@@ -71,6 +71,9 @@ export function createTeamHandlers(deps: HandlerDependencies): Partial<HandlerRe
           const now = live.read();
           if (now) {
             postMessage(ctx.reply, { type: "teamAgentDataLoaded", teamId: msg.teamId, agentId: msg.agentId, messages: [...earlier, ...now.messages], ...(now.streaming ? { streaming: now.streaming } : {}) });
+            for (const { toolUseId, metadata } of now.decided) {
+              postMessage(ctx.reply, { type: "teamAgentToolMetadata", teamId: msg.teamId, agentId: msg.agentId, toolUseId, metadata });
+            }
             for (const { toolUseId, output, outputTruncated } of now.outputs) {
               postMessage(ctx.reply, { type: "teamAgentToolProgress", teamId: msg.teamId, agentId: msg.agentId, toolUseId, output, outputTruncated });
             }

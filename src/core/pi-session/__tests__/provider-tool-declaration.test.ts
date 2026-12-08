@@ -79,6 +79,7 @@ function panelStub(): PanelGateContext {
     getPlanFilePath: () => '/plans/plan-cafe.md',
     isTeamEnabled: () => false,
     postMessage: () => undefined,
+    showGateDetails: () => undefined,
   } as PanelGateContext;
 }
 

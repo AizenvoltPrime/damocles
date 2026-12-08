@@ -9,6 +9,7 @@ import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { createVsCodeFileConfinement } from '../../../vscode/platform/file-confinement';
 import { createDesignChatTools, type DesignChatToolDeps } from '../../design/tools/design-chat-tools';
 import { designRuleSetById } from '../../design/rule-set';
+import { IMPORT_ASSET_PATH_REFUSAL } from '../../design/citations';
 import { folderKey } from '../../workspace-folders/folder-key';
 import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
 import { sha256Of } from '../../page-folders/content-store';
@@ -68,7 +69,7 @@ function fakeRun(session: ReturnType<typeof fakeSession>): RunLifecycle {
 }
 
 /** A main chat's ImportAsset, wired to its artifacts as pi-session wires it, and the session pi reports its calls on. */
-function mainChat() {
+function mainChat(isDesignChat = false) {
   const posted: ExtensionToWebviewMessage[] = [];
   const versions: { artifactId: string; version: number }[] = [];
   const session = fakeSession();
@@ -79,7 +80,7 @@ function mainChat() {
     },
     cwd: () => PROJECT,
     chatId: () => CHAT,
-    isDesignChat: () => false,
+    isDesignChat: () => isDesignChat,
     panelId: () => 'panel-1',
     emit: (message) => posted.push(message),
     branch: () => [],
@@ -99,6 +100,7 @@ function mainChat() {
     sessionId: () => session.sessionId,
     webToolsEnabled: () => true,
     webHostFilter: async () => () => false,
+    projectAssetRefusal: () => Promise.resolve(undefined),
     importArtifactAsset: (request, read) => artifacts.importAsset(request, read),
   } as Partial<DesignChatToolDeps> as DesignChatToolDeps;
   const tool = (createDesignChatTools(pi, deps, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ImportAsset')!;
@@ -222,6 +224,35 @@ describe('ImportAsset into an artifact', () => {
     fs.writeFileSync(path.join(PROJECT, 'chart.js'), PNG);
     await expect(mainChat().run('import-10', { path: 'chart.js', artifact: 'dashboard' })).rejects.toThrow('ImportAsset copied nothing: chart.js is named .js but is not UTF-8 text');
     expect(fs.existsSync(path.join(folder, 'assets'))).toBe(false);
+  });
+
+  it('ends each reason it copied nothing exactly once: a sentence as given, a clause with a period', async () => {
+    await page(CHAT, 'dashboard');
+    await page(OTHER, 'theirs', 'another-project');
+    const full = await page(CHAT, 'full');
+    fs.mkdirSync(path.join(full, 'assets'), { recursive: true });
+    for (let k = 0; k < 255; k++) fs.writeFileSync(path.join(full, 'assets', `f${k}.txt`), '');
+    fs.writeFileSync(path.join(PROJECT, 'logo.png'), PNG);
+    fs.writeFileSync(path.join(PROJECT, 'chart.js'), PNG);
+    const sentences: [Record<string, unknown>, string][] = [
+      [{ path: '@logo.png', artifact: 'dashboard' }, IMPORT_ASSET_PATH_REFUSAL],
+      [{ path: 'logo.png', artifact: `${OTHER}.theirs` }, `${path.join(artifactFolderOf(`${OTHER}.theirs`), 'assets', 'index.html')} belongs to an artifact of another project, which this chat may not change.`],
+    ];
+    const clauses: [Record<string, unknown>, string][] = [
+      [{ path: 'logo.png', artifact: 'a/b' }, '"a/b" names no artifact: give its name in this chat\'s artifacts folder, or its id <chat id>.<name>'],
+      [{ path: 'logo.png', artifact: 'later' }, `${CHAT}.later has no index.html yet: write its page first, then import into it`],
+      [{ path: 'missing.png', artifact: 'dashboard' }, 'missing.png does not exist'],
+      [{ path: 'chart.js', artifact: 'dashboard' }, 'chart.js is named .js but is not UTF-8 text without NUL bytes, so it was not copied'],
+      [{ path: 'logo.png', artifact: 'full' }, 'the artifact would hold more than 256 files, the most a version records'],
+      [{ url: 'http://images.example.com/logo.png', artifact: 'dashboard' }, 'http://images.example.com/logo.png is not an https URL'],
+      [{ url: 'https://10.0.0.5/logo.png', artifact: 'dashboard' }, 'Blocked private address: 10.0.0.5'],
+    ];
+    const refusals = [...sentences, ...clauses.map(([params, clause]): [Record<string, unknown>, string] => [params, `${clause}.`])];
+    const chat = mainChat();
+    const messages: string[] = [];
+    for (const [k, [params]] of refusals.entries()) messages.push(await chat.run(`refused-${k}`, params).then(() => 'copied', (err: Error) => err.message));
+    messages.push(await mainChat(true).run('refused-design', { path: 'logo.png', artifact: 'dashboard' }).then(() => 'copied', (err: Error) => err.message));
+    expect(messages).toEqual([...refusals.map(([, reason]) => `ImportAsset copied nothing: ${reason}`), 'ImportAsset copied nothing: A design chat writes only its own design, so it writes no artifacts.']);
   });
 
   it('asks for an artifact outside a design chat', async () => {

@@ -21,7 +21,7 @@ import type { DesignPreviewHost } from '../../../platform/design-preview';
 import { DESIGN_DECISIONS_DETAIL_KEY, issueCount, type DesignCheckSummary, type FinishDesignDelivery, type LoadDesignSkillDetails } from '../../../shared/types/design';
 import { l } from '../../l10n';
 import { LocalizedError } from '../../../shared/localized-text';
-import { AssetRefusedError, fileAsset, projectAsset, storeDesignAsset, urlAsset, type AssetBytes } from '../assets';
+import { AssetRefusedError, AssetRefusedSentenceError, fileAsset, projectAsset, storeDesignAsset, urlAsset, type AssetBytes } from '../assets';
 import type { ImportAssetDetails } from '../../../shared/types/design';
 import { IMPORT_ASSET_PATH_REFUSAL, importAssetProjectPath, ProjectFiles } from '../citations';
 import { DecisionConflictError, DecisionRefusedError, recordChosenDecision, uncheckedText, type DecisionLedger, type RecordedDecision } from '../decisions';
@@ -39,7 +39,8 @@ import { designRuleSetById, type DesignRuleSet } from '../rule-set';
 import { designSkill, designSkillNames, loadedSkillHints } from '../skills';
 import { designViewports, journeyViewportsOf } from '../design-preview';
 import { DesignRenderUnavailableError, runWidthChecks } from '../width-checks';
-import { extractTokens, readTokenNames, TokensRefusedError } from '../tokens';
+import { extractTokens, readTokenNames, TokensRefusedError, type FontSourceReader } from '../tokens';
+import { designToolFiles } from '../project-reads';
 
 /** What a design chat's tools read of their session, each per call. */
 export interface DesignChatToolDeps {
@@ -82,6 +83,8 @@ export interface DesignChatToolDeps {
   webToolsEnabled(): boolean;
   /** Whether a deny or ask WebFetch rule covers a URL's host, which ImportAsset's URL fetch then never redirects to (D101). */
   webHostFilter(): Promise<(url: string) => boolean>;
+  /** Why a tool may not copy project file `written`, which it found in a file's text, as an ImportAsset of that path is judged; undefined when it may. */
+  projectAssetRefusal(written: string): Promise<string | undefined>;
   /** ImportAsset outside a design chat: copies what `read` gives into the named artifact's assets/ under the artifact write rule (`SessionArtifacts.importAsset`). */
   importArtifactAsset(request: { readonly artifact: string; readonly sessionId: string; readonly toolCallId: string }, read: () => Promise<AssetBytes>): Promise<Required<ImportAssetDetails>>;
 }
@@ -297,7 +300,13 @@ export function createDesignCheckTool(pi: PiCodingAgentModule, deps: DesignChatT
 
 /** The design chat's grounding, decision and check tools; inert outside a design chat and while design mode is off. */
 export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatToolDeps, ruleSet: DesignRuleSet): ToolDefinition[] {
-  const files = (): ProjectFiles => new ProjectFiles(deps.cwd, deps.confinement);
+  // a @font-face source comes from a file's text, so no gate saw it: it is judged here, before it is read
+  const fontSource: FontSourceReader = async (source) => {
+    const refusal = await deps.projectAssetRefusal(source);
+    if (refusal !== undefined) throw new AssetRefusedSentenceError(refusal);
+    const opened = importAssetProjectPath(source, deps.cwd);
+    return projectAsset(new ProjectFiles(deps.cwd, deps.confinement, opened === undefined ? [] : [opened]), source);
+  };
   return [
     pi.defineTool<typeof inventorySchema, unknown>({
       name: TOOL_INVENTORY,
@@ -307,7 +316,7 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
       execute: async (_toolCallId, params) => {
         const role = activeRole(deps, TOOL_INVENTORY);
         const input = params as unknown as InventoryInput;
-        const problems = await inventoryProblems(input, files());
+        const problems = await inventoryProblems(input, designToolFiles(TOOL_INVENTORY, params, deps.cwd, deps.confinement));
         if (problems.length > 0) throw new Error(`Inventory was not written:\n${problems.map((p) => `- ${p}`).join('\n')}`);
         const inventory = await updateInventory(role.folder, (current) => mergeInventory(current, input));
         const details = inventoryDetails(inventory, await readTokenNames(role.folder));
@@ -327,13 +336,13 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
       execute: async (_toolCallId, params) => {
         const role = activeRole(deps, TOOL_EXTRACT_TOKENS);
         try {
-          const outcome = await extractTokens(params, files(), role.folder);
+          const outcome = await extractTokens(params, designToolFiles(TOOL_EXTRACT_TOKENS, params, deps.cwd, deps.confinement), role.folder, fontSource);
           const { details } = outcome;
           const lines = [
             `tokens.css holds ${details.count} tokens (${Object.entries(details.groups).map(([group, count]) => `${group} ${count}`).join(', ') || 'none'}).`,
             `Breakpoints: ${Object.entries(details.breakpoints.values).map(([name, px]) => `${name} ${px}px`).join(', ') || 'none'} (${details.breakpoints.source}).`,
             ...(details.fonts.length > 0 ? [`Fonts copied: ${details.fonts.join(', ')}.`] : []),
-            ...outcome.skippedFonts.map((skipped) => `Font not copied: ${skipped}.`),
+            ...outcome.skippedFonts.map((skipped) => `Font not copied: ${skipped.file} (${skipped.url}): ${skipped.reason}`),
           ];
           deps.publish();
           previewFilesChanged(deps, role, ['tokens.css', ...details.fonts]);
@@ -365,9 +374,9 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
         const target = role === undefined ? 'artifact' : 'design';
         const read = async (): Promise<AssetBytes> => params.url !== undefined
           ? urlAsset(params.url, signal ?? new AbortController().signal, await deps.webHostFilter(), target)
-          : params.file !== undefined ? fileAsset(params.file, deps.cwd, target) : projectAsset(files(), path.relative(deps.cwd, project!).split(path.sep).join('/'), target);
+          : params.file !== undefined ? fileAsset(params.file, deps.cwd, target) : projectAsset(new ProjectFiles(deps.cwd, deps.confinement, [project!]), path.relative(deps.cwd, project!).split(path.sep).join('/'), target);
         try {
-          if (params.path !== undefined && project === undefined) throw new AssetRefusedError(IMPORT_ASSET_PATH_REFUSAL);
+          if (params.path !== undefined && project === undefined) throw new AssetRefusedSentenceError(IMPORT_ASSET_PATH_REFUSAL);
           if (role === undefined) {
             const details = await deps.importArtifactAsset({ artifact: params.artifact!, sessionId: deps.sessionId(), toolCallId }, read);
             return { content: text(`Copied ${details.source} to ${details.asset} of the artifact (${details.bytes} bytes, sha256 ${details.sha256}). Its page loads it as ${details.asset}.`), details };
@@ -376,7 +385,8 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
           previewFilesChanged(deps, role, [asset]);
           return { content: text(`Copied ${source} to ${asset} (${bytes} bytes). Screens load it as ../${asset}.`), details: { asset, bytes, source } };
         } catch (err) {
-          if (err instanceof AssetRefusedError) throw new Error(`ImportAsset copied nothing: ${err.message}`);
+          if (err instanceof AssetRefusedSentenceError) throw new Error(`ImportAsset copied nothing: ${err.message}`);
+          if (err instanceof AssetRefusedError) throw new Error(`ImportAsset copied nothing: ${err.message}.`);
           throw err;
         }
       },

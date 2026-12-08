@@ -14,6 +14,8 @@ import type { EffortBadgeLevel } from '../../shared/effort-badge';
 import type { NestedMcpToolset } from '../pi-session/tools/mcp-tools';
 import type { SubagentSessionStore } from '../pi-session/folder-runtime';
 import type { TerminatedCall } from '../pi-session/terminated-calls';
+import type { ShowGateDetails } from '../pi-session/permission-gate';
+import type { GateDetails } from '../pi-session/gate-details';
 
 /** Selects which role slot a spawned specialist runs under — `implementor` or `reviewer` role settings
  *  (model + reasoning effort), set by the lead on spawn. Re-exported from the resolver, which itself
@@ -583,6 +585,8 @@ export interface AgentMcpContext {
   role: 'lead' | 'specialist';
   /** Aborted by a Stop of this launch, the team's for the lead; the hook processes its session runs take it. */
   stopSignal: AbortSignal;
+  /** The gate's route to this agent's tool cards, which the team's own channel serves. */
+  showGateDetails: ShowGateDetails;
   /** A specialist's spawn kind; a `reviewer` gets the read-only toolset and shell. Unset for the lead. */
   kind?: SpecialistKind;
   messageBus: MessageBus;
@@ -642,14 +646,15 @@ export interface AgentMcpContext {
 
 /**
  * A running member's transcript read from the messages pi holds, as a reopened member's file maps them, with what it streams
- * now: the open message's text, each running live-output call's latest output, and the result of each ended call pi has not
- * stored. A message the run sent live keeps the id it was sent under, so a re-seal finds it; any other takes the file
- * reader's `<attempt>:<entry id>`.
+ * now: the open message's text, each running live-output call's latest output, what the gate recorded for each running call,
+ * and the result of each ended call pi has not stored. A message the run sent live keeps the id it was sent under, so a
+ * re-seal finds it; any other takes the file reader's `<attempt>:<entry id>`.
  */
 export interface MemberTranscript {
   readonly messages: readonly TeamAgentHistoryMessage[];
   readonly streaming?: { readonly text: string; readonly thinking: string; readonly isThinkingPhase: boolean };
   readonly outputs: ReadonlyArray<{ readonly toolUseId: string; readonly output: string; readonly outputTruncated: boolean }>;
+  readonly decided: ReadonlyArray<{ readonly toolUseId: string; readonly metadata: GateDetails }>;
   readonly results: ReadonlyArray<Extract<ExtensionToWebviewMessage, { type: 'teamAgentToolResult' }>>;
 }
 

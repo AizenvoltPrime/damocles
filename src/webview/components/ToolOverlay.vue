@@ -20,6 +20,7 @@ import ImageLightbox from './ImageLightbox.vue';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { sanitizeUrl } from '@/lib/sanitize-url';
 import { ownEntry } from '@/utils/ownEntry';
+import { ranInput } from '@/utils/hook-input';
 import { useUIStore, type ExpandedToolSource } from '@/stores/useUIStore';
 import { useFolderRelativePath } from '@/composables/useFolderRelativePath';
 import { useCopyToClipboard } from '@/composables/useCopyToClipboard';
@@ -63,6 +64,7 @@ const props = defineProps<{
 }>();
 
 const cancelSource = computed((): ExpandedToolSource => uiStore.expandedToolSource ?? 'session');
+const ran = computed(() => ranInput(props.tool));
 
 const emit = defineEmits<{
   (e: 'close'): void;
@@ -80,7 +82,7 @@ const toolIcon = computed((): Component => {
 });
 
 const subtitle = computed(() => {
-  const input = props.tool.input;
+  const input = ran.value;
   if (isShellTool(props.tool.name) && input.description) return input.description as string;
   if ((props.tool.name === 'Read' || props.tool.name === TOOL_GENERATE_IMAGE) && input.file_path) return displayPath(input.file_path as string);
   if (props.tool.name === 'Grep' && input.pattern) return `/${input.pattern as string}/`;
@@ -131,7 +133,7 @@ const isCodeSearch = computed(() => props.tool.name === 'CodeSearch');
 
 /** The web tools accept both singular and plural inputs (url/urls, query/queries). */
 const webFetchTargets = computed(() => {
-  const { url, urls } = props.tool.input;
+  const { url, urls } = ran.value;
   if (typeof url === 'string' && url) return url;
   return Array.isArray(urls) ? (urls as string[]).join(', ') : '';
 });
@@ -139,7 +141,7 @@ const webFetchTargets = computed(() => {
 /** Source URL used as the base for resolving relative image/link URLs in WebFetch/FeedRead markdown. */
 const webFetchBaseUrl = computed<string | undefined>(() => {
   if (props.tool.name !== 'WebFetch' && props.tool.name !== 'FeedRead') return undefined;
-  const { url, urls } = props.tool.input;
+  const { url, urls } = ran.value;
   if (typeof url === 'string' && url) return url;
   return Array.isArray(urls) && typeof urls[0] === 'string' ? (urls[0] as string) : undefined;
 });
@@ -196,7 +198,7 @@ const codeSearchBlocks = computed<CodeSearchBlock[]>(() => {
 });
 
 const webSearchQueries = computed(() => {
-  const { query, queries } = props.tool.input;
+  const { query, queries } = ran.value;
   if (Array.isArray(queries)) return (queries as string[]).join('  ·  ');
   return typeof query === 'string' ? query : '';
 });
@@ -214,8 +216,8 @@ const resultLineCount = computed(() => {
 const isResultTooLarge = computed(() => resultLineCount.value > SHIKI_LINE_LIMIT);
 
 const responseLanguage = computed(() => {
-  if (props.tool.name === 'Read' && props.tool.input.file_path) {
-    const ext = (props.tool.input.file_path as string).split('.').pop()?.toLowerCase();
+  if (props.tool.name === 'Read' && ran.value.file_path) {
+    const ext = (ran.value.file_path as string).split('.').pop()?.toLowerCase();
     return ownEntry(EXT_LANG_MAP, ext ?? '') ?? 'text';
   }
   return 'text';
@@ -268,7 +270,7 @@ const cronListMeta = computed(() => {
 
 const intervalLabel = computed(() => {
   if (props.tool.name !== 'CronCreate') return null;
-  const cron = props.tool.input.cron;
+  const cron = ran.value.cron;
   if (typeof cron !== 'string') return null;
   const label = cronToIntervalLabel(cron);
   return label !== cron ? label : null;
@@ -282,7 +284,7 @@ interface InputRow {
   tone?: string;
 }
 
-const shellCommand = computed(() => (isShellTool(props.tool.name) ? String(props.tool.input.command ?? '') : ''));
+const shellCommand = computed(() => (isShellTool(props.tool.name) ? String(ran.value.command ?? '') : ''));
 
 /** pi's reason a truncated shell result has no full-output file (`BashToolDetails.fullOutputError`), shown as written. */
 const fullOutputError = computed(() => {
@@ -297,7 +299,7 @@ function present(value: unknown): value is string | number | boolean {
 
 /** The tool's input as the reference's label/value grid; tools without a known shape list their raw fields. */
 const inputRows = computed<InputRow[]>(() => {
-  const input = props.tool.input;
+  const input = ran.value;
   const rows: InputRow[] = [];
   const add = (key: string, label: string, value: unknown, kind: InputRow['kind'] = 'plain', tone?: string): void => {
     if (present(value)) rows.push({ key, label, value: String(value), kind, ...(tone ? { tone } : {}) });
@@ -373,7 +375,7 @@ const inputRows = computed<InputRow[]>(() => {
 
 /** A file the header's Open file action opens: the path a Read or an image tool named. */
 const openableFile = computed(() => {
-  const path = props.tool.input.file_path;
+  const path = ran.value.file_path;
   return (props.tool.name === 'Read' || props.tool.name === TOOL_GENERATE_IMAGE) && typeof path === 'string' && path ? path : null;
 });
 

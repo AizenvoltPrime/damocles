@@ -102,6 +102,7 @@ function gatePanel(store: ShellCancelStore, emitted: ExtensionToWebviewMessage[]
     }),
     getPlanFilePath: () => path.join(os.tmpdir(), 'plan-test.md'),
     postMessage: (message) => emitted.push(message),
+    showGateDetails: () => undefined,
   };
   return { panel, canUseTool, matchRule };
 }
@@ -192,6 +193,7 @@ describe('a Stop while a PreToolUse hook runs, through real pi sessions', () => 
       isPlanMode: () => false,
       shellCancel: store.forContext(() => undefined),
       parentToolUseId: 'agent-call',
+      showGateDetails: () => undefined,
       stopSignal: agentStop.signal,
       deferrableToolNames: [],
       hooks: deps([hook.entry]),
@@ -352,6 +354,7 @@ describe('the gate with real PreToolUse hook processes', () => {
   describe('a hook that is not aborted behaves as before', () => {
     it('one that finishes rewrites the input, stashes its context and force-allows', async () => {
       const { panel, canUseTool } = gatePanel(new ShellCancelStore());
+      panel.toolDefinition = () => countingShell().definition;
       const gate = hookGate([rewriteAndAllow]);
       const event = ev('PowerShell', 'n1', { command: 'original' });
 

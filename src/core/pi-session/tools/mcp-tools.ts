@@ -78,7 +78,7 @@ export function buildMcpPiTool(
     label: descriptor.rawToolName,
     description: descriptor.description || `MCP tool ${descriptor.rawToolName}`,
     parameters,
-    execute: async (_toolCallId, params, signal, _onUpdate, ctx): Promise<AgentToolResult<McpToolDetails | undefined>> => {
+    execute: async (toolCallId, params, signal, _onUpdate, ctx): Promise<AgentToolResult<McpToolDetails | undefined>> => {
       // `ctx.ui` is TRUTHY EVEN WHEN THERE IS NO UI: pi's runner returns a getter that falls back to
       // `noOpUIContext` for any session that never called `bindExtensions` — which is every nested
       // session. That no-op's `select` resolves `undefined`, which `runForm` reads as a user cancel, so
@@ -103,7 +103,7 @@ export function buildMcpPiTool(
           },
         );
       } catch (err) {
-        if (err instanceof RelayedRefusalError) return relayedRefusalResult(err, { isError: true });
+        if (err instanceof RelayedRefusalError) return relayedRefusalResult(err, { isError: true }, toolCallId, ctx);
         const message = err instanceof Error ? err.message : String(err);
         log('[McpTools] %s failed: %s', descriptor.piName, failureForLog(err));
         // `callTool` throws when the tool is gone: its descriptor is absent, or (for a frozen snapshot)

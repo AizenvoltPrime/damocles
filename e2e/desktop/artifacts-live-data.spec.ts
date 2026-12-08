@@ -40,7 +40,7 @@ const DENIED = 'The user denied this page the tool ForgeIssues.';
 const WRITE_REFUSED = 'ForgeComment changes GitHub or GitLab, so a page cannot use it. The page can send a request to the chat instead.';
 const neither = (name: string): string => `A page can use only GitHub and GitLab reads and read-only MCP tools, and ${name} is neither.`;
 const NOT_READ_ONLY = 'The MCP tool e2e_delete (e2e) is not marked read-only, so a page cannot use it. The page can send a request to the chat instead.';
-const DENY_RULE = 'Permission denied by a rule in your Damocles settings';
+const DENY_RULE = 'Permission denied by a rule in your Damocles settings.';
 const SOURCE = 'Issue triage';
 const TARGET = 'Release planning';
 const BUNDLE_FILE = `${NAME}.damocles-artifact`;

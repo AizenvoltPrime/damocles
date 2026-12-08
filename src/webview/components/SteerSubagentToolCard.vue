@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '@shared/types/session';
@@ -15,7 +16,7 @@ const props = defineProps<{
   toolCall: ToolCall;
 }>();
 
-const input = computed(() => props.toolCall.input as { agent_id?: string; message?: string });
+const input = computed(() => ranInput(props.toolCall) as { agent_id?: string; message?: string });
 
 const shortId = computed(() => String(input.value.agent_id ?? '').slice(0, 8));
 
@@ -90,6 +91,7 @@ const formattedDuration = computed(() => {
     :name="t('steerTool.title')"
     :arg="resolvedDescription"
     :status="toolCall.status"
+    :model-input="modelInputOf(toolCall)"
     data-testid="steer-tool-card"
   >
     <template #meta>

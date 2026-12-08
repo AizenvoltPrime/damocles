@@ -40,6 +40,7 @@ function panelStub(env: SystemPromptEnv, mode: { planMode: boolean } = { planMod
     getPlanFilePath: () => '/plans/plan-cafe.md',
     isTeamEnabled: () => false,
     postMessage: () => undefined,
+    showGateDetails: () => undefined,
   } as PanelGateContext;
 }
 

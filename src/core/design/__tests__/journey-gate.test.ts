@@ -101,6 +101,7 @@ function deps(options: { ruleSet?: 'full' | 'reduced'; fidelity?: string; render
     openPreview: async () => ({ opened: true as const }),
     webToolsEnabled: () => true,
     webHostFilter: async () => () => false,
+    projectAssetRefusal: () => Promise.resolve(undefined),
     importArtifactAsset: () => Promise.reject(new Error('a design chat imports no artifact asset')),
   } as DesignChatToolDeps & { offerResult: ReturnType<typeof vi.fn> };
 }

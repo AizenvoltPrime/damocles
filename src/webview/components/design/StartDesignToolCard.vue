@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { CircleCheck, ExternalLink, Palette, PencilLine } from 'lucide-vue-next';
@@ -34,7 +35,7 @@ const name = computed(() => {
   return t('design.tools.startDesign');
 });
 const arg = computed(() => {
-  const input = props.toolCall.input['title'];
+  const input = ranInput(props.toolCall)['title'];
   return details.value?.title ?? (typeof input === 'string' ? input : undefined);
 });
 
@@ -65,6 +66,7 @@ function openDesignChat(): void {
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     data-testid="start-design-card"
     :data-status="toolCall.status"
     @expand="uiStore.expandTool(toolCall.id, 'session')"

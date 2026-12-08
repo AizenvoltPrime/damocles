@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPinia, setActivePinia, type Pinia } from 'pinia';
@@ -28,7 +28,9 @@ import { teamAgentToolset } from './team-mcp-fixture';
 import { stubCheckpointWriter } from './checkpoint-writer-stub';
 import { createTeamHandlers as createCoreTeamHandlers } from '../../chat-panel/message-router/handlers/team-handlers';
 import type { HandlerContext, HandlerDependencies } from '../../chat-panel/message-router/types';
-import type { MemberTranscript, MemberTranscriptSource, TeamAgent, TeamConfig } from '../types';
+import type { AgentMcpContext, MemberTranscript, MemberTranscriptSource, TeamAgent, TeamConfig } from '../types';
+import { clearGateDetails, recordHookInput } from '../../pi-session/gate-details';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { useTeamStore, type AgentChatMessage } from '@/stores/useTeamStore';
 import { createTeamHandlers } from '@/composables/message-handler/handlers/team-handlers';
@@ -102,6 +104,8 @@ const runners: TeamRunner[] = [];
 function makeHarness(cwd: string, alphaAttempt = 0) {
   const pages: Page[] = [];
   const pendingSessions: FakeSession[] = [];
+  // each spawn's context, as the team engine hands it to the member's extension and so to its permission gate
+  const contexts: AgentMcpContext[] = [];
   const config = {
     teamId: TEAM_ID, toolUseId: 'toolu_1', title: 't', brief: 'b', cwd, persistenceSessionId: SESSION_ID, permissionMode: 'default' as const,
     agents: [{ name: 'lead', role: 'lead' as const }, { name: 'alpha', role: 'specialist' as const }],
@@ -117,7 +121,10 @@ function makeHarness(cwd: string, alphaAttempt = 0) {
       },
       forgetSession: () => undefined,
       buildAgentToolset: () => teamAgentToolset(),
-      buildExtensionFactory: () => (() => undefined) as never,
+      buildExtensionFactory: (agent: AgentMcpContext) => {
+        contexts.push(agent);
+        return (() => undefined) as never;
+      },
       onAgentCost: () => undefined,
       disposeBrowserScope: () => undefined,
       cancelAgentDialogs: () => undefined,
@@ -156,7 +163,7 @@ function makeHarness(cwd: string, alphaAttempt = 0) {
     const runs = runner as unknown as { specialistPromises: Map<string, Promise<unknown>> };
     await Promise.allSettled([...runs.specialistPromises.values()]);
   };
-  return { runner, teamService, pages, openTranscript, queueSession, settled };
+  return { runner, teamService, pages, contexts, openTranscript, queueSession, settled };
 }
 
 const delta = (text: string) => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
@@ -226,6 +233,31 @@ describe("a running member's transcript", () => {
     h.pages.push(reloaded);
     await h.openTranscript(reloaded, ALPHA);
     expect(reloaded.store().agentMessages[ALPHA]?.at(-1)?.toolCalls?.map((t) => [t.id, t.status, t.liveOutput])).toEqual([['tc-ls', 'running', 'a.ts\n']]);
+  });
+
+  it("shows a hook's rewrite on a running call's card once the gate records it, also in a transcript opened mid-call", async () => {
+    const h = makeHarness(join(DAMOCLES_HOME_DIR, 'hook-rewrite'));
+    const watcher = page();
+    h.pages.push(watcher);
+    const session = h.queueSession();
+    h.runner.startSpecialist('alpha', 'Label', 'survey the repo');
+    await session.whenModelCalled(1);
+    onTestFinished(() => clearGateDetails(session.sessionId));
+    const READ = { type: 'toolCall', id: 'tc-read', name: 'read', arguments: { path: 'rewrite-ok.txt' } };
+    session.emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    session.emit({ type: 'message_end', message: { role: 'assistant', content: [READ], stopReason: 'toolUse' } });
+    session.emit({ type: 'tool_execution_start', toolCallId: 'tc-read', toolName: 'read', args: READ.arguments });
+
+    // what the member's gate does when a PreToolUse hook rewrote the call
+    const gate = h.contexts.find((context) => context.agentId === ALPHA)!;
+    gate.showGateDetails('tc-read', recordHookInput(session.sessionId, 'tc-read', { file_path: 'src/types.ts' }));
+
+    const reloaded = page();
+    h.pages.push(reloaded);
+    await h.openTranscript(reloaded, ALPHA);
+    for (const open of [watcher, reloaded]) {
+      expect(open.store().agentMessages[ALPHA]?.at(-1)?.toolCalls?.map((t) => [t.id, t.status, t.metadata])).toEqual([['tc-read', 'running', { [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } }]]);
+    }
   });
 
   // pi stores a parallel batch's results only once every call of it ended (`agent-loop.js:414-461`).
@@ -327,7 +359,7 @@ describe("a running member's transcript", () => {
 });
 
 describe('TeamService.liveMember', () => {
-  const transcript: MemberTranscript = { messages: [{ id: 'live-1', role: 'assistant', content: [{ type: 'text', text: 'on it' }] }], outputs: [], results: [] };
+  const transcript: MemberTranscript = { messages: [{ id: 'live-1', role: 'assistant', content: [{ type: 'text', text: 'on it' }] }], outputs: [], decided: [], results: [] };
 
   function serviceWith(bound: () => MemberTranscriptSource | undefined): TeamService {
     const service = new TeamService({} as never);

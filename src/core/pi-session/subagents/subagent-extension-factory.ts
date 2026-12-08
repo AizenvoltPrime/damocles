@@ -16,7 +16,7 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { log } from '../../logger';
-import { runPermissionGate, gateErrorFallback, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
+import { runPermissionGate, gateErrorFallback, type GatePermissionContext, type PreToolUseHookGate, type ShowGateDetails } from '../permission-gate';
 import { ownDefinition, ownedByDamocles, registryOfSession } from '../tool-identity';
 import { mapPiToolName, normalizeToolInput } from '../tool-normalization';
 import {
@@ -33,7 +33,7 @@ import { dispatchToolCall, dispatchObserveOnly } from '../hooks/dispatch';
 import { buildAgentEndPayload } from '../hooks/payload';
 import { registerTurnEndImagePruning, registerAgentStartImageReconcile } from '../context-image-pruning';
 import { registerAbortSettledCallRecord, registerStoppedToolResultMarker, registerWindDownErrorRecord } from '../stopped-tool-result';
-import { registerControlFileBlockDetails } from '../control-file-blocks';
+import { registerGateDetails } from '../gate-details';
 import { registerKnownSecretMasking } from '../known-secret-masking';
 import { createToolSearchTool, mcpGroupsOf, type McpToolMenuEntry, type ToolActivationPort } from '../tools/tool-search-tool';
 import type { ToolExclusion, ToolGroupInertReason } from '../tools/inert-reason';
@@ -42,6 +42,7 @@ import type { ToolExclusion, ToolGroupInertReason } from '../tools/inert-reason'
 export interface SubagentGateContext extends GatePermissionContext {
   /** The spawning `Agent` tool-call id — stamped on nested approval messages + the SubagentStop payload. */
   parentToolUseId: string;
+  showGateDetails: ShowGateDetails;
   /** Configured-hooks dispatch deps (US-008). When present, subagent tool/Stop hooks fire; else they don't. */
   hooks?: DispatchDeps;
   /**
@@ -224,7 +225,7 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
     registerStoppedToolResultMarker(pi);
     registerAbortSettledCallRecord(pi);
     registerWindDownErrorRecord(pi);
-    registerControlFileBlockDetails(pi);
+    registerGateDetails(pi);
 
     if (ctx.deferrableToolNames.length > 0) {
       try {
@@ -243,7 +244,7 @@ export function createSubagentExtensionFactory(ctx: SubagentGateContext): Extens
           : undefined;
       // `ExtensionAPI` exposes no tool definitions, so they are read from the session `createSubagentSession` bound
       const registry = registryOfSession(hookCtx.sessionManager);
-      const gate: SubagentGateContext = { ...ctx, ownTool: (name) => ownedByDamocles(registry, name) };
+      const gate: SubagentGateContext = { ...ctx, ownTool: (name) => ownedByDamocles(registry, name), toolDefinition: (name) => registry?.getToolDefinition(name) };
       try {
         return await runPermissionGate(event, gate, hookCtx.signal, ctx.parentToolUseId, preToolUse, { id: hookCtx.sessionManager.getSessionId(), recordsTerminated: true });
       } catch (err) {

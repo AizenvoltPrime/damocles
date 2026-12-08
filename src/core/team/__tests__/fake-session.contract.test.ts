@@ -194,6 +194,7 @@ function teamMemberExtension(cwd: string): ExtensionFactory {
     worktreeIsolation: () => undefined,
     readOnlyShell: false,
     parentToolUseId: 'member-1',
+    showGateDetails: () => undefined,
     stopSignal: new AbortController().signal,
     deferrableToolNames: [],
     hooks: { config: { hasEntries: () => false, getEntries: () => [] } as unknown as HooksConfigService, workspaceRoot: cwd, userHome: os.homedir() },

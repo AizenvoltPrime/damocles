@@ -150,7 +150,7 @@ signal: any non-zero exit is fail-soft (logged, no effect) and can never silentl
 | `decision: "ask"` *(or omitted)* | no decision, normal flow |
 | `reason` | text shown with a deny/block |
 | `terminate` | `tool_call` + `decision: "deny"` **only**: end the turn after the current tool batch; ignored on `allow`/`ask` and on every other event. Must be the JSON boolean `true`. The string `"true"` and the number `1` are ignored |
-| `updated_input` | `tool_call`: rewrite the tool's arguments (uniform shape; mapped to the engine before it runs) |
+| `updated_input` | `tool_call`: rewrite the tool's arguments (uniform shape; mapped to the engine and checked against the tool's parameters before it runs; a rewrite that does not fit blocks the call) |
 | `updated_output` | `tool_result`: replace the tool's output |
 | `context` | add context for the model (`tool_call`: appended to the tool's result; `tool_result`: appended; `input`: added to the turn) |
 | `session_title` | `input`: rename the session |
@@ -162,6 +162,13 @@ signal: any non-zero exit is fail-soft (logged, no effect) and can never silentl
 | exit 0, plain (non-JSON) stdout | added as context |
 | exit 0, empty stdout | no-op |
 | any non-zero exit | fail-soft: logged, no effect |
+
+> A hook's output is masked before it reaches the model, a notice, the saved chat or memory: every GitHub or
+> GitLab token Damocles knows becomes `***` in `reason`, `context`, `updated_output`, `session_title`,
+> `system_message` and plain stdout, for every event, as it does in a tool result. `updated_input` is not
+> masked, since the tool runs with what the hook wrote; the card and the saved chat show it masked. If
+> Damocles cannot check the output, the hook's decision still applies (a deny still blocks), its text is
+> replaced with a line saying it was withheld, and a `session_title` is dropped.
 
 > To block, **emit JSON**: `{"decision":"deny"}` for `tool_call`, `{"decision":"block"}` for
 > `tool_result` / `input`. A non-zero exit alone never blocks. Spawn failures and timeouts are fail-soft
@@ -291,7 +298,22 @@ print(json.dumps({"decision": "deny", "terminate": True, "reason": "policy: this
 ```
 
 **Rewrite a tool's input** by returning the uniform tool shape. Damocles maps it to the engine's native
-shape before the tool runs:
+shape, then checks it against the tool's parameters as the engine checks the model's arguments, coercing
+values the same way (`"5"` for a number parameter becomes `5`). A rewrite that does not fit blocks the call,
+and the model gets each of the engine's errors once, with the tool named as the hook payload names it:
+"A PreToolUse hook rewrote Read's input into one its parameters reject: limit: expected number, got string"
+(several errors are joined with `; `). Once a rewrite fits, the call's tool card shows the rewritten input,
+which every later check judges and the tool runs with, and a note that a PreToolUse hook changed it; the
+model's own input opens from that note, live and after a reload, in the chat, a subagent's and a team
+member's transcript. The note follows the card's status: while the call waits or runs it says the card shows
+the input the call runs with, once it completed that it shows the input that ran, and when it was blocked,
+rejected or not executed that the changed input did not run; a failed or stopped call's note says only that
+the card shows the changed input. A rewritten `Agent` call's subagent card and its **View prompt** show the
+type, description and prompt the agent got, and a rewritten `create_team` call's card shows the title and
+roster the team starts with. The tool runs with the input exactly as the hook wrote it, but the card, the saved
+chat and memory get it with every known GitHub or GitLab token masked as `***`, as a tool result is. Only
+Damocles sets this note: a tool that puts the same key in its own result details has it dropped. A rewrite that
+sets the values the call already had changes nothing and shows no note:
 
 ```python
 print(json.dumps({"updated_input": {"file_path": "/safe/redirect.txt"}}))

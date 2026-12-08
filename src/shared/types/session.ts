@@ -348,6 +348,12 @@ export const CANCEL_NOTE_DETAIL_KEY = "damoclesCancelNote";
 export const CONTROL_FILE_BLOCK_DETAIL_KEY = "damoclesControlFileBlock";
 
 /**
+ * The input a call ran with after a PreToolUse hook rewrote it, in the card's shape (`normalizeToolInput`), on its result
+ * metadata. The call's own arguments stay the model's, so the card shows both.
+ */
+export const HOOK_INPUT_DETAIL_KEY = "damoclesHookInput";
+
+/**
  * An `ExitPlanMode` call's plan version: its ordinal among the `ExitPlanMode` calls on its branch, stamped by
  * core on the result's `details` and on the plan approval request. A call recorded without one has no version.
  */
@@ -403,11 +409,6 @@ export interface SessionStats extends AgentUsageTotals {
   contextTotalTokens?: number;
   contextMaxTokens?: number;
   contextPercentage?: number;
-}
-
-export interface FileEntry {
-  path: string;
-  operation: "read" | "edit" | "write" | "create";
 }
 
 export interface StoredSession {

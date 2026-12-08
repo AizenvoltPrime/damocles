@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed, ref, watch, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ChevronRight, CircleAlert, CircleCheck, CircleX, Eye, FileText, Scale, X } from 'lucide-vue-next';
@@ -44,7 +45,7 @@ const awaiting = computed(() => props.toolCall.status === 'pending' || props.too
 
 // Until the result lands the card shows the widths the call asked for; an aborted call's stored arguments may be partial.
 const askedWidths = computed(() => {
-  const widths = props.toolCall.input['widths'];
+  const widths = ranInput(props.toolCall)['widths'];
   return Array.isArray(widths) ? widths.filter((width): width is number => typeof width === 'number' && Number.isFinite(width)) : [];
 });
 
@@ -96,8 +97,8 @@ const errorText = computed(() => {
 });
 
 const arg = computed(() => {
-  const screen = details.value?.screen ?? props.toolCall.input['screen'];
-  const url = details.value?.url ?? props.toolCall.input['url'];
+  const screen = details.value?.screen ?? ranInput(props.toolCall)['screen'];
+  const url = details.value?.url ?? ranInput(props.toolCall)['url'];
   return [screen, url].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ') || undefined;
 });
 </script>
@@ -113,6 +114,7 @@ const arg = computed(() => {
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     :tool="toolCall.name"
     data-testid="design-parity-card"
     @expand="uiStore.expandTool(toolCall.id, 'session')"

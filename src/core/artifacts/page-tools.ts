@@ -13,7 +13,7 @@ import { transformMcpContent } from '../pi-session/mcp/content';
 import { loadMcpClient } from '../pi-session/mcp/mcp-client-loader';
 import type { McpToolSource } from '../pi-session/mcp/tool-source';
 import type { PageToolCall } from '../pi-session/permission-gate';
-import { loadPiAi } from '../pi-session/pi-loader';
+import { argumentProblemsText, piCheckedArguments } from '../pi-session/tool-arguments';
 import type { ForgeToolsPort } from '../pi-session/tools/forge-tools';
 import { FORGE_TOOL_SPECS } from '../pi-session/tools/forge-tool-specs';
 import { cutUtf8 } from './page-actions';
@@ -77,9 +77,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const normalizedSchemas = new WeakMap<object, object>();
 
 /** The input pi's own argument check makes of `input` against the tool's schema (coerced as for the agent), or why it does not fit. */
-async function checkedInput(tool: PageTool, input: Record<string, unknown>): Promise<{ readonly input: Record<string, unknown> } | { readonly error: string }> {
-  const piAi = await loadPiAi();
-  if (!piAi) throw new Error('pi-ai could not be loaded, so a tool input cannot be checked');
+async function checkedInput(tool: PageTool, input: Record<string, unknown>): ReturnType<typeof piCheckedArguments> {
   let parameters = tool.kind === 'forge' ? tool.parameters : undefined;
   if (tool.kind === 'mcp') {
     const client = await loadMcpClient();
@@ -89,14 +87,7 @@ async function checkedInput(tool: PageTool, input: Record<string, unknown>): Pro
     parameters = normalizedSchemas.get(raw) ?? client.mcp.normalizeMcpInputSchema(raw);
     normalizedSchemas.set(raw, parameters as object);
   }
-  try {
-    const checked: unknown = piAi.validateToolArguments({ name: tool.name, description: '', parameters: parameters as object }, { type: 'toolCall', id: 'page', name: tool.name, arguments: input as never });
-    return isRecord(checked) ? { input: checked } : { error: 'the input is not an object' };
-  } catch (err) {
-    // pi's message ends with the arguments as received, which the page already has
-    const message = err instanceof Error ? err.message : String(err);
-    return { error: message.split('\n\nReceived arguments:')[0]! };
-  }
+  return piCheckedArguments({ name: tool.name, parameters: parameters as object }, input);
 }
 
 /** An MCP result as a page gets it: its blocks as the agent reads them in text, images dropped. */
@@ -127,7 +118,7 @@ export async function pageToolCall(deps: PageToolDeps, request: PageToolRequest,
   }
   if (!isRecord(parsed)) return refused(l('The tool input is not a JSON object.'));
   const checked = await checkedInput(tool, parsed);
-  if ('error' in checked) return refused(l('The input does not fit the tool {0}: {1}', shown(tool.name), checked.error));
+  if ('problems' in checked) return refused(l('The input does not fit the tool {0}: {1}', shown(tool.name), argumentProblemsText(checked.problems)));
   return tool.kind === 'forge' ? forgeRead(deps, deps.forge!, tool.name, checked.input, request, signal) : mcpRead(deps, tool, checked.input, request, signal);
 }
 

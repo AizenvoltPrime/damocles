@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '@shared/types/session';
@@ -24,7 +25,7 @@ const parsedResult = computed(() => {
 });
 
 const questions = computed((): PersistedQuestion[] => {
-  const input = props.toolCall.input;
+  const input = ranInput(props.toolCall);
   if ('questions' in input && Array.isArray(input.questions)) {
     return input.questions as PersistedQuestion[];
   }
@@ -74,6 +75,7 @@ function truncateText(text: string, maxLength: number): string {
     :icon="CircleQuestionMark"
     :name="headerText"
     :status="toolCall.status"
+    :model-input="modelInputOf(toolCall)"
     data-testid="question-tool-card"
   >
     <div

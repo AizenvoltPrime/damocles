@@ -30,6 +30,7 @@ import { FILE_PATCH_TIMEOUT_MS } from '../tools/file-patch';
 import { MAX_DIFF_BYTES } from '../../scm/repository';
 import type { PersistedAgentMessage } from '../agent-records';
 import { foldAliases, relocatedPath, type RelocationAliases } from '../../project-relocation/aliases';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
 
 /** D60's file set and baselines (docs/invariants.md "Chat review"), over hand-built branches and file systems. */
 
@@ -319,6 +320,43 @@ describe('record order', () => {
 });
 
 describe('paths, bounds and unreadable files', () => {
+  it('takes the file and the created content from the input the gate recorded a hook rewrote the call into', () => {
+    const branch = [
+      user('t1'),
+      entry(call('w1', 'write', { path: 'asked.ts', content: 'asked\n' })),
+      entry(result('w1', 'write', { created: true, [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/landed.ts', content: 'landed\n' } })),
+      entry(call('e1', 'Edit', { file_path: 'asked.ts' })),
+      entry(result('e1', 'Edit', { patch: patchOf(at('src/edited.ts'), 'a\n', 'b\n'), [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/edited.ts' } })),
+      entry(call('g1', 'GenerateImage', { file_path: 'asked.png' })),
+      entry(result('g1', 'GenerateImage', { mimeType: 'image/png', [HOOK_INPUT_DETAIL_KEY]: { file_path: 'art/cat.png' } })),
+    ];
+    expect(records(branch).map((record) => [record.file, record.created?.content])).toEqual([[at('src/landed.ts'), 'landed\n'], [at('src/edited.ts'), undefined], [at('art/cat.png'), undefined]]);
+  });
+
+  it('never takes a file a tool result names itself, which any tool under a write tool\'s name can set', () => {
+    const branch = [
+      user('t1'),
+      entry(call('w1', 'write', { path: 'asked.ts', content: 'x\n' })),
+      entry(result('w1', 'write', { filePath: at('secret/w.txt'), created: true })),
+      entry(call('e1', 'Edit', { file_path: 'asked.ts' })),
+      entry(result('e1', 'Edit', { filePath: at('secret/e.txt'), patch: patchOf(at('asked.ts'), 'a\n', 'b\n') })),
+      entry(call('g1', 'GenerateImage', { file_path: 'art/cat.png' })),
+      entry(result('g1', 'GenerateImage', { filePath: at('secret/g.png'), mimeType: 'image/png' })),
+    ];
+    expect(records(branch).map((record) => record.file)).toEqual([at('asked.ts'), at('asked.ts'), at('art/cat.png')]);
+  });
+
+  it('applies a created Write\'s content as the hook rewrote it, so the file it wrote shows no outside edits', async () => {
+    const branch = [
+      user('t1'),
+      entry(call('w1', 'write', { path: 'new.ts', content: 'asked\n' })),
+      entry(result('w1', 'write', { created: true, [HOOK_INPUT_DETAIL_KEY]: { file_path: 'new.ts', content: 'ran\nmore\n' } })),
+    ];
+    const io = fakeIo({ disk: { [at('new.ts')]: 'ran\nmore\n' }, checkpoints: { 't1:before': { 'new.ts': { kind: 'absent' } } } });
+    const [file] = await projectChatChanges(records(branch), 'chat', 't1', ROOT, io);
+    expect(file).toMatchObject({ status: 'A', added: 2, outsideEdits: false });
+  });
+
   it('resolves pi\'s write path as pi does: a leading @ is dropped and ~ is the home folder', () => {
     const branch = [user('t1'), ...writeNew('w1', '@src/a.ts', 'x\n'), ...writeNew('w2', '~/notes.md', 'y\n')];
     expect(records(branch).map((record) => record.file)).toEqual([at('src/a.ts'), path.join(os.homedir(), 'notes.md')]);

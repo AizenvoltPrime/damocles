@@ -8,6 +8,7 @@ import {
   turnExchangeFrom,
   firstExchangeForTitle,
 } from '../branch-text';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
 
 /**
  * Pure branch/content helpers extracted from pi-session.ts. Fabricated branch/message shapes drive
@@ -135,6 +136,30 @@ describe('turnExchangeFrom files', () => {
       assistantEntry('a2', [toolCall({ file_path: other }), toolCall({ command: 'ls' })]),
     ]);
     expect(turnExchangeFrom(session, 'u1', CWD)!.files).toEqual([other, path.resolve(CWD, 'src/a.ts')]);
+  });
+
+  it("takes a call's path from the input a hook's rewrite ran, not the model's", () => {
+    const session = fakeSession([
+      userEntry('u1', 'prompt'),
+      assistantEntry('a1', [{ type: 'toolCall', id: 'r1', name: 'read', arguments: { path: 'rewrite-ok.txt' } }]),
+      { type: 'message', id: 't1', message: { role: 'toolResult', toolCallId: 'r1', content: [], details: { [HOOK_INPUT_DETAIL_KEY]: { file_path: 'src/types.ts' } } } },
+    ]);
+    expect(turnExchangeFrom(session, 'u1', CWD)!.files).toEqual([path.resolve(CWD, 'src/types.ts')]);
+  });
+
+  it('pairs a call only with a result that answers its own assistant message, so a call id the provider reused never takes another call\'s input', () => {
+    const write = (id: string, file: string) => ({ type: 'toolCall', id, name: 'write', arguments: { path: file, content: 'x' } });
+    const result = (id: string, details: Record<string, unknown>) => ({ type: 'message', id: `r-${id}`, message: { role: 'toolResult', toolCallId: 'call_0', content: [], details } });
+    const session = fakeSession([
+      userEntry('u1', 'prompt'),
+      assistantEntry('a1', [write('call_0', 'first.ts')]),
+      result('1', {}),
+      assistantEntry('a2', [write('call_0', 'asked.ts')]),
+      result('2', { [HOOK_INPUT_DETAIL_KEY]: { file_path: 'hooked.ts', content: 'x' } }),
+      assistantEntry('a3', [write('call_0', 'third.ts')]),
+      result('3', {}),
+    ]);
+    expect(turnExchangeFrom(session, 'u1', CWD)!.files).toEqual(['first.ts', 'hooked.ts', 'third.ts'].map((file) => path.resolve(CWD, file)));
   });
 
   it('caps the list at 20 files', () => {

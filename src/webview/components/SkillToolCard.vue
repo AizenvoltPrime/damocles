@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Ban, CircleCheck, CircleX, MessageSquare, ShieldBan, Sparkles } from 'lucide-vue-next';
@@ -13,7 +14,7 @@ const props = defineProps<{
 }>();
 
 const skillName = computed(() => {
-  const input = props.toolCall.input;
+  const input = ranInput(props.toolCall);
   return typeof input?.skill === 'string' ? input.skill : t('skillTool.unknownSkill');
 });
 
@@ -39,6 +40,7 @@ const headerText = computed(() => {
     :icon="Sparkles"
     :name="headerText"
     :status="toolCall.status"
+    :model-input="modelInputOf(toolCall)"
     data-testid="skill-tool-card"
   >
     <p

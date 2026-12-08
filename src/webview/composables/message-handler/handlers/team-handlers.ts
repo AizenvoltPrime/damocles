@@ -48,6 +48,9 @@ export function createTeamHandlers(): Partial<HandlerRegistry> {
     teamAgentToolResult: (msg) => {
       useTeamStore().handleAgentToolResult(msg.agentId, msg.toolUseId, msg.result, msg.isError, msg.metadata, msg.imageCount);
     },
+    teamAgentToolMetadata: (msg) => {
+      useTeamStore().handleAgentToolMetadata(msg.agentId, msg.toolUseId, msg.metadata);
+    },
     teamAgentToolProgress: (msg) => {
       useTeamStore().handleAgentToolProgress(msg.agentId, msg.toolUseId, msg.output, msg.outputTruncated);
     },

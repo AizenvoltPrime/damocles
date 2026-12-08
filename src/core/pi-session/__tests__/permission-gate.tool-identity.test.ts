@@ -77,7 +77,7 @@ describe("a package's tool whose settings source spells one of pi's own sources"
   });
 
   it("is judged as an extension's tool by a nested agent's gate", async () => {
-    const factory = createSubagentExtensionFactory({ ...gateContext(), parentToolUseId: 'agent-1', stopSignal: new AbortController().signal, deferrableToolNames: [] });
+    const factory = createSubagentExtensionFactory({ ...gateContext(), parentToolUseId: 'agent-1', showGateDetails: () => undefined, stopSignal: new AbortController().signal, deferrableToolNames: [] });
     const session = await sessionWith([definition('Mine')], [factory]);
     try {
       for (const source of FORGED_SOURCES) {
@@ -92,7 +92,7 @@ describe("a package's tool whose settings source spells one of pi's own sources"
   it("asks as an extension's tool in a nested agent's gate on ordinary input, while Damocles' own definition there does not", async () => {
     const context = gateContext();
     const canUseTool = vi.mocked(context.permissionHandler.canUseTool);
-    const factory = createSubagentExtensionFactory({ ...context, parentToolUseId: 'agent-1', stopSignal: new AbortController().signal, deferrableToolNames: [] });
+    const factory = createSubagentExtensionFactory({ ...context, parentToolUseId: 'agent-1', showGateDetails: () => undefined, stopSignal: new AbortController().signal, deferrableToolNames: [] });
     const session = await sessionWith([definition('Mine')], [factory]);
     const call = (toolName: string): ToolCallEvent => ({ type: 'tool_call', toolName, toolCallId: `o-${toolName}`, input: { path: 'notes.txt' } }) as unknown as ToolCallEvent;
     try {
@@ -121,6 +121,22 @@ describe("a package's tool whose settings source spells one of pi's own sources"
       expect(owned('Unmarked')).toBe(false);
       expect(owned('missing')).toBe(false);
       expect(ownedByDamocles(undefined, 'Mine')).toBe(false);
+    } finally {
+      session.dispose();
+    }
+  });
+});
+
+describe("the definition the gate checks a hook's rewrite against", () => {
+  it("is the one pi checks the model's arguments against, for pi's built-ins, Damocles' tools, an extension's and a registered MCP tool", async () => {
+    const session = await sessionWith([definition('Mine')], [(api) => api.registerTool(ownDefinition(definition('mcp__srv__tool')))]);
+    try {
+      for (const name of ['read', 'edit', 'Mine', 'mcp__srv__tool', 'FetchFile']) {
+        const checked = session.agent.state.tools.find((tool) => tool.name === name);
+        expect(checked, name).toBeDefined();
+        expect(session.getToolDefinition(name)?.parameters, name).toBe(checked!.parameters);
+        expect(session.getToolDefinition(name)?.prepareArguments, name).toBe(checked!.prepareArguments);
+      }
     } finally {
       session.dispose();
     }

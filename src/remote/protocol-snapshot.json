@@ -81213,6 +81213,18 @@
                }
               }
              },
+             "damoclesHookInput": {
+              "optional": true,
+              "type": {
+               "object": {},
+               "index": [
+                {
+                 "key": "string",
+                 "value": "unknown"
+                }
+               ]
+              }
+             },
              "refusal": {
               "optional": true,
               "type": {
@@ -108474,6 +108486,210 @@
       }
      }
     },
+    "\"teamAgentToolMetadata\"": {
+     "object": {
+      "agentId": {
+       "optional": false,
+       "type": "string"
+      },
+      "metadata": {
+       "optional": false,
+       "type": {
+        "object": {
+         "artifact": {
+          "optional": true,
+          "type": {
+           "object": {
+            "artifactId": {
+             "optional": false,
+             "type": "string"
+            },
+            "bytes": {
+             "optional": false,
+             "type": "number"
+            },
+            "created": {
+             "optional": false,
+             "type": "boolean"
+            },
+            "imported": {
+             "optional": true,
+             "type": "true"
+            },
+            "relPath": {
+             "optional": false,
+             "type": "string"
+            },
+            "title": {
+             "optional": false,
+             "type": "string"
+            },
+            "version": {
+             "optional": true,
+             "type": "number"
+            }
+           }
+          }
+         },
+         "damoclesControlFileBlock": {
+          "optional": true,
+          "type": {
+           "object": {
+            "kind": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"authority\"",
+               "\"credential\"",
+               "\"model\"",
+               "\"state\""
+              ]
+             }
+            },
+            "reason": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         "damoclesHookInput": {
+          "optional": true,
+          "type": {
+           "object": {},
+           "index": [
+            {
+             "key": "string",
+             "value": "unknown"
+            }
+           ]
+          }
+         },
+         "refusal": {
+          "optional": true,
+          "type": {
+           "object": {
+            "args": {
+             "optional": true,
+             "type": {
+              "array": {
+               "union": [
+                "number",
+                "string",
+                {
+                 "object": {
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  }
+                 }
+                },
+                {
+                 "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                }
+               ]
+              }
+             }
+            },
+            "message": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         },
+         "widthChecks": {
+          "optional": true,
+          "type": {
+           "object": {
+            "skipped": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "index": [
+         {
+          "key": "string",
+          "value": "unknown"
+         }
+        ]
+       }
+      },
+      "teamId": {
+       "optional": false,
+       "type": "string"
+      },
+      "toolUseId": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"teamAgentToolMetadata\""
+      }
+     }
+    },
     "\"teamAgentToolProgress\"": {
      "object": {
       "agentId": {
@@ -111989,6 +112205,18 @@
              }
             }
            }
+          }
+         },
+         "damoclesHookInput": {
+          "optional": true,
+          "type": {
+           "object": {},
+           "index": [
+            {
+             "key": "string",
+             "value": "unknown"
+            }
+           ]
           }
          },
          "refusal": {

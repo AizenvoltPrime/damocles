@@ -208,6 +208,14 @@ export const useTeamStore = defineStore('team', () => {
     };
   }
 
+  /** A PreToolUse hook rewrote the create_team call: a team core has not started yet shows the title and roster it starts with. */
+  function applyTeamHookInput(toolUseId: string, input: { title?: string; agents?: Array<{ name: string; role: string }> }): void {
+    const { [`pending-${toolUseId}`]: pending, ...rest } = teams.value;
+    if (pending === undefined) return;
+    teams.value = rest;
+    registerTeamFromTool(toolUseId, input);
+  }
+
   function markCancelRequested(teamId: string): void {
     cancelRequested.value = new Set(cancelRequested.value).add(teamId);
   }
@@ -535,6 +543,19 @@ export const useTeamStore = defineStore('team', () => {
     agentMessages.value = { ...agentMessages.value, [agentId]: updated };
   }
 
+  function handleAgentToolMetadata(agentId: string, toolUseId: string, metadata: Record<string, unknown>): void {
+    const msgs = agentMessages.value[agentId];
+    if (!msgs) return;
+    const updated = [...msgs];
+    for (let i = updated.length - 1; i >= 0; i--) {
+      const m = updated[i];
+      if (!m || m.role !== 'assistant' || !m.toolCalls?.some(t => t.id === toolUseId)) continue;
+      updated[i] = { ...m, toolCalls: m.toolCalls.map(t => (t.id === toolUseId ? { ...t, metadata: { ...t.metadata, ...metadata } } : t)) };
+      agentMessages.value = { ...agentMessages.value, [agentId]: updated };
+      return;
+    }
+  }
+
   function handleAgentToolProgress(agentId: string, toolUseId: string, output: string, truncated?: boolean): void {
     const msgs = agentMessages.value[agentId];
     if (!msgs) return;
@@ -728,6 +749,7 @@ export const useTeamStore = defineStore('team', () => {
     closeOverlay,
     setActiveTab,
     registerTeamFromTool,
+    applyTeamHookInput,
     handleTeamStarted,
     markCancelRequested,
     isCancelPending,
@@ -754,6 +776,7 @@ export const useTeamStore = defineStore('team', () => {
     setAgentRetry,
     setAgentWindDown,
     handleAgentToolResult,
+    handleAgentToolMetadata,
     handleAgentToolProgress,
     markAgentToolCancelRequested,
     clearAgentToolCancelRequested,

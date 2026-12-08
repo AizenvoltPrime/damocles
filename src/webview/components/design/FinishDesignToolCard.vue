@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { CircleSlash, Flag, MessageSquare, Send } from 'lucide-vue-next';
@@ -79,6 +80,7 @@ const delivery = computed(() => (finished.value ? tKnown('design.finish.delivery
     :duration-ms="toolCall.durationMs"
     :status-note="!unapproved"
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     data-testid="finish-design-card"
     :data-delivery="finished?.delivery"
     :data-approval="unapproved?.approval ?? (awaitingApproval ? 'awaiting' : undefined)"

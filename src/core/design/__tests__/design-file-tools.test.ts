@@ -42,7 +42,7 @@ type Tool = { name: string; executionMode?: string; execute: (id: string, params
 
 const role = (ruleSet: 'full' | 'reduced' = 'full'): DesignRole => ({ designId: DESIGN, folder: FOLDER, parentSessionId: 'parent-1', ruleSet, title: 'Files' });
 
-function deps(options: { ruleSet?: 'full' | 'reduced'; cwd?: string; opening?: DesignPreviewOpening; webTools?: boolean } = {}) {
+function deps(options: { ruleSet?: 'full' | 'reduced'; cwd?: string; opening?: DesignPreviewOpening; webTools?: boolean; assetRefusal?: (written: string) => string | undefined } = {}) {
   const changed: { designId: string; paths: readonly string[] }[] = [];
   const opened: string[] = [];
   const render = { changed: (designId: string, paths: readonly string[]) => changed.push({ designId, paths }) } as unknown as DesignPreviewHost;
@@ -61,6 +61,7 @@ function deps(options: { ruleSet?: 'full' | 'reduced'; cwd?: string; opening?: D
     },
     webToolsEnabled: () => options.webTools ?? true,
     webHostFilter: async () => () => false,
+    projectAssetRefusal: async (written: string) => options.assetRefusal?.(written),
   } as unknown as DesignChatToolDeps;
   return { d, changed, opened, publish };
 }
@@ -320,12 +321,75 @@ describe('core\'s writes reload the open previews (D100)', () => {
       const { d } = deps({ cwd: project });
       const extract = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ExtractTokens')!;
       const result = await extract.execute('tokens-2', { files: ['app.css'] });
-      expect(result.content[0]!.text).toContain('Font not copied: app.css: brand.woff2: assets/brand.woff2 does not lie in this design\'s own assets/ in the designs folder');
+      expect(result.content[0]!.text).toContain('Font not copied: app.css (brand.woff2): assets/brand.woff2 does not lie in this design\'s own assets/ in the designs folder, through a link or another hard link.');
       expect(fs.existsSync(path.join(outside, 'assets'))).toBe(false);
     } finally {
       fs.rmSync(FOLDER, { force: true });
       fs.rmSync(project, { recursive: true, force: true });
       fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('ExtractTokens names each font it skipped with its file, its url and one sentence of why', async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-outside-'));
+    const urls = ['https://cdn.example/brand.woff2', 'fonts/missing.woff2', 'fonts/brand.woff2', 'keys/auth.json', 'fonts/denied.woff2', 'fonts/asked.woff2', 'fonts/unchecked.woff2', '@brand.woff2'];
+    fs.writeFileSync(path.join(project, 'app.css'), `@font-face { font-family: Brand; src: ${urls.map((url) => `url(${url})`).join(', ')}; }\n:root { --space-1: 0.25rem; }\n`);
+    fs.mkdirSync(path.join(project, 'fonts'));
+    fs.writeFileSync(path.join(project, 'fonts', 'brand.woff2'), 'wOF2');
+    fs.mkdirSync(path.dirname(FOLDER), { recursive: true });
+    fs.symlinkSync(outside, FOLDER, 'junction');
+    // the texts projectAssetRefusal gives, which control-file-gate.design-tools.test.ts pins
+    const refusals: Record<string, string> = {
+      'keys/auth.json': 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.',
+      'fonts/denied.woff2': 'Permission denied by a rule in your Damocles settings.',
+      'fonts/asked.woff2': 'A rule in your Damocles settings asks before this file is read, so it was not copied; copy it with ImportAsset to be asked.',
+      'fonts/unchecked.woff2': 'Damocles could not check this file for sign-in and settings files, so it was not copied.',
+      '@brand.woff2': '@brand.woff2 is not a project path every reader opens as the same file, so it was not copied.',
+    };
+    try {
+      const { d } = deps({ cwd: project, assetRefusal: (written) => refusals[written] });
+      const extract = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ExtractTokens')!;
+      const lines = (await extract.execute('tokens-5', { files: ['app.css'] })).content[0]!.text.split('\n');
+      expect(lines.filter((line) => line.startsWith('Font not copied'))).toEqual([
+        'Font not copied: app.css (https://cdn.example/brand.woff2): It is not a project file.',
+        'Font not copied: app.css (fonts/missing.woff2): fonts/missing.woff2 does not exist.',
+        'Font not copied: app.css (fonts/brand.woff2): assets/brand.woff2 does not lie in this design\'s own assets/ in the designs folder, through a link or another hard link.',
+        'Font not copied: app.css (keys/auth.json): This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.',
+        'Font not copied: app.css (fonts/denied.woff2): Permission denied by a rule in your Damocles settings.',
+        'Font not copied: app.css (fonts/asked.woff2): A rule in your Damocles settings asks before this file is read, so it was not copied; copy it with ImportAsset to be asked.',
+        'Font not copied: app.css (fonts/unchecked.woff2): Damocles could not check this file for sign-in and settings files, so it was not copied.',
+        'Font not copied: app.css (@brand.woff2): @brand.woff2 is not a project path every reader opens as the same file, so it was not copied.',
+      ]);
+      for (const line of lines) {
+        expect(line).not.toContain('..');
+        expect(line).toMatch(/[.!?]$/);
+      }
+    } finally {
+      fs.rmSync(FOLDER, { force: true });
+      fs.rmSync(project, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('ExtractTokens copies a font only when its source passes the check an ImportAsset of it would, and reads no other', async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'design-files-project-'));
+    fs.writeFileSync(path.join(project, 'app.css'), '@font-face { font-family: Brand; src: url(fonts/brand.woff2), url(fonts/other.woff2); }\n:root { --space-1: 0.25rem; }\n');
+    fs.mkdirSync(path.join(project, 'fonts'));
+    fs.writeFileSync(path.join(project, 'fonts', 'brand.woff2'), 'wOF2');
+    fs.writeFileSync(path.join(project, 'fonts', 'other.woff2'), 'wOF2');
+    fs.mkdirSync(FOLDER, { recursive: true });
+    try {
+      const checked: string[] = [];
+      const { d } = deps({ cwd: project, assetRefusal: (written) => (checked.push(written), written === 'fonts/brand.woff2' ? 'This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.' : undefined) });
+      const extract = (createDesignChatTools(pi, d, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ExtractTokens')!;
+      const result = await extract.execute('tokens-4', { files: ['app.css'] });
+      expect(checked).toEqual(['fonts/brand.woff2', 'fonts/other.woff2']);
+      expect(result.content[0]!.text).toContain('Font not copied: app.css (fonts/brand.woff2): This file holds your sign-ins and keys, so Damocles never lets the agent read or change it.');
+      expect(fs.readdirSync(path.join(FOLDER, 'assets'))).toEqual(['other.woff2']);
+    } finally {
+      fs.rmSync(FOLDER, { recursive: true, force: true });
+      fs.rmSync(project, { recursive: true, force: true });
     }
   });
 

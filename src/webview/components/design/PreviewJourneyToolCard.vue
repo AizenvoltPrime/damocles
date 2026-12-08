@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Check, CircleAlert, FileCode, FileText, LoaderCircle, RotateCcw, Route, X } from 'lucide-vue-next';
@@ -39,13 +40,13 @@ const details = computed(() => {
 // Until the result lands, the card shows what the call asked for; an aborted call's stored arguments may be partial, and a
 // refused call's may be malformed, so each step passes the journey format or is left out.
 const argSteps = computed(() => {
-  const steps = props.toolCall.input['steps'];
+  const steps = ranInput(props.toolCall)['steps'];
   return Array.isArray(steps) ? steps.flatMap((step) => parseJourneyStep(step) ?? []) : [];
 });
 const steps = computed<readonly JourneyStep[]>(() => details.value?.steps ?? argSteps.value);
 const untested = computed<readonly string[]>(() => {
   if (details.value) return details.value.untested;
-  const value = props.toolCall.input['untested'];
+  const value = ranInput(props.toolCall)['untested'];
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 });
 const awaiting = computed(() => props.toolCall.status === 'pending' || props.toolCall.status === 'running');
@@ -138,7 +139,7 @@ const frameStatus = computed<ToolCall['status']>(() => {
 const arg = computed(() => {
   const value = details.value;
   if (value) return value.state === 'default' ? value.screen : `${value.screen} · ${value.state}`;
-  const screen = props.toolCall.input['screen'];
+  const screen = ranInput(props.toolCall)['screen'];
   return typeof screen === 'string' ? screen : undefined;
 });
 
@@ -185,6 +186,7 @@ const ROW_CLASS: Record<StepState, string> = {
     :duration-ms="toolCall.durationMs"
     status-note
     :abandon-reason="toolCall.abandonReason"
+    :model-input="modelInputOf(toolCall)"
     :tool="toolCall.name"
     data-testid="preview-journey-card"
     :data-passed="details ? String(details.passed) : undefined"

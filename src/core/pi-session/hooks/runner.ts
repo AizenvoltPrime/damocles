@@ -1,7 +1,9 @@
 import { StringDecoder } from 'node:string_decoder';
+import { knownSecrets, MASK } from '../../forge/known-secrets';
 import { log } from '../../logger';
 import { processLauncher } from '../../process-launcher';
-import type { HookEntry, HookDecision } from './types';
+import { maskedText } from '../known-secret-masking';
+import type { HookEntry, HookDecision, HookText } from './types';
 import { emptyDecision } from './types';
 import { substituteCommand, type SubstitutionContext } from './substitute';
 
@@ -197,10 +199,55 @@ export function parseHookOutput(exitCode: number, stdout: string, _stderr: strin
   return decisionFromJson(json);
 }
 
+// what a hook's text says in place of itself when its check failed: the hook's decision stands, its text never passes unchecked
+export const UNCHECKED_HOOK_TEXT: string = `${MASK} Damocles could not check this hook's output for secrets, so its text was withheld.`;
+
+// Every HookText field and what it holds when its check failed; undefined drops the field.
+const WITHHELD_TEXT: Readonly<Record<keyof HookText, string | undefined>> = {
+  reason: UNCHECKED_HOOK_TEXT,
+  additionalContext: UNCHECKED_HOOK_TEXT,
+  updatedToolOutput: UNCHECKED_HOOK_TEXT,
+  systemMessage: UNCHECKED_HOOK_TEXT,
+  sessionTitle: undefined,
+};
+
+const HOOK_TEXT_KEYS = Object.keys(WITHHELD_TEXT) as ReadonlyArray<keyof HookText>;
+
+/**
+ * `decision` with known secrets masked in every text field (docs/invariants.md "GitHub and GitLab accounts"), its control
+ * fields and `updatedInput` as they were. A failed check withholds every text field and keeps the decision. Never throws.
+ */
+export function maskHookText(decision: HookDecision, mask: (text: string) => string): HookDecision {
+  try {
+    const masked: HookText = {};
+    for (const key of HOOK_TEXT_KEYS) {
+      const text = decision[key];
+      if (text !== undefined) masked[key] = mask(text);
+    }
+    return { ...decision, ...masked };
+  } catch (err) {
+    log('[known-secrets] masking a hook\'s output failed, so its text was withheld: %s', err instanceof Error ? err.name : typeof err);
+    const withheld: HookDecision = { ...decision };
+    for (const key of HOOK_TEXT_KEYS) {
+      if (decision[key] === undefined) continue;
+      const text = WITHHELD_TEXT[key];
+      if (text === undefined) delete withheld[key];
+      else withheld[key] = text;
+    }
+    return withheld;
+  }
+}
+
+/** The mask for text read from a hook's `output`: one the output cap cut may end inside a token. */
+function outputMask(output: string): (text: string) => string {
+  const secrets = knownSecrets();
+  return output.length >= MAX_HOOK_OUTPUT_CHARS ? (text) => secrets.maskPartial(text) : (text) => secrets.mask(text);
+}
+
 /**
  * Run one configured hook: substitute its command, spawn (shell-string or argv), write the native payload
- * to stdin, enforce the timeout, and parse the result. Never throws — spawn errors and timeouts resolve to
- * a fail-soft decision flagged `failed` (PreToolUse upgrades that to fail-closed for write/shell, extension and non-read-only MCP tools; Section 3.3).
+ * to stdin, enforce the timeout, and parse the result, known secrets masked in its text (`maskHookText`).
+ * Never throws — spawn errors and timeouts resolve to a fail-soft decision flagged `failed` (PreToolUse upgrades that to fail-closed for write/shell, extension and non-read-only MCP tools; Section 3.3).
  * An abort of `signal` kills the hook's process tree and resolves to an empty decision at once.
  */
 export async function runHook(
@@ -225,9 +272,10 @@ export async function runHook(
       return { ...emptyDecision(), failed: true };
     }
     if (outcome.exitCode !== 0 && outcome.stderr.trim()) {
-      log('[Hooks] %s: non-zero exit %d: %s', ctx.eventKey, outcome.exitCode, outcome.stderr.trim());
+      log('[Hooks] %s: non-zero exit %d: %s', ctx.eventKey, outcome.exitCode, maskedText(outcome.stderr.trim(), outputMask(outcome.stderr)));
     }
-    const decision = parseHookOutput(outcome.exitCode, outcome.stdout, outcome.stderr);
+    // The one place a hook's answer becomes a decision, so every event's text is masked before anything reads it.
+    const decision = maskHookText(parseHookOutput(outcome.exitCode, outcome.stdout, outcome.stderr), outputMask(outcome.stdout));
     log('[Hooks] %s: %s (exit %d) → %s', ctx.eventKey, logged, outcome.exitCode, summarizeDecision(decision));
     return decision;
   } catch (err) {

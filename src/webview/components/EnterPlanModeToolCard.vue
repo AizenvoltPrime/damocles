@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Ban, CircleCheck, CircleX, Compass, MessageSquare, ShieldBan } from 'lucide-vue-next';
@@ -29,6 +30,7 @@ const headerText = computed(() => {
     :icon="Compass"
     :name="headerText"
     :status="toolCall.status"
+    :model-input="modelInputOf(toolCall)"
     data-testid="enter-plan-tool-card"
   >
     <ToolCardNote

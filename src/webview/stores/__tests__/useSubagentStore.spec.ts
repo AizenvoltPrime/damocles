@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import type { ContentBlock } from '@shared/types/content';
-import { CANCELLED_TOOL_DETAIL_KEY, type ToolCall } from '@shared/types/session';
+import { CANCELLED_TOOL_DETAIL_KEY, HOOK_INPUT_DETAIL_KEY, type ToolCall } from '@shared/types/session';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '@shared/types/constants';
 import { subagentHeading, subagentToolCount, useSubagentStore } from '../useSubagentStore';
 import { i18n } from '@/i18n';
@@ -171,6 +171,26 @@ describe('useSubagentStore.restoreSubagentFromHistory', () => {
       result: JSON.stringify({ content: [{ type: 'text', text: 'done' }], agentId: 'agent-4' }),
     });
     expect(defined(store.subagents['toolu_4'], 'toolu_4').status).toBe('completed');
+  });
+
+  it("restores the prompt, description and type a hook's rewrite gave the agent, and drops its leading prompt message", () => {
+    const store = useSubagentStore();
+    const ran = 'search vehicles\nNever push to main.';
+    store.restoreSubagentFromHistory({
+      id: 'toolu_5',
+      name: 'Agent',
+      input: { subagent_type: 'Explore', description: 'model task', prompt: 'search vehicles' },
+      metadata: { [HOOK_INPUT_DETAIL_KEY]: { subagent_type: 'Plan', description: 'hook task', prompt: ran } },
+      result: JSON.stringify({ content: [{ type: 'text', text: 'done' }], agentId: 'agent-5' }),
+      agentStatus: 'completed',
+      agentMessages: [
+        { role: 'user', contentBlocks: [{ type: 'text', text: ran }] },
+        { role: 'assistant', contentBlocks: [{ type: 'text', text: 'done' }] },
+      ],
+    });
+    const s = defined(store.subagents['toolu_5'], 'toolu_5');
+    expect(s).toMatchObject({ prompt: ran, description: 'hook task', agentType: 'Plan' });
+    expect(s.messages.map((m) => m.role)).toEqual(['assistant']);
   });
 });
 

@@ -1,11 +1,10 @@
 import { ref, computed } from 'vue';
 import { defineStore } from 'pinia';
-import type { StoredSession, FileEntry, CompactMarker, CacheMissNotice, CacheWarmingNotice, CompactionAbortedNotice, CompactionTrigger, ThinkingDroppedNotice, ThinkingDroppedReason, ReasoningDropProvider, SessionStats } from '@shared/types/session';
+import type { StoredSession, CompactMarker, CacheMissNotice, CacheWarmingNotice, CompactionAbortedNotice, CompactionTrigger, ThinkingDroppedNotice, ThinkingDroppedReason, ReasoningDropProvider, SessionStats } from '@shared/types/session';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import type { LocalizedText } from '@shared/localized-text';
 import type { PendingPromptOwner } from '@shared/types/permissions';
 import type { AgentWindDown } from '@shared/types/wind-down';
-import { TOOL_READ, TOOL_EDIT, TOOL_WRITE, TOOL_GENERATE_IMAGE } from '@shared/tool-names';
 import { DEFAULT_CONTEXT_WINDOW } from '@shared/types/constants';
 import { emptyAgentUsage } from '@shared/usage-accounting';
 
@@ -32,7 +31,6 @@ export const useSessionStore = defineStore('session', () => {
   const nextSessionsOffset = ref(0);
   const loadingMoreSessions = ref(false);
 
-  const accessedFiles = ref<Record<string, FileEntry>>({});
   const checkpointMessages = ref<Set<string>>(new Set());
   const compactMarkers = ref<CompactMarker[]>([]);
   const cacheMissNotices = ref<CacheMissNotice[]>([]);
@@ -72,11 +70,6 @@ export const useSessionStore = defineStore('session', () => {
     }
     // Fall back to stored name (for when session isn't in list yet)
     return selectedSessionName.value;
-  });
-
-  const lastAccessedFile = computed(() => {
-    const files = Object.values(accessedFiles.value);
-    return files[files.length - 1]?.path;
   });
 
   const isAwaitingUserAction = computed(() => sessionState.value === 'requires_action');
@@ -126,34 +119,6 @@ export const useSessionStore = defineStore('session', () => {
 
   function setLoadingMoreSessions(loading: boolean) {
     loadingMoreSessions.value = loading;
-  }
-
-  function trackFileAccess(toolName: string, input: Record<string, unknown>) {
-    const filePath = input.file_path as string | undefined;
-    if (!filePath) return;
-
-    let operation: FileEntry['operation'];
-    switch (toolName) {
-      case TOOL_READ:
-        operation = 'read';
-        break;
-      case TOOL_EDIT:
-        operation = 'edit';
-        break;
-      case TOOL_WRITE:
-        operation = filePath in accessedFiles.value ? 'write' : 'create';
-        break;
-      case TOOL_GENERATE_IMAGE:
-        operation = 'create';
-        break;
-      default:
-        return;
-    }
-
-    accessedFiles.value = {
-      ...accessedFiles.value,
-      [filePath]: { path: filePath, operation },
-    };
   }
 
   function setCheckpointMessages(messageIds: string[]) {
@@ -271,7 +236,6 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function clearSessionData() {
-    accessedFiles.value = {};
     checkpointMessages.value = new Set();
     compactMarkers.value = [];
     cacheMissNotices.value = [];
@@ -291,7 +255,6 @@ export const useSessionStore = defineStore('session', () => {
     hasMoreSessions.value = false;
     nextSessionsOffset.value = 0;
     loadingMoreSessions.value = false;
-    accessedFiles.value = {};
     checkpointMessages.value = new Set();
     compactMarkers.value = [];
     cacheMissNotices.value = [];
@@ -312,7 +275,6 @@ export const useSessionStore = defineStore('session', () => {
     hasMoreSessions,
     nextSessionsOffset,
     loadingMoreSessions,
-    accessedFiles,
     checkpointMessages,
     compactMarkers,
     cacheMissNotices,
@@ -327,14 +289,12 @@ export const useSessionStore = defineStore('session', () => {
     teamAgentsAwaitingUser,
     selectedSession,
     selectedSessionDisplayName,
-    lastAccessedFile,
     isAwaitingUserAction,
     setCurrentSession,
     setSelectedSession,
     setResumedSession,
     updateStoredSessions,
     setLoadingMoreSessions,
-    trackFileAccess,
     setCheckpointMessages,
     addCompactMarker,
     updateLastCompactMarkerSummary,

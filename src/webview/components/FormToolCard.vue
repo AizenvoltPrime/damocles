@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelInputOf, ranInput } from '@/utils/hook-input';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ToolCall } from '@shared/types/session';
@@ -16,7 +17,7 @@ const { t } = useI18n();
 
 // The persisted tool INPUT is the FormSchema of labels, types and selectors. It never holds values.
 const schema = computed(() => {
-  const input = props.toolCall.input as { title?: string; fields?: unknown };
+  const input = ranInput(props.toolCall) as { title?: string; fields?: unknown };
   const fields = Array.isArray(input?.fields) ? (input.fields as FormFieldSchema[]) : [];
   return { title: typeof input?.title === 'string' ? input.title : undefined, fields };
 });
@@ -78,7 +79,7 @@ const submitted = computed(() => result.value?.submitted === true);
 // (a submitSelector). Without one, the tool's job was purely to inject values, so a "Not submitted"
 // badge would be misleading noise.
 const hasSubmitSelector = computed(() => {
-  const input = props.toolCall.input as { submitSelector?: unknown };
+  const input = ranInput(props.toolCall) as { submitSelector?: unknown };
   return typeof input?.submitSelector === 'string' && input.submitSelector.length > 0;
 });
 
@@ -103,6 +104,7 @@ const headerText = computed(() => {
     :icon="SquarePen"
     :name="headerText"
     :status="toolCall.status"
+    :model-input="modelInputOf(toolCall)"
     data-testid="form-tool-card"
   >
     <div

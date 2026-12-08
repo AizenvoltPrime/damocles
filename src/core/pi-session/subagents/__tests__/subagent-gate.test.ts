@@ -16,8 +16,8 @@ import { bindSessionRegistry, ownDefinition } from '../../tool-identity';
 // pi gives them, and a definition Damocles handed pi.
 function nestedHookCtx() {
   const sessionManager = { getSessionId: () => 'nested' };
-  const builtin = (name: string) => ({ name, definition: { name }, sourceInfo: { path: `builtin:${name}`, source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } });
-  const tools = [builtin('read'), builtin('bash'), { name: 'Edit', definition: ownDefinition({ name: 'Edit' }), sourceInfo: { path: '<sdk:Edit>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } }];
+  const builtin = (name: string) => ({ name, definition: { name, parameters: { type: 'object' } }, sourceInfo: { path: `builtin:${name}`, source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } });
+  const tools = [builtin('read'), builtin('bash'), { name: 'Edit', definition: ownDefinition({ name: 'Edit', parameters: { type: 'object' } }), sourceInfo: { path: '<sdk:Edit>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } }];
   bindSessionRegistry({ sessionManager, getToolDefinition: (name) => tools.find((tool) => tool.name === name)?.definition, getAllTools: () => tools });
   return { signal: undefined, sessionManager };
 }
@@ -82,6 +82,7 @@ describe('nested agents and the parent turn checkpoint', () => {
     createSubagentExtensionFactory({
       ...ctx,
       parentToolUseId: 'agent-parent-1',
+      showGateDetails: () => undefined,
       stopSignal: new AbortController().signal,
       deferrableToolNames: [],
       checkpointBaseline: {
@@ -112,7 +113,7 @@ describe('nested shell cancel entries', () => {
     const shellCancel = store.forContext(() => undefined);
     const admit = vi.spyOn(shellCancel, 'admit');
     const handlers: Record<string, (event: unknown, hookCtx: unknown) => unknown> = {};
-    createSubagentExtensionFactory({ ...makeGate(false).ctx, shellCancel, parentToolUseId: 'agent-parent-1', stopSignal: new AbortController().signal, deferrableToolNames: [] })(
+    createSubagentExtensionFactory({ ...makeGate(false).ctx, shellCancel, parentToolUseId: 'agent-parent-1', showGateDetails: () => undefined, stopSignal: new AbortController().signal, deferrableToolNames: [] })(
       { on: (event: string, handler: (e: unknown, c: unknown) => unknown) => { handlers[event] = handler; } } as never,
     );
     const hookCtx = nestedHookCtx();

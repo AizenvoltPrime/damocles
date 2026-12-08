@@ -120,6 +120,7 @@ async function memberSession(hooks: Record<string, HookEntry[]>, stopSignal: Abo
     worktreeIsolation: () => undefined,
     readOnlyShell: false,
     parentToolUseId: 'member-1',
+    showGateDetails: () => undefined,
     deferrableToolNames: [],
     hooks: {
       config: { getEntries: (key: string) => hooks[key] ?? [], hasEntries: (key: string) => (hooks[key] ?? []).length > 0 } as unknown as HooksConfigService,

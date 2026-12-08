@@ -9,6 +9,19 @@ import { joinResultText } from './tool-result-text';
 // what a result says in place of its text when the check itself failed: the result never passes unchecked
 export const UNCHECKED_RESULT: string = `${MASK} Damocles could not check this tool result for secrets, so its text was withheld.`;
 
+// what a text says in place of itself when its check failed
+const UNCHECKED_TEXT: string = `${MASK} Damocles could not check this text for secrets, so it was withheld.`;
+
+/** `text` with every known secret masked, or UNCHECKED_TEXT when the check fails. Never throws. */
+export function maskedText(text: string, mask: (text: string) => string = (text) => knownSecrets().mask(text)): string {
+  try {
+    return mask(text);
+  } catch (err) {
+    log('[known-secrets] masking a text failed, so it was withheld: %s', err instanceof Error ? err.name : typeof err);
+    return UNCHECKED_TEXT;
+  }
+}
+
 type Walked = unknown[] | Record<string, unknown>;
 
 // only arrays and plain records are walked: a class instance keeps its identity

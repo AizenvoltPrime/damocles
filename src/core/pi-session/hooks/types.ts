@@ -34,22 +34,27 @@ export const hookConfigSchema: z.ZodType<HookConfig> = z.object({
   hooks: z.record(z.string(), z.array(hookEntrySchema)).optional(),
 });
 
-/**
- * The native output contract normalized into one per-hook decision. Produced by the runner from the
- * child's exit code + stdout (the flat snake_case JSON response); reconciled across multiple hooks in
- * `dispatch.ts` and mapped onto the relevant pi result type.
- */
-export interface HookDecision {
+/** What a hook's answer decides: read by the run, never shown to the model, the user or the session file. */
+interface HookControl {
   /** tool_call permission decision (response `decision` ∈ allow|deny|ask), when the child set one. */
   permissionDecision?: 'allow' | 'deny' | 'ask';
   /** Generic block — `decision:"deny"` or `decision:"block"`. Honored by blocking-capable events. */
   block: boolean;
   /** The hook asked to end the turn (response `terminate`). Meaningful only with a deny. */
   terminate?: boolean;
+  /**
+   * tool_call arg rewrite (response `updated_input`; denormalized before mutating `event.input`). Never masked: the tool
+   * runs with it as the hook wrote it, and the gate masks its record (`gate-details.ts`).
+   */
+  updatedInput?: Record<string, unknown>;
+  /** Infra failure (spawn error / timeout): fail-soft everywhere except tool_call write/shell, extension and non-read-only MCP tools. */
+  failed: boolean;
+}
+
+/** Text a hook wrote for the model, the user or the session file: `runHook` masks known secrets in every field (`maskHookText`). */
+export interface HookText {
   /** Reason text (response `reason`). */
   reason?: string;
-  /** tool_call arg rewrite (response `updated_input`; denormalized before mutating `event.input`). */
-  updatedInput?: Record<string, unknown>;
   /** Context to add (response `context`, or plain non-JSON stdout). */
   additionalContext?: string;
   /** tool_result replacement tool output (response `updated_output`). */
@@ -58,9 +63,17 @@ export interface HookDecision {
   sessionTitle?: string;
   /** A human-facing system message (response `system_message`), surfaced as a notification. */
   systemMessage?: string;
-  /** Infra failure (spawn error / timeout): fail-soft everywhere except tool_call write/shell, extension and non-read-only MCP tools. */
-  failed: boolean;
 }
+
+// A string field of HookControl would reach the model unmasked, so this makes one unwritable: text belongs in HookText.
+type ControlOnly<T> = { [K in keyof T]: string extends NonNullable<T[K]> ? never : T[K] };
+
+/**
+ * The native output contract normalized into one per-hook decision. Produced by the runner from the
+ * child's exit code + stdout (the flat snake_case JSON response); reconciled across multiple hooks in
+ * `dispatch.ts` and mapped onto the relevant pi result type.
+ */
+export type HookDecision = ControlOnly<HookControl> & HookText;
 
 /** A no-op decision (exit 0, empty stdout): neither blocks nor adds anything. */
 export function emptyDecision(): HookDecision {

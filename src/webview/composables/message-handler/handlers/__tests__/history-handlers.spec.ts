@@ -9,7 +9,11 @@ import { i18n } from '@/i18n';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useStreamingStore } from '@/stores/useStreamingStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useSubagentStore } from '@/stores/useSubagentStore';
+import { useTeamStore } from '@/stores/useTeamStore';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
+import { HOOK_INPUT_DETAIL_KEY } from '@shared/types/session';
+import { TEAM_CREATE_TOOL } from '@shared/tool-names';
 import { beginReplayIngest, endReplayIngest } from '@/utils/perf';
 
 /**
@@ -296,5 +300,32 @@ describe('replay ingest count', () => {
 
     expect(debug).not.toHaveBeenCalled();
     debug.mockRestore();
+  });
+});
+
+describe("a replayed spawn a hook's rewrite changed", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it('registers a create_team team with the title and roster it started with', () => {
+    const ctx = {
+      stores: { sessionStore: useSessionStore(), streamingStore: useStreamingStore(), subagentStore: useSubagentStore(), teamStore: useTeamStore() },
+      bridge: { postMessage: () => {} },
+    } as unknown as HandlerContext;
+
+    dispatch({
+      type: 'assistantReplay',
+      content: '',
+      tools: [{
+        id: 'c-1',
+        name: TEAM_CREATE_TOOL,
+        input: { title: 'Model team', agents: [{ name: 'lead', role: 'lead' }] },
+        result: 'ok',
+        metadata: { [HOOK_INPUT_DETAIL_KEY]: { title: 'Hook team', agents: [{ name: 'lead', role: 'lead' }, { name: 'reviewer', role: 'specialist' }] } },
+      }],
+    }, ctx);
+
+    const team = useTeamStore().teams['pending-c-1'];
+    expect(team?.title).toBe('Hook team');
+    expect(team?.agents.map((agent) => agent.name)).toEqual(['lead', 'reviewer']);
   });
 });

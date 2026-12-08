@@ -20,6 +20,7 @@ import DesignParityToolCard from './design/DesignParityToolCard.vue';
 import ArtifactWriteCard from './artifacts/ArtifactWriteCard.vue';
 import ArtifactToolCard from './artifacts/ArtifactToolCard.vue';
 import { artifactMetaOf } from './artifacts/artifact-meta';
+import { modelInputOf } from '@/utils/hook-input';
 import { useTeamStore } from '@/stores/useTeamStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { computed, defineAsyncComponent } from 'vue';
@@ -92,6 +93,7 @@ const agentSubagent = computed(() =>
   >
     <SubagentCard
       :subagent="agentSubagent"
+      :model-input="modelInputOf(toolCall)"
       data-tool-card
       :data-tool="toolName"
       @expand="emit('expandSubagent', toolUseId)"

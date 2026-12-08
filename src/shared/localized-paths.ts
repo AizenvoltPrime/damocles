@@ -79,6 +79,7 @@ export const WEBVIEW_LOCALIZED_TEXT: Readonly<Record<string, readonly string[]>>
   subagentMessagesUpdate: ['.messages[].error'],
   subscriptionUsage: ['.data.claude.error', '.data.claude.profileError', '.data.gpt.error', '.data.gpt.profileError'],
   teamAgentDataLoaded: ['.messages[].error'],
+  teamAgentToolMetadata: ['.metadata.refusal', '.metadata.widthChecks.skipped', '.metadata.damoclesControlFileBlock.reason'],
   themeInstallUpdated: ['.preview.warnings[]'],
   thinkingDroppedNotice: ['.reasons[].text'],
   toolMetadata: ['.metadata.refusal', '.metadata.widthChecks.skipped', '.metadata.damoclesControlFileBlock.reason'],

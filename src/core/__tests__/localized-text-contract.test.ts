@@ -248,6 +248,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'ExtensionToWebviewMessage[type="artifactCheck"].note.pages[].title': NAME,
   'ExtensionToWebviewMessage[type="artifactList"].list.rows[].title': NAME,
   'ExtensionToWebviewMessage[type="assistantReplay"].tools[].metadata.artifact.title': NAME,
+  'ExtensionToWebviewMessage[type="teamAgentToolMetadata"].metadata.artifact.title': NAME,
   'ExtensionToWebviewMessage[type="terminalAttachmentsUpdate"].attachments[][kind="artifact"].title': NAME,
   'ExtensionToWebviewMessage[type="toolMetadata"].metadata.artifact.title': NAME,
   'ExtensionToWebviewMessage[type="userMessage"].terminalAttachments[][kind="artifact"].title': NAME,

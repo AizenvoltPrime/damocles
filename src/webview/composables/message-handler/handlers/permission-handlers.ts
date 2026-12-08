@@ -2,7 +2,6 @@ import { toast } from "vue-sonner";
 import { i18n } from "@/i18n";
 import type { HandlerRegistry } from "../types";
 import { PLAN_VERSION_DETAIL_KEY, type ToolCall } from "@shared/types/session";
-import { TOOL_EDIT, TOOL_WRITE, TOOL_GENERATE_IMAGE } from "@shared/tool-names";
 import { showYoloRefusal } from "@/composables/useYoloRefusal";
 
 export function createPermissionHandlers(): Partial<HandlerRegistry> {
@@ -14,7 +13,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
       showYoloRefusal();
     },
     requestPermission: (msg, ctx) => {
-      const { streamingStore, sessionStore, subagentStore, permissionStore } = ctx.stores;
+      const { streamingStore, subagentStore, permissionStore } = ctx.stores;
       const { owner, parentToolUseId } = msg;
 
       const toolCall: ToolCall = {
@@ -24,10 +23,6 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
         status: "awaiting_approval",
         ...(msg.editLineNumber ? { metadata: { editLineNumber: msg.editLineNumber } } : {}),
       };
-
-      if (msg.toolName === TOOL_EDIT || msg.toolName === TOOL_WRITE || msg.toolName === TOOL_GENERATE_IMAGE) {
-        sessionStore.trackFileAccess(msg.toolName, msg.toolInput);
-      }
 
       // A team agent's card lives in the team view and takes no prompt status, so its prompt marks no card.
       switch (owner.kind) {

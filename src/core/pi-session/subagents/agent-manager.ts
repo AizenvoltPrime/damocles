@@ -874,6 +874,7 @@ export class AgentManager {
       ...(this.engine.forgeTools ? { forgeTools: this.engine.forgeTools } : {}),
       shellCancel: this.engine.shellCancelFor(record.id),
       postMessage: this.engine.postMessage,
+      showGateDetails: (toolUseId, metadata) => this.engine.postMessage({ type: 'toolMetadata', toolUseId, metadata }),
       // An agent with no write tool (Explore/Plan, or any read-only user agent) keeps that guarantee in
       // the shell too — otherwise its own description promises a read-only mode the runtime never had.
       readOnlyShell: toolset.readOnly,

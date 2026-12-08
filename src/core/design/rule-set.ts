@@ -32,9 +32,9 @@ export interface DesignGate {
 export interface DesignRuleSet {
   readonly id: DesignRuleSetId;
   /** The design chat's design tools, later slices' included; only the ones built are activated. */
-  readonly designTools: readonly string[];
+  readonly designTools: readonly DesignToolName[];
   /** The design tools a parent chat gets. */
-  readonly parentTools: readonly string[];
+  readonly parentTools: readonly DesignToolName[];
   readonly gate: DesignGate;
   /** The host has the sandboxed preview tab. */
   readonly preview: boolean;
@@ -42,12 +42,20 @@ export interface DesignRuleSet {
   readonly openInBrowserFromChat: boolean;
 }
 
-const SHARED_DESIGN_TOOLS = [TOOL_INVENTORY, TOOL_EXTRACT_TOKENS, TOOL_IMPORT_ASSET, TOOL_RECORD_DECISION, TOOL_DESIGN_CHECK, TOOL_FINISH_DESIGN, TOOL_LOAD_DESIGN_SKILL, TOOL_MAP_REFERENCE, TOOL_REMOVE_DESIGN_FILE] as const;
+/** Every design tool's name, parent tools included. */
+export type DesignToolName =
+  | typeof TOOL_INVENTORY | typeof TOOL_EXTRACT_TOKENS | typeof TOOL_IMPORT_ASSET | typeof TOOL_RECORD_DECISION | typeof TOOL_DESIGN_CHECK
+  | typeof TOOL_FINISH_DESIGN | typeof TOOL_LOAD_DESIGN_SKILL | typeof TOOL_MAP_REFERENCE | typeof TOOL_REMOVE_DESIGN_FILE | typeof TOOL_DESIGN_SCREENSHOT
+  | typeof TOOL_PREVIEW_JOURNEY | typeof TOOL_DECLARE_TWEAKS | typeof TOOL_OPEN_PREVIEW | typeof TOOL_START_DESIGN | typeof TOOL_DESIGN_PARITY;
+
+const SHARED_DESIGN_TOOLS: readonly DesignToolName[] = [TOOL_INVENTORY, TOOL_EXTRACT_TOKENS, TOOL_IMPORT_ASSET, TOOL_RECORD_DECISION, TOOL_DESIGN_CHECK, TOOL_FINISH_DESIGN, TOOL_LOAD_DESIGN_SKILL, TOOL_MAP_REFERENCE, TOOL_REMOVE_DESIGN_FILE];
+const FULL_DESIGN_TOOLS: readonly DesignToolName[] = [...SHARED_DESIGN_TOOLS, TOOL_DESIGN_SCREENSHOT, TOOL_PREVIEW_JOURNEY, TOOL_DECLARE_TWEAKS, TOOL_OPEN_PREVIEW];
+const FULL_PARENT_TOOLS: readonly DesignToolName[] = [TOOL_START_DESIGN, TOOL_DESIGN_PARITY];
 
 const FULL: DesignRuleSet = {
   id: 'full',
-  designTools: [...SHARED_DESIGN_TOOLS, TOOL_DESIGN_SCREENSHOT, TOOL_PREVIEW_JOURNEY, TOOL_DECLARE_TWEAKS, TOOL_OPEN_PREVIEW],
-  parentTools: [TOOL_START_DESIGN, TOOL_DESIGN_PARITY],
+  designTools: FULL_DESIGN_TOOLS,
+  parentTools: FULL_PARENT_TOOLS,
   gate: { staticCheck: true, widthChecks: true, journeys: true },
   preview: true,
   openInBrowserFromChat: false,
@@ -72,8 +80,19 @@ export function designRuleSetById(id: DesignRuleSetId): DesignRuleSet {
   return id === 'full' ? FULL : REDUCED;
 }
 
-/** Every design tool name of either rule set, parent tools included; they run by settings rule, and nested agents never get one. */
-export const DESIGN_PI_TOOL_NAMES: ReadonlySet<string> = new Set([...FULL.designTools, ...FULL.parentTools, ...REDUCED.designTools, ...REDUCED.parentTools]);
+// one key per DesignToolName, so the set and the type name the same tools
+const DESIGN_TOOLS: Readonly<Record<DesignToolName, true>> = {
+  [TOOL_INVENTORY]: true, [TOOL_EXTRACT_TOKENS]: true, [TOOL_IMPORT_ASSET]: true, [TOOL_RECORD_DECISION]: true, [TOOL_DESIGN_CHECK]: true,
+  [TOOL_FINISH_DESIGN]: true, [TOOL_LOAD_DESIGN_SKILL]: true, [TOOL_MAP_REFERENCE]: true, [TOOL_REMOVE_DESIGN_FILE]: true, [TOOL_DESIGN_SCREENSHOT]: true,
+  [TOOL_PREVIEW_JOURNEY]: true, [TOOL_DECLARE_TWEAKS]: true, [TOOL_OPEN_PREVIEW]: true, [TOOL_START_DESIGN]: true, [TOOL_DESIGN_PARITY]: true,
+};
+
+/** Every design tool name, parent tools included; they run by settings rule, and nested agents never get one. */
+export const DESIGN_PI_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(DESIGN_TOOLS));
+
+export function isDesignToolName(name: string): name is DesignToolName {
+  return DESIGN_PI_TOOL_NAMES.has(name);
+}
 
 /** The design tools that write nothing into the chat's checkpointed folder, so never wait for its baseline (PD-42). */
 export const DESIGN_TOOLS_WITHOUT_FOLDER_WRITES: ReadonlySet<string> = new Set([TOOL_START_DESIGN, TOOL_DESIGN_PARITY, TOOL_LOAD_DESIGN_SKILL, TOOL_DECLARE_TWEAKS, TOOL_OPEN_PREVIEW]);

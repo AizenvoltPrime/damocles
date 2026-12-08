@@ -58,6 +58,7 @@ import type { WorkspaceAgentRegistry } from '../subagents/workspace-agent-regist
 import { DRIVE_ANSWER_TTL_MS } from '../../local-links';
 import { LinkTargetWatchers, type WatchTarget } from '../../assets';
 import { recordTerminatedCall, takeTerminatedCalls } from '../terminated-calls';
+import { recordHookInput, withGateDetails } from '../gate-details';
 import { PiRuntime, renamedRuleNoticeMemory } from '../pi-runtime';
 import { installCopilotBillingDeps } from '../copilot-billing-deps';
 import { initPiLoader, type PiCodingAgentModule } from '../pi-loader';
@@ -1306,8 +1307,10 @@ describe('createSubagentSession store', () => {
     const folder = await runtime.folder(workspace);
     const session = await folder.createSubagentSession({ ...baseOpts(workspace), store: { kind: 'file', dir: path.join(workspace, 'subagents'), id: 'agent-1' } });
     recordTerminatedCall('agent-1', { toolCallId: 'c1', toolName: 'Bash', cause: 'user' });
+    recordHookInput('agent-1', 'c1', { file_path: '/ran' });
     folder.forgetSubagentSession(session);
     expect(takeTerminatedCalls('agent-1')).toEqual([]);
+    expect(withGateDetails('agent-1', 'c1', undefined)).toBeUndefined();
 
     const running = await folder.createSubagentSession({ ...baseOpts(workspace), store: { kind: 'file', dir: path.join(workspace, 'subagents'), id: 'agent-2' } });
     recordTerminatedCall(running.sessionId, { toolCallId: 'c2', toolName: 'Bash', cause: 'hook' });

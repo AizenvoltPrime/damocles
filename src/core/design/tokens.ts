@@ -3,8 +3,8 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ExtractTokensDetails } from '../../shared/types/design';
-import { AssetRefusedError, projectAsset, storeDesignAsset } from './assets';
-import type { ProjectFiles } from './citations';
+import { AssetRefusedError, AssetRefusedSentenceError, storeDesignAsset, type AssetBytes } from './assets';
+import { citeOf, type ProjectFiles } from './citations';
 import { cssUrls, scanCss, writeTextAtomic, type CssDeclaration } from '../page-folders';
 import { TOKENS_FILE } from './design-paths';
 import { updateInventory, type InventoryBreakpoints } from './inventory';
@@ -31,6 +31,15 @@ export interface ExtractTokensInput {
   /** Breakpoints the scan cannot read (Tailwind 3 `theme.screens`, SCSS maps), each cited. */
   readonly breakpoints?: readonly DeclaredValue[];
 }
+
+/** The project files `input` names: each CSS file and each cited file. The @font-face sources a CSS file names are not among them. */
+export function extractTokensFiles(input: ExtractTokensInput): string[] {
+  const cited = [...(input.declared ?? []), ...(input.breakpoints ?? [])].flatMap((declared) => citeOf(declared.cite, true)?.file ?? []);
+  return [...input.files, ...cited];
+}
+
+/** Reads @font-face source `source`, a project path, for the copy into assets/; throws `AssetRefusedSentenceError` or `AssetRefusedError` to skip it. */
+export type FontSourceReader = (source: string) => Promise<AssetBytes>;
 
 /** Thrown when ExtractTokens refuses its input; the message lists every problem. */
 export class TokensRefusedError extends Error {}
@@ -120,14 +129,21 @@ export async function readTokenValues(folder: string): Promise<Map<string, strin
   return new Map(scanCss(css).tokens.map((token) => [token.name, oneLine(token.value)]));
 }
 
+/** An @font-face source ExtractTokens did not copy: the CSS file, its url as written there, and why, one complete sentence. */
+export interface SkippedFont {
+  readonly file: string;
+  readonly url: string;
+  readonly reason: string;
+}
+
 /** What ExtractTokens did, and the @font-face sources it could not import, which the model is told about. */
 export interface ExtractTokensOutcome {
   readonly details: ExtractTokensDetails;
-  readonly skippedFonts: readonly string[];
+  readonly skippedFonts: readonly SkippedFont[];
 }
 
-/** Runs ExtractTokens for design folder `folder`. */
-export async function extractTokens(input: ExtractTokensInput, files: ProjectFiles, folder: string): Promise<ExtractTokensOutcome> {
+/** Runs ExtractTokens for design folder `folder`, reading the files `input` names through `files` and its fonts through `fontSource`. */
+export async function extractTokens(input: ExtractTokensInput, files: ProjectFiles, folder: string, fontSource: FontSourceReader): Promise<ExtractTokensOutcome> {
   const problems: string[] = [];
   if (input.files.length === 0 && (input.declared ?? []).length === 0 && (input.breakpoints ?? []).length === 0) {
     throw new TokensRefusedError('Name at least one CSS file to scan, or declare tokens or breakpoints with citations.');
@@ -190,23 +206,25 @@ export async function extractTokens(input: ExtractTokensInput, files: ProjectFil
   const breakpoints = breakpointsOf(input.files, tailwind, breakpointReset, breakpointOverrides, declaredBreakpoints);
 
   const fonts: string[] = [];
-  const skippedFonts: string[] = [];
+  const skippedFonts: SkippedFont[] = [];
   const faces: string[] = [];
   for (const face of fontFaces) {
     const rewritten = new Map<string, string>();
     for (const url of face.urls) {
       if (isRemote(url)) {
-        skippedFonts.push(`${face.file}: ${url} is not a project file`);
+        skippedFonts.push({ file: face.file, url, reason: 'It is not a project file.' });
         continue;
       }
       const source = path.posix.normalize(path.posix.join(path.posix.dirname(face.file.replace(/\\/g, '/')), withoutQuery(url)));
       try {
-        const imported = await storeDesignAsset(folder, await projectAsset(files, source));
+        const imported = await storeDesignAsset(folder, await fontSource(source));
         rewritten.set(url, imported.asset);
         if (!fonts.includes(imported.asset)) fonts.push(imported.asset);
       } catch (err) {
-        if (!(err instanceof AssetRefusedError)) throw err;
-        skippedFonts.push(`${face.file}: ${url}: ${err.message}`);
+        if (err instanceof AssetRefusedSentenceError) skippedFonts.push({ file: face.file, url, reason: err.message });
+        // an AssetRefusedError message is a clause without end punctuation, as ImportAsset and theme sources compose it
+        else if (err instanceof AssetRefusedError) skippedFonts.push({ file: face.file, url, reason: `${err.message}.` });
+        else throw err;
       }
     }
     const body = face.declarations

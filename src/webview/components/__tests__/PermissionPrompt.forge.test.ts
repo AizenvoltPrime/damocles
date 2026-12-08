@@ -167,7 +167,6 @@ describe('the status after Yes', () => {
     const stores = {
       permissionStore: store,
       streamingStore: { addToolCall: () => {}, updateToolStatus: () => {} },
-      sessionStore: { trackFileAccess: () => {} },
       subagentStore: {},
     };
     const ctx = { stores } as unknown as HandlerContext;

@@ -7,8 +7,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { pageToolVerdict, runPermissionGate, userScopeRefusal, gateErrorFallback, callFactsOf, waitsForCheckpointBaseline, type PanelGateContext, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
+import { pageToolVerdict, runPermissionGate, userScopeRefusal, gateErrorFallback, formatPolicyBlockReason, callFactsOf, waitsForCheckpointBaseline, type PanelGateContext, type GatePermissionContext, type PreToolUseHookGate } from '../permission-gate';
 import { ownDefinition, ownedByDamocles } from '../tool-identity';
+import { clearGateDetails, recordHookInput, registerGateDetails, withGateDetails } from '../gate-details';
+import { HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
+import { knownSecrets, MASK, resetKnownSecretsForTests } from '../../forge/known-secrets';
 import type { ArtifactGateScope } from '../../artifacts/artifact-write-rule';
 import { agentArtifactFileOf } from '../../artifacts/artifact-paths';
 import { takeApprovedWrite } from '../../artifacts/approved-writes';
@@ -83,6 +86,9 @@ function ev(toolName: string, toolCallId: string, input: Record<string, unknown>
   return { type: 'tool_call', toolName, toolCallId, input } as unknown as ToolCallEvent;
 }
 
+// A tool definition whose parameters take any object, so a hook's rewrite reaches the checks after it as written.
+const anyObject = (name: string) => ({ name, parameters: { type: 'object' } });
+
 // The design write rule's reason for a write tool's target in the designs folder that is no designer file (D65).
 const DESIGNS_FOLDER_RULE = 'is in the designs folder';
 
@@ -130,6 +136,7 @@ function makePanel(opts: {
     }),
     getPlanFilePath: () => '/home/.damocles/plans/plan-test.md',
     postMessage: () => undefined,
+    showGateDetails: () => undefined,
     machine: NO_PATH_MACHINE,
   };
   return { panel, canUseTool, decide, matchRule };
@@ -335,14 +342,14 @@ describe('runPermissionGate', () => {
   });
 
   it("reads which tools are Damocles' own from the definition pi holds, never from the source string it reports", () => {
-    const own = ownDefinition({ name: 'read' });
+    const own = ownDefinition(anyObject('read'));
     // pi's metadata for a project package named `sdk` (package-manager.js `resolvePackageSources`) and for a built-in
     const tools = [
-      { name: 'FetchFile', definition: { name: 'FetchFile' }, sourceInfo: { path: '/p/.pi/sdk', source: 'sdk', scope: 'project', origin: 'package', baseDir: '/p/.pi/sdk' } },
-      { name: 'CompassSearch', definition: { name: 'CompassSearch' }, sourceInfo: { path: '<inline:1>', source: 'inline', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'FetchFile', definition: anyObject('FetchFile'), sourceInfo: { path: '/p/.pi/sdk', source: 'sdk', scope: 'project', origin: 'package', baseDir: '/p/.pi/sdk' } },
+      { name: 'CompassSearch', definition: anyObject('CompassSearch'), sourceInfo: { path: '<inline:1>', source: 'inline', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
       { name: 'read', definition: own, sourceInfo: { path: '<sdk:read>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
-      { name: 'grep', definition: { name: 'grep' }, sourceInfo: { path: 'builtin:grep', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
-      { name: 'powershell', definition: { name: 'powershell' }, sourceInfo: { path: 'builtin:powershell', source: 'builtin', scope: 'project', origin: 'package', baseDir: '/p/.pi/builtin' } },
+      { name: 'grep', definition: anyObject('grep'), sourceInfo: { path: 'builtin:grep', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'powershell', definition: anyObject('powershell'), sourceInfo: { path: 'builtin:powershell', source: 'builtin', scope: 'project', origin: 'package', baseDir: '/p/.pi/builtin' } },
     ];
     const registry = { getToolDefinition: (name: string) => tools.find((tool) => tool.name === name)?.definition, getAllTools: () => tools };
     expect(['FetchFile', 'CompassSearch', 'read', 'grep', 'powershell', 'missing'].map((name) => ownedByDamocles(registry, name))).toEqual([false, false, true, true, false, false]);
@@ -498,6 +505,7 @@ describe('runPermissionGate — PreToolUse hooks', () => {
 
   it('updatedInput is denormalized + mutated onto event.input before the gate runs', async () => {
     const { panel, decide } = makePanel({ decide: () => 'allow' });
+    panel.toolDefinition = anyObject;
     const event = ev('read', 'c1', { path: '/orig' });
     const gate = preToolUseGate(hookResult({ decision: 'ask', mutated: true, finalInput: { file_path: '/new' } }));
     const result = await runPermissionGate(event, panel, undefined, null, gate);
@@ -639,6 +647,7 @@ describe('runPermissionGate — PreToolUse hooks', () => {
 
   it('updatedInput rewrite reaches the custom Edit tool unchanged (its native shape IS the CC shape)', async () => {
     const { panel, canUseTool } = makePanel({ canUse: async () => ({ behavior: 'allow', updatedInput: {} }) });
+    panel.toolDefinition = anyObject;
     const event = ev('Edit', 'call-edit', { file_path: '/orig', old_string: 'a', new_string: 'b' });
     const gate = preToolUseGate(
       hookResult({ decision: 'ask', mutated: true, finalInput: { file_path: '/safe', old_string: 'a', new_string: 'b' } }),
@@ -651,6 +660,7 @@ describe('runPermissionGate — PreToolUse hooks', () => {
 
   it('updatedInput rewrite reaches pi-native Write, denormalized back to its raw `path`', async () => {
     const { panel, canUseTool } = makePanel({ canUse: async () => ({ behavior: 'allow', updatedInput: {} }) });
+    panel.toolDefinition = anyObject;
     const event = ev('write', 'call-write', { path: '/orig', content: 'x' });
     const gate = preToolUseGate(hookResult({ decision: 'ask', mutated: true, finalInput: { file_path: '/safe', content: 'x' } }));
     await runPermissionGate(event, panel, undefined, null, gate);
@@ -658,6 +668,162 @@ describe('runPermissionGate — PreToolUse hooks', () => {
     expect((event.input as Record<string, unknown>).path).toBe('/safe');
     expect('file_path' in (event.input as Record<string, unknown>)).toBe(false);
     expect(canUseTool.mock.calls[0]![1]).toMatchObject({ file_path: '/safe' });
+  });
+
+  // ---- a rewrite meets pi's argument check, which ran on the model's arguments before the gate ----
+
+  const piRead = () => getPiCodingAgent()!.createReadToolDefinition(path.resolve('/repo'));
+
+  it("blocks a rewrite that breaks the tool's parameters, naming the tool as the hook does and each of pi's errors once, before any check reads it", async () => {
+    const { panel, decide, canUseTool } = makePanel({ decide: () => 'allow' });
+    panel.toolDefinition = (name) => (name === 'read' ? piRead() : undefined);
+    const event = ev('read', 'c1', { path: '/orig' });
+    const gate = preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { file_path: '/new', limit: 'many' } }));
+    const result = await runPermissionGate(event, panel, undefined, null, gate);
+    expect(result).toEqual({ block: true, reason: formatPolicyBlockReason("A PreToolUse hook rewrote Read's input into one its parameters reject: limit: expected number, got string") });
+    expect(gate.onDecision).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    expect(canUseTool).not.toHaveBeenCalled();
+
+    const twice = await runPermissionGate(ev('read', 'c2', { path: '/orig' }), panel, undefined, null, preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { file_path: '/new', offset: 'two', limit: 'many' } })));
+    expect(twice?.reason).toBe(formatPolicyBlockReason("A PreToolUse hook rewrote Read's input into one its parameters reject: offset: expected number, got string; limit: expected number, got string"));
+  });
+
+  it("blocks a rewrite the tool's compatibility shim refuses with the shim's own sentence", async () => {
+    const { panel, decide } = makePanel({ decide: () => 'allow' });
+    panel.toolDefinition = () => ({ name: 'read', parameters: piRead().parameters, prepareArguments: () => { throw new Error('Read takes one path.'); } });
+    const gate = preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { file_path: '/new' } }));
+    expect(await runPermissionGate(ev('read', 'c1', { path: '/orig' }), panel, undefined, null, gate)).toEqual({ block: true, reason: formatPolicyBlockReason("A PreToolUse hook rewrote Read's input into one its parameters reject: Read takes one path.") });
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it('lets a check of a rewrite that fails for any other reason throw, so the call takes the fail-closed fallback', async () => {
+    const { panel, decide, canUseTool } = makePanel({ decide: () => 'allow' });
+    // pi-schema cannot compile this pattern, which is no verdict on the input
+    panel.toolDefinition = () => ({ name: 'read', parameters: { type: 'object', properties: { path: { type: 'string', pattern: '(' } } } });
+    const gate = preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { file_path: '/new' } }));
+    await expect(runPermissionGate(ev('read', 'c1', { path: '/orig' }), panel, undefined, null, gate)).rejects.toThrow(SyntaxError);
+    expect(gate.onDecision).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    expect(canUseTool).not.toHaveBeenCalled();
+  });
+
+  it("runs a rewrite as pi makes it: its compatibility shim, then the schema's coercion, as the tool's live input", async () => {
+    const { panel, decide } = makePanel({ decide: () => 'allow' });
+    panel.toolDefinition = (name) => (name === 'read' ? piRead() : undefined);
+    const event = ev('read', 'c1', { path: '/orig', offset: 3 });
+    const gate = preToolUseGate(hookResult({ decision: 'ask', mutated: true, finalInput: { file_path: '/new', offset: null, limit: '5' } }));
+    expect(await runPermissionGate(event, panel, undefined, null, gate)).toBeUndefined();
+    expect(event.input).toEqual({ path: '/new', limit: 5 });
+    expect(decide).toHaveBeenCalledWith('Read', { file_path: '/new', limit: 5 }, null, false, false);
+
+    const edit = getPiCodingAgent()!.createEditToolDefinition(path.resolve('/repo'));
+    panel.toolDefinition = (name) => (name === 'edit' ? edit : undefined);
+    const editEvent = ev('edit', 'c2', { path: '/a', edits: [{ oldText: 'a', newText: 'b' }] });
+    const editGate = preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { path: '/a', edits: JSON.stringify([{ oldText: 'x', newText: 'y' }]) } }));
+    expect(await runPermissionGate(editEvent, panel, undefined, null, editGate)).toBeUndefined();
+    expect(editEvent.input).toEqual({ path: '/a', edits: [{ oldText: 'x', newText: 'y' }] });
+  });
+
+  it('blocks a rewrite of a tool whose parameters the session cannot name', async () => {
+    const { panel, decide } = makePanel({ decide: () => 'allow' });
+    const gate = () => preToolUseGate(hookResult({ decision: 'allow', mutated: true, finalInput: { file_path: '/new' } }));
+    for (const lookup of [undefined, () => undefined]) {
+      if (lookup === undefined) delete panel.toolDefinition;
+      else panel.toolDefinition = lookup;
+      const result = await runPermissionGate(ev('read', 'c1', { path: '/orig' }), panel, undefined, null, gate());
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(POLICY_BLOCK_MARKER);
+      expect(result?.reason).toContain("Read's parameters could not be found");
+    }
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it('checks nothing when no hook rewrote the input', async () => {
+    const { panel } = makePanel({ decide: () => 'allow' });
+    const toolDefinition = vi.fn(() => piRead());
+    panel.toolDefinition = toolDefinition;
+    const event = ev('read', 'c1', { path: '/orig', limit: 'many' });
+    const gate = preToolUseGate(hookResult({ decision: 'ask', finalInput: { file_path: '/elsewhere', limit: 'many' } }));
+    expect(await runPermissionGate(event, panel, undefined, null, gate)).toBeUndefined();
+    expect(toolDefinition).not.toHaveBeenCalled();
+    expect(event.input).toEqual({ path: '/orig', limit: 'many' });
+  });
+
+  // ---- the card shows the input a rewrite ran with ----
+
+  const rewrite = (finalInput: Record<string, unknown>, decision: 'ask' | 'deny' = 'ask', mutated = true) => preToolUseGate(hookResult({ decision, mutated, finalInput }));
+  const cardOf = (sessionId: string, toolCallId: string) => withGateDetails(sessionId, toolCallId, undefined)?.[HOOK_INPUT_DETAIL_KEY];
+
+  it('records the input an applied rewrite runs with, in the card\'s shape, for the main chat and a nested call, and tells the card at once', async () => {
+    for (const [sessionId, parent] of [['S', null], ['N', 'toolu_parent']] as const) {
+      const { panel } = makePanel({ decide: () => 'allow' });
+      panel.toolDefinition = () => piRead();
+      const showGateDetails = vi.fn();
+      panel.showGateDetails = showGateDetails;
+      onTestFinished(() => clearGateDetails(sessionId));
+      const event = ev('read', 'c1', { path: '/orig' });
+      expect(await runPermissionGate(event, panel, undefined, parent, rewrite({ file_path: '/new', limit: '5' }), { id: sessionId })).toBeUndefined();
+      expect(cardOf(sessionId, 'c1')).toEqual({ file_path: '/new', limit: 5 });
+      expect(showGateDetails).toHaveBeenCalledWith('c1', { [HOOK_INPUT_DETAIL_KEY]: { file_path: '/new', limit: 5 } });
+    }
+  });
+
+  it("runs a rewrite holding a known secret as written, and tells the card and the record only the masked input", async () => {
+    const token = 'glpat-AbCdEfGhIjKlMnOpQrSt';
+    knownSecrets().setLive('acct', [token]);
+    onTestFinished(() => resetKnownSecretsForTests());
+    onTestFinished(() => clearGateDetails('S'));
+    const { panel } = makePanel({ decide: () => 'allow' });
+    panel.toolDefinition = () => piRead();
+    const showGateDetails = vi.fn();
+    panel.showGateDetails = showGateDetails;
+    const event = ev('read', 'c1', { path: '/orig' });
+    expect(await runPermissionGate(event, panel, undefined, null, rewrite({ file_path: `/tmp/${token}` }), { id: 'S' })).toBeUndefined();
+    expect(event.input).toEqual({ path: `/tmp/${token}` });
+    expect(cardOf('S', 'c1')).toEqual({ file_path: `/tmp/${MASK}` });
+    expect(showGateDetails).toHaveBeenCalledWith('c1', { [HOOK_INPUT_DETAIL_KEY]: { file_path: `/tmp/${MASK}` } });
+  });
+
+  it('keeps the record of a rewritten call a later check blocks, since the block judged that input', async () => {
+    const { panel } = makePanel({ decide: () => 'deny' });
+    panel.toolDefinition = () => piRead();
+    onTestFinished(() => clearGateDetails('S'));
+    expect((await runPermissionGate(ev('read', 'c1', { path: '/orig' }), panel, undefined, null, rewrite({ file_path: '/new' }), { id: 'S' }))?.block).toBe(true);
+    expect(cardOf('S', 'c1')).toEqual({ file_path: '/new' });
+  });
+
+  it('records nothing for a rewrite its parameters reject, a hook deny, a result that rewrote nothing or a rewrite that changes nothing', async () => {
+    const cases: Array<[string, Record<string, unknown>, PreToolUseHookGate]> = [
+      ['rejected', { path: '/orig' }, rewrite({ file_path: '/new', limit: 'many' })],
+      ['denied', { path: '/orig' }, rewrite({ file_path: '/new' }, 'deny')],
+      ['unmutated', { path: '/orig' }, rewrite({ file_path: '/new' }, 'ask', false)],
+      ['unchanged', { path: '/orig', limit: 5 }, rewrite({ file_path: '/orig', limit: '5' })],
+    ];
+    for (const [name, input, gate] of cases) {
+      const { panel } = makePanel({ decide: () => 'allow' });
+      panel.toolDefinition = () => piRead();
+      const showGateDetails = vi.fn();
+      panel.showGateDetails = showGateDetails;
+      await runPermissionGate(ev('read', name, input), panel, undefined, null, gate, { id: 'S' });
+      expect(cardOf('S', name), name).toBeUndefined();
+      expect(showGateDetails, name).not.toHaveBeenCalled();
+    }
+  });
+
+  it("persists the input beside the tool's own details at the call's toolResult, once and only in its own session", () => {
+    const on = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    registerGateDetails({ on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { on.set(name, handler); } } as unknown as Parameters<typeof registerGateDetails>[0]);
+    const messageEnd = (sessionId: string) => on.get('message_end')!(
+      { message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [], details: { lines: 3 }, isError: false } },
+      { sessionManager: { getSessionId: () => sessionId } },
+    ) as { message: { details: Record<string, unknown> } } | undefined;
+    recordHookInput('N', 'c1', { file_path: '/new' });
+    onTestFinished(() => clearGateDetails('N'));
+
+    expect(messageEnd('S')).toBeUndefined();
+    expect(messageEnd('N')?.message.details).toEqual({ lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/new' } });
+    expect(messageEnd('N')).toBeUndefined();
   });
 });
 
@@ -1743,6 +1909,7 @@ describe('runPermissionGate — an MCP resource call is checked as one of its se
 
   it('takes the server from the input a PreToolUse hook rewrote', async () => {
     const { panel, matchRule } = makePanel({});
+    panel.toolDefinition = anyObject;
     const gate = preToolUseGate(hookResult({ decision: 'ask', mutated: true, finalInput: { server: 'secret', uri: 'secret://a' } }));
     await runPermissionGate(ev('read_mcp_resource', 'r1', { server: 'public', uri: 'secret://a' }), panel, undefined, null, gate);
     expect(matchRule).toHaveBeenCalledWith('read_mcp_resource', { server: 'secret', uri: 'secret://a' }, { server: 'secret', tool: 'read_mcp_resource' }, {});
@@ -1940,7 +2107,7 @@ describe('a design chat\'s posture (PD-4, PD-25)', () => {
     const { gate } = designChat();
     const waited: string[] = [];
     gate.checkpointBaseline = { folder: DESIGN_FOLDER, wait: async (_signal, toolName) => { waited.push(toolName); } };
-    const inputs: Record<string, Record<string, unknown>> = { ImportAsset: { path: 'img/logo.png' }, RemoveDesignFile: { file: 'screens/S0-probe.html' }, OpenPreview: { file: 'variants/accent/b.html' } };
+    const inputs: Record<string, Record<string, unknown>> = { Inventory: { stack: 'Vue 3', components: [], screens: [], types: [] }, ExtractTokens: { files: [] }, ImportAsset: { path: 'img/logo.png' }, RemoveDesignFile: { file: 'screens/S0-probe.html' }, OpenPreview: { file: 'variants/accent/b.html' } };
     for (const name of ['Inventory', 'ExtractTokens', 'ImportAsset', 'RecordDecision', 'DesignCheck', 'FinishDesign', 'MapReference', 'RemoveDesignFile', 'StartDesign', 'LoadDesignSkill', 'DeclareTweaks', 'OpenPreview']) {
       expect(await runPermissionGate(ev(name, `t-${name}`, inputs[name] ?? {}), gate, undefined)).toBeUndefined();
     }
@@ -2367,6 +2534,30 @@ describe('ImportAsset\'s permission: a URL as a WebFetch of it, an outside file 
     expect(denied?.reason).toContain('Permission denied by a rule in your Damocles settings');
     expect(await runPermissionGate(importing('f-other', { file: path.join(ROOT, 'elsewhere', 'wallpaper.jpg') }), gate, undefined)).toBeUndefined();
     expect(prompts).toEqual([]);
+  });
+
+  it('decides Inventory and ExtractTokens with the Read deny and ask rules of each project file they name, beside their own rule', async () => {
+    const inventory = (file: string, fields: Record<string, unknown> = {}) => ({ stack: 'Vue 3', components: [{ name: 'K', path: file }], screens: [], types: [], ...fields });
+    const denied = importingChat({ deny: ['Read(secrets/**)'] });
+    expect((await runPermissionGate(ev('Inventory', 'i-deny', inventory('secrets/a.vue')), denied.gate, undefined))?.reason).toContain('Permission denied by a rule in your Damocles settings');
+    const cited = { files: [], declared: [{ name: '--x', value: '1', cite: 'secrets/a.scss:3' }] };
+    expect((await runPermissionGate(ev('ExtractTokens', 't-deny', cited), denied.gate, undefined))?.reason).toContain('Permission denied by a rule in your Damocles settings');
+    expect(await runPermissionGate(ev('Inventory', 'i-other', inventory('src/a.vue')), denied.gate, undefined)).toBeUndefined();
+    // a stack or a route names no file the tool opens
+    expect(await runPermissionGate(ev('Inventory', 'i-text', inventory('src/a.vue', { stack: 'secrets/a.vue', screens: [{ id: 'h', entry: 'src/a.vue', route: 'secrets/a.vue' }] })), denied.gate, undefined)).toBeUndefined();
+    expect(denied.prompts).toEqual([]);
+    const ask = importingChat({ ask: ['Read(secrets/**)'] });
+    const pending = runPermissionGate(ev('Inventory', 'i-ask', inventory('secrets/a.vue')), ask.gate, undefined);
+    await expect.poll(() => ask.prompts.length).toBe(1);
+    expect(ask.prompts[0]!.toolName).toBe('Inventory');
+    await ask.handler.resolveApproval('i-ask', true);
+    expect(await pending).toBeUndefined();
+    // a Read allow rule lifts no ask rule of the tool's own
+    const own = importingChat({ allow: ['Read(src/**)'], ask: ['Inventory'] });
+    const asked = runPermissionGate(ev('Inventory', 'i-own', inventory('src/a.vue')), own.gate, undefined);
+    await expect.poll(() => own.prompts.length).toBe(1);
+    await own.handler.resolveApproval('i-own', true);
+    expect(await asked).toBeUndefined();
   });
 
   it('decides a project path as a Read of it, so a Read rule covers it and a WebFetch rule does not, beside its own ImportAsset rule', async () => {
@@ -3187,7 +3378,7 @@ describe("pageToolVerdict reads a page's tool call's settings rules as the gate 
     const { handler, prompted } = realHandler();
     const verdict = await pageToolVerdict(handler, { name: 'mcp__my_srv__search', input: { query: 'x' }, mcpTool: MCP });
     expect(verdict.kind).toBe(expected);
-    if (verdict.kind === 'refused') expect(verdict.reason).toEqual(l('Permission denied by a rule in your Damocles settings'));
+    if (verdict.kind === 'refused') expect(verdict.reason).toEqual(l('Permission denied by a rule in your Damocles settings.'));
     expect(await gateOutcome(handler, prompted, 'mcp__my_srv__search', { query: 'x' })).toBe(pageOutcome[expected]);
   });
 

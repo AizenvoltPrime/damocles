@@ -23,6 +23,8 @@ import { DAMOCLES_DESIGN_BRIEF, DAMOCLES_DESIGN_DECISION, DAMOCLES_DESIGN_ENTRY,
 import { sessionLeaseBlocker, writeUnderSessionLease } from '../pi-session/session-store/session-lease';
 import { getPiCodingAgent } from '../pi-session/pi-loader';
 import { PiRuntime, type LiveSessionMutator } from '../pi-session/pi-runtime';
+import { withGateDetails } from '../pi-session/gate-details';
+import { ranInputOf } from '../pi-session/ran-input';
 import { resolveToCwd } from '../pi-session/tools/search-tools';
 import {
   activeConflicts,
@@ -144,7 +146,7 @@ export interface SessionDesignDeps {
 
 // a Write or Edit of the design folder reaches the open previews once the edits pause this long
 const DESIGN_CHANGED_DEBOUNCE_MS = 150;
-// pi's `write` (Damocles' replacement under pi's name) takes `path`, Damocles' `Edit` takes `file_path`.
+// pi's `write` (Damocles' replacement under pi's name) and Damocles' `Edit`, whose input in the card's shape names the file in `file_path`.
 const FOLDER_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', TOOL_EDIT]);
 // a result of one of these changes the preview's tweaks (a declaration, or a decision that locks a control)
 const TWEAK_RESULT_TOOLS: ReadonlySet<string> = new Set([TOOL_DECLARE_TWEAKS, TOOL_RECORD_DECISION, TOOL_ASK_USER_QUESTION]);
@@ -370,16 +372,15 @@ export class SessionDesign implements Disposable {
 
   /** Posts `designResult` and `designBrief` as their entries commit, by whichever path pi appends them. */
   track(session: AgentSession): () => void {
-    // the path each running Write or Edit named, by tool call
-    const writing = new Map<string, unknown>();
+    // the model's arguments of each running Write or Edit, by tool call
+    const writing = new Map<string, Record<string, unknown>>();
     const unsubscribe = session.subscribe((event) => {
-      if (event.type === 'tool_execution_start' && FOLDER_WRITE_TOOLS.has(event.toolName)) {
-        const args = event.args as { file_path?: unknown; path?: unknown } | undefined;
-        writing.set(event.toolCallId, args?.file_path ?? args?.path);
-      }
+      if (event.type === 'tool_execution_start' && FOLDER_WRITE_TOOLS.has(event.toolName)) writing.set(event.toolCallId, event.args as Record<string, unknown>);
       if (event.type === 'tool_execution_end' && writing.has(event.toolCallId)) {
-        const written = writing.get(event.toolCallId);
+        const args = writing.get(event.toolCallId);
         writing.delete(event.toolCallId);
+        // The gate's record is read before message_end persists it; the tool's own details are never read.
+        const written = ranInputOf(event.toolName, args, withGateDetails(session.sessionId, event.toolCallId, undefined))?.['file_path'];
         if (!event.isError && typeof written === 'string') this.folderFileWritten(written);
       }
       if (event.type === 'message_end' && event.message.role === 'toolResult' && TWEAK_RESULT_TOOLS.has(event.message.toolName)) queueMicrotask(() => this.tweaksChanged());

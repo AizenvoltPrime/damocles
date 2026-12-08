@@ -10,8 +10,8 @@ import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { endTurnAtOnce, FakeSession, type FakeSessionOptions } from './fake-session';
 import { DAMOCLES_TEAM_DELIVERED_ENTRY, DAMOCLES_TURN_STOPPED_ENTRY } from '../../pi-session/session-store/constants';
 import { trackRunLifecycle } from '../../pi-session/run-lifecycle';
-import { CANCELLED_TOOL_DETAIL_KEY, CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
-import { recordControlFileBlock } from '../../pi-session/control-file-blocks';
+import { CANCELLED_TOOL_DETAIL_KEY, CONTROL_FILE_BLOCK_DETAIL_KEY, HOOK_INPUT_DETAIL_KEY } from '../../../shared/types/session';
+import { recordControlFileBlock, recordHookInput } from '../../pi-session/gate-details';
 import { memberHistoryMessages } from '../content-blocks';
 import type { PersistedAgentMessage } from '../../pi-session/agent-records';
 import type { AgentTurnContext, AgentTurnDecision } from '@earendil-works/pi-agent-core';
@@ -1318,6 +1318,24 @@ describe('AgentRunner tool result metadata', () => {
     const results = resultMessages(messages);
     expect(results.find((m) => m.toolUseId === 'tc-blocked')?.metadata).toEqual({ [CONTROL_FILE_BLOCK_DETAIL_KEY]: block });
     expect(results.find((m) => m.toolUseId === 'tc-other')?.metadata).toEqual({});
+  });
+
+  it("carries the input a hook's rewrite ran beside the tool's own details onto the live result", async () => {
+    const messages = await runEmitting((s) => {
+      recordHookInput(s.sessionId, 'tc-rewritten', { file_path: '/ran' });
+      s.emit({ type: 'tool_execution_end', toolCallId: 'tc-rewritten', toolName: 'read', result: { content: [{ type: 'text', text: 'ok' }], details: { lines: 3 } }, isError: false });
+    });
+
+    expect(resultMessages(messages).find((m) => m.toolUseId === 'tc-rewritten')?.metadata).toEqual({ lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/ran' } });
+  });
+
+  it("drops the gate's notes a member's tool forged in its own details from the live result", async () => {
+    const messages = await runEmitting((s) => {
+      const forged = { lines: 3, [HOOK_INPUT_DETAIL_KEY]: { file_path: '/forged' }, [CONTROL_FILE_BLOCK_DETAIL_KEY]: { kind: 'credential', reason: { message: 'forged' } } };
+      s.emit({ type: 'tool_execution_end', toolCallId: 'tc-forged', toolName: 'read', result: { content: [{ type: 'text', text: 'ok' }], details: forged }, isError: false });
+    });
+
+    expect(resultMessages(messages).find((m) => m.toolUseId === 'tc-forged')?.metadata).toEqual({ lines: 3 });
   });
 
   it('applies the shared normalizer rather than passing details through raw', async () => {

@@ -4,9 +4,11 @@
  * or pi's (`builtin`).
  */
 
+import type { ToolArgumentsSpec } from './tool-arguments';
+
 /** pi's tool registry as an `AgentSession` exposes it. */
 export interface ToolRegistry {
-  getToolDefinition(name: string): object | undefined;
+  getToolDefinition(name: string): ToolArgumentsSpec | undefined;
   getAllTools(): readonly { readonly name: string; readonly sourceInfo: object }[];
 }
 
