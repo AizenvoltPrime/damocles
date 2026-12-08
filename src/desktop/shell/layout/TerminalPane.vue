@@ -148,7 +148,7 @@ async function openNewMenu(): Promise<void> {
         </h2>
         <div class="relative flex min-w-0 flex-1 items-stretch">
           <Transition
-            name="t-swap"
+            name="t-swap-box"
             mode="out-in"
           >
             <!-- The one terminal's tab, in the editor tab's look; no shadcn part draws a tab with a hover kill button. -->

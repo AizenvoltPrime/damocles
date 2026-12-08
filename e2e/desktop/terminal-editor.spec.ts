@@ -106,7 +106,7 @@ test('an editor terminal dropped on the panel\'s header strip, beside the one te
   await expect(editorTab(shell, b)).toBeVisible();
   await expect(terminalPane(shell).getByTestId('terminal-tab')).toHaveAttribute('data-terminal-id', a);
 
-  await htmlDrag(app, shell, await center(editorTab(shell, b), 0.3), async (drag) => {
+  await htmlDrag(app, shell, { element: editorTab(shell, b), x: 30 }, async (drag) => {
     await drag.over(await center(header, 0.7));
     await expect(header).toHaveAttribute('data-drop', 'true');
     await drag.drop(await center(header, 0.7));
@@ -118,7 +118,7 @@ test('an editor terminal dropped on the panel\'s header strip, beside the one te
   await expect(shell.getByTestId('terminal-move-announcement')).toHaveText(/ moved to position 2 of 2$/);
 
   // A row dropped on the strip leaves for the end.
-  await htmlDrag(app, shell, await center(rowOf(shell, a), 0.3), async (drag) => {
+  await htmlDrag(app, shell, { element: rowOf(shell, a), x: 30 }, async (drag) => {
     await drag.over(await center(header, 0.7));
     await expect(header).toHaveAttribute('data-drop', 'true');
     await drag.drop(await center(header, 0.7));
@@ -131,8 +131,7 @@ test('a row dragged onto the editor tab strip moves into the editor, and its edi
   const [a, b] = ids as [string, string];
   const strip = shell.getByTestId('editor-tabs');
 
-  const row = await center(rowOf(shell, b), 0.3);
-  await htmlDrag(app, shell, row, async (drag) => {
+  await htmlDrag(app, shell, { element: rowOf(shell, b), x: 30 }, async (drag) => {
     await drag.over(await center(strip, 0.6));
     // The ghost tab at the strip's end shows where the terminal lands.
     await expect(shell.getByTestId('editor-tab-drop')).toHaveAttribute('data-terminal-id', b);
@@ -144,7 +143,7 @@ test('a row dragged onto the editor tab strip moves into the editor, and its edi
   await expect(editorView(shell, b)).toBeVisible();
   expect(await groups(shell)).toEqual([[a]]);
 
-  await htmlDrag(app, shell, await center(editorTab(shell, b), 0.3), async (drag) => {
+  await htmlDrag(app, shell, { element: editorTab(shell, b), x: 30 }, async (drag) => {
     await drag.over(await center(paneBox(shell, a), 0.75));
     await expect(paneBox(shell, a).getByTestId('terminal-drop-overlay')).toHaveAttribute('data-side', 'after');
     await drag.drop(await center(paneBox(shell, a), 0.75));

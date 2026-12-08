@@ -220,9 +220,8 @@ async function dragSection(app: ElectronApplication, shell: Page, from: string, 
   // The sidebar slides and its sections grow in at launch: measure once they rest, or the press misses the header.
   await expect(shell.locator(`section[data-section="${to}"]`)).toBeVisible();
   await settled(shell);
-  const header = (await shell.locator(`section[data-section="${from}"] [data-testid="sidebar-section-header"]`).boundingBox())!;
   const target = (await shell.locator(`section[data-section="${to}"]`).boundingBox())!;
-  await dragAndDrop(app, shell, { x: header.x + 30, y: header.y + header.height / 2 }, { x: target.x + 40, y: target.y + y });
+  await dragAndDrop(app, shell, { element: shell.locator(`section[data-section="${from}"] [data-testid="sidebar-section-header"]`), x: 30 }, { x: target.x + 40, y: target.y + y });
 }
 test('a sidebar section dragged by its header lands on the half it is dropped on, keeps its place after a restart, and its header menu moves and resets it', async ({ foreground: _foreground, launch }) => {
   const header = (shell: Page, name: string) => shell.locator(`section[data-section="${name}"] [data-testid="sidebar-section-header"]`);

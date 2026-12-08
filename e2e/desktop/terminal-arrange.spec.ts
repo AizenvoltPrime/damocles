@@ -7,6 +7,7 @@ import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { shellPage } from './support/shell';
 import { openTerminal, terminalRows, useTestProfile } from './support/terminal';
+import { settledBox } from './support/ui';
 
 type Launch = () => Promise<{ app: ElectronApplication; close: () => Promise<void> }>;
 
@@ -50,8 +51,7 @@ async function panePoint(shell: Page, id: string, half: 'left' | 'right'): Promi
 
 /** Drags `id`'s row; `run` moves and drops it. */
 async function dragRow(app: ElectronApplication, shell: Page, id: string, run: Parameters<typeof htmlDrag>[3]): Promise<void> {
-  const box = await settledRowBox(shell, id);
-  await htmlDrag(app, shell, { x: box.x + 30, y: box.y + box.height / 2 }, run);
+  await htmlDrag(app, shell, { element: rowOf(shell, id), x: 30 }, run);
 }
 
 test('dragging a row reorders the list, a split group moves as one block, and its own rows reorder its panes', async ({ foreground: _foreground, home, launch }) => {
@@ -99,8 +99,8 @@ test('the single tab removed mid-drag, when a second terminal starts, leaves no 
   const { app, shell, ids } = await launchTerminals(home, launch, 1);
   const [a] = ids as [string];
   const tab = shell.getByTestId('terminal-tab');
-  const box = (await tab.boundingBox())!;
-  await htmlDrag(app, shell, { x: box.x + 20, y: box.y + box.height / 2 }, async (drag) => {
+  const box = await settledBox(tab);
+  await htmlDrag(app, shell, { element: tab, x: 20 }, async (drag) => {
     await drag.over({ x: box.x + 200, y: box.y + 200 });
     await shell.evaluate(() => window.damoclesShell!.terminal.create({ profileId: null, target: { current: true } }));
     await expect(terminalRows(shell)).toHaveCount(2);

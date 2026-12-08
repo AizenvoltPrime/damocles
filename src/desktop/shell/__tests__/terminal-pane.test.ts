@@ -112,6 +112,17 @@ describe('terminal pane header', () => {
     expect(wrapper.get('[data-testid="terminal-new"]').attributes('title')).toContain('Shift+click starts one in your home folder.');
   });
 
+  // t-swap's inline-block would drop the tab's stretch to the header's height while it enters, so it would grow under the pointer.
+  it('swaps the tab and the summary as boxes', () => {
+    const store = fakeStore({ ...TERMINAL_STATE, terminals: [info('term-1', 'PowerShell')], groups: [{ id: 'group-1', paneIds: ['term-1'], activePaneId: 'term-1', sizes: [1] }], activeId: 'term-1' });
+    wrapper = mount(TerminalPane, {
+      props: { api: fakeShellApi(), state: STATE, maximized: false, hideShortcut: 'Ctrl+`' },
+      global: { plugins: [shellI18n], provide: { [TERMINAL_STORE as symbol]: store }, stubs: { transition: true, TerminalPanel: true, PaneGrip: true } },
+    });
+    const swap = wrapper.findAllComponents({ name: 'Transition' }).find((transition) => transition.find('[data-testid="terminal-tab"]').exists());
+    expect(swap?.props('name')).toBe('t-swap-box');
+  });
+
   it('heads the panel\'s terminals only: one in the panel beside one in the editor shows as the single tab', () => {
     const store = fakeStore({ ...TERMINAL_STATE, terminals: [info('term-1', 'PowerShell'), { ...info('term-2', 'logs'), placement: 'editor' }], groups: [{ id: 'group-1', paneIds: ['term-1'], activePaneId: 'term-1', sizes: [1] }], activeId: 'term-1' });
     wrapper = mount(TerminalPane, {
