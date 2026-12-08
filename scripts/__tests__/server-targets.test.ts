@@ -14,7 +14,7 @@ const ROOT = join(__dirname, '..', '..');
 const targets: Record<string, ServerTarget> = SERVER_TARGETS;
 const releases = NODE_RELEASES as Record<string, { modules: string; napi: string; alpineImage: string; archives: Record<string, { url: string; sha256: string }> }>;
 const workflow = parse(readFileSync(join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8')) as { jobs: Record<string, Job> };
-const PINNED: ElectronVersions = { node: '24.22.3', modules: '150', napi: '10', electron: '45.4.1' };
+const PINNED: ElectronVersions = { node: '24.23.0', modules: '150', napi: '10', electron: '45.6.1' };
 
 describe('the server Node is derived from Electron', () => {
   it('reads the versions of the executable it runs as Node', () => {
@@ -36,7 +36,7 @@ describe('the server Node is derived from Electron', () => {
 
   it('accepts the pinned release and fails an Electron whose Node has no pinned archives', () => {
     expect(nodeReleaseProblem(PINNED)).toBeUndefined();
-    expect(nodeReleaseProblem({ ...PINNED, node: '24.23.0', electron: '45.1.0' })).toMatch(/Electron 45\.1\.0 embeds Node 24\.23\.0, which has no pinned archives/);
+    expect(nodeReleaseProblem({ ...PINNED, node: '24.24.0', electron: '45.1.0' })).toMatch(/Electron 45\.1\.0 embeds Node 24\.24\.0, which has no pinned archives/);
   });
 
   it('fails when Electron reports another ABI than the pinned release', () => {
@@ -45,9 +45,9 @@ describe('the server Node is derived from Electron', () => {
   });
 
   it('fails when a pinned release lacks a target archive', () => {
-    const { 'win32-arm64': _dropped, ...archives } = releases['24.22.3']!.archives;
-    expect(nodeReleaseProblem(PINNED, { '24.22.3': { ...releases['24.22.3']!, archives } })).toMatch(/no archive for win32-arm64/);
-    expect(() => nodeArchive('win32-x64', '24.23.0')).toThrow(/No Node 24\.23\.0 archive is pinned/);
+    const { 'win32-arm64': _dropped, ...archives } = releases['24.23.0']!.archives;
+    expect(nodeReleaseProblem(PINNED, { '24.23.0': { ...releases['24.23.0']!, archives } })).toMatch(/no archive for win32-arm64/);
+    expect(() => nodeArchive('win32-x64', '24.24.0')).toThrow(/No Node 24\.24\.0 archive is pinned/);
   });
 
   it('pins each archive by SHA-256 from nodejs.org, or unofficial-builds for musl', () => {
@@ -94,8 +94,8 @@ describe('SERVER_TARGETS mirrors the release workflow', () => {
   it('pins every Alpine image by digest', () => {
     for (const [version, release] of Object.entries(releases)) expect(release.alpineImage).toMatch(new RegExp(`^node:${version.replaceAll('.', '\\.')}-alpine[\\d.]*@sha256:[0-9a-f]{64}$`));
     expect(ALPINE_TARGET_IMAGE).toMatch(/^alpine:[\d.]+@sha256:[0-9a-f]{64}$/);
-    const { alpineImage: _dropped, ...unpinned } = releases['24.22.3']!;
-    expect(nodeReleaseProblem(PINNED, { '24.22.3': unpinned })).toMatch(/pins no alpineImage/);
+    const { alpineImage: _dropped, ...unpinned } = releases['24.23.0']!;
+    expect(nodeReleaseProblem(PINNED, { '24.23.0': unpinned })).toMatch(/pins no alpineImage/);
   });
 
   it('self-tests every leg: on its runner, or for Alpine in the clean image with only the documented prerequisites', () => {
