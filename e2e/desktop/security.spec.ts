@@ -78,8 +78,9 @@ test.describe('renderer security at runtime', () => {
     // only from a chat page on a user gesture and for a host one of this computer's models is located on, and answers with how
     // the attempt ended, setModalLayers, whether a layer is open and how many scrims show, which main takes only from a chat
     // page's own frame, and importBundle, exportArtifact and exportDesign, which main takes only from a chat page with an exact
-    // payload and core checks against the chat (views.ts); pathsForFiles calls no main and names only files the user dropped or
-    // picked; the getters and on* listeners only read what main's init and pushes name
+    // payload and core checks against the chat (views.ts), and toggleStar, which main takes only from a chat page with no payload and
+    // applies to that page's own chat; pathsForFiles calls no main and names only files the user dropped or picked; the getters and
+    // on* listeners only read what main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
       'connectHost',
@@ -96,11 +97,13 @@ test.describe('renderer security at runtime', () => {
       'onHost',
       'onHostNames',
       'onMessage',
+      'onStar',
       'pathsForFiles',
       'postMessage',
       'queueAction',
       'setModalLayers',
       'setState',
+      'toggleStar',
     ]);
 
     // Deny-all permission handlers: request and check paths both refuse.

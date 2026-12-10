@@ -11,7 +11,7 @@ import { answerInput, autofetchNow, bareRepo, gitLog, scmSection } from './suppo
 import { dockLayout, foldTools, growDock, openTool, shownTabs, splitTool, toolPane, toolTab, unsplitButton } from './support/dock';
 import { openProjectChat, setFont, settled } from './support/screenshots';
 import { answerToast, pressKeys, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
-import { setContentSize } from './support/settings';
+import { PORTABLE_CONTENT_SIZE, setContentSize } from './support/settings';
 import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu } from './support/ui';
 import { clickSectionAction, projectRow } from './support/shell-ui';
 import { filesChip, optIn, send, shownFolder, withStub } from './support/worktree-chat';
@@ -171,6 +171,8 @@ test('at a 16px host font every row keeps its time inside the row, the author gi
   await git(home, home.project, 'tag', 'v2.0.0-release-candidate');
   const { app } = await launch({ env: HOOKS });
   const shell = await openGraph(app, home.project);
+  // wide enough that the sidebar reaches the 320 px work column below at this font
+  await setContentSize(app, PORTABLE_CONTENT_SIZE.width, PORTABLE_CONTENT_SIZE.height);
   await setFont(app, 16);
   await expect(rows(shell).first()).toBeVisible();
   // the sidebar's work column, right of the project rail, at 320px as the review captures have it: the rows are about 15rem at

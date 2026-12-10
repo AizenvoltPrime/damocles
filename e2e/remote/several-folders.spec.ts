@@ -125,12 +125,14 @@ test('two folders on prod-1 share one connection, every entry point reaches its 
   const stored = storedSidebar(home.userData).order;
   expect(stored.indexOf(billingKey)).toBeLessThan(stored.indexOf(appKey));
 
-  // A project dropped on another host's group slides back, and the alert under the list says why.
+  // A project dropped on another host's group slides back, the notices card says why, and its alert region speaks it.
   const before = await shownProjectOrder(shell);
   const webKey = `${STAGING_GROUP}|/srv/web`;
+  const crossHost = /billing is on prod-1\. Open a folder on staging instead\?/;
   await dragRow(shell, projectRow(shell, billingKey), projectRow(shell, webKey), 'above');
-  await expect(projectsRefusal(shell)).toHaveText(/billing is on prod-1\. Open a folder on staging instead\?/);
-  await expect(projectsRefusal(shell)).toHaveAttribute('role', 'alert');
+  await expect(projectsRefusal(shell)).toHaveText(crossHost);
+  await expect(shell.getByTestId('notice-alert')).toHaveRole('alert');
+  await expect(shell.getByTestId('notice-alert')).toHaveText(crossHost);
   expect(await shownProjectOrder(shell)).toEqual(before);
   expect(storedSidebar(home.userData).order).toEqual(stored);
 

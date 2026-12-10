@@ -10,6 +10,7 @@ import { openProjectChat } from './support/screenshots';
 import { overlayPage, shellPage, shellState } from './support/shell';
 import { clickSectionAction, cssString, sectionAction } from './support/shell-ui';
 import { quickPick } from './support/editor';
+import { PORTABLE_CONTENT_SIZE, setContentSize } from './support/settings';
 import { addProject, answerDialogs, TRUST_PROMPT } from './support/ui';
 import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MIN_SIDEBAR_WIDTH } from '../../src/desktop/preload/shell-channels';
 
@@ -124,9 +125,17 @@ test('at the narrowest sidebar a name keeps its room: a time with no room gives 
     },
   }));
   const { app } = await launch({ env: HOOKS });
-  const shell = await openRepositories(app, home.project);
+  // Repositories alone in the grown dock: a tree that scrolls gives its scrollbar's width up from every row
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  await setContentSize(app, PORTABLE_CONTENT_SIZE.width, PORTABLE_CONTENT_SIZE.height);
+  await growDock(shell);
+  await openTool(shell, 'repos');
+  const tree = section(shell).getByTestId('repositories-tree');
+  await expect(tree).toBeVisible({ timeout: 30_000 });
   await expand(row(shell, 'group', 'branches'));
   await expand(row(shell, 'group', 'tags'));
+  expect(await tree.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
   const parts = (target: Locator): Promise<{ name: boolean; time: string; rule: number }> => target.evaluate((element) => {
     const line = element.querySelector('[data-testid="repositories-line"]')!.getBoundingClientRect();
     const label = element.querySelector<HTMLElement>('[data-testid="repositories-label"]')!;

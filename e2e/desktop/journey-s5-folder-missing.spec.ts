@@ -81,7 +81,11 @@ for (const viewport of JOURNEY_VIEWPORTS) {
       // a hover at the point the click landed sends no pointer move, so the pointer leaves the avatar first
       await unavailable.hover();
       await photosAvatar.hover();
-      await expect(shell.getByTestId('rail-tooltip').filter({ hasText: 'photos' }).filter({ visible: true })).toContainText('Not available');
+      const tooltip = shell.getByTestId('rail-tooltip').filter({ hasText: 'photos' });
+      await expect(tooltip.filter({ visible: true })).toContainText('Not available');
+      // the tooltip is hoverable (WCAG 1.4.13) and may cover the card's button, so Escape dismisses it first
+      await projectsList(shell).press('Escape');
+      await expect(tooltip).toBeHidden();
       await unavailable.getByRole('button', { name: 'Remove project', exact: true }).click();
       await expect(photosAvatar).toHaveCount(0);
       await expect(unavailable).toHaveCount(0);

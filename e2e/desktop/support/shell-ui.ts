@@ -125,6 +125,8 @@ export async function clickRowAction(shell: Page, chatId: string, action: 'star'
   const overlay = shell.context().pages().find(isOverlay) ?? await shell.context().waitForEvent('page', { predicate: isOverlay });
   await expect(overlayMenu(overlay)).toBeVisible();
   await menuItem(overlay, action).click();
+  // a menu still leaving would be a second overlay menu beside the next one opened
+  await expect(overlayMenu(overlay)).toHaveCount(0);
 }
 
 /** Renames a chat through the row's inline editor. */

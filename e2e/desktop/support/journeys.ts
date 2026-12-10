@@ -11,7 +11,7 @@ import { writeUserSettings, type HermeticHome } from './hermetic';
 import { STUB_MODEL_ID } from './openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './overlay';
 import { settled } from './screenshots';
-import { setContentSize } from './settings';
+import { PORTABLE_CONTENT_SIZE, setContentSize } from './settings';
 import { onMainWindow, shellPage } from './shell';
 
 // What the ports of the sidebar design's journeys (journey-s*.spec.ts) share: their window sizes, stored chats written as pi
@@ -28,8 +28,8 @@ export interface JourneyViewport {
 
 // The design's 390 px runs map to the narrowest window at the largest text size, since no window is narrower than 900 DIP.
 export const JOURNEY_VIEWPORTS: readonly JourneyViewport[] = [
-  { name: '1280 px', width: 1280, height: 900, textSize: TEXT_SIZE_RANGE.default },
-  { name: 'the narrowest window at the largest text size', width: 'minimum', height: 900, textSize: TEXT_SIZE_RANGE.max },
+  { name: '1280 px', width: PORTABLE_CONTENT_SIZE.width, height: PORTABLE_CONTENT_SIZE.height, textSize: TEXT_SIZE_RANGE.default },
+  { name: 'the narrowest window at the largest text size', width: 'minimum', height: PORTABLE_CONTENT_SIZE.height, textSize: TEXT_SIZE_RANGE.max },
 ];
 
 /** Before a launch: the viewport's text size in user settings, which every page takes from its first paint. */
@@ -39,8 +39,9 @@ export function seedViewport(home: HermeticHome, viewport: JourneyViewport): voi
 
 /** After a launch: the window's content at the viewport's size, once every page lays out at it. */
 export async function fitViewport(app: ElectronApplication, viewport: JourneyViewport): Promise<void> {
-  // main resizes only the window that shows the shell, which a launch may not have loaded yet
-  await shellPage(app);
+  // main finds the window by the URL its webContents committed, which comes after Playwright's page event: the preload's API
+  // exists only once the shell page committed
+  await (await shellPage(app)).waitForFunction(() => window.damoclesShell !== undefined);
   const width = viewport.width === 'minimum' ? await onMainWindow(app, (win) => win.getMinimumSize()[0]!) : viewport.width;
   await setContentSize(app, width, viewport.height);
 }

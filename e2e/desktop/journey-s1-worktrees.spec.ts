@@ -8,6 +8,7 @@ import { readyOverlay } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { shellPage, shellState } from './support/shell';
 import { chatList, clickRowAction, clickSectionAction, cssString, listChats } from './support/shell-ui';
+import { growDock, shrinkDock } from './support/dock';
 import { filesRow } from './support/editor';
 import { dragRow } from './support/projects';
 import { awaitTurnEnd } from './support/ui';
@@ -64,6 +65,8 @@ for (const viewport of JOURNEY_VIEWPORTS) {
       await git(home, landed.workingFolder, 'commit', '-q', '-m', 'Add the invariants pass');
       await git(home, repo.root, 'merge', '--no-ff', '-m', 'Merge the invariants pass', landed.branch!);
       const grouping = shell.getByRole('radiogroup', { name: 'Group chats by', exact: true });
+      // the steps on the chat list need both groups on screen, which the narrowest window leaves only with the dock at its least
+      await shrinkDock(shell);
 
       await test.step('a worktree group folds its chats away and unfolds them', async () => {
         const group = groupOption(shell, kept.branch!);
@@ -138,6 +141,7 @@ for (const viewport of JOURNEY_VIEWPORTS) {
         await expect(chatOption(shell, YESTERDAY)).toHaveAttribute('aria-selected', 'true');
         await expect.poll(async () => (await shownFolder(app))?.root.worktreeId ?? 'project folder').toBe('project folder');
         const files = await reachTool(app, shell, 'files');
+        await growDock(shell);
         await clickSectionAction(shell, 'files-new-file');
         const name = files.getByLabel('New file name', { exact: true });
         const exists = files.getByText('A file or folder named a.ts already exists here.', { exact: true });

@@ -8,6 +8,7 @@ import { writeUserSettings } from './support/hermetic';
 import { chatRequests } from './support/openai-stub';
 import { answerConfirm, menuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
 import { pressKeys, shellPage, shellState } from './support/shell';
+import { PORTABLE_CONTENT_SIZE, setContentSize } from './support/settings';
 import { dismiss, openProjectChat } from './support/screenshots';
 import { activeTab, DOCUMENT_END, editorShows, editorState, openInEditor } from './support/editor';
 import { submenuItem } from './support/scm';
@@ -106,6 +107,8 @@ test('D63 options, an opt-in left before sending, then the first send: setup rev
     const { app } = await launch();
     await openProjectChat(app, repo.project);
     const shell = await shellPage(app);
+    // the narrow-sidebar step below starts from a sidebar wide enough to show the Files chip whole at 16 px
+    await setContentSize(app, PORTABLE_CONTENT_SIZE.width, PORTABLE_CONTENT_SIZE.height);
 
     await test.step('the menu: Start from with current and 2 newer, Bring my uncommitted changes (3 files), the prefix line', async () => {
       const overlay = await openNewMenu(app);

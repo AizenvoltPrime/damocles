@@ -109,6 +109,10 @@ export async function applyUserSettings(app: ElectronApplication, h: HermeticHom
   for (const [key, value] of Object.entries(values)) await expect.poll(() => desktopSetting(app, key), key).toEqual(value);
 }
 
+// A content size every CI runner shows as asked. A launch fits its window to the screen, which is 1024x768 on the macOS and
+// Windows runners, and macOS also clamps a window taller than its screen (about 677 px of content there).
+export const PORTABLE_CONTENT_SIZE = { width: 1280, height: 640 } as const;
+
 /**
  * Sets the window's content area, the size every view lays out in, and resolves once the shell page and a shown overlay
  * lay out at the size the window took: setContentSize returns before any renderer has it, and the OS may clamp it.

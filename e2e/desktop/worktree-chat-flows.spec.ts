@@ -741,7 +741,8 @@ test('a fresh worktree shows no merged line; after Merge into its group says "Me
     await expect(dialog.getByTestId('worktree-dialog-delete-chats')).toHaveAttribute('aria-checked', 'false');
     await dialog.getByTestId('worktree-dialog-delete').click();
     await expect.poll(() => fs.existsSync(record.worktreeRoot), { timeout: 60_000 }).toBe(false);
-    expect(await git(home, repo.root, 'branch', '--list', record.branch!)).toBe('');
+    // the branch goes last, after the folder and the registry's mark (removeChatWorktree)
+    await expect.poll(() => git(home, repo.root, 'branch', '--list', record.branch!)).toBe('');
     await expect(chatRow(shell, 'Land this worktree').getByTestId('chat-worktree-line')).toHaveText('Worktree deleted', { timeout: 30_000 });
     expect((await listChats(app)).chats.map((chat) => chat.id)).toContain(chatId);
   });

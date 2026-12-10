@@ -44,6 +44,14 @@ export async function growDock(shell: Page): Promise<void> {
   await expect.poll(async () => (await sash.getAttribute('aria-valuenow')) === (await sash.getAttribute('aria-valuemax'))).toBe(true);
 }
 
+/** Moves the open dock's sash to its minimum, which gives the sections above it the room; its panes stay mounted. */
+export async function shrinkDock(shell: Page): Promise<void> {
+  const sash = dockSash(shell);
+  await sash.focus();
+  await sash.press('Home');
+  await expect.poll(async () => (await sash.getAttribute('aria-valuenow')) === (await sash.getAttribute('aria-valuemin'))).toBe(true);
+}
+
 /** Clicks `control` once it is shown, enabled, done moving and the topmost element at its centre, as a user's click lands. */
 async function clickSettled(control: Locator): Promise<void> {
   await expect(control).toBeVisible();
