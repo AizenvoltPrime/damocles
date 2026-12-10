@@ -106,9 +106,7 @@ jobs:
           cache: npm
 
       - name: Install Xvfb and a window manager
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb openbox
+        run: sh .github/scripts/apt-install.sh xvfb openbox
 
       - name: Install dependencies
         run: npm ci
@@ -245,9 +243,7 @@ jobs:
           cache: npm
 
       - name: Install Xvfb and a window manager
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb openbox
+        run: sh .github/scripts/apt-install.sh xvfb openbox
 
       - name: Install dependencies
         run: npm ci
@@ -329,8 +325,7 @@ jobs:
       # Podman runs rootless as the runner user, with the subordinate ids the image's podman package sets up.
       - name: Install Xvfb, a window manager and Podman
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb openbox podman uidmap
+          sh .github/scripts/apt-install.sh xvfb openbox podman uidmap
           podman info --format '{{.Host.Security.Rootless}}' | grep -qx true
 
       - name: Install dependencies
@@ -371,7 +366,8 @@ jobs:
 
   # These sh scripts are checked as POSIX sh: the stage, removal and git credential relay scripts and the server packages'
   # damocles and BROWSER scripts run under each target's /bin/sh (dash, busybox ash, bash, and Git Bash, MSYS2 or Cygwin on
-  # Windows), the desktop's damocles under the sh of macOS, Linux, WSL and Git Bash, and the Linux package hooks under dpkg and rpm.
+  # Windows), the desktop's damocles under the sh of macOS, Linux, WSL and Git Bash, the Linux package hooks under dpkg and rpm,
+  # and the workflows' apt script under the Ubuntu runners' dash.
   shellcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -388,4 +384,4 @@ jobs:
           --shell=sh --severity=style
           src/desktop/main/remote/bootstrap/stage1-posix.sh src/desktop/main/remote/bootstrap/remove-posix.sh resources/git-credential/git-credential-relay.sh
           resources/bin/damocles resources/server-bin/remote-cli/damocles resources/server-bin/helpers/browser.sh
-          build/linux/after-install.sh build/linux/after-remove.sh
+          build/linux/after-install.sh build/linux/after-remove.sh .github/scripts/apt-install.sh

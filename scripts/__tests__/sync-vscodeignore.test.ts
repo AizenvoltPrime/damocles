@@ -4,7 +4,7 @@ import { join } from 'path';
 import { createRequire } from 'module';
 import { allowPatterns, platformFamilyGlob, desktopOnlyIn, DESKTOP_ONLY_PACKAGES, DESKTOP_EXCLUDE_RULES, vsixExclusionProblems, forbiddenVsixEntries, isBuildToolPackage, requiredVsixEntries, vsixScopeProblems, distNegations } from '../sync-vscodeignore.ts';
 import { EXTENSION_BUNDLE_FILES, WEBVIEW_DIST_FOLDER } from '../extension-bundles.ts';
-import { readZip, zip } from '../server-archive.ts';
+import { readZip, zip, zipEntryNames } from '../server-archive.ts';
 
 /**
  * `.github/workflows/release.yml` runs `sync-vscodeignore.ts --check` on `ubuntu-latest` while every
@@ -280,5 +280,17 @@ describe('vsixScopeProblems', () => {
     const read = readZip(archive, (path) => wanted.has(path));
     expect(read.map((entry) => entry.path)).toEqual(['extension/dist/package.json', 'extension/package.json']);
     expect(vsixScopeProblems(LISTING, new Map(read.map((entry) => [entry.path, entry.data])))).toEqual([]);
+  });
+
+  // --check-vsix and zip-list.ts list a VSIX with it, in place of `unzip -Z1`.
+  it('lists every entry of a real zip in archive order', () => {
+    const archive = zip([
+      { path: 'extension/package.json', mode: 0o644, data: MANIFEST },
+      { path: 'extension/node_modules/@vscode/ripgrep-win32-arm64/bin/rg.exe', mode: 0o755, data: Buffer.alloc(4096, 7) },
+      { path: 'extension/dist/package.json', mode: 0o644, data: SCOPE },
+    ]);
+    expect(zipEntryNames(archive)).toEqual(readZip(archive).map((entry) => entry.path));
+    expect(zipEntryNames(archive)).toEqual(['extension/dist/package.json', 'extension/node_modules/@vscode/ripgrep-win32-arm64/bin/rg.exe', 'extension/package.json']);
+    expect(() => zipEntryNames(Buffer.from('not a zip'))).toThrow('not a zip');
   });
 });

@@ -96,30 +96,29 @@ The desktop app shares the repository, so the VSIX must exclude its build output
 The script also generates a second marked block for `dist/`: it excludes every file there (`dist/*` and `dist/!(webview)/**`) and re-includes by exact path `dist/package.json` and the extension bundles `scripts/extension-bundles.ts` names, the same list `esbuild.config.ts` builds. `dist/webview/` keeps its own rules. So the desktop CLI and server helpers, and any scratch file a local run leaves in `dist/`, never reach a VSIX built on a developer's machine.
 - `DESKTOP_ONLY_PACKAGES` and `DESKTOP_ONLY_PACKAGE_PREFIXES` name the packages only the desktop app uses: `electron`, `electron-updater`, `@parcel/watcher` and its `@parcel/watcher-*` prebuilds, `node-pty`, `monaco-editor`, every `@xterm/*` package, the `@fontsource-variable/geist`, `@fontsource-variable/geist-mono` and `@fontsource-variable/inter` fonts, `@playwright/test`, `playwright`, `playwright-core`, `electron-builder`, `app-builder-lib`, `app-builder-bin`, `dmg-builder` and every `@electron/*` package. Generating the allowlist throws when one of them enters the extension's dependency closure.
 
-Both rule lists also drive `--check-vsix-listing <file> --vsix <vsix>`, which reads a built VSIX's `unzip -Z1` listing and exits 1 on any entry they match. It also keeps the VSIX's CommonJS scope: the listing must hold `extension/package.json`, the entry its `main` names and `extension/dist/package.json` (`requiredVsixEntries`), and the `dist/package.json` it reads from the VSIX must declare `"type": "commonjs"` (`vsixScopeProblems`). Without that file the manifest's `"type": "module"` makes the workers in `dist/` load as ES modules and fail on `require`, while `extension.cjs` still activates. The `package` job runs it on every VSIX, so the check sees what vsce actually packed, not only what `.vscodeignore` says. To run it locally:
+Both rule lists also drive `--check-vsix <vsix>`, which lists a built VSIX's entries with `zipEntryNames` (`scripts/server-archive.ts`) and exits 1 on any entry they match. It also keeps the VSIX's CommonJS scope: the listing must hold `extension/package.json`, the entry its `main` names and `extension/dist/package.json` (`requiredVsixEntries`), and the `dist/package.json` it reads from the VSIX must declare `"type": "commonjs"` (`vsixScopeProblems`). Without that file the manifest's `"type": "module"` makes the workers in `dist/` load as ES modules and fail on `require`, while `extension.cjs` still activates. The `package` job runs it on every VSIX, so the check sees what vsce actually packed, not only what `.vscodeignore` says. To run it locally:
 
 ```bash
 npm run package -- --target win32-x64 --out /tmp/damocles.vsix
-unzip -Z1 /tmp/damocles.vsix > /tmp/listing.txt
-node scripts/sync-vscodeignore.ts --check-vsix-listing /tmp/listing.txt --vsix /tmp/damocles.vsix
+node scripts/sync-vscodeignore.ts --check-vsix /tmp/damocles.vsix
 ```
 
 ## Per-VSIX verification
 
 Every matrix leg runs three integrity steps against the VSIX it just produced. The names in bold below appear verbatim in `.github/workflows/release.yml` and in the Actions log, so grep for one to find the step.
 
-**Verify VSIX bundles the ripgrep binary** writes `unzip -l "$VSIX_NAME"` to a temp file and fixed-string greps it for the target's ripgrep binary, then applies the size floor:
+**Verify VSIX bundles the ripgrep binary** writes the VSIX's entry names, one per line, to a temp file with `node scripts/zip-list.ts "$VSIX_NAME"` and greps it for a line that is exactly the target's ripgrep binary, then applies the size floor. The steps read the VSIX with Node, not `unzip`, because Git for Windows 2.56.1(2) no longer ships `unzip` in the Windows runners' Git Bash:
 
 ```bash
 rg_expected="extension/node_modules/@vscode/${{ matrix.rgPkg }}/bin/${{ matrix.rgBin }}"
-grep -qF "$rg_expected" "$listing" || fail
+grep -qxF "$rg_expected" "$listing" || fail
 size=$(wc -c < "$VSIX_NAME")
 [ "$size" -ge 30000000 ] || fail
 ```
 
 **Verify VSIX bundles this target's shell-cleanup asset** greps the same listing for `extension/${{ matrix.nativeAsset }}`. On `win32-x64` and `win32-arm64` that is the koffi native module Damocles uses for job objects, without which a stopped command's background jobs survive. On the other five targets it is `dist/sentinel.js`, without which a closed panel leaves process groups running. Both failure messages print the full VSIX listing before exiting 1.
 
-**Verify VSIX carries no desktop-only file** runs `node scripts/sync-vscodeignore.ts --check-vsix-listing` on the VSIX listing and the VSIX, which also checks its CommonJS scope (see "Keeping the desktop app out of the VSIX"). Every leg sets up Node 24 first, the Alpine legs included, because running a `.ts` script needs Node 22.18 or later; the Alpine legs set it up without the npm cache, since their host runs no npm and the listing mode reads no `node_modules`.
+**Verify VSIX carries no desktop-only file** runs `node scripts/sync-vscodeignore.ts --check-vsix "$VSIX_NAME"`, which also checks its CommonJS scope (see "Keeping the desktop app out of the VSIX"). Every leg sets up Node 24 first, the Alpine legs included, because running a `.ts` script needs Node 22.18 or later; the Alpine legs set it up without the npm cache, since their host runs no npm and `zip-list.ts` and the check mode read no `node_modules`.
 
 The ripgrep check proves the target-specific binary is present at the path the runtime resolves. The asset check proves the build produced this target's shell-cleanup asset rather than another target's, which the ripgrep check cannot see because `alpine-x64` and `linux-x64` share a `rgPkg`.
 
@@ -138,8 +137,8 @@ Build on the matching host OS. Cross-install is not supported here, because of b
 ```bash
 npm ci
 npm run package -- --target <target> --out /tmp/damocles-<target>.vsix
-unzip -l /tmp/damocles-<target>.vsix | grep -F "extension/node_modules/@vscode/<rgPkg>/bin/<rgBin>"
-unzip -l /tmp/damocles-<target>.vsix | grep -F "extension/<nativeAsset>"
+node scripts/zip-list.ts /tmp/damocles-<target>.vsix | grep -xF "extension/node_modules/@vscode/<rgPkg>/bin/<rgBin>"
+node scripts/zip-list.ts /tmp/damocles-<target>.vsix | grep -xF "extension/<nativeAsset>"
 ```
 
 Take `<rgPkg>` and `<rgBin>` from `RELEASE_TARGETS` in `scripts/release-targets.ts`, and `<nativeAsset>` from the workflow matrix entry for the target. There is no `npm run build` line because `vsce package` runs `vscode:prepublish`, which syncs `.vscodeignore` and builds.

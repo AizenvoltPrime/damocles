@@ -218,14 +218,15 @@ jobs:
               cp "$VSIX_NAME" "/work/$VSIX_NAME"
             '
 
+      # The VSIX checks read the VSIX with scripts/server-archive.ts, since Git for Windows 2.56.1(2) no longer ships unzip.
       - name: Verify VSIX bundles the ripgrep binary
         shell: bash
         run: |
           listing=$(mktemp)
-          unzip -l "$VSIX_NAME" > "$listing"
+          node scripts/zip-list.ts "$VSIX_NAME" > "$listing"
           rg_expected="extension/node_modules/@vscode/${{ matrix.rgPkg }}/bin/${{ matrix.rgBin }}"
           echo "Checking for: $rg_expected"
-          if ! grep -qF "$rg_expected" "$listing"; then
+          if ! grep -qxF "$rg_expected" "$listing"; then
             echo "ERROR: $VSIX_NAME is missing $rg_expected (ripgrep binary for @ file autocomplete)" >&2
             echo "--- VSIX contents ---"
             cat "$listing"
@@ -242,23 +243,20 @@ jobs:
         shell: bash
         run: |
           listing=$(mktemp)
-          unzip -l "$VSIX_NAME" > "$listing"
+          node scripts/zip-list.ts "$VSIX_NAME" > "$listing"
           expected="extension/${{ matrix.nativeAsset }}"
           echo "Checking for: $expected"
-          if ! grep -qF "$expected" "$listing"; then
+          if ! grep -qxF "$expected" "$listing"; then
             echo "ERROR: $VSIX_NAME is missing $expected (${{ matrix.nativeReason }})" >&2
             echo "--- VSIX contents ---"
             cat "$listing"
             exit 1
           fi
 
-      # The listing mode reads no node_modules, which the Alpine legs' host never installs.
+      # The check mode reads no node_modules, which the Alpine legs' host never installs.
       - name: Verify VSIX carries no desktop-only file
         shell: bash
-        run: |
-          listing=$(mktemp)
-          unzip -Z1 "$VSIX_NAME" > "$listing"
-          node scripts/sync-vscodeignore.ts --check-vsix-listing "$listing" --vsix "$VSIX_NAME"
+        run: node scripts/sync-vscodeignore.ts --check-vsix "$VSIX_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -539,9 +537,7 @@ jobs:
 
       - name: Install rpm and Xvfb
         if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm xvfb
+        run: sh .github/scripts/apt-install.sh rpm xvfb
 
       - name: Install dependencies
         run: npm ci
@@ -941,9 +937,7 @@ jobs:
 
       - name: Install Xvfb and a window manager
         if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb openbox
+        run: sh .github/scripts/apt-install.sh xvfb openbox
 
       - name: Install dependencies
         run: npm ci
@@ -1056,9 +1050,7 @@ jobs:
         run: node e2e/remote/support/reference-package.mjs --ref remote-protocol-ref --check
 
       - name: Install Xvfb and a window manager
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb openbox
+        run: sh .github/scripts/apt-install.sh xvfb openbox
 
       - name: Install dependencies
         run: npm ci
@@ -1119,6 +1111,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps: &verify-desktop-install-steps
+      # The deb check installs its packages with the repository's apt script, its only file of the repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.check == 'deb'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/apt-install.sh
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -1129,8 +1129,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils
+          sh .github/scripts/apt-install.sh xvfb x11-utils
           deb=$(ls installers/damocles_*_amd64.deb)
           version=${deb#installers/damocles_}
           version=${version%_amd64.deb}
@@ -1428,9 +1427,7 @@ jobs:
       # electron-updater elevates through pkexec when it exists and falls back to sudo otherwise; installing polkit tests the path a desktop user gets.
       - name: Install Xvfb and polkit
         if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb pkexec polkitd
+        run: sh .github/scripts/apt-install.sh xvfb pkexec polkitd
 
       - name: Update the installed version N to N+1 from a local feed
         env:

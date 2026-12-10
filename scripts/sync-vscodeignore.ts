@@ -5,7 +5,7 @@ import { EXTENSION_EXTERNALS } from './extension-externals.ts';
 import { DESKTOP_EXTERNALS } from './desktop-externals.ts';
 import { EXTENSION_BUNDLE_FILES, WEBVIEW_DIST_FOLDER } from './extension-bundles.ts';
 import { isEntryPoint } from './entry-point.ts';
-import { readZip } from './server-archive.ts';
+import { readZip, zipEntryNames } from './server-archive.ts';
 
 /**
  * Keep the `.vscodeignore` node_modules allowlist in lockstep with the esbuild externals.
@@ -774,7 +774,7 @@ function ruleRegex(rule: string): RegExp {
 }
 
 /**
- * The entries of a VSIX listing (`unzip -Z1` lines, `extension/`-prefixed) that are desktop-only: a
+ * The entries of a VSIX listing (its entry names, `extension/`-prefixed) that are desktop-only: a
  * DESKTOP_EXCLUDE_RULES match outside node_modules, or a top-level desktop-only package.
  */
 export function forbiddenVsixEntries(listing: string[]): string[] {
@@ -817,14 +817,12 @@ export function vsixScopeProblems(listing: readonly string[], files: ReadonlyMap
   return problems;
 }
 
-/**
- * `--check-vsix-listing <file> --vsix <vsix>`: exit 1 when a built VSIX (listed by `unzip -Z1`) carries a desktop-only
- * file or would not load its bundles as CommonJS.
- */
-function checkVsixListing(listingFile: string, vsixFile: string): void {
-  const listing = readFileSync(listingFile, 'utf8').split(/\r?\n/).filter(Boolean);
+/** `--check-vsix <vsix>`: exit 1 when a built VSIX carries a desktop-only file or would not load its bundles as CommonJS. */
+function checkVsix(vsixFile: string): void {
+  const vsix = readFileSync(vsixFile);
+  const listing = zipEntryNames(vsix);
   if (!listing.some((entry) => entry === VSIX_MANIFEST)) {
-    console.error(`${listingFile} is not a VSIX listing: it has no ${VSIX_MANIFEST} entry.`);
+    console.error(`${vsixFile} is not a VSIX: it has no ${VSIX_MANIFEST} entry.`);
     process.exit(1);
   }
   const found = forbiddenVsixEntries(listing);
@@ -833,7 +831,7 @@ function checkVsixListing(listingFile: string, vsixFile: string): void {
     process.exit(1);
   }
   const wanted = new Set([VSIX_MANIFEST, VSIX_DIST_SCOPE]);
-  const files = new Map(readZip(readFileSync(vsixFile), (path) => wanted.has(path)).map((entry) => [entry.path, entry.data]));
+  const files = new Map(readZip(vsix, (path) => wanted.has(path)).map((entry) => [entry.path, entry.data]));
   const scopeProblems = vsixScopeProblems(listing, files);
   if (scopeProblems.length > 0) {
     console.error(`${vsixFile} would not load its bundles as CommonJS: ${scopeProblems.join('; ')}.`);
@@ -848,14 +846,13 @@ function flagValue(flag: string): string | undefined {
 }
 
 function main(): void {
-  if (process.argv.includes('--check-vsix-listing')) {
-    const listingFile = flagValue('--check-vsix-listing');
-    const vsixFile = flagValue('--vsix');
-    if (!listingFile || !vsixFile) {
-      console.error('--check-vsix-listing needs the path of an `unzip -Z1` listing, and --vsix the VSIX it lists.');
+  if (process.argv.includes('--check-vsix')) {
+    const vsixFile = flagValue('--check-vsix');
+    if (!vsixFile) {
+      console.error('--check-vsix needs the path of the VSIX to check.');
       process.exit(1);
     }
-    checkVsixListing(listingFile, vsixFile);
+    checkVsix(vsixFile);
     return;
   }
   const check = process.argv.includes('--check');

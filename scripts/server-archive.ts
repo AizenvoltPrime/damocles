@@ -195,25 +195,38 @@ export function readTarGz(buffer: Buffer): ReadEntry[] {
   return entries;
 }
 
-/** The files of a zip that `wanted` accepts, with their Unix modes (0o644 when the zip records none); no zip64. */
-export function readZip(buffer: Buffer, wanted: (path: string) => boolean = () => true): ReadEntry[] {
+interface CentralRecord { name: string; method: number; compressed: number; madeBy: number; attributes: number; local: number }
+
+// The central directory's records in archive order; no zip64.
+function* centralDirectory(buffer: Buffer): Generator<CentralRecord> {
   const endAt = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   if (endAt === -1) throw new Error('not a zip: no end of central directory');
   const count = buffer.readUInt16LE(endAt + 10);
   let at = buffer.readUInt32LE(endAt + 16);
-  const entries: ReadEntry[] = [];
   for (let i = 0; i < count; i++) {
     if (buffer.readUInt32LE(at) !== 0x02014b50) throw new Error('corrupt zip central directory');
-    const method = buffer.readUInt16LE(at + 10);
-    const compressed = buffer.readUInt32LE(at + 20);
     const nameLength = buffer.readUInt16LE(at + 28);
-    const extraLength = buffer.readUInt16LE(at + 30);
-    const commentLength = buffer.readUInt16LE(at + 32);
-    const madeBy = buffer.readUInt16LE(at + 4) >> 8;
-    const attributes = buffer.readUInt32LE(at + 38);
-    const local = buffer.readUInt32LE(at + 42);
-    const name = buffer.toString('utf8', at + 46, at + 46 + nameLength);
-    at += 46 + nameLength + extraLength + commentLength;
+    yield {
+      name: buffer.toString('utf8', at + 46, at + 46 + nameLength),
+      method: buffer.readUInt16LE(at + 10),
+      compressed: buffer.readUInt32LE(at + 20),
+      madeBy: buffer.readUInt16LE(at + 4) >> 8,
+      attributes: buffer.readUInt32LE(at + 38),
+      local: buffer.readUInt32LE(at + 42),
+    };
+    at += 46 + nameLength + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
+  }
+}
+
+/** Every entry name of a zip, directories included, in archive order, as `unzip -Z1` lists them; nothing is inflated. */
+export function zipEntryNames(buffer: Buffer): string[] {
+  return Array.from(centralDirectory(buffer), (record) => record.name);
+}
+
+/** The files of a zip that `wanted` accepts, with their Unix modes (0o644 when the zip records none); no zip64. */
+export function readZip(buffer: Buffer, wanted: (path: string) => boolean = () => true): ReadEntry[] {
+  const entries: ReadEntry[] = [];
+  for (const { name, method, compressed, madeBy, attributes, local } of centralDirectory(buffer)) {
     if (name.endsWith('/') || !wanted(name)) continue;
     const dataAt = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
     const body = buffer.subarray(dataAt, dataAt + compressed);
