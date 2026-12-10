@@ -81,6 +81,8 @@ function views(width = 1200): PanelViews {
     onArtifactImport: (panel, filePath) => bundleCalls.push(`${panel.authority}:import:${filePath ?? 'pick'}`),
     onArtifactExport: (panel, artifactId) => bundleCalls.push(`${panel.authority}:export:${artifactId}`),
     onDesignExport: (panel, designId) => bundleCalls.push(`${panel.authority}:design:${designId}`),
+    star: (panel) => (panel.authority === 'local' ? { starred: true } : null),
+    onToggleStar: (panel) => bundleCalls.push(`${panel.authority}:toggleStar`),
     takeCoreMessage: (_panel, type, json) => (type === 'promptReturned' ? undefined : type === 'requestThemeChange' ? JSON.stringify({ type, rebuilt: true }) : json),
     openRemoteLink: (authority, url) => remoteLinks.push(`${authority} ${url}`),
     states,
@@ -780,6 +782,33 @@ describe('panel IPC', () => {
     send(designId);
     expect(bundleCalls).toEqual([`ssh+h1:design:${designId}`]);
     expect(lines.filter((line) => line.includes('dropped a malformed design export'))).toHaveLength(4);
+  });
+
+  it("gives a chat page its star at init and after a change, and takes its star button only as a bare toggle from a chat page", () => {
+    const tabs = views();
+    const local = tabs.create({ options: CHAT });
+    const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
+    const page = tabs.create({ options: pageOptions(local) });
+    const initOf = (panel: DesktopPanel): unknown => {
+      const contents = contentsOf(panel);
+      const init = { sender: contents, senderFrame: { url: panel.pageUrl, parent: null }, returnValue: undefined as unknown };
+      contents.ipc.emit(PANEL_CHANNELS.init, init);
+      return init.returnValue;
+    };
+    expect(initOf(local)).toMatchObject({ star: { starred: true } });
+    expect(initOf(remote)).toMatchObject({ star: null });
+    expect(initOf(page)).not.toHaveProperty('star');
+    local.sendStar({ starred: false });
+    expect(contentsOf(local).send).toHaveBeenCalledWith(PANEL_CHANNELS.star, { starred: false });
+    const toggle = (panel: DesktopPanel, ...payload: unknown[]): void => {
+      const contents = contentsOf(panel);
+      contents.ipc.emit(PANEL_CHANNELS.toggleStar, { sender: contents, senderFrame: { url: panel.pageUrl, parent: null } }, ...payload);
+    };
+    toggle(local);
+    toggle(local, { starred: true });
+    toggle(page);
+    expect(bundleCalls).toEqual(['local:toggleStar']);
+    expect(lines.filter((line) => line.includes('dropped a malformed star toggle'))).toHaveLength(2);
   });
 
   it("takes a page's theme acknowledgement as a non-negative safe integer from its own frame, and says when its document goes", () => {

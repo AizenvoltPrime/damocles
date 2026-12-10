@@ -84,6 +84,8 @@ export interface CoreServiceOptions {
   readonly forgeRepositories: (folder: string) => Promise<ChatRepository>;
   // this computer's core: the agent's theme tools (core-host/themes.ts)
   readonly themeTools?: ThemeAgentHost;
+  // a project's chat list was read (catalog.list): its worktrees' merge facts are read again (core-host/worktrees.ts)
+  readonly onChatList: (projectKey: string) => void;
 }
 
 export interface CoreService {
@@ -358,11 +360,15 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     const session = panelManager.getPanels().get(panelId)?.session;
     return session ? session.browserRestoreTarget(url) : { refused: 'its chat closed' };
   };
-  endpoint.serve('chats.restorePages', async ({ viewId, urls, activePage }) => {
+  const reopenPages = async (viewId: string, urls: readonly string[], activePage: number | undefined, ids: readonly string[] | undefined): Promise<readonly number[]> => {
     // a chat closed while its restore ran has no tabs left to restore into
     const owner = pageOwner(viewId);
-    if (owner) await owner.browser.restoreChatPages(owner.host, urls, activePage, panels.get(viewId) ? (url) => restoredPageTarget(viewId, url) : undefined);
+    return owner ? owner.browser.restoreChatPages(owner.host, urls, activePage, panels.get(viewId) ? (url) => restoredPageTarget(viewId, url) : undefined, ids) : [];
+  };
+  endpoint.serve('chats.restorePages', async ({ viewId, urls, activePage, ids }) => {
+    await reopenPages(viewId, urls, activePage, ids);
   });
+  endpoint.serve('chats.reopenPages', async ({ viewId, urls, activePage, ids }) => ({ deferred: await reopenPages(viewId, urls, activePage, ids) }));
   endpoint.serve('chats.mention', async ({ panelId, target }) => {
     await panelManager.mentionFile(panelId, target);
   });
@@ -455,11 +461,14 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     }
     return true;
   });
-  endpoint.serve('catalog.list', async ({ projectKey, complete }) => withModelNames(await (complete ? catalog.listComplete(projectKey) : catalog.list(projectKey))));
+  endpoint.serve('catalog.list', async ({ projectKey, complete }) => {
+    options.onChatList(projectKey);
+    return withModelNames(await (complete ? catalog.listComplete(projectKey) : catalog.list(projectKey)));
+  });
   endpoint.serve('catalog.search', async ({ projectKey, query }) => withModelNames(await catalog.search(projectKey, query)));
   endpoint.serve('catalog.rename', ({ sessionId, name }) => catalog.rename(sessionId, name));
   endpoint.serve('catalog.tag', ({ sessionId, tag }) => catalog.tag(sessionId, tag));
-  endpoint.serve('catalog.delete', ({ sessionId, deleteArtifacts }) => catalog.delete(sessionId, { deleteArtifacts: deleteArtifacts === true }));
+  endpoint.serve('catalog.delete', ({ sessionId, deleteArtifacts, quiet }) => catalog.delete(sessionId, { deleteArtifacts: deleteArtifacts === true, quiet: quiet === true }));
   endpoint.serve('sessionFiles.write', ({ path: filePath, bytes, expectedSha256 }) => writeSessionFile(filePath, bytes, expectedSha256));
   endpoint.serve('folders.setDefault', async ({ key }) => {
     await registry.setDefault(key);
@@ -469,7 +478,13 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     if (!owner) throw new Error(CHAT_NOT_LOADED);
     return owner.browser.openNewPageForChat(owner.host, url);
   });
-  endpoint.serve('browser.useClientCertificate', ({ origin, filter }) => provider.getBrowserService().useClientCertificate(origin, filter));
+  endpoint.serve('browser.useClientCertificate', ({ origin, filter, pageIds }) => {
+    const pageIdOf = pageIds && ((panel: PanelHost): string | undefined => {
+      const viewId = panels.idOf(panel);
+      return viewId !== undefined && Object.hasOwn(pageIds, viewId) ? pageIds[viewId] : undefined;
+    });
+    return provider.getBrowserService().useClientCertificate(origin, filter, pageIdOf);
+  });
   // only a design a chat of this core holds, so main never names an arbitrary folder
   const heldDesign = (designId: string): string | undefined => (isSafeAgentPathId(designId) ? SessionDesign.heldFolderOf(designId) : undefined);
   endpoint.serve('design.read', async ({ designId, relPath }) => {

@@ -5,10 +5,12 @@ import { corePid, isAlive } from './support/app';
 import { activeTab, codeEditor, editorShows, editorTab, replaceText, saveWithKeyboard } from './support/editor';
 import { expect, IPC_HANDLER_ERROR_ANNOTATION, test } from './support/fixtures';
 import { OVERLAY_CHANNELS } from '../../src/desktop/preload/overlay-channels';
+import { piSessionDir } from '../../src/core/pi-session/session-store/session-dir';
 import { git, initRepo } from './support/git';
 import type { HermeticHome } from './support/hermetic';
 import { cleanUp, daemonPid, endLeftoverDaemon, LOCAL_DAEMON, loopbackHome, LOOPBACK_ENV, LOOPBACK_TAG, openThroughLocalDaemon, processTree, REVIEW_SHOTS, shutdownDaemon } from './support/loopback';
-import { commitMessage, scmSection, setSection } from './support/scm';
+import { commitMessage, scmSection } from './support/scm';
+import { openTool } from './support/dock';
 import { setReducedMotion, showShellTheme, THEMES } from './support/screenshots';
 import { closeSettingsModal, settingsModal, settingsNav, settingsRow } from './support/settings';
 import { overlayPage, shellPage, shellState } from './support/shell';
@@ -42,14 +44,9 @@ const coreState = (app: ElectronApplication): Promise<CoreState> => app.evaluate
 const engine = (app: ElectronApplication): Promise<{ epoch: string | null; state: string | null }> =>
   app.evaluate(() => (globalThis as unknown as CoreHooks).__damoclesE2e.loopback.engine());
 
-// pi's session folder for a cwd under an agent dir (src/core/pi-session/session-store/session-dir.ts)
-function sessionDir(agentDir: string, cwd: string): string {
-  return path.join(agentDir, 'sessions', `--${path.resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`);
-}
-
 // A stored conversation in the daemon's home, which only the daemon's core reads: one prompt and its reply.
 function seedRemoteSession(home: HermeticHome, folder: string): void {
-  const dir = sessionDir(path.join(loopbackHome(home), '.damocles', 'pi', 'agent'), folder);
+  const dir = piSessionDir(folder, path.join(loopbackHome(home), '.damocles', 'pi', 'agent'));
   fs.mkdirSync(dir, { recursive: true });
   const at = '2026-01-02T03:04:05.000Z';
   const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
@@ -141,7 +138,7 @@ test('a loopback project\'s git, chats and engine run in the daemon\'s core: sta
 
     // Git status and commit through the daemon's core, and its Git log through control logs.read.
     fs.writeFileSync(path.join(folder, 'a.ts'), 'export const a = 2;\n');
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     const change = scmSection(shell).locator('[data-testid="scm-change"][data-group="workingTree"][data-path="a.ts"]');
     await expect(change).toHaveAttribute('data-letter', 'M', { timeout: 60_000 });
     await change.focus();
@@ -153,8 +150,8 @@ test('a loopback project\'s git, chats and engine run in the daemon\'s core: sta
     await clickMenu(app, 'damocles.git.showOutput');
     await expect(editorTab(shell, `${LOCAL_DAEMON}: Git.log`)).toBeVisible();
     await editorShows(shell, 'commit');
-    // closed, so no source control request waits on the engine the kills below take down
-    await setSection(shell, 'scm-section', false);
+    // hidden behind Files, so no source control request waits on the engine the kills below take down
+    await openTool(shell, 'files');
 
     // The stored conversation opens from the loopback project's list and replays; with no sign-in here the chat's model cannot
     // run, so a send sends nothing: the message goes back to the composer and settings open where it is fixed.

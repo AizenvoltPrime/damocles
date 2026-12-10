@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Rectangle } from 'electron';
 import { isNavigableUrl } from '../../core/browser/net-guard';
 import { servedToFile, type ServedMapping } from '../../shared/served-file-url';
 import { MAX_BROWSER_URL_LENGTH, typedAddress } from '../../shared/typed-address';
 import type { BrowserAction, ShellBrowserPage, ShellEditorTab } from '../preload/shell-channels';
 import type { PersistedPages } from './panel-state-store';
+import { chatTabKey, parseChatTabKey } from './chat-tab-keys';
 import { leavePageOnPartKeys, type PartStep } from './page-focus';
 import { isHttpUrl } from './security';
 import type { DesktopPanel, PagesHost } from './views';
@@ -21,6 +23,27 @@ export function isTypedAddress(raw: unknown): raw is string {
 // a forward listens on this computer's loopback, so only a loopback page can be one
 const LOOPBACK_PAGE_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 const onLoopback = (url: string): boolean => URL.canParse(url) && LOOPBACK_PAGE_HOSTS.has(new URL(url).hostname);
+
+// An owner of a kind of chat page tab, answering for the chats it holds.
+export interface ChatTabKeyOwner {
+  // true: it holds the tab; false: it holds the key's chat and that chat has no such tab; undefined: not its kind, or it
+  // does not know that chat now
+  holdsTabKey(key: string): boolean | undefined;
+}
+
+/**
+ * Whether the chat page tab `key` names is closed for good: an owner holding its chat has no such tab, or no owner knows its
+ * chat and the chat is neither loaded nor saved (`chatKnown`). A tab of a chat not shown, or still restoring, is not.
+ */
+export function chatTabGone(key: string, owners: readonly ChatTabKeyOwner[], chatKnown: (chatPanelId: string) => boolean): boolean {
+  const parsed = parseChatTabKey(key);
+  if (!parsed) return false;
+  for (const owner of owners) {
+    const held = owner.holdsTabKey(key);
+    if (held !== undefined) return !held;
+  }
+  return !chatKnown(parsed.chatPanelId);
+}
 
 // The editor pane as the browser tabs drive it; every call leaves keyboard focus where it is, except focusTab.
 export interface BrowserTabsEditor {
@@ -44,6 +67,10 @@ export interface BrowserTabsDeps {
   readonly browserEnabled: () => boolean;
   // a blank page in the chat's human scope (core refuses it while the browser is off)
   readonly newPage: (chat: DesktopPanel) => Promise<void>;
+  // core reopens the chat's saved pages, each carrying its id; answers the indexes it could not try because the browser was
+  // off or did not start
+  readonly restorePages: (chat: DesktopPanel, pages: PersistedPages) => Promise<readonly number[]>;
+  readonly restoreFailed: (err: unknown) => void;
   // ShellService.openExternal, which opens only canonical http and https
   readonly openExternal: (url: string) => Promise<boolean>;
   // Open in system browser was refused or failed: one toast tells the user
@@ -62,14 +89,31 @@ export interface BrowserTabsDeps {
   readonly servedMappings: (chat: DesktopPanel) => readonly ServedMapping[];
 }
 
+// A saved page no restore has brought back this run, by its address and the id its tab order key names.
+interface SavedPage {
+  readonly url: string;
+  readonly id: string;
+}
+
 // One chat's pages in tab order.
 interface ChatPages {
   readonly pages: DesktopPanel[];
+  // each page's id, saved with it (PersistedPages.ids), which its tab order key names
+  readonly ids: Map<DesktopPanel, string>;
+  // the saved pages that have not come back, in saved order, kept in panels.json after the open ones until a restore with the
+  // browser on settles without them
+  saved: SavedPage[];
+  // the id of the saved page panels.json marks active, while it has not come back
+  savedActive: string | undefined;
+  // the ids a running restore handed out that no page named yet
+  restoreIds: Set<string>;
+  // the ids a browser restart handed out that no page named yet
+  restartIds: Set<string>;
   // the page its tabs show first, and the one panels.json marks
   activePage: DesktopPanel | undefined;
   // a page tab was the active editor tab when the chat was last left, or core revealed one since: selecting the chat activates it
   shown: boolean;
-  // restored pages arrive while this is set and leave the active editor tab alone
+  // a restore runs: restored pages arrive and leave the active editor tab alone
   restoring: boolean;
   // JSON of the pages last handed to setPages; a change that leaves them as they are writes nothing
   persisted: string | undefined;
@@ -142,15 +186,111 @@ export class BrowserTabs implements PagesHost {
     return true;
   }
 
-  // A chat holding pages, or with saved pages on their way back, stays loaded.
+  // A chat holding pages, or saved pages that have not come back, stays loaded.
   holdsPages(chat: DesktopPanel): boolean {
     const entry = this.chats.get(chat);
-    return entry !== undefined && (entry.pages.length > 0 || entry.restoring);
+    return entry !== undefined && (entry.pages.length > 0 || entry.restoring || entry.saved.length > 0);
   }
 
-  setRestoring(chat: DesktopPanel, restoring: boolean): void {
-    const entry = restoring ? this.entryOf(chat) : this.chats.get(chat);
-    if (entry) entry.restoring = restoring;
+  /**
+   * A launch's saved pages of a chat, before its restore runs (restorePages): each keeps its saved id, or gets one, which only
+   * the restored page that names it takes (DesktopPanel.restoreId), and its tab order key answers unknown until then.
+   */
+  restoreSaved(chat: DesktopPanel, saved: PersistedPages): void {
+    if (saved.pages.length === 0) return;
+    const entry = this.entryOf(chat);
+    entry.saved = saved.pages.map((url, index) => ({ url, id: saved.ids?.[index] ?? randomUUID() }));
+    entry.savedActive = saved.activePage === undefined ? undefined : entry.saved[saved.activePage]?.id;
+    entry.restoring = true;
+    entry.persisted = JSON.stringify(this.persistedPages(entry));
+  }
+
+  /**
+   * Core reopens the chat's saved pages that have not come back, under their saved ids, without taking the active editor tab.
+   * A page core could not try because the browser was off or did not start stays saved, its key unknown, until the next
+   * restore (reconcile); one it tried and did not reopen is gone once the restore settles, so the editor drops its key.
+   */
+  async restorePages(chat: DesktopPanel): Promise<void> {
+    const entry = this.chats.get(chat);
+    if (!entry || chat.isDisposed) return;
+    const request = entry.saved;
+    if (request.length === 0) {
+      this.settleRestore(entry, false);
+      return;
+    }
+    const active = entry.activePage === undefined && entry.savedActive !== undefined ? request.findIndex((saved) => saved.id === entry.savedActive) : -1;
+    entry.restoring = true;
+    entry.restoreIds = new Set(request.map((saved) => saved.id));
+    // a restore that failed never ran with the browser on, so it settles none of them
+    let waiting: ReadonlySet<string> = new Set(entry.restoreIds);
+    try {
+      const deferred = await this.deps.restorePages(chat, { pages: request.map((saved) => saved.url), ids: request.map((saved) => saved.id), ...(active >= 0 ? { activePage: active } : {}) });
+      waiting = new Set(deferred.flatMap((index) => request[index]?.id ?? []));
+    } catch (err) {
+      this.deps.restoreFailed(err);
+    }
+    if (this.chats.get(chat) !== entry) return;
+    entry.saved = entry.saved.filter((saved) => waiting.has(saved.id));
+    if (entry.savedActive !== undefined && !waiting.has(entry.savedActive)) entry.savedActive = undefined;
+    this.settleRestore(entry, true);
+    this.persist(chat);
+  }
+
+  // The restore of a chat settled: the ids it handed out are not handed out any more, and the editor drops the keys it left gone.
+  private settleRestore(entry: ChatPages, changed: boolean): void {
+    const settled = entry.restoring;
+    entry.restoring = false;
+    entry.restoreIds = new Set();
+    if (settled || changed) this.deps.editor.browserTabsChanged();
+  }
+
+  /**
+   * The restore a launch runs, for each chat whose saved pages have not come back, once the browser can take them: turned on,
+   * or up after a launch that failed.
+   */
+  private reconcile(): void {
+    if (!this.deps.browserEnabled()) return;
+    for (const [chat, entry] of this.chats) if (!entry.restoring && entry.saved.length > 0) void this.restorePages(chat);
+  }
+
+  /**
+   * A browser restart that reopens every chat's pages (a client certificate's rule): restart gets the id of each page view to
+   * send core, and each id waits for the page core reopens for it, as a restore's saved ids do, until restart settles; a page
+   * core did not reopen is gone then, so the editor drops its order key.
+   */
+  async restart(restart: (pageIds: Readonly<Record<string, string>>) => Promise<void>): Promise<void> {
+    const pageIds: Record<string, string> = {};
+    for (const entry of this.chats.values()) {
+      for (const [page, id] of entry.ids) {
+        pageIds[page.panelId] = id;
+        entry.restartIds.add(id);
+      }
+    }
+    try {
+      await restart(pageIds);
+    } finally {
+      for (const entry of this.chats.values()) for (const id of Object.values(pageIds)) entry.restartIds.delete(id);
+      this.deps.editor.browserTabsChanged();
+    }
+  }
+
+  /** The tab order key of a page tab of the selected chat; undefined for any other tab. */
+  orderKey(tabId: string): string | undefined {
+    const page = this.visiblePage(tabId);
+    const id = page && this.chats.get(page.chat!)?.ids.get(page);
+    return id === undefined ? undefined : chatTabKey('page', page!.chat!.panelId, id);
+  }
+
+  // Unknown while the browser is off, while a chat's pages are restored or a restart reopens them, and for a saved page no
+  // restore with the browser on has settled yet, which the restore turning the browser on runs (reconcile).
+  holdsTabKey(key: string): boolean | undefined {
+    const parsed = parseChatTabKey(key);
+    if (parsed?.kind !== 'page' || !this.deps.browserEnabled()) return undefined;
+    let entry: ChatPages | undefined;
+    for (const [chat, candidate] of this.chats) if (chat.panelId === parsed.chatPanelId) entry = candidate;
+    if (!entry || entry.restoring || entry.restartIds.has(parsed.item) || entry.saved.some((saved) => saved.id === parsed.item)) return undefined;
+    for (const id of entry.ids.values()) if (id === parsed.item) return true;
+    return false;
   }
 
   setBounds(bounds: Rectangle | undefined, radius = 0): void {
@@ -174,13 +314,14 @@ export class BrowserTabs implements PagesHost {
     this.pageOf(tabId).close();
   }
 
-  // The browser feature was turned on or off: every page tab hides or shows with it.
+  // The browser feature was turned on or off: every page tab hides or shows with it, and turned on, the saved pages come back.
   enabledChanged(): void {
     const active = this.deps.editor.activeTabId();
     const entry = this.selected ? this.chats.get(this.selected) : undefined;
     this.deps.editor.browserTabsChanged();
     if (!this.deps.browserEnabled() && entry?.pages.some((page) => page.panelId === active)) this.deps.editor.leaveBrowserTab();
     this.layout();
+    this.reconcile();
   }
 
   async action(tabId: string, action: BrowserAction): Promise<void> {
@@ -248,6 +389,14 @@ export class BrowserTabs implements PagesHost {
     const chat = page.chat!;
     const entry = this.entryOf(chat);
     entry.pages.push(page);
+    const restoreId = page.restoreId;
+    const restored = restoreId !== undefined && entry.restoreIds.delete(restoreId);
+    const taken = restored || (restoreId !== undefined && entry.restartIds.delete(restoreId));
+    entry.ids.set(page, taken ? restoreId! : randomUUID());
+    if (restored) {
+      entry.saved = entry.saved.filter((saved) => saved.id !== restoreId);
+      if (entry.savedActive === restoreId) entry.savedActive = undefined;
+    }
     if (!entry.restoring || entry.activePage === undefined) entry.activePage = page;
     if (!entry.restoring) entry.shown = true;
     this.persist(chat);
@@ -256,6 +405,8 @@ export class BrowserTabs implements PagesHost {
       if (!entry.restoring && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(page.panelId);
     }
     this.layout();
+    // this computer's browser is up, so saved pages a launch that failed could not reopen come back now
+    if (chat.authority === 'local') this.reconcile();
   }
 
   pageRemoved(page: DesktopPanel): void {
@@ -267,6 +418,7 @@ export class BrowserTabs implements PagesHost {
     const hadFocus = page.webContents.isFocused();
     const wasActive = chat === this.selected && this.deps.editor.activeTabId() === page.panelId;
     entry.pages.splice(index, 1);
+    entry.ids.delete(page);
     if (entry.activePage === page) entry.activePage = entry.pages[Math.min(index, entry.pages.length - 1)];
     if (entry.pages.length === 0) entry.shown = false;
     this.persist(chat);
@@ -328,7 +480,7 @@ export class BrowserTabs implements PagesHost {
   private entryOf(chat: DesktopPanel): ChatPages {
     let entry = this.chats.get(chat);
     if (!entry) {
-      entry = { pages: [], activePage: undefined, shown: false, restoring: false, persisted: undefined };
+      entry = { pages: [], ids: new Map(), saved: [], savedActive: undefined, restoreIds: new Set(), restartIds: new Set(), activePage: undefined, shown: false, restoring: false, persisted: undefined };
       this.chats.set(chat, entry);
     }
     return entry;
@@ -349,12 +501,23 @@ export class BrowserTabs implements PagesHost {
   private persist(chat: DesktopPanel): void {
     const entry = this.chats.get(chat);
     if (!entry || this.deps.retainingStates()) return;
-    const active = entry.activePage ? entry.pages.indexOf(entry.activePage) : -1;
-    const pages: PersistedPages = { pages: entry.pages.map((page) => this.shownUrl(page)), ...(active >= 0 ? { activePage: active } : {}) };
+    const pages = this.persistedPages(entry);
     const persisted = JSON.stringify(pages);
     if (persisted === entry.persisted) return;
     entry.persisted = persisted;
     this.deps.setPages(chat.panelId, pages);
+  }
+
+  // The open pages, then the saved ones that have not come back.
+  private persistedPages(entry: ChatPages): PersistedPages {
+    const open = entry.activePage ? entry.pages.indexOf(entry.activePage) : -1;
+    const saved = entry.savedActive === undefined ? -1 : entry.saved.findIndex((page) => page.id === entry.savedActive);
+    const active = open >= 0 ? open : saved >= 0 ? entry.pages.length + saved : -1;
+    return {
+      pages: [...entry.pages.map((page) => this.shownUrl(page)), ...entry.saved.map((page) => page.url)],
+      ids: [...entry.pages.map((page) => entry.ids.get(page)!), ...entry.saved.map((page) => page.id)],
+      ...(active >= 0 ? { activePage: active } : {}),
+    };
   }
 
   // A local chat's page on an origin its own view was granted as its file:// address, which a restore reopens through the chat's

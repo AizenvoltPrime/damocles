@@ -163,6 +163,19 @@ describe("a remote chat's connection banner", () => {
     expect(app!.find('[data-testid="chat-connection-banner"]').exists()).toBe(false);
   });
 
+  it("shows neither banner nor their live region while the desktop sidebar's notices card names the host", async () => {
+    const update = { source: 'otherProtocol', phase: 'offer', serverVersion: '3.7.0', targetVersion: '3.9.0', runningAgents: 1, runningTerminals: 0, terminalsSurvive: true, waitingSince: 0 } as const;
+    label = { ...HOST, attention: 'offline', noticesInSidebar: true };
+    await mountApp();
+    await nextTick();
+    expect(app!.find('[data-testid="chat-connection-banner"]').exists()).toBe(false);
+    expect(app!.find('[data-testid="chat-connection-banner-announcement"]').exists()).toBe(false);
+    await pushHost({ ...HOST, update, noticesInSidebar: true });
+    expect(app!.find('[data-testid="host-update-banner"]').exists()).toBe(false);
+    await pushHost({ ...HOST, update });
+    expect(app!.find('[data-testid="host-update-banner"]').exists()).toBe(true);
+  });
+
   it('hands focus to the chat heading once Switch now goes away as the host switches', async () => {
     const update = { source: 'otherProtocol', phase: 'offer', serverVersion: '3.7.0', targetVersion: '3.9.0', runningAgents: 1, runningTerminals: 0, terminalsSurvive: true, waitingSince: 0 } as const;
     label = { ...HOST, update };

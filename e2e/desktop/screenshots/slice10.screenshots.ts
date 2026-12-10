@@ -7,7 +7,8 @@ import { expect, test } from '../support/fixtures';
 import { git, initRepo, type GitHome } from '../support/git';
 import { seedStubModel, writeUserSettings } from '../support/hermetic';
 import { overlayMenu } from '../support/overlay';
-import { commitMessage, scmSection, selectRepo, setSection, write } from '../support/scm';
+import { commitMessage, scmSection, selectRepo, write } from '../support/scm';
+import { openTool } from '../support/dock';
 import { openProjectChat, setFont, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { closeSettingsModal, openSettingsModal, setContentSize } from '../support/settings';
 import { overlayPage, shellPage } from '../support/shell';
@@ -126,8 +127,7 @@ test('slice 10 captures', async ({ foreground: _foreground, home, launch }, test
       await setFont(app, font);
       const t = (name: string): string => `${name}-${theme}-${font}${suffix}`;
       await selectProject(app, shell, projectName);
-      await setSection(shell, 'files-section', false);
-      await setSection(shell, 'scm-section', true);
+      await openTool(shell, 'scm');
       await selectRepo(shell, overlay, projectName);
 
       // The groups in list view, a change row hovered so its inline actions show.
@@ -202,8 +202,7 @@ test('slice 10 captures', async ({ foreground: _foreground, home, launch }, test
       await windowShot(app, testInfo, t('changes-tab'));
 
       // Files decorations (modified, untracked, staged, the submodule's S, the ignored logs folder) and a decorated editor tab.
-      await setSection(shell, 'scm-section', false);
-      await setSection(shell, 'files-section', true);
+      await openTool(shell, 'files');
       for (const folder of ['src', 'src/middleware', 'logs']) {
         const row = shell.locator(`[data-testid="files-row"][data-tree-path="${folder}"]`);
         if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
@@ -212,8 +211,7 @@ test('slice 10 captures', async ({ foreground: _foreground, home, launch }, test
       await expect(shell.getByTestId('editor-tab-decoration').first()).toBeVisible();
       await windowShot(app, testInfo, t('files-and-tab-decorations'));
       await shot(shell, testInfo, t('files-decorations'), shell.getByTestId('files-section'));
-      await setSection(shell, 'files-section', false);
-      await setSection(shell, 'scm-section', true);
+      await openTool(shell, 'scm');
 
       // Empty and error states.
       for (const [project, name] of [[untrusted, 'state-untrusted'], [plain, 'state-no-repository'], [huge, 'scm-too-many']] as const) {
@@ -249,8 +247,7 @@ test('slice 10 git missing captures', async ({ foreground: _foreground, home, la
   await openProjectChat(app, home.project);
   await setContentSize(app, WIDTH, HEIGHT);
   const shell = await shellPage(app);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(scmSection(shell).getByTestId('scm-state')).toHaveAttribute('data-state', 'gitMissing', { timeout: 30_000 });
   for (const theme of THEMES) {
     await showShellTheme(app, theme);

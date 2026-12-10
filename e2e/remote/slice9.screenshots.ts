@@ -4,7 +4,8 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { writeUserSettings } from '../desktop/support/hermetic';
 import { setReducedMotion, settled, showShellTheme, THEMES } from '../desktop/support/screenshots';
-import { commitMessage, moreActions, setSection } from '../desktop/support/scm';
+import { commitMessage, moreActions } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { closeSettingsModal, openSettingsModal, settingsNav } from '../desktop/support/settings';
 import { activeChat } from '../desktop/support/fixtures';
 import { overlayPage, shellPage } from '../desktop/support/shell';
@@ -103,7 +104,7 @@ test('Remote hosts settings, safety stripe, host card actions and git consent', 
     await overlay.keyboard.press('Escape');
 
     // git consent on a push, with the warning for the target's own credential helper; denied
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
     await moreActions(app, shell, 'push');
     // the server has no main yet, so push offers to publish the branch first

@@ -182,6 +182,36 @@ test('an open unsaved file dragged onto a folder moves after the confirm, keeps 
   await expect.poll(() => fs.readFileSync(path.join(home.project, 'src', 'app.ts'), 'utf8')).toContain('// again');
 });
 
+test('a row dropped with Ctrl held copies it and keeps the original, and Copy then Paste with the keyboard copies it beside itself', async ({ clipboard: _clipboard, home, launch }) => {
+  fs.mkdirSync(path.join(home.project, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(home.project, 'lib'), { recursive: true });
+  const text = 'export const app = 1;\n';
+  fs.writeFileSync(path.join(home.project, 'src', 'app.ts'), text);
+  const { app } = await launch();
+  await recordTransfers(app);
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  await filesRow(shell, 'src').click();
+  await expect(filesRow(shell, 'src/app.ts')).toBeVisible();
+
+  // a copy asks nothing, where a move asks first
+  await dragRow(shell, 'src/app.ts', 'lib', true);
+  await transfersEnd(app, done(1));
+  expect(fs.readFileSync(path.join(home.project, 'lib', 'app.ts'), 'utf8')).toBe(text);
+  expect(fs.readFileSync(path.join(home.project, 'src', 'app.ts'), 'utf8')).toBe(text);
+  await expect(messageDialog(await overlayPage(app), 'app.ts')).toHaveCount(0);
+
+  // Copy and Paste with the keyboard, through the Edit menu's accelerators; a copy into its own folder keeps both
+  await filesRow(shell, 'src/app.ts').focus();
+  await pressKeys(app, '/shell/', 'C', [PRIMARY]);
+  await filesRow(shell, 'src').focus();
+  await pressKeys(app, '/shell/', 'V', [PRIMARY]);
+  await transfersEnd(app, done(2));
+  expect(fs.readFileSync(path.join(home.project, 'src', 'app copy.ts'), 'utf8')).toBe(text);
+  expect(fs.readFileSync(path.join(home.project, 'src', 'app.ts'), 'utf8')).toBe(text);
+  await expect(filesRow(shell, 'src/app copy.ts')).toBeVisible();
+});
+
 test('Copy files here... copies the picked files, the progress row and the menu pass axe and work from the keyboard, Cancel leaves no part, and a local project offers no Download', async ({ clipboard: _clipboard, home, launch }) => {
   fs.mkdirSync(path.join(home.project, 'src'), { recursive: true });
   const picked = path.join(home.root, 'picked');

@@ -1,6 +1,6 @@
 // Shared by the shell preload, main and (as types only) the shell app; the shell never sees panel channels.
 
-import type { NameCheck, OverlayAnswer, OverlayRect, OverlayRequest, WslDistroInfo } from './overlay-channels';
+import type { CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, NameCheck, OverlayAnswer, OverlayRect, OverlayRequest, WslDistroInfo } from './overlay-channels';
 import type { NotificationBell } from './notifications';
 import type { SettingsSectionId } from '../../shared/settings-sections';
 import type { UpdateAction, UpdateSnapshot } from './updates';
@@ -8,6 +8,7 @@ import type { SettingsFileScope } from '../../shared/types/messages';
 import type { AuthorityKind } from '../../shared/project-location';
 import type { HostLatency, HostReconnect, HostRemoved } from '../../shared/host-connection';
 import type { HostColor } from '../../shared/host-colors';
+import type { TagColor } from '../../shared/tag-colors';
 import type { HostUpdate } from '../../shared/host-update';
 import type { ModalLayers } from '../../shared/damocles-bridge';
 import type { JourneyStep, JourneyStepResult, TweaksDeclaration } from '../../shared/types/design';
@@ -51,8 +52,30 @@ export const SHELL_CHANNELS = {
   chatsNewInWorktree: 'damocles:shell:chats:new-in-worktree',
   chatsRename: 'damocles:shell:chats:rename',
   chatsTag: 'damocles:shell:chats:tag',
+  // { tag, color } → void: the color of every chat with the tag, written to user settings; the next state shows it
+  chatsTagColor: 'damocles:shell:chats:tag-color',
   chatsDelete: 'damocles:shell:chats:delete',
+  // { chatId, starred } → void: DamoclesShellApi.setStarred
+  chatsStar: 'damocles:shell:chats:star',
+  // { chatId, toIndex } → boolean: DamoclesShellApi.moveStarred
+  chatsMoveStarred: 'damocles:shell:chats:move-starred',
   overlayRequest: 'damocles:shell:overlay:request',
+  // The Graph's commit card in the overlay's panel mode
+  // CommitFlyoutRequest → CommitFlyoutClosed once the card closed; a card open in its place resolves replaced
+  commitFlyout: 'damocles:shell:commit-flyout:open',
+  // send, CommitFlyoutRequest: the open or waiting card's new content; dropped unless it is of that card's repository and commit
+  commitFlyoutUpdate: 'damocles:shell:commit-flyout:update',
+  // send, CommitFlyoutMove: the open or waiting card's anchor after a scroll or a resize; dropped as an update is
+  commitFlyoutMove: 'damocles:shell:commit-flyout:move',
+  // send, {}: the shell closes the card (cleared)
+  commitFlyoutClose: 'damocles:shell:commit-flyout:close',
+  // send, {}: Tab in the history; the overlay view takes keyboard focus for the open card
+  commitFlyoutFocus: 'damocles:shell:commit-flyout:focus',
+  // main → renderer, CommitFlyoutTarget: the card's Try again; the shell reads the commit's CI again and updates the card
+  commitFlyoutRetry: 'damocles:shell:commit-flyout:retry',
+  // main → renderer, CommitFlyoutLeft: keyboard focus left the card; main focused the shell page, which focuses the history
+  // row (backward) or the first stop past the Graph pane in the dock's order on screen (forward)
+  commitFlyoutLeft: 'damocles:shell:commit-flyout:left',
   appMenu: 'damocles:shell:window:app-menu',
   toggleTheme: 'damocles:shell:window:toggle-theme',
   // Restart Engine, from the title bar's engine pill
@@ -95,7 +118,7 @@ export const SHELL_CHANNELS = {
   hostsSwitchWhenIdle: 'damocles:shell:hosts:switch-when-idle',
   // { hostId } → boolean: "Switch now" after main's confirmation listing the agents and terminals; false: the user cancelled it
   hostsSwitchNow: 'damocles:shell:hosts:switch-now',
-  // Projects section views and order; each resolves once main wrote it, and the next ShellState shows it
+  // project rail views and order; each resolves once main wrote it, and the next ShellState shows it
   // { view: ProjectsView }
   projectsSetView: 'damocles:shell:projects:set-view',
   // { group, collapsed }: group is a key of ShellState.projectGroups.order
@@ -139,6 +162,8 @@ export const SHELL_CHANNELS = {
   // number: the ShellState.themeRevision the page painted, with its theme, fonts, wallpapers and characters, two frames since
   themeApplied: 'damocles:shell:theme-applied',
   sidebarLayout: 'damocles:shell:sidebar-layout',
+  // { projectKey, order } → boolean: DamoclesShellApi.setWorktreeOrder
+  chatsWorktreeOrder: 'damocles:shell:chats:worktree-order',
   gridSizes: 'damocles:shell:grid-sizes',
   focusedPart: 'damocles:shell:focused-part',
   // main → renderer
@@ -170,6 +195,8 @@ export const SHELL_CHANNELS = {
   editorOpen: 'damocles:shell:editor:open',
   // EditorTabRequest
   editorTab: 'damocles:shell:editor:tab',
+  // EditorMoveTabRequest → boolean: false, moving nothing, for an unknown tab or an index past the shown tabs
+  editorMoveTab: 'damocles:shell:editor:move-tab',
   // EditorTextRequest → EditorSaveResult
   editorSave: 'damocles:shell:editor:save',
   editorSaveAs: 'damocles:shell:editor:save-as',
@@ -406,6 +433,8 @@ export const MAX_FILE_NAME_LENGTH = 255;
 // Characters of buffer text in one editor:edit or save; must stay equal to EDITOR_HARD_MAX_DOCUMENT_BYTES in src/shared/types/messages.ts.
 export const MAX_EDITOR_TEXT_CHARS: number = 64 * 1024 * 1024;
 export const MAX_EDITOR_LINE = 10_000_000;
+// Past any tab index the editor strip can show; main refuses a move past its own tabs.
+export const MAX_EDITOR_TAB_INDEX = 10_000;
 // The shell sends editor:edit at most this often per document: each message costs main one copy of the whole text, so a
 // burst of keystrokes goes as one batch of changes.
 export const EDITOR_EDIT_THROTTLE_MS = 250;
@@ -421,6 +450,9 @@ export const MAX_SHELL_COORDINATE = 100_000;
 // AD7 layout minimums, CSS px.
 export const MIN_SIDEBAR_WIDTH = 220;
 export const MIN_SECTION_SIZE = 60;
+// A dock pane's bounds (4rem, 24rem), CSS px at the default root font and density like MIN_SECTION_SIZE.
+export const MIN_PANE_SIZE = 64;
+export const MAX_PANE_SIZE = 384;
 
 // Prefix of the id of a loaded chat that has no session file yet; a stored chat's id is its sessionId.
 export const NEW_CHAT_ID_PREFIX = 'new:';
@@ -496,11 +528,11 @@ export type ProjectLookResult =
   | { readonly kind: 'failed'; readonly reason: string };
 
 // reason: a coded refusal or step failure and its text in main's language. running: the step (RELOCATION_STEPS) and the
-// chats moved of those to move; paused: Retry runs it on, and Stop moving abandons it when its core can (abandonable), to: the
-// folder its chats move to; refused: preflight's answer, until the next Locate or the folder is back; notLocatable: a folder in a chat worktree, which
+// chats moved of those to move; to: the folder its chats move to; paused: Retry runs it on, and Stop moving abandons it when
+// its core can (abandonable); refused: preflight's answer, until the next Locate or the folder is back; notLocatable: a folder in a chat worktree, which
 // stays where its record puts it, so Locate is not offered
 export type ShellRelocation =
-  | { readonly state: 'running'; readonly step: RelocationStepName; readonly done: number; readonly total: number; readonly reason?: ShellRelocationReason }
+  | { readonly state: 'running'; readonly step: RelocationStepName; readonly done: number; readonly total: number; readonly reason?: ShellRelocationReason; readonly to: string }
   | { readonly state: 'paused'; readonly step: RelocationStepName; readonly done: number; readonly total: number; readonly reason: ShellRelocationReason; readonly to: string; readonly abandonable?: true }
   | { readonly state: 'refused'; readonly reason: ShellRelocationReason }
   | { readonly state: 'notLocatable'; readonly reason: ShellRelocationReason };
@@ -508,6 +540,15 @@ export type ShellRelocation =
 export interface ShellRelocationReason {
   readonly code: string;
   readonly text: string;
+}
+
+// A Locate… or Retry of a project that is not selected, refused or paused; each new one has a new id
+export interface ShellRelocationNotice {
+  readonly id: number;
+  readonly projectKey: string;
+  readonly name: string;
+  readonly state: 'refused' | 'paused';
+  readonly reason: ShellRelocationReason;
 }
 
 // notWindowsFolder: the project is neither a WSL UNC folder nor on a Windows drive; wslpathFailed: wslpath -u failed or
@@ -546,9 +587,55 @@ export interface ShellChat {
   // a design chat, with the id of its parent chat as this list issues it (a forked one has none), under which the list nests it;
   // superseded: a rewind moved its design to another chat, so it is read-only (D70)
   readonly design?: { readonly parentId?: string; readonly finishedVersion?: number; readonly superseded?: boolean };
+  // the ShellWorktreeGroup.key the chat lists under; absent: the Project folder group (no worktree, or its worktree was deleted)
+  readonly groupKey?: string;
 }
 
-export type ShellChatAction = 'rename' | 'tag' | 'delete';
+export type ShellChatAction = 'star' | 'rename' | 'tag' | 'delete';
+
+// pending: a chat opted in and nothing is created yet; live: the worktree exists; inProjectFolder: it exists and every chat
+// of it was handed back to the project folder
+export type ShellWorktreeGroupStatus = 'pending' | 'live' | 'inProjectFolder';
+
+export interface ShellGroupCounts {
+  // chats waiting on the user / running, over all the group's chats, search or not
+  readonly needsYou: number;
+  readonly running: number;
+}
+
+// A chat worktree of the project as the Chats list groups it; main publishes every one, chats or not.
+export interface ShellWorktreeGroup {
+  // the worktreeId for live and inProjectFolder; `pending:{chatId}` for a pending one
+  readonly key: string;
+  // absent while pending
+  readonly worktreeId?: string;
+  // pending: the Start from branch
+  readonly branch: string;
+  readonly status: ShellWorktreeGroupStatus;
+  // pending: the base ("new from {base}"); else the project folder's branch, absent while detached
+  readonly baseBranch?: string;
+  // live and inProjectFolder only, and absent while the project's host has no connection
+  readonly finish?: WorktreeFinishState;
+  // as ShellChatWorktree.newChatIn
+  readonly newChatIn?: NewChatInWorktreeRequest;
+  // epoch ms: the worktree's creation, or the pending chat's timestamp
+  readonly createdAt: number;
+  readonly counts: ShellGroupCounts;
+  // live only, and absent while the project's host has no connection
+  readonly merged?: WorktreeMerged;
+}
+
+/** How a chat worktree's branch landed in the branch checked out in its project folder (main's merged-state.ts). */
+export interface WorktreeMerged {
+  readonly into: string;
+  readonly via: 'merge' | 'pullRequest' | 'squash' | 'rebase';
+  // via pullRequest: the merged pull request (GitHub) or merge request (GitLab)
+  readonly change?: { readonly kind: 'pullRequest' | 'mergeRequest'; readonly number: number };
+}
+
+// The Project folder group's key, in ShellChatView.folded
+export const PROJECT_GROUP_KEY = 'project';
+export const PENDING_GROUP_KEY_PREFIX = 'pending:';
 
 // pending: opted in, nothing created yet, branch is the Start from branch; live: it works in its worktree; inProjectFolder:
 // handed back to the project folder and still owning the worktree; deleted: the worktree is gone ("Worktree deleted").
@@ -685,20 +772,53 @@ export interface ShellChatList {
   readonly chats: readonly ShellChat[];
   // every tag used in the project, sorted
   readonly tags: readonly string[];
+  // every chat worktree group of the project, chats or not; deleted worktrees are not groups
+  readonly worktrees: readonly ShellWorktreeGroup[];
+  // "Project folder · {branch}": branch absent while detached or not git
+  readonly projectFolder: { readonly branch?: string; readonly counts: ShellGroupCounts };
 }
 
 export type SelectChatResult = { readonly ok: true } | { readonly ok: false; readonly reason: 'leased' | 'missing' };
 export type ChatMutationResult = { readonly ok: true } | { readonly ok: false; readonly reason: 'leased' | 'missing' | 'failed' };
 
-// The sidebar's sections in their default order, top to bottom; Sidebar.vue's template lists them in the same order.
+// The stacked sections a theme's arrangement and a version 2 layout file name, in their default order; sidebar-dock.ts maps
+// the tools among them onto the dock.
 export const SIDEBAR_SECTIONS = ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'] as const;
 export type SidebarSectionId = (typeof SIDEBAR_SECTIONS)[number];
 
+// A stacked section of a version 2 layout file.
 export interface ShellSectionLayout {
   readonly collapsed: boolean;
   // CSS px, >= MIN_SECTION_SIZE
   readonly size: number;
 }
+
+// The tools dock's tabs in their default order.
+export const TOOL_IDS = ['files', 'scm', 'graph', 'repos', 'search', 'ports'] as const;
+export type ToolId = (typeof TOOL_IDS)[number];
+
+export interface ShellDockSplit {
+  readonly tool: ToolId;
+  // CSS px, in [MIN_PANE_SIZE, MAX_PANE_SIZE]
+  readonly size: number;
+}
+
+// Ports shows only for a remote project; that availability is not stored, the shell passes it to sidebar-dock.ts.
+export interface ShellDockLayout {
+  // a permutation of TOOL_IDS
+  readonly order: readonly ToolId[];
+  // global, not per project; never hidden; kept while folded
+  readonly open: ToolId;
+  readonly folded: boolean;
+  // top to bottom under the open pane; unique, never the open tool, never hidden
+  readonly splits: readonly ShellDockSplit[];
+  // unique; never every tool but Ports, so a project of any kind shows a tab
+  readonly hidden: readonly ToolId[];
+  // CSS px, the dock's body below its tab strip, in [MIN_PANE_SIZE, MAX_SHELL_COORDINATE]; the open pane takes what the splits leave
+  readonly height: number;
+}
+
+export const DEFAULT_DOCK_LAYOUT: ShellDockLayout = { order: TOOL_IDS, open: 'files', folded: false, splits: [], hidden: [], height: 320 };
 
 export const GRID_PANES = ['chat', 'editor', 'terminal'] as const;
 export type GridPane = (typeof GRID_PANES)[number];
@@ -794,19 +914,7 @@ export interface ShellLayout {
   readonly sidebarVisible: boolean;
   // CSS px, >= MIN_SIDEBAR_WIDTH
   readonly sidebarWidth: number;
-  // The first open section of Chats, Files, Search, Projects, Repositories, Source control and Graph takes the height the
-  // others leave wherever it sits, so Chats has no size.
-  readonly sections: {
-    readonly projects: ShellSectionLayout;
-    readonly files: ShellSectionLayout;
-    readonly search: ShellSectionLayout;
-    readonly repos: ShellSectionLayout;
-    readonly scm: ShellSectionLayout;
-    readonly graph: ShellSectionLayout;
-    readonly chats: { readonly collapsed: boolean };
-  };
-  // top to bottom, a permutation of SIDEBAR_SECTIONS
-  readonly sectionOrder: readonly SidebarSectionId[];
+  readonly dock: ShellDockLayout;
   readonly grid: ShellGridLayout;
   // by project key
   readonly search: { readonly [projectKey: string]: SearchViewState };
@@ -816,6 +924,36 @@ export interface ShellLayout {
   readonly repositories: { readonly [projectKey: string]: readonly string[] };
   // the Graph's ref choice by repository root path (AD8), as boundGraphChoices bounds it
   readonly graph: { readonly [repositoryRoot: string]: GraphRefChoice };
+  readonly chatView: ShellChatView;
+}
+
+// The Chats list's grouping, global, and its folded groups by project key (ShellWorktreeGroup.key or PROJECT_GROUP_KEY), as
+// boundChatView bounds them.
+export interface ShellChatView {
+  readonly grouping: 'worktree' | 'date';
+  readonly folded: { readonly [projectKey: string]: readonly string[] };
+}
+
+export const CHAT_GROUPINGS = ['worktree', 'date'] as const;
+export const DEFAULT_CHAT_VIEW: ShellChatView = { grouping: 'worktree', folded: {} };
+// Projects whose folded groups the layout keeps, and folded groups per project; a key or group key is at most MAX_ID_LENGTH.
+export const MAX_CHAT_VIEW_PROJECTS = 200;
+export const MAX_FOLDED_GROUPS = 200;
+
+/**
+ * The folded groups within the layout's bounds, newest last as the sidebar saves them: keys that are empty or too long and
+ * projects with no folded group are left out, each project keeps its newest groups, and the newest projects are kept. The
+ * shell reports only this, and main refuses a report that differs.
+ */
+export function boundChatView(view: ShellChatView): ShellChatView {
+  const fits = (key: string): boolean => key.length > 0 && key.length <= MAX_ID_LENGTH;
+  const folded = Object.entries(view.folded)
+    .filter(([projectKey]) => fits(projectKey))
+    .map(([projectKey, groups]): [string, string[]] => [projectKey, [...new Set(groups.filter(fits))].slice(-MAX_FOLDED_GROUPS)])
+    .filter(([, groups]) => groups.length > 0)
+    .slice(-MAX_CHAT_VIEW_PROJECTS);
+  // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
+  return { grouping: view.grouping, folded: Object.fromEntries(folded) };
 }
 
 // A Graph ref choice: Auto, All, or 1..MAX_GRAPH_CHOICE_REFS full refnames under refs/heads/, refs/remotes/ or refs/tags/
@@ -870,7 +1008,7 @@ export interface ScmViewOptions {
 }
 
 // The parts of the layout the shell writes, each reported by its owner alone; main owns the rest.
-export type ShellSidebarLayout = Pick<ShellLayout, 'sidebarWidth' | 'sections' | 'sectionOrder' | 'search' | 'scm' | 'repositories' | 'graph'>;
+export type ShellSidebarLayout = Pick<ShellLayout, 'sidebarWidth' | 'dock' | 'search' | 'scm' | 'repositories' | 'graph' | 'chatView'>;
 export type ShellGridSizes = Pick<ShellGridLayout, 'sideWidth' | 'bottomHeight'>;
 
 // keepChanges: the keep-changes banner, in the cycle only while it counts
@@ -1119,6 +1257,10 @@ export interface ShellJobLogTab {
   // GitHub's workflow name, shown where a GitLab tab shows its pipeline number
   readonly workflow?: string;
   readonly state: CiState;
+  // why Add to Chat is off: the chat it reaches cannot take CI; main publishes it with the editor state and refuses the add too
+  readonly addToChatRefusal?: string;
+  // why Copy log and Add to Chat are off: no read has brought the log yet; published and refused the same way
+  readonly noLog?: string;
 }
 
 // A file of a two-file patch: its name, and its full path as the command named it, in that file's own path flavor.
@@ -1320,6 +1462,12 @@ export type EditorTabAction = (typeof EDITOR_TAB_ACTIONS)[number];
 export interface EditorTabRequest {
   readonly action: EditorTabAction;
   readonly tabId: string;
+}
+
+// toIndex: the tab's index among the shown tabs after the move
+export interface EditorMoveTabRequest {
+  readonly tabId: string;
+  readonly toIndex: number;
 }
 
 export interface EditorFocusPageRequest {
@@ -1936,6 +2084,9 @@ export interface ShellSidebarSettings {
   readonly alwaysShowHeaderActions: boolean;
 }
 
+// damocles.desktop.chats.tagColors' valid entries, by tag name; a tag without one shows defaultTagColor
+export type ShellTagColors = Readonly<Record<string, TagColor>>;
+
 // A remote host's engine: the daemon's core phase, or restarting while a Restart the user asked for is in flight.
 export interface ShellEngine {
   readonly authority: string;
@@ -2050,6 +2201,8 @@ export interface ShellState {
     readonly newTerminal: string;
     readonly splitTerminal: string;
     readonly closeEditor: string;
+    readonly moveTabLeft: string;
+    readonly moveTabRight: string;
     readonly searchAgain: string;
     readonly toggleQueryDetails: string;
     readonly focusNextSearchResult: string;
@@ -2064,9 +2217,35 @@ export interface ShellState {
   readonly hosts: readonly ShellHost[];
   readonly search: ShellSearchSettings;
   readonly sidebar: ShellSidebarSettings;
+  readonly tagColors: ShellTagColors;
+  // present while MAX_TAG_COLORS tags have a color, so main gives a tag with none no color
+  readonly tagColorsFull?: true;
   readonly projectsView: ProjectsView;
   readonly projectGroups: ShellProjectGroups;
+  // absent while no Locate… or Retry of a project that is not selected was refused or paused (main/relocation-notice.ts)
+  readonly relocationNotice?: ShellRelocationNotice;
+  // the selected project's Chats lists (chat-lists.json); absent while no project is selected
+  readonly chatList?: ShellProjectChatLists;
 }
+
+export interface ShellProjectChatLists {
+  readonly projectKey: string;
+  // worktree ids, the first on top; groups it does not name lead, newest first
+  readonly worktreeOrder: readonly string[];
+  // the starred chats, the first leftmost
+  readonly starred: readonly ShellStarredChat[];
+}
+
+export interface ShellStarredChat {
+  readonly id: string;
+  // the title main last read from the catalog, '' for an untitled chat; absent until a read listed the chat
+  readonly title?: string;
+}
+
+// Worktree ids a project's saved group order holds.
+export const MAX_WORKTREE_ORDER = 200;
+// Starred chats a project keeps.
+export const MAX_STARRED_CHATS = 100;
 
 // CSS px relative to the window's content area; main scales by the shell's zoom factor.
 export interface ContentBounds {
@@ -2132,14 +2311,41 @@ export interface DamoclesShellApi {
   renameChat(chatId: string, name: string): Promise<ChatMutationResult>;
   // null removes the tag
   tagChat(chatId: string, tag: string | null): Promise<ChatMutationResult>;
+  // only the user's explicit pick; resolves once main wrote it, and the next state's tagColors shows it
+  setTagColor(tag: string, color: TagColor): Promise<void>;
   // the shell has already asked the user to confirm; deleteArtifacts: the chat's own artifacts go too, after its session file
   deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult>;
+  // a listed project's worktree group order, worktree ids only, at most MAX_WORKTREE_ORDER; resolves whether main saved it, and
+  // the next state's chatList, after the answer, shows it, or the saved one after a refused or failed write
+  setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
+  // a stored chat's star in its project, a new star last; resolves once main wrote it, and the next state's chatList shows it.
+  // Main tells the user why it refused (a host with no connection, MAX_STARRED_CHATS reached).
+  setStarred(chatId: string, starred: boolean): Promise<void>;
+  // a starred chat to toIndex among its project's starred chats; resolves whether main saved it, and the next state's chatList
+  // shows the saved order either way
+  moveStarred(chatId: string, toIndex: number): Promise<boolean>;
   // the chat's own artifacts; undefined when its core lacks artifacts.gallery or the setting is off, and no checkbox shows
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
   // a design chat row's Export design…; main resolves the row's design and runs the export
   exportDesign(chatId: string): Promise<void>;
   // shows a menu or dialog in the overlay and resolves with the user's answer
   requestOverlay(request: OverlayRequest): Promise<OverlayAnswer>;
+  // The Graph's commit card. Opens it without taking focus, or puts it in place of the open card, which resolves replaced;
+  // resolves once it closed, with why
+  commitFlyout(request: CommitFlyoutRequest): Promise<CommitFlyoutClosed>;
+  // the card's new content (details, CI, merged, refs) with its anchor, only when its content changed; main drops it unless
+  // repoId and hash are the open or waiting card's
+  updateCommitFlyout(update: CommitFlyoutRequest): void;
+  // the card's anchor alone, once a frame as the history scrolls or the window resizes; dropped as an update is
+  moveCommitFlyout(move: CommitFlyoutMove): void;
+  closeCommitFlyout(): void;
+  // keyboard focus into the open card, which focuses its first control; nothing before the card is on screen
+  focusCommitFlyout(): void;
+  // the card's Try again on a failed CI read; returns the unsubscribe
+  onCommitFlyoutRetry(listener: (target: CommitFlyoutTarget) => void): () => void;
+  // keyboard focus left the card for the shell page: focus the history row (backward), or ask for the Tab that goes on from
+  // the history (forward); returns the unsubscribe
+  onCommitFlyoutLeft(listener: (left: CommitFlyoutLeft) => void): () => void;
   // pops the application menu up at a point in CSS px
   openAppMenu(anchor: { readonly x: number; readonly y: number }): Promise<void>;
   toggleTheme(): Promise<void>;
@@ -2163,7 +2369,7 @@ export interface DamoclesShellApi {
   switchHostWhenIdle(hostId: string): Promise<void>;
   // false: the user cancelled main's confirmation
   switchHostNow(hostId: string): Promise<boolean>;
-  // Projects section; each resolves once main wrote it, and the next state shows it
+  // project rail; each resolves once main wrote it, and the next state shows it
   setProjectsView(view: ProjectsView): Promise<void>;
   setProjectGroupCollapsed(group: string, collapsed: boolean): Promise<void>;
   // false: order is not every shown project key once, or the write failed; nothing was written, and only the shell tells the user
@@ -2233,6 +2439,7 @@ export interface DamoclesShellApi {
   onDocumentChanged(listener: (change: EditorDocumentChange) => void): () => void;
   openEditor(request: EditorOpenRequest): Promise<EditorOpenResult>;
   editorTab(request: EditorTabRequest): Promise<void>;
+  moveEditorTab(request: EditorMoveTabRequest): Promise<boolean>;
   // throttled by the caller to at most one per EDITOR_EDIT_THROTTLE_MS per document
   reportEdit(edit: EditorEditReport): void;
   saveDocument(request: EditorTextRequest): Promise<EditorSaveResult>;

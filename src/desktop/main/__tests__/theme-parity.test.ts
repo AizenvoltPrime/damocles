@@ -8,8 +8,8 @@ import { DESKTOP_FONT_FILES, DESKTOP_FONT_LICENSES } from '../desktop-fonts';
 import { DARK_THEME, LIGHT_THEME } from '../../theme-palettes';
 import { themeCss } from '../theme';
 import { FONT_FACE_CSS } from '../themes/shown-appearance';
-import { HOST_TONES } from '../../../shared/host-colors';
-import { FOLLOWING_TOKENS, TONES, type TokenName } from '../../../shared/themes/tokens';
+import { FOLLOWING_TOKENS, SAFETY_HUES, TONES, type TokenName } from '../../../shared/themes/tokens';
+import { TONE_HUES } from '../../../shared/tone-hues';
 
 const SRC = path.resolve(__dirname, '..', '..', '..');
 const REPO = path.resolve(SRC, '..');
@@ -91,15 +91,36 @@ describe('design token parity', () => {
     expect(tokensCss).toContain(`--d-${tone}-fill: var(--d-${tone});`);
   });
 
-  it.each(HOST_TONES)('defines the %s safety tokens in both palettes as the built-in tone, and in tokens.css', (tone) => {
+  it.each(SAFETY_HUES)('defines the %s safety tokens in both palettes as the built-in hue, and in tokens.css', (hue) => {
     for (const palette of [DARK_THEME, LIGHT_THEME]) {
-      expect(palette[`--d-safety-${tone}`]).toBe(palette[`--d-${tone}`]);
-      expect(palette[`--d-safety-on-${tone}`]).toBe(palette[`--d-on-${tone}`]);
-      expect(palette[`--d-safety-${tone}-text`]).toBe(palette[`--d-${tone}-text`]);
+      expect(palette[`--d-safety-${hue}`]).toBe(palette[`--d-hue-${hue}`]);
+      expect(palette[`--d-safety-on-${hue}`]).toBe(palette[`--d-on-hue-${hue}`]);
+      expect(palette[`--d-safety-${hue}-text`]).toBe(palette[`--d-hue-${hue}-text`]);
     }
-    expect(tokensCss).toContain(`--d-safety-${tone}: var(--d-${tone});`);
-    expect(tokensCss).toContain(`--d-safety-on-${tone}: var(--d-on-${tone});`);
-    expect(tokensCss).toContain(`--d-safety-${tone}-text: var(--d-${tone}-text);`);
+    expect(tokensCss).toContain(`--d-safety-${hue}: var(--d-hue-${hue});`);
+    expect(tokensCss).toContain(`--d-safety-on-${hue}: var(--d-on-hue-${hue});`);
+    expect(tokensCss).toContain(`--d-safety-${hue}-text: var(--d-hue-${hue}-text);`);
+  });
+
+  // Where a role already had the hue its tag swatch is named after, the hue keeps that role's built-in look.
+  it.each(Object.entries(TONE_HUES))('starts the built-in %s hue from the role fill of the same color', (tone, hue) => {
+    const role = tone === 'muted' ? '--d-muted' : `--d-${tone}-fill`;
+    for (const palette of [DARK_THEME, LIGHT_THEME]) expect(palette[`--d-hue-${hue}`]).toBe(palette[role as TokenName]);
+  });
+
+  // VS Code's chart colors keep their hue in every theme, which its link, status and error colors need not.
+  it.each([
+    ['blue', 'var(--vscode-charts-blue'],
+    ['green', 'var(--vscode-charts-green'],
+    ['amber', 'var(--vscode-charts-yellow'],
+    ['red', 'var(--vscode-charts-red'],
+    ['purple', 'var(--vscode-charts-purple'],
+    ['indigo', 'color-mix(in oklch, var(--d-hue-blue), var(--d-hue-purple))'],
+    ['gray', 'var(--d-muted)'],
+  ] as const)('maps --d-hue-%s in tokens.css to a color that keeps its hue, never a role token', (hue, value) => {
+    expect(tokensCss).toMatch(new RegExp(`--d-hue-${hue}: ${value.replace(/[()]/g, '\\$&')}[,;)]`));
+    expect(tokensCss).toContain(`--d-hue-${hue}-text: color-mix(in srgb, var(--d-hue-${hue}) 70%, var(--d-text));`);
+    expect(tokensCss).toMatch(new RegExp(`--d-on-hue-${hue}: color\\(from var\\(--d-hue-${hue}\\) srgb-linear `));
   });
 
   // A theme's style changes these on desktop; the renderers read them, and VS Code keeps today's look.

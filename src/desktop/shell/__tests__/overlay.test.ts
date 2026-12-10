@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import {
   MAX_QUICK_OPEN_LISTING_RESULTS, quickOpenRowKey,
-  type OverlayRequest, type OverlayToast, type QuickOpenCompletion, type QuickOpenFolderResult, type QuickOpenPathResult, type QuickOpenQuery, type QuickOpenResponse, type QuickOpenResult,
+  type CommitFlyoutRequest, type OverlayRequest, type OverlayToast, type QuickOpenCompletion, type QuickOpenFolderResult, type QuickOpenPathResult, type QuickOpenQuery, type QuickOpenResponse, type QuickOpenResult,
 } from '../../preload/overlay-channels';
 import type { NoticeSeverity } from '../../preload/notifications';
 import NotifierApp from '../overlay/NotifierApp.vue';
@@ -1639,5 +1639,73 @@ describe('command palette', () => {
     await open(wrapper, 'p1', { kind: 'quickOpen', mode: 'commands' });
     await type(wrapper, '>context usage');
     expect(wrapper.get('[data-item-id="damocles.chat.contextUsage"]').text()).toContain('Chat: Context usage');
+  });
+});
+
+describe('the commit card in the overlay', () => {
+  const card = (hash: string, subject: string): CommitFlyoutRequest => ({
+    repoId: 'r1',
+    hash,
+    anchor: { sidebar: { x: 0, y: 36, width: 320, height: 784 }, row: { x: 8, y: 400, width: 304, height: 26 }, dock: { x: 0, y: 300, width: 320, height: 520 }, top: 36, viewport: { width: 1280, height: 820 } },
+    view: { commit: { hash, parents: [], author: 'Ada', email: 'a@x', authorDate: 0, subject, refs: [] }, details: { state: 'loading' }, status: null, merged: null },
+  });
+  const cards = (wrapper: VueWrapper) => wrapper.findAll('[data-testid="commit-flyout"]');
+
+  it('shows the card with no backdrop and keeps its instance while main swaps in another commit', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'c1', { kind: 'commitFlyout', ...card('a'.repeat(40), 'First') });
+    expect(wrapper.find('[data-testid="overlay-backdrop"]').exists()).toBe(false);
+    const element = cards(wrapper)[0]!.element;
+    api.commitFlyoutUpdate(card('b'.repeat(40), 'Second'));
+    await flushPromises();
+    expect(cards(wrapper)).toHaveLength(1);
+    expect(cards(wrapper)[0]!.element).toBe(element);
+    expect(wrapper.get('[data-testid="commit-flyout-subject"]').text()).toBe('Second');
+  });
+
+  it('answers escape once its exit played, and a card main puts in its place meanwhile is the only one left', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'c1', { kind: 'commitFlyout', ...card('a'.repeat(40), 'First') });
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    api.commitFlyoutUpdate(card('b'.repeat(40), 'Second'));
+    await flushPromises();
+    await vi.waitFor(() => expect(cards(wrapper)).toHaveLength(1));
+    expect(wrapper.get('[data-testid="commit-flyout-subject"]').text()).toBe('Second');
+    expect(api.answer).not.toHaveBeenCalledWith('c1', { kind: 'commitFlyout', reason: 'escape' });
+
+    await wrapper.get('[data-testid="commit-flyout-close"]').trigger('click');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('c1', { kind: 'commitFlyout', reason: 'close' }));
+    expect(cards(wrapper)).toHaveLength(0);
+  });
+
+  it('moves the card to main\'s new anchor without a new view, and ignores a move of another card', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    const first = card('a'.repeat(40), 'First');
+    await open(wrapper, 'c1', { kind: 'commitFlyout', ...first });
+    expect(api.placeCommitFlyout).toHaveBeenLastCalledWith({ repoId: 'r1', hash: first.hash }, expect.objectContaining({ y: 388 }));
+    const moved = { ...first.anchor, row: { ...first.anchor.row, y: 500 } };
+    api.commitFlyoutMove({ repoId: 'r1', hash: 'b'.repeat(40), anchor: moved });
+    await flushPromises();
+    expect(api.placeCommitFlyout).toHaveBeenLastCalledWith({ repoId: 'r1', hash: first.hash }, expect.objectContaining({ y: 388 }));
+    api.commitFlyoutMove({ repoId: 'r1', hash: first.hash, anchor: moved });
+    await flushPromises();
+    expect(api.placeCommitFlyout).toHaveBeenLastCalledWith({ repoId: 'r1', hash: first.hash }, expect.objectContaining({ y: 488 }));
+    expect(wrapper.get('[data-testid="commit-flyout-subject"]').text()).toBe('First');
+  });
+
+  // main has already hidden the view or given it another popup's bounds, which the card's exit would stretch to
+  it('hides a card main closed at once rather than play its exit', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'c1', { kind: 'commitFlyout', ...card('a'.repeat(40), 'First') });
+    const element = cards(wrapper)[0]!.element as HTMLElement;
+    api.cancel('c1');
+    await wrapper.vm.$nextTick();
+    expect(element.style.visibility).toBe('hidden');
+    expect(element.getAttribute('aria-hidden')).toBe('true');
+    expect(api.answer).not.toHaveBeenCalled();
   });
 });

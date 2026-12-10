@@ -25,7 +25,7 @@ const hasFileList = computed(() => !!props.files && props.files.length > 0);
       <button
         v-if="hasFileList"
         type="button"
-        class="flex items-center gap-1 rounded text-(--d-accent) focus:outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
+        class="flex items-center gap-1 rounded text-(--d-accent) focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
         :aria-expanded="expanded"
         :title="t('rewind.toggleFileList')"
         data-testid="rewind-files-toggle"
@@ -56,7 +56,7 @@ const hasFileList = computed(() => !!props.files && props.files.length > 0);
         <button
           v-if="settingsStore.hostCapabilities.diffReview"
           type="button"
-          class="w-full truncate px-3 py-1.5 text-left font-mono text-xs text-(--d-text) hover:bg-(--d-hover) focus:outline-none focus-visible:bg-(--d-hover)"
+          class="w-full truncate px-3 py-1.5 text-left font-mono text-xs text-(--d-text) hover:bg-(--d-hover) focus-visible:outline-hidden focus-visible:bg-(--d-hover)"
           :title="t('rewind.openDiffTooltip', { path: file.path })"
           @click="emit('openRewindDiff', file.path)"
         >

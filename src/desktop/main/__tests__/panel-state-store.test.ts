@@ -222,6 +222,32 @@ describe('PanelStateStore v2', () => {
     expect(lines).toEqual(Array.from({ length: dropped.length }, () => '[panels] chat a: dropping a malformed design tab'));
   });
 
+  it('keeps each page\'s and design tab\'s id with it, and drops a malformed or repeated id with a log line, keeping its tab', async () => {
+    const [one, two, three] = ['0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a', '1c6a9e0f-3b7d-4d2f-8b54-6e3a1f8d2c3b', '2d7b0f1a-4c8e-4e3a-9c65-7f4b2a9e3d4c'];
+    const store = new PanelStateStore(dir, log);
+    store.set({ panelId: 'a', state: null });
+    store.setPages('a', { pages: ['https://a.example/', 'about:blank'], ids: [one, two], activePage: 1 });
+    const design = { designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html' };
+    store.setDesignTabs('a', [{ ...design, id: three }]);
+    await store.flush();
+    expect(new PanelStateStore(dir, log).get('a')).toMatchObject({ browser: { pages: ['https://a.example/', 'about:blank'], ids: [one, two], activePage: 1 }, designTabs: [{ ...design, id: three }] });
+
+    // an id stays with its page when a malformed page before it is dropped
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: ['https://a.example/', 42, 'https://b.example/'], pageIds: [one, two, three] }] });
+    expect(new PanelStateStore(dir, log).get('a')?.browser).toEqual({ pages: ['https://a.example/', 'https://b.example/'], ids: [one, three] });
+    for (const pageIds of [[one], [one, 'x'], [one, one], 'ids']) {
+      lines = [];
+      writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: ['https://a.example/', 'https://b.example/'], pageIds }] });
+      expect(new PanelStateStore(dir, log).get('a')?.browser, JSON.stringify(pageIds)).toEqual({ pages: ['https://a.example/', 'https://b.example/'] });
+      expect(lines).toEqual(['[panels] chat a: dropping malformed page ids']);
+    }
+
+    lines = [];
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [], designTabs: [{ ...design, id: one }, { ...design, id: 'x' }, { ...design, id: one }] }] });
+    expect(new PanelStateStore(dir, log).get('a')?.designTabs).toEqual([{ ...design, id: one }, design, design]);
+    expect(lines).toEqual(['[panels] chat a: dropping the malformed id of a design tab', '[panels] chat a: dropping the malformed id of a design tab']);
+  });
+
   it("keeps a chat's artifact tabs across a state update and a reopen, at most MAX_ARTIFACT_TABS of them", async () => {
     const store = new PanelStateStore(dir, log);
     store.setArtifactTabs('missing', [{ artifactId: ARTIFACT }]);

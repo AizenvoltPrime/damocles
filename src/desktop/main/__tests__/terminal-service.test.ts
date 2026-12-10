@@ -151,6 +151,10 @@ interface Harness {
   profilesReady: boolean;
   // folders that exist, for a split's inherited working directory
   readonly directories: Set<string>;
+  // main's answer whether a folder is a root's own folder in another spelling
+  isProjectFolder: (projectKey: string, folder: string) => boolean;
+  // each [root key, folder] main was asked about, in order
+  readonly projectFolderCalls: Array<[string, string]>;
   projects: TerminalProject[];
   current: string | undefined;
   // the sidebar's host group order; hosts it lacks follow in the order given
@@ -207,6 +211,8 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
     hostProfiles: [PWSH, BASH],
     profilesReady: true,
     directories: new Set([ALPHA.fsPath, BETA.fsPath]),
+    isProjectFolder: () => false,
+    projectFolderCalls: [],
     projects: [ALPHA, BETA],
     current: ALPHA.key,
     groupOrder: [],
@@ -301,6 +307,10 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
       return { env: h.credentialEnv, dispose: () => { registration.disposed = true; } };
     },
     osOf: () => 'linux',
+    isProjectFolder: (projectKey, folder) => {
+      h.projectFolderCalls.push([projectKey, folder]);
+      return h.isProjectFolder(projectKey, folder);
+    },
     persistRemote: (terminals) => h.remote.push([...terminals]),
     killOnReattach: (authority, id) => h.kills.push([authority, id]),
     screenReader: () => h.screenReader,
@@ -2226,6 +2236,70 @@ describe('shell integration', () => {
     expect(lastState(h).terminals[0]!.description).toBeNull();
   });
 
+  describe('a project opened by another spelling of its folder', () => {
+    // %TEMP% under an 8.3 short name; the shell reports the long name of the same folder
+    const SHORT: TerminalProject = { key: 'c:\\users\\astefa~1\\temp\\alpha', name: 'alpha', fsPath: 'C:\\Users\\ASTEFA~1\\Temp\\alpha' };
+    const LONG = 'C:\\Users\\astefanopoulos\\Temp\\alpha';
+    const reportCwd = (cwd: string, nonce: string): string => osc(`P;Cwd=${cwd.replaceAll('\\', '\\x5c')};${nonce}`) + osc(`A;${nonce}`);
+
+    async function spelled(target: { project: string } | { home: true } = { project: SHORT.key }): Promise<{ h: Harness; nonce: string; emit: (data: string) => Promise<void> }> {
+      const h = harness();
+      h.settings = { shellIntegration: true };
+      h.projects = [SHORT];
+      // main's RootSpellings: the short open path and its realpath, the long one
+      h.isProjectFolder = (projectKey, folder) => projectKey === SHORT.key && [LONG, SHORT.fsPath].some((spelling) => folder.toLowerCase() === spelling.toLowerCase());
+      h.service.create({ profileId: 'pwsh', target }, false);
+      await settle();
+      const emit = async (data: string): Promise<void> => {
+        h.ptys[0]!.emit(data);
+        await settle(TERMINAL_BATCH_MS);
+      };
+      return { h, nonce: nonceOf(h), emit };
+    }
+
+    it('shows no description when the shell reports the project folder under its long name', async () => {
+      const { h, nonce, emit } = await spelled();
+      await emit(reportCwd(LONG, nonce));
+      expect(lastState(h).terminals[0]).toMatchObject({ title: 'PowerShell', integrated: true, description: null });
+      expect(h.projectFolderCalls).toContainEqual([SHORT.key, LONG]);
+    });
+
+    it('describes a real subfolder of the project, and none once the shell is back in the project folder\'s other spelling', async () => {
+      const { h, nonce, emit } = await spelled();
+      await emit(reportCwd(`${LONG}\\src`, nonce));
+      expect(lastState(h).terminals[0]!.description).toBe('src');
+      await emit(reportCwd(LONG, nonce));
+      expect(lastState(h).terminals[0]!.description).toBeNull();
+    });
+
+    it('asks main nothing for a folder written as the project folder', async () => {
+      const { h, nonce, emit } = await spelled();
+      await emit(reportCwd('c:\\users\\astefa~1\\TEMP\\alpha', nonce));
+      expect(lastState(h).terminals[0]).toMatchObject({ integrated: true, description: null });
+      expect(h.projectFolderCalls).toEqual([]);
+    });
+
+    it('describes the project folder in a task terminal that started in another folder, under either spelling', async () => {
+      const h = harness();
+      h.settings = { shellIntegration: true };
+      h.projects = [SHORT];
+      h.isProjectFolder = (projectKey, folder) => projectKey === SHORT.key && [LONG, SHORT.fsPath].some((spelling) => folder.toLowerCase() === spelling.toLowerCase());
+      h.service.runTask({ key: 'setup', name: 'Setup', file: PWSH.file, args: [], projectKey: SHORT.key, cwd: `${SHORT.fsPath}\\tools`, env: {}, onExit: () => undefined, onRestart: () => undefined });
+      await settle();
+      h.ptys[0]!.emit(reportCwd(LONG, nonceOf(h)));
+      await settle(TERMINAL_BATCH_MS);
+      expect(lastState(h).terminals[0]).toMatchObject({ integrated: true, description: 'alpha' });
+    });
+
+    it('asks main nothing for a home folder terminal', async () => {
+      const { h, nonce, emit } = await spelled({ home: true });
+      h.isProjectFolder = () => true;
+      await emit(reportCwd('C:\\Users\\me\\Documents', nonce));
+      expect(lastState(h).terminals[0]).toMatchObject({ integrated: true, description: 'Documents' });
+      expect(h.projectFolderCalls).toEqual([]);
+    });
+  });
+
   it('titles a running command by its first line, tabs as spaces, cut to the title length', async () => {
     const { h, nonce, emit } = await integrated();
     await emit(`${osc(`E;echo evil\\x09${'x'.repeat(200)}\\x0asecond;${nonce}`)}${osc(`C;${nonce}`)}`);
@@ -2808,6 +2882,46 @@ describe('terminals in the editor', () => {
     expect(h.editorTabs).toBe(announced + 1);
   });
 
+  it('reorders the editor terminals as their tabs, saving and announcing the order, and refuses an order that does not name each once', async () => {
+    const h = singlesOf(3);
+    for (const id of ['term-1', 'term-2', 'term-3']) h.service.move({ kind: 'toEditor', id });
+    const announced = h.editorTabs;
+    h.service.tabSource.reorder(['terminal:term-3', 'terminal:term-1', 'terminal:term-2']);
+    expect(tabIds(h)).toEqual(['terminal:term-3', 'terminal:term-1', 'terminal:term-2']);
+    expect(lastState(h).terminals.map((terminal) => terminal.id)).toEqual(['term-3', 'term-1', 'term-2']);
+    expect(h.persisted.at(-1)!.editor).toHaveLength(3);
+    expect(h.editorTabs).toBe(announced + 1);
+    const saved = h.persisted.length;
+    for (const order of [['terminal:term-1', 'terminal:term-2'], ['terminal:term-1', 'terminal:term-1', 'terminal:term-2'], ['terminal:term-1', 'terminal:term-2', 'term-3']]) {
+      h.service.tabSource.reorder(order);
+    }
+    expect(tabIds(h)).toEqual(['terminal:term-3', 'terminal:term-1', 'terminal:term-2']);
+    expect(h.persisted).toHaveLength(saved);
+  });
+
+  it('keys each editor tab for the saved tab order, a local terminal by a key its pane saves, and knows a key gone only once restored', () => {
+    const h = singlesOf(2);
+    h.service.move({ kind: 'toEditor', id: 'term-1' });
+    const key = h.service.tabSource.orderKey('terminal:term-1')!;
+    expect(h.service.tabSource.orderKey('terminal:term-2')).toBeUndefined();
+    const saved = h.persisted.at(-1)!;
+    expect(saved.editor).toEqual([expect.objectContaining({ kind: 'local', key: expect.any(String) })]);
+    expect(key).toBe(`terminal:${(saved.editor[0] as { key: string }).key}`);
+    expect(saved.groups.flatMap((group) => group.panes).some((pane) => 'key' in pane)).toBe(false);
+    expect(h.service.tabSource.orderKeyGone('terminal:other')).toBe(false);
+
+    // its id is drawn again, after the panel terminal's
+    const next = harness({ saved });
+    next.service.restore([]);
+    expect(next.service.tabSource.tabs().map((tab) => tab.id)).toEqual(['terminal:term-2']);
+    expect(next.service.tabSource.orderKey('terminal:term-2')).toBe(key);
+    expect(next.service.tabSource.orderKeyGone(key)).toBe(false);
+    expect(next.service.tabSource.orderKeyGone('terminal:other')).toBe(true);
+    expect(next.service.tabSource.orderKeyGone('page:chat:other')).toBe(false);
+    next.service.kill('term-2');
+    expect(next.service.tabSource.orderKeyGone(key)).toBe(true);
+  });
+
   it('hands the panel\'s active terminal over as a kill does, and leaves none active with only editor terminals', async () => {
     const h = singlesOf(3);
     h.service.select('term-2');
@@ -2972,7 +3086,7 @@ describe('terminals in the editor', () => {
     h.service.setColor('term-1', 'red');
     const layout = h.persisted.at(-1)!;
     expect(layout).toMatchObject({ groups: [{ panes: [stored('git-bash', BETA.key)] }], active: 0 });
-    expect(layout.editor).toEqual([{ kind: 'remote', id: remote.id }, { ...stored('pwsh', ALPHA.key), color: 'red' }]);
+    expect(layout.editor).toEqual([{ kind: 'remote', id: remote.id }, { ...stored('pwsh', ALPHA.key), color: 'red', key: expect.any(String) }]);
 
     const relaunch = harness({ saved: { ...layout, editor: [{ ...stored('pwsh', ALPHA.key), color: 'red' }, stored('git-bash', BETA.key)] } });
     relaunch.service.restore([]);
@@ -2983,7 +3097,8 @@ describe('terminals in the editor', () => {
     expect(relaunch.shownTabs).toEqual([]);
     expect(relaunch.editorTabs).toBeGreaterThan(0);
     expect(lastState(relaunch).activeId).toBe('term-1');
-    expect(relaunch.persisted.at(-1)!.editor).toEqual([{ ...stored('pwsh', ALPHA.key), color: 'red' }, stored('git-bash', BETA.key)]);
+    // a pane saved without a tab key gets one
+    expect(relaunch.persisted.at(-1)!.editor).toEqual([{ ...stored('pwsh', ALPHA.key), color: 'red', key: expect.any(String) }, { ...stored('git-bash', BETA.key), key: expect.any(String) }]);
   });
 });
 

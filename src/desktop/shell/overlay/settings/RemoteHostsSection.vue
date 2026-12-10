@@ -15,6 +15,8 @@ import { ColorPicker } from '@/components/ui/color-picker';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { canonicalHexColor, hexColorParts, type HexColor } from '@shared/hex-color';
 import { HOST_TONES, canonicalHostColor, hostColorLook, isHostTone, type CustomHostColor, type HostTone } from '@shared/host-colors';
+import { safetyToken } from '@shared/themes/tokens';
+import { TONE_HUES } from '@shared/tone-hues';
 import { PERMISSION_MODES, type PermissionMode } from '@shared/types/settings';
 import { DESKTOP_CONFIGURATION, REMOTE_SSH_PATH_SETTING, REMOTE_TERMINAL_IDLE_DAYS_SETTING } from '../../../local-services/desktop-configuration';
 import type { AlwaysForgeAccount, HostSettingChange, NameCheck, RemoteHostEntry } from '../../../preload/overlay-channels';
@@ -189,12 +191,12 @@ let pickerEscaped = false;
 let pickerLeftOutside = false;
 const pickerTransparent = computed(() => pickerDraft.value !== undefined && hexColorParts(pickerDraft.value).alpha === 0);
 
-// None starts from the first tone, and a tone from its built-in safety value of the shown kind, whatever the theme
+// None starts from the first tone, and a tone from its hue's built-in safety value of the shown kind, whatever the theme
 // (safety-colors.test.ts).
 function startColor(entry: RemoteHostEntry): HexColor {
   const color = shown(entry, 'color') ?? HOST_TONES[0];
   if (!isHostTone(color)) return color;
-  const start = canonicalHexColor(THEME_PALETTES[hostAppearance().kind][`--d-safety-${color}`] ?? '');
+  const start = canonicalHexColor(THEME_PALETTES[hostAppearance().kind][safetyToken(TONE_HUES[color])] ?? '');
   if (!start) throw new Error(`The ${color} tone is not a hex color in the palette`);
   return start;
 }
@@ -656,8 +658,8 @@ watch(() => host.value?.hostId, () => {
           data-testid="remote-host-color"
           :data-tone="tone ?? 'none'"
           :aria-checked="index === colorIndex(host)"
-          :aria-label="t(`remoteHosts.color.${tone ?? 'none'}`)"
-          :title="t(`remoteHosts.color.${tone ?? 'none'}`)"
+          :aria-label="t(`remoteHosts.color.${tone ? TONE_HUES[tone] : 'none'}`)"
+          :title="t(`remoteHosts.color.${tone ? TONE_HUES[tone] : 'none'}`)"
           :tabindex="index === colorIndex(host) ? 0 : -1"
           class="grid size-5.5 place-items-center rounded-full transition-transform duration-150 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
           :class="tone ? [hostColorLook(tone).class, 'bg-(--tone) text-(--tone-on)'] : 'border border-dashed border-(--d-border2) text-(--d-muted)'"

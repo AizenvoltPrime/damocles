@@ -117,7 +117,7 @@ const OPTIONS = [
         :aria-label="label ?? t('terminal.find.label')"
         :aria-invalid="invalid || undefined"
         :placeholder="t('terminal.find.placeholder')"
-        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) outline-none placeholder:text-(--d-faint)"
+        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
         @input="find('next', true)"
       >
       <Toggle

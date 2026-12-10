@@ -4,23 +4,28 @@ import { useI18n } from 'vue-i18n';
 import { useElementSize } from '@vueuse/core';
 import { characterState } from '@shared/themes/characters';
 import type { RenderAppearance } from '@shared/themes/agent';
-import { MIN_SECTION_SIZE, SIDEBAR_SECTIONS, type GridPane, type ShellGridLayout, type SidebarSectionId } from '../../preload/shell-channels';
+import { MIN_SECTION_SIZE, TOOL_IDS, type GridPane, type ShellGridLayout, type ToolId } from '../../preload/shell-channels';
+import { shownDock } from '../../preload/sidebar-dock';
 import { remPx } from '@/composables/useRemPx';
-import { atRootScale, GRID_SASH_REM, SIDEBAR_SECTION_CHROME_REM, storedMinimum } from '../layout';
+import { atRootScale, GRID_SASH_REM, paneBounds, SECTION_HEADER_REM, SIDEBAR_CHROME_REM, storedMinimum } from '../layout';
 import { COLUMN_MIN_PX, gridAreas, gridTemplate, ROW_MIN_PX, slotOf, slotSizes } from '../layout/layout-model';
-import { fillerSection, fitSections, isSizedSection, SIZED_SECTIONS, type SectionSizes } from '../layout/section-sizes';
-import { chatListRowRem, chatListRows } from '../chat-list';
+import { SIDEBAR_PARTS, sidebarColumn } from '../layout/section-sizes';
+import { chatListRowRem, chatRowsByDate } from '../chat-list';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
 import TitleBar from '../components/TitleBar.vue';
 import SidebarFrame from '../components/SidebarFrame.vue';
-import SidebarSection from '../components/SidebarSection.vue';
-import ProjectRow from '../components/ProjectRow.vue';
+import ToolsDock from '../components/ToolsDock.vue';
+import ToolPane from '../components/ToolPane.vue';
+import RailAvatar from '../components/RailAvatar.vue';
+import RailCap from '../components/RailCap.vue';
+import { RAIL_GROUND } from '../components/sidebar-section';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import ChatRow from '../components/ChatRow.vue';
 import ChatGroupLabel from '../components/ChatGroupLabel.vue';
 import Sash from '../layout/Sash.vue';
 import WallpaperLayer from '../themes/WallpaperLayer.vue';
 import { glyphLook } from '../terminal/terminal-icons';
-import { inertTitleBarApi } from './render-bridge';
+import { inertProjectHeaderApi, inertTitleBarApi } from './render-bridge';
 import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_NAME, SAMPLE_SELECTED_PROJECT, sampleChats, sampleProjects, sampleTerminal, sampleTitleBarState } from './sample-window';
 
 // The drawn preview's window: the shell's own title bar, sidebar, wallpaper layer and grid, with sample content, laid out in
@@ -31,13 +36,14 @@ const { t } = useI18n();
 
 const arrangement = computed(() => props.appearance.arrangement);
 const projects = computed(() => sampleProjects(props.appearance.platform));
-const chatRows = computed(() => chatListRows(sampleChats(props.now), new Date(props.now)));
+const chatRows = computed(() => chatRowsByDate(sampleChats(props.now), new Date(props.now)));
 const titleBarState = computed(() => ({
   ...sampleTitleBarState(props.appearance.platform, props.appearance.kind, arrangement.value, props.now),
   ...(props.appearance.wallpapers ? { wallpapers: props.appearance.wallpapers } : {}),
 }));
 
 const titleBarApi = inertTitleBarApi(props.appearance.platform);
+const headerApi = inertProjectHeaderApi(props.appearance.platform);
 const terminal = computed(() => {
   const sample = sampleTerminal(props.appearance.platform);
   return { ...sample, glyph: glyphLook(sample.icon) };
@@ -50,25 +56,35 @@ const pageCharacters = createPageCharacters({
 });
 provide(PAGE_CHARACTERS, pageCharacters.characters);
 
-// main sends the window's whole arrangement; a section it leaves out, or a sized one without its size, is a bug in the job
-const sectionLayout = computed(() => Object.fromEntries(SIDEBAR_SECTIONS.map((id) => {
-  const section = arrangement.value.sections[id];
-  if (!section || (isSizedSection(id) && section.size === undefined)) throw new Error(`The render job's arrangement has no ${id} section size`);
-  return [id, { collapsed: section.collapsed, size: section.size ?? 0 }];
-})) as Record<SidebarSectionId, { readonly collapsed: boolean; readonly size: number }>);
+// The rail in its default view, one cap per host.
+const selectedSample = computed(() => projects.value.find((project) => project.key === SAMPLE_SELECTED_PROJECT));
+const sampleGroups = computed(() => [...new Set(projects.value.map((project) => project.authority.key))].map((key) => {
+  const members = projects.value.filter((project) => project.authority.key === key);
+  const { authority, connection } = members[0]!;
+  const remote = authority.kind !== 'local';
+  return { key, kind: authority.kind, name: remote ? authority.name : t('projects.group.local'), connection: remote ? connection : undefined, projects: members };
+}));
+// The arrangement's tools as the dock shows them; the selected sample project is local, so Ports is no tab.
+const SAMPLE_TOOLS: ReadonlySet<ToolId> = new Set(TOOL_IDS.filter((tool) => tool !== 'ports'));
+const dock = computed(() => arrangement.value.dock);
+const shownTools = computed(() => shownDock(dock.value, SAMPLE_TOOLS));
+const paneShown = (tool: ToolId): boolean => !shownTools.value.folded && (shownTools.value.open === tool || shownTools.value.splits.some((split) => split.tool === tool));
 
-// The sidebar's sections as Sidebar.vue sizes them: the filler takes what the others leave, the others keep their sizes and
-// shrink in proportion when the sidebar is too short.
-const frame = ref<InstanceType<typeof SidebarFrame> | null>(null);
-const { height: sidebarHeight } = useElementSize(computed(() => frame.value?.root ?? null));
-const minSection = computed(() => storedMinimum(MIN_SECTION_SIZE));
-const filler = computed(() => fillerSection(sectionLayout.value));
-const fixedSections = computed(() => arrangement.value.sectionOrder.filter(isSizedSection).filter((id) => !sectionLayout.value[id].collapsed && filler.value !== id));
-const sectionSizes = computed(() => {
-  const stored = Object.fromEntries(SIZED_SECTIONS.map((id) => [id, sectionLayout.value[id].size])) as SectionSizes;
-  return fitSections(stored, fixedSections.value, sidebarHeight.value - remPx(SIDEBAR_SECTION_CHROME_REM) - minSection.value, minSection.value);
+// The work column as Sidebar.vue sizes it: the chat list over the dock.
+const split = ref<HTMLElement | null>(null);
+const { height: splitHeight } = useElementSize(split);
+const chatsMin = computed(() => storedMinimum(MIN_SECTION_SIZE));
+const dockBody = computed(() => {
+  const headers = shownTools.value.folded ? 0 : 1 + shownTools.value.splits.length;
+  const { items } = sidebarColumn({
+    height: splitHeight.value,
+    chrome: remPx(SIDEBAR_CHROME_REM + headers * SECTION_HEADER_REM),
+    closed: { chats: false, dock: shownTools.value.folded },
+    stored: { dock: dock.value.height },
+    min: { chats: chatsMin.value, dock: paneBounds().min * (1 + shownTools.value.splits.length) },
+  });
+  return items[SIDEBAR_PARTS.indexOf('dock')]!.size;
 });
-const bodySize = (id: SidebarSectionId): number | undefined => (isSizedSection(id) && filler.value !== id ? sectionSizes.value[id] : undefined);
 
 // The grid as LayoutGrid places it, from the same geometry.
 const gridRoot = ref<HTMLElement | null>(null);
@@ -108,67 +124,127 @@ defineExpose({
     />
     <div class="@container/body relative flex min-h-0 flex-1 overflow-hidden">
       <SidebarFrame
-        ref="frame"
         data-render-region="sidebar"
         data-testid="sample-sidebar"
         :width="arrangement.sidebarWidth"
         :visible="true"
         :resizing="false"
-        :sections-animated="false"
       >
-        <SidebarSection
-          v-for="id in arrangement.sectionOrder"
-          :key="id"
-          :section="id"
-          :data-testid="`sample-section-${id}`"
-          :count="id === 'projects' ? projects.length : id === 'chats' ? chatRows.filter((row) => row.kind === 'chat').length : undefined"
-          :collapsed="sectionLayout[id].collapsed"
-          :body-size="bodySize(id)"
+        <!-- ProjectRail.vue's rail and list, grouped by host as the view is by default. -->
+        <div
+          data-testid="sample-rail"
+          class="flex w-12 shrink-0 flex-col items-center border-e border-(--d-border) pt-1.5 pb-2"
+          :class="RAIL_GROUND"
         >
           <div
-            v-if="id === 'projects'"
-            role="listbox"
-            :aria-label="t('projects.listLabel')"
-            class="flex min-h-0 flex-1 flex-col gap-px overflow-hidden px-1.5 pt-0.5 pb-1.5"
-          >
-            <ProjectRow
-              v-for="project in projects"
-              :key="project.key"
-              :project="project"
-              :selected="project.key === SAMPLE_SELECTED_PROJECT"
-              :active="false"
-              :grouped="false"
-              :flip="false"
-            />
-          </div>
-          <div
-            v-else-if="id === 'chats'"
-            role="listbox"
-            :aria-label="t('chats.listLabel', { project: projects[0]!.name })"
-            class="min-h-0 flex-1 overflow-hidden px-1.5 pb-2"
+            data-theme-scope="sidebar"
+            data-theme-scope-paint
+            class="flex min-h-0 w-full flex-1 flex-col"
           >
             <div
-              v-for="(row, index) in chatRows"
-              :key="row.kind === 'chat' ? row.chat.id : row.group"
-              role="none"
-              :style="{ height: `${chatListRowRem(row)}rem` }"
-              :class="row.kind === 'chat' ? 'py-px' : ''"
+              role="listbox"
+              :aria-label="t('projects.listLabel')"
+              class="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-hidden"
             >
-              <ChatGroupLabel
-                v-if="row.kind === 'group'"
-                :group="row.group"
-              />
-              <ChatRow
-                v-else
-                :chat="row.chat"
-                :option-id="`sample-chat-${index}`"
-                :selected="row.chat.id === SAMPLE_SELECTED_CHAT"
+              <RailCap
+                v-for="(group, index) in sampleGroups"
+                :key="group.key"
+                :group-key="group.key"
+                :kind="group.kind"
+                :name="group.name"
+                :connection="group.connection"
+                :collapsed="false"
+                :cap-id="`sample-cap-${index}`"
                 :active="false"
-                :renaming="false"
-              />
+                :open="false"
+                :count="group.projects.length"
+                :busy="{ absent: 0, waiting: 0, running: 0 }"
+                :class="index > 0 ? 'border-t border-(--d-border) pt-1.5' : ''"
+              >
+                <RailAvatar
+                  v-for="project in group.projects"
+                  :key="project.key"
+                  :project="project"
+                  :selected="project.key === SAMPLE_SELECTED_PROJECT"
+                  :active="false"
+                  :open="false"
+                  :grouped="true"
+                />
+              </RailCap>
             </div>
           </div>
-        </SidebarSection>
+        </div>
+        <div class="flex min-w-0 flex-1 flex-col">
+          <ProjectHeader
+            :api="headerApi"
+            :project="selectedSample"
+            :project-key="SAMPLE_SELECTED_PROJECT"
+            new-chat-shortcut=""
+          />
+          <div
+            ref="split"
+            class="flex min-h-0 flex-1 flex-col"
+          >
+            <!-- ChatsSection.vue's list bar and body. -->
+            <section
+              data-testid="sample-section-chats"
+              class="flex min-h-0 flex-col"
+              :style="{ flex: '1 1 0px', minHeight: `${chatsMin}px` }"
+            >
+              <div class="flex h-7 shrink-0 items-center gap-1 ps-3 pe-2">
+                <h3 class="text-12 font-semibold text-(--d-muted)">
+                  {{ t('chats.heading') }}
+                </h3>
+              </div>
+              <div
+                data-theme-scope="sidebar"
+                class="flex min-h-0 flex-1 flex-col"
+              >
+                <div
+                  role="listbox"
+                  :aria-label="t('chats.listLabel', { project: SAMPLE_SELECTED_NAME })"
+                  class="min-h-0 flex-1 overflow-hidden px-1.5 pb-2"
+                >
+                  <div
+                    v-for="(row, index) in chatRows"
+                    :key="row.kind === 'chat' ? row.chat.id : row.group"
+                    role="none"
+                    :style="{ height: `${chatListRowRem(row)}rem` }"
+                    :class="row.kind === 'chat' ? 'py-px' : ''"
+                  >
+                    <ChatGroupLabel
+                      v-if="row.kind === 'group'"
+                      :group="row.group"
+                    />
+                    <ChatRow
+                      v-else
+                      :chat="row.chat"
+                      :option-id="`sample-chat-${index}`"
+                      :selected="row.chat.id === SAMPLE_SELECTED_CHAT"
+                      :active="false"
+                      :renaming="false"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+            <ToolsDock
+              data-testid="sample-dock"
+              :api="titleBarApi"
+              :dock="dock"
+              :available="SAMPLE_TOOLS"
+              :body-size="dockBody"
+              :sash="{ min: dockBody, max: dockBody, disabled: true }"
+            >
+              <ToolPane
+                v-for="tool in TOOL_IDS"
+                :key="tool"
+                :tool="tool"
+                :collapsed="!paneShown(tool)"
+              />
+            </ToolsDock>
+          </div>
+        </div>
       </SidebarFrame>
       <div
         ref="gridRoot"

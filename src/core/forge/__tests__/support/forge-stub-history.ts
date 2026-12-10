@@ -43,8 +43,23 @@ export interface StubChange {
   readonly state: 'opened' | 'merged' | 'closed';
 }
 
+/** A pull or merge request of a branch, as GitHub's pulls by head and GitLab's merge requests by source branch list it. */
+export interface StubBranchChange {
+  readonly number: number;
+  readonly state: 'opened' | 'merged' | 'closed';
+  readonly branch: string;
+  readonly headSha: string;
+  readonly base: string;
+  /** GitHub: the owner of the head's repository, a fork's for a fork's pull request; the repository's own when absent. */
+  readonly headOwner?: string;
+}
+
 /** One stub server's history answers, which a test may steer. */
 export class HistoryUi {
+  /** The pull or merge requests of branches, none until a test adds one. */
+  readonly branchChanges: StubBranchChange[] = [];
+  /** Requests of a branch's pulls or merge requests. */
+  branchChangeRequests = 0;
   /** Per sha: the changes containing it; a sha not listed answers [!44 opened, !45 merged]. */
   readonly containing = new Map<string, readonly StubChange[]>();
   /** GitHub: each commit's author email, which commitAuthors answers with that author's picture; an unknown sha answers null. */
@@ -121,6 +136,51 @@ export interface HistoryApiRequest {
   readonly ui: HistoryUi;
 }
 
+/**
+ * GitHub GET pulls?head=owner:branch&state=all and GitLab GET merge_requests?source_branch=branch&state=merged from
+ * ui.branchChanges; false for any other pulls or merge requests read, which the CI fixture answers.
+ */
+function answerBranchChanges(request: HistoryApiRequest): boolean {
+  const { kind, url, response, ui } = request;
+  const github = kind === 'github' && url.searchParams.has('head') ? /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(request.path) : null;
+  const gitlab = kind === 'gitlab' && url.searchParams.has('source_branch') && url.searchParams.get('state') === 'merged' ? /^\/projects\/([^/]+)\/merge_requests$/.exec(request.path) : null;
+  if (!github && !gitlab) return false;
+  ui.branchChangeRequests += 1;
+  const repoPath = github ? `${github[1]!}/${github[2]!}` : decodeURIComponent(gitlab![1]!);
+  if (request.level(repoPath) === undefined) {
+    json(response, 404, { message: kind === 'gitlab' ? '404 Project Not Found' : 'Not Found' });
+    return true;
+  }
+  const mergedAt = '2026-11-09T10:00:00Z';
+  if (github) {
+    const head = url.searchParams.get('head');
+    const pulls = ui.branchChanges.filter((change) => `${change.headOwner ?? github[1]!}:${change.branch}` === head);
+    json(response, 200, pulls.map((change) => ({
+      id: 9500 + change.number,
+      number: change.number,
+      state: change.state === 'opened' ? 'open' : 'closed',
+      merged_at: change.state === 'merged' ? mergedAt : null,
+      head: { ref: change.branch, sha: change.headSha, label: `${change.headOwner ?? github[1]!}:${change.branch}` },
+      base: { ref: change.base },
+      html_url: `${request.webUrl}/${repoPath}/pull/${change.number}`,
+    })));
+    return true;
+  }
+  const source = url.searchParams.get('source_branch');
+  const requests = ui.branchChanges.filter((change) => change.branch === source && change.state === 'merged');
+  json(response, 200, requests.map((change) => ({
+    id: 9500 + change.number,
+    iid: change.number,
+    state: change.state,
+    sha: change.headSha,
+    source_branch: change.branch,
+    target_branch: change.base,
+    merged_at: mergedAt,
+    web_url: `${request.webUrl}/${repoPath}/-/merge_requests/${change.number}`,
+  })));
+  return true;
+}
+
 /** GitLab GET /avatar and the commit merge requests, GitHub the commit pulls; false when the path is none of them. */
 export function answerHistory(request: HistoryApiRequest): boolean {
   const { kind, method, path, url, response, ui } = request;
@@ -132,6 +192,7 @@ export function answerHistory(request: HistoryApiRequest): boolean {
     else json(response, 200, { avatar_url: ui.avatarUrls.get(email) ?? stubPictureUrl(kind, request.webUrl, request.picturesUrl, email) });
     return true;
   }
+  if (answerBranchChanges(request)) return true;
   const gitlab = kind === 'gitlab' ? /^\/projects\/([^/]+)\/repository\/commits\/([0-9a-f]{40,64})\/merge_requests$/.exec(path) : null;
   const github = kind === 'github' ? /^\/repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]{40,64})\/pulls$/.exec(path) : null;
   const match = gitlab ?? github;

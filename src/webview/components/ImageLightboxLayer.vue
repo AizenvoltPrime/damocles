@@ -30,7 +30,7 @@ const { zIndex } = useOverlayEscape(() => emit('close'));
       <!-- Escape belongs to the overlay stack: the dialog's own dismissal is suppressed and `data-overlay-layer` keeps the stack from yielding to it. -->
       <DialogContent
         data-overlay-layer
-        class="d-dialog fixed left-1/2 top-1/2 -translate-1/2 outline-none"
+        class="d-dialog fixed left-1/2 top-1/2 -translate-1/2 focus-visible:outline-hidden"
         :style="{ zIndex }"
         :aria-describedby="undefined"
         @escape-key-down="(e: KeyboardEvent) => e.preventDefault()"

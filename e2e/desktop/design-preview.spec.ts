@@ -327,7 +327,7 @@ test('expand floats the preview over the window with the view following, and its
     await expect(overlayMenu(overlay)).toBeVisible();
     await expect(menuItem(overlay, 'openInBrowser')).toBeVisible();
     const items = await overlayMenu(overlay).locator('[data-menu-item]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-item-id')));
-    expect(items).toEqual(['close', 'closeOthers', 'closeRight', 'closeAll', 'openInBrowser', 'focusOverlay', 'mention', 'copyPath']);
+    expect(items).toEqual(['moveLeft', 'moveRight', 'close', 'closeOthers', 'closeRight', 'closeAll', 'openInBrowser', 'focusOverlay', 'mention', 'copyPath']);
     const state = await overlayViewState(app);
     expect(state.topmost).toBe(true);
     expect((await designViews(app)).filter((view) => view.visible)).toHaveLength(1);

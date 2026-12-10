@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_DOCK_LAYOUT } from '../../../preload/shell-channels';
 import type { App } from 'vue';
 import type { RenderAppearance, ThemeRenderJob } from '@shared/themes/agent';
 import { HOST_THEME_STYLE_ID } from '@shared/host-theme';
@@ -18,6 +19,7 @@ const ARRANGEMENT: Required<Arrangement> = {
   sidebarWidth: 280,
   sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'],
   sections: { projects: { collapsed: false, size: 180 }, chats: { collapsed: false }, files: { collapsed: true, size: 200 }, scm: { collapsed: true, size: 200 }, graph: { collapsed: true, size: 200 }, repos: { collapsed: true, size: 200 }, search: { collapsed: true, size: 200 } },
+  dock: { ...DEFAULT_DOCK_LAYOUT, folded: true, height: 200 },
 };
 const STRIP = { frameWidth: 10, frameHeight: 10, frames: 4, fps: 4 };
 const PIP: CharacterView = {

@@ -269,7 +269,7 @@ describe('the shell window', () => {
     expect(wrapper.get('[data-testid="window-close"]').classes()).toContain('active:bg-(--d-danger-press)');
   });
 
-  it('scopes the title bar\'s brand and breadcrumb, and every sidebar section body, never a section header', async () => {
+  it('scopes the title bar\'s brand and breadcrumb, the rail\'s list, the chat list and every tool pane body, never their chrome', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
     mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
     await flushPromises();
@@ -291,16 +291,26 @@ describe('the shell window', () => {
     expect(brand.classList.contains('title-bar-control')).toBe(true);
     expect(brand.classList.contains('max-w-40')).toBe(true);
 
-    const sections = [...document.querySelectorAll('section.sidebar-section')];
-    expect(sections.length).toBeGreaterThan(0);
-    for (const section of sections) {
-      const scopes = [...section.querySelectorAll('[data-theme-scope]')];
-      expect(scopes.map((scope) => scope.getAttribute('data-theme-scope')), section.getAttribute('data-section') ?? '').toEqual(['sidebar']);
-      expect(section.querySelector('[data-testid="sidebar-section-header"]')!.closest('[data-theme-scope]')).toBeNull();
+    // the rail's list and the chat list's body, one scope each, never the rail foot, the project header or the list bar
+    for (const part of ['sidebar-projects', 'sidebar-chats']) {
+      const scopes = [...document.querySelectorAll(`[data-testid="${part}"] [data-theme-scope]`)];
+      expect(scopes.map((scope) => scope.getAttribute('data-theme-scope')), part).toEqual(['sidebar']);
+      expect(scopes[0]!.querySelector('[role="listbox"]'), part).not.toBeNull();
     }
+    for (const chrome of ['add-project', 'connect-host', 'project-header', 'chats-list-bar']) expect(document.querySelector(`[data-testid="${chrome}"]`)!.closest('[data-theme-scope]'), chrome).toBeNull();
+    // every tool pane in the dock, the ones it does not show included
+    const panes = [...document.querySelectorAll('section.tool-pane')];
+    expect(panes.map((pane) => pane.getAttribute('data-dock-tool'))).toEqual(['files', 'scm', 'graph', 'repos', 'search']);
+    for (const pane of panes) {
+      const scopes = [...pane.querySelectorAll('[data-theme-scope]')];
+      expect(scopes.map((scope) => scope.getAttribute('data-theme-scope')), pane.getAttribute('data-dock-tool') ?? '').toEqual(['sidebar']);
+      expect(pane.querySelector('[data-testid="sidebar-section-header"]')!.closest('[data-theme-scope]')).toBeNull();
+    }
+    // the dock's tab strip is chrome, outside every scope
+    expect(document.querySelector('[data-testid="tools-dock-tabs"]')!.closest('[data-theme-scope]')).toBeNull();
   });
 
-  it('marks the host dot of a project group and the Untrusted badge inside the sidebar\'s scope as safety marks', async () => {
+  it('marks a rail cap\'s host dot inside the sidebar\'s scope, and the project header\'s Untrusted badge, as safety marks', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [{ ...HOST, color: canonicalHostColor('#ff8000ff')! }] })) });
     mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
     await flushPromises();
@@ -310,7 +320,21 @@ describe('the shell window', () => {
     expect(dot.closest('[data-theme-scope="sidebar"]')).not.toBeNull();
     const untrusted = document.querySelector('[data-testid="untrusted-badge"]')!;
     expect(untrusted.hasAttribute('data-trusted-mark')).toBe(true);
-    expect(untrusted.closest('[data-theme-scope="sidebar"]')).not.toBeNull();
+    expect(untrusted.closest('[data-testid="project-header"]')).not.toBeNull();
+    expect(untrusted.closest('[data-theme-scope]')).toBeNull();
+  });
+
+  // A themed margin or padding in the 48px rail pushed a cap's host mark out of the rail's clip, under the work column.
+  it('paints only theme paint in every scope root that holds a safety mark, so no themed size moves the mark', async () => {
+    const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
+    mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
+    await flushPromises();
+
+    const holding = [...document.querySelectorAll('[data-theme-scope]')].filter((root) => root.querySelector('[data-trusted-mark]') !== null);
+    expect(holding.map((root) => root.closest('[data-testid]')?.getAttribute('data-testid'))).toEqual(['sidebar-projects']);
+    for (const root of holding) expect(root.hasAttribute('data-theme-scope-paint')).toBe(true);
+    // only the sidebar's CSS paints a paint-only root apart (sanitizeThemeCss)
+    for (const root of document.querySelectorAll('[data-theme-scope-paint]')) expect(root.getAttribute('data-theme-scope')).toBe('sidebar');
   });
 });
 

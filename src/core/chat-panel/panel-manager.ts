@@ -288,8 +288,8 @@ export class PanelManager {
   }
 
   /**
-   * Adds terminal output or a commit to a loaded chat's composer as a pending attachment; the host has already capped and
-   * cleaned it. False when refused.
+   * Adds terminal output, a commit or CI to a loaded chat's composer as a pending attachment; the host has already capped and
+   * escaped it, and the composer redacts it. False when refused.
    */
   addTerminalAttachment(panelId: string, attachment: ChatAttachmentInput): boolean {
     const instance = this.panels.get(panelId);
@@ -298,7 +298,9 @@ export class PanelManager {
     const limit = { number: MAX_PENDING_TERMINAL_ATTACHMENT_CHARS };
     void this.platform.notifications.warn(attachment.kind === 'commit'
       ? l('Not added to the chat: with this commit its attachments would pass {0} characters. Send or remove an attachment first.', limit)
-      : l('Not added to the chat: its attached terminal output would pass {0} characters. Send or remove an attachment first.', limit));
+      : attachment.kind === 'ci'
+        ? l('Not added to the chat: with this CI its attachments would pass {0} characters. Send or remove an attachment first.', limit)
+        : l('Not added to the chat: its attached terminal output would pass {0} characters. Send or remove an attachment first.', limit));
     return false;
   }
 

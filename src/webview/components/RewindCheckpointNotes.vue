@@ -101,7 +101,7 @@ const notRewindableDetail = computed(() => {
     >
       <button
         type="button"
-        class="flex items-center gap-1 text-foreground/80 hover:text-foreground transition-colors cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded"
+        class="flex items-center gap-1 text-foreground/80 hover:text-foreground transition-colors cursor-pointer focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-primary rounded"
         :aria-expanded="expanded"
         :aria-label="t('rewind.notRestored.toggle')"
         @click="toggle"

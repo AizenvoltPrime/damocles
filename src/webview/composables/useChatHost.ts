@@ -19,6 +19,8 @@ export interface ChatHost {
   readonly canCheckForUpdates?: true;
   // main may ask to allow YOLO on the host (a saved host)
   readonly canAllowYolo?: true;
+  // the desktop window's sidebar card names the host's connection and update, so the page's banners stay hidden
+  readonly noticesInSidebar?: true;
 }
 
 const host = shallowRef<ChatHost | undefined>(undefined);
@@ -39,6 +41,7 @@ export function useChatHost(): Readonly<Ref<ChatHost | undefined>> {
       ...(label.update !== undefined ? { update: label.update } : {}),
       ...(label.canCheckForUpdates === true ? { canCheckForUpdates: true as const } : {}),
       ...(label.canAllowYolo === true ? { canAllowYolo: true as const } : {}),
+      ...(label.noticesInSidebar === true ? { noticesInSidebar: true as const } : {}),
     });
     bridge.onHost((next) => {
       host.value = shown(next);

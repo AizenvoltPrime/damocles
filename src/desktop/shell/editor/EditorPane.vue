@@ -183,6 +183,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
       <EditorTabs
         :api="api"
         :close-shortcut="state.shortcuts.closeEditor"
+        :move-shortcuts="{ left: state.shortcuts.moveTabLeft, right: state.shortcuts.moveTabRight }"
         :projects="state.projects"
         :hosts="state.hosts"
         @reveal-in-files="emit('revealInFiles', $event)"

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { piSessionDirName } from '../../src/core/pi-session/session-store/session-dir';
 import type { ShellProject } from '../../src/desktop/preload/shell-channels';
 import { targetFolderKeyOf } from '../../src/shared/project-location';
 import { projectMirrorFolder } from '../../src/shared/remote-mirror';
@@ -24,6 +25,7 @@ import { chatShowing } from './support/remote-runs';
 import { secondDevice } from './support/second-device';
 import { TARGET_HOME, TARGET_USER, type SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { targetRegistry, targetRepo } from './support/worktree-target';
 
 // Locate for remote projects (docs/invariants.md "Project relocation"): the target's core moves the chats on the target, and
 // this computer's main moves the host's list entry, last chat, forge bindings, session mirror and /stats key.
@@ -36,27 +38,12 @@ const OLD = '3.6.9';
 const CURRENT_PACKAGE = path.join(SERVER_PACKAGES_DIR, serverPackage(LINUX_TARGET));
 const TARGET_SESSIONS = `${TARGET_HOME}/.damocles/pi/agent/sessions`;
 
-// piSessionDir's encoding of a folder (src/core/pi-session/session-store/session-dir.ts).
-const sessionDirName = (folder: string): string => `--${folder.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
 const idOfSessionFile = (name: string): string | undefined => /^[^_.][^_]*_(.+)\.jsonl$/.exec(name)?.[1];
-
-interface WorktreeRecord {
-  readonly id: string;
-  readonly kind: 'chat' | 'adopted';
-  readonly projectPath?: string;
-  readonly worktreeRoot: string;
-  readonly deletedAt?: number;
-}
 
 /** The target's chat session files as `<session dir>/<file>`, sorted. */
 async function targetSessionFiles(fixture: Pick<SshdFixture, 'sh'>): Promise<string[]> {
   const out = await fixture.sh(`d=${TARGET_SESSIONS}; [ -d "$d" ] || exit 0; cd "$d" && find . -mindepth 2 -maxdepth 2 -name '*.jsonl'`, TARGET_USER);
   return out.split('\n').map((line) => line.trim().replace(/^\.\//, '')).filter(Boolean).sort();
-}
-
-async function targetRegistry(fixture: Pick<SshdFixture, 'sh'>): Promise<WorktreeRecord[]> {
-  const text = await fixture.sh(`f=${TARGET_HOME}/.damocles/worktrees/registry.json; [ -f "$f" ] && cat "$f" || true`, TARGET_USER);
-  return text.trim() === '' ? [] : (JSON.parse(text) as { records?: WorktreeRecord[] }).records ?? [];
 }
 
 /** Whether git runs in `folder` on the target: a worktree whose link its repository's move broke fails. */
@@ -82,12 +69,13 @@ async function chatTitled(app: ElectronApplication, key: string, title: string):
   return id;
 }
 
-/** Locate… on the row of the project main shows missing, picking the sibling folder `to` in the host's folder browser. */
+/** Once main shows the project's folder missing, Locate… from its avatar's menu, picking the sibling folder `to` in the host's folder browser. */
 async function locate(app: ElectronApplication, key: string, to: string): Promise<void> {
   const shell = await readyShell(app);
   await expect.poll(async () => (await shellState(app)).projects.find((project) => project.key === key)?.presence, { timeout: 60_000 }).toBe('missing');
   const overlay = await overlayPage(app);
-  await locateNotice(shell, key).getByTestId('project-locate-button').click();
+  await projectRow(shell, key).click({ button: 'right' });
+  await menuItem(overlay, 'locate').click();
   // the browser opens at the old folder's nearest existing ancestor, which holds `to`
   const browser = pickBrowser(overlay, 'folder');
   await expect(browser).toBeVisible();
@@ -95,17 +83,6 @@ async function locate(app: ElectronApplication, key: string, to: string): Promis
   await expect(browser.getByRole('navigation', { name: 'Path' }).getByRole('button').last()).toHaveAccessibleName(path.basename(to));
   await browser.getByTestId('folder-browser-confirm').click();
   await expect(browser).toHaveCount(0);
-}
-
-/** A git repository at `folder` on the target, with one commit, so its chats can opt into a worktree. */
-async function targetRepo(fixture: Pick<SshdFixture, 'sh'>, folder: string): Promise<void> {
-  await fixture.sh([
-    "git config --global user.name 'E2E Dev'",
-    'git config --global user.email dev@prod-1.invalid',
-    `git init -q -b main '${folder}'`,
-    `cd '${folder}'`,
-    'mkdir src && echo one > src/a.txt && git add -A && git commit -q -m init',
-  ].join(' && '), TARGET_USER);
 }
 
 async function openStats(tab: Page): Promise<Locator> {
@@ -146,7 +123,7 @@ test('Locate of a renamed SSH project moves its chats on the target and re-point
 
     const [record] = (await targetRegistry(fixture)).filter((each) => each.kind === 'chat' && each.deletedAt === undefined);
     expect(record?.projectPath).toBe(REPO);
-    const oldDir = sessionDirName(REPO);
+    const oldDir = piSessionDirName(REPO, 'linux');
     const allSessionsBefore = await targetSessionFiles(fixture);
     const sessionsBefore = allSessionsBefore.filter((file) => file.startsWith(`${oldDir}/`));
     expect(sessionsBefore.map((file) => idOfSessionFile(path.posix.basename(file)))).toContain(plainId);
@@ -188,7 +165,7 @@ test('Locate of a renamed SSH project moves its chats on the target and re-point
     await test.step('the chats moved on the target, once each, and the old session dir is gone', async () => {
       const after = await targetSessionFiles(fixture);
       expect(after.filter((file) => file.startsWith(`${oldDir}/`))).toEqual([]);
-      for (const file of sessionsBefore) expect(after, file).toContain(`${sessionDirName(MOVED)}/${path.posix.basename(file)}`);
+      for (const file of sessionsBefore) expect(after, file).toContain(`${piSessionDirName(MOVED, 'linux')}/${path.posix.basename(file)}`);
       // every chat file, the worktree chat's in its own session dir included, is there exactly once
       expect(after.map((file) => path.posix.basename(file)).sort()).toEqual(allSessionsBefore.map((file) => path.posix.basename(file)).sort());
       const listed = (await listChats(app, moved.key)).chats.map((chat) => chat.id);
@@ -288,7 +265,7 @@ test('a Locate whose daemon core is killed mid-run finishes once the daemon\'s r
       await awaitTurnEnd(pages[index]!);
     }
     const before = new Map(chatFiles().map((file) => [file, fs.readFileSync(path.join(sessionsRoot, ...file.split('/')), 'latin1')]));
-    expect([...before.keys()].map((file) => file.split('/')[0])).toEqual(Array<string>(3).fill(sessionDirName(folder)));
+    expect([...before.keys()].map((file) => file.split('/')[0])).toEqual(Array<string>(3).fill(piSessionDirName(folder)));
     await shutdownDaemon(app, home);
     await app.close();
     fs.renameSync(folder, moved);
@@ -308,7 +285,7 @@ test('a Locate whose daemon core is killed mid-run finishes once the daemon\'s r
     await locate(hooked, key, moved);
 
     // the run hangs after its first commit, holding the relocation lock
-    await expect.poll(() => chatFiles().filter((file) => file.startsWith(`${sessionDirName(moved)}/`)).length, { timeout: 60_000 }).toBe(1);
+    await expect.poll(() => chatFiles().filter((file) => file.startsWith(`${piSessionDirName(moved)}/`)).length, { timeout: 60_000 }).toBe(1);
     await expect.poll(async () => (await shellState(hooked)).projects.find((project) => project.key === key)?.relocation?.state).toBe('running');
     process.kill(core.pid!, 'SIGKILL');
     await expect.poll(async () => {
@@ -319,13 +296,13 @@ test('a Locate whose daemon core is killed mid-run finishes once the daemon\'s r
     await expect.poll(() => listedAndPresent(hooked, 'loopback', moved), { timeout: 120_000 }).toBe(true);
     expect(await projectAt(hooked, 'loopback', folder)).toBeUndefined();
     const after = chatFiles();
-    expect(after.map((file) => file.split('/')[0])).toEqual(Array<string>(3).fill(sessionDirName(moved)));
+    expect(after.map((file) => file.split('/')[0])).toEqual(Array<string>(3).fill(piSessionDirName(moved)));
     expect(after.map((file) => file.split('/')[1]).sort()).toEqual([...before.keys()].map((file) => file.split('/')[1]).sort());
     for (const [file, bytes] of before) {
-      const now = fs.readFileSync(path.join(sessionsRoot, sessionDirName(moved), file.split('/')[1]!), 'latin1');
+      const now = fs.readFileSync(path.join(sessionsRoot, piSessionDirName(moved), file.split('/')[1]!), 'latin1');
       expect(now.startsWith(bytes), `${file} lost bytes`).toBe(true);
     }
-    expect(fs.existsSync(path.join(sessionsRoot, sessionDirName(folder)))).toBe(false);
+    expect(fs.existsSync(path.join(sessionsRoot, piSessionDirName(folder)))).toBe(false);
     await shutdownDaemon(hooked, home);
   } catch (error) {
     failure = error;
@@ -337,7 +314,7 @@ test('a Locate whose daemon core is killed mid-run finishes once the daemon\'s r
   }
 });
 
-test('a daemon without projects.relocate shows Locate disabled with "Update Damocles on prod-1", offers no Locate in the row menu, and Remove still works', { tag: SSH_TAG }, async ({ launch, mirror, ssh, sshd }) => {
+test('a daemon without projects.relocate shows Locate disabled with "Update Damocles on prod-1", offers no Locate in the avatar\'s menu, and Remove still works', { tag: SSH_TAG }, async ({ launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   // this tree's package as an older build whose daemon does not list the feature
@@ -360,9 +337,13 @@ test('a daemon without projects.relocate shows Locate disabled with "Update Damo
   const notice = locateNotice(shell, key);
   await expect(notice.getByTestId('project-locate-unsupported')).toHaveText('Update Damocles on prod-1 to locate this folder.');
   await expect(notice.getByTestId('project-locate-button')).toBeDisabled();
+  // one card in the chat list's place, Remove project still offered; the avatar and the header say the folder is not found
+  await expect(shell.getByTestId('sidebar-split').getByTestId('project-locate')).toHaveCount(1);
+  await expect(notice.getByTestId('project-locate-remove')).toBeEnabled();
+  await expect(projectRow(shell, key)).toHaveAttribute('aria-label', 'acme, prod-1, Folder not found');
+  await expect(shell.getByTestId('project-header-folder')).toHaveText('Folder not found');
 
-  // the row's name line: the notice under it stops its own context menu
-  await projectRow(shell, key).click({ button: 'right', position: { x: 12, y: 8 } });
+  await projectRow(shell, key).click({ button: 'right' });
   const overlay = await readyOverlay(app);
   await expect(menuItem(overlay, 'remove')).toBeVisible();
   await expect(menuItem(overlay, 'locate')).toHaveCount(0);

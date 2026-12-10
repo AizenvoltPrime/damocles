@@ -6,7 +6,8 @@ import { activeTab, codeEditor, diffEditor, editorShows, openInEditor } from './
 import { git, initRepo } from './support/git';
 import type { HermeticHome } from './support/hermetic';
 import { cleanUp, endLeftoverDaemon, LOOPBACK_ENV, LOOPBACK_TAG, openThroughLocalDaemon, shutdownDaemon } from './support/loopback';
-import { answerInput, commitMessage, moreActions, pickItem, quickInput, quickInputField, scmSection, setSection, write } from './support/scm';
+import { answerInput, commitMessage, moreActions, pickItem, quickInput, quickInputField, scmSection, write } from './support/scm';
+import { openTool } from './support/dock';
 import { overlayPage, pressKeys, PRIMARY, shellPage, shellState } from './support/shell';
 import { quickPick } from './support/editor';
 import { addProject, answerDialogs, clickMenu } from './support/ui';
@@ -59,7 +60,7 @@ test('on a loopback repository Open Changes, a timeline commit diff, a stash dif
   try {
     const shell = await shellPage(app);
     const key = await openThroughLocalDaemon(app, folder);
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
 
     // Open Changes on a working-tree change: the index against the daemon's file, which stays the loopback project's.
@@ -159,7 +160,7 @@ test('on a loopback file the quick diff stages a hunk from its peek, Unstage Sel
     await expect.poll(async () => (await activeTab(app))?.dirty).toBe(true);
 
     const key = await openThroughLocalDaemon(app, folder);
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
     await openFile(app, shell, key, 'app.ts', 'const b = 20;');
     expect(await activeTab(app)).toMatchObject({ kind: 'code', projectKey: key });

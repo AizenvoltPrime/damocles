@@ -1,6 +1,7 @@
-// What a chat's composer can hold as a pending attachment: terminal output, a commit the Graph attached or an artifact (desktop
-// only), or an MCP resource the MCP panel attached (both hosts). All travel one path: core holds them, sends them as data blocks
+// What a chat's composer can hold as a pending attachment: terminal output, a commit the Graph attached, CI or an artifact
+// (desktop only), or an MCP resource the MCP panel attached (both hosts). All travel one path: core holds them, sends them as data blocks
 // before the typed text, and the webview shows chips.
+import type { CiState } from '../forge/ci';
 import type { TerminalAttachmentInfo, TerminalAttachmentInput } from './terminal-attachment';
 
 /** A commit as core read it: bounded, its start kept, and every control or bidi character but tab escaped (visibleLines). */
@@ -80,14 +81,69 @@ export interface ArtifactAttachmentInfo {
   readonly version?: number;
 }
 
-export type ChatAttachmentInput = TerminalAttachmentInput | CommitAttachmentInput | McpResourceAttachmentInput | ArtifactAttachmentInput;
-export type ChatAttachmentInfo = TerminalAttachmentInfo | CommitAttachmentInfo | McpResourceAttachmentInfo | ArtifactAttachmentInfo;
+/**
+ * A CI pipeline with its jobs' states, or one job with the end of its log (desktop only), as main read it from this computer's
+ * core: every server text escaped (visibleText, line by line), the log's tail kept within MAX_CI_ATTACHMENT_LINES and _CHARS.
+ * Core redacts secret shapes and its known tokens from it when it takes it (`redactAttachment`).
+ */
+export interface CiAttachmentInput {
+  readonly kind: 'ci';
+  readonly provider: 'github' | 'gitlab';
+  // the server's host label, as the job list names it
+  readonly serverName: string;
+  // GitLab's pipeline number (iid); 0 for a GitHub commit's checks
+  readonly pipelineNumber: number;
+  // the job's name; absent for the whole pipeline
+  readonly job?: string;
+  readonly state: CiState;
+  readonly ref?: string;
+  readonly sha?: string;
+  // the pipeline's or job's page, https on the server's web origin
+  readonly url?: string;
+  // a pipeline: one line per job, "<stage> / <job>: <state>"; a job: its log's last lines as plain text
+  readonly text: string;
+  // lines cut from the start; 0 when the text is whole
+  readonly omittedLines: number;
+  // omittedLines is a floor: the log main held was already cut
+  readonly omittedAtLeast?: true;
+}
+
+/** The daemon feature whose core takes a CI attachment and whose app renders its info; neither side sends one to a peer without it. */
+export const CI_ATTACHMENT_FEATURE = 'attachments.ci';
+
+export interface CiAttachmentInfo {
+  readonly id: string;
+  readonly kind: 'ci';
+  readonly provider: 'github' | 'gitlab';
+  readonly serverName: string;
+  readonly pipelineNumber: number;
+  readonly job?: string;
+  readonly state: CiState;
+  readonly ref?: string;
+  readonly lineCount: number;
+  readonly omittedLines: number;
+  readonly omittedAtLeast?: true;
+  // the last CI_ATTACHMENT_PREVIEW_LINES lines, at most CI_ATTACHMENT_PREVIEW_CHARS characters
+  readonly preview: string;
+}
+
+export type ChatAttachmentInput = TerminalAttachmentInput | CommitAttachmentInput | McpResourceAttachmentInput | ArtifactAttachmentInput | CiAttachmentInput;
+export type ChatAttachmentInfo = TerminalAttachmentInfo | CommitAttachmentInfo | McpResourceAttachmentInfo | ArtifactAttachmentInfo | CiAttachmentInfo;
 
 export const MAX_MCP_RESOURCE_LABEL_CHARS = 200;
 
-// The terminal attachment's bounds (MAX_TERMINAL_ATTACHMENT_LINES and _CHARS); a commit keeps its start.
+// The one bound on terminal text attached to a chat: the shell applies it before sending, main again on receipt, core after redaction.
+export const MAX_TERMINAL_ATTACHMENT_LINES = 2000;
+export const MAX_TERMINAL_ATTACHMENT_CHARS = 64_000;
+// The terminal attachment's bounds; a commit keeps its start.
 export const MAX_COMMIT_ATTACHMENT_LINES = 2000;
 export const MAX_COMMIT_ATTACHMENT_CHARS = 64_000;
 export const MAX_COMMIT_LABEL_CHARS = 200;
 export const COMMIT_ATTACHMENT_PREVIEW_LINES = 40;
 export const COMMIT_ATTACHMENT_PREVIEW_CHARS = 4000;
+// The terminal attachment's bounds too; a job's log keeps its end.
+export const MAX_CI_ATTACHMENT_LINES = 2000;
+export const MAX_CI_ATTACHMENT_CHARS = 64_000;
+export const MAX_CI_LABEL_CHARS = 200;
+export const CI_ATTACHMENT_PREVIEW_LINES = 40;
+export const CI_ATTACHMENT_PREVIEW_CHARS = 4000;

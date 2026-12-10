@@ -86,7 +86,7 @@ defineExpose({
       :aria-invalid="invalid || undefined"
       :aria-controls="controls"
       :placeholder="placeholder"
-      class="block max-h-30 min-h-6.5 min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto border-0 bg-transparent py-1.25 text-12.5/4 text-(--d-text) outline-none field-sizing-content placeholder:text-(--d-faint)"
+      class="block max-h-30 min-h-6.5 min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto border-0 bg-transparent py-1.25 text-12.5/4 text-(--d-text) focus-visible:outline-hidden field-sizing-content placeholder:text-(--d-faint)"
       @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
       @keydown="onKeydown"
     />
@@ -103,7 +103,7 @@ defineExpose({
       :aria-invalid="invalid || undefined"
       :aria-controls="controls"
       :placeholder="placeholder"
-      class="h-6.5 min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+      class="h-6.5 min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
       @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)"
       @keydown="onKeydown"
     >

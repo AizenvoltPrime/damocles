@@ -49,11 +49,13 @@ vi.mock('../../../core/chat-panel/session-file-presence', () => ({
 // a context's page calls, recorded under its authority
 const browserOf = (authority: string) => ({
   openNewPageForChat: async (chat: unknown, url?: string) => void H.pages.push([authority, chat, url]),
-  restoreChatPages: async (chat: unknown, urls: readonly string[], active?: number, servedTarget?: (url: string) => Promise<unknown>) => {
-    H.pages.push([authority, chat, urls, active]);
+  restoreChatPages: async (chat: unknown, urls: readonly string[], active?: number, servedTarget?: (url: string) => Promise<unknown>, ids?: readonly string[]) => {
+    H.pages.push([authority, chat, urls, active, ...(ids !== undefined ? [ids] : [])]);
     if (servedTarget) H.servedTargets.push([authority, servedTarget]);
+    // as a browser that did not start for the last page
+    return urls.length > 1 ? [urls.length - 1] : [];
   },
-  useClientCertificate: async (origin: string, filter: unknown) => void H.pages.push([authority, 'certificate', origin, filter]),
+  useClientCertificate: async (origin: string, filter: unknown, pageIdOf?: (host: PanelHost) => string | undefined) => void H.pages.push([authority, 'certificate', origin, filter, ...(pageIdOf ? [pageIdOf] : [])]),
 });
 
 vi.mock('../../../core/browser', async (importOriginal) => ({
@@ -259,6 +261,7 @@ function start(teardown: () => Promise<void> = async () => void H.order.push('te
     flushLogs: async () => void H.order.push('flushLogs'),
     setPlatform: () => undefined,
     forgeRepositories: async () => ({ ok: false, text: 'no repository' }),
+    onChatList: () => undefined,
   });
   return {
     main,
@@ -601,12 +604,22 @@ describe('a chat\'s browser pages', () => {
     await main.request('browser.newPage', { chatViewId: 'remote-view', url: 'http://localhost:3000/' });
     await main.request('chats.restorePages', { viewId: 'view-1', urls: ['https://a.test/'] });
     await main.request('chats.restorePages', { viewId: 'remote-view', urls: ['http://localhost:3000/', 'http://localhost:4000/'], activePage: 1 });
+    await main.request('chats.restorePages', { viewId: 'view-1', urls: ['https://b.test/', 'https://c.test/'], ids: ['id-b', 'id-c'] });
     expect(H.pages).toEqual([
       ['local', chat.host, 'https://example.com/'],
       ['ssh-h1', proxy, 'http://localhost:3000/'],
       ['local', chat.host, ['https://a.test/'], undefined],
       ['ssh-h1', proxy, ['http://localhost:3000/', 'http://localhost:4000/'], 1],
+      ['local', chat.host, ['https://b.test/', 'https://c.test/'], undefined, ['id-b', 'id-c']],
     ]);
+  });
+
+  it('answer main the pages a reopen could not try, and none for a view core does not hold', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    expect(await main.request('chats.reopenPages', { viewId: 'view-1', urls: ['https://b.test/', 'https://c.test/'], activePage: 0, ids: ['id-b', 'id-c'] })).toEqual({ deferred: [1] });
+    expect(await main.request('chats.reopenPages', { viewId: 'gone', urls: ['https://a.test/'] })).toEqual({ deferred: [] });
+    expect(H.pages).toEqual([['local', chat.host, ['https://b.test/', 'https://c.test/'], 0, ['id-b', 'id-c']]]);
   });
 
   it('reopen a saved file: page of their own chat through its session once its first ready was handled, and give a remote chat\'s none', async () => {
@@ -633,6 +646,16 @@ describe('a chat\'s browser pages', () => {
     const filter = { ISSUER: { CN: 'Corp CA' }, SUBJECT: { CN: 'alice', OU: 'Sales' } };
     await main.request('browser.useClientCertificate', { origin: 'https://intranet.test:443', filter });
     expect(H.pages).toEqual([['local', 'certificate', 'https://intranet.test:443', filter]]);
+  });
+
+  it('hand the browser restart main\'s id of each page view, which the page reopened for it carries back', async () => {
+    const { main, addChat } = start();
+    const filter = { ISSUER: { CN: 'Corp CA' }, SUBJECT: { CN: 'alice' } };
+    const page = addChat('panel-1', 'page-view').host;
+    await main.request('browser.useClientCertificate', { origin: 'https://intranet.test:443', filter, pageIds: { 'page-view': 'id-1' } });
+    const [[, , , , pageIdOf]] = H.pages as [[string, string, string, unknown, (host: PanelHost) => string | undefined]];
+    expect(pageIdOf(page)).toBe('id-1');
+    expect(pageIdOf({} as PanelHost)).toBeUndefined();
   });
 
   it('open nowhere for a view core neither holds nor holds a remote proxy with an authority for', async () => {

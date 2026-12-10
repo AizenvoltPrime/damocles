@@ -10,7 +10,7 @@ import GraphSection from '../graph/GraphSection.vue';
 import RefPicker from '../graph/RefPicker.vue';
 import {
   type GraphListRow,
-  type ListOptions,
+  type LaneSize,
   chipText,
   choiceOfSelection,
   composeListRows,
@@ -27,8 +27,8 @@ import {
   toggleSelection,
 } from '../graph/graph-model';
 
-const buildListRows = (commits: readonly ScmHistoryCommit[], load: ScmHistoryLoad | undefined, options: ListOptions): GraphListRow[] =>
-  composeListRows(laneListRows(commits, load, options), options);
+const buildListRows = (commits: readonly ScmHistoryCommit[], load: ScmHistoryLoad | undefined, options: LaneSize & { more?: 'loading' | 'failed' }): GraphListRow[] =>
+  composeListRows(laneListRows(commits, load, options), options.more);
 import { laneMetrics } from '../graph/lanes';
 import { graphCommitCall, graphCommitMenu, graphRefCall, graphRefMenu, toOverlayMenu } from '../scm/scm-menus';
 import { FakeResizeObserver, fakeScmApi, fakeShellApi, NO_CLONE, SCM_SETTINGS, type FakeScmApi, type FakeShellApi } from './fakes';
@@ -94,36 +94,16 @@ describe('the Graph rows', () => {
     expect(refChangeAction(true, false)).toBe('outdated');
   });
 
-  it('flattens an expanded commit into its meta, message, stat and file rows, then a loading row while a page is read', () => {
-    const details = new Map([[hash(2), { state: 'ready' as const, details: { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge\n\nbody', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, stat: { files: 2, insertions: 3, deletions: 1 }, files: [{ path: 'a.ts', status: 'M' as const }, { path: 'b.ts', status: 'A' as const }], filesTruncated: false } }]]);
-    const rows = buildListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11, expanded: new Set([hash(2)]), details, more: 'loading' });
-    expect(rows.map((row) => row.kind)).toEqual(['commit', 'commit', 'meta', 'message', 'stat', 'file', 'file', 'commit', 'commit', 'commit', 'more']);
-    expect(rows.find((row) => row.kind === 'message')).toMatchObject({ lines: 3 });
-    expect(rows.filter((row) => row.kind === 'file').map((row) => (row.kind === 'file' ? row.last : null))).toEqual([false, true]);
-    const pending = buildListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11, expanded: new Set([hash(4)]), details: new Map() });
-    expect(pending.map((row) => row.kind)).toEqual(['commit', 'commit', 'commit', 'commit', 'meta', 'note', 'commit']);
-  });
-
-  it('keeps the lanes and geometry of one pass while commits expand and their details arrive, and a closed commit\'s row as it was', () => {
+  it('keeps one line per commit, placed among the rows of the list, and the lanes of one pass while a page is read', () => {
     const lanes = laneListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11 });
-    const closed = composeListRows(lanes, { expanded: new Set(), details: new Map() });
-    const open = composeListRows(lanes, { expanded: new Set([hash(2)]), details: new Map() });
-    expect(open[0]).toBe(closed[0]);
-    expect(open[2]!.kind).toBe('meta');
-    const geometry = (row: (typeof open)[number] | undefined) => (row?.kind === 'commit' ? row.geometry : undefined);
-    expect(geometry(open[1])).toBe(geometry(closed[1]));
-    expect(open[1]).toMatchObject({ kind: 'commit', expanded: true });
-  });
-
-  it('gives each tree row its place among its siblings: commits among the rows of the list, details among their commit\'s', () => {
-    const details = new Map([[hash(2), { state: 'ready' as const, details: { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, stat: { files: 1, insertions: 1, deletions: 0 }, files: [{ path: 'a.ts', status: 'M' as const }], filesTruncated: false } }]]);
-    const rows = buildListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11, expanded: new Set([hash(2)]), details });
-    expect(rows.map((row) => (row.kind === 'more' ? null : row.position))).toEqual([1, 2, 1, 2, 3, 4, 3, 4, 5]);
-    expect(rows.flatMap((row) => (row.kind === 'meta' || row.kind === 'message' || row.kind === 'stat' || row.kind === 'file' || row.kind === 'note' ? [row.size] : []))).toEqual([4, 4, 4, 4]);
+    const rows = composeListRows(lanes, 'loading');
+    expect(rows.map((row) => row.kind)).toEqual(['commit', 'commit', 'commit', 'commit', 'commit', 'more']);
+    expect(rows.map((row) => (row.kind === 'more' ? null : row.position))).toEqual([1, 2, 3, 4, 5, null]);
+    expect(composeListRows(lanes, undefined)[1]).toBe(rows[1]);
   });
 
   it('ends the list with a loading row while a page is read, and a row to try again once a page failed', () => {
-    const base = { rowHeight: 26, laneWidth: 11, expanded: new Set<string>(), details: new Map() };
+    const base = { rowHeight: 26, laneWidth: 11 };
     expect(buildListRows(MERGED, LOAD, { ...base, more: 'loading' }).at(-1)).toEqual({ kind: 'more', key: 'more', state: 'loading' });
     expect(buildListRows(MERGED, LOAD, { ...base, more: 'failed' }).at(-1)).toEqual({ kind: 'more', key: 'more', state: 'failed' });
     expect(buildListRows(MERGED, LOAD, base).at(-1)!.kind).toBe('commit');
@@ -142,12 +122,12 @@ describe('the Graph rows', () => {
     const upstream = { id: 'refs/remotes/origin/main', name: 'origin/main', revision: hash(10) };
     const commits = [commit(10, [11], 'Upstream two'), commit(11, [3], 'Upstream one'), commit(1, [3], 'Local', [MAIN]), commit(3, [], 'Base')];
     const load = { ...LOAD, headRefs: { ...LOAD.headRefs, upstream }, mergeBase: hash(3), behind: 2, ahead: 1, resolvedRefs: ['refs/heads/main', upstream.id] };
-    const rows = buildListRows(commits, load, { rowHeight: 26, laneWidth: 11, expanded: new Set(), details: new Map() });
+    const rows = buildListRows(commits, load, { rowHeight: 26, laneWidth: 11 });
     expect(rows.map((row) => (row.kind === 'changes' ? row.direction : row.kind))).toEqual(['commit', 'commit', 'outgoing', 'commit', 'incoming', 'commit']);
   });
 
   it('lights the hovered commit\'s lane: its first parents down and the first children in its lane up, not the other branch', () => {
-    const rows = buildListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11, expanded: new Set(), details: new Map() });
+    const rows = buildListRows(MERGED, LOAD, { rowHeight: 26, laneWidth: 11 });
     expect([...lanePath(rows, hash(4))].sort()).toEqual([hash(4), hash(5)].sort());
     expect(lanePath(rows, hash(3)).has(hash(1))).toBe(true);
     expect(lanePath(rows, hash(3)).has(hash(4))).toBe(false);
@@ -232,12 +212,14 @@ const snapshot: ScmRepoSnapshot = {
 const page = (commits: readonly ScmHistoryCommit[], load: ScmHistoryLoad = LOAD): ScmHistoryResult => ({ ok: true, page: { commits, load } });
 
 const mounted: VueWrapper[] = [];
+const hosts: HTMLElement[] = [];
 beforeEach(() => {
   shellI18n.global.locale.value = 'en';
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
 });
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  for (const host of hosts.splice(0)) host.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -246,10 +228,18 @@ async function mountGraph(scm: FakeScmApi, choices: Record<string, GraphRefChoic
   const store = createScmStore(scm);
   await store.start();
   const emitted: Array<[string, GraphRefChoice]> = [];
+  // the sidebar and the tools dock the card's anchor measures, as the shell nests the Graph
+  const sidebar = document.createElement('div');
+  sidebar.dataset['shellRegion'] = 'sidebar';
+  const dock = document.createElement('div');
+  dock.dataset['shellRegion'] = 'tools-dock';
+  sidebar.append(dock);
+  document.body.append(sidebar);
+  hosts.push(sidebar);
   const wrapper = mount(GraphSection, {
-    props: { api: shell, projectKey: 'p1', choices, collapsed: false, onChoice: (root: string, choice: GraphRefChoice) => emitted.push([root, choice]) },
+    props: { api: shell, projectKey: 'p1', platform: 'win32', choices, collapsed: false, sidebarShown: true, onChoice: (root: string, choice: GraphRefChoice) => emitted.push([root, choice]) },
     global: { plugins: [shellI18n], provide: { [SCM_STORE]: store } },
-    attachTo: document.body,
+    attachTo: dock,
   });
   mounted.push(wrapper);
   await flushPromises();
@@ -284,6 +274,72 @@ describe('the Graph section', () => {
 
     expect(wrapper.find('[data-testid="scm-state"]').exists()).toBe(false);
     expect(scm.history).not.toHaveBeenCalled();
+  });
+
+  it('says the folder is not found for a missing project folder and asks main for no history', async () => {
+    const scm = scmWith(page(MERGED), { state: 'absent', presence: 'missing', repos: [], selectedRepoId: null });
+    const { wrapper } = await mountGraph(scm);
+    const card = wrapper.get('[data-testid="scm-state"]');
+    expect(card.attributes('data-state')).toBe('absent');
+    expect(card.text()).toBe('Folder not found. It may have been moved, renamed or deleted. The Graph shows its history again once the folder is back.');
+    expect(card.find('[data-testid="scm-state-action"]').exists()).toBe(false);
+    expect(scm.history).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="graph-ref-chip"]').exists()).toBe(false);
+  });
+
+  it('drops the history for the absent card once the folder becomes unavailable', async () => {
+    const scm = scmWith(page(MERGED));
+    const { wrapper } = await mountGraph(scm);
+    expect(graphRows(wrapper).length).toBeGreaterThan(0);
+
+    scm.pushView(view({ state: 'absent', presence: 'unavailable', repos: [], selectedRepoId: null }));
+    await flushPromises();
+
+    expect(graphRows(wrapper)).toHaveLength(0);
+    const card = wrapper.get('[data-testid="scm-state"]');
+    expect(card.attributes('data-state')).toBe('absent');
+    expect(card.text()).toBe('Not available. Its drive, network share or WSL distro is not connected or did not answer. The Graph shows its history again once it is back.');
+    expect(scm.history).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Git\'s download in place of the history while Git is missing', async () => {
+    const scm = scmWith(page(MERGED), { state: 'gitMissing', repos: [], selectedRepoId: null });
+    const { wrapper } = await mountGraph(scm);
+    const card = wrapper.get('[data-testid="scm-state"]');
+    expect(card.attributes('data-state')).toBe('gitMissing');
+    expect(card.text()).toContain('Install Git, a popular source control system, to track code changes and collaborate with others.');
+    const download = card.get('[data-testid="scm-state-action"]');
+    expect(download.text()).toBe('Download Git for Windows');
+    await download.trigger('click');
+    expect(scm.run).toHaveBeenCalledWith({ op: 'openGitDownload' });
+    expect(scm.history).not.toHaveBeenCalled();
+  });
+
+  // design "Responsive > Pane headers", on the header's container ph; happy-dom evaluates no container query, so the classes are pinned
+  it('yields Pull and Push or Publish below 20rem of header, and folds the ref chip to its icon below 13rem, or 20rem split', async () => {
+    const { wrapper } = await mountGraph(scmWith(page(MERGED)));
+    for (const action of ['graph-pull', 'graph-publish']) expect(wrapper.get(`[data-testid="${action}"]`).classes(), action).toContain('@max-[20rem]/ph:hidden');
+    for (const action of ['graph-fetch', 'graph-refresh', 'graph-go-to-current']) expect(wrapper.get(`[data-testid="${action}"]`).classes(), action).not.toContain('@max-[20rem]/ph:hidden');
+    const tracked = fakeScmApi({ views: [view()], snapshots: [{ ...snapshot, upstream: { remote: 'origin', branch: 'main', ahead: 0, behind: 0 } }], decorations: [], settings: SCM_SETTINGS, clone: NO_CLONE });
+    vi.mocked(tracked.history).mockResolvedValue(page(MERGED));
+    expect((await mountGraph(tracked)).wrapper.get('[data-testid="graph-push"]').classes()).toContain('@max-[20rem]/ph:hidden');
+
+    const chip = wrapper.get('[data-testid="graph-ref-chip"]');
+    const text = wrapper.get('[data-testid="graph-ref-chip-text"]');
+    expect(text.text()).toBe('Auto');
+    expect(wrapper.get('[data-testid="graph-ref-chip-label"]').classes()).toEqual(expect.arrayContaining(['@max-[13rem]/ph:hidden', 'group-data-split/ph:@max-[20rem]/ph:hidden', 'shrink-0']));
+    // its short label never truncates; folded, its name stays in its title and accessible name
+    expect(text.classes()).not.toContain('truncate');
+    expect(text.classes()).toContain('whitespace-nowrap');
+    expect(chip.attributes('aria-label')).toBe('History item reference: Auto');
+    expect(chip.attributes('title')).toBe('History item reference: Auto');
+  });
+
+  it('truncates the ref chip\'s label only while it names one ref', async () => {
+    const { wrapper } = await mountGraph(scmWith(page(MERGED)), { '/w/acme': ['refs/heads/main'] });
+    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').text()).toBe('main');
+    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').classes()).toContain('truncate');
+    expect(wrapper.get('[data-testid="graph-ref-chip-label"]').classes()).toContain('min-w-0');
   });
 
   it('says No commits yet. for an unborn HEAD', async () => {
@@ -358,23 +414,30 @@ describe('the Graph section', () => {
     expect(graphRows(wrapper).map((row) => row.get('[data-testid="graph-subject"]').text())).toEqual(MERGED.map((each) => each.subject));
   });
 
-  it('is a tree with a roving tabindex: arrows move, Enter expands and reads the details, Shift+F10 opens the commit menu once', async () => {
+  it('is a tree with a roving tabindex: arrows move, Enter opens the details card and reads the details, Shift+F10 opens the commit menu once', async () => {
     const scm = scmWith(page(MERGED));
     const { wrapper, shell } = await mountGraph(scm);
     expect(wrapper.get('[data-testid="graph-tree"]').attributes('role')).toBe('tree');
     const first = graphRows(wrapper)[0]!;
     expect(first.attributes('tabindex')).toBe('0');
+    expect(first.attributes('aria-haspopup')).toBe('dialog');
+    expect(first.attributes('aria-expanded')).toBeUndefined();
     expect(graphRows(wrapper)[1]!.attributes('tabindex')).toBe('-1');
     const tree = wrapper.get('[data-testid="graph-tree"]');
     await tree.trigger('keydown', { key: 'ArrowDown' });
     await flushPromises();
     expect(graphRows(wrapper)[1]!.attributes('tabindex')).toBe('0');
+    expect(shell.commitFlyout).not.toHaveBeenCalled();
     await tree.trigger('keydown', { key: 'Enter' });
     await flushPromises();
-    expect(graphRows(wrapper)[1]!.attributes('aria-expanded')).toBe('true');
+    expect(shell.commitFlyouts).toHaveLength(1);
+    expect(shell.commitFlyouts[0]).toMatchObject({ repoId: 'r1', hash: hash(2), view: { commit: { hash: hash(2) } } });
+    expect(graphRows(wrapper)[1]!.attributes('data-open')).toBe('true');
     expect(scm.commitDetails).toHaveBeenCalledWith({ repoId: 'r1', hash: hash(2) });
+    // the commit shown already: nothing to send again
     await tree.trigger('keydown', { key: ' ' });
-    expect(graphRows(wrapper)[1]!.attributes('aria-expanded')).toBe('false');
+    expect(shell.commitFlyouts).toHaveLength(1);
+    expect(wrapper.find('[data-testid="graph-detail"]').exists()).toBe(false);
 
     // the menu stays up until answered; the context-menu key's release sends a contextmenu event meanwhile, and one menu opens
     let close: (answer: { kind: 'dismissed' }) => void = () => {};
@@ -531,32 +594,239 @@ describe('the Graph section', () => {
     expect(scm.history).toHaveBeenCalledTimes(1);
   });
 
-  it('names an expanded commit\'s message row by its message, escaped, and places each row among its siblings', async () => {
+  it('places each commit row among the rows of the list, its size unknown while more commits follow', async () => {
     const scm = scmWith({ ok: true, page: { commits: MERGED, load: LOAD, cursor: 'more' } });
     vi.mocked(scm.history).mockResolvedValueOnce({ ok: true, page: { commits: MERGED, load: LOAD, cursor: 'more' } }).mockImplementation(() => new Promise(() => {}));
-    vi.mocked(scm.commitDetails).mockResolvedValue({ ok: true, details: { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge \u202Efeat\n\nWhy it was merged.', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, files: [], filesTruncated: false } });
     const { wrapper } = await mountGraph(scm);
-    await graphRows(wrapper)[1]!.trigger('click');
-    await flushPromises();
-    const message = wrapper.get('[data-testid="graph-detail"][data-kind="message"]');
-    expect(message.attributes('aria-label')).toBe('Commit message: Merge \\u{202E}feat\n\nWhy it was merged.');
-    expect(message.attributes('aria-posinset')).toBe('2');
-    expect(message.attributes('aria-setsize')).toBe('2');
-    // more commits follow, so the list's size is not known yet
     expect(graphRows(wrapper)[0]!.attributes('aria-posinset')).toBe('1');
     expect(graphRows(wrapper)[0]!.attributes('aria-setsize')).toBe('-1');
   });
+});
 
-  it('shows a tab in an expanded commit\'s message as whitespace, while other control characters stay escaped', async () => {
-    const scm = scmWith({ ok: true, page: { commits: MERGED, load: LOAD, cursor: 'more' } });
-    vi.mocked(scm.history).mockResolvedValueOnce({ ok: true, page: { commits: MERGED, load: LOAD, cursor: 'more' } }).mockImplementation(() => new Promise(() => {}));
-    vi.mocked(scm.commitDetails).mockResolvedValue({ ok: true, details: { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge\r\n\r\n# Conflicts:\r\n#\tconflict.ts\u0007', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, files: [], filesTruncated: false } });
-    const { wrapper } = await mountGraph(scm);
+describe('the commit details card', () => {
+  const DETAILS = { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge \u202Efeat\n\nWhy it was merged.', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, stat: { files: 1, insertions: 2, deletions: 0 }, files: [{ path: 'a.ts', status: 'M' as const, insertions: 2, deletions: 0 }], filesTruncated: false };
+  const tree = (wrapper: VueWrapper) => wrapper.get('[data-testid="graph-tree"]');
+  const lastUpdate = (shell: FakeShellApi) => vi.mocked(shell.updateCommitFlyout).mock.calls.at(-1)?.[0];
+
+  it('opens on a click with the commit, then sends its details as they arrive; the history stays one line per commit', async () => {
+    const scm = scmWith(page(MERGED));
+    let settle!: (result: Awaited<ReturnType<FakeScmApi['commitDetails']>>) => void;
+    vi.mocked(scm.commitDetails).mockImplementation(() => new Promise((resolve) => (settle = resolve)));
+    const { wrapper, shell } = await mountGraph(scm);
     await graphRows(wrapper)[1]!.trigger('click');
     await flushPromises();
-    const message = wrapper.get('[data-testid="graph-detail"][data-kind="message"]');
-    expect(message.get('[data-testid="graph-message"]').element.textContent).toBe('Merge\n\n# Conflicts:\n#\tconflict.ts\\u{7}');
-    expect(message.attributes('aria-label')).toBe('Commit message: Merge\n\n# Conflicts:\n#\tconflict.ts\\u{7}');
+    expect(shell.commitFlyouts).toHaveLength(1);
+    expect(shell.commitFlyouts[0]!.view).toEqual({ commit: MERGED[1], details: { state: 'loading' }, status: null, merged: null });
+    expect(shell.commitFlyouts[0]!.anchor).toMatchObject({ top: 0, viewport: { width: window.innerWidth, height: window.innerHeight } });
+    expect(graphRows(wrapper)).toHaveLength(5);
+    expect(wrapper.find('[data-testid="graph-detail"]').exists()).toBe(false);
+
+    settle({ ok: true, details: DETAILS });
+    await flushPromises();
+    expect(lastUpdate(shell)).toMatchObject({ repoId: 'r1', hash: hash(2), view: { details: { state: 'ready', details: DETAILS } } });
+  });
+
+  // the agent commits often, and each commit is a ref change that reloads the history while a card is open
+  it('shows the details of a read a reload overtook, since a commit\'s details never change', async () => {
+    const scm = scmWith(page(MERGED));
+    let settle!: (result: Awaited<ReturnType<FakeScmApi['commitDetails']>>) => void;
+    vi.mocked(scm.commitDetails).mockImplementation(() => new Promise((resolve) => (settle = resolve)));
+    const { wrapper, shell } = await mountGraph(scm);
+    await graphRows(wrapper)[1]!.trigger('click');
+    await flushPromises();
+    scm.artifactsChanged({ repoId: 'r1', groups: ['branches'], refs: 'engine' });
+    await flushPromises();
+    expect(scm.history).toHaveBeenCalledTimes(2);
+    settle({ ok: true, details: DETAILS });
+    await flushPromises();
+    expect(lastUpdate(shell)).toMatchObject({ hash: hash(2), view: { details: { state: 'ready', details: DETAILS } } });
+    expect(scm.commitDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the open card its commit\'s new refs after a reload that keeps it', async () => {
+    const scm = scmWith(page(MERGED));
+    const { wrapper, shell } = await mountGraph(scm);
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    vi.mocked(shell.updateCommitFlyout).mockClear();
+    vi.mocked(scm.history).mockResolvedValue(page([commit(9, [1], 'On top', [MAIN]), { ...MERGED[0]!, refs: [] }, ...MERGED.slice(1)]));
+    scm.artifactsChanged({ repoId: 'r1', groups: ['branches'], refs: 'engine' });
+    await flushPromises();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(lastUpdate(shell)).toMatchObject({ hash: hash(1), view: { commit: { hash: hash(1), refs: [] } } });
+  });
+
+  it('says once, politely, that the details opened and Tab reaches them; moving the card along says nothing more', async () => {
+    const { wrapper } = await mountGraph(scmWith(page(MERGED)));
+    const region = () => wrapper.get('[data-testid="graph-flyout-announcement"]');
+    expect(region().attributes('role')).toBe('status');
+    expect(region().text()).toBe('');
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    expect(region().text()).toBe('Commit details open. Press Tab to move into them, Escape to close them.');
+    await tree(wrapper).trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    expect(region().text()).toBe('Commit details open. Press Tab to move into them, Escape to close them.');
+  });
+
+  it('moves the card along with ArrowUp and ArrowDown, replacing it in place, and opens none while it is closed', async () => {
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[1]!.trigger('click');
+    await flushPromises();
+    const first = vi.mocked(shell.commitFlyout).mock.results[0]!.value as Promise<unknown>;
+    await tree(wrapper).trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    await expect(first).resolves.toEqual({ reason: 'replaced' });
+    expect(shell.commitFlyouts.map((request) => request.hash)).toEqual([hash(2), hash(3)]);
+    expect(graphRows(wrapper)[2]!.attributes('data-open')).toBe('true');
+    expect(graphRows(wrapper)[1]!.attributes('data-open')).toBeUndefined();
+    await tree(wrapper).trigger('keydown', { key: 'ArrowUp' });
+    await flushPromises();
+    expect(shell.commitFlyouts.map((request) => request.hash)).toEqual([hash(2), hash(3), hash(2)]);
+
+    shell.closeFlyout({ reason: 'focusLost' });
+    await flushPromises();
+    await tree(wrapper).trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    expect(shell.commitFlyouts).toHaveLength(3);
+  });
+
+  it('enters the card on Tab from the row\'s last stop, its last ref badge, and never on Shift+Tab', async () => {
+    const feature = { id: 'refs/heads/feat', name: 'feat', kind: 'branch' as const, current: false };
+    const { wrapper, shell } = await mountGraph(scmWith(page([commit(1, [2], 'Add request id'), commit(2, [], 'Start', [feature])])));
+    await tree(wrapper).trigger('keydown', { key: 'Tab' });
+    expect(shell.focusCommitFlyout).not.toHaveBeenCalled();
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    await graphRows(wrapper)[0]!.trigger('keydown', { key: 'Tab', shiftKey: true });
+    expect(shell.focusCommitFlyout).not.toHaveBeenCalled();
+    await graphRows(wrapper)[0]!.trigger('keydown', { key: 'Tab' });
+    expect(shell.focusCommitFlyout).toHaveBeenCalledTimes(1);
+
+    await graphRows(wrapper)[1]!.trigger('click');
+    await flushPromises();
+    await graphRows(wrapper)[1]!.trigger('keydown', { key: 'Tab' });
+    expect(shell.focusCommitFlyout).toHaveBeenCalledTimes(1);
+    await wrapper.get('[data-testid="graph-badge"][data-ref="refs/heads/feat"]').trigger('keydown', { key: 'Tab' });
+    expect(shell.focusCommitFlyout).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the row focus back when the card closes by Escape or ×, and leaves focus alone when it closes otherwise', async () => {
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[2]!.trigger('click');
+    await flushPromises();
+    (document.activeElement as HTMLElement | null)?.blur();
+    shell.closeFlyout({ reason: 'escape' });
+    await flushPromises();
+    expect(document.activeElement).toBe(graphRows(wrapper)[2]!.element);
+    expect(graphRows(wrapper)[2]!.attributes('data-open')).toBeUndefined();
+
+    await graphRows(wrapper)[1]!.trigger('click');
+    await flushPromises();
+    (document.activeElement as HTMLElement | null)?.blur();
+    shell.closeFlyout({ reason: 'focusLost' });
+    await flushPromises();
+    expect(document.activeElement).toBe(document.body);
+    expect(graphRows(wrapper)[1]!.attributes('data-open')).toBeUndefined();
+  });
+
+  it('closes on a press outside the commit rows, on Escape in the history, when the sidebar hides and when the Graph is hidden', async () => {
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    // a press on another commit row switches the card rather than closing it
+    graphRows(wrapper)[1]!.element.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(shell.closeCommitFlyout).not.toHaveBeenCalled();
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(1);
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(1);
+
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    await tree(wrapper).trigger('keydown', { key: 'Escape' });
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(2);
+
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    await wrapper.setProps({ sidebarShown: false });
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(3);
+
+    await wrapper.setProps({ sidebarShown: true });
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    await wrapper.setProps({ collapsed: true });
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(4);
+  });
+
+  it('closes when shell focus leaves the history, into the Graph\'s own header too, and stays open while it moves among the rows', async () => {
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    (graphRows(wrapper)[1]!.element as HTMLElement).focus();
+    expect(shell.closeCommitFlyout).not.toHaveBeenCalled();
+    // Shift+Tab from the history reaches the header's actions
+    (wrapper.get('[data-testid="graph-refresh"]').element as HTMLElement).focus();
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(1);
+  });
+
+  // forward, the tools dock moves focus on past the Graph pane (tools-dock.test.ts)
+  it('takes focus back from the card backward to the commit\'s row, and only for the commit it shows', async () => {
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[2]!.trigger('click');
+    await flushPromises();
+    const row = graphRows(wrapper)[2]!.element as HTMLElement;
+    row.blur();
+
+    shell.commitFlyoutLeft({ repoId: 'r1', hash: hash(1), direction: 'backward' });
+    await flushPromises();
+    expect(document.activeElement).not.toBe(row);
+
+    shell.commitFlyoutLeft({ repoId: 'r1', hash: hash(3), direction: 'backward' });
+    await flushPromises();
+    expect(document.activeElement).toBe(row);
+    expect(shell.closeCommitFlyout).not.toHaveBeenCalled();
+  });
+
+  it('closes when another repository shows, and when the section goes', async () => {
+    const other = { ...ROOT, repoId: 'r2', label: 'other', root: '/w/other' };
+    const scm = fakeScmApi({ views: [view({ repos: [ROOT, other] })], snapshots: [snapshot, { ...snapshot, repoId: 'r2' }], decorations: [], settings: SCM_SETTINGS, clone: NO_CLONE });
+    vi.mocked(scm.history).mockResolvedValue(page(MERGED));
+    const { wrapper, shell } = await mountGraph(scm);
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    scm.pushView(view({ repos: [ROOT, other], selectedRepoId: 'r2' }));
+    await flushPromises();
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(1);
+
+    await graphRows(wrapper)[0]!.trigger('click');
+    await flushPromises();
+    wrapper.unmount();
+    mounted.splice(mounted.indexOf(wrapper), 1);
+    expect(shell.closeCommitFlyout).toHaveBeenCalledTimes(2);
+  });
+
+  // a large commit's view is up to 10,000 files and a 64K message, which main parses again on every update
+  it('sends only the moved anchor, once a frame, as the history scrolls, and the view only when its content changed', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset['testid'] === 'graph-tree' ? new DOMRect(0, 100, 300, 400) : new DOMRect(0, 0, 300, 800);
+    });
+    const { wrapper, shell } = await mountGraph(scmWith(page(MERGED)));
+    await graphRows(wrapper)[2]!.trigger('click');
+    await flushPromises();
+    vi.mocked(shell.updateCommitFlyout).mockClear();
+    const opened = shell.commitFlyouts[0]!.anchor;
+    (tree(wrapper).element as HTMLElement).scrollTop = 10;
+    await tree(wrapper).trigger('scroll');
+    await tree(wrapper).trigger('scroll');
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(shell.updateCommitFlyout).not.toHaveBeenCalled();
+    expect(vi.mocked(shell.moveCommitFlyout).mock.calls).toEqual([[{ repoId: 'r1', hash: hash(3), anchor: { ...opened, row: { ...opened.row, y: opened.row.y - 10 } } }]]);
+    // a frame that moved nothing sends nothing
+    await tree(wrapper).trigger('scroll');
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(shell.moveCommitFlyout).toHaveBeenCalledTimes(1);
+    expect(shell.updateCommitFlyout).not.toHaveBeenCalled();
   });
 });
 
@@ -610,11 +880,12 @@ describe('the ref picker', () => {
   });
 });
 
-describe('the commit details CI status row', () => {
+describe('the commit details card\'s CI line', () => {
   const details = { hash: hash(2), parents: [hash(3), hash(4)], message: 'Merge', messageTruncated: false, author: 'Ada', email: 'a@x', authorDate: NOW, files: [], filesTruncated: false };
-  const statusRow = (wrapper: VueWrapper) => wrapper.find('[data-testid="graph-detail"][data-kind="status"]');
+  const PASSED = { status: 'ready' as const, pipeline: { id: 99_001, number: 4312, state: 'passed' as const, serverName: 'gitlab.indigital.gr', kind: 'gitlab' as const } };
+  const lastView = (shell: FakeShellApi) => vi.mocked(shell.updateCommitFlyout).mock.calls.at(-1)?.[0].view ?? shell.commitFlyouts.at(-1)!.view;
 
-  async function expandWith(answer: (shell: FakeShellApi) => void): Promise<{ wrapper: VueWrapper; shell: FakeShellApi }> {
+  async function openWith(answer: (shell: FakeShellApi) => void): Promise<{ wrapper: VueWrapper; shell: FakeShellApi; scm: FakeScmApi }> {
     const scm = scmWith(page(MERGED));
     vi.mocked(scm.commitDetails).mockResolvedValue({ ok: true, details });
     const shell = fakeShellApi();
@@ -624,87 +895,58 @@ describe('the commit details CI status row', () => {
     const { wrapper } = await mountGraph(scm, {}, shell);
     await graphRows(wrapper)[1]!.trigger('click');
     await flushPromises();
-    return { wrapper, shell };
+    return { wrapper, shell, scm };
   }
 
-  it('says Checking CI and merge requests… while the status is read, then links the pipeline under the message', async () => {
+  it('sends the card the status loading, then the pipeline, with the server\'s kind for its links', async () => {
     let settle!: (status: Awaited<ReturnType<FakeShellApi['forge']['commitStatus']>>) => void;
-    const { wrapper, shell } = await expandWith((api) => vi.mocked(api.forge.commitStatus).mockImplementation(() => new Promise((resolve) => (settle = resolve))));
+    const { shell } = await openWith((api) => vi.mocked(api.forge.commitStatus).mockImplementation(() => new Promise((resolve) => (settle = resolve))));
     expect(shell.forge.commitStatus).toHaveBeenCalledWith('r1', hash(2), false);
-    expect(statusRow(wrapper).attributes('aria-busy')).toBe('true');
-    expect(statusRow(wrapper).text()).toBe('Checking CI and merge requests…');
-
-    settle({ status: 'ready', pipeline: { id: 99_001, number: 4312, state: 'passed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } });
+    expect(lastView(shell)).toMatchObject({ status: { status: 'loading' }, forgeKind: 'gitlab' });
+    settle(PASSED);
     await flushPromises();
-    const kinds = wrapper.findAll('[data-testid="graph-detail"]').map((row) => row.attributes('data-kind'));
-    expect(kinds.slice(0, 3)).toEqual(['meta', 'message', 'status']);
-    const link = statusRow(wrapper).get('[role="link"]');
-    expect(link.text()).toBe('Pipeline #4312 passed');
-
-    await link.trigger('click');
-    await flushPromises();
-    expect(shell.forge.openOnServer).toHaveBeenCalledWith('r1', { pipelineId: 99_001 });
-    const opened = wrapper.get('[data-testid="graph-ci-opened"]');
-    expect(opened.attributes('aria-live')).toBe('polite');
-    expect(opened.text()).toBe('Opened Pipeline #4312 on gitlab.indigital.gr in your browser.');
+    expect(lastView(shell)).toMatchObject({ status: PASSED, forgeKind: 'gitlab' });
   });
 
-  it('names a GitHub commit\'s status its checks, and opens the commit\'s checks page', async () => {
-    const { wrapper, shell } = await expandWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValue({ status: 'ready', pipeline: { id: 0, number: 0, state: 'failed', serverName: 'github.com', kind: 'github' } }));
-    const link = statusRow(wrapper).get('[role="link"]');
-    expect(link.text()).toBe('Checks failed');
-    await link.trigger('click');
-    await flushPromises();
-    expect(shell.forge.openOnServer).toHaveBeenCalledWith('r1', { sha: hash(2) });
-  });
-
-  it('says why the status could not be read, and Try again asks again', async () => {
-    const { wrapper, shell } = await expandWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValueOnce({ status: 'error', message: 'gitlab.indigital.gr did not answer. CI status and merge request are not shown.' }));
-    expect(statusRow(wrapper).text()).toContain('gitlab.indigital.gr did not answer. CI status and merge request are not shown.');
+  it('reads the status again for the card\'s Try again, which main relays, and only for the open commit', async () => {
+    const { shell } = await openWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValueOnce({ status: 'error', message: 'gitlab.indigital.gr did not answer. CI status and merge request are not shown.' }));
+    expect(lastView(shell).status).toEqual({ status: 'error', message: 'gitlab.indigital.gr did not answer. CI status and merge request are not shown.' });
     vi.mocked(shell.forge.commitStatus).mockResolvedValueOnce({ status: 'ready', pipeline: { id: 1, number: 4312, state: 'failed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } });
-    await statusRow(wrapper).get('[data-testid="graph-ci-retry"]').trigger('click');
+    shell.commitFlyoutRetry({ repoId: 'r1', hash: hash(3) });
+    await flushPromises();
+    expect(shell.forge.commitStatus).toHaveBeenCalledTimes(1);
+    shell.commitFlyoutRetry({ repoId: 'r1', hash: hash(2) });
     await flushPromises();
     expect(shell.forge.commitStatus).toHaveBeenLastCalledWith('r1', hash(2), true);
-    expect(statusRow(wrapper).get('[role="link"]').text()).toBe('Pipeline #4312 failed');
+    expect(lastView(shell).status).toMatchObject({ status: 'ready', pipeline: { number: 4312, state: 'failed' } });
   });
 
-  it('says in an alert when the pipeline could not be opened', async () => {
-    const { wrapper, shell } = await expandWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValue({ status: 'ready', pipeline: { id: 1, number: 4312, state: 'passed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } }));
-    vi.mocked(shell.forge.openOnServer).mockResolvedValueOnce(null);
-    await statusRow(wrapper).get('[role="link"]').trigger('click');
+  // a CI status can change, so an answer a reload overtook is dropped, and the open card reads it again
+  it('reads the status again when a reload drops its answer, so the card never stays on Checking', async () => {
+    let settle!: (status: Awaited<ReturnType<FakeShellApi['forge']['commitStatus']>>) => void;
+    const { shell, scm } = await openWith((api) => vi.mocked(api.forge.commitStatus).mockImplementationOnce(() => new Promise((resolve) => (settle = resolve))).mockResolvedValue(PASSED));
+    expect(lastView(shell)).toMatchObject({ status: { status: 'loading' } });
+    scm.artifactsChanged({ repoId: 'r1', groups: ['branches'], refs: 'engine' });
     await flushPromises();
-    expect(wrapper.get('[data-testid="graph-ci-open-failed"]').attributes('role')).toBe('alert');
-    expect(wrapper.get('[data-testid="graph-ci-open-failed"]').text()).toBe('Damocles could not open the pipeline.');
-    expect(wrapper.get('[data-testid="graph-ci-opened"]').text()).toBe('');
+    settle({ status: 'ready', pipeline: { ...PASSED.pipeline, state: 'running' } });
+    await flushPromises();
+    expect(shell.forge.commitStatus).toHaveBeenCalledTimes(2);
+    expect(lastView(shell)).toMatchObject({ status: PASSED });
   });
 
-  it('drops the open\'s alert when another repository shows', async () => {
-    const other = { ...ROOT, repoId: 'r2', label: 'other', root: '/w/other' };
-    const scm = fakeScmApi({ views: [view({ repos: [ROOT, other] })], snapshots: [snapshot, { ...snapshot, repoId: 'r2' }], decorations: [], settings: SCM_SETTINGS, clone: NO_CLONE });
-    vi.mocked(scm.history).mockResolvedValue(page(MERGED));
-    vi.mocked(scm.commitDetails).mockResolvedValue({ ok: true, details });
-    const shell = fakeShellApi();
-    shell.forge.contexts.set('r1', { kind: 'gitlab', serverName: 'gitlab.indigital.gr', showAvatars: false });
-    vi.mocked(shell.forge.commitStatus).mockResolvedValue({ status: 'ready', pipeline: { id: 1, number: 4312, state: 'passed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } });
-    vi.mocked(shell.forge.openOnServer).mockResolvedValueOnce(null);
-    const { wrapper } = await mountGraph(scm, {}, shell);
-    await graphRows(wrapper)[1]!.trigger('click');
-    await flushPromises();
-    await statusRow(wrapper).get('[role="link"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.find('[data-testid="graph-ci-open-failed"]').exists()).toBe(true);
-    scm.pushView(view({ repos: [ROOT, other], selectedRepoId: 'r2' }));
-    await flushPromises();
-    expect(wrapper.find('[data-testid="graph-ci-open-failed"]').exists()).toBe(false);
+  it('says the status could not be read when main refuses the read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { shell } = await openWith((api) => vi.mocked(api.forge.commitStatus).mockRejectedValue(new Error('refused')));
+    expect(logged).toHaveBeenCalledWith('[ci] main refused the commit status', expect.any(Error));
+    expect(lastView(shell).status).toEqual({ status: 'error', message: 'Damocles could not read this commit\'s CI status.' });
   });
 
-  it('has no row without an account for the server, or without a pipeline', async () => {
-    const none = await expandWith(() => undefined);
-    expect(statusRow(none.wrapper).exists()).toBe(false);
-    const noServer = await expandWith((api) => api.forge.contexts.delete('r1'));
+  it('sends no CI line without an account for the server, or without a pipeline', async () => {
+    const noServer = await openWith((api) => api.forge.contexts.delete('r1'));
     expect(noServer.shell.forge.commitStatus).not.toHaveBeenCalled();
-    expect(statusRow(noServer.wrapper).exists()).toBe(false);
-    const noPipeline = await expandWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValue({ status: 'none' }));
-    expect(statusRow(noPipeline.wrapper).exists()).toBe(false);
+    expect(lastView(noServer.shell)).toMatchObject({ status: null });
+    expect(lastView(noServer.shell).forgeKind).toBeUndefined();
+    const noPipeline = await openWith((api) => vi.mocked(api.forge.commitStatus).mockResolvedValue({ status: 'none' }));
+    expect(lastView(noPipeline.shell)).toMatchObject({ status: null });
   });
 });

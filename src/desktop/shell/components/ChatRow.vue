@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Check, CircleAlert, Ellipsis, LoaderCircle, Lock, MessageSquare, MessageSquareCode, Palette, Pencil, Plus, Tag, Trash2, X } from 'lucide-vue-next';
+import { useResizeObserver } from '@vueuse/core';
+import { Check, CircleAlert, Ellipsis, LoaderCircle, Lock, MessageSquare, MessageSquareCode, Palette, Pencil, Plus, Star, Tag, Trash2, X } from 'lucide-vue-next';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { spacedRemPx } from '@/composables/useRemPx';
 import { formatClock } from '@/utils/clock';
 import { MAX_CHAT_NAME_LENGTH, type ShellChat } from '../../preload/shell-channels';
 import { chatGroupOf, chatOffers, modelLabel, type ChatNesting } from '../chat-list';
+import { fitActions } from '../layout/action-fit';
 import { branchLeaf } from '@/utils/branch-leaf';
 import { visibleText } from '@shared/visible-text';
 import { DESIGN_TILE } from '@/components/design/design-tone';
+import { defaultTagColor, type TagColor } from '@shared/tag-colors';
+import TagDot from './TagDot.vue';
 
 const props = defineProps<{
   chat: ShellChat;
@@ -25,12 +30,17 @@ const props = defineProps<{
   nested?: ChatNesting | undefined;
   // the row's menu is open, so its hover actions stay shown
   menuOpen?: boolean;
+  // the tag's color from ShellState.tagColors; absent, the tag's default
+  tagColor?: TagColor | undefined;
+  // ShellState.chatList.starred holds the chat
+  starred?: boolean;
 }>();
 const emit = defineEmits<{
   select: [];
   menu: [event: MouseEvent];
   // a design chat row's Actions button, which the menu hangs from
   actions: [button: HTMLElement];
+  star: [];
   rename: [];
   tag: [];
   delete: [];
@@ -42,10 +52,35 @@ const emit = defineEmits<{
 const { t, locale } = useI18n();
 
 const ROW_ACTION = 'size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-border2) hover:text-(--d-accent) [&_svg]:size-3';
+// the amber star before a starred chat's title
+const STAR_MARK = 'me-1 inline size-2.5 fill-current align-[-0.0625rem] text-(--d-warning-text)';
 
 const title = computed(() => props.chat.title || t('chats.newChat'));
 // The hover actions take the status dot's place, so the dot hides only when there are actions to show.
-const offersActions = computed(() => props.chat.design !== undefined || (['rename', 'tag', 'delete'] as const).some((action) => chatOffers(props.chat, action)));
+const offersActions = computed(() => props.chat.design !== undefined || (['star', 'rename', 'tag', 'delete'] as const).some((action) => chatOffers(props.chat, action)));
+
+// VS Code's action bar with overflow, ranked Star, Rename, Tag, Delete: what the row's measured width cannot hold beside the
+// badge column, a 4rem title and New chat here's slot folds from the end into More, which opens the row's menu.
+// rem of ROW_ACTION's size-5.5, the row's gap-2 and the title column's min-w-16
+const ACTION_REM = 1.375;
+const ROW_GAP_REM = 0.5;
+const TITLE_MIN_REM = 4;
+const row = ref<HTMLElement | null>(null);
+// the row's content box, unmeasured until its first layout
+const rowWidth = ref(Number.POSITIVE_INFINITY);
+useResizeObserver(row, (entries) => {
+  rowWidth.value = entries[0]?.contentRect.width ?? Number.POSITIVE_INFINITY;
+});
+const rowActions = computed(() => (['star', 'rename', 'tag', 'delete'] as const).filter((action) => chatOffers(props.chat, action)));
+const fit = computed(() => {
+  // the badge column's w-4, or a nested row's size-4.5 tile
+  const badge = props.nested ? 1.125 : 1;
+  const beside = badge + TITLE_MIN_REM + 2 * ROW_GAP_REM + (props.opensHere ? ROW_GAP_REM + ACTION_REM : 0);
+  const button = spacedRemPx(ACTION_REM);
+  // 1: the actions' gap-px
+  return fitActions(rowActions.value.map(() => button), { room: rowWidth.value - spacedRemPx(beside), gap: 1, more: button, moreAlways: props.chat.design !== undefined });
+});
+const actionShown = (action: (typeof rowActions.value)[number]): boolean => rowActions.value.indexOf(action) < fit.value.shown;
 const model = computed(() => (props.chat.model ? modelLabel(props.chat.model) : undefined));
 const DESIGN_DOT = { running: 'd-pulsing bg-(--d-design-fill)', waiting: 'bg-(--d-warning-fill)', finished: 'bg-(--d-success-fill)' } as const;
 // A superseded design chat is read-only, so it has no state to show: its lock says so instead.
@@ -120,7 +155,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
   >
     <Pencil
       aria-hidden="true"
-      class="ml-0.5 size-3 shrink-0 text-(--d-faint)"
+      class="ms-0.5 size-3 shrink-0 text-(--d-faint)"
     />
     <input
       ref="input"
@@ -129,7 +164,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
       :maxlength="MAX_CHAT_NAME_LENGTH"
       :aria-label="t('chats.rename')"
       :placeholder="t('chats.renamePlaceholder')"
-      class="h-6 min-w-0 flex-1 rounded-md border border-(--d-accent-fill) bg-(--d-input) px-2 text-xs text-(--d-text) outline-none"
+      class="h-6 min-w-0 flex-1 rounded-md border border-(--d-accent-fill) bg-(--d-input) px-2 text-xs text-(--d-text) focus-visible:outline-hidden"
       @keydown="onRenameKeydown"
     >
     <Button
@@ -163,6 +198,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
   <div
     v-else
     :id="optionId"
+    ref="row"
     role="option"
     :aria-selected="selected"
     :data-chat-id="chat.id"
@@ -176,25 +212,25 @@ function onRenameKeydown(event: KeyboardEvent): void {
     :data-design-of="chat.design?.parentId"
     :data-superseded="superseded || undefined"
     :data-nested="nested ? 'true' : undefined"
-    class="group/row relative flex h-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pr-1.5 transition-colors"
-    :class="[nested ? 'pl-6.5' : 'pl-2', selected ? 'bg-(--d-accent-soft) font-semibold' : 'hover:bg-(--d-hover)', active ? 'group-focus-visible/list:outline group-focus-visible/list:-outline-offset-1 group-focus-visible/list:outline-(--d-accent-fill)' : '']"
+    class="group/row relative flex h-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pe-1.5 transition-colors"
+    :class="[nested ? 'ps-6.5' : 'ps-2', selected ? 'bg-(--d-accent-soft) font-semibold' : 'hover:bg-(--d-hover)', active ? 'group-focus-visible/list:outline group-focus-visible/list:-outline-offset-1 group-focus-visible/list:outline-(--d-accent-fill)' : '']"
     @click="emit('select')"
     @contextmenu.prevent="emit('menu', $event)"
   >
-    <!-- The tree line drops from under the parent's icon (its row's pl-2 plus half its w-4) into this row's badge, and runs on to
+    <!-- The tree line drops from under the parent's icon (its row's ps-2 plus half its w-4) into this row's badge, and runs on to
          the next child when one follows. -->
     <template v-if="nested">
       <span
         v-if="nested === 'continues'"
         aria-hidden="true"
         data-testid="chat-tree-line"
-        class="pointer-events-none absolute -top-1 bottom-0 left-4 border-l border-(--d-border2)"
+        class="pointer-events-none absolute inset-s-4 -top-1 bottom-0 border-s border-(--d-border2)"
       />
       <span
         aria-hidden="true"
         data-testid="chat-tree-elbow"
-        class="pointer-events-none absolute left-4 w-1.5 border-b border-(--d-border2)"
-        :class="nested === 'continues' ? 'top-0 h-1/2' : '-top-1 h-[calc(50%+0.25rem)] rounded-bl-5 border-l'"
+        class="pointer-events-none absolute inset-s-4 w-1.5 border-b border-(--d-border2)"
+        :class="nested === 'continues' ? 'top-0 h-1/2' : '-top-1 h-[calc(50%+0.25rem)] rounded-es-5 border-s'"
       />
     </template>
     <span
@@ -264,10 +300,14 @@ function onRenameKeydown(event: KeyboardEvent): void {
         v-if="chat.readOnly"
         class="sr-only"
       >{{ t('worktree.row.readOnly') }},</span>
+      <span
+        v-if="starred"
+        class="sr-only"
+      >{{ t('chats.starred') }},</span>
     </span>
     <!-- A nested row is one line: its title, then its tag; the time and model line is left out. -->
     <span
-      class="flex min-w-0 flex-1"
+      class="flex min-w-16 flex-1"
       :class="nested ? 'items-center gap-1.5' : 'flex-col leading-[1.3]'"
     >
       <span
@@ -278,7 +318,12 @@ function onRenameKeydown(event: KeyboardEvent): void {
         <span
           class="truncate text-(--d-muted)"
           data-testid="chat-title"
-        >{{ title }}</span>
+        ><Star
+          v-if="starred"
+          aria-hidden="true"
+          data-testid="chat-star-mark"
+          :class="STAR_MARK"
+        />{{ title }}</span>
         <!-- The accessible name says Read-only in the badge column; the lock is its mark for the eye, with the reason on hover. -->
         <span
           aria-hidden="true"
@@ -294,7 +339,12 @@ function onRenameKeydown(event: KeyboardEvent): void {
         class="truncate"
         :class="nested ? 'min-w-0 flex-1' : ''"
         data-testid="chat-title"
-      >{{ title }}</span>
+      ><Star
+        v-if="starred"
+        aria-hidden="true"
+        data-testid="chat-star-mark"
+        :class="STAR_MARK"
+      />{{ title }}</span>
       <span
         v-if="!nested || chat.tag"
         class="flex min-w-0 items-center gap-1.25 overflow-hidden text-11 font-normal whitespace-nowrap"
@@ -339,16 +389,19 @@ function onRenameKeydown(event: KeyboardEvent): void {
           as="span"
           variant="tone"
           data-testid="chat-tag"
-          class="flex min-w-11 shrink gap-0.75 overflow-hidden border-(--d-border2) px-1.5 py-0 text-10/3.75 font-normal text-(--d-muted) transition-none hover:border-(--d-accent-fill) hover:text-(--d-accent-text)"
-          :class="nested ? 'max-w-20' : 'ml-0.5 max-w-27.5'"
+          class="flex min-w-11 shrink gap-1 overflow-hidden border-(--d-border2) px-1.5 py-0 text-10/3.75 font-normal text-(--d-muted) transition-none hover:border-(--d-accent-fill) hover:text-(--d-accent-text) @max-[17rem]/sb:min-w-0 @max-[17rem]/sb:shrink-0 @max-[17rem]/sb:not-forced-colors:border-0 @max-[17rem]/sb:p-0"
+          :class="nested ? 'max-w-20' : 'ms-0.5 max-w-27.5'"
           :title="t('chats.showTagged', { tag: chat.tag })"
           @click.stop="emit('filterTag', chat.tag ?? '')"
         >
-          <Tag
-            aria-hidden="true"
-            class="size-2.25 shrink-0"
+          <TagDot
+            :color="tagColor ?? defaultTagColor(chat.tag)"
+            class="@max-[17rem]/sb:size-2"
           />
-          <span class="min-w-0 truncate">{{ chat.tag }}</span>
+          <span
+            class="min-w-0 truncate @max-[17rem]/sb:sr-only"
+            data-testid="chat-tag-name"
+          >{{ chat.tag }}</span>
         </Badge>
       </span>
     </span>
@@ -368,7 +421,27 @@ function onRenameKeydown(event: KeyboardEvent): void {
       :class="menuOpen ? 'flex' : 'hidden group-hover/row:flex'"
     >
       <Button
+        v-if="chatOffers(chat, 'star')"
+        v-show="actionShown('star')"
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        tabindex="-1"
+        data-testid="chat-action-star"
+        :data-starred="starred || undefined"
+        :class="[ROW_ACTION, starred ? 'text-(--d-warning-text) hover:text-(--d-warning-text)' : '']"
+        :title="starred ? t('chats.unstar') : t('chats.star')"
+        @click.stop="emit('star')"
+      >
+        <Star
+          aria-hidden="true"
+          class="size-3"
+          :class="starred ? 'fill-current' : ''"
+        />
+      </Button>
+      <Button
         v-if="chatOffers(chat, 'rename')"
+        v-show="actionShown('rename')"
         type="button"
         variant="ghost"
         size="icon-sm"
@@ -385,6 +458,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
       </Button>
       <Button
         v-if="chatOffers(chat, 'tag')"
+        v-show="actionShown('tag')"
         type="button"
         variant="ghost"
         size="icon-sm"
@@ -401,6 +475,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
       </Button>
       <Button
         v-if="chatOffers(chat, 'delete')"
+        v-show="actionShown('delete')"
         type="button"
         variant="ghost"
         size="icon-sm"
@@ -415,8 +490,10 @@ function onRenameKeydown(event: KeyboardEvent): void {
           class="size-3"
         />
       </Button>
+      <!-- A design row always shows it; another row only once its actions fold into it. -->
       <Button
-        v-if="chat.design !== undefined"
+        v-if="offersActions"
+        v-show="fit.more"
         type="button"
         variant="ghost"
         size="icon-sm"

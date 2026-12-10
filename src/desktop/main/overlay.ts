@@ -7,6 +7,7 @@ import type { ForkState, PublishState } from '../../shared/forge/publish';
 import type { ProtectedPushState } from '../../shared/forge/protected-push';
 import { HOST_THEME_STYLE_ID, HOST_TRUSTED_STYLE_ID } from '../../shared/host-theme';
 import { isHostColor } from '../../shared/host-colors';
+import { isTagColor, type TagColor } from '../../shared/tag-colors';
 import type { HostUpdate } from '../../shared/host-update';
 import { checkProjectLook } from '../../shared/themes/project-looks';
 import {
@@ -77,6 +78,7 @@ import {
   type RemoteHostFacts,
   type RemoteHostSettings,
   MAX_WORKTREE_DIALOG_ITEMS,
+  MAX_WORKTREE_DIALOG_CHATS,
   CLOSE_REMOTE_STATUSES,
   GIT_CONSENT_FORGE_REASONS,
   isAlwaysForgeAccount,
@@ -107,13 +109,26 @@ import {
   type ClientCertificateRow,
   type ArtifactHistoryView,
   isArtifactTabId,
+  MAX_COMMIT_FLYOUT_PATH_BYTES,
+  MAX_COMMIT_FLYOUT_REFS,
+  type CommitFlyoutAnchor,
+  type CommitFlyoutCloseReason,
+  type CommitFlyoutDetails,
+  type CommitFlyoutMove,
+  type CommitFlyoutRequest,
+  type CommitFlyoutTarget,
+  type CommitFlyoutView,
 } from '../preload/overlay-channels';
 import type { ArtifactPruneResult, ArtifactRestoreResult } from '../../shared/types/artifacts';
 import { parseArtifactExportAnswer, parseBundleImportAnswer, parseDesignExportAnswer } from './artifacts/bundle-overlays';
 import { isWslDistroName } from './remote/wsl/distro-name';
 import { CONTAINER_KEY } from './remote/containers/container-key';
 import { isContainerEngine } from '../daemon/container-values';
-import { isFullRefName, MAX_SCM_HISTORY_REFS } from '../preload/scm-channels';
+import { isFullRefName, MAX_COMMIT_MESSAGE_CHARS, MAX_SCM_COMMIT_FILES, MAX_SCM_HISTORY_REFS, MAX_SCM_REF_LENGTH, type ScmCommitDetails, type ScmCommitFileChange, type ScmHistoryCommit, type ScmHistoryRef } from '../preload/scm-channels';
+import { isObjectName } from '../../shared/git-object-name';
+import { CI_STATES, type CiState } from '../../shared/forge/ci';
+import { MAX_AUTHOR_EMAIL_CHARS, MAX_AUTHOR_NAME_CHARS, type ContainingChange } from '../../shared/forge/history';
+import { MAX_REFERENCE_NUMBER } from '../../shared/forge/references';
 import { MAX_INPUT_VALUE_LENGTH } from '../../shared/input-validation';
 import type { PanelTheme } from '../preload/panel-channels';
 import { TERMINAL_COLORS, TERMINAL_CUSTOM_ICONS, TERMINAL_ICONS, type TerminalColor, type TerminalGlyph } from '../preload/terminal-channels';
@@ -121,7 +136,7 @@ import { isTerminalId } from '../pty-host/protocol';
 import { DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, MAX_EDITOR_LINE, MAX_TAG_LENGTH, PROJECT_CONNECTIONS, type GridPane, type GridSlot, type ProjectConnection, type ShellLocale, type ShellPlatform } from '../preload/shell-channels';
 import { isRelativeFilePath } from '../../shared/relative-path';
 import { isWorktreeId } from '../../shared/worktree-id';
-import { boundedVisible, visibleText } from '../../shared/visible-text';
+import { boundedVisible, headOfShown, visibleLines, visibleText } from '../../shared/visible-text';
 import { PERMANENT_FAILURE_CODES, type HostLatency, type HostReconnect, type HostRemoved, type PermanentFailureCode } from '../../shared/host-connection';
 import { PERMISSION_MODES, type PermissionMode } from '../../shared/types/settings';
 import { PROVIDER_ID_PATTERN } from '../../shared/types/messages';
@@ -132,7 +147,10 @@ import { tickDeadline } from './tick-deadline';
 import { isPanelSender } from './views';
 import { parseGridLayout } from './window-layout-store';
 
-export type OverlayMode = 'hidden' | 'full';
+// panel: the Graph's commit card alone is open, and the view covers only the card's rect (docs/invariants.md "Desktop host")
+export type OverlayMode = 'hidden' | 'full' | 'panel';
+
+type CommitFlyoutOpen = OpenRequest & { request: Extract<OverlayRequest, { kind: 'commitFlyout' }> };
 
 export interface OverlayHostDeps {
   readonly window: BrowserWindow;
@@ -424,7 +442,19 @@ function parseTagPicker(raw: Record<string, unknown>): OverlayRequest | undefine
   if (!anchor || !isText(placeholder, MAX_OVERLAY_LABEL_LENGTH)) return undefined;
   if (current !== undefined && !isTag(current)) return undefined;
   if (!Array.isArray(tags) || tags.length > MAX_OVERLAY_TAGS || !(tags as unknown[]).every(isTag)) return undefined;
-  return { kind: 'tagPicker', anchor, ...(current !== undefined ? { current } : {}), tags: [...(tags as string[])], placeholder };
+  const colors = parseTagPickerColors(field(raw, 'colors'), new Set([...(tags as string[]), ...(current !== undefined ? [current] : [])]));
+  const colorsFull = field(raw, 'colorsFull');
+  if (colors === null || (colorsFull !== undefined && colorsFull !== true)) return undefined;
+  return { kind: 'tagPicker', anchor, ...(current !== undefined ? { current } : {}), tags: [...(tags as string[])], placeholder, ...(colors ? { colors } : {}), ...(colorsFull ? { colorsFull } : {}) };
+}
+
+// Colors only of the tags the picker names; null when malformed.
+function parseTagPickerColors(raw: unknown, named: ReadonlySet<string>): Record<string, TagColor> | undefined | null {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > named.size || !entries.every(([tag, color]) => named.has(tag) && isTagColor(color))) return null;
+  return Object.fromEntries(entries) as Record<string, TagColor>;
 }
 
 const REF_PICKER_PREFIXES = ['refs/heads/', 'refs/remotes/', 'refs/tags/'] as const;
@@ -433,9 +463,10 @@ const REF_PICKER_PREFIXES = ['refs/heads/', 'refs/remotes/', 'refs/tags/'] as co
 function parseRefChoice(raw: unknown, offered: ReadonlySet<string>): OverlayRefChoice | undefined {
   if (raw === 'auto' || raw === 'all') return raw;
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_SCM_HISTORY_REFS) return undefined;
-  const refs = raw as unknown[];
+  // Array.from reads a structured clone's holes as undefined, which every would pass over
+  const refs = Array.from(raw as unknown[]);
   if (!refs.every((ref): ref is string => typeof ref === 'string' && offered.has(ref)) || new Set(refs).size !== refs.length) return undefined;
-  return [...refs];
+  return refs;
 }
 
 function parseRefPicker(raw: Record<string, unknown>): OverlayRequest | undefined {
@@ -514,6 +545,223 @@ function parseNewChatMenu(raw: Record<string, unknown>): OverlayRequest | undefi
   return { kind: 'newChatMenu', anchor, projectKey, projectName, shortcut };
 }
 
+const HISTORY_REF_KINDS: ReadonlySet<unknown> = new Set(['head', 'branch', 'remote', 'tag', 'base']);
+const COMMIT_FILE_STATUSES: ReadonlySet<unknown> = new Set(['A', 'M', 'D', 'R', 'C', 'T']);
+const CI_STATE_NAMES: ReadonlySet<unknown> = new Set(CI_STATES);
+const HISTORY_REF_PREFIXES = ['refs/heads/', 'refs/remotes/', 'refs/tags/'] as const;
+// A commit's parents; an octopus merge has more than two.
+const MAX_COMMIT_PARENTS = 100;
+// Rounding of the shell's fractional CSS px between a rect and the viewport it lies in.
+export const RECT_SLACK = 1;
+
+const isHashOf = (value: unknown): value is string => typeof value === 'string' && isObjectName(value);
+const sameCard = (a: CommitFlyoutTarget, b: CommitFlyoutTarget): boolean => a.repoId === b.repoId && a.hash === b.hash;
+// A text the card shows, cut to `max` once visible: history's %s and %aN reach the shell unbounded.
+const cardText = (value: unknown, max: number): string | undefined => (typeof value === 'string' ? boundedVisible(value, max) : undefined);
+// A path stays as git wrote it, since an action names the file by it; the page shows it through visibleText.
+const isCardPath = (value: unknown): value is string => isNonEmptyText(value, MAX_REMOTE_PATH_LENGTH) && !value.includes('\0');
+
+export const insideViewport = (rect: OverlayRect, viewport: { readonly width: number; readonly height: number }): boolean =>
+  rect.x + rect.width <= viewport.width + RECT_SLACK && rect.y + rect.height <= viewport.height + RECT_SLACK;
+
+function parseCommitFlyoutAnchor(raw: unknown): CommitFlyoutAnchor | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rawViewport = field(raw, 'viewport');
+  const width = isRecord(rawViewport) ? field(rawViewport, 'width') : undefined;
+  const height = isRecord(rawViewport) ? field(rawViewport, 'height') : undefined;
+  const top = field(raw, 'top');
+  const [sidebar, row, dock] = ['sidebar', 'row', 'dock'].map((key) => parseRect(field(raw, key)));
+  if (!isCoordinate(width) || !isCoordinate(height) || !isCoordinate(top) || top > height || !sidebar || !row || !dock) return undefined;
+  const viewport = { width, height };
+  return [sidebar, row, dock].every((rect) => insideViewport(rect, viewport)) ? { sidebar, row, dock, top, viewport } : undefined;
+}
+
+// The author, email and date a history commit and its details share.
+function parseAuthorship(raw: Record<string, unknown>): { author: string; email: string; authorDate: number; parents: string[] } | undefined {
+  const author = cardText(field(raw, 'author'), MAX_AUTHOR_NAME_CHARS);
+  const email = cardText(field(raw, 'email'), MAX_AUTHOR_EMAIL_CHARS);
+  const authorDate = field(raw, 'authorDate');
+  const parents = field(raw, 'parents');
+  if (author === undefined || email === undefined || !isTime(authorDate)) return undefined;
+  if (!Array.isArray(parents) || parents.length > MAX_COMMIT_PARENTS || !(parents as unknown[]).every(isHashOf)) return undefined;
+  return { author, email, authorDate, parents: [...(parents as string[])] };
+}
+
+function parseHistoryRef(raw: unknown): ScmHistoryRef | undefined {
+  if (!isRecord(raw)) return undefined;
+  const id = field(raw, 'id');
+  const name = cardText(field(raw, 'name'), MAX_OVERLAY_LABEL_LENGTH);
+  const kind = field(raw, 'kind');
+  const current = field(raw, 'current');
+  if ((id !== 'HEAD' && !isFullRefName(id, HISTORY_REF_PREFIXES)) || name === undefined || !HISTORY_REF_KINDS.has(kind) || typeof current !== 'boolean') return undefined;
+  return { id: id as string, name, kind: kind as ScmHistoryRef['kind'], current };
+}
+
+// The first MAX_COMMIT_FLYOUT_REFS refs and a count of the rest, which takes in a ref whose name is past MAX_SCM_REF_LENGTH.
+function parseCardRefs(raw: unknown): { readonly refs: ScmHistoryRef[]; readonly omitted: number } | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const refs: ScmHistoryRef[] = [];
+  for (const item of raw as unknown[]) {
+    if (refs.length === MAX_COMMIT_FLYOUT_REFS) break;
+    const id = isRecord(item) ? field(item, 'id') : undefined;
+    if (typeof id === 'string' && id.length > MAX_SCM_REF_LENGTH) continue;
+    const ref = parseHistoryRef(item);
+    if (!ref) return undefined;
+    refs.push(ref);
+  }
+  return { refs, omitted: raw.length - refs.length };
+}
+
+function parseCardCommit(raw: unknown, hash: string): { readonly commit: ScmHistoryCommit; readonly refsOmitted: number } | undefined {
+  if (!isRecord(raw) || field(raw, 'hash') !== hash) return undefined;
+  const authorship = parseAuthorship(raw);
+  const subject = cardText(field(raw, 'subject'), MAX_OVERLAY_TEXT_LENGTH);
+  const listed = parseCardRefs(field(raw, 'refs'));
+  if (!authorship || subject === undefined || !listed) return undefined;
+  return { commit: { hash, ...authorship, subject, refs: listed.refs }, refsOmitted: listed.omitted };
+}
+
+// The first files whose paths, old paths included, fit MAX_COMMIT_FLYOUT_PATH_BYTES.
+function filesWithinBytes(files: readonly ScmCommitFileChange[]): ScmCommitFileChange[] {
+  let bytes = 0;
+  const kept: ScmCommitFileChange[] = [];
+  for (const file of files) {
+    bytes += Buffer.byteLength(file.path) + (file.oldPath === undefined ? 0 : Buffer.byteLength(file.oldPath));
+    if (bytes > MAX_COMMIT_FLYOUT_PATH_BYTES) break;
+    kept.push(file);
+  }
+  return kept;
+}
+
+const isLineCount = (value: unknown): boolean => value === undefined || isCount(value);
+
+function parseCardFile(raw: unknown): ScmCommitFileChange | undefined {
+  if (!isRecord(raw)) return undefined;
+  const path = field(raw, 'path');
+  const oldPath = field(raw, 'oldPath');
+  const status = field(raw, 'status');
+  const insertions = field(raw, 'insertions');
+  const deletions = field(raw, 'deletions');
+  if (!isCardPath(path) || (oldPath !== undefined && !isCardPath(oldPath)) || !COMMIT_FILE_STATUSES.has(status) || !isLineCount(insertions) || !isLineCount(deletions)) return undefined;
+  return {
+    path,
+    ...(oldPath !== undefined ? { oldPath } : {}),
+    status: status as ScmCommitFileChange['status'],
+    ...(insertions !== undefined ? { insertions: insertions as number } : {}),
+    ...(deletions !== undefined ? { deletions: deletions as number } : {}),
+  };
+}
+
+function parseCardDetails(raw: unknown, hash: string): CommitFlyoutDetails | undefined {
+  if (!isRecord(raw)) return undefined;
+  const state = field(raw, 'state');
+  if (state === 'loading' || state === 'failed') return { state };
+  const details = state === 'ready' ? field(raw, 'details') : undefined;
+  if (!isRecord(details) || field(details, 'hash') !== hash) return undefined;
+  const authorship = parseAuthorship(details);
+  const message = field(details, 'message');
+  const messageTruncated = field(details, 'messageTruncated');
+  const rawStat = field(details, 'stat');
+  const files = parseList(field(details, 'files'), MAX_SCM_COMMIT_FILES, parseCardFile);
+  const filesTruncated = field(details, 'filesTruncated');
+  if (!authorship || typeof message !== 'string' || typeof messageTruncated !== 'boolean' || !files || typeof filesTruncated !== 'boolean') return undefined;
+  let stat: ScmCommitDetails['stat'];
+  if (rawStat !== undefined) {
+    const counts = isRecord(rawStat) ? ['files', 'insertions', 'deletions'].map((key) => field(rawStat, key)) : [];
+    if (counts.length !== 3 || !counts.every(isCount)) return undefined;
+    const [statFiles, insertions, deletions] = counts as [number, number, number];
+    stat = { files: statFiles, insertions, deletions };
+  }
+  const visible = visibleLines(message);
+  const shown = headOfShown(visible, MAX_COMMIT_MESSAGE_CHARS);
+  const listed = filesWithinBytes(files);
+  return {
+    state: 'ready',
+    details: {
+      hash,
+      ...authorship,
+      message: shown,
+      messageTruncated: messageTruncated || shown.length < visible.length,
+      ...(stat ? { stat } : {}),
+      files: listed,
+      filesTruncated: filesTruncated || listed.length < files.length,
+    },
+  };
+}
+
+function parseCardStatus(raw: unknown): CommitFlyoutView['status'] | undefined {
+  if (raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const status = field(raw, 'status');
+  if (status === 'loading') return { status };
+  if (status === 'error') {
+    const message = cardText(field(raw, 'message'), MAX_OVERLAY_TEXT_LENGTH);
+    return message === undefined ? undefined : { status, message };
+  }
+  const pipeline = status === 'ready' ? field(raw, 'pipeline') : undefined;
+  if (!isRecord(pipeline)) return undefined;
+  const id = field(pipeline, 'id');
+  const number = field(pipeline, 'number');
+  const state = field(pipeline, 'state');
+  const serverName = cardText(field(pipeline, 'serverName'), MAX_OVERLAY_LABEL_LENGTH);
+  const kind = field(pipeline, 'kind');
+  if (!isCount(id) || !isCount(number) || !CI_STATE_NAMES.has(state) || serverName === undefined || (kind !== 'github' && kind !== 'gitlab')) return undefined;
+  return { status: 'ready', pipeline: { id, number, state: state as CiState, serverName, kind } };
+}
+
+function parseCardMerged(raw: unknown): ContainingChange | null | undefined {
+  if (raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const kind = field(raw, 'kind');
+  const number = field(raw, 'number');
+  const serverName = cardText(field(raw, 'serverName'), MAX_OVERLAY_LABEL_LENGTH);
+  if ((kind !== 'pullRequest' && kind !== 'mergeRequest') || !isCount(number) || number < 1 || number > MAX_REFERENCE_NUMBER || serverName === undefined) return undefined;
+  return { kind, number, serverName };
+}
+
+/**
+ * The shell's commit card, rebuilt field by field, or undefined when any field is malformed: the commit is the request's hash
+ * throughout, the anchor's rects lie inside its viewport, at most MAX_SCM_COMMIT_FILES files, and every text but a path shown
+ * through visibleText (the message through visibleLines). What is past a bound is cut rather than refused: a text at its
+ * bound, the refs past MAX_COMMIT_FLYOUT_REFS counted in refsOmitted, the files past MAX_COMMIT_FLYOUT_PATH_BYTES as
+ * filesTruncated.
+ */
+export function parseCommitFlyoutRequest(raw: unknown): CommitFlyoutRequest | undefined {
+  if (!isRecord(raw)) return undefined;
+  const target = parseCommitFlyoutTarget(raw);
+  const anchor = parseCommitFlyoutAnchor(field(raw, 'anchor'));
+  const view = field(raw, 'view');
+  if (!target || !anchor || !isRecord(view)) return undefined;
+  const { repoId, hash } = target;
+  const card = parseCardCommit(field(view, 'commit'), hash);
+  const details = parseCardDetails(field(view, 'details'), hash);
+  const status = parseCardStatus(field(view, 'status'));
+  const merged = parseCardMerged(field(view, 'merged'));
+  const forgeKind = field(view, 'forgeKind');
+  if (!card || !details || status === undefined || merged === undefined) return undefined;
+  if (forgeKind !== undefined && forgeKind !== 'github' && forgeKind !== 'gitlab') return undefined;
+  return {
+    repoId,
+    hash,
+    anchor,
+    view: { commit: card.commit, details, status, merged, ...(forgeKind !== undefined ? { forgeKind } : {}), ...(card.refsOmitted > 0 ? { refsOmitted: card.refsOmitted } : {}) },
+  };
+}
+
+function parseCommitFlyoutTarget(raw: Record<string, unknown>): CommitFlyoutTarget | undefined {
+  const repoId = field(raw, 'repoId');
+  const hash = field(raw, 'hash');
+  return isNonEmptyText(repoId, MAX_OVERLAY_ID_LENGTH) && isHashOf(hash) ? { repoId, hash } : undefined;
+}
+
+/** The shell's moved anchor of its card, rebuilt as a card's anchor is, or undefined when malformed. */
+export function parseCommitFlyoutMove(raw: unknown): CommitFlyoutMove | undefined {
+  if (!isRecord(raw)) return undefined;
+  const target = parseCommitFlyoutTarget(raw);
+  const anchor = parseCommitFlyoutAnchor(field(raw, 'anchor'));
+  return target && anchor ? { ...target, anchor } : undefined;
+}
+
 // Texts of a worktree dialog main asks: git and disk text shows its control and bidi characters as escapes, cut to bounds.
 const dialogText = (value: string): string => shownLabel(visibleText(value)) ?? '';
 const dialogFiles = (files: readonly WorktreeFile[]): WorktreeFile[] => files.slice(0, MAX_WORKTREE_DIALOG_ITEMS).map((file) => ({ path: dialogText(file.path), letter: file.letter }));
@@ -532,8 +780,13 @@ export function boundWorktreeDialog(dialog: WorktreeDialog): WorktreeDialogReque
         uncommitted: dialogFiles(dialog.uncommitted),
         submoduleChanges: dialogFiles(dialog.submoduleChanges),
         unmergedCommits: dialog.unmergedCommits.slice(0, MAX_WORKTREE_DIALOG_ITEMS).map((commit) => ({ hash: commit.hash.slice(0, 40), subject: dialogText(commit.subject) })),
+        ...(dialog.merged ? { merged: { ...dialog.merged, into: dialogText(dialog.merged.into) } } : {}),
         deleteBranchDefault: dialog.deleteBranchDefault,
         deleteBranchLocked: dialog.deleteBranchLocked,
+        chats: dialog.chats.slice(0, MAX_WORKTREE_DIALOG_CHATS).map(dialogText),
+        moreChats: dialog.moreChats + Math.max(0, dialog.chats.length - MAX_WORKTREE_DIALOG_CHATS),
+        artifactCount: dialog.artifactCount,
+        busy: dialog.busy,
       };
     case 'mergeMessage':
       return { kind: 'worktreeDialog', dialog: 'mergeMessage', branch: dialogText(dialog.branch), target: dialogText(dialog.target), files: dialogFiles(dialog.files) };
@@ -1455,9 +1708,14 @@ export function parseWorktreeDialogAnswer(raw: Record<string, unknown>, request:
       return keys === 3 && (choice === 'run' || choice === 'skip') ? { dialog: 'setupReview', choice } : undefined;
     case 'delete': {
       const deleteBranch = field(raw, 'deleteBranch');
-      if (keys !== 4 || (choice !== 'delete' && choice !== 'cancel') || typeof deleteBranch !== 'boolean') return undefined;
+      const deleteChats = field(raw, 'deleteChats');
+      const deleteArtifacts = field(raw, 'deleteArtifacts');
+      if (keys !== 6 || (choice !== 'delete' && choice !== 'cancel') || typeof deleteBranch !== 'boolean' || typeof deleteChats !== 'boolean' || typeof deleteArtifacts !== 'boolean') return undefined;
       if (request.deleteBranchLocked && deleteBranch !== request.deleteBranchDefault) return undefined;
-      return { dialog: 'delete', choice, deleteBranch };
+      // the dialog offers its chats only when it lists one, and their artifacts only with them
+      if (deleteChats && request.chats.length === 0 && request.moreChats === 0) return undefined;
+      if (deleteArtifacts && (!deleteChats || request.artifactCount === 0)) return undefined;
+      return { dialog: 'delete', choice, deleteBranch, deleteChats, deleteArtifacts };
     }
     case 'mergeMessage': {
       const message = field(raw, 'message');
@@ -1504,6 +1762,10 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
   if (request.kind === 'bundleImport') return parseBundleImportAnswer(raw, request);
   if (request.kind === 'designExport') return parseDesignExportAnswer(raw, request);
   if (request.kind === 'settings') return field(raw, 'closed') === true ? { kind: 'settings', closed: true } : undefined;
+  if (request.kind === 'commitFlyout') {
+    const reason = field(raw, 'reason');
+    return reason === 'escape' || reason === 'close' ? { kind: 'commitFlyout', reason } : undefined;
+  }
   if (request.kind === 'cloneFromAccount') return field(raw, 'openAccounts') === true && Object.keys(raw).length === 2 ? { kind: 'cloneFromAccount', openAccounts: true } : undefined;
   if (request.kind === 'message') {
     const action = field(raw, 'action');
@@ -1596,8 +1858,10 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
     return checked ? { kind: 'projectLook', look: checked } : undefined;
   }
   const tag = field(raw, 'tag');
-  if (tag === null) return { kind: 'tagPicker', tag: null };
-  return isTag(tag) ? { kind: 'tagPicker', tag: tag.trim() } : undefined;
+  const color = field(raw, 'color');
+  if (tag === null) return color === undefined ? { kind: 'tagPicker', tag: null } : undefined;
+  if (!isTag(tag) || (color !== undefined && !isTagColor(color))) return undefined;
+  return { kind: 'tagPicker', tag: tag.trim(), ...(color !== undefined ? { color } : {}) };
 }
 
 /** What a box's browse button does in main: the box's new value from the current one, or undefined to leave it as it is. */
@@ -1743,7 +2007,8 @@ export function overlayHtml(theme: PanelTheme, lang: ShellLocale, page: OverlayB
 
 // A request as its caller made it, held, waiting or open; one put back to wait keeps all of it.
 interface PendingRequest {
-  readonly request: OverlayRequest;
+  // a waiting commit card's takes the shell's updates and moves
+  request: OverlayRequest;
   readonly returnFocus: WebContents | undefined;
   readonly shown: (() => void) | undefined;
   // an input request's browse button
@@ -1756,8 +2021,9 @@ interface PendingRequest {
 
 interface OpenRequest {
   readonly id: string;
-  readonly request: OverlayRequest;
-  readonly pending: PendingRequest;
+  // a commit card's take each update, and a new card's when it opens in this one's place
+  request: OverlayRequest;
+  pending: PendingRequest;
   // its browse handler is running, so a second call shows no second dialog
   browsing: boolean;
   readonly sentAt: number;
@@ -1783,9 +2049,10 @@ interface PendingRaster {
 
 /**
  * The window's top-most view: menus, dialogs and the settings modal drawn above every other view (plan AD1). It is
- * hidden, or covers the whole content area while a popup is open; toasts show in the desktop popup window (D52). Main's
- * questions (`stacks`) stack above whatever is on screen; any other new request dismisses every open request except those,
- * and while one of them is open it waits instead, shown once the last of them settles.
+ * hidden, or covers the whole content area while a popup is open, or only the Graph's commit card while that is open alone
+ * (`panel`); toasts show in the desktop popup window (D52). Main's questions (`stacks`) stack above whatever is on screen;
+ * any other new request dismisses every open request except those, and while one of them is open it waits instead, shown
+ * once the last of them settles. Every other request closes an open commit card first, and a new card takes its place.
  */
 export class OverlayHost {
   readonly view: WebContentsView;
@@ -1803,6 +2070,12 @@ export class OverlayHost {
   private waiting: PendingRequest | undefined;
   // where keyboard focus returns when the last open popup closes; never the overlay itself
   private returnFocus: WebContents | undefined;
+  // The open commit card's: where focus returns when it closes, only if the overlay held focus then, and its rect in shell
+  // CSS px, which the panel takes as its bounds; undefined until the page placed it, and the view stays hidden until then.
+  private panelReturn: WebContents | undefined;
+  private panelRect: OverlayRect | undefined;
+  // the shell asked for focus before the card was on screen; it takes focus once placed
+  private panelFocusAsked = false;
   private currentMode: OverlayMode = 'hidden';
   private page: PageState = 'none';
   // A main-frame, cross-document navigation started and has neither committed nor stopped: requests stay held until it does.
@@ -2120,10 +2393,103 @@ export class OverlayHost {
     this.applyMode();
   }
 
-  /** Gives the open popups keyboard focus; nothing while none is open. */
+  /** Gives the open popups keyboard focus; nothing while none is open, or while only the commit card is (focusCommitFlyout). */
   focus(): void {
-    if (this.open.length === 0 || this.disposed || this.view.webContents.isDestroyed()) return;
+    if (this.currentMode !== 'full' || this.disposed || this.view.webContents.isDestroyed()) return;
     this.view.webContents.focus();
+  }
+
+  /** The open commit card, or undefined. */
+  openCommitFlyout(): Extract<OverlayRequest, { kind: 'commitFlyout' }> | undefined {
+    return this.flyout()?.request;
+  }
+
+  /**
+   * The shell's update of the open card, or of the waiting one, whose request it replaces; dropped and logged unless it is of
+   * that card's repository and commit.
+   */
+  updateCommitFlyout(update: CommitFlyoutRequest): void {
+    const open = this.flyout();
+    if (open && sameCard(open.request, update)) {
+      open.request = { kind: 'commitFlyout', ...update };
+      this.send(OVERLAY_CHANNELS.commitFlyoutUpdate, update);
+      return;
+    }
+    const waiting = this.waiting;
+    if (waiting?.request.kind === 'commitFlyout' && sameCard(waiting.request, update)) {
+      waiting.request = { kind: 'commitFlyout', ...update };
+      return;
+    }
+    this.deps.log('[overlay] dropped an update of a commit card that is not open');
+  }
+
+  /** The shell's moved anchor of the open or waiting card, its view unchanged; dropped and logged as an update is. */
+  moveCommitFlyout(move: CommitFlyoutMove): void {
+    const open = this.flyout();
+    if (open && sameCard(open.request, move)) {
+      open.request = { ...open.request, anchor: move.anchor };
+      this.send(OVERLAY_CHANNELS.commitFlyoutMove, move);
+      return;
+    }
+    const waiting = this.waiting;
+    if (waiting?.request.kind === 'commitFlyout' && sameCard(waiting.request, move)) {
+      waiting.request = { ...waiting.request, anchor: move.anchor };
+      return;
+    }
+    this.deps.log('[overlay] dropped a move of a commit card that is not open');
+  }
+
+  /** Closes the open or waiting commit card; nothing while there is none. */
+  closeCommitFlyout(reason: Extract<CommitFlyoutCloseReason, 'cleared' | 'focusLost'>): void {
+    const waiting = this.waiting;
+    if (waiting?.request.kind === 'commitFlyout') {
+      this.waiting = undefined;
+      waiting.resolve({ kind: 'commitFlyout', reason });
+    }
+    const open = this.flyout();
+    if (!open) return;
+    this.settle(open, { kind: 'commitFlyout', reason }, { keepFocus: true });
+    this.applyMode();
+  }
+
+  /** The card's rect in shell CSS px; the panel takes it, cut to the window, as its bounds and shows. Only for an open card. */
+  placeCommitFlyout(rect: OverlayRect): void {
+    if (!this.flyout()) return;
+    this.panelRect = rect;
+    this.applyMode();
+    if (!this.panelFocusAsked || this.currentMode !== 'panel' || !this.view.getVisible()) return;
+    this.panelFocusAsked = false;
+    this.focusCommitFlyout();
+  }
+
+  /** Keyboard focus into the open card, which then focuses its first control; asked before the card is on screen, once it is. */
+  focusCommitFlyout(): void {
+    if (this.currentMode !== 'panel' || this.view.webContents.isDestroyed()) {
+      this.deps.log('[overlay] not focusing a commit card that is not open');
+      return;
+    }
+    if (!this.view.getVisible()) {
+      this.panelFocusAsked = true;
+      return;
+    }
+    this.view.webContents.focus();
+    this.send(OVERLAY_CHANNELS.commitFlyoutFocus, {});
+  }
+
+  /**
+   * Keyboard focus leaves the open card for the page that asked for it, the card left open; false when the card did not hold
+   * it. That page moves its own focus on from there.
+   */
+  leaveCommitFlyout(): boolean {
+    if (this.currentMode !== 'panel' || !this.focused) return false;
+    const target = this.panelReturn;
+    if (target && !target.isDestroyed()) target.focus();
+    else this.deps.focusOutside();
+    return true;
+  }
+
+  private flyout(): CommitFlyoutOpen | undefined {
+    return this.open.find((entry): entry is CommitFlyoutOpen => entry.request.kind === 'commitFlyout');
   }
 
   /**
@@ -2259,10 +2625,58 @@ export class OverlayHost {
 
   private present(pending: PendingRequest): void {
     const { request } = pending;
+    if (request.kind === 'commitFlyout') {
+      this.presentFlyout(pending);
+      return;
+    }
+    // The card closes before anything else sees the open requests, so the new popup is the first and keeps its own focus target;
+    // one asked from the card itself returns where the card would have.
+    const card = this.flyout();
+    const cardReturn = card && this.focused ? this.panelReturn : undefined;
+    if (card) this.settle(card, { kind: 'commitFlyout', reason: 'superseded' }, { keepFocus: true });
     if (stacks(request)) this.holdBackUnshown();
     // Focus returns where it was before the first of the requests that are open together.
-    if (this.open.length === 0) this.returnFocus = pending.returnFocus === this.view.webContents ? undefined : pending.returnFocus;
+    if (this.open.length === 0) this.returnFocus = pending.returnFocus === this.view.webContents || pending.returnFocus === undefined ? cardReturn : pending.returnFocus;
     if (!stacks(request)) this.dismissPopups();
+    const open = this.opened(pending);
+    this.open = [...this.open, open];
+    this.applyMode();
+    if (this.deps.window.isFocused()) this.focus();
+    else this.deps.awaitActivation();
+    this.send(OVERLAY_CHANNELS.request, { requestId: open.id, request });
+  }
+
+  // Never focused on open and drawing no attention: the shell keeps focus until it asks (focusCommitFlyout). A card open
+  // already takes the new one in place, so the view neither hides nor moves before the page places it again.
+  private presentFlyout(pending: PendingRequest): void {
+    const request = pending.request as Extract<OverlayRequest, { kind: 'commitFlyout' }>;
+    const shown = this.flyout();
+    this.panelReturn = pending.returnFocus === this.view.webContents ? undefined : pending.returnFocus;
+    if (shown) {
+      const replaced = shown.pending;
+      shown.request = request;
+      shown.pending = pending;
+      // a held focus is the view's, which the new card keeps; the held content is the replaced card's
+      pending.pushes.push(...replaced.pushes.filter((push) => push.channel !== OVERLAY_CHANNELS.commitFlyoutUpdate && push.channel !== OVERLAY_CHANNELS.commitFlyoutMove));
+      replaced.resolve({ kind: 'commitFlyout', reason: 'replaced' });
+      const update: CommitFlyoutRequest = { repoId: request.repoId, hash: request.hash, anchor: request.anchor, view: request.view };
+      this.send(OVERLAY_CHANNELS.commitFlyoutUpdate, update);
+      return;
+    }
+    // place() made it wait while a question is open, so only popups the card replaces are open
+    if (this.open.length > 0) {
+      this.dismissPopups();
+      this.applyMode();
+    }
+    this.panelRect = undefined;
+    const open = this.opened(pending);
+    this.open = [...this.open, open];
+    this.applyMode();
+    this.send(OVERLAY_CHANNELS.request, { requestId: open.id, request });
+  }
+
+  private opened(pending: PendingRequest): OpenRequest {
+    const { request } = pending;
     const open: OpenRequest = {
       id: randomUUID(),
       request,
@@ -2281,11 +2695,7 @@ export class OverlayHost {
       // a navigation's new document can still take what is held for it; this page cannot
       if (!this.navigating) this.failHeld(hung);
     });
-    this.open = [...this.open, open];
-    this.applyMode();
-    if (this.deps.window.isFocused()) this.focus();
-    else this.deps.awaitActivation();
-    this.send(OVERLAY_CHANNELS.request, { requestId: open.id, request });
+    return open;
   }
 
   // The page's `shown` is the line: a popup on screen stays under the question, one not yet drawn waits behind it.
@@ -2370,9 +2780,15 @@ export class OverlayHost {
     }
   }
 
+  // Another view of the window took focus while a popup was open, such as the chat its own Add to Chat focused.
+  private focusTakenElsewhere(): boolean {
+    return this.deps.window.contentView.children.some((child) => child !== this.view && child instanceof WebContentsView && !child.webContents.isDestroyed() && child.webContents.isFocused());
+  }
+
   private releaseFocus(hadFocus: boolean): void {
     const target = this.returnFocus;
     this.returnFocus = undefined;
+    if (!hadFocus && this.focusTakenElsewhere()) return;
     if (target && !target.isDestroyed()) target.focus();
     else if (hadFocus) this.deps.focusOutside();
   }
@@ -2382,7 +2798,7 @@ export class OverlayHost {
     const previous = this.currentMode;
     // Read before the view hides: hiding it may blur it, and focus would then go nowhere.
     const hadFocus = this.focused;
-    const mode: OverlayMode = this.open.length > 0 ? 'full' : 'hidden';
+    const mode: OverlayMode = this.open.length === 0 ? 'hidden' : this.open.length === 1 && this.open[0]!.request.kind === 'commitFlyout' ? 'panel' : 'full';
     this.currentMode = mode;
     if (mode === 'hidden') {
       this.view.setVisible(false);
@@ -2391,16 +2807,41 @@ export class OverlayHost {
       const zoom = this.deps.window.webContents.getZoomFactor();
       if (!this.view.webContents.isDestroyed()) this.view.webContents.setZoomFactor(zoom);
       const { width, height } = this.deps.window.getContentBounds();
-      this.view.setBounds({ x: 0, y: 0, width, height });
+      const bounds = mode === 'full' ? { x: 0, y: 0, width, height } : this.panelBounds(zoom, width, height);
+      if (bounds) this.view.setBounds(bounds);
       if (mode !== previous) this.restack();
-      this.view.setVisible(true);
+      this.view.setVisible(bounds !== undefined);
     }
-    if (previous === 'full' && mode === 'hidden') {
+    if (previous === 'full' && mode !== 'full') {
       this.deps.popupsClosed();
       // A hidden view keeps keyboard focus, so focus leaves with the popup.
       this.releaseFocus(hadFocus);
     }
+    if (previous === 'panel' && mode !== 'panel') {
+      const target = this.panelReturn;
+      this.panelReturn = undefined;
+      this.panelRect = undefined;
+      this.panelFocusAsked = false;
+      // focus returns to the shell only if the card held it; another popup taking its place focuses itself
+      if (mode === 'hidden' && hadFocus) {
+        if (target && !target.isDestroyed()) target.focus();
+        else this.deps.focusOutside();
+      }
+    }
     if (mode !== previous) this.deps.modeChanged();
+  }
+
+  // The placed rect in device pixels at the shell's zoom, cut to the content area; undefined (the view hidden) until the page
+  // placed the card, or when nothing of it is inside the window. The page draws the card at the view's origin, so the size
+  // rounds up from the rounded origin and the view never cuts its last column or row.
+  private panelBounds(zoom: number, width: number, height: number): { x: number; y: number; width: number; height: number } | undefined {
+    const rect = this.panelRect;
+    if (!rect) return undefined;
+    const x = Math.min(Math.round(rect.x * zoom), width);
+    const y = Math.min(Math.round(rect.y * zoom), height);
+    const right = Math.min(x + Math.ceil(rect.width * zoom), width);
+    const bottom = Math.min(y + Math.ceil(rect.height * zoom), height);
+    return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined;
   }
 
   // Main's own overlay features (the settings modal) post and listen on the overlay page through these.
@@ -2440,11 +2881,14 @@ export class OverlayHost {
     });
   }
 
-  /** A channel scoped to one popup: answers closed, as a value, while `isOpen` is false or the overlay is disposed. */
-  handleWhileOpen<T>(channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => T | Promise<T>): void {
+  /**
+   * A channel scoped to one popup: answers closed, as a value, while `isOpen` of the call's arguments is false (its popup is not
+   * open, or the call names one another took the place of) or the overlay is disposed.
+   */
+  handleWhileOpen<T>(channel: string, isOpen: (...args: unknown[]) => boolean, handler: (...args: unknown[]) => T | Promise<T>): void {
     this.view.webContents.ipc.handle(channel, async (event, ...args: unknown[]): Promise<PopupAnswer<T>> => {
       if (!this.accepts(event, channel)) throw new Error('Rejected');
-      if (this.disposed || !isOpen()) return { ok: false, reason: 'closed' };
+      if (this.disposed || !isOpen(...args)) return { ok: false, reason: 'closed' };
       return { ok: true, value: await this.answer(channel, handler, args) };
     });
   }

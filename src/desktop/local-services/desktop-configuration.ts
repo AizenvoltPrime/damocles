@@ -132,6 +132,9 @@ export const GIT_BLAME_EDITOR_DECORATION_SETTING = 'damocles.desktop.git.blame.e
 export const SIDEBAR_ALWAYS_SHOW_HEADER_ACTIONS_SETTING = 'damocles.desktop.sidebar.alwaysShowHeaderActions';
 export const PROJECTS_VIEW_SETTING = 'damocles.desktop.projects.view';
 export const PROJECTS_VIEWS = ['flat', 'grouped'] as const;
+export const CHATS_TAG_COLORS_SETTING = 'damocles.desktop.chats.tagColors';
+// Must match TAG_TONES in src/shared/tag-colors.ts; this file imports nothing.
+export const CHATS_TAG_TONES = ['accent', 'success', 'warning', 'danger', 'info', 'design', 'muted'] as const;
 
 export const EDITOR_WORD_WRAPS = ['off', 'on'] as const;
 export const EDITOR_RENDER_WHITESPACES = ['none', 'boundary', 'selection', 'trailing', 'all'] as const;
@@ -254,6 +257,8 @@ export interface DesktopSettingValueSchema {
   readonly additionalProperties?: false;
   readonly items?: DesktopSettingValueSchema;
   readonly enum?: readonly string[];
+  readonly enumDescriptions?: readonly string[];
+  readonly pattern?: string;
   readonly description?: string;
 }
 
@@ -1074,15 +1079,33 @@ export const DESKTOP_CONFIGURATION: Readonly<Record<string, DesktopSettingProper
     type: 'boolean',
     default: false,
     scope: 'application',
-    description: 'Controls the visibility of sidebar section actions. Section actions may either be always visible, or only visible when that section is focused or hovered over.',
+    description: 'Controls the visibility of tool actions. A tool\'s actions may either be always visible, or only visible when its pane is focused or hovered over.',
   },
   [PROJECTS_VIEW_SETTING]: {
     type: 'string',
     enum: PROJECTS_VIEWS,
-    enumDescriptions: ['Local and remote projects in one list.', 'One collapsible group per host, This computer for local projects.'],
-    default: 'flat',
+    enumDescriptions: ['Local and remote projects in one list.', 'One foldable group per host, This computer for local projects.'],
+    default: 'grouped',
     scope: 'application',
-    description: 'Controls how the Projects section lists projects: in one list, or grouped by host.',
+    description: 'Controls how the project rail lists projects: in one list, or grouped by host.',
+  },
+  // Validated by main/tag-colors.ts, never by isDesktopSettingValue, so prefs:set cannot write it; the tag picker writes it.
+  [CHATS_TAG_COLORS_SETTING]: {
+    type: 'object',
+    additionalProperties: {
+      anyOf: [
+        {
+          type: 'string',
+          enum: CHATS_TAG_TONES,
+          enumDescriptions: ['Blue.', 'Green.', 'Amber.', 'Red.', 'Indigo.', 'Purple.', 'Gray.'],
+          description: 'A palette color, which keeps its hue in every theme.',
+        },
+        { type: 'string', pattern: '^#[0-9a-f]{6}(?:0[1-9a-f]|[1-9a-f][0-9a-f])$', description: 'A custom color as #rrggbbaa in lowercase, above zero opacity.' },
+      ],
+    },
+    default: {},
+    scope: 'application',
+    description: 'The color of each chat tag, by tag name, as the tag picker saves it. A tag without a valid entry gets a color from its name.',
   },
 };
 

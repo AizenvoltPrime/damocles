@@ -5,7 +5,8 @@ import { expect, IPC_HANDLER_ERROR_ANNOTATION, test } from '../support/fixtures'
 import { SCM_CHANNELS } from '../../../src/desktop/preload/scm-channels';
 import { git, initRepo, type GitHome } from '../support/git';
 import { menuItem, overlayMenu } from '../support/overlay';
-import { bareRepo, setSection } from '../support/scm';
+import { bareRepo } from '../support/scm';
+import { growDock, openTool } from '../support/dock';
 import { dismiss, openProjectChat, saveScreenshot, setFont, setReducedMotion, settled, shot, showShellTheme, showTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { setContentSize } from '../support/settings';
 import { overlayPage, shellPage } from '../support/shell';
@@ -154,8 +155,8 @@ test('slice 13 chat captures: the commit menu\'s chat group, and the composer wi
   const tab = await openProjectChat(app, project);
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
-  for (const id of ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section']) await setSection(shell, id, false);
-  await setSection(shell, 'graph-section', true);
+  await growDock(shell);
+  await openTool(shell, 'graph');
   await expect(tree(shell)).toBeVisible({ timeout: 30_000 });
   await sidebarTo(shell, 320);
   const LONG = 'Return 401 for an empty session cookie and log the request id with every rejected login attempt so support can trace it';
@@ -204,8 +205,8 @@ test('slice 13 captures', async ({ foreground: _foreground, home, launch }, test
   await openProjectChat(app, project);
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
-  for (const id of ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section']) await setSection(shell, id, false);
-  await setSection(shell, 'graph-section', true);
+  await growDock(shell);
+  await openTool(shell, 'graph');
   await expect(tree(shell)).toBeVisible({ timeout: 30_000 });
   await sidebarTo(shell, 320);
 
@@ -246,15 +247,15 @@ test('slice 13 captures', async ({ foreground: _foreground, home, launch }, test
     await shot(shell, testInfo, t('focus-badge'), graph(shell));
     await shell.mouse.move(1, 1);
 
-    // expanded: the long one-line message, its meta, stat and files
+    // the details card beside the sidebar: the long one-line subject wrapped, its meta, stat and files
     const LONG = 'Return 401 for an empty session cookie and log the request id with every rejected login attempt so support can trace it';
     await row(shell, LONG).getByTestId('graph-subject').click();
-    await row(shell, "Merge branch 'feat/users-docs'").getByTestId('graph-subject').click();
-    await expect(graph(shell).locator('[data-testid="graph-detail"][data-kind="file"]').first()).toBeVisible();
-    await expect(graph(shell).locator('[data-testid="graph-detail"][data-kind="message"]')).toHaveCount(2);
+    const details = overlay.getByRole('dialog', { name: LONG, exact: true });
+    await expect(details.getByTestId('commit-flyout-file').first()).toBeVisible();
     await shell.mouse.move(1, 1);
-    await shot(shell, testInfo, t('expanded'), graph(shell));
-    for (const subject of [LONG, "Merge branch 'feat/users-docs'"]) await row(shell, subject).getByTestId('graph-subject').click();
+    await windowShot(app, testInfo, t('expanded'));
+    await details.getByTestId('commit-flyout-close').click();
+    await expect(details).toBeHidden();
 
     // the ref picker with a filter typed and two refs checked
     await graph(shell).getByTestId('graph-ref-chip').click();
@@ -353,9 +354,11 @@ test('slice 13 captures', async ({ foreground: _foreground, home, launch }, test
   await settled(shell);
   await setReducedMotion(app, true);
   await row(shell, 'Expand under reduced motion').getByTestId('graph-subject').click();
-  await expect(graph(shell).locator('[data-testid="graph-detail"][data-kind="file"]')).toBeVisible();
-  await saveScreenshot(shell, testInfo, 'graph-reduced-expand-dark', graph(shell));
-  await row(shell, 'Expand under reduced motion').getByTestId('graph-subject').click();
+  const reducedCard = overlay.getByRole('dialog', { name: 'Expand under reduced motion', exact: true });
+  await expect(reducedCard.getByTestId('commit-flyout-file')).toBeVisible();
+  await windowShot(app, testInfo, 'graph-reduced-expand-dark');
+  await reducedCard.getByTestId('commit-flyout-close').click();
+  await expect(reducedCard).toBeHidden();
   await git(home, project, 'commit', '--quiet', '--allow-empty', '-m', 'Arrives after a refresh');
   await clickSectionAction(shell, 'graph-refresh');
   await expect(row(shell, 'Arrives after a refresh')).toBeVisible();
@@ -441,8 +444,8 @@ test('slice 13 captures', async ({ foreground: _foreground, home, launch }, test
   const second = path.join(home.root, 'second');
   await initRepo(home, second);
   await openProjectChat(app, second);
-  for (const id of ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section']) await setSection(shell, id, false);
-  await setSection(shell, 'graph-section', true);
+  await growDock(shell);
+  await openTool(shell, 'graph');
   await expect(graph(shell).getByTestId('graph-skeleton')).toBeVisible();
   await settled(shell);
   await saveScreenshot(shell, testInfo, 'graph-skeleton-dark', graph(shell));

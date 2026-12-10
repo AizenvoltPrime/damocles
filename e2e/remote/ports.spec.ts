@@ -10,7 +10,10 @@ import { openTerminal, runInTerminal, waitForOutputLine } from '../desktop/suppo
 import { connectDialog, openConnect } from './support/connect-ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { storedHost } from './support/host-settings-ui';
-import { expectPortsSectionAccessible, portMapping, portRow } from './support/ports-ui';
+import { expectPortsSectionAccessible, portMapping, portRow, portsSection } from './support/ports-ui';
+import { dockLayout, toolPane, toolTab } from '../desktop/support/dock';
+import { reachTool } from '../desktop/support/journeys';
+import { openProjectChat } from '../desktop/support/screenshots';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import type { SshdFixture } from './support/sshd';
 import { newRemoteChat } from './support/target-agent';
@@ -52,6 +55,7 @@ async function connectRemote(app: ElectronApplication, hostId: string): Promise<
   const key = await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(app);
   await shell.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
+  await reachTool(app, shell, 'ports');
   return { key, shell };
 }
 
@@ -122,13 +126,23 @@ test('a server started in a remote terminal is listed and forwarded within 3 s a
   }
 });
 
-test('with damocles.desktop.remote.autoForwardPorts off a new listener is listed with Forward and nothing listens here until it is forwarded', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+test('Ports is a tab of a remote project only, and with damocles.desktop.remote.autoForwardPorts off a new listener is listed with Forward and nothing listens here until it is forwarded', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   writeUserSettings(home, { 'damocles.desktop.remote.autoForwardPorts': false });
   const fixture = await sshd('prod-1');
   const { app } = await launch({ env: remoteEnv(ssh, mirror) });
   const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
   const { key, shell } = await connectRemote(app, hostId);
+
+  // a local project has no Ports tab: its first visible tab shows, and the stored open Ports waits for a remote project
+  await openProjectChat(app, home.project);
+  await expect(toolTab(shell, 'ports')).toBeHidden();
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'files')).toBeVisible();
+  expect((await dockLayout(app)).open).toBe('ports');
+  await shell.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
+  await expect(toolTab(shell, 'ports')).toHaveAttribute('aria-selected', 'true');
+  await expect(portsSection(shell)).toBeVisible();
   const free = await holdLocalPort(0);
   const port = (free.address() as net.AddressInfo).port;
   await closeServer(free);

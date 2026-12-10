@@ -9,6 +9,7 @@ vi.mock('electron', async () => (await import('./fake-views-electron')).fakeView
 import { nativeImage } from 'electron';
 import { MAX_DESIGN_TABS } from '../../preload/shell-channels';
 import { MAX_LIVE_PAGE_VIEWS } from '../page-views';
+import { chatTabKey } from '../chat-tab-keys';
 import { DesignPreviews, markupPngForModel, MAX_FREEZE_ELEMENTS, parseFreezeOutput, restoredHistory, savedHistory, type DesignChat, type DesignPreviewsDeps, type DesignSupport } from '../design/design-previews';
 import { EMPTY_CAPTURE, fakeWindow, type FakeContents, type FakeView } from './fake-views-electron';
 import { contactsPage, type FakeJourneyPage } from './fake-journey-page';
@@ -220,7 +221,7 @@ describe('design preview views (PD-7)', () => {
     expect(insert.mock.calls.length).toBe(sheets);
     expect(contents.removeInsertedCSS).not.toHaveBeenCalled();
     expect(() => h.previews.set(tabId, { state: 'loading' })).toThrow('Not a state of the screen');
-    expect(h.saved.at(-1)).toEqual(['design-chat', [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html', state: 'empty' }]]);
+    expect(h.saved.at(-1)).toEqual(['design-chat', [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html', state: 'empty', id: expect.any(String) }]]);
   });
 
   it('shows a block in every state its data-ds-state-only lists, and hides it in the others', async () => {
@@ -424,6 +425,25 @@ describe('design preview views (PD-7)', () => {
     h.previews.dispose();
     expect(h.revoked).toEqual([{ authority: 'local', designId: 'contacts-1a2b3c4d' }, { authority: 'local', designId: 'other-2b3c4d5e' }]);
   });
+
+  it('keys each tab by its chat and an id saved with it, which a restore keeps, and tells a closed tab from one of a chat it does not know', async () => {
+    const { tabId } = await shown(h, 'screens/S1.html');
+    const [, saved] = h.saved.at(-1)! as [string, Array<{ id: string }>];
+    const key = chatTabKey('design', chat.panelId, saved[0]!.id);
+    expect(h.previews.orderKey(tabId)).toBe(key);
+    expect(h.previews.orderKey('unknown')).toBeUndefined();
+    expect(h.previews.holdsTabKey(key)).toBe(true);
+    h.previews.close(tabId);
+    expect(h.previews.holdsTabKey(key)).toBe(false);
+    expect(h.previews.holdsTabKey(chatTabKey('design', 'other-chat', saved[0]!.id))).toBeUndefined();
+    expect(h.previews.holdsTabKey(chatTabKey('artifact', chat.panelId, saved[0]!.id))).toBeUndefined();
+
+    // two tabs may show one screen, and each keeps its own key
+    const ids = ['0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a', '1c6a9e0f-3b7d-4d2f-8b54-6e3a1f8d2c3b'];
+    h.previews.restore(chat, ids.map((id) => ({ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html', id })));
+    expect(h.previews.tabs().map((tab) => h.previews.orderKey(tab.id))).toEqual(ids.map((id) => chatTabKey('design', chat.panelId, id)));
+    expect((h.saved.at(-1)![1] as Array<{ id: string }>).map((tab) => tab.id)).toEqual(ids);
+  });
 });
 
 describe('a page the design removed', () => {
@@ -587,7 +607,7 @@ describe('links between screens', () => {
     expect(publish).toHaveBeenCalledOnce();
     expect(published(h)).toMatchObject({ title: 'S2 · Detail', designPreview: { relPath: 'screens/S2-detail.html', state: 'default', status: 'ready', canGoBack: true, canGoForward: false, info: { states: ['default', 'error'] } } });
     expect(vi.mocked(contents.executeJavaScriptInIsolatedWorld).mock.calls.length).toBeGreaterThan(scripts);
-    expect(h.saved.at(-1)).toEqual(['design-chat', [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S2-detail.html' }]]);
+    expect(h.saved.at(-1)).toEqual(['design-chat', [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S2-detail.html', id: expect.any(String) }]]);
   });
 
   it('shows each screen at the state last chosen there, by Back, Forward or a link, and keeps a hash link on its screen', async () => {

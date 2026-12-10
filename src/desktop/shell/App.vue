@@ -28,6 +28,8 @@ import { createEditorStore, EDITOR_STORE } from './editor/editor-store';
 import { editorTabElement, enterPage } from './editor/page-focus';
 import { createTerminalStore, TERMINAL_STORE } from './terminal/terminal-store';
 import { createScmStore, SCM_STORE } from './scm/scm-store';
+import { CHAT_LIST_STORE, createChatListStore } from './chat-list-store';
+import { projectHost } from './project-host';
 import { dropTabMarkupSessions } from './editor/markup-session';
 import { dropTweaksSession } from './editor/tweaks-session';
 
@@ -56,23 +58,17 @@ const terminals = createTerminalStore(props.api);
 provide(TERMINAL_STORE, terminals);
 const scm = createScmStore(props.api.scm);
 provide(SCM_STORE, scm);
+provide(CHAT_LIST_STORE, createChatListStore(props.api));
 watch(() => state.value?.projects, (projects) => {
   if (projects) scm.retainProjects(new Set(projects.map((project) => project.key)));
 });
 
 const selectedProject = computed(() => state.value?.projects.find((project) => project.key === state.value?.selected.projectKey));
-// The selected project's remote host, whose banner shows under the chat's header while it is offline or waits for a sign-in.
-const selectedHost = computed(() => {
-  const hostId = selectedProject.value?.authority.hostId;
-  return hostId === undefined ? undefined : state.value?.hosts.find((host) => host.hostId === hostId);
-});
+// The selected project's remote host, whose banner shows under the chat's header while it is offline or waits for a sign-in,
+// only while the sidebar is hidden: while it is shown, its notices card names the host instead (main tells the chat page so too).
+const bannerHost = computed(() => (state.value?.layout.sidebarVisible !== false ? undefined : projectHost(state.value.hosts, selectedProject.value)));
 // The shell cannot see the chat page's design header; a design chat has one for its whole life, so the edge follows its role.
 const designEdgeShown = computed(() => state.value?.selectedChat?.design !== undefined && state.value.chatViewShown && !editor.focusOverlay.value);
-
-// The placeholder's Remove project took its focused button away with the project; a cancelled removal leaves it listed.
-function projectRemoved(): void {
-  sidebar.value?.focusProjects();
-}
 
 // Reveals waiting for main to show the sidebar they asked for.
 let sidebarWaiters: Array<() => void> = [];
@@ -175,6 +171,12 @@ watch(() => state.value?.dockPeek === true, (peeking) => {
 function peekEscape(event: KeyboardEvent): void {
   event.preventDefault();
   void props.api.endThemeDockPeek();
+}
+
+// Focus whose control went goes to the Chats list, or while the sidebar is hidden (inert) to the toggle that shows it.
+function focusChats(): void {
+  if (state.value?.layout.sidebarVisible) sidebar.value?.focusChats();
+  else titleBar.value?.focusSidebarToggle();
 }
 
 // As VS Code's reveal opens the side bar: the focus overlay closes, and a hidden sidebar is shown by main (show only, so
@@ -343,6 +345,7 @@ onBeforeUnmount(() => {
         :state="state"
         :focus-overlay="editor.focusOverlay.value"
         :sidebar-sliding="sidebarSliding"
+        @starred-tabs-left="focusChats"
       >
         <!-- Every banner sits under a header, a chat page's or the placeholder's, and the gutter's strip continues it; a kept
              chat of another project is another host's or local, so it gets no strip. A design chat's page puts its design
@@ -358,8 +361,8 @@ onBeforeUnmount(() => {
             :class="DESIGN_STRIP"
           />
           <ConnectionBanner
-            :key="selectedHost?.hostId ?? 'none'"
-            :host="selectedHost"
+            :key="bannerHost?.hostId ?? 'none'"
+            :host="bannerHost"
             edge
           />
         </template>
@@ -377,8 +380,7 @@ onBeforeUnmount(() => {
             v-else-if="!state.chatViewShown"
             :api="api"
             :project="selectedProject"
-            :host="selectedHost"
-            @removed="projectRemoved"
+            :host="bannerHost"
           />
         </template>
         <template #editor>

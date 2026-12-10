@@ -247,7 +247,7 @@ export class PanelWorktrees implements Disposable {
     if (instance.folder.ownerKey !== undefined || instance.session.hasConversation()) throw new Error('Only a new chat in a project folder can opt in');
     const runner = host.git();
     if (!runner || !this.deps.platform.trust.isTrusted(instance.folder.fsPath)) throw new LocalizedError(l('Trust this folder to use worktrees'));
-    // D9 and D30: worktrees are offered where source control has the project's repository open.
+    // git alone would find a parent repository D9 has not opened
     if (host.projectRepository(instance.folder.fsPath) === undefined) throw new LocalizedError(l("This folder isn't in a git repository"));
     const options = await worktreeOptions(runner, instance.folder.fsPath);
     if (!options.available) throw new LocalizedError(options.reason === 'notGit' ? l("This folder isn't in a git repository") : l('This repository has no commits yet'));
@@ -721,6 +721,11 @@ export class PanelWorktrees implements Disposable {
   private async handOffToWorktree(move: HandOff): Promise<{ record: ChatWorktreeRecord; commands: readonly string[] } | undefined> {
     const { panelId, host, runner, session, sessionId, projectTarget, reusable } = move;
     const worktree = session.worktree;
+    // git alone would find a parent repository D9 has not opened
+    if (!reusable && host.projectRepository(projectTarget.fsPath) === undefined) {
+      this.warn(l("This folder isn't in a git repository"));
+      return undefined;
+    }
     const changed = (await session.chatReviewSnapshot('chat', { fresh: true })).files.map((f) => ({ absolute: f.absolute, outsideEdits: f.outsideEdits }));
     const files = await filesToMove(projectTarget.fsPath, runner, changed);
     // Read before anything is created, so a malformed file refuses before the user is asked.
@@ -912,7 +917,7 @@ export class PanelWorktrees implements Disposable {
     return { folder, state: shown ? { phase: 'ready', place: 'worktree', canHandOff: false, projectName, branch: chat.branch } : null, settle };
   }
 
-  // SessionWorktree.compute's rule: a trusted project with a repository source control has open (D9).
+  // SessionWorktree.compute's rule: a trusted project whose repository the host knows (WorktreeHostServices.projectRepository).
   private showsWorktreeState(projectPath: string): boolean {
     return this.deps.platform.trust.isTrusted(projectPath) && this.host()?.projectRepository(projectPath) !== undefined;
   }

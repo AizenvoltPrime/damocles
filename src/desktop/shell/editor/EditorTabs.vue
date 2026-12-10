@@ -32,8 +32,16 @@ import { terminalGlyph } from '../terminal/terminal-icons';
 import { runTerminalTabAction, terminalProjectLabel, terminalStatusLabel, terminalTabMenuItems } from '../terminal/terminal-menu';
 import TerminalRename from '../terminal/TerminalRename.vue';
 import { ciLook, ciStateWord } from '../forge/ci-view';
+import { useReorderFeedback } from '../layout/useReorderFeedback';
 
-const props = defineProps<{ api: DamoclesShellApi; closeShortcut: string; projects: readonly ShellProject[]; hosts: readonly ShellHost[] }>();
+const props = defineProps<{
+  api: DamoclesShellApi;
+  closeShortcut: string;
+  // Move Left and Move Right's key labels
+  moveShortcuts?: { readonly left: string; readonly right: string };
+  projects: readonly ShellProject[];
+  hosts: readonly ShellHost[];
+}>();
 const emit = defineEmits<{ revealInFiles: [file: FileRef]; focusOverlay: [] }>();
 const { t } = useI18n();
 const store = inject(EDITOR_STORE)!;
@@ -207,6 +215,26 @@ function tabElement(tabId: string | undefined): HTMLElement | null {
   return tabId === undefined ? null : content.value?.querySelector<HTMLElement>(`[data-editor-tab][data-tab-id="${CSS.escape(tabId)}"]`) ?? null;
 }
 
+// A tab dragged along the strip carries its id under this type beside its file or terminal, so it still drags out of the strip.
+const EDITOR_TAB_DRAG_MIME = 'application/x-damocles-editor-tab';
+// the tab this page is dragging; dragover cannot read the payload, only its type
+const draggedTab = shallowRef<string | null>(null);
+// Main owns the order: a move shows once main publishes it.
+const { line: reorderLine, announcement: reorderAnnouncement, holding: reorderHolding, ...reorder } = useReorderFeedback({
+  scroller: strip,
+  axis: 'x',
+  order: () => store.tabs.value.map((tab) => tab.id),
+  element: tabElement,
+  nameOf: (id) => {
+    const tab = store.tabs.value.find((candidate) => candidate.id === id);
+    return tab ? titleOf(tab) : '';
+  },
+  move: (tabId, toIndex) => props.api.moveEditorTab({ tabId, toIndex }),
+  announce: (name, position, count) => t('editor.tab.moved', { name, position, count }),
+  // the tabs' TransitionGroup slides them (.editor-tab-move)
+  slide: false,
+});
+
 watch(() => store.state.value?.activeTabId, (tabId) => void nextTick(() => {
   tabElement(tabId ?? undefined)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   overflow.measure();
@@ -234,6 +262,12 @@ function onAuxClick(event: MouseEvent, tab: ShellEditorTab): void {
 
 // Arrow keys move focus along the strip, as in the WAI-ARIA tabs pattern with manual activation; Enter or Space activates.
 function onKeydown(event: KeyboardEvent, index: number, tab: ShellEditorTab): void {
+  // Move Tab Left and Right; taken here at either end too, so the menu's accelerator never moves the active tab instead
+  if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
+    event.preventDefault();
+    reorder.step(tab.id, event.key === 'PageUp' ? -1 : 1);
+    return;
+  }
   const count = store.tabs.value.length;
   const target = ({ ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: count - 1 } as Record<string, number>)[event.key];
   if (target !== undefined) {
@@ -251,6 +285,9 @@ function onKeydown(event: KeyboardEvent, index: number, tab: ShellEditorTab): vo
   }
 }
 
+// a focused tab's own keys for Move Tab Left and Right
+const MOVE_KEYS = 'Control+Shift+PageUp Control+Shift+PageDown';
+
 // Tabs that are no file: no path to copy.
 const NO_PATH_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog', 'artifactGallery']);
 
@@ -261,15 +298,26 @@ async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number
   const index = store.tabs.value.indexOf(tab);
   const file = fileOf(tab);
   const closing: OverlayMenuItem[] = [
+    item('moveLeft', t('editor.menu.moveLeft'), undefined, { disabled: index === 0, ...(props.moveShortcuts ? { shortcut: props.moveShortcuts.left } : {}) }),
+    item('moveRight', t('editor.menu.moveRight'), undefined, { disabled: index === store.tabs.value.length - 1, ...(props.moveShortcuts ? { shortcut: props.moveShortcuts.right } : {}) }),
+    separator,
     item('close', t('editor.menu.close'), 'x', { shortcut: props.closeShortcut }),
     item('closeOthers', t('editor.menu.closeOthers'), 'copy-x', { disabled: store.tabs.value.length < 2 }),
     item('closeRight', t('editor.menu.closeRight'), 'arrow-right-to-line', { disabled: index === store.tabs.value.length - 1 }),
     item('closeAll', t('editor.menu.closeAll'), 'circle-x'),
     separator,
   ];
+  // main publishes why the tab holds no log yet and why the chat Add to Chat reaches cannot take CI, and refuses both again
+  const noLog = tab.jobLog?.noLog;
+  const logOff = noLog === undefined ? {} : { disabled: true, hint: noLog };
+  const chatRefusal = noLog ?? tab.jobLog?.addToChatRefusal;
   const items: OverlayMenuItem[] = tab.terminal ? [
     ...closing,
     ...terminalTabMenuItems(t),
+  ] : tab.jobLog ? [
+    ...closing,
+    item('copyLog', t('forge.log.copyLog'), 'copy', logOff),
+    item('addLogToChat', t('forge.log.addToChat'), 'message-square-plus', chatRefusal === undefined ? {} : { disabled: true, hint: chatRefusal }),
   ] : tab.browser ? [
     ...closing,
     item('reloadPage', t('editor.browser.menu.reload'), 'rotate-cw'),
@@ -328,6 +376,10 @@ async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number
   });
   if (answer.kind !== 'menu') return;
   const id = answer.itemId;
+  if (id === 'moveLeft' || id === 'moveRight') {
+    reorder.step(tab.id, id === 'moveLeft' ? -1 : 1);
+    return;
+  }
   if (tab.terminal && runTerminalTabAction(id, tab.terminal.id, { api: props.api.terminal, store: terminals })) return;
   if (id === 'focusOverlay') {
     await store.activate(tab.id);
@@ -348,25 +400,41 @@ async function openMenu(tab: ShellEditorTab, anchor: { left: number; top: number
   else if (id === 'openInBrowser') await props.api.designPreviewAction({ tabId: tab.id, action: 'openInBrowser' }).catch((error: unknown) => console.error('[design preview] main refused Open in browser', error));
   // Main tells the user of a failure they should see; a refusal for a page that closed meanwhile leaves nothing to do.
   else if (id === 'reloadPage' || id === 'devTools' || id === 'copyUrl') await props.api.browserAction({ tabId: tab.id, action: id === 'reloadPage' ? 'reload' : id }).catch(() => undefined);
+  // Main tells the user of a refusal or a failure.
+  else if (tab.jobLog && (id === 'copyLog' || id === 'addLogToChat')) {
+    const action = id === 'copyLog' ? 'copy' : 'addToChat';
+    await props.api.forge.jobLogAction(tab.id, action).catch((error: unknown) => console.error(`[ci] main refused ${action}`, error));
+  }
   else if (id === 'close' || id === 'closeOthers' || id === 'closeRight' || id === 'closeAll' || id === 'openPreview' || id === 'openSource' || id === 'openFile' || id === 'copyPath' || id === 'revealInExplorer') {
     await props.api.editorTab({ action: id, tabId: tab.id });
   }
 }
 
-// A project file's tab drags like its Files row: the composer turns the drop into a mention. A terminal tab drags like its
-// list row, onto the terminal list or a pane half. Other tabs have no file to name.
+// Every tab drags along the strip to reorder. A project file's tab also drags like its Files row: the composer turns the drop
+// into a mention. A terminal tab also drags like its list row, onto the terminal list or a pane half.
 function onDragStart(event: DragEvent, tab: ShellEditorTab): void {
+  const transfer = event.dataTransfer;
+  if (!transfer) return;
+  transfer.setData(EDITOR_TAB_DRAG_MIME, tab.id);
+  draggedTab.value = tab.id;
   if (tab.terminal) {
     startTerminalDrag(event, tab.terminal.id);
     return;
   }
   const file = fileOf(tab);
-  if (!file || !event.dataTransfer) {
-    event.preventDefault();
-    return;
-  }
-  event.dataTransfer.setData(FILE_DRAG_MIME, serializeFileDragPayload(file));
-  event.dataTransfer.effectAllowed = 'copy';
+  if (file) transfer.setData(FILE_DRAG_MIME, serializeFileDragPayload(file));
+  transfer.effectAllowed = file ? 'copyMove' : 'move';
+}
+
+function onTabDragEnd(tab: ShellEditorTab): void {
+  draggedTab.value = null;
+  reorder.leave();
+  if (tab.terminal) endTerminalDrag();
+}
+
+// The tab a dragenter or dragover carries, or null for any other drag (a panel terminal, files, another page's).
+function tabDragOf(event: DragEvent): string | null {
+  return event.dataTransfer?.types.includes(EDITOR_TAB_DRAG_MIME) === true ? draggedTab.value : null;
 }
 
 // A panel terminal dragged over the strip moves into the editor area as its last tab, where a ghost tab shows it landing.
@@ -383,6 +451,13 @@ function movableTerminal(id: string | null): TerminalInfo | null {
 }
 
 function onStripDragOver(event: DragEvent): void {
+  const tabId = tabDragOf(event);
+  if (tabId !== null) {
+    if (!reorder.over(tabId, { x: event.clientX, y: event.clientY })) return;
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = 'move';
+    return;
+  }
   const terminal = movableTerminal(terminalDragOf(event));
   if (!terminal) return;
   event.preventDefault();
@@ -393,11 +468,18 @@ function onStripDragOver(event: DragEvent): void {
 }
 
 function onStripDragLeave(event: DragEvent): void {
-  if (!strip.value?.contains(event.relatedTarget as Node | null)) stripDrop.value = null;
+  if (strip.value?.contains(event.relatedTarget as Node | null)) return;
+  stripDrop.value = null;
+  reorder.leave();
 }
 
 function onStripDrop(event: DragEvent): void {
   stripDrop.value = null;
+  const tabId = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME) || null;
+  if (tabId !== null) {
+    if (reorder.drop(tabId, { x: event.clientX, y: event.clientY })) event.preventDefault();
+    return;
+  }
   const terminal = movableTerminal(terminalDropOf(event));
   if (!terminal) return;
   event.preventDefault();
@@ -430,7 +512,7 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
       :aria-label="t('editor.tabsLabel')"
       data-testid="editor-tabs"
       class="d-overflow-strip flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden"
-      :class="fadeClass"
+      :class="[fadeClass, { 'overflow-x-hidden!': reorderHolding }]"
       @wheel="onWheel"
       @scroll="onScroll"
       @dragenter="onStripDragOver"
@@ -463,12 +545,12 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             aria-controls="editor-panel"
             :tabindex="tab.id === store.state.value?.activeTabId || (activeIndex < 0 && index === 0) ? 0 : -1"
             :title="hoverOf(tab)"
-            :aria-keyshortcuts="tab.terminal ? 'F2 Shift+F10' : undefined"
-            :draggable="tab.terminal ? !renamingTerminal(tab) : fileOf(tab) !== undefined"
+            :aria-keyshortcuts="tab.terminal ? `F2 Shift+F10 ${MOVE_KEYS}` : MOVE_KEYS"
+            :draggable="!renamingTerminal(tab)"
             :data-terminal-id="tab.terminal?.id"
             :data-status="terminalOf(tab)?.status"
             :data-dragging="tab.terminal && draggedTerminal === tab.terminal.id ? 'true' : undefined"
-            class="editor-tab group/tab relative flex shrink-0 cursor-pointer items-center gap-1.75 border-r border-(--d-border) pr-2 pl-3 outline-none select-none"
+            class="editor-tab group/tab relative flex shrink-0 cursor-pointer items-center gap-1.75 border-r border-(--d-border) pr-2 pl-3 focus-visible:outline-hidden select-none"
             :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--surface-editor) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH]"
             @click="select(tab)"
             @mousedown="onMouseDown"
@@ -476,7 +558,7 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             @keydown="onKeydown($event, index, tab)"
             @contextmenu="onContextMenu($event, tab)"
             @dragstart="onDragStart($event, tab)"
-            @dragend="tab.terminal && endTerminalDrag()"
+            @dragend="onTabDragEnd(tab)"
           >
             <!-- A job log's state, live from main's descriptor; the spin sits on the wrapper so t-icon's entrance never fights it. -->
             <span
@@ -671,6 +753,13 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             </button>
           </div>
         </TransitionGroup>
+        <div
+          v-if="reorderLine !== null"
+          aria-hidden="true"
+          data-testid="editor-tab-drop-line"
+          class="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-(--d-accent-fill)"
+          :style="{ left: `${reorderLine}px` }"
+        />
         <Transition name="editor-tab-drop">
           <div
             v-if="stripDrop"
@@ -701,5 +790,12 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
       :strip="overflow"
       data-testid="editor-tab-scrollbar"
     />
+    <p
+      data-testid="editor-tab-announcement"
+      class="sr-only"
+      aria-live="polite"
+    >
+      {{ reorderAnnouncement }}
+    </p>
   </div>
 </template>

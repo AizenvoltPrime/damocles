@@ -227,13 +227,22 @@ export function menuItemState(app: ElectronApplication, id: string): Promise<{ a
   }, id);
 }
 
+/** The trust question as main asks it in the app's language: the message before its folder, and its two buttons. */
+export interface TrustLabels {
+  prompt: string;
+  trust: string;
+  dontTrust: string;
+}
+
+export const ENGLISH_TRUST: TrustLabels = { prompt: TRUST_PROMPT, trust: 'Trust Folder', dontTrust: "Don't Trust" };
+
 /**
  * Adds a project through the menu, answering the folder picker and the trust question wherever main asks it, and returns once
  * main has selected the new chat it opens in the project, which it does only after the question is answered.
  */
-export async function addProject(app: ElectronApplication, dir: string, trust: boolean): Promise<void> {
+export async function addProject(app: ElectronApplication, dir: string, trust: boolean, labels: TrustLabels = ENGLISH_TRUST): Promise<void> {
   await answerOpenDialog(app, dir);
-  await answerDialogs(app, { [TRUST_PROMPT]: trust ? 'Trust Folder' : "Don't Trust" });
+  await answerDialogs(app, { [labels.prompt]: trust ? labels.trust : labels.dontTrust });
   // The launch's chat, which main selects once core is ready: an empty one in the default folder counts as the first project's
   // until main unloads it, so the new chat is told apart from it only once it is selected.
   let before: string | undefined;

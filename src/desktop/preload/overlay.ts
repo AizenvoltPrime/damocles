@@ -11,6 +11,10 @@ import {
   OVERLAY_CHANNELS,
   THEME_EDITOR_CHANNELS,
   type ArtifactHistoryView,
+  type CommitFlyoutAction,
+  type CommitFlyoutMove,
+  type CommitFlyoutRequest,
+  type CommitFlyoutTarget,
   type ThemeEditorArrangementResult,
   type ThemeEditorFontResult,
   type ThemeEditorOutside,
@@ -89,6 +93,11 @@ function subscribe<T>(channel: string, listener: (value: T) => void): () => void
 function plainFonts(fonts: readonly ThemeExportFontBytes[]): ThemeExportFontBytes[] {
   return fonts.map((font) => ({ family: font.family, bytes: font.bytes }));
 }
+
+const flyoutTarget = (target: CommitFlyoutTarget): CommitFlyoutTarget => ({ repoId: target.repoId, hash: target.hash });
+
+const flyoutAction = (target: CommitFlyoutTarget, action: CommitFlyoutAction): Promise<PopupAnswer<void>> =>
+  ipcRenderer.invoke(OVERLAY_CHANNELS.commitFlyoutAction, { ...flyoutTarget(target), action }) as Promise<PopupAnswer<void>>;
 
 // The overlay HTML carries the theme from its creation; this keeps it current after a theme change.
 ipcRenderer.on(OVERLAY_CHANNELS.theme, (_event, theme: PanelTheme) => applyHostTheme(theme));
@@ -298,6 +307,8 @@ const api: DamoclesOverlayApi = {
   forgeJobAction: (repoId, target, action) => ipcRenderer.invoke(FORGE_CHANNELS.jobAction, { repoId, target: plainCiTarget(target), action }) as Promise<PopupAnswer<boolean>>,
   forgeJobLogOpen: (repoId, jobId) => ipcRenderer.invoke(FORGE_CHANNELS.jobLogOpen, { repoId, jobId }) as Promise<PopupAnswer<void>>,
   forgeOpenOnServer: (repoId, target) => ipcRenderer.invoke(FORGE_CHANNELS.openOnServer, { repoId, target: plainCiTarget(target) }) as Promise<PopupAnswer<string | null>>,
+  forgeCopyLink: (repoId, target) => ipcRenderer.invoke(FORGE_CHANNELS.copyLink, { repoId, target: plainCiTarget(target) }) as Promise<PopupAnswer<string | null>>,
+  forgePipelineToChat: (repoId) => ipcRenderer.invoke(FORGE_CHANNELS.pipelineToChat, { repoId }) as Promise<PopupAnswer<boolean>>,
   onForgeCiChanged: (listener) => subscribe<CiChanged>(OVERLAY_CHANNELS.forgeCiChanged, listener),
   artifactHistory: (tabId) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactHistory, { tabId }) as Promise<PopupAnswer<ArtifactHistoryView | undefined>>,
   artifactRestore: (tabId, version) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactRestore, { tabId, version }) as Promise<PopupAnswer<ArtifactRestoreResult>>,
@@ -336,6 +347,23 @@ const api: DamoclesOverlayApi = {
   openHostSettings: (hostId) => ipcRenderer.invoke(OVERLAY_CHANNELS.hostsOpenSettings, { hostId }) as Promise<PopupAnswer<void>>,
   onHostEntries: (listener) => subscribe<readonly RemoteHostEntry[]>(OVERLAY_CHANNELS.hostsEntries, listener),
   onHostOperations: (listener) => subscribe<HostOperations>(OVERLAY_CHANNELS.hostsOperationsChanged, listener),
+  placeCommitFlyout: (target, rect) => ipcRenderer.invoke(OVERLAY_CHANNELS.commitFlyoutPlace, { ...flyoutTarget(target), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }) as Promise<PopupAnswer<void>>,
+  leaveCommitFlyout: (target, direction) => flyoutAction(target, direction === 'forward' ? 'leaveForward' : 'leaveBackward'),
+  commitFlyoutOpenChanges: (target) => flyoutAction(target, 'openChanges'),
+  commitFlyoutAddToChat: (target) => flyoutAction(target, 'addToChat'),
+  commitFlyoutCopyMessage: (target) => flyoutAction(target, 'copyMessage'),
+  commitFlyoutCopyHash: (target) => flyoutAction(target, 'copyHash'),
+  commitFlyoutOpenFile: (target, path) => ipcRenderer.invoke(OVERLAY_CHANNELS.commitFlyoutOpenFile, { ...flyoutTarget(target), path }) as Promise<PopupAnswer<void>>,
+  commitFlyoutOpenReference: (target, reference) => ipcRenderer.invoke(OVERLAY_CHANNELS.commitFlyoutOpenReference, {
+    ...flyoutTarget(target),
+    reference: { sigil: reference.sigil, number: reference.number, ...(reference.path !== undefined ? { path: reference.path } : {}) },
+  }) as Promise<PopupAnswer<void>>,
+  commitFlyoutOpenPipeline: (target) => ipcRenderer.invoke(OVERLAY_CHANNELS.commitFlyoutOpenPipeline, flyoutTarget(target)) as Promise<PopupAnswer<string | null>>,
+  commitFlyoutOpenMerged: (target) => flyoutAction(target, 'openMerged'),
+  commitFlyoutRetryStatus: (target) => flyoutAction(target, 'retryStatus'),
+  onCommitFlyoutUpdate: (listener) => subscribe<CommitFlyoutRequest>(OVERLAY_CHANNELS.commitFlyoutUpdate, listener),
+  onCommitFlyoutMove: (listener) => subscribe<CommitFlyoutMove>(OVERLAY_CHANNELS.commitFlyoutMove, listener),
+  onCommitFlyoutFocus: (listener) => subscribe<unknown>(OVERLAY_CHANNELS.commitFlyoutFocus, () => listener()),
 };
 
 contextBridge.exposeInMainWorld('damoclesOverlay', api);

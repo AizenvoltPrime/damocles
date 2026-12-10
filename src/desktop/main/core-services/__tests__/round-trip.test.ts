@@ -688,6 +688,14 @@ describe('panels', () => {
     expect(main.window.panels[3]!.options.owner).toBe(mainChat);
   });
 
+  it('a restored browser page carries the saved id its restore named, and any other page none', () => {
+    const { main, core } = connect();
+    const chat = core.window.createPanel(CHAT);
+    core.window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [], owner: chat, restoreId: '0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a' });
+    core.window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [], owner: chat });
+    expect(main.window.panels.slice(1).map((panel) => panel.options.restoreId)).toEqual(['0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a', undefined]);
+  });
+
   it('a view main cannot create disposes the panel core holds, as main answers on a later turn across processes', () => {
     const { main, core } = connect();
     vi.spyOn(main.window, 'createPanel').mockImplementation(() => {

@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import type { TerminalAttachmentInfo, TerminalAttachmentInput } from '@shared/types/terminal-attachment';
-import type { ChatAttachmentInfo, CommitAttachmentInput } from '@shared/types/chat-attachment';
+import { MAX_CI_ATTACHMENT_CHARS, MAX_COMMIT_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_CHARS, type ChatAttachmentInfo, type CiAttachmentInput, type CommitAttachmentInput } from '@shared/types/chat-attachment';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '@shared/types/messages';
 import { MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, MAX_PENDING_TERMINAL_ATTACHMENTS, TerminalAttachmentManager } from '../terminal-attachment-manager';
 import { createChatHandlers } from '../message-router/handlers/chat-handlers';
 import type { HandlerContext, HandlerDependencies } from '../message-router/types';
-import { splitTerminalAttachments, type RecordedAttachment } from '../../terminal-attachment';
+import { formatAttachmentBlock, splitTerminalAttachments, type RecordedAttachment } from '../../terminal-attachment';
 import type { SendOutcome, SlashInvocation } from '../../chat-session';
 import { createHarness, folderEntry, makeFakeHost, type Harness } from './panel-manager-harness';
 
@@ -55,6 +55,58 @@ describe('TerminalAttachmentManager', () => {
     expect(published).toHaveLength(5);
     // Only an add is the user's action that focuses the composer.
     expect(added).toEqual([true, true, true, false, false]);
+  });
+
+  // redacted at capture, as ForgeJobLog redacts the same log, so the chip and the prompt read the same text
+  it('redacts a token-shaped secret from terminal output, a commit and CI as it takes them, so neither the chip nor the prompt holds it', () => {
+    const token = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2';
+    const ci: CiAttachmentInput = { kind: 'ci', provider: 'github', serverName: 'github.com', pipelineNumber: 0, job: `deploy ${token}`, state: 'failed', ref: 'main', text: `push\nAuthorization: Bearer ${token}\ndone`, omittedLines: 0 };
+    const manager = new TerminalAttachmentManager(() => {});
+    manager.add(input(`export GH=${token}\nok`, { commandLine: `gh auth login --with-token ${token}` }));
+    manager.add({ ...COMMIT, subject: `Rotate ${token}`, text: `commit ${'c'.repeat(40)}\n\n+const key = "${token}";` });
+    manager.add(ci);
+    const infos = manager.displayInfo();
+    expect(JSON.stringify(infos)).not.toContain(token);
+    expect(infos.map(previewOf).every((preview) => preview?.includes('[redacted]'))).toBe(true);
+    const taken = manager.take(infos.map((info) => info.id));
+    const blocks = taken.map(({ attachment }) => formatAttachmentBlock(attachment as Parameters<typeof formatAttachmentBlock>[0]));
+    expect(blocks).toHaveLength(3);
+    for (const block of blocks) {
+      expect(block).not.toContain(token);
+      expect(block).toContain('[redacted]');
+    }
+  });
+
+  it('keeps every line of a text redaction lengthens while it stays within its kind\'s bounds', () => {
+    const manager = new TerminalAttachmentManager(() => {});
+    manager.add(input('first line\ntoken=x\nlast', { omittedLines: 3 }));
+    const commit = `commit ${'c'.repeat(40)}\nAuthor: e2e <e2e@example.com>\n\n    one\n\n+const token = "x";`;
+    manager.add({ ...COMMIT, author: 'e2e', text: commit });
+    const [terminal, taken] = manager.take(manager.displayInfo().map((info) => info.id)).map(({ attachment }) => attachment);
+    expect(textOf(terminal!)).toBe('first line\ntoken=[redacted]\nlast');
+    expect(terminal).toMatchObject({ omittedLines: 3 });
+    expect(textOf(taken!)).toBe(commit.replace('"x"', '"[redacted]"'));
+    expect(taken).toMatchObject({ author: 'e2e', omittedLines: 0 });
+  });
+
+  it('drops whole lines from the end a kind drops once redaction lengthens its text past the kind\'s character bound, and counts them', () => {
+    const filler = 'x'.repeat(MAX_TERMINAL_ATTACHMENT_CHARS - 'token=y\nlast'.length - 1);
+    const manager = new TerminalAttachmentManager(() => {});
+    manager.add(input(`${filler}\ntoken=y\nlast`, { omittedLines: 3 }));
+    const ciFiller = 'x'.repeat(MAX_CI_ATTACHMENT_CHARS - 'token=y\nlast'.length - 1);
+    manager.add({ kind: 'ci', provider: 'github', serverName: 'github.com', pipelineNumber: 0, state: 'failed', text: `${ciFiller}\ntoken=y\nlast`, omittedLines: 0 });
+    const [terminal, ci] = manager.take(manager.displayInfo().map((info) => info.id)).map(({ attachment }) => attachment);
+    expect(textOf(terminal!)).toBe('token=[redacted]\nlast');
+    expect(terminal).toMatchObject({ omittedLines: 4 });
+    expect(textOf(ci!)).toBe('token=[redacted]\nlast');
+    expect(ci).toMatchObject({ omittedLines: 1 });
+
+    const commitFiller = 'x'.repeat(MAX_COMMIT_ATTACHMENT_CHARS - 'token=y\nthe last line'.length - 1);
+    const commits = new TerminalAttachmentManager(() => {});
+    commits.add({ ...COMMIT, text: `token=y\n${commitFiller}\nthe last line` });
+    const [commit] = commits.take(commits.displayInfo().map((info) => info.id)).map(({ attachment }) => attachment);
+    expect(textOf(commit!)).toBe(`token=[redacted]\n${commitFiller}`);
+    expect(commit).toMatchObject({ omittedLines: 1 });
   });
 
   it('keeps the newest attachments when more are added than a composer holds', () => {
@@ -363,6 +415,25 @@ describe('PanelManager.addTerminalAttachment', () => {
         level: 'warn',
         message: 'Not added to the chat: with this commit its attachments would pass 128,000 characters. Send or remove an attachment first.',
         text: { message: 'Not added to the chat: with this commit its attachments would pass {0} characters. Send or remove an attachment first.', args: [{ number: 128_000 }] },
+        actions: [],
+      },
+    ]);
+  });
+
+  it('counts CI against the same budget, and names the CI when it is the one refused', async () => {
+    h = createHarness([folderEntry(path.join(path.resolve(os.tmpdir(), 'attach-ci-budget'), 'alpha'))]);
+    const panelId = await h.manager.show();
+    const pending = h.instance(panelId).terminalAttachments;
+    const ci: CiAttachmentInput = { kind: 'ci', provider: 'gitlab', serverName: 'gitlab.com', pipelineNumber: 42, job: 'unit', state: 'failed', text: 'FAIL', omittedLines: 0 };
+    expect(h.manager.addTerminalAttachment(panelId, input('a'.repeat(MAX_PENDING_TERMINAL_ATTACHMENT_CHARS - ci.text.length)))).toBe(true);
+    expect(h.manager.addTerminalAttachment(panelId, ci)).toBe(true);
+    expect(pending.displayInfo().map((info) => info.kind)).toEqual(['terminal', 'ci']);
+    expect(h.manager.addTerminalAttachment(panelId, { ...ci, text: 'FAILx' })).toBe(false);
+    expect(h.platform.notifications.calls).toEqual([
+      {
+        level: 'warn',
+        message: 'Not added to the chat: with this CI its attachments would pass 128,000 characters. Send or remove an attachment first.',
+        text: { message: 'Not added to the chat: with this CI its attachments would pass {0} characters. Send or remove an attachment first.', args: [{ number: 128_000 }] },
         actions: [],
       },
     ]);

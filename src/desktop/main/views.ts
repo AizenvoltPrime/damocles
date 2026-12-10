@@ -14,7 +14,7 @@ import { PAGE_STATE_TYPES } from '../core-protocol';
 import { HOST_ID } from '../daemon/control-messages';
 import { isArtifactId } from '../../shared/types/artifacts';
 import { isDesignId } from '../../shared/design-paths';
-import { PANEL_CHANNELS, PANEL_HOST_ACTIONS, type PanelArtifactExport, type PanelArtifactImport, type PanelConnection, type PanelDesignExport, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from '../preload/panel-channels';
+import { PANEL_CHANNELS, PANEL_HOST_ACTIONS, type PanelArtifactExport, type PanelArtifactImport, type PanelConnection, type PanelDesignExport, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelStar, type PanelTheme } from '../preload/panel-channels';
 import { MAX_COPY_IN_PATH_LENGTH } from '../preload/shell-channels';
 import { onWindowActivated, onWindowDeactivated } from './activation-focus';
 import { GestureGrant, isActivationKey, isPrimaryClick } from './clipboard-gestures';
@@ -235,6 +235,10 @@ interface PanelViewsDeps {
   readonly onArtifactExport: (panel: DesktopPanel, artifactId: string) => void;
   // a design chat header's Export design…
   readonly onDesignExport: (panel: DesktopPanel, designId: string) => void;
+  // a chat's star for its page's init; null: the chat cannot be starred
+  readonly star: (panel: DesktopPanel) => PanelStar | null;
+  // a chat header's star button
+  readonly onToggleStar: (panel: DesktopPanel) => void;
   // a core message on its way to a remote chat's page: the text the page gets, which main may have built again from its own
   // record (a theme card), or undefined when main took it (a held message core refused) or delivers none
   readonly takeCoreMessage: (panel: DesktopPanel, type: string, json: string) => string | undefined;
@@ -312,6 +316,8 @@ export class DesktopPanel implements PanelHost {
   // browser pages only: the chat that owns the page, and what its editor tab shows about it
   readonly chat: DesktopPanel | undefined;
   readonly page: ObservedPage | undefined;
+  // a browser page a restore reopened: the saved id core says it reopened it for (PanelOptions.restoreId)
+  readonly restoreId: string | undefined;
   iconDataUrl: string | undefined;
   private iconRequest = 0;
   private state: unknown;
@@ -342,6 +348,7 @@ export class DesktopPanel implements PanelHost {
     this.state = request.restore?.state ?? null;
     this.chat = chat;
     this.page = this.kind === 'browser' ? { url: '', loading: false, canGoBack: false, canGoForward: false, picking: false } : undefined;
+    this.restoreId = this.kind === 'browser' ? request.options.restoreId : undefined;
     this.pageUrl = panelPageUrl(this.panelId);
     if (this.kind === 'chat') this.workerSrc = CHAT_WORKER_SRC;
     this.view = new WebContentsView({
@@ -364,7 +371,8 @@ export class DesktopPanel implements PanelHost {
       const host = this.authority === 'local' ? undefined : deps.hostLabel(this.authority);
       const connection = this.kind === 'chat' && this.authority !== 'local' ? deps.connection(this) : undefined;
       const hostNames = this.kind === 'chat' ? deps.hostNames() : undefined;
-      const init: PanelInit = { state: this.state, theme: this.theme(), ...(host ? { host } : {}), ...(this.offline ? { offline: this.offline } : {}), ...(connection ? { connection } : {}), ...(hostNames ? { hostNames } : {}) };
+      const star = this.kind === 'chat' ? deps.star(this) : undefined;
+      const init: PanelInit = { state: this.state, theme: this.theme(), ...(host ? { host } : {}), ...(this.offline ? { offline: this.offline } : {}), ...(connection ? { connection } : {}), ...(hostNames ? { hostNames } : {}), ...(star !== undefined ? { star } : {}) };
       event.returnValue = init;
     }, (event) => { event.returnValue = null; });
     this.onIpc(PANEL_CHANNELS.post, (_event, payload) => {
@@ -435,6 +443,13 @@ export class DesktopPanel implements PanelHost {
         return;
       }
       deps.onDesignExport(this, request.designId);
+    });
+    this.onIpc(PANEL_CHANNELS.toggleStar, (_event, payload) => {
+      if (this.kind !== 'chat' || payload !== undefined) {
+        deps.log(`[views] panel ${this.panelId}: dropped a malformed star toggle`);
+        return;
+      }
+      deps.onToggleStar(this);
     });
     this.onIpc(PANEL_CHANNELS.themeApplied, (_event, payload) => {
       if (!Number.isSafeInteger(payload) || (payload as number) < 0) {
@@ -664,6 +679,11 @@ export class DesktopPanel implements PanelHost {
   // a saved host was added, renamed, recolored or forgotten
   sendHostNames(hostNames: PanelHostNames): void {
     if (!this.webContents.isDestroyed() && !this.webContents.isCrashed()) this.webContents.send(PANEL_CHANNELS.hostNames, hostNames);
+  }
+
+  // the chat's star or its session changed
+  sendStar(star: PanelStar | null): void {
+    if (!this.webContents.isDestroyed() && !this.webContents.isCrashed()) this.webContents.send(PANEL_CHANNELS.star, star);
   }
 
   // the chat's host changed phase, or its held messages changed

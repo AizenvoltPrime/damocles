@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { shellPage } from '../desktop/support/shell';
+import { hideSidebar } from './support/banners';
 import { hostMessages, recordHostMessages } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
@@ -62,6 +63,7 @@ test('a remote chat\'s /usage shows this computer\'s subscription usage, also wh
     let seen = await expectLocalUsage(tab, 0, typeUsage);
 
     // the host away: the read never needed it
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     seen = await expectLocalUsage(tab, seen, headerUsage);

@@ -3,13 +3,14 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { forgeEnv, inAccounts, launchReady, startStubOnTestCa, tokenSignIn } from './support/forge';
 import { CI_UI_FIXTURES, LOG_TICK_MS, type ForgeStub } from './support/forge-stub';
-import { expect, test } from './support/fixtures';
+import { activeChat, expect, test } from './support/fixtures';
 import type { LaunchOptions, DesktopApp } from './support/app';
 import type { HermeticHome } from './support/hermetic';
 import { git, initRepo } from './support/git';
 import { menuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
 import { cssToken, glyphButtons, menuItemHeight, useCompactTheme } from './support/themes';
-import { openScmProject, scmSection, setSection } from './support/scm';
+import { openScmProject, scmSection } from './support/scm';
+import { openTool } from './support/dock';
 import { setReducedMotion } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { onMainWindow } from './support/shell';
@@ -20,7 +21,8 @@ import { openedExternally, recordOpenExternal } from './support/updates';
 
 const GITLAB = 'gitlab.com';
 const TOKEN = 'glpat-stubAlexiosSApi000000008';
-const RUNNING = 'Pipeline #4312 running, 3 of 5 jobs done';
+// the chip's name keeps the repository on its server
+const RUNNING = 'Pipeline #4312 running, 3 of 5 jobs done, alexios-s/damocles';
 
 interface CiRun {
   readonly app: ElectronApplication;
@@ -111,17 +113,18 @@ for (const width of [768, 1280]) {
     await shell.getByRole('button', { name: 'Cancel job', exact: true }).click();
     await expect(shell.getByRole('button', { name: 'Retry job', exact: true })).toBeVisible();
 
-    // the commit's CI status links the pipeline, which opens on its server as a user click
+    // the commit's details card links the pipeline, which opens on its server as a user click
     const sha = (await git(home, run.dir, 'rev-parse', 'HEAD')).trim();
     stub.gitlab.ci.sha = sha;
     stub.gitlab.ci.pipelineState = 'success';
-    await setSection(shell, 'graph-section', true);
+    await openTool(shell, 'graph');
     const graph = shell.getByTestId('graph-section');
     await graph.getByTestId('graph-row').first().click();
-    const link = graph.getByRole('link', { name: 'Pipeline #4312 passed', exact: true });
+    const card = overlay.getByTestId('commit-flyout');
+    const link = card.getByRole('link', { name: 'Pipeline #4312 passed', exact: true });
     await expect(link).toBeVisible({ timeout: 30_000 });
     await link.click();
-    await expect(shell.getByText(`Opened Pipeline #4312 on ${GITLAB} in your browser.`, { exact: true })).toBeVisible();
+    await expect(card.getByText(`Opened Pipeline #4312 on ${GITLAB} in your browser.`, { exact: true })).toBeVisible();
     await expect.poll(() => openedExternally(app)).toEqual([expect.stringContaining(`/pipelines/${CI_UI_FIXTURES.pipeline.id}`)]);
   });
 }
@@ -234,4 +237,47 @@ test('in a compact theme the job log\'s fold button keeps its size inside its ro
   expect(await menuItemHeight(overlay)).toBeGreaterThanOrEqual(1.5 - 0.01);
   await menuItem(overlay, 'fold').click();
   await expect(shell.getByRole('button', { name: 'Unfold Executing "step_script" stage of the job script', exact: true })).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('the job list copies the pipeline\'s link and adds it to the chat; a job log tab\'s menu copies its log and adds the job to the chat', async ({ clipboard: board, home, launch }) => {
+  test.setTimeout(240_000);
+  const run = await launchCi(launch, home, 1280);
+  const { app, shell } = run;
+  const clipboard = (): Promise<string> => board.readText(app);
+
+  // Copy link: main writes the page's address, on the server's web origin, and the list says so
+  let overlay = await openJobList(run);
+  await overlay.getByRole('button', { name: 'Copy link', exact: true }).click();
+  await expect(overlay.getByTestId('forge-pipeline-status')).toHaveText('Copied the link to Pipeline #4312.');
+  await expect.poll(clipboard).toContain(`/pipelines/${CI_UI_FIXTURES.pipeline.id}`);
+  expect(await clipboard()).toMatch(/^https:\/\//);
+
+  // Add to Chat: the list closes and the chat's composer holds the pipeline with its jobs' states
+  await overlay.getByRole('button', { name: 'Add to Chat', exact: true }).click();
+  await expect(pipelineDialog(overlay)).toBeHidden();
+  const tab = await activeChat(app);
+  const chips = tab.getByTestId('composer').getByTestId('ci-attachment-chip');
+  await expect(chips).toHaveCount(1, { timeout: 30_000 });
+  await expect(chips.first().getByTestId('ci-attachment-name')).toHaveText('Pipeline #4312');
+  // the list's close leaves keyboard focus in the composer the add focused, never back on the shell
+  await expect(tab.getByRole('textbox', { name: 'Message Damocles' })).toBeFocused();
+  await expect.poll(() => tab.evaluate(() => document.hasFocus())).toBe(true);
+
+  // the job log tab's menu: Copy log puts its plain text on the clipboard, Add to Chat adds the job
+  await overlayHidden(app);
+  await openUnitLog(run);
+  await expect(jobLog(shell)).toContainText('npm ci');
+  overlay = await readyOverlay(app);
+  const unitTab = shell.getByTestId('editor-tab').filter({ hasText: 'unit' });
+  await unitTab.click({ button: 'right' });
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await expect(menuItem(overlay, 'copyLog')).toHaveText('Copy log');
+  await menuItem(overlay, 'copyLog').click();
+  await expect.poll(clipboard).toContain('npm ci');
+  expect(await clipboard()).not.toContain('\u001b[');
+  await unitTab.click({ button: 'right' });
+  await expect(menuItem(overlay, 'addLogToChat')).toBeEnabled();
+  await menuItem(overlay, 'addLogToChat').click();
+  await expect(chips).toHaveCount(2, { timeout: 30_000 });
+  await expect(tab.getByTestId('composer').locator('[data-testid="ci-attachment-chip"]').filter({ hasText: 'unit' })).toHaveCount(1);
 });

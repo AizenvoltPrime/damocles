@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { isHostEnvEntry, MAX_HOST_ENV_ENTRIES, parseHostMessage, type HostMessage, type HostRequest, type TerminalView } from '../../pty-host/protocol';
 import {
@@ -86,6 +86,8 @@ export type PersistedPane =
       readonly name: string | null;
       readonly customIcon: TerminalCustomIcon | null;
       readonly color: TerminalColor | null;
+      // an editor pane's tab order key (EditorPane), a UUID
+      readonly key?: string;
     }
   | { readonly kind: 'remote'; readonly id: string };
 
@@ -197,6 +199,8 @@ export interface TerminalServiceDeps {
   readonly gitCredentials: (projectKey: string | null, inheritedConfigParams: string | undefined) => Promise<TerminalGitCredentials | undefined>;
   // a remote project's OS, which its shells' paths and exit codes follow
   readonly osOf: (projectKey: string) => NodeJS.Platform;
+  // folder is this root's own folder in one of its spellings (RootSpellings), synchronously and with no file system call on folder
+  readonly isProjectFolder: (projectKey: string, folder: string) => boolean;
   // the terminals on remote hosts, kept in remote-state.json; called on every change of the list
   readonly persistRemote: (terminals: readonly RemoteTerminalRecord[]) => void;
   // a Kill of a remote terminal while this app is away from its host: remote-state.json drops its record and keeps its id,
@@ -306,6 +310,9 @@ interface ShellSession {
 
 interface Terminal {
   readonly id: string;
+  // a local terminal's editor tab order key, saved with its editor pane, since its id is drawn again at each launch; a
+  // remote one's is its id
+  tabKey?: string;
   // the backend whose pty host runs its process, looked up at each spawn since a remote host's workspace is a new one after
   // each reconnect; undefined until its first spawn is posted
   backend: TerminalBackend | undefined;
@@ -493,6 +500,8 @@ export class TerminalService {
   private disposed = false;
   // The window layout's terminals as the window opened; a terminal started before restore() runs rewrites the saved list.
   private toRestore: PersistedTerminals | undefined;
+  // restore() ran for the window: an editor tab order key no editor terminal holds is gone for good
+  private restoredLayout = false;
   private nextId = 1;
   // the scrollback of every live terminal's screen in its pty host
   private scrollback: number;
@@ -630,7 +639,25 @@ export class TerminalService {
       this.shell?.focus(id);
     },
     close: (tabIds) => this.requestKill(tabIds.flatMap((tabId) => this.editorTerminalOf(tabId) ?? [])),
+    reorder: (tabIds) => {
+      const ids = tabIds.flatMap((tabId) => this.editorTerminalOf(tabId) ?? []);
+      if (ids.length !== this.editor.length || new Set(ids).size !== ids.length) {
+        this.deps.log('[terminal] not reordering the editor terminals: the order does not name each of them once');
+        return;
+      }
+      this.editor = ids;
+      this.moved();
+    },
+    orderKey: (tabId) => {
+      const id = this.editorTerminalOf(tabId);
+      return id === undefined ? undefined : this.orderKeyOf(this.find(id)!);
+    },
+    orderKeyGone: (key) => key.startsWith(TERMINAL_TAB_PREFIX) && this.restoredLayout && !this.editor.some((id) => this.orderKeyOf(this.find(id)!) === key),
   };
+
+  private orderKeyOf(terminal: Terminal): string {
+    return `${TERMINAL_TAB_PREFIX}${terminal.tabKey ?? terminal.id}`;
+  }
 
   private editorTerminalOf(tabId: string): string | undefined {
     const id = tabId.startsWith(TERMINAL_TAB_PREFIX) ? tabId.slice(TERMINAL_TAB_PREFIX.length) : undefined;
@@ -659,7 +686,9 @@ export class TerminalService {
   /** The window's shell page, or undefined once the window closed. */
   attach(shell: TerminalShell | undefined): void {
     this.shell = shell;
-    if (shell) this.toRestore = this.deps.persisted();
+    if (!shell) return;
+    this.toRestore = this.deps.persisted();
+    this.restoredLayout = false;
   }
 
   /**
@@ -726,6 +755,7 @@ export class TerminalService {
       ...(task ? { task } : {}),
       // a daemon's terminal ids are unique across its clients, so a remote terminal draws one no other client holds
       id: isRemoteKey(projectKey) ? `term-${randomInt(1e14, 2 ** 48)}` : `term-${this.nextId++}`,
+      ...(isRemoteKey(projectKey) ? {} : { tabKey: randomUUID() }),
       backend: undefined,
       profile,
       projectKey,
@@ -759,6 +789,7 @@ export class TerminalService {
   restore(remote: readonly RemoteTerminalRecord[]): void {
     const saved = this.toRestore;
     this.toRestore = undefined;
+    this.restoredLayout = true;
     if (!saved) return;
     const startedGroups = this.groups;
     this.groups = [];
@@ -814,6 +845,7 @@ export class TerminalService {
     terminal.name = pane.name;
     terminal.customIcon = pane.customIcon;
     terminal.color = pane.color;
+    if (pane.key !== undefined) terminal.tabKey = pane.key;
     return created.id;
   }
 
@@ -1664,6 +1696,7 @@ export class TerminalService {
     this.activeId = null;
     this.focused = null;
     this.shell = undefined;
+    this.restoredLayout = false;
     this.editorChanged();
     this.deps.onDidChange();
   }
@@ -1943,7 +1976,11 @@ export class TerminalService {
   private description(terminal: Terminal): string | null {
     const { shell } = terminal;
     if (!shell.integrated || shell.cwd === null) return null;
-    return cwdFolderName(shell.cwd, terminal.startCwd, this.pathStyle(terminal));
+    const folder = cwdFolderName(shell.cwd, terminal.startCwd, this.pathStyle(terminal));
+    if (folder === null || terminal.projectKey === null) return folder;
+    // the start folder under another spelling, only while it is the project's own folder: a task starts where it asks
+    const { isProjectFolder } = this.deps;
+    return isProjectFolder(terminal.projectKey, terminal.startCwd) && isProjectFolder(terminal.projectKey, shell.cwd) ? null : folder;
   }
 
   // The batch without its 633 sequences, the trusted ones applied in order; stripped characters are acknowledged here,
@@ -2177,7 +2214,11 @@ export class TerminalService {
         listWidthRem: this.listWidthRem,
         groups: groups.map((group) => persistedGroup(group, kept, (id) => pane(this.find(id)!))),
         active: active < 0 ? null : active,
-        editor: this.editor.filter(kept).map((id) => pane(this.find(id)!)),
+        editor: this.editor.filter(kept).map((id) => {
+          const terminal = this.find(id)!;
+          const saved = pane(terminal);
+          return saved.kind === 'local' && terminal.tabKey !== undefined ? { ...saved, key: terminal.tabKey } : saved;
+        }),
       });
     }
     this.publish();

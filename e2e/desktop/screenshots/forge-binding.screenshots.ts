@@ -76,14 +76,14 @@ test('account chip, Choose account dialog and default accounts in Dark and Light
     stub.indigital.projectAccess.get('platform/api')!.set('astef-admin', 20);
     const damocles = await project(home, 'damocles', { origin: 'https://git.indigital.gr/platform/api.git', upstream: `https://${GITLAB}/alexios-s/damocles.git` });
     let shell = await openScmProject(app, damocles);
-    const chip = scmSection(shell).getByTestId('forge-account-chip');
+    const chip = scmSection(shell).getByTestId('scm-branch-row').getByTestId('forge-account-chip');
     await expect(chip).toHaveAttribute('data-state', 'auto', { timeout: 30_000 });
     let overlay = await readyOverlay(app);
     await clickAccountChip(chip);
     await overlay.getByRole('menuitem', { name: new RegExp(`^${GITLAB.replace('.', '\\.')}`) }).click();
     await overlay.getByRole('menu', { name: GITLAB, exact: true }).getByRole('menuitemradio', { name: /^alexios-s/ }).click();
     await expect(overlayMenu(overlay)).toHaveCount(0);
-    await expect(chip).toHaveAccessibleName(`Accounts: astefanopoulos on ${indigital}, chosen automatically; alexios-s on ${GITLAB}, chosen by you`);
+    await expect(chip).toHaveAccessibleName(`Accounts: astefanopoulos on ${indigital}, chosen automatically, platform/api; alexios-s on ${GITLAB}, chosen by you, alexios-s/damocles`);
     await everyWidth(app, testInfo, 's2-default', async () => {}, shell);
 
     // the chip's menu with the self-managed server's submenu open

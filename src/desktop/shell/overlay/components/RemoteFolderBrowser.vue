@@ -262,7 +262,7 @@ onMounted(async () => {
       :aria-label="fileMode ? t('remote.pick.list') : t('remote.folders.list')"
       :aria-busy="loading ? 'true' : undefined"
       :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
-      class="group/list mx-4.5 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto rounded-10 border border-(--d-border) p-1 focus-visible:border-(--d-accent-fill) focus-visible:outline-none"
+      class="group/list mx-4.5 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto rounded-10 border border-(--d-border) p-1 focus-visible:border-(--d-accent-fill) focus-visible:outline-hidden"
       @keydown="onListKeydown"
     >
       <p

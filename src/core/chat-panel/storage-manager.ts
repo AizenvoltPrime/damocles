@@ -271,10 +271,14 @@ export class StorageManager {
     return (await this.ensureSessionsLoaded()).find((s) => s.id === sessionId);
   }
 
-  /** `sessionsOf` once the index parsed every file of the list: for a decision a missing row would make wrong, so it rejects when a file yielded no row. */
+  /**
+   * `sessionsOf` once the index parsed every file of the list: for a decision a missing row would make wrong, so it rejects
+   * when a file yielded no row, and for a key that is not an open folder, whose chats are unknown rather than none.
+   */
   async completeSessionsOf(folderKey: string): Promise<StoredSession[]> {
     const { sessions, complete } = await this.completeSessions();
     if (!complete) throw new Error("the session list is incomplete: a session file could not be parsed");
+    if (!this.openFolder(folderKey)) throw new Error("the session list is unknown: the folder is not open");
     return sessions.filter((s) => s.workspaceFolder?.key === folderKey);
   }
 

@@ -4,7 +4,8 @@ import type { ElectronApplication } from '@playwright/test';
 import { createTestPki } from '../desktop/support/certs';
 import { codeEditor, editorShows, openInEditor } from '../desktop/support/editor';
 import { startForgeStub, type ForgeStub } from '../desktop/support/forge-stub';
-import { commitMessage, setSection } from '../desktop/support/scm';
+import { commitMessage } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
 import { recordedToasts, recordToasts, shellPage } from '../desktop/support/shell';
 import { clickMenu } from '../desktop/support/ui';
@@ -71,7 +72,7 @@ test('a remote project\'s file and commit open on the server at the target\'s HE
   await openRemoteFolder(app, hostId, APP);
   const projectKey = await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
 
   // Open File on Server at the caret's line 2 of the published HEAD

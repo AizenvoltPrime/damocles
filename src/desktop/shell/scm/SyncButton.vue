@@ -124,10 +124,12 @@ watch(spinning, (on, was) => {
         />
       </Transition>
     </span>
+    <!-- Publish's word folds below 18rem of branch row or 16rem of sidebar, leaving its icon; its name keeps the word. -->
     <span
       v-if="mode !== 'none'"
       aria-hidden="true"
       class="inline-grid"
+      :class="mode === 'publish' ? '@max-[18rem]/branchrow:hidden @max-[16rem]/sb:hidden' : ''"
     >
       <Transition
         name="t-morph"

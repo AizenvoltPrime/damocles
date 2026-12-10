@@ -128,7 +128,7 @@ function onOpenChange(open: boolean): void {
         data-overlay-layer
         data-trusted
         data-testid="extension-ui-dialog"
-        class="d-dialog fixed left-1/2 top-1/2 flex max-h-[calc(100dvh-1rem)] w-[calc(100%-2rem)] max-w-md -translate-1/2 flex-col overflow-hidden rounded-2xl border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) outline-none"
+        class="d-dialog fixed left-1/2 top-1/2 flex max-h-[calc(100dvh-1rem)] w-[calc(100%-2rem)] max-w-md -translate-1/2 flex-col overflow-hidden rounded-2xl border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
         :style="{ zIndex }"
         :aria-describedby="undefined"
         @pointer-down-outside="(e: Event) => e.preventDefault()"
@@ -138,7 +138,7 @@ function onOpenChange(open: boolean): void {
           ref="dialogRef"
           :key="shown.requestId"
           tabindex="-1"
-          class="relative min-h-0 overflow-y-auto p-4 outline-none"
+          class="relative min-h-0 overflow-y-auto p-4 focus-visible:outline-hidden"
           data-testid="extension-ui-body"
         >
           <!-- `agentName` is untrusted (model- or user-authored) and is sanitized extension-side at capture;

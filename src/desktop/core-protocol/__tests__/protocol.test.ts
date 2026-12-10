@@ -1104,6 +1104,10 @@ describe('CI messages', () => {
     expect(changed({ id: 'log:t1', log: { status: 'githubRunning', job: { ...job, steps: [{ number: 1, name: 'Set up job', state: 'passed' }] }, serverName: 'github.com' } })).not.toBe(INVALID);
     expect(changed({ id: 'status:r1', status: { status: 'none' } })).not.toBe(INVALID);
     expect(changed({ id: 'log:t1', log: { ...log, text: 'x'.repeat(16 * 1024 * 1024 + 1) } })).toBe(INVALID);
+    const failed = { status: 'error', message: { message: '{0} could not answer.', args: ['gitlab.com'] } };
+    expect(changed({ id: 'log:t1', log: { ...failed, failure: 'gone' } })).toEqual({ id: 'log:t1', log: { ...failed, failure: 'gone' } });
+    expect(changed({ id: 'log:t1', log: failed })).toEqual({ id: 'log:t1', log: failed });
+    expect(changed({ id: 'log:t1', log: { ...failed, failure: 'later' } })).toBe(INVALID);
   });
 });
 

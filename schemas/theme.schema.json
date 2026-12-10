@@ -418,6 +418,34 @@
                 "--d-ansi-15": {
                   "type": "string",
                   "maxLength": 128
+                },
+                "--d-hue-blue": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-green": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-amber": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-red": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-indigo": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-purple": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-gray": {
+                  "type": "string",
+                  "maxLength": 128
                 }
               }
             },
@@ -1228,6 +1256,34 @@
                   "maxLength": 128
                 },
                 "--d-ansi-15": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-blue": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-green": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-amber": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-red": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-indigo": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-purple": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "--d-hue-gray": {
                   "type": "string",
                   "maxLength": 128
                 }
@@ -2308,6 +2364,168 @@
                   "maximum": 100000
                 }
               }
+            }
+          }
+        },
+        "dock": {
+          "type": "object",
+          "required": [
+            "order",
+            "open",
+            "folded",
+            "splits",
+            "hidden",
+            "height"
+          ],
+          "properties": {
+            "order": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "files"
+                  },
+                  {
+                    "type": "string",
+                    "const": "scm"
+                  },
+                  {
+                    "type": "string",
+                    "const": "graph"
+                  },
+                  {
+                    "type": "string",
+                    "const": "repos"
+                  },
+                  {
+                    "type": "string",
+                    "const": "search"
+                  },
+                  {
+                    "type": "string",
+                    "const": "ports"
+                  }
+                ]
+              },
+              "minItems": 6,
+              "maxItems": 6,
+              "uniqueItems": true
+            },
+            "open": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "files"
+                },
+                {
+                  "type": "string",
+                  "const": "scm"
+                },
+                {
+                  "type": "string",
+                  "const": "graph"
+                },
+                {
+                  "type": "string",
+                  "const": "repos"
+                },
+                {
+                  "type": "string",
+                  "const": "search"
+                },
+                {
+                  "type": "string",
+                  "const": "ports"
+                }
+              ]
+            },
+            "folded": {
+              "type": "boolean"
+            },
+            "splits": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "tool",
+                  "size"
+                ],
+                "properties": {
+                  "tool": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "files"
+                      },
+                      {
+                        "type": "string",
+                        "const": "scm"
+                      },
+                      {
+                        "type": "string",
+                        "const": "graph"
+                      },
+                      {
+                        "type": "string",
+                        "const": "repos"
+                      },
+                      {
+                        "type": "string",
+                        "const": "search"
+                      },
+                      {
+                        "type": "string",
+                        "const": "ports"
+                      }
+                    ]
+                  },
+                  "size": {
+                    "type": "number",
+                    "minimum": 64,
+                    "maximum": 384
+                  }
+                }
+              },
+              "maxItems": 5
+            },
+            "hidden": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "files"
+                  },
+                  {
+                    "type": "string",
+                    "const": "scm"
+                  },
+                  {
+                    "type": "string",
+                    "const": "graph"
+                  },
+                  {
+                    "type": "string",
+                    "const": "repos"
+                  },
+                  {
+                    "type": "string",
+                    "const": "search"
+                  },
+                  {
+                    "type": "string",
+                    "const": "ports"
+                  }
+                ]
+              },
+              "maxItems": 5,
+              "uniqueItems": true
+            },
+            "height": {
+              "type": "number",
+              "minimum": 64,
+              "maximum": 100000
             }
           }
         }

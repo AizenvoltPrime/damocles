@@ -11,7 +11,7 @@ import type { DamoclesShellApi, FileRef, SearchCommandMessage, SearchViewState, 
 import { MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX_SEARCH_PATTERN_LENGTH, folderGlob } from '../../../shared/text-search';
 import { EDITOR_STORE } from '../editor/editor-store';
 import { tidyMenu } from '../../preload/overlay-channels';
-import SidebarSection from '../components/SidebarSection.vue';
+import ToolPane from '../components/ToolPane.vue';
 import { TOOLBAR_BUTTON } from '../components/sidebar-section';
 import SearchField from './SearchField.vue';
 import SearchOption from './SearchOption.vue';
@@ -29,9 +29,8 @@ const props = defineProps<{
   settings: ShellSearchSettings;
   shortcuts: ShellState['shortcuts'];
   collapsed: boolean;
-  bodySize?: number | undefined;
 }>();
-const emit = defineEmits<{ toggle: []; expand: []; viewState: [state: SearchViewState]; revealInFiles: [file: FileRef] }>();
+const emit = defineEmits<{ expand: []; viewState: [state: SearchViewState]; revealInFiles: [file: FileRef] }>();
 const { t, locale } = useI18n();
 const editor = inject(EDITOR_STORE)!;
 const store = createSearchStore(props.api, editor, () => props.settings);
@@ -598,12 +597,10 @@ const inserted = (row: ResultRow): string | undefined => {
 </script>
 
 <template>
-  <SidebarSection
-    section="search"
+  <ToolPane
+    tool="search"
     :collapsed="collapsed"
-    :body-size="bodySize"
     data-testid="search-section"
-    @toggle="emit('toggle')"
   >
     <template #actions>
       <!-- VS Code's title bar: Refresh (Cancel Search while running), Clear, Open New Search Editor, View as Tree/List, Collapse/Expand All. -->
@@ -919,7 +916,7 @@ const inserted = (row: ResultRow): string | undefined => {
         >{{ emptyMessage.text }} - <button
           type="button"
           data-testid="search-message-link"
-          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           @click="emptyMessage.link === 'searchAgain' ? store.run(true) : emptyMessage.link === 'searchAgainInAll' ? searchAgainInAll() : api.openSettings('files')"
         >{{ t(`search.link.${emptyMessage.link}`) }}</button></span>
         <span
@@ -929,19 +926,19 @@ const inserted = (row: ResultRow): string | undefined => {
         >{{ summary }}<template v-if="hasResults && store.activeQuery.value && !store.activeQuery.value.useExcludeSettingsAndIgnoreFiles">{{ ` - ${t('search.excludesDisabled')} (` }}<button
           type="button"
           data-testid="search-enable-excludes"
-          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           :title="t('search.useExclude')"
           @click="enableExcludes"
         >{{ t('search.link.enable') }}</button>)</template><template v-if="hasResults && store.activeQuery.value?.onlyOpenEditors">{{ ` - ${t('search.searchingOpenFiles')} (` }}<button
           type="button"
           data-testid="search-disable-open-editors"
-          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           :title="t('search.searchWorkspace')"
           @click="disableOpenEditors"
         >{{ t('search.link.disable') }}</button>)</template><template v-if="hasResults"> - <button
           type="button"
           data-testid="search-open-in-editor"
-          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="cursor-pointer text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           :title="withShortcut(t('search.openInEditorTooltip'), isMac ? '⌘Enter' : 'Alt+Enter')"
           @click="store.openInEditor()"
         >{{ t('search.openInEditor') }}</button></template></span>
@@ -1029,7 +1026,7 @@ const inserted = (row: ResultRow): string | undefined => {
       :aria-label="treeLabel"
       :aria-describedby="helpId"
       :aria-busy="searching || undefined"
-      class="@container/results min-h-0 flex-1 overflow-x-hidden pb-2 outline-none"
+      class="@container/results min-h-0 flex-1 overflow-x-hidden pb-2 focus-visible:outline-hidden"
       @keydown="onKeydown"
     >
       <div v-bind="wrapperProps">
@@ -1067,5 +1064,5 @@ const inserted = (row: ResultRow): string | undefined => {
     >
       {{ t('search.keyboardHelp') }}
     </p>
-  </SidebarSection>
+  </ToolPane>
 </template>

@@ -73,7 +73,7 @@ function hasDotSegment(location: SpellingLocation, target: string): boolean {
 }
 
 /**
- * Each local root's spellings, computed once per root by retain. holding and contains are synchronous and make no file system
+ * Each local root's spellings, computed once per root by retain. holding, contains and names are synchronous and make no file system
  * call; match may also take a root's realpath again, never a call on the target.
  */
 export class RootSpellings {
@@ -119,10 +119,14 @@ export class RootSpellings {
 
   /** Whether one of roots, in any spelling, is target or holds it; holding excludes the root itself. */
   contains(location: SpellingLocation, roots: readonly Project[], target: string): boolean {
-    if (this.holding(location, roots, target)) return true;
+    return this.holding(location, roots, target) !== undefined || roots.some((root) => this.names(location, root, target));
+  }
+
+  /** Whether target is root's folder itself in one of its spellings, as written; never a folder below it. */
+  names(location: SpellingLocation, root: Project, target: string): boolean {
     if (!isAbsoluteOn(location, target) || hasDotSegment(location, target)) return false;
     const key = folderKeyOn(location.os, target);
-    return roots.some((root) => this.spellingsOf(location, root).some((spelling) => folderKeyOn(location.os, spelling.path) === key));
+    return this.spellingsOf(location, root).some((spelling) => folderKeyOn(location.os, spelling.path) === key);
   }
 
   /**

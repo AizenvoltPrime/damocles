@@ -114,6 +114,7 @@ describe('the sheet in a live artifact view', () => {
           active = null;
         },
         browserTabsChanged: () => undefined,
+        rekeyChat: () => undefined,
       },
       window: window as unknown as ArtifactTabsDeps['window'],
       onRestack: vi.fn(),

@@ -12,7 +12,7 @@ import { rootKey } from '../../preload/folder-root';
 import type { BackupRecord } from '../documents/backups';
 import type { Confined, LinkRule, Project } from '../../local-services/confine';
 import { DocumentService, type TextDocument } from '../documents/document-service';
-import { EditorPane, revealPathOf, selectionText, settingLine, withoutHosts, type BrowserTabSource, type PersistedEditor, type TerminalTabSource } from '../editor-pane';
+import { arrangedIds, EditorPane, MAX_TAB_ORDER_KEYS, movedOrder, revealPathOf, savedTabKey, selectionText, settingLine, withoutHosts, type BrowserTabSource, type EditorPaneDeps, type OwnedTab, type PersistedEditor, type TabOpen, type TerminalTabSource } from '../editor-pane';
 import type { MessageQuestion } from '../message-dialog';
 import { projectKeyOf } from '../../../shared/project-location';
 import { englishText, LocalizedError } from '../../../shared/localized-text';
@@ -35,6 +35,8 @@ let awaitsRegistry: (key: string) => boolean;
 let platform: FakePlatform;
 let documents: DocumentService;
 let pane: EditorPane;
+// the deps beforeEach built the pane with, for a second pane over the same documents
+let paneDeps: EditorPaneDeps;
 let events: string[];
 let asked: MessageQuestion[];
 let answers: Array<number | undefined>;
@@ -68,6 +70,12 @@ let paneLog: string[];
 let designScreenPaths: string[];
 // what the pane last told HtmlPreviews: its preview tabs and its active tab
 let previewSync: { readonly tabs: ReadonlyArray<{ readonly tabId: string; readonly file: FileRef }>; readonly active: string | null } | undefined;
+// the owners of saved diffs, changes, timelines, merges, job logs and reviews, as main's reopen dispatches to them
+let reopenOwned: EditorPaneDeps['reopen'];
+// why Add to Chat is off for a repository's CI, by repository id
+let chatRefusals: Map<string, string>;
+// job log tabs that hold a log
+let heldLogs: Set<string>;
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-pane-')));
@@ -97,6 +105,9 @@ beforeEach(() => {
   paneLog = [];
   designScreenPaths = [];
   previewSync = undefined;
+  reopenOwned = () => 'wait';
+  chatRefusals = new Map();
+  heldLogs = new Set();
   const ask = async (question: MessageQuestion): Promise<number | undefined> => {
     asked.push(question);
     await whileAsking?.();
@@ -143,7 +154,7 @@ beforeEach(() => {
     backups: { changed: () => undefined, writeNow: async () => true, remove: (id) => backupsRemoved.push(id) },
     settings: { locate: (scope) => (scope === 'user' ? path.join(root, 'settings.json') : undefined), save: async () => ({ ok: false, error: { message: 'unused' }, conflict: false }) },
   });
-  pane = new EditorPane({
+  paneDeps = {
     authorityOs: (authority) => (authority === 'loopback' ? hostOs : process.platform),
     wslDistro: () => undefined,
     documents,
@@ -209,7 +220,11 @@ beforeEach(() => {
       preview: async (location) => { events.push(`designPreview:${location.path}`); },
     },
     worktreeBranch: () => undefined,
-  });
+    reopen: (saved, restore) => reopenOwned(saved, restore),
+    addToChatRefusal: (repoId) => chatRefusals.get(repoId),
+    noJobLog: (tabId) => (heldLogs.has(tabId) ? undefined : 'Damocles has not read this job\'s log yet.'),
+  };
+  pane = new EditorPane(paneDeps);
 });
 
 afterEach(() => {
@@ -270,7 +285,7 @@ describe('opens and focus', () => {
 
   it('reports a review tab the user closed, and one its owner closed, to the review\'s owner', async () => {
     const review = { reviewId: 'r1', title: 'Changes: x', scope: 'chat' as const, entries: [], shellChangesNotListed: true, draftsKey: 's', comments: [], staleComments: [] };
-    const tabId = pane.showReview(review, { focus: false });
+    const tabId = pane.showReview(review, { focus: false })!;
     await pane.tabAction('close', tabId);
     pane.showReview({ ...review, reviewId: 'r2' }, { focus: false });
     await pane.closeReview('r2');
@@ -795,6 +810,25 @@ describe('restoring a chat worktree\'s tabs before its core published the regist
     expect(paneLog.filter((line) => line.includes('dropping'))).toEqual([]);
   });
 
+  it('takes over the tab of a worktree file the user opened while its saved tab came back, keeping one tab for it', async () => {
+    await pane.restore({ tabs: [{ kind: 'code', file: { projectKey: worktreeKey, relativePath: 'b.ts' } }], active: 0, recent: [] }, []);
+    // the restore's read of the file settles only after the user's open of it took a tab
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const read = documents.openProjectFile.bind(documents);
+    let calls = 0;
+    vi.spyOn(documents, 'openProjectFile').mockImplementation(async (...args) => {
+      if (calls++ === 0) await gate;
+      return read(...args);
+    });
+    const restoring = published([chatRecord()]);
+    await pane.openFromUser(worktreeKey, 'b.ts');
+    release();
+    await restoring;
+    expect(titles()).toEqual(['b.ts']);
+    expect((await persistedNow())?.tabs).toEqual([{ kind: 'code', file: { projectKey: worktreeKey, relativePath: 'b.ts' } }]);
+  });
+
   it('drops a saved tab of a worktree the registry no longer holds as live, and logs it, once core published it, an empty registry included', async () => {
     write('a.ts', 'a');
     await pane.restore({
@@ -1209,6 +1243,22 @@ function pages(ids: string[]): BrowserTabSource & { ids: string[]; closed: strin
     },
     copyPath: async () => undefined,
     mention: async () => undefined,
+    orderKey: (id: string) => (source.ids.includes(id) ? `page:chat:${id}` : undefined),
+    orderKeyGone: () => false,
+  };
+  return source;
+}
+
+// Page tabs as index.ts composes them, each a runtime id with the order key its owner gives it; gone: the keys whose tab
+// closed for good.
+function keyedPages(entries: Array<readonly [string, string]>, gone: ReadonlySet<string> = new Set()): BrowserTabSource & { entries: Array<readonly [string, string]> } {
+  const kindOf = (key: string): ShellEditorTab['kind'] => (key.startsWith('artifact:') ? 'artifact' : key.startsWith('design:') ? 'designPreview' : 'browser');
+  const source = {
+    ...pages([]),
+    entries: [...entries],
+    tabs: (): ShellEditorTab[] => source.entries.map(([id, key]) => ({ id, kind: kindOf(key), title: id, displayPath: id, dirty: false, readOnly: true, conflict: false })),
+    orderKey: (tabId: string) => source.entries.find(([id]) => id === tabId)?.[1],
+    orderKeyGone: (key: string) => gone.has(key),
   };
   return source;
 }
@@ -1318,12 +1368,21 @@ describe('page tabs (D14)', () => {
   });
 });
 
-// The window's editor-hosted terminals as TerminalService lists them; a close kills them all after one question.
-function terminalSource(ids: string[]): TerminalTabSource & { ids: string[]; activated: string[]; closed: string[][] } {
+// The window's editor-hosted terminals as TerminalService lists them, each keyed by keys[id] (else by its id) as a relaunch
+// keeps it; a close kills them all after one question.
+function terminalSource(ids: string[], keys: Readonly<Record<string, string>> = {}): TerminalTabSource & { ids: string[]; activated: string[]; closed: string[][]; reordered: string[][] } {
+  const keyOf = (id: string): string => keys[id] ?? `terminal:${id}`;
   const source = {
     ids: [...ids],
+    orderKey: (tabId: string) => {
+      const id = source.ids.find((candidate) => `terminal:${candidate}` === tabId);
+      return id === undefined ? undefined : keyOf(id);
+    },
+    // TerminalService knows every editor terminal once it restored the saved ones
+    orderKeyGone: (key: string) => key.startsWith('terminal:') && !source.ids.some((id) => keyOf(id) === key),
     activated: [] as string[],
     closed: [] as string[][],
+    reordered: [] as string[][],
     tabs: (): ShellEditorTab[] => source.ids.map((id) => ({ id: `terminal:${id}`, kind: 'terminal', terminal: { id }, title: id, displayPath: id, dirty: false, readOnly: false, conflict: false })),
     activate: (tabId: string) => {
       source.activated.push(tabId);
@@ -1331,6 +1390,11 @@ function terminalSource(ids: string[]): TerminalTabSource & { ids: string[]; act
     close: async (tabIds: readonly string[]) => {
       source.closed.push([...tabIds]);
       source.ids = source.ids.filter((id) => !tabIds.includes(`terminal:${id}`));
+      pane.terminalTabsChanged();
+    },
+    reorder: (tabIds: readonly string[]) => {
+      source.reordered.push([...tabIds]);
+      source.ids = tabIds.map((tabId) => tabId.slice('terminal:'.length));
       pane.terminalTabsChanged();
     },
   };
@@ -1728,10 +1792,12 @@ describe('Search Editor tabs', () => {
       { kind: 'searchEditor', file: { projectKey: project.key, relativePath: 'q.code-search' } },
     ]);
     const saved = persisted!;
+    pane.dispose();
+    pane = new EditorPane(paneDeps);
     await pane.restore(saved, [
       { backupId: '3f8fad5b-d9cb-469f-a165-70867728950e', name: 'x', languageId: 'search-result', encoding: 'utf8', bom: false, eol: '\n', text: '# Query: backed\n\nbody', target: { kind: 'searchEditor', projectKey: 'gone' } },
     ]);
-    const tabs = pane.state().tabs.filter((tab) => tab.kind === 'searchEditor').slice(-3);
+    const tabs = pane.state().tabs.filter((tab) => tab.kind === 'searchEditor');
     expect(tabs.map((tab) => [tab.title, tab.searchEditor?.config.query, tab.searchEditor?.message?.kind, tab.projectKey])).toEqual([
       ['Search: needle', 'needle', 'stale', project.key],
       ['Search: q', 'saved', undefined, project.key],
@@ -2010,7 +2076,7 @@ describe('source control tab actions', () => {
   });
 
   it('closes a gone repository\'s job log tabs, and names a GitHub job by its workflow', async () => {
-    const gone = pane.showJobLog({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', pipelineNumber: 4312, state: 'running' }, { focus: false });
+    const gone = pane.showJobLog({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', pipelineNumber: 4312, state: 'running' }, { focus: false })!;
     pane.showJobLog({ repoId: 'repo-2', jobId: 9401, jobName: 'test', workflow: 'CI', state: 'passed' }, { focus: false });
     let closed = false;
     void pane.whenClosed(gone).then(() => (closed = true));
@@ -2719,14 +2785,23 @@ describe('a saved layout of hosts no longer saved', () => {
         { kind: 'code', authority: 'ssh+gone', path: '/etc/hosts' },
         { kind: 'htmlPreview', file: goneFile },
         { kind: 'searchEditor', projectKey: 'ssh+gone|/srv/app', config: { query: 'x' } as never },
+        { kind: 'timeline', repo: { projectKey: 'ssh+gone|/srv/app', root: '' }, repoPath: 'math.ts' },
         { kind: 'code', file: keptFile },
         { kind: 'log', name: 'Damocles.log' },
+        { kind: 'jobLog', repo: { projectKey: keptFile.projectKey, root: '' }, host: 'gitlab.com', jobId: 7 },
+        { kind: 'review', chat: 'panel-1', scope: 'chat' },
       ],
-      active: 5,
+      active: 6,
       recent: [goneFile, keptFile, localFile],
     };
     expect(withoutHosts(saved, gone)).toEqual({
-      tabs: [{ kind: 'code', file: localFile }, { kind: 'code', file: keptFile }, { kind: 'log', name: 'Damocles.log' }],
+      tabs: [
+        { kind: 'code', file: localFile },
+        { kind: 'code', file: keptFile },
+        { kind: 'log', name: 'Damocles.log' },
+        { kind: 'jobLog', repo: { projectKey: keptFile.projectKey, root: '' }, host: 'gitlab.com', jobId: 7 },
+        { kind: 'review', chat: 'panel-1', scope: 'chat' },
+      ],
       active: 1,
       recent: [keptFile, localFile],
     });
@@ -2736,6 +2811,29 @@ describe('a saved layout of hosts no longer saved', () => {
     expect(withoutHosts({ tabs: [{ kind: 'code', file: localFile }, { kind: 'code', file: goneFile }], active: 1, recent: [] }, gone).active).toBeNull();
     const clean: PersistedEditor = { tabs: [{ kind: 'code', file: keptFile }], active: 0, recent: [localFile] };
     expect(withoutHosts(clean, gone)).toBe(clean);
+  });
+
+  it('keeps the saved arrangement, whose keys of the dropped tabs go once the restore finds no such tab', () => {
+    const saved: PersistedEditor = { tabs: [{ kind: 'code', file: goneFile }, { kind: 'code', file: localFile }], active: null, recent: [], order: ['file:x', 'terminal:y'] };
+    expect(withoutHosts(saved, gone).order).toEqual(['file:x', 'terminal:y']);
+  });
+});
+
+describe('the user\'s tab order', () => {
+  it('is the natural order until the user moves a tab, and places a tab it does not name after the one before it, else first', () => {
+    expect(arrangedIds([], ['a', 'b', 'c'])).toEqual(['a', 'b', 'c']);
+    expect(arrangedIds(['c', 'a', 'b'], ['a', 'b', 'c'])).toEqual(['c', 'a', 'b']);
+    expect(arrangedIds(['c', 'a', 'b'], ['a', 'x', 'b', 'c', 'y'])).toEqual(['c', 'y', 'a', 'x', 'b']);
+    expect(arrangedIds(['c', 'a', 'b'], ['x', 'a', 'c'])).toEqual(['x', 'c', 'a']);
+    expect(arrangedIds(['gone', 'b', 'a'], ['a', 'b'])).toEqual(['b', 'a']);
+  });
+
+  it('moves a key among the shown keys and leaves every key not shown where it is', () => {
+    expect(movedOrder(['x', 'a', 'b', 'y', 'c'], ['a', 'b', 'c'], 2, 0)).toEqual(['x', 'c', 'a', 'b', 'y']);
+    expect(movedOrder(['x', 'a', 'b', 'y', 'c'], ['a', 'b', 'c'], 0, 2)).toEqual(['x', 'b', 'y', 'c', 'a']);
+    // a shown key the order does not name goes in where it shows first
+    expect(movedOrder(['x', 'a'], ['a', 'n', 'b'], 0, 2)).toEqual(['x', 'n', 'b', 'a']);
+    expect(movedOrder([], ['a', 'b'], 1, 0)).toEqual(['b', 'a']);
   });
 });
 
@@ -2805,5 +2903,675 @@ describe("the active tab's document", () => {
     terminalTabs = terminalSource(['term-1']);
     await pane.tabAction('activate', 'terminal:term-1');
     none('terminal');
+  });
+});
+
+describe('moving tabs', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  async function openAll(names: string[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const name of names) {
+      write(name, name);
+      const opened = await pane.openFromUser(project.key, name);
+      if (!opened.ok) throw new Error('not opened');
+      ids.push(opened.tabId);
+    }
+    return ids;
+  }
+
+  const shown = (): string[] => pane.state().tabs.map((tab) => tab.id);
+  const savedNames = (): string[] => (persisted?.tabs ?? []).map((tab) => ('file' in tab ? tab.file.relativePath : tab.kind));
+
+  it('moves a file tab to an index of the shown tabs, publishes and saves that order, and keeps the active tab', async () => {
+    const [a, b, c] = await openAll(['a.ts', 'b.ts', 'c.ts']);
+    await pane.tabAction('activate', b!);
+    await tick();
+    expect(pane.moveTab(a!, 2)).toBe(true);
+    await tick();
+    expect(shown()).toEqual([b, c, a]);
+    expect(states.at(-1)!.tabs.map((tab) => tab.id)).toEqual([b, c, a]);
+    expect(savedNames()).toEqual(['b.ts', 'c.ts', 'a.ts']);
+    expect(persisted?.active).toBe(0);
+    expect(persisted?.order).toHaveLength(3);
+    expect(pane.activeTabId()).toBe(b);
+    // a tab opened now goes after the active one, as the user arranged them
+    const [d] = await openAll(['d.ts']);
+    expect(shown()).toEqual([b, d, c, a]);
+  });
+
+  it('refuses an unknown tab and an index out of range or not whole, moving nothing', async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    await tick();
+    states.length = 0;
+    for (const [tabId, index] of [[a!, 2], [a!, -1], [a!, 0.5], ['gone', 0]] as const) expect(pane.moveTab(tabId, index), `${tabId} ${index}`).toBe(false);
+    expect(pane.moveTab(b!, 1)).toBe(true);
+    await tick();
+    expect(shown()).toEqual([a, b]);
+    expect(paneLog.filter((line) => line.startsWith('[editor] refusing to move'))).toHaveLength(4);
+  });
+
+  it('moves the active tab one place with Move Tab Left and Right, and stops at either end', async () => {
+    const [a, b, c] = await openAll(['a.ts', 'b.ts', 'c.ts']);
+    expect(pane.activeTabId()).toBe(c);
+    pane.moveActiveTab(1);
+    expect(shown()).toEqual([a, b, c]);
+    pane.moveActiveTab(-1);
+    pane.moveActiveTab(-1);
+    expect(shown()).toEqual([c, a, b]);
+    pane.moveActiveTab(-1);
+    expect(shown()).toEqual([c, a, b]);
+    expect(pane.activeTabId()).toBe(c);
+  });
+
+  it('moves page and terminal tabs among the file tabs, cycles and closes to the right in that order, and hands the terminal order to its source', async () => {
+    browser = pages(['p1']);
+    const source = terminalSource(['term-1', 'term-2']);
+    terminalTabs = source;
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    expect(shown()).toEqual([a, b, 'p1', 'terminal:term-1', 'terminal:term-2']);
+    expect(pane.moveTab('terminal:term-2', 0)).toBe(true);
+    expect(source.reordered).toEqual([['terminal:term-2', 'terminal:term-1']]);
+    expect(pane.moveTab('p1', 1)).toBe(true);
+    expect(source.reordered).toHaveLength(1);
+    expect(shown()).toEqual(['terminal:term-2', 'p1', a, b, 'terminal:term-1']);
+    await pane.tabAction('activate', 'p1');
+    pane.cycle(1);
+    expect(pane.activeTabId()).toBe(a);
+    // a page of another chat comes in after the page before it in the natural order, else after the file tab before it
+    browser = pages(['p1', 'p2']);
+    expect(shown()).toEqual(['terminal:term-2', 'p1', 'p2', a, b, 'terminal:term-1']);
+    await pane.tabAction('closeRight', b!);
+    expect(source.closed).toEqual([['terminal:term-1']]);
+  });
+
+  it('moves nothing and refuses nothing for an active tab that no longer shows', async () => {
+    browser = pages(['p1']);
+    const [a] = await openAll(['a.ts']);
+    await pane.tabAction('activate', 'p1');
+    // the page went before its owner republished
+    browser = pages([]);
+    pane.moveActiveTab(-1);
+    pane.moveActiveTab(1);
+    expect(shown()).toEqual([a]);
+    expect(paneLog.filter((line) => line.startsWith('[editor] refusing to move'))).toEqual([]);
+  });
+
+  it('saves nothing of the arrangement until the user moves a tab', async () => {
+    browser = pages(['p1']);
+    terminalTabs = terminalSource(['term-1']);
+    await openAll(['a.ts', 'b.ts']);
+    await tick();
+    expect(persisted).not.toHaveProperty('order');
+  });
+});
+
+describe('the saved tab arrangement', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  async function openAll(names: string[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const name of names) {
+      write(name, name);
+      const opened = await pane.openFromUser(project.key, name);
+      if (!opened.ok) throw new Error('not opened');
+      ids.push(opened.tabId);
+    }
+    return ids;
+  }
+
+  const shown = (): string[] => pane.state().tabs.map((tab) => tab.id);
+  // a file tab by its title, the gallery as such, any other tab by its id
+  const labels = (): string[] => pane.state().tabs.map((tab) => (tab.kind === 'code' ? tab.title : tab.kind === 'artifactGallery' ? 'gallery' : tab.id));
+
+  async function relaunch(): Promise<void> {
+    const saved = persisted!;
+    pane.dispose();
+    browser = undefined;
+    terminalTabs = undefined;
+    pane = new EditorPane(paneDeps);
+    await pane.restore(saved, []);
+  }
+
+  it('puts artifact, design preview, browser page, gallery and terminal tabs back in their arranged place after a relaunch, as they arrive', async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    const gallery = pane.openArtifactGallery(project.key)!;
+    browser = keyedPages([['artifact-1', 'artifact:c1:A'], ['design-1', 'design:c1:D'], ['page-1', 'page:c1:P']]);
+    terminalTabs = terminalSource(['term-1'], { 'term-1': 'terminal:K1' });
+    expect(labels()).toEqual(['a.ts', 'b.ts', 'gallery', 'artifact-1', 'design-1', 'page-1', 'terminal:term-1']);
+    expect(pane.moveTab('artifact-1', 0)).toBe(true);
+    expect(pane.moveTab('terminal:term-1', 2)).toBe(true);
+    expect(pane.moveTab('page-1', 4)).toBe(true);
+    expect(shown()).toEqual(['artifact-1', a, 'terminal:term-1', b, 'page-1', gallery, 'design-1']);
+    await tick();
+
+    await relaunch();
+    expect(labels()).toEqual(['a.ts', 'b.ts', 'gallery']);
+    // each comes back under a new id, its key the same
+    browser = keyedPages([['artifact-9', 'artifact:c1:A'], ['design-9', 'design:c1:D'], ['page-9', 'page:c1:P']]);
+    pane.browserTabsChanged();
+    expect(labels()).toEqual(['artifact-9', 'a.ts', 'b.ts', 'page-9', 'gallery', 'design-9']);
+    terminalTabs = terminalSource(['term-5'], { 'term-5': 'terminal:K1' });
+    pane.terminalTabsChanged();
+    expect(labels()).toEqual(['artifact-9', 'a.ts', 'terminal:term-5', 'b.ts', 'page-9', 'gallery', 'design-9']);
+  });
+
+  it("keeps another chat's arranged page tabs in place while the user moves tabs of the chat shown", async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    const chatA = keyedPages([['pA1', 'page:A:1'], ['pA2', 'page:A:2']]);
+    browser = chatA;
+    expect(pane.moveTab('pA2', 0)).toBe(true);
+    expect(shown()).toEqual(['pA2', a, b, 'pA1']);
+    browser = keyedPages([['pB1', 'page:B:1']]);
+    pane.browserTabsChanged();
+    expect(shown()).toEqual([a, b, 'pB1']);
+    expect(pane.moveTab('pB1', 0)).toBe(true);
+    expect(shown()).toEqual(['pB1', a, b]);
+    browser = chatA;
+    pane.browserTabsChanged();
+    expect(shown()).toEqual(['pA2', a, b, 'pA1']);
+    await tick();
+
+    await relaunch();
+    browser = keyedPages([['pA9', 'page:A:2'], ['pA8', 'page:A:1']]);
+    expect(labels()).toEqual(['pA9', 'a.ts', 'b.ts', 'pA8']);
+    browser = keyedPages([['pB9', 'page:B:1']]);
+    expect(labels()).toEqual(['pB9', 'a.ts', 'b.ts']);
+  });
+
+  it('drops the key of a tab closed for good, and keeps the key of one hidden because another chat is shown', async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    const gone = new Set<string>();
+    const source = keyedPages([['p1', 'page:A:1'], ['p2', 'page:A:2']], gone);
+    browser = source;
+    const terminals = terminalSource(['term-1']);
+    terminalTabs = terminals;
+    expect(pane.moveTab('p2', 0)).toBe(true);
+    await tick();
+    expect(persisted?.order).toHaveLength(5);
+    expect(persisted?.order).toEqual(expect.arrayContaining(['page:A:1', 'page:A:2', 'terminal:term-1']));
+
+    browser = keyedPages([['q1', 'page:B:1']], gone);
+    pane.browserTabsChanged();
+    await tick();
+    expect(persisted?.order).toEqual(expect.arrayContaining(['page:A:1', 'page:A:2']));
+
+    // page:A:1's owner reports it closed while chat B shows
+    gone.add('page:A:1');
+    pane.browserTabsChanged();
+    await tick();
+    expect(persisted?.order).not.toContain('page:A:1');
+    expect(persisted?.order).toContain('page:A:2');
+
+    await terminals.close(['terminal:term-1']);
+    await tick();
+    expect(persisted?.order).not.toContain('terminal:term-1');
+
+    await pane.tabAction('close', b!);
+    await tick();
+    expect(persisted?.order).toHaveLength(2);
+    browser = source;
+    source.entries = [['p2', 'page:A:2']];
+    expect(shown()).toEqual(['p2', a]);
+  });
+
+  it("keeps a chat's arranged tabs in place when its conversation reopens in a new view after its core was replaced", async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    const gone = new Set<string>();
+    browser = keyedPages([['art-1', 'artifact:old-chat:A'], ['page-1', 'page:old-chat:P']], gone);
+    expect(pane.moveTab('art-1', 0)).toBe(true);
+    expect(pane.moveTab('page-1', 2)).toBe(true);
+    expect(shown()).toEqual(['art-1', a, 'page-1', b]);
+    await tick();
+
+    // the old view closed; its page does not come back, and its artifact tab waits for the new view
+    gone.add('page:old-chat:P');
+    browser = keyedPages([], gone);
+    pane.browserTabsChanged();
+    await tick();
+    expect(persisted?.order).toContain('artifact:old-chat:A');
+    expect(persisted?.order).not.toContain('page:old-chat:P');
+
+    gone.add('artifact:old-chat:A');
+    pane.rekeyChat('old-chat', 'new-chat');
+    browser = keyedPages([['art-9', 'artifact:new-chat:A']], gone);
+    pane.browserTabsChanged();
+    await tick();
+    expect(shown()).toEqual(['art-9', a, b]);
+    expect(persisted?.order).toContain('artifact:new-chat:A');
+    expect(persisted?.order?.some((key) => key.includes('old-chat'))).toBe(false);
+  });
+
+  it('drops, once a restore finished, the key of a saved tab that did not come back', async () => {
+    const [a, b, c] = await openAll(['a.ts', 'b.ts', 'c.ts']);
+    expect(pane.moveTab(c!, 0)).toBe(true);
+    expect(shown()).toEqual([c, a, b]);
+    await tick();
+    const keys = persisted!.order!;
+    expect(keys).toHaveLength(3);
+    fs.rmSync(path.join(projectDir, 'c.ts'));
+
+    await relaunch();
+    await tick();
+    expect(labels()).toEqual(['a.ts', 'b.ts']);
+    expect(persisted?.order).toEqual(keys.slice(1));
+  });
+
+  it('keeps the place of a tab whose saved form changed as the restore brought it back', async () => {
+    write('a.ts', 'a');
+    fs.writeFileSync(path.join(projectDir, 'b.bin'), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+    const a = { kind: 'code' as const, file: { projectKey: project.key, relativePath: 'a.ts' } };
+    const savedAsCode = { kind: 'code' as const, file: { projectKey: project.key, relativePath: 'b.bin' } };
+    await pane.restore({ tabs: [a, savedAsCode], active: 0, recent: [], order: [savedTabKey(savedAsCode), savedTabKey(a)] }, []);
+    await tick();
+    expect(pane.state().tabs.map((tab) => [tab.kind, tab.title])).toEqual([['notDisplayed', 'b.bin'], ['code', 'a.ts']]);
+    expect(persisted?.order).toEqual([savedTabKey({ kind: 'notDisplayed', file: savedAsCode.file }), savedTabKey(a)]);
+  });
+
+  it('keeps the place of a tab Files renames', async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    expect(pane.moveTab(b!, 0)).toBe(true);
+    await tick();
+    await renamed('b.ts', 'c.ts');
+    await tick();
+    expect(shown()).toEqual([b, a]);
+    expect(persisted?.order).toEqual([savedTabKey({ kind: 'code', file: { projectKey: project.key, relativePath: 'c.ts' } }), savedTabKey({ kind: 'code', file: { projectKey: project.key, relativePath: 'a.ts' } })]);
+  });
+
+  it('drops the earliest keys of tabs not shown when a move passes the bound, and none of a tab shown', async () => {
+    const [, b] = await openAll(['a.ts', 'b.ts']);
+    expect(pane.moveTab(b!, 0)).toBe(true);
+    await tick();
+    const shownKeys = persisted!.order!;
+    // another chat's page tabs fill the arrangement to its bound
+    const hidden = Array.from({ length: MAX_TAB_ORDER_KEYS - 2 }, (_unused, index) => `page:other-chat:${index}`);
+    const saved: PersistedEditor = { ...persisted!, order: [...hidden.slice(0, 3), ...shownKeys, ...hidden.slice(3)] };
+    pane.dispose();
+    pane = new EditorPane(paneDeps);
+    browser = keyedPages([]);
+    await pane.restore(saved, []);
+    const [c] = await openAll(['c.ts']);
+    expect(pane.moveTab(c!, 0)).toBe(true);
+    await tick();
+    const order = persisted!.order!;
+    expect(order).toHaveLength(MAX_TAB_ORDER_KEYS);
+    expect(order.slice(0, 5)).toEqual([hidden[1], hidden[2], savedTabKey({ kind: 'code', file: { projectKey: project.key, relativePath: 'c.ts' } }), ...shownKeys]);
+    expect(order.at(-1)).toBe(hidden.at(-1));
+  });
+
+  it('moves only the artifact keys of a chat whose conversation reopened in a new view, never its page or design keys', async () => {
+    await openAll(['a.ts']);
+    browser = keyedPages([['art-1', 'artifact:old-chat:A'], ['page-1', 'page:old-chat:P'], ['design-1', 'design:old-chat:D']]);
+    expect(pane.moveTab('design-1', 0)).toBe(true);
+    await tick();
+    // the old view closed and the conversation reopened before any publish
+    browser = keyedPages([]);
+    pane.rekeyChat('old-chat', 'new-chat');
+    await tick();
+    expect(persisted?.order).toEqual(expect.arrayContaining(['artifact:new-chat:A', 'page:old-chat:P', 'design:old-chat:D']));
+    expect(persisted?.order).not.toContain('page:new-chat:P');
+    expect(persisted?.order).not.toContain('design:new-chat:D');
+  });
+
+  it("re-keys the arrangement when a root's key changes, so it keeps each tab's place", async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    const gallery = pane.openArtifactGallery(project.key)!;
+    expect(pane.moveTab(gallery, 0)).toBe(true);
+    expect(pane.moveTab(b!, 1)).toBe(true);
+    await tick();
+    const before = persisted!.order!;
+    expect(before).toHaveLength(3);
+
+    pane.relocateRoot(project.key, 'moved-key');
+    await tick();
+    const moved = persisted!.order!;
+    expect(moved).toHaveLength(3);
+    expect(moved.filter((key) => before.includes(key))).toEqual([]);
+    expect(shown()).toEqual([gallery, b, a]);
+
+    pane.relocateRoot('moved-key', project.key);
+    await tick();
+    expect(persisted?.order).toEqual(before);
+  });
+});
+
+describe('tabs their owners reopen at a relaunch', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const repo = (): { projectKey: string; root: string } => ({ projectKey: project.key, root: '' });
+  // what each owner saves of its tab: identities only
+  const forms = (): Record<'diff' | 'changes' | 'timeline' | 'merge' | 'jobLog' | 'review', OwnedTab> => ({
+    diff: { kind: 'diff', repo: repo(), diff: { op: 'change', path: 'a.ts', group: 'workingTree' } },
+    changes: { kind: 'changes', repo: repo(), changes: { op: 'group', group: 'workingTree' } },
+    timeline: { kind: 'timeline', repo: repo(), repoPath: 'a.ts' },
+    merge: { kind: 'merge', repo: repo(), repoPath: 'm.ts' },
+    jobLog: { kind: 'jobLog', repo: repo(), host: 'gitlab.com', jobId: 9203 },
+    review: { kind: 'review', chat: 'panel-1', scope: 'chat' },
+  });
+
+  // each owner's open path as ScmHost, JobLogTabs and ChatReviewHost call it; undefined when the pane took no tab
+  async function open(tab: OwnedTab, opts: TabOpen): Promise<string | undefined> {
+    switch (tab.kind) {
+      case 'diff': {
+        const file = path.join(projectDir, 'a.ts');
+        await pane.showDiff((name) => `${name} (Working Tree)`, file, { name: 'a.ts', content: 'index text' }, { path: file }, { ...opts, scm: { repoId: 'repo-1' } });
+        return pane.state().tabs.find((shown) => shown.kind === 'diff')?.id;
+      }
+      case 'changes':
+        return pane.showChanges({ title: 'proj: Changes', changes: { repoId: 'repo-1', source: { kind: 'workingTree' }, entries: [] } }, opts);
+      case 'timeline':
+        return pane.showTimeline({ repoId: 'repo-1', path: tab.repoPath }, `Timeline: ${tab.repoPath}`, opts);
+      case 'merge': {
+        const opened = await documents.openProjectFile(project.key, tab.repoPath);
+        if (!opened.ok) throw new Error('not opened');
+        return pane.showMerge({ repoId: 'repo-1', path: tab.repoPath }, opened.document, `Merging: ${tab.repoPath}`, opts);
+      }
+      case 'jobLog':
+        return pane.showJobLog({ repoId: 'repo-1', jobId: tab.jobId, jobName: 'unit', state: 'passed' }, opts);
+      case 'review':
+        return pane.showReview({ reviewId: 'review-1', title: 'Changes: Fix it', scope: tab.scope, entries: [], shellChangesNotListed: false, draftsKey: 'session-1', comments: [], staleComments: [] }, opts);
+    }
+  }
+
+  // the owners reopen what they saved, in the place restore names
+  const owners = (): void => {
+    reopenOwned = (saved, restore) => open(saved, { focus: false, restore, saved }).then(() => undefined);
+  };
+
+  async function relaunch(): Promise<void> {
+    const saved = persisted!;
+    pane.dispose();
+    pane = new EditorPane(paneDeps);
+    await pane.restore(saved, []);
+  }
+
+  const kinds = (): string[] => pane.state().tabs.map((tab) => (tab.kind === 'code' ? tab.title : tab.kind));
+  const focusEvents = (from: number): string[] => events.slice(from).filter((event) => event.startsWith('focus:'));
+  const fileTab = (relativePath: string) => ({ kind: 'code' as const, file: { projectKey: project.key, relativePath } });
+
+  it('saves each kind as its owner names it, and reopens it through its owner in its saved place, without focus, once the owners are ready', async () => {
+    write('a.ts', 'a');
+    write('m.ts', 'm');
+    write('b.ts', 'b');
+    await pane.openFromUser(project.key, 'b.ts');
+    for (const tab of Object.values(forms())) await open(tab, { focus: true, saved: tab });
+    await tick();
+    expect(persisted!.tabs).toEqual([fileTab('b.ts'), ...Object.values(forms())]);
+    expect(persisted!.active).toBe(6);
+
+    owners();
+    await relaunch();
+    const from = events.length;
+    // nothing reaches an owner before the window is ready, and every saved tab keeps its place meanwhile
+    expect(kinds()).toEqual(['b.ts']);
+    await tick();
+    expect(persisted!.tabs).toEqual([fileTab('b.ts'), ...Object.values(forms())]);
+
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['b.ts', 'diff', 'changes', 'timeline', 'merge', 'jobLog', 'review']);
+    expect(pane.state().activeTabId).toBe(pane.state().tabs.at(-1)!.id);
+    expect(focusEvents(from)).toEqual([]);
+    await tick();
+    expect(persisted!.tabs).toEqual([fileTab('b.ts'), ...Object.values(forms())]);
+  });
+
+  it('keeps no tab its owner saved nothing of, as a diff of content a chat showed', async () => {
+    write('a.ts', 'a');
+    const file = path.join(projectDir, 'a.ts');
+    await pane.showDiff((name) => `${name} (proposed)`, file, { path: file }, { name: 'a.ts', content: 'agent text' }, { focus: false });
+    pane.showChanges({ title: 'proj: Changes', changes: { repoId: 'repo-1', source: { kind: 'index' }, entries: [] } }, { focus: false });
+    await tick();
+    expect(persisted!.tabs).toEqual([]);
+  });
+
+  it('keeps a waiting tab in its arranged place and its order key, and puts it back there once its owner can tell', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    await pane.openFromUser(project.key, 'a.ts');
+    await pane.openFromUser(project.key, 'b.ts');
+    const diff = await open(forms().diff, { focus: true, saved: forms().diff });
+    expect(pane.moveTab(diff!, 0)).toBe(true);
+    await tick();
+    const keys = persisted!.order!;
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBe(savedTabKey(forms().diff));
+
+    await relaunch();
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['a.ts', 'b.ts']);
+    await pane.tabAction('activate', pane.state().tabs[0]!.id);
+    await tick();
+    expect(persisted!.order).toEqual(keys);
+    expect(persisted!.tabs.map((tab) => tab.kind)).toEqual(['diff', 'code', 'code']);
+
+    owners();
+    await pane.reopenSaved();
+    expect(kinds()).toEqual(['diff', 'a.ts', 'b.ts']);
+    await tick();
+    expect(persisted!.order).toEqual(keys);
+  });
+
+  it('drops a saved tab whose source is gone, logged, with its order key, and keeps the rest in place', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    await pane.openFromUser(project.key, 'a.ts');
+    await pane.openFromUser(project.key, 'b.ts');
+    await open(forms().diff, { focus: true, saved: forms().diff });
+    await open(forms().changes, { focus: true, saved: forms().changes });
+    const timeline = await open(forms().timeline, { focus: true, saved: forms().timeline });
+    expect(pane.moveTab(timeline!, 0)).toBe(true);
+    await tick();
+    const keys = persisted!.order!;
+
+    // the change left its group, and the changes tab's repository is gone
+    reopenOwned = (saved, restore) => {
+      if (saved.kind === 'diff') return Promise.resolve();
+      if (saved.kind === 'changes') return Promise.reject(new Error('the repository is gone'));
+      return open(saved, { focus: false, restore, saved }).then(() => undefined);
+    };
+    await relaunch();
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['timeline', 'a.ts', 'b.ts']);
+    expect(paneLog).toEqual(expect.arrayContaining(['[editor] dropping a saved diff tab: its source is gone', '[editor] dropping a saved changes tab: the repository is gone']));
+    await tick();
+    expect(persisted!.order).toEqual(keys.filter((key) => key !== savedTabKey(forms().diff) && key !== savedTabKey(forms().changes)));
+    expect(persisted!.tabs.map((tab) => tab.kind)).toEqual(['timeline', 'code', 'code']);
+  });
+
+  it('leaves the active tab the user chose since the restore, and shows no pane and moves no focus for a reopened tab', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    await pane.openFromUser(project.key, 'a.ts');
+    await pane.openFromUser(project.key, 'b.ts');
+    await open(forms().timeline, { focus: true, saved: forms().timeline });
+    await tick();
+    owners();
+    await relaunch();
+    const a = pane.state().tabs.find((tab) => tab.title === 'a.ts')!.id;
+    await pane.tabAction('activate', a);
+    const from = events.length;
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['a.ts', 'b.ts', 'timeline']);
+    expect(pane.state().activeTabId).toBe(a);
+    expect(focusEvents(from)).toEqual([]);
+    expect(events.slice(from)).not.toContain('showPane');
+  });
+
+  it('takes over a tab the user opened again before its owner could tell, keeping one tab for it', async () => {
+    write('a.ts', 'a');
+    await pane.openFromUser(project.key, 'a.ts');
+    await open(forms().timeline, { focus: true, saved: forms().timeline });
+    await tick();
+    owners();
+    await relaunch();
+    const user = await open(forms().timeline, { focus: true, saved: forms().timeline });
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['a.ts', 'timeline']);
+    expect(pane.state().tabs[1]!.id).toBe(user);
+    await tick();
+    expect(persisted!.tabs.map((tab) => tab.kind)).toEqual(['code', 'timeline']);
+  });
+
+  it('takes over a tab of every kind the user opened again before its owner could tell, keeping one tab for each in its saved place', async () => {
+    write('a.ts', 'a');
+    write('m.ts', 'm');
+    write('b.ts', 'b');
+    for (const tab of Object.values(forms())) await open(tab, { focus: true, saved: tab });
+    await pane.openFromUser(project.key, 'b.ts');
+    expect(pane.moveTab(pane.state().tabs.at(-1)!.id, 0)).toBe(true);
+    await tick();
+    const keys = persisted!.order!;
+    owners();
+    await relaunch();
+    const user: Array<string | undefined> = [];
+    for (const tab of Object.values(forms())) user.push(await open(tab, { focus: true, saved: tab }));
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['b.ts', 'diff', 'changes', 'timeline', 'merge', 'jobLog', 'review']);
+    expect(pane.state().tabs.slice(1).map((tab) => tab.id)).toEqual(user);
+    await tick();
+    expect(persisted!.tabs).toEqual([fileTab('b.ts'), ...Object.values(forms())]);
+    expect(persisted!.order).toEqual(keys);
+  });
+
+  it('shows what the owner opens now in the tab it reuses for the same saved request, and keeps a merge\'s new document', async () => {
+    write('m.ts', 'm');
+    const tabOf = (id: string | undefined) => pane.state().tabs.find((tab) => tab.id === id)!;
+    const changes = pane.showChanges({ title: 'proj: Changes', changes: { repoId: 'repo-1', source: { kind: 'workingTree' }, entries: [] } }, { focus: true, saved: forms().changes });
+    expect(pane.showChanges({ title: 'proj: Changes', changes: { repoId: 'repo-2', source: { kind: 'workingTree' }, entries: [] } }, { focus: true, saved: forms().changes })).toBe(changes);
+    expect(tabOf(changes).changes?.repoId).toBe('repo-2');
+    const timeline = pane.showTimeline({ repoId: 'repo-1', path: 'a.ts' }, 'Timeline: a.ts', { focus: true, saved: forms().timeline });
+    expect(pane.showTimeline({ repoId: 'repo-2', path: 'a.ts' }, 'Timeline: a.ts', { focus: true, saved: forms().timeline })).toBe(timeline);
+    expect(tabOf(timeline).timeline?.repoId).toBe('repo-2');
+    const job = pane.showJobLog({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', state: 'passed' }, { focus: true, saved: forms().jobLog });
+    expect(pane.showJobLog({ repoId: 'repo-2', jobId: 9203, jobName: 'unit', state: 'running' }, { focus: true, saved: forms().jobLog })).toBe(job);
+    expect(tabOf(job).jobLog).toMatchObject({ repoId: 'repo-2', state: 'running' });
+    const opened = await documents.openProjectFile(project.key, 'm.ts');
+    if (!opened.ok) throw new Error('not opened');
+    const merge = pane.showMerge({ repoId: 'repo-1', path: 'm.ts' }, opened.document, 'Merging: m.ts', { focus: true, saved: forms().merge });
+    const next = documents.openMemory('m.ts', 'm', { untitled: false });
+    expect(pane.showMerge({ repoId: 'repo-2', path: 'm.ts' }, next, 'Merging: m.ts', { focus: true, saved: forms().merge })).toBe(merge);
+    expect(tabOf(merge).documentId).toBe(next.id);
+    expect(tabOf(merge).merge).toMatchObject({ repoId: 'repo-2' });
+    expect(documents.get(next.id)).toBeDefined();
+    expect(documents.get(opened.document.id)).toBeUndefined();
+    expect(kinds()).toEqual(['changes', 'timeline', 'jobLog', 'merge']);
+  });
+
+  it('publishes with a job log tab why its Add to Chat is off, again when the chat it reaches changes, and saves none of it', async () => {
+    const job = pane.showJobLog({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', state: 'passed' }, { focus: true, saved: forms().jobLog });
+    await tick();
+    expect(states.at(-1)!.tabs.find((tab) => tab.id === job)!.jobLog).not.toHaveProperty('addToChatRefusal');
+    chatRefusals.set('repo-1', 'prod-1 runs an older Damocles that cannot take CI in a chat.');
+    pane.chatTargetChanged();
+    await tick();
+    expect(states.at(-1)!.tabs.find((tab) => tab.id === job)!.jobLog?.addToChatRefusal).toBe('prod-1 runs an older Damocles that cannot take CI in a chat.');
+    expect(pane.jobLogTab(job!)).not.toHaveProperty('addToChatRefusal');
+    expect(persisted!.tabs).toEqual([forms().jobLog]);
+  });
+
+  it('publishes with a job log tab why Copy log and Add to Chat are off while it holds no log, again once it holds one', async () => {
+    const job = pane.showJobLog({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', state: 'running' }, { focus: true, saved: forms().jobLog });
+    await tick();
+    expect(states.at(-1)!.tabs.find((tab) => tab.id === job)!.jobLog?.noLog).toBe('Damocles has not read this job\'s log yet.');
+    heldLogs.add(job!);
+    pane.jobLogHeldChanged(job!);
+    await tick();
+    expect(states.at(-1)!.tabs.find((tab) => tab.id === job)!.jobLog).not.toHaveProperty('noLog');
+    expect(pane.jobLogTab(job!)).not.toHaveProperty('noLog');
+    expect(persisted!.tabs).toEqual([forms().jobLog]);
+  });
+
+  it('opens a diff the user opens again in the tab already showing it, and frees the sides it read for it', async () => {
+    write('a.ts', 'a');
+    const memory = vi.spyOn(documents, 'openMemory');
+    const first = await open(forms().diff, { focus: true, saved: forms().diff });
+    const again = await open(forms().diff, { focus: true, saved: forms().diff });
+    expect(kinds()).toEqual(['diff']);
+    expect(again).toBe(first);
+    const [kept, read] = memory.mock.results.map((result) => (result.value as TextDocument).id);
+    expect(documents.get(kept!)).toBeDefined();
+    expect(documents.get(read!)).toBeUndefined();
+  });
+
+  it('adds no tab for an owner\'s late answer to a saved tab the pane no longer awaits, and frees what the owner opened for it', async () => {
+    write('a.ts', 'a');
+    write('m.ts', 'm');
+    await pane.openFromUser(project.key, 'a.ts');
+    for (const tab of Object.values(forms())) await open(tab, { focus: true, saved: tab });
+    await pane.tabAction('activate', pane.state().tabs[0]!.id);
+    await tick();
+    // each owner answers its reopen before it shows the tab, so the pane settles the entry as gone first
+    const late: Array<[OwnedTab, string]> = [];
+    reopenOwned = (saved, restore) => {
+      late.push([saved, restore]);
+      return Promise.resolve();
+    };
+    await relaunch();
+    await pane.ownersReady();
+    expect(kinds()).toEqual(['a.ts']);
+    const memory = vi.spyOn(documents, 'openMemory');
+    const projectFiles = vi.spyOn(documents, 'openProjectFile');
+    for (const [saved, restore] of late) expect(await open(saved, { focus: false, restore, saved })).toBeUndefined();
+    expect(kinds()).toEqual(['a.ts']);
+    expect(memory).toHaveBeenCalled();
+    for (const result of memory.mock.results) expect(documents.get((result.value as TextDocument).id)).toBeUndefined();
+    const merge = await Promise.all(projectFiles.mock.results.map((result) => result.value as ReturnType<DocumentService['openProjectFile']>));
+    const mergeDocuments = merge.flatMap((opened) => (opened.ok && opened.document.name === 'm.ts' ? [opened.document.id] : []));
+    expect(mergeDocuments).not.toEqual([]);
+    for (const id of mergeDocuments) expect(documents.get(id)).toBeUndefined();
+    await tick();
+    expect(persisted!.tabs).toEqual([fileTab('a.ts')]);
+  });
+
+  it('follows the job its log tab moved to and the scope its review shows in what it saves', async () => {
+    const jobLog = forms().jobLog;
+    const review = forms().review;
+    const job = await open(jobLog, { focus: true, saved: jobLog });
+    await open(review, { focus: true, saved: review });
+    pane.updateJobLog(job!, { repoId: 'repo-1', jobId: 9300, jobName: 'unit', state: 'pending' });
+    pane.updateReview({ reviewId: 'review-1', title: 'Changes: Fix it', scope: 'turn', entries: [], shellChangesNotListed: false, draftsKey: 'session-1', comments: [], staleComments: [] });
+    await tick();
+    expect(persisted!.tabs).toEqual([{ ...jobLog, jobId: 9300 }, { ...review, scope: 'turn' }]);
+  });
+
+  it('names a moved root in what it saves of a reopened tab and of a waiting one, keeping their places', async () => {
+    write('a.ts', 'a');
+    await pane.openFromUser(project.key, 'a.ts');
+    const timeline = await open(forms().timeline, { focus: true, saved: forms().timeline });
+    await open(forms().diff, { focus: true, saved: forms().diff });
+    expect(pane.moveTab(timeline!, 0)).toBe(true);
+    await tick();
+    await relaunch();
+    reopenOwned = (saved, restore) => (saved.kind === 'diff' ? 'wait' : open(saved, { focus: false, restore, saved }).then(() => undefined));
+    await pane.ownersReady();
+    pane.relocateRoot(project.key, 'moved-key');
+    await tick();
+    const moved = (tab: OwnedTab): OwnedTab => ({ ...tab, repo: { projectKey: 'moved-key', root: '' } }) as OwnedTab;
+    const movedFile = { kind: 'code' as const, file: { projectKey: 'moved-key', relativePath: 'a.ts' } };
+    expect(persisted!.tabs).toEqual([moved(forms().timeline), movedFile, moved(forms().diff)]);
+    expect(persisted!.order).toEqual([savedTabKey(moved(forms().timeline)), savedTabKey(movedFile), savedTabKey(moved(forms().diff))]);
+  });
+
+  it('restores the other tabs when one saved tab throws, and still drops the key of a tab closed afterwards', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    write('c.ts', 'c');
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) await pane.openFromUser(project.key, name);
+    expect(pane.moveTab(pane.state().tabs[2]!.id, 0)).toBe(true);
+    await tick();
+    const keys = persisted!.order!;
+    const broken: BackupRecord = { backupId: '3f8fad5b-d9cb-469f-a165-70867728950e', name: 'notes.md', languageId: 'markdown', encoding: 'utf8', bom: false, eol: '\n', text: 'notes', target: { kind: 'untitled' } };
+    const saved: PersistedEditor = { ...persisted!, tabs: [{ kind: 'untitled', backupId: broken.backupId }, ...persisted!.tabs], active: null };
+    pane.dispose();
+    pane = new EditorPane(paneDeps);
+    vi.spyOn(documents, 'restoreBuffer').mockImplementation(() => {
+      throw new Error('the disk went away');
+    });
+    await pane.restore(saved, [broken]);
+    expect(kinds()).toEqual(['c.ts', 'a.ts', 'b.ts']);
+    expect(paneLog.some((line) => line.includes('the disk went away'))).toBe(true);
+
+    await pane.tabAction('close', pane.state().tabs.find((tab) => tab.title === 'b.ts')!.id);
+    await tick();
+    expect(persisted!.order).toEqual(keys.filter((key) => key !== savedTabKey(fileTab('b.ts'))));
   });
 });

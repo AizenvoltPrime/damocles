@@ -471,7 +471,7 @@ describe('host card', () => {
     const wrapper = mountCard();
     expect(wrapper.get('[data-testid="host-card-icon"]').classes()).toContain('d-tone-muted');
     await wrapper.setProps({ host: { ...PROD, color: 'danger' } });
-    expect(wrapper.get('[data-testid="host-card-icon"]').classes()).toContain('d-tone-danger');
+    expect(wrapper.get('[data-testid="host-card-icon"]').classes()).toContain('d-hue-red');
     await wrapper.setProps({ host: { ...PROD, color: canonicalHostColor('#00809a99')! } });
     const icon = wrapper.get<HTMLElement>('[data-testid="host-card-icon"]');
     expect(icon.classes()).toContain('d-tone-custom');

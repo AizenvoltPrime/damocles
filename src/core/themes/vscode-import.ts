@@ -105,6 +105,11 @@ export const VSCODE_TOKEN_KEYS: Readonly<Partial<Record<TokenName, readonly stri
   '--d-input': ['input.background'],
   '--d-add': ['diffEditor.insertedTextBackground'],
   '--d-del': ['diffEditor.removedTextBackground'],
+  '--d-hue-blue': ['charts.blue'],
+  '--d-hue-green': ['charts.green'],
+  '--d-hue-amber': ['charts.yellow'],
+  '--d-hue-red': ['charts.red'],
+  '--d-hue-purple': ['charts.purple'],
 };
 
 // terminal.ansi* in --d-ansi-0..15 order

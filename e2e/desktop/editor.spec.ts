@@ -1,13 +1,19 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Locator, Page } from '@playwright/test';
-import { expect, test } from './support/fixtures';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { artifactMeta, artifactPage, tabStatus } from './support/artifacts';
+import { activeChat, chatIdOf, expect, test } from './support/fixtures';
 import { seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { overlayPage, pressKeys, selectedProjectKey, SHELL_URL, shellPage, viewFocused } from './support/shell';
 import { openProjectChat } from './support/screenshots';
-import { awaitTurnEnd, chatInput, postFromWebview } from './support/ui';
+import { dragAndDrop, htmlDrag, type DragPoint } from './support/html-drag';
+import { openTerminal, terminalPane, useTestProfile } from './support/terminal';
+import { awaitTurnEnd, chatInput, clickMenu, postFromWebview, sendAndAwaitEcho } from './support/ui';
+import { initRepo } from './support/git';
+import { openTool } from './support/dock';
+import { scmSection } from './support/scm';
 import { piSessionDir } from '../../src/core/pi-session/session-store/session-dir';
 import {
   activeTab,
@@ -700,4 +706,166 @@ test("an overflowing tab strip scrolls under VS Code's overlay slider, and the a
   // Edges snap to device px, so the box may differ from the unsnapped tab box by less than one device pixel (0.8 CSS px).
   await expect.poll(barOffset).toBeLessThan(0.8);
   await expect.poll(barPaintsOnTab).toBe('ok');
+});
+
+const tabTitles = async (app: ElectronApplication): Promise<string[]> => (await editorState(app)).tabs.map((tab) => tab.title);
+
+async function tabPoint(tab: Locator, fractionX: number): Promise<DragPoint> {
+  const box = (await tab.boundingBox())!;
+  return { x: box.x + box.width * fractionX, y: box.y + box.height / 2 };
+}
+
+const REORDER_FILES = ['one.ts', 'two.ts', 'three.ts'];
+
+async function openReorderFiles(app: ElectronApplication, home: HermeticHome): Promise<Page> {
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  const projectKey = await selectedProjectKey(app);
+  for (const name of REORDER_FILES) expect(await openInEditor(app, { projectKey, relativePath: name })).toMatchObject({ ok: true });
+  await expect.poll(() => tabTitles(app)).toEqual(REORDER_FILES);
+  return shell;
+}
+
+test('a tab dragged along the strip lands on the half it is dropped on, marked by a line on the way, and the move is announced', async ({ foreground: _foreground, home, launch }) => {
+  for (const name of REORDER_FILES) fs.writeFileSync(path.join(home.project, name), `export const n = '${name}';\n`);
+  const { app } = await launch();
+  const shell = await openReorderFiles(app, home);
+  const line = shell.getByTestId('editor-tab-drop-line');
+  await htmlDrag(app, shell, { element: editorTab(shell, 'three.ts'), x: 30 }, async (drag) => {
+    // over its own place a drop would move nothing
+    await drag.over(await tabPoint(editorTab(shell, 'three.ts'), 0.3));
+    await expect(line).toHaveCount(0);
+    await drag.over(await tabPoint(editorTab(shell, 'one.ts'), 0.3));
+    await expect(line).toBeVisible();
+    const lineBox = (await line.boundingBox())!;
+    const oneBox = (await editorTab(shell, 'one.ts').boundingBox())!;
+    expect(Math.abs(lineBox.x + lineBox.width / 2 - oneBox.x)).toBeLessThanOrEqual(2);
+    // nothing moves before main publishes the order
+    expect(await tabTitles(app)).toEqual(REORDER_FILES);
+    await drag.drop(await tabPoint(editorTab(shell, 'one.ts'), 0.3));
+  });
+  await expect.poll(() => tabTitles(app)).toEqual(['three.ts', 'one.ts', 'two.ts']);
+  await expect(line).toHaveCount(0);
+  await expect(shell.getByTestId('editor-tab')).toHaveText([/three\.ts/, /one\.ts/, /two\.ts/]);
+  await expect(shell.getByTestId('editor-tab-announcement')).toHaveText('three.ts moved to position 1 of 3');
+});
+
+const ARTIFACT_NAME = 'order-board';
+const ARTIFACT_TITLE = 'Order board';
+// The editor's tabs by title, a terminal's as its kind, since its title is its profile's.
+const arrangement = async (app: ElectronApplication): Promise<string[]> => (await editorState(app)).tabs.map((tab) => (tab.kind === 'terminal' ? 'terminal' : tab.title));
+
+// A drop on the strip asks main the same way.
+async function moveTab(shell: Page, tabId: string, toIndex: number): Promise<void> {
+  expect(await shell.evaluate((request) => window.damoclesShell!.moveEditorTab(request), { tabId, toIndex })).toBe(true);
+}
+
+/** Seeds an artifact of the chat, which then has a session, and opens it as the chat's page tab. */
+async function openArtifactTab(app: ElectronApplication, home: HermeticHome, shell: Page): Promise<void> {
+  const tab = await activeChat(app);
+  // the composer attaches the active two.ts as context; leave it out, so the reply echoes the prompt alone
+  const ideChip = tab.getByRole('button', { name: 'two.ts' });
+  await expect(ideChip).toHaveAttribute('aria-pressed', 'true');
+  await ideChip.click();
+  await expect(ideChip).toHaveAttribute('aria-pressed', 'false');
+  await sendAndAwaitEcho(tab, 'hello');
+  const chatId = await chatIdOf(app, tab);
+  const folder = path.join(home.damoclesDir, 'artifacts', chatId, ARTIFACT_NAME);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'index.html'), artifactPage(ARTIFACT_TITLE));
+  fs.writeFileSync(path.join(folder, 'meta.json'), artifactMeta({ key: await selectedProjectKey(app), path: home.project, name: path.basename(home.project) }, chatId, ARTIFACT_TITLE, new Date()));
+  await postFromWebview(tab, { type: 'openArtifactTab', artifactId: `${chatId}.${ARTIFACT_NAME}` });
+  await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+}
+
+async function moveTerminalToEditor(app: ElectronApplication): Promise<void> {
+  const shell = await openTerminal(app);
+  await terminalPane(shell).getByTestId('terminal-tab').click({ button: 'right' });
+  const overlay = await readyOverlay(app);
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await menuItem(overlay, 'moveToEditor').click();
+  await expect.poll(async () => (await editorState(app)).tabs.some((tab) => tab.kind === 'terminal')).toBe(true);
+}
+
+test('Ctrl+Shift+PageUp and PageDown move a focused tab and, from the editor\'s text, the active tab; the tab menu moves it too; the order, an artifact tab\'s, a terminal\'s, a source control diff\'s and a timeline\'s place among the files included, survives a relaunch', async ({ foreground: _foreground, home, launch }) => {
+  await initRepo(home, home.project, Object.fromEntries(REORDER_FILES.map((name) => [name, `export const n = '${name}';\n`])));
+  // one.ts's working tree change, whose diff the relaunch reopens
+  fs.writeFileSync(path.join(home.project, 'one.ts'), "export const n = 'one.ts, changed';\n");
+  useTestProfile(home);
+  const moved = ['two.ts', 'three.ts', 'one.ts'];
+  const arranged = ['two.ts', ARTIFACT_TITLE, 'three.ts', 'terminal', 'one.ts'];
+  await withStub(home, async () => {
+    const { app, close } = await launch();
+    const shell = await openReorderFiles(app, home);
+    await editorTab(shell, 'two.ts').click();
+    await editorTab(shell, 'two.ts').focus();
+    await shell.keyboard.press('Control+Shift+PageUp');
+    await expect.poll(() => tabTitles(app)).toEqual(['two.ts', 'one.ts', 'three.ts']);
+    await expect(editorTab(shell, 'two.ts')).toBeFocused();
+    await expect(shell.getByTestId('editor-tab-announcement')).toHaveText('two.ts moved to position 1 of 3');
+    // the first tab takes the key and stays first; Right's focus move shows the key was handled
+    await shell.keyboard.press('Control+Shift+PageUp');
+    await shell.keyboard.press('ArrowRight');
+    await expect(editorTab(shell, 'one.ts')).toBeFocused();
+    expect(await tabTitles(app)).toEqual(['two.ts', 'one.ts', 'three.ts']);
+    await shell.keyboard.press('Control+Shift+PageDown');
+    await expect.poll(() => tabTitles(app)).toEqual(['two.ts', 'three.ts', 'one.ts']);
+    await expect(editorTab(shell, 'one.ts')).toBeFocused();
+    await expect(shell.getByTestId('editor-tab-announcement')).toHaveText('one.ts moved to position 3 of 3');
+    await shell.keyboard.press('Control+Shift+PageUp');
+    await expect.poll(() => tabTitles(app)).toEqual(['two.ts', 'one.ts', 'three.ts']);
+
+    // In the text the key is the menu's Move Tab Right, on the active tab, an accelerator Playwright's key presses never reach.
+    await codeEditor(shell).locator('.view-lines').click();
+    await expect(codeEditor(shell).locator('.monaco-editor')).toHaveClass(/focused/);
+    await pressKeys(app, '/shell/', 'PageDown', ['control', 'shift']);
+    await expect.poll(() => tabTitles(app)).toEqual(REORDER_FILES);
+
+    await editorTab(shell, 'one.ts').click({ button: 'right' });
+    await chooseMenuItem(app, 'moveRight');
+    await expect.poll(() => tabTitles(app)).toEqual(['two.ts', 'one.ts', 'three.ts']);
+    await editorTab(shell, 'three.ts').click({ button: 'right' });
+    const overlay = await readyOverlay(app);
+    await expect(menuItem(overlay, 'moveRight')).toHaveAttribute('aria-disabled', 'true');
+    await chooseMenuItem(app, 'moveLeft');
+    await expect.poll(() => tabTitles(app)).toEqual(moved);
+
+    // A page tab and a terminal come after the files until moved among them.
+    await openArtifactTab(app, home, shell);
+    await moveTerminalToEditor(app);
+    await expect.poll(() => arrangement(app)).toEqual([...moved, ARTIFACT_TITLE, 'terminal']);
+    const ids = (await editorState(app)).tabs.map((tab) => tab.id);
+    // the page tab dragged along the strip onto three.ts's first half; the strip scrolls three.ts to its start, so both points are inside it
+    await editorTab(shell, 'three.ts').evaluate((tab) => tab.scrollIntoView({ inline: 'start', block: 'nearest' }));
+    await dragAndDrop(app, shell, { element: editorTab(shell, ARTIFACT_TITLE), x: 30 }, await tabPoint(editorTab(shell, 'three.ts'), 0.3));
+    await expect.poll(() => arrangement(app)).toEqual(['two.ts', ARTIFACT_TITLE, 'three.ts', 'one.ts', 'terminal']);
+    await moveTab(shell, ids[4]!, 3);
+    await expect.poll(() => arrangement(app)).toEqual(arranged);
+
+    // Source control's diff of one.ts and three.ts's timeline, each moved among the others.
+    await openTool(shell, 'scm');
+    const change = scmSection(shell).locator('[data-testid="scm-change"][data-group="workingTree"][data-path="one.ts"]');
+    await expect(change).toBeVisible({ timeout: 30_000 });
+    await change.click();
+    await expect.poll(async () => (await editorState(app)).tabs.some((tab) => tab.kind === 'diff')).toBe(true);
+    await editorTab(shell, 'three.ts').click();
+    await clickMenu(app, 'damocles.git.openTimeline');
+    await expect.poll(async () => (await editorState(app)).tabs.some((tab) => tab.kind === 'timeline')).toBe(true);
+    const withScm = (await editorState(app)).tabs;
+    await moveTab(shell, withScm.find((tab) => tab.kind === 'diff')!.id, 0);
+    await moveTab(shell, withScm.find((tab) => tab.kind === 'timeline')!.id, 4);
+    const arrangedWithScm = ['one.ts (Working Tree)', 'two.ts', ARTIFACT_TITLE, 'three.ts', 'Timeline: three.ts', 'terminal', 'one.ts'];
+    await expect.poll(() => arrangement(app)).toEqual(arrangedWithScm);
+    await close();
+
+    // Each comes back under a new tab id, in its place as it arrives: the diff and the timeline once source control found
+    // the repository again.
+    const relaunched = await launch();
+    const shellAgain = await shellPage(relaunched.app);
+    await expect.poll(() => arrangement(relaunched.app), { timeout: 30_000 }).toEqual(arrangedWithScm);
+    await expect(shellAgain.getByTestId('editor-tab')).toHaveText([/one\.ts \(Working Tree\)/, /two\.ts/, new RegExp(ARTIFACT_TITLE), /three\.ts/, /Timeline: three\.ts/, /.+/, /one\.ts/]);
+    await expect(shellAgain.getByTestId('editor-tab').nth(5)).toHaveAttribute('data-kind', 'terminal');
+    const kinds = (await editorState(relaunched.app)).tabs.map((tab) => tab.kind);
+    expect([kinds[0], kinds[4]]).toEqual(['diff', 'timeline']);
+  });
 });

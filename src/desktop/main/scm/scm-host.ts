@@ -96,7 +96,7 @@ import { isDesktopSettingValue } from '../../local-services/desktop-configuratio
 import { confineExisting, type Project } from '../../local-services/confine';
 import { parseRootKey } from '../../preload/folder-root';
 import type { Document, DocumentService, Location } from '../documents/document-service';
-import type { EditorPane, NotShownSide } from '../editor-pane';
+import type { EditorPane, NotShownSide, OwnedTab, SavedRepo, SavedScmDiff, TabOpen } from '../editor-pane';
 import type { AskMessage } from '../message-dialog';
 import type { AuthorityMentionTarget } from '../mention-authority';
 import type { AskInput } from '../overlay';
@@ -334,6 +334,9 @@ type FlowRegistry = { readonly [K in ScmOp]: Flow<K> };
 
 const SCM_GROUP_NAMES: readonly ChangeGroup[] = ['merge', 'index', 'workingTree', 'untracked'];
 
+// the change statuses whose Open Changes is a diff of two sides, the only ones a saved diff reopens as
+const DIFF_STATUSES: ReadonlySet<string> = new Set(['INDEX_MODIFIED', 'INDEX_RENAMED', 'TYPE_CHANGED', 'MODIFIED']);
+
 const GIT_DOWNLOAD: Readonly<Partial<Record<NodeJS.Platform, string>>> = { win32: 'https://git-scm.com/download/win', darwin: 'https://git-scm.com/download/mac' };
 
 // The user flows, one per op.
@@ -566,18 +569,6 @@ export class ScmHost {
     if (!repo) return undefined;
     const head = status?.head;
     return { repoId: repo.repoId, hasRemote: (status?.remotes.length ?? 0) > 0, detached: head?.type === 'detached', ...(head?.type === 'branch' ? { branch: head.name } : {}) };
-  }
-
-  /** D30 and D9: the root of the repository holding the project folder that source control opened, its own or a parent's. */
-  projectRepository(projectKey: string): string | undefined {
-    const repo = this.deps.service.view(projectKey)?.repos.find((candidate) => candidate.kind === 'root') ?? this.deps.service.view(projectKey)?.repos.find((candidate) => candidate.kind === 'parent');
-    return repo ? this.deps.service.repository(repo.repoId)?.repo.root : undefined;
-  }
-
-  /** projectRepository once the project's discovery settled. */
-  async projectRepositoryWhenReady(projectKey: string): Promise<string | undefined> {
-    await this.discovered(projectKey);
-    return this.projectRepository(projectKey);
   }
 
   /** The repository of a root once its discovery settled (the root is in the list setProjects last gave). */
@@ -1582,12 +1573,14 @@ export class ScmHost {
   }
 
   // VS Code's resolveChangeCommand: a diff of its left and right sides, or the one side when there is no left (added,
-  // untracked, deleted); a conflicted file opens itself.
-  async openChanges(repoId: string, relativePath: string, group: ChangeGroup): Promise<ScmRunResult> {
+  // untracked, deleted); a conflicted file opens itself. restore: a saved diff's, which reopens only as a diff.
+  async openChanges(repoId: string, relativePath: string, group: ChangeGroup, restore?: string): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const change = repo.lastStatus?.groups[group].find((candidate) => candidate.path === relativePath);
     if (!change) return OK;
     const name = path.basename(change.path);
+    const opens: DiffOpen = { saved: { op: 'change', path: change.path, group }, ...(restore !== undefined ? { restore } : {}) };
+    if (restore !== undefined && (group === 'merge' || !DIFF_STATUSES.has(change.status))) return OK;
     if (group === 'merge') {
       await this.openRepoFile(repo, await repo.confinedEntry(change.path));
       return OK;
@@ -1600,16 +1593,16 @@ export class ScmHost {
       case 'TYPE_CHANGED': {
         const left = await this.gitSide(repo, 'HEAD', change.originalPath ?? change.path, name);
         if (group !== 'index') {
-          await this.diff(repo, title, change.path, confined, left, 'file');
+          await this.diff(repo, title, change.path, confined, left, 'file', opens);
           return OK;
         }
         const right = await this.gitSide(repo, 'index', change.path, name);
-        await this.diff(repo, title, change.path, () => entryOrLexical(repo, change.path), left, right, { path: change.path, group: 'index' });
+        await this.diff(repo, title, change.path, () => entryOrLexical(repo, change.path), left, right, { ...opens, git: { path: change.path, group: 'index' } });
         return OK;
       }
       case 'MODIFIED': {
         const left = await this.gitSide(repo, 'index', change.path, name);
-        await this.diff(repo, title, change.path, confined, left, 'file', { path: change.path, group: 'workingTree' });
+        await this.diff(repo, title, change.path, confined, left, 'file', { ...opens, git: { path: change.path, group: 'workingTree' } });
         return OK;
       }
       case 'INDEX_ADDED':
@@ -1729,39 +1722,106 @@ export class ScmHost {
     return OK;
   }
 
-  /** A conflicted file's merge editor when all three stages exist (UU, AA); any other merge row opens the file, as slice 10 does. */
-  async openMergeEditor(repoId: string, relativePath: string): Promise<ScmRunResult> {
+  /**
+   * A conflicted file's merge editor when all three stages exist (UU, AA); any other merge row opens the file, as slice 10 does.
+   * restore: a saved merge editor's, which reopens only while its file is still such a conflict.
+   */
+  async openMergeEditor(repoId: string, relativePath: string, restore?: string): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const change = repo.lastStatus?.groups.merge.find((candidate) => candidate.path === relativePath);
     if (!change) return OK;
     const absolute = await repo.confinedEntry(relativePath);
     if (change.status !== 'BOTH_MODIFIED' && change.status !== 'BOTH_ADDED') {
-      await this.openRepoFile(repo, absolute);
+      if (restore === undefined) await this.openRepoFile(repo, absolute);
       return OK;
     }
     // a remote Result is its host's project file, opened through that host's workspace
     const ref = repo.authority === 'local' ? this.fileRefOf(absolute) : this.remoteRef(repo, absolute);
     const document = ref ? await this.deps.documents.openProjectFile(ref.projectKey, ref.relativePath) : undefined;
     if (!document?.ok) throw this.notOpened(relativePath, document?.reason ?? 'outside');
-    this.deps.editorPane.showMerge({ repoId, path: relativePath }, document.document, this.deps.t('Merging: {0}', path.basename(relativePath)), { focus: true });
+    this.deps.editorPane.showMerge({ repoId, path: relativePath }, document.document, this.deps.t('Merging: {0}', path.basename(relativePath)), this.tabOpen(repoId, { kind: 'merge', repoPath: relativePath }, restore));
     return OK;
   }
 
+  /** A repository as a saved tab names it across a relaunch; undefined for one main does not know or cannot place in its project. */
+  savedRepo(repoId: string): SavedRepo | undefined {
+    const ref = this.deps.service.repository(repoId);
+    if (!ref) return undefined;
+    const { flavor } = this.pathsOf(ref.repo.authority);
+    const relative = flavor.relative(ref.projectPath, ref.repo.root);
+    if (flavor.isAbsolute(relative)) return undefined;
+    return { projectKey: ref.projectKey, root: relative === '' ? '' : relative.split(flavor.sep).join('/') };
+  }
+
+  /**
+   * The repository a saved tab names: its id once its root's discovery settled; 'wait' while the project's repositories
+   * cannot be known yet or may come back (a listed root core has not reported, a discovery running, a folder absent, which
+   * Locate or a relocation can bring back, an untrusted folder, no git, a parent repository waiting on its prompt, a
+   * repository whose first status has not landed); undefined once discovery found none or none at its place.
+   */
+  savedRepoId(saved: SavedRepo): string | 'wait' | undefined {
+    const view = this.deps.service.view(saved.projectKey);
+    if (!view) return this.deps.projects().some((project) => project.key === saved.projectKey) ? 'wait' : undefined;
+    if (view.state !== 'ready' && view.state !== 'noRepository') return 'wait';
+    const repoId = view.repos.find((candidate) => this.savedRepo(candidate.repoId)?.root === saved.root)?.repoId;
+    if (repoId === undefined) return view.parents.length > 0 || view.repos.some((candidate) => !this.deps.service.repository(candidate.repoId)) ? 'wait' : undefined;
+    return this.deps.service.repository(repoId)?.repo.lastStatus === undefined ? 'wait' : repoId;
+  }
+
+  /**
+   * Opens a saved source control tab again through the open path that made it, in the place restore names, with no notice;
+   * 'wait' while its repository cannot be told yet. A source that is gone (the repository, a commit no longer in it, a change
+   * no longer in its group, a resolved conflict, a dropped stash, a deleted file) opens nothing, which drops the tab.
+   */
+  reopen(saved: Exclude<OwnedTab, { kind: 'jobLog' | 'review' }>, restore: string): 'wait' | Promise<void> {
+    const repoId = this.savedRepoId(saved.repo);
+    if (repoId === 'wait') return 'wait';
+    if (repoId === undefined) return Promise.resolve();
+    return this.reopenIn(repoId, saved, restore).then(() => undefined);
+  }
+
+  private async reopenIn(repoId: string, saved: Exclude<OwnedTab, { kind: 'jobLog' | 'review' }>, restore: string): Promise<unknown> {
+    const commits = async (...hashes: string[]): Promise<boolean> => (await Promise.all(hashes.map((hash) => this.deps.service.isCommit(repoId, hash)))).every(Boolean);
+    if (saved.kind === 'timeline') return this.openTimeline(repoId, saved.repoPath, restore);
+    if (saved.kind === 'merge') return this.openMergeEditor(repoId, saved.repoPath, restore);
+    if (saved.kind === 'diff') {
+      const { diff } = saved;
+      if (diff.op === 'change') return this.openChanges(repoId, diff.path, diff.group, restore);
+      if (diff.op === 'workspace') return this.compareWithWorkspace(repoId, diff.path, restore);
+      return (await commits(diff.left.commit, diff.right.commit)) ? this.compareCommits(repoId, diff.left, diff.right, restore) : undefined;
+    }
+    const { changes } = saved;
+    if (changes.op === 'group') return this.openGroupChanges(repoId, changes.group, restore);
+    if (changes.op === 'commit') return (await commits(changes.commit)) ? this.openCommit(repoId, changes.commit, undefined, restore) : undefined;
+    if (changes.op === 'refs') return (await commits(changes.left.hash, changes.right.hash)) ? this.openRefsChanges(repoId, changes.left, changes.right, restore) : undefined;
+    const listed = await this.deps.service.artifacts(repoId, 'stashes');
+    const stash = listed.group === 'stashes' ? listed.rows.find((row) => row.hash === changes.hash) : undefined;
+    return stash ? this.openStash(repoId, stash, restore) : undefined;
+  }
+
+  // How an open path shows its tab: a user's open focuses it, a restore fills its saved place. The layout keeps the request by
+  // the repository's place in its project, and nothing for a repository that has none.
+  private tabOpen(repoId: string, request: ScmSavedRequest, restore: string | undefined): TabOpen {
+    const repo = this.savedRepo(repoId);
+    return { focus: restore === undefined, ...(restore !== undefined ? { restore } : {}), ...(repo ? { saved: { ...request, repo } } : {}) };
+  }
+
   /** B40's Compare with Workspace: the project folder's copy of a changed file of a chat worktree against the worktree's. */
-  async compareWithWorkspace(repoId: string, relativePath: string): Promise<ScmRunResult> {
+  async compareWithWorkspace(repoId: string, relativePath: string, restore?: string): Promise<ScmRunResult> {
     const target = this.deps.service.repository(repoId);
     if (!target) return { ok: false, reason: 'unknown' };
     const notWorktree = (): ScmRunResult => {
-      void this.deps.notify.info(this.deps.t('Compare with Workspace compares a file of a worktree chat with the project folder\'s copy.'));
+      if (restore === undefined) void this.deps.notify.info(this.deps.t('Compare with Workspace compares a file of a worktree chat with the project folder\'s copy.'));
       return TOLD;
     };
     const title = (fileName: string): string => this.deps.t('{0} (project folder) ↔ {0} (worktree)', fileName);
+    const opts = this.tabOpen(repoId, { kind: 'diff', diff: { op: 'workspace', path: relativePath } }, restore);
     if (target.repo.authority !== 'local') {
       // the file is a chat worktree's when its host's roots resolve it inside a worktree root, and its copy is the same path in that project
       const file = this.remotePathRef(target.repo, relativePath);
       const worktreeOf = parseRootKey(file.projectKey);
       if (worktreeOf?.worktreeId === undefined) return notWorktree();
-      await this.deps.editorPane.showRemoteDiff(title, file, { file: { projectKey: worktreeOf.projectKey, relativePath: file.relativePath } }, { file }, { focus: true });
+      await this.deps.editorPane.showRemoteDiff(title, file, { file: { projectKey: worktreeOf.projectKey, relativePath: file.relativePath } }, { file }, opts);
       return OK;
     }
     const absolute = await target.repo.confinedEntry(relativePath);
@@ -1776,14 +1836,16 @@ export class ScmHost {
       absolute,
       file !== undefined ? { path: file } : { name, content: '' },
       { path: absolute },
-      { focus: true },
+      opts,
     );
     return OK;
   }
 
-  async openTimeline(repoId: string, relativePath: string): Promise<ScmRunResult> {
-    this.repo(repoId);
-    this.deps.editorPane.showTimeline({ repoId, path: relativePath }, this.deps.t('Timeline: {0}', path.basename(relativePath)), { focus: true });
+  // restore: a saved timeline's, whose file must still be in the working tree; a deleted one's confinedEntry throws
+  async openTimeline(repoId: string, relativePath: string, restore?: string): Promise<ScmRunResult> {
+    const repo = this.repo(repoId);
+    if (restore !== undefined) await repo.confinedEntry(relativePath);
+    this.deps.editorPane.showTimeline({ repoId, path: relativePath }, this.deps.t('Timeline: {0}', path.basename(relativePath)), this.tabOpen(repoId, { kind: 'timeline', repoPath: relativePath }, restore));
     return OK;
   }
 
@@ -1792,7 +1854,7 @@ export class ScmHost {
    * rename in the commit names its source); without, every file the commit changed as one changes tab. A root commit is
    * compared with the empty tree.
    */
-  async openCommit(repoId: string, commit: string, relativePath: string | undefined): Promise<ScmRunResult> {
+  async openCommit(repoId: string, commit: string, relativePath: string | undefined, restore?: string): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const object = await repo.commitObject(commit);
     const parent = object.parents[0] ?? (await this.deps.service.emptyTree(repoId));
@@ -1800,12 +1862,13 @@ export class ScmHost {
     if (relativePath === undefined) {
       const subject = object.message.split('\n', 1)[0]!.trim();
       if (diff.entries.length === 0) {
-        void this.deps.notify.info(this.deps.t('Commit {0} changed no files.', shortHash(commit)));
+        if (restore === undefined) void this.deps.notify.info(this.deps.t('Commit {0} changed no files.', shortHash(commit)));
         return OK;
       }
       const source: ScmDiffSource = { kind: 'refs', left: parent, right: commit };
       this.keepPair(pairKey(repoId, source), diff);
-      this.deps.editorPane.showChanges({ title: `${shortHash(commit)} - ${subject}`, changes: { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) } }, { focus: true });
+      const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
+      this.deps.editorPane.showChanges({ title: `${shortHash(commit)} - ${subject}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'commit', commit } }, restore));
       return OK;
     }
     const before = diff.entries.find((entry) => entry.change.path === relativePath)?.change.originalPath ?? relativePath;
@@ -1813,7 +1876,7 @@ export class ScmHost {
   }
 
   /** One diff tab of two versions of a file, each at its own path; titled as VS Code's timeline titles a diff. */
-  async compareCommits(repoId: string, left: ScmCommitFile, right: ScmCommitFile): Promise<ScmRunResult> {
+  async compareCommits(repoId: string, left: ScmCommitFile, right: ScmCommitFile, restore?: string): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const [leftSide, rightSide] = await Promise.all([this.commitSide(repoId, left), this.commitSide(repoId, right)]);
     const t = this.deps.t;
@@ -1822,7 +1885,8 @@ export class ScmHost {
     const title = (fileName: string): string => (leftName === path.posix.basename(right.path)
       ? t('{0} ({1}) ↔ {0} ({2})', fileName, shortHash(left.commit), shortHash(right.commit))
       : t('{0} ({1}) ↔ {2} ({3})', leftName, shortHash(left.commit), fileName, shortHash(right.commit)));
-    await this.diff(repo, title, right.path, async () => path.join(repo.root, ...right.path.split('/')), leftSide, rightSide);
+    const saved: SavedScmDiff = { op: 'commits', left: { commit: left.commit, path: left.path }, right: { commit: right.commit, path: right.path } };
+    await this.diff(repo, title, right.path, async () => path.join(repo.root, ...right.path.split('/')), leftSide, rightSide, { saved, ...(restore !== undefined ? { restore } : {}) });
     return OK;
   }
 
@@ -1865,17 +1929,18 @@ export class ScmHost {
   }
 
   // VS Code's git.viewChanges family: one multi-file diff tab per repository and group, titled "<repository>: <group>".
-  async openGroupChanges(repoId: string, group: ChangeGroup): Promise<ScmRunResult> {
+  async openGroupChanges(repoId: string, group: ChangeGroup, restore?: string): Promise<ScmRunResult> {
     const target = this.deps.service.repository(repoId);
     if (!target) return { ok: false, reason: 'unknown' };
     const entries = target.repo.lastStatus?.groups[group] ?? [];
     const t = this.deps.t;
     if (entries.length === 0) {
       const empty = group === 'index' ? t('The repository does not have any staged changes.') : group === 'untracked' ? t('The repository does not have any untracked changes.') : t('The repository does not have any changes.');
-      void this.deps.notify.info(empty);
+      if (restore === undefined) void this.deps.notify.info(empty);
       return OK;
     }
-    this.deps.editorPane.showChanges({ title: this.changesTitle(target.repo, group), changes: { repoId, source: { kind: group }, entries: entries.map(toScmChange) } }, { focus: true });
+    const changes = { repoId, source: { kind: group }, entries: entries.map(toScmChange) };
+    this.deps.editorPane.showChanges({ title: this.changesTitle(target.repo, group), changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'group', group } }, restore));
     return OK;
   }
 
@@ -1963,15 +2028,17 @@ export class ScmHost {
    * Compare with...'s tab: the files that differ between two commits, as one multi-file diff tab titled
    * "left ↔ right" (VS Code's _openChangesBetweenRefs); the labels name the refs the user picked.
    */
-  async openRefsChanges(repoId: string, left: { readonly hash: string; readonly label: string }, right: { readonly hash: string; readonly label: string }): Promise<ScmRunResult> {
+  async openRefsChanges(repoId: string, left: { readonly hash: string; readonly label: string }, right: { readonly hash: string; readonly label: string }, restore?: string): Promise<ScmRunResult> {
     const diff = await this.deps.service.diffRefs(repoId, left.hash, right.hash);
     if (diff.entries.length === 0) {
-      void this.deps.notify.info(this.deps.t('There are no changes between "{0}" and "{1}".', visibleText(left.label), visibleText(right.label)));
+      if (restore === undefined) void this.deps.notify.info(this.deps.t('There are no changes between "{0}" and "{1}".', visibleText(left.label), visibleText(right.label)));
       return OK;
     }
     const source: ScmDiffSource = { kind: 'refs', left: left.hash, right: right.hash };
     this.keepPair(pairKey(repoId, source), diff);
-    this.deps.editorPane.showChanges({ title: `${left.label} \u2194 ${right.label}`, changes: { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) } }, { focus: true });
+    const saved = { op: 'refs', left: { hash: left.hash, label: left.label }, right: { hash: right.hash, label: right.label } } as const;
+    const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
+    this.deps.editorPane.showChanges({ title: `${left.label} \u2194 ${right.label}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: saved }, restore));
     return OK;
   }
 
@@ -2022,12 +2089,13 @@ export class ScmHost {
   }
 
   // VS Code's _viewStash: the stash's files against its base, titled as VS Code titles it.
-  private async openStash(repoId: string, stash: StashArtifact): Promise<ScmRunResult> {
+  private async openStash(repoId: string, stash: StashArtifact, restore?: string): Promise<ScmRunResult> {
     const diff = await this.deps.service.diffStash(repoId, stash.hash);
     if (diff.entries.length === 0) return OK;
     const source: ScmDiffSource = { kind: 'stash', index: stash.index, hash: stash.hash };
     this.keepPair(pairKey(repoId, source), diff);
-    this.deps.editorPane.showChanges({ title: this.deps.t('Git Stash #{0}: {1}', stash.index, stash.description), changes: { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) } }, { focus: true });
+    const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
+    this.deps.editorPane.showChanges({ title: this.deps.t('Git Stash #{0}: {1}', stash.index, stash.description), changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'stash', hash: stash.hash } }, restore));
     return OK;
   }
 
@@ -2158,9 +2226,10 @@ export class ScmHost {
     localPath: () => Promise<string>,
     left: GitSide,
     right: GitSide | 'file',
-    git?: { readonly path: string; readonly group: 'workingTree' | 'index' },
+    opens: DiffOpen,
   ): Promise<void> {
-    const opts = { focus: true, scm: { repoId: repo.repoId, ...(git ? { git } : {}) } };
+    const { git, saved } = opens;
+    const opts = { ...this.tabOpen(repo.repoId, { kind: 'diff', diff: saved }, opens.restore), scm: { repoId: repo.repoId, ...(git ? { git } : {}) } };
     if (repo.authority !== 'local') {
       const file = this.remotePathRef(repo, relativePath);
       await this.deps.editorPane.showRemoteDiff(title, file, left, right === 'file' ? { file } : right, opts);
@@ -2487,7 +2556,11 @@ export class ScmHost {
       void this.refreshGitSides(new Set(repos)).catch((err: unknown) => this.deps.log(`[scm] refreshing a diff's git side failed: ${gitErrorText(err)}`));
     }
     if (views.size > 0) this.deps.editorPane.gitChanged();
-    if (views.size > 0 || repos.size > 0) this.deps.menuChanged();
+    if (views.size > 0 || repos.size > 0) {
+      this.deps.menuChanged();
+      // a discovery that settled or a first status lets a saved tab's repository be told
+      void this.deps.editorPane.reopenSaved().catch((err: unknown) => this.deps.log(`[scm] reopening saved tabs failed: ${gitErrorText(err)}`));
+    }
     views.clear();
     repos.clear();
     decorations.clear();
@@ -2514,6 +2587,20 @@ export class ScmHost {
 }
 
 type GitSide = { readonly name: string; readonly content: string } | NotShownSide;
+
+// What a source control tab saves of the request that opened it, beside its repository (OwnedTab).
+type ScmSavedRequest =
+  | { readonly kind: 'diff'; readonly diff: SavedScmDiff }
+  | Omit<Extract<OwnedTab, { kind: 'changes' }>, 'repo'>
+  | Omit<Extract<OwnedTab, { kind: 'timeline' }>, 'repo'>
+  | Omit<Extract<OwnedTab, { kind: 'merge' }>, 'repo'>;
+
+// A source control diff's request as the layout saves it, the awaiting entry a restore fills, and its git side's change.
+interface DiffOpen {
+  readonly saved: SavedScmDiff;
+  readonly restore?: string;
+  readonly git?: { readonly path: string; readonly group: 'workingTree' | 'index' };
+}
 
 // A remote in a picker: its name, and its URL without userinfo, since a token can ride in it.
 function remoteEntry(entry: Remote, url: 'fetch' | 'push'): PickEntry<Remote> {

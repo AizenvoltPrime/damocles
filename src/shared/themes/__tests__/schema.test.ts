@@ -7,6 +7,7 @@ import { CHARACTER_SELECTIONS, checkSchemaVersion, pointerSegments, themeErrorEn
 
 const ID = '3f1c2a4e-9b7d-4c1e-8a2f-5d6e7f809a1b';
 const SHA = 'a'.repeat(64);
+const DOCK = { order: ['files', 'scm', 'graph', 'repos', 'search', 'ports'], open: 'files', folded: false, splits: [], hidden: [], height: 320 };
 const COLORS = { background: '#0b0f14', panel: '#0f141a', text: '#e6edf3', accent: '#4cc2ff', success: '#3fcf8e', warning: '#f0b429', danger: '#f2555a', info: '#8ab4ff' };
 
 function theme(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -60,13 +61,13 @@ describe('validateTheme', () => {
   it('drops and lists the keys it does not know, overrides of tokens a look may not set included', () => {
     const result = validateTheme(theme({
       future: true,
-      looks: { dark: { colors: COLORS, sparkle: 1, tokens: { '--d-safety-danger': '#000000', '--d-font': "'Comic Sans'", '--d-text': '#ffffff' } } },
+      looks: { dark: { colors: COLORS, sparkle: 1, tokens: { '--d-safety-red': '#000000', '--d-font': "'Comic Sans'", '--d-text': '#ffffff', '--d-hue-red': '#c03030', '--d-hue-red-text': '#000000' } } },
     }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect([...result.unknownKeys].sort()).toEqual(['/future', '/looks/dark/sparkle', '/looks/dark/tokens/--d-font', '/looks/dark/tokens/--d-safety-danger']);
+    expect([...result.unknownKeys].sort()).toEqual(['/future', '/looks/dark/sparkle', '/looks/dark/tokens/--d-font', '/looks/dark/tokens/--d-hue-red-text', '/looks/dark/tokens/--d-safety-red']);
     expect(result.theme).not.toHaveProperty('future');
-    expect(result.theme.looks.dark!.tokens).toEqual({ '--d-text': '#ffffff' });
+    expect(result.theme.looks.dark!.tokens).toEqual({ '--d-text': '#ffffff', '--d-hue-red': '#c03030' });
   });
 
   const IMAGE = { kind: 'image', mime: 'image/png', bytes: 1000, width: 10, height: 10, license: {} };
@@ -114,6 +115,10 @@ describe('validateTheme', () => {
     ['a section order of two names', theme({ layout: { sectionOrder: ['chats', 'projects'] } }), '/layout/sectionOrder', 'must not have fewer than 6 items'],
     ['a section order that names a section twice', theme({ layout: { sectionOrder: ['chats', 'chats', 'projects', 'files', 'scm', 'repos', 'search'] } }), '/layout/sectionOrder', 'must not have duplicate items'],
     ['a section order of six names that leaves out another than the Graph', theme({ layout: { sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos'] } }), '/layout/sectionOrder', 'must name every section once'],
+    ['a dock that leaves a tool out of its order', theme({ layout: { dock: { ...DOCK, order: ['files', 'scm', 'graph', 'repos', 'search'] } } }), '/layout/dock/order', 'must not have fewer than 6 items'],
+    ['a dock split past a pane\'s maximum', theme({ layout: { dock: { ...DOCK, splits: [{ tool: 'scm', size: 385 }] } } }), '/layout/dock/splits/0/size', 'must be <= 384'],
+    ['a dock whose open tool is hidden', theme({ layout: { dock: { ...DOCK, hidden: ['files'] } } }), '/layout/dock', 'must name every tool once, open no hidden or split tool'],
+    ['a dock that splits its open tool', theme({ layout: { dock: { ...DOCK, splits: [{ tool: 'files', size: 100 }] } } }), '/layout/dock', 'must name every tool once, open no hidden or split tool'],
     ['a font name with markup', theme({ style: { fonts: { ui: { installed: 'Geist; } body {' } } } }), '/style/fonts/ui', 'is not a font name'],
     ['an id that is no UUID', theme({ id: 'night' }), '/id', 'is not a lowercase UUID'],
     ['an uppercase UUID', theme({ id: ID.toUpperCase() }), '/id', 'is not a lowercase UUID'],
@@ -156,6 +161,13 @@ describe('validateTheme', () => {
   it('holds each token override to the format that is painted, whatever its case', () => {
     const result = validateTheme(withTokens({ '--d-shadow': '0 18PX 48px #00000080', '--d-muted': '#9AA7B4' }));
     expect(errorsOf(result)).toEqual([]);
+  });
+
+  it('keeps a layout\'s tools dock', () => {
+    const dock = { ...DOCK, order: ['ports', 'search', 'files', 'scm', 'graph', 'repos'], open: 'ports', folded: true, splits: [{ tool: 'files', size: 120 }], hidden: ['graph'] };
+    const result = validateTheme(theme({ layout: { dock } }));
+    expect(result.ok && result.theme.layout?.dock).toEqual(dock);
+    expect(result.ok && result.unknownKeys).toEqual([]);
   });
 
   it('returns a section order of the six names 3.9.0 saved as the seven of today', () => {

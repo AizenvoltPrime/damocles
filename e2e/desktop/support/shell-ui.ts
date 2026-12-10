@@ -1,6 +1,7 @@
 import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import type { ShellChat, ShellChatList } from '../../../src/desktop/preload/shell-channels';
-import { selectedProjectKey, shellPage, shellState } from './shell';
+import { menuItem, overlayMenu } from './overlay';
+import { OVERLAY_URL, selectedProjectKey, shellPage, shellState } from './shell';
 
 /** Labels of every application menu item, depth first, with the item's id where it has one. */
 export async function menuLabels(app: ElectronApplication): Promise<{ id: string; label: string }[]> {
@@ -50,12 +51,13 @@ export const titleBar = (shell: Page): Locator => shell.getByTestId('title-bar')
 export const sidebar = (shell: Page): Locator => shell.getByTestId('sidebar');
 export const projectsList = (shell: Page): Locator => shell.getByTestId('sidebar-projects').getByRole('listbox');
 export const projectRow = (shell: Page, key: string): Locator => shell.locator(`[role="option"][data-project-key=${cssString(key)}]`);
+/** The project header, which shows while `key` is the selected project. */
+export const projectHeader = (shell: Page, key: string): Locator => shell.locator(`[data-testid="project-header"][data-project-key=${cssString(key)}]`);
 export const chatList = (shell: Page): Locator => shell.getByTestId('chat-list');
 export const chatRow = (shell: Page, chatId: string): Locator => shell.locator(`[role="option"][data-chat-id=${cssString(chatId)}]`);
-export const chatRows = (shell: Page): Locator => chatList(shell).getByRole('option');
 
-/** The sidebar section that holds `inner`. */
-export const sidebarSectionOf = (shell: Page, inner: Locator): Locator => shell.locator('section[data-section]').filter({ has: inner });
+/** The tool pane that holds `inner`. */
+export const sidebarSectionOf = (shell: Page, inner: Locator): Locator => shell.locator('section[data-dock-tool]').filter({ has: inner });
 
 /**
  * Waits for the hover reveal's entering transform (d-actions-in) under `container`. A click on a still-moving action retries
@@ -68,20 +70,25 @@ async function settleReveal(container: Locator): Promise<void> {
 }
 
 /**
- * A sidebar section's title action, shown as a user shows it: VS Code's rule hides the actions until the section is hovered
- * or holds focus, so this hovers the section's header first. The pointer stays there only while this worker holds the
- * OS foreground, so a test calling this takes the `foreground` fixture.
+ * A sidebar action, shown as a user shows it: VS Code's rule hides a tool pane's title actions until the pane is hovered or
+ * holds focus, so this hovers the pane's header first; the rail foot, the project header and the chat list bar always show
+ * theirs. The pointer stays there only while this worker holds the OS foreground, so a test calling this takes the
+ * `foreground` fixture.
  */
 export async function sectionAction(shell: Page, testId: string): Promise<Locator> {
   const action = shell.getByTestId(testId);
   const section = sidebarSectionOf(shell, action);
+  if (await section.count() === 0) {
+    await expect(action).toBeVisible();
+    return action;
+  }
   await section.getByTestId('sidebar-section-header').hover();
   await expect(action).toBeVisible();
   await settleReveal(section.getByTestId('sidebar-section-actions'));
   return action;
 }
 
-/** Clicks a sidebar section's title action after hovering its section. */
+/** Clicks a sidebar action once shown as sectionAction shows it. */
 export async function clickSectionAction(shell: Page, testId: string): Promise<void> {
   await (await sectionAction(shell, testId)).click();
 }
@@ -91,14 +98,33 @@ export async function clickChat(shell: Page, chatId: string): Promise<void> {
   await chatRow(shell, chatId).click();
 }
 
-/** Hovers a chat row and clicks one of its row actions (rename, tag, delete or the Actions menu); the caller takes the `foreground` fixture. */
-export async function clickRowAction(shell: Page, chatId: string, action: 'rename' | 'tag' | 'delete' | 'menu'): Promise<void> {
+/**
+ * Hovers a chat row and clicks one of its row actions (star, rename, tag, delete or the Actions menu); an action a narrow row
+ * folds for want of room (ChatRow.vue fitActions) is chosen from the row's … menu instead, and from its context menu where the
+ * row has room for neither (a nested row at the largest text). The caller takes the `foreground` fixture.
+ */
+export async function clickRowAction(shell: Page, chatId: string, action: 'star' | 'rename' | 'tag' | 'delete' | 'menu'): Promise<void> {
   const row = chatRow(shell, chatId);
   const button = row.getByTestId(`chat-action-${action}`);
-  await row.hover();
-  await expect(button).toBeVisible();
-  await settleReveal(row);
-  await button.click();
+  const more = row.getByTestId('chat-action-menu');
+  // v-show folds an action whatever the hover, which only reveals the ones that fit
+  const fits = (locator: Locator): Promise<boolean> => locator.evaluateAll((elements) => elements.some((element) => (element as HTMLElement).style.display !== 'none'));
+  if (action !== 'menu' && !await fits(button) && !await fits(more)) {
+    await row.click({ button: 'right' });
+  } else {
+    await row.hover();
+    await expect(button.or(more).filter({ visible: true }).first()).toBeVisible();
+    await settleReveal(row);
+    if (action === 'menu' || await button.isVisible()) {
+      await button.click();
+      return;
+    }
+    await more.click();
+  }
+  const isOverlay = (page: Page): boolean => page.url() === OVERLAY_URL;
+  const overlay = shell.context().pages().find(isOverlay) ?? await shell.context().waitForEvent('page', { predicate: isOverlay });
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await menuItem(overlay, action).click();
 }
 
 /** Renames a chat through the row's inline editor. */

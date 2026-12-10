@@ -216,7 +216,7 @@ onBeforeUnmount(() => {
 });
 
 const nativeControlClass =
-  'flex h-8.5 w-full rounded-10 border border-(--d-border2) bg-(--d-input) px-2.75 text-12.5 text-(--d-text) placeholder:text-(--d-faint) focus-visible:border-(--d-accent-fill) focus-visible:outline-none disabled:cursor-default disabled:opacity-50';
+  'flex h-8.5 w-full rounded-10 border border-(--d-border2) bg-(--d-input) px-2.75 text-12.5 text-(--d-text) placeholder:text-(--d-faint) focus-visible:border-(--d-accent-fill) focus-visible:outline-hidden disabled:cursor-default disabled:opacity-50';
 </script>
 
 <template>

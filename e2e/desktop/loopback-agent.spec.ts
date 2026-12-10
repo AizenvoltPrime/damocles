@@ -22,6 +22,7 @@ import { openedExternally, recordOpenExternal } from './support/updates';
 import { optIn, setupReview } from './support/worktree-chat';
 import { FILE_DRAG_MIME } from '../../src/shared/file-drag';
 import { loadOsName } from '../../src/core/pi-session/os-name';
+import { piSessionDir } from '../../src/core/pi-session/session-store/session-dir';
 
 // A loopback chat's agent runs in the daemon's core.
 const PROMPT_REGION = 'Permission request';
@@ -65,9 +66,9 @@ function toolResults(stub: OpenAIStub): string[] {
   return results;
 }
 
-/** pi's session files for chats in `cwd` under an agent dir (src/core/pi-session/session-store/session-dir.ts). */
+/** pi's session files for chats in `cwd` under an agent dir. */
 function sessionFiles(agentDir: string, cwd: string): string[] {
-  const dir = path.join(agentDir, 'sessions', `--${path.resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`);
+  const dir = piSessionDir(cwd, agentDir);
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl')).map((name) => path.join(dir, name)) : [];
 }
 
@@ -268,13 +269,14 @@ test('a loopback turn keeps running across an app quit; the relaunched view rejo
       if (state.chatViewShown) expect(state.chatId).toBeDefined();
     }
     expect(seen.titles).not.toContain('New chat');
-    // the turn that ran while no app was attached shows as running on its project's row and its chat's row
+    // the turn that ran while no app was attached shows as running on its project's avatar and its chat's row
     const after = await shellState(second.app);
     expect(after.selected.projectKey).toBe(key);
     const chatId = after.selected.chatId;
     expect(chatId).toBeDefined();
     const shell = await shellPage(second.app);
-    await expect(projectRow(shell, key).getByTestId('activity-badge')).toHaveText('1 running');
+    await expect(projectRow(shell, key).getByTestId('activity-pip')).toHaveAttribute('data-pip', 'running');
+    await expect(projectRow(shell, key)).toHaveAccessibleDescription(/^1 running, /);
     await expect(chatRow(shell, chatId!)).toHaveAttribute('data-status', 'running');
     await expect(rejoined.getByText('part four,')).toHaveCount(0);
     afterRejoin.open();

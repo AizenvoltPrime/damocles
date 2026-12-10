@@ -7,11 +7,13 @@ import type { ChatsWorktreeOptions, DamoclesShellApi, ShownFolder } from '../../
 import type { OverlayAnswer, OverlayRequest, WorktreeDialogRequest } from '../../preload/overlay-channels';
 import OverlayApp from '../overlay/OverlayApp.vue';
 import ChatsSection from '../components/ChatsSection.vue';
+import { createChatListStore } from '../chat-list-store';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import FilesBranchChip from '../components/FilesBranchChip.vue';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
 import { finishActionOf, finishMenuItems } from '../worktree-menu';
 import { shellI18n } from '../i18n';
-import { FakeResizeObserver, chat, fakeOverlayApi, fakeShellApi, opened, type FakeOverlayApi } from './fakes';
+import { FakeResizeObserver, STATE, chat, fakeOverlayApi, fakeShellApi, opened, type FakeOverlayApi } from './fakes';
 
 const mounted: VueWrapper[] = [];
 const track = <T extends VueWrapper>(wrapper: T): T => {
@@ -366,6 +368,10 @@ describe('worktree dialogs (D41)', () => {
       unmergedCommits: [{ hash: '0123456789abcdef', subject: 'Fix the redirect' }],
       deleteBranchDefault: false,
       deleteBranchLocked: false,
+      chats: [],
+      moreChats: 0,
+      artifactCount: 0,
+      busy: false,
     });
     const dialog = q('[role="alertdialog"]')!;
     expect(dialog.getAttribute('data-severity')).toBe('danger');
@@ -387,7 +393,7 @@ describe('worktree dialogs (D41)', () => {
     await click('[data-testid="worktree-dialog-delete-branch"]');
     await click('[data-testid="worktree-dialog-delete"]');
     await settle(wrapper);
-    expect(lastAnswer(api)).toEqual({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true });
+    expect(lastAnswer(api)).toEqual({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true, deleteChats: false, deleteArtifacts: false });
   });
 
   it('takes a commit message for a merge, generated on request', async () => {
@@ -480,7 +486,7 @@ describe('finish actions (D33)', () => {
 describe('chats section with worktree chats', () => {
   function mountChats(api: DamoclesShellApi) {
     return track(mount(ChatsSection, {
-      props: { api, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));
@@ -493,10 +499,9 @@ describe('chats section with worktree chats', () => {
     chat({ id: 'n1', title: 'Normal' }),
   ];
 
-  it('keeps Ctrl+N\'s plain New Chat on the main part and opens the worktree menu from the chevron', async () => {
+  it('keeps Ctrl+N\'s plain New Chat on the project header\'s main part and opens the worktree menu from the chevron', async () => {
     const api = fakeShellApi([]);
-    const wrapper = mountChats(api);
-    await flushPromises();
+    const wrapper = track(mount(ProjectHeader, { props: { api, project: STATE.projects[0], projectKey: 'p1', newChatShortcut: 'Ctrl+N' }, global: { plugins: [shellI18n] }, attachTo: document.body }));
     await wrapper.get('[data-testid="new-chat"]').trigger('click');
     expect(api.newChat).toHaveBeenCalledWith();
     expect(api.overlayRequests).toHaveLength(0);
@@ -682,6 +687,23 @@ describe('Files branch chip (D31)', () => {
     expect(api.showFolder).toHaveBeenCalledWith({ projectKey: 'p1', show: 'worktree' });
   });
 
+  // design "Responsive > Pane headers", on ToolPane's header (container ph, group/ph with data-split on a split pane)
+  it('truncates its long label, folds to its icon below 13rem of header or 20rem split, and hides its behind note below 24rem', () => {
+    const FOLD = ['@max-[13rem]/ph:hidden', 'group-data-split/ph:@max-[20rem]/ph:hidden'];
+    const wrapper = mountChip(fakeShellApi([]), SHOWN);
+    const label = wrapper.get('[data-testid="files-branch-chip-label"]');
+    expect(label.classes()).toEqual(expect.arrayContaining(['truncate', ...FOLD]));
+    expect(wrapper.get('[data-testid="files-branch-chip-state"]').classes()).toEqual(expect.arrayContaining([...FOLD, '@max-[24rem]/ph:hidden']));
+    // folded, the branch and its state stay in the chip's title and accessible name
+    expect(main(wrapper).attributes('aria-label')).toBe('Worktree damocles/fix-login, 2 behind main');
+    expect(main(wrapper).attributes('title')).toContain('damocles/fix-login');
+    expect(chevron(wrapper).classes()).toContain('shrink-0');
+
+    const rewritten = mountChip(fakeShellApi([]), { ...SHOWN, worktree: { ...SHOWN.worktree!, targetRewritten: true } });
+    expect(rewritten.get('[data-testid="files-branch-chip-state"]').classes()).not.toContain('@max-[24rem]/ph:hidden');
+    expect(mountChip(fakeShellApi([]), PROJECT_SHOWN).get('[data-testid="files-branch-chip-label"]').classes()).toEqual(expect.arrayContaining(FOLD));
+  });
+
   it('leaves the chevron to the mouse while the worktree shows, as the chip itself opens the same menu', () => {
     const wrapper = mountChip(fakeShellApi([]), SHOWN);
     expect(chevron(wrapper).attributes()).toMatchObject({ tabindex: '-1', 'aria-hidden': 'true' });
@@ -717,7 +739,7 @@ describe('Files branch chip (D31)', () => {
 describe('worktree rows, the New menu and the worktree dialogs keep what the user reads and types', () => {
   function mountChats(api: DamoclesShellApi, selectedChatId = 'w1') {
     return track(mount(ChatsSection, {
-      props: { api, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));
@@ -774,11 +796,7 @@ describe('worktree rows, the New menu and the worktree dialogs keep what the use
 
   it('labels the New split button\'s group apart from its New chat button, and says why the chevron waits before a project is known', async () => {
     const api = fakeShellApi([]);
-    const wrapper = track(mount(ChatsSection, {
-      props: { api, projectKey: undefined, stateRevision: 1, projectName: '', selectedChatId: undefined, newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
-      global: { plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
+    const wrapper = track(mount(ProjectHeader, { props: { api, project: undefined, projectKey: undefined, newChatShortcut: 'Ctrl+N' }, global: { plugins: [shellI18n] }, attachTo: document.body }));
     await flushPromises();
     const group = wrapper.get('[role="group"]:has([data-testid="new-chat"])');
     expect(group.attributes('aria-label')).not.toBe(wrapper.get('[data-testid="new-chat"]').attributes('aria-label'));
@@ -886,21 +904,21 @@ describe('worktree rows, the New menu and the worktree dialogs keep what the use
   it('says why Also delete branch cannot change when the branch is checked out elsewhere', async () => {
     const api = fakeOverlayApi();
     const wrapper = mountOverlay(api);
-    await open(wrapper, api, 'd1', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: false, deleteBranchLocked: true });
+    await open(wrapper, api, 'd1', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: false, deleteBranchLocked: true, chats: [], moreChats: 0, artifactCount: 0, busy: false });
     const reason = get('[data-testid="worktree-dialog-branch-locked"]');
     expect(reason.textContent?.trim()).toBe('The branch is checked out in another folder, so Damocles cannot delete it.');
     const box = get('[data-testid="worktree-dialog-delete-branch"]');
     expect(box.getAttribute('aria-describedby')).toBe(reason.id);
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await settle(wrapper);
-    await open(wrapper, api, 'd2', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false });
+    await open(wrapper, api, 'd2', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false, chats: [], moreChats: 0, artifactCount: 0, busy: false });
     expect(q('[data-testid="worktree-dialog-branch-locked"]')).toBeNull();
   });
 
   it('shows a file\'s and an unmerged commit\'s whole text in their tooltips, with hidden characters as escapes', async () => {
     const api = fakeOverlayApi();
     const wrapper = mountOverlay(api);
-    await open(wrapper, api, 'd1', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [{ path: 'src/notes\u202Etxt.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: [{ hash: '0123456789abcdef', subject: 'A long subject that the dialog cuts to its width' }], deleteBranchDefault: false, deleteBranchLocked: false });
+    await open(wrapper, api, 'd1', { kind: 'worktreeDialog', dialog: 'delete', path: '/w/a', branch: 'damocles/x', uncommitted: [{ path: 'src/notes\u202Etxt.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: [{ hash: '0123456789abcdef', subject: 'A long subject that the dialog cuts to its width' }], deleteBranchDefault: false, deleteBranchLocked: false, chats: [], moreChats: 0, artifactCount: 0, busy: false });
     expect(get('[data-testid="worktree-dialog-file"]').getAttribute('title')).toBe('src/notes\\u{202E}txt.ts');
     expect(get('[data-testid="worktree-dialog-commits"] li').getAttribute('title')).toBe('A long subject that the dialog cuts to its width');
   });

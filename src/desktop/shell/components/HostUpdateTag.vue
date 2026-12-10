@@ -7,9 +7,9 @@ import { hostUpdateState } from '@/components/banner-tone';
 import { minutesLeft, useUpdateClock } from '@/components/host-update-clock';
 import { formatResetTime } from '@/utils/clock';
 
-// A required switch's deadline, then its last minutes, beside the host's name. The dot's name says the same, so the tag is
-// decorative.
-const props = defineProps<{ update: HostUpdate | undefined }>();
+// A required switch's deadline, then its last minutes, beside the host's name, or as an icon pip on a rail cap, whose ring
+// takes the rail's --rail-ground. The dot's name says the same, so the tag is decorative.
+const props = defineProps<{ update: HostUpdate | undefined; pip?: boolean }>();
 const { t, locale } = useI18n();
 const clock = useUpdateClock();
 
@@ -38,8 +38,11 @@ const tag = computed(() => {
       aria-hidden="true"
       data-testid="host-update-tag"
       :data-state="tag.state"
-      class="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-5 text-11 font-semibold whitespace-nowrap tabular-nums"
-      :class="tag.state === 'countdown' ? 'bg-(--d-danger-fill)/16 px-1.25 text-(--d-danger-text)' : 'px-0.5 text-(--d-warning-text)'"
+      :data-pip="pip || undefined"
+      class="inline-flex shrink-0 items-center font-semibold whitespace-nowrap tabular-nums"
+      :class="pip
+        ? ['size-3.75 justify-center rounded-full border-2 border-(--rail-ground) [&_svg]:size-2', tag.state === 'countdown' ? 'bg-(--d-danger-fill) text-(--d-on-danger)' : 'bg-(--d-warning-fill) text-(--d-on-warning)']
+        : ['h-4.5 gap-1 rounded-5 text-11', tag.state === 'countdown' ? 'bg-(--d-danger-fill)/16 px-1.25 text-(--d-danger-text)' : 'px-0.5 text-(--d-warning-text)']"
     >
       <Timer
         v-if="tag.state === 'countdown'"
@@ -51,7 +54,7 @@ const tag = computed(() => {
         class="size-3"
         :stroke-width="2.25"
       />
-      {{ tag.text }}
+      <template v-if="!pip">{{ tag.text }}</template>
     </span>
   </Transition>
 </template>

@@ -16,9 +16,19 @@ export const toneToken = (tone: Tone): TokenName => `--d-${tone}`;
 export const fillToken = (tone: Tone): TokenName => `--d-${tone}-fill`;
 export const onToken = (tone: Tone): TokenName => `--d-on-${tone}`;
 export const toneTextToken = (tone: Tone): TokenName => `--d-${tone}-text`;
-export const safetyToken = (tone: SeedTone): TokenName => `--d-safety-${tone}`;
-export const safetyOnToken = (tone: SeedTone): TokenName => `--d-safety-on-${tone}`;
-export const safetyTextToken = (tone: SeedTone): TokenName => `--d-safety-${tone}-text`;
+
+// The named hues tag and host colors paint with. A look may tune each one's lightness, never its hue (deriveHues in derive.ts).
+export const HUES = ['blue', 'green', 'amber', 'red', 'indigo', 'purple', 'gray'] as const;
+export type Hue = (typeof HUES)[number];
+// The hues a host may take: TONE_HUES (src/shared/tone-hues.ts) of each HOST_TONES entry.
+export const SAFETY_HUES = ['blue', 'green', 'amber', 'red', 'indigo'] as const;
+export type SafetyHue = (typeof SAFETY_HUES)[number];
+export const hueToken = (hue: Hue): TokenName => `--d-hue-${hue}`;
+export const onHueToken = (hue: Hue): TokenName => `--d-on-hue-${hue}`;
+export const hueTextToken = (hue: Hue): TokenName => `--d-hue-${hue}-text`;
+export const safetyToken = (hue: SafetyHue): TokenName => `--d-safety-${hue}`;
+export const safetyOnToken = (hue: SafetyHue): TokenName => `--d-safety-on-${hue}`;
+export const safetyTextToken = (hue: SafetyHue): TokenName => `--d-safety-${hue}-text`;
 
 export const SURFACE_TOKENS = ['--d-bg', '--d-panel', '--d-card', '--d-hover', '--d-border', '--d-border2', '--d-input', '--d-code'] as const;
 export const SYNTAX_TOKENS = ['--s-kw', '--s-str', '--s-num', '--s-com', '--s-fn', '--s-type'] as const;
@@ -95,7 +105,8 @@ export type FollowingToken = StatusToken | RunToken | ThinkingToken | PaneToken 
 // Every token that shows the token it names until a look overrides it; tokens.css aliases each the same way.
 export const FOLLOWING_TOKENS: Readonly<Record<FollowingToken, TokenName>> = { ...STATUS_TOKENS, ...RUN_TOKENS, ...THINKING_TOKENS, ...PANE_SOURCES };
 
-// The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes, safety tokens or --d-danger-press.
+// The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes, safety tokens, a hue's text
+// or label, or --d-danger-press. A hue token is a seed the derivation tunes, never a value it keeps as given (deriveHues).
 export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
   ...SURFACE_TOKENS,
   '--d-text', '--d-muted', '--d-faint', '--d-faint-text',
@@ -104,17 +115,23 @@ export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
   ...TINT_TOKENS, SHADOW_TOKEN,
   ...SYNTAX_TOKENS,
   ...ANSI_TOKENS,
+  ...HUES.map(hueToken),
 ];
 
-export const SAFETY_TOKENS: readonly TokenName[] = SEED_TONES.flatMap((tone) => [safetyToken(tone), safetyOnToken(tone), safetyTextToken(tone)]);
+// Each hue's label on its solid fill and its text on its tint, derived from the hue alone.
+export const HUE_DERIVED_TOKENS: readonly TokenName[] = HUES.flatMap((hue) => [onHueToken(hue), hueTextToken(hue)]);
+
+export const SAFETY_TOKENS: readonly TokenName[] = SAFETY_HUES.flatMap((hue) => [safetyToken(hue), safetyOnToken(hue), safetyTextToken(hue)]);
 
 // The pressed window close button's opaque fill, derived from the final palette so --d-on-danger reads at AA on it; never overridable.
 export const DANGER_PRESS_TOKEN = '--d-danger-press';
 
 // Every token a palette carries, in no particular order.
-export const PALETTE_TOKENS: readonly TokenName[] = [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...OVERRIDABLE_TOKENS, ...SAFETY_TOKENS, DANGER_PRESS_TOKEN, SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN];
+export const PALETTE_TOKENS: readonly TokenName[] = [
+  ...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, ...OVERRIDABLE_TOKENS, ...HUE_DERIVED_TOKENS, ...SAFETY_TOKENS, DANGER_PRESS_TOKEN, SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN,
+];
 
-const COLOR_TOKENS: ReadonlySet<string> = new Set([...OVERRIDABLE_TOKENS.filter((token) => token !== SHADOW_TOKEN), ...SAFETY_TOKENS, DANGER_PRESS_TOKEN]);
+const COLOR_TOKENS: ReadonlySet<string> = new Set([...OVERRIDABLE_TOKENS.filter((token) => token !== SHADOW_TOKEN), ...HUE_DERIVED_TOKENS, ...SAFETY_TOKENS, DANGER_PRESS_TOKEN]);
 /** Whether a palette token's value is a color: never a font, a size, a style multiplier, the shadow or an alpha. */
 export const isColorToken = (name: string): boolean => COLOR_TOKENS.has(name);
 

@@ -6,7 +6,8 @@ import { git, initRepo, type GitHome } from '../support/git';
 import { startGitHttpServer, type GitHttpServer } from '../support/git-http-server';
 import { writeUserSettings } from '../support/hermetic';
 import { menuItem, overlayMenu } from '../support/overlay';
-import { moreActions, quickInput, scmSection, selectRepo, setSection, submenuItem, write } from '../support/scm';
+import { moreActions, quickInput, scmSection, selectRepo, submenuItem, write } from '../support/scm';
+import { openTool } from '../support/dock';
 import { dismiss, openProjectChat, setFont, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { closeSettingsModal, openSettingsModal, setContentSize } from '../support/settings';
 import { overlayPage, shellPage } from '../support/shell';
@@ -152,8 +153,7 @@ test('slice 11 captures', async ({ foreground: _foreground, home, launch }, test
     const shell = await shellPage(app);
     const overlay = await overlayPage(app);
     const projectName = path.basename(home.project);
-    await setSection(shell, 'files-section', false);
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     await expect(shell.getByTestId('scm-sync')).toBeVisible({ timeout: 30_000 });
     let upstreamCommits = 0;
 

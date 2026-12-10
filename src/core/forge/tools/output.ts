@@ -23,12 +23,17 @@ export function hasHiddenCharacter(text: string): boolean {
   return ANY_HIDDEN.test(text);
 }
 
+/** Secret shapes redacted and every known forge token masked; the rest of the text, hidden characters included, stays. */
+export function redactText(text: string): string {
+  return knownSecrets().mask(redactSecrets(text));
+}
+
 /**
  * Text that leaves for the model or the server: hidden characters removed first (so they cannot split a secret out of the
- * patterns' reach), then secret shapes redacted and every known forge token masked. Newlines and tabs stay.
+ * patterns' reach), then redacted (redactText). Newlines and tabs stay.
  */
 export function cleanText(text: string): string {
-  return knownSecrets().mask(redactSecrets(text.replace(HIDDEN, '')));
+  return redactText(text.replace(HIDDEN, ''));
 }
 
 /** One line of server text, such as a title or a login, flattened and bounded by code point. */

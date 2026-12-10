@@ -14,6 +14,7 @@ export {
   MAX_MESSAGE_CHARS,
   parseCoreInit,
   parseScmProjects,
+  parseWorktreeRepository,
   type AskQuestion,
   type BrokerAnswer,
   type ClientAuth,
@@ -42,7 +43,7 @@ export {
   type ThemeListing,
   type StateScope,
 } from './messages';
-export { REPOSITORY_CALLS, SCM_CALLS, WORKTREE_CALLS, type FinishCall, type RepositoryCall, type ScmCall, type WorktreeCall, type WorktreeCalls } from './scm-calls';
+export { REPOSITORY_CALLS, SCM_CALLS, WORKTREE_CALLS, type FinishCall, type RepositoryCall, type ScmCall, type WorktreeCall, type WorktreeCalls, type WorktreeRepository } from './scm-calls';
 export { PAGE_STATE_TYPES } from './messages';
 export { parsedCallText, SCM_CALL_LOCALIZED_TEXT, WORKTREE_CALL_LOCALIZED_TEXT } from './call-results';
 export { INVALID } from './schema';

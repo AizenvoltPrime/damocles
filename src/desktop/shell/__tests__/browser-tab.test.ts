@@ -79,7 +79,7 @@ describe('navigation bar', () => {
     const chip = wrapper.get('[data-testid="browser-forwarded-from"]');
     expect(chip.text()).toBe('Forwarded from prod-1:5173');
     expect(chip.attributes('title')).toBe('Forwarded from prod-1:5173');
-    expect(chip.classes()).toContain('d-tone-success');
+    expect(chip.classes()).toContain('d-hue-green');
     expect(chip.get('.sr-only').text()).toBe('Forwarded from');
     const plain = mountTab(pageTab(), fakeShellApi());
     expect(plain.wrapper.find('[data-testid="browser-forwarded-from"]').exists()).toBe(false);
@@ -294,7 +294,8 @@ describe('page tabs in the strip', () => {
     expect(tabs[2]!.find('.lucide-globe').exists()).toBe(true);
     expect(tabs[2]!.text()).toContain('evil');
     expect(tabs[2]!.text()).not.toContain('\u202E');
-    expect(tabs[0]!.attributes('draggable')).toBe('false');
+    // a page tab drags along the strip to reorder
+    expect(tabs[0]!.attributes('draggable')).toBe('true');
   });
 
   it('offers Reload page, Open DevTools and Copy URL on a page tab, and sends each for that tab', async () => {
@@ -307,7 +308,7 @@ describe('page tabs in the strip', () => {
     }
     const request = api.overlayRequests.at(-1) as Extract<OverlayRequest, { kind: 'menu' }>;
     const labels = request.items.flatMap((item) => (item.kind === 'item' ? [item.label] : []));
-    expect(labels).toEqual(['Close', 'Close others', 'Close to the right', 'Close all', 'Reload page', 'Open DevTools', 'Copy URL']);
+    expect(labels).toEqual(['Move left', 'Move right', 'Close', 'Close others', 'Close to the right', 'Close all', 'Reload page', 'Open DevTools', 'Copy URL']);
     expect(vi.mocked(api.browserAction).mock.calls.map(([call]) => call)).toEqual([
       { tabId: 'p1', action: 'reload' },
       { tabId: 'p1', action: 'devTools' },

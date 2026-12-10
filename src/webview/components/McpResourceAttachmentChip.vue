@@ -87,7 +87,7 @@ const label = computed(() => mcpResourceAttachmentLabel(props.attachment, t));
             </p>
             <p
               tabindex="0"
-              class="mt-1 font-mono text-11 break-all text-(--d-text) outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
+              class="mt-1 font-mono text-11 break-all text-(--d-text) focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
               data-testid="mcp-resource-attachment-uri"
             >
               {{ visibleText(attachment.uri) }}

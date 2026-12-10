@@ -64,6 +64,9 @@ describe('a removed part of a theme\'s CSS', () => {
     expect(droppedCssText(words('en'), part('tooManyRules'))).toBe(`transcript, line 3: past the limit of ${CSS_MAX_RULES} rules`);
     expect(droppedCssText(words('en'), part('regionTooLarge'))).toBe(`transcript, line 3: the region is over ${CSS_REGION_LIMIT_BYTES / 1024} KB, so all of its CSS is removed`);
     expect(droppedCssText(words('en'), part('colorAlpha'))).toBe(`transcript, line 3: a color needs at least ${CSS_MIN_TEXT_ALPHA * 100}% opacity, or a --d- or --s- token`);
+    expect(droppedCssText(words('en'), part('hidesFocus'))).toBe(
+      `transcript, line 3: this would hide the keyboard focus indicator; a focus rule must keep an outline or a shadow that shows, at least ${CSS_MIN_TEXT_ALPHA * 100}% opaque`,
+    );
     expect(droppedCssText(words('el'), part('selectorTooLong'))).toBe(`συνομιλία, γραμμή 3: ο επιλογέας είναι μεγαλύτερος από ${CSS_MAX_SELECTOR_CHARS} χαρακτήρες`);
   });
 

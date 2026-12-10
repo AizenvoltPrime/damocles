@@ -3,13 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_PALETTES, BUILTIN_THEME } from '../builtin';
 import { colorMix, deltaE, formatHex, fromOklch, over, parseHex, toOklch } from '../color';
 import { AA, BACKGROUND_ANSI, checkPalette, contrast, describeIssue, NON_TEXT, TINTED_SURFACES } from '../contrast';
-import { deriveLook, deriveLookDetails } from '../derive';
+import { deriveLook, deriveLookDetails, GRAY_MAX_CHROMA, HUE_MIN_CHROMA, HUE_RANGES } from '../derive';
 import { paletteCss } from '../palette-css';
 import type { LookColors } from '../schema';
 import {
-  FOLLOWING_TOKENS, FONT_TOKENS, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, PANE_SOURCES, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN,
-  type LookKind, type ThemePalette, type TokenName,
+  FOLLOWING_TOKENS, FONT_TOKENS, HUES, hueTextToken, hueToken, LOOK_KINDS, OPACITY_TOKEN, PALETTE_TOKENS, PANE_SOURCES, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN,
+  STYLE_TOKENS, SURFACE_ALPHA_TOKEN, type LookKind, type ThemePalette, type TokenName,
 } from '../tokens';
+
+// The random-look tests derive 60 to 150 looks each, about 4 s alone, which the default 5 s does not cover under a full parallel run.
+const RANDOM_LOOKS_TIMEOUT_MS = 30_000;
 
 // The tokens no seed reaches, which every look of a kind takes from the built-in palette as they are.
 const fixedTokens = (kind: LookKind): readonly TokenName[] => [...FONT_TOKENS, ...STYLE_TOKENS, OPACITY_TOKEN, SURFACE_ALPHA_TOKEN, STRIP_ALPHA_TOKEN, ...SAFETY_TOKENS, BACKGROUND_ANSI[kind]];
@@ -56,6 +59,17 @@ function randomSeeds(next: () => number, kind: LookKind): LookColors {
     text: any(),
     ...(Object.fromEntries(SEED_TONES.map((tone) => [tone, any()])) as Pick<LookColors, (typeof SEED_TONES)[number]>),
   };
+}
+
+/** Each hue token and hue text token outside its hue's OKLCH range, or for gray above its chroma. */
+function hueIssues(palette: ThemePalette): string[] {
+  return HUES.flatMap((hue) => [hueToken(hue), hueTextToken(hue)].flatMap((token) => {
+    const value = palette[token]!;
+    const { c, h } = toOklch(parseHex(value)!);
+    if (hue === 'gray') return c <= GRAY_MAX_CHROMA ? [] : [`${token} ${value}: chroma ${c.toFixed(3)}`];
+    const [from, to] = HUE_RANGES[hue];
+    return h >= from && h <= to && c >= HUE_MIN_CHROMA ? [] : [`${token} ${value}: hue ${h.toFixed(1)}, chroma ${c.toFixed(3)}`];
+  }));
 }
 
 describe('deriveLook', () => {
@@ -123,12 +137,46 @@ describe('deriveLook', () => {
   });
 
   it('applies overrides last, lowercased, and ignores a malformed or non-overridable one', () => {
-    const derived = deriveLook(BUILTIN_THEME.looks.dark!.colors, 'dark', { '--d-muted': '#ABCDEF', '--d-text': 'red', '--d-safety-danger': '#000000', '--d-font': "'Comic Sans'" });
+    const derived = deriveLook(BUILTIN_THEME.looks.dark!.colors, 'dark', {
+      '--d-muted': '#ABCDEF', '--d-text': 'red', '--d-safety-red': '#000000', '--d-font': "'Comic Sans'", '--d-hue-blue-text': '#000000', '--d-on-hue-blue': '#000000',
+    });
     expect(derived['--d-muted']).toBe('#abcdef');
     expect(derived['--d-text']).toBe(BUILTIN_PALETTES.dark['--d-text']);
-    expect(derived['--d-safety-danger']).toBe(BUILTIN_PALETTES.dark['--d-safety-danger']);
+    expect(derived['--d-safety-red']).toBe(BUILTIN_PALETTES.dark['--d-safety-red']);
     expect(derived['--d-font']).toBe(BUILTIN_PALETTES.dark['--d-font']);
+    expect(derived['--d-hue-blue-text']).toBe(BUILTIN_PALETTES.dark['--d-hue-blue-text']);
+    expect(derived['--d-on-hue-blue']).toBe(BUILTIN_PALETTES.dark['--d-on-hue-blue']);
   });
+
+  it('keeps a hue seed that is in its range and passes as it is, and derives its text and label from it', () => {
+    const palette = deriveLook(BUILTIN_THEME.looks.dark!.colors, 'dark', { '--d-hue-green': '#2ECC71' });
+    expect(palette['--d-hue-green']).toBe('#2ecc71');
+    expect(hueIssues(palette)).toEqual([]);
+    expect(contrast(palette['--d-on-hue-green']!, '#2ecc71')).toBeGreaterThanOrEqual(AA);
+  });
+
+  // A theme tunes a hue, never renames it: a red seed for blue gives a blue, and a seed too dark to see on dark surfaces is lightened.
+  it.each(LOOK_KINDS)('turns a %s hue seed into its range and moves its lightness to 3:1 on the surfaces, its text to AA on its tints', (kind) => {
+    const seeds = { '--d-hue-blue': '#ff0000', '--d-hue-red': kind === 'dark' ? '#200508' : '#ffd0d4', '--d-hue-gray': '#00ff00', '--d-hue-amber': '#ffffff' };
+    const palette = deriveLook(BUILTIN_THEME.looks[kind]!.colors, kind, seeds);
+    expect(hueIssues(palette)).toEqual([]);
+    expect(checkPalette(palette, kind).filter((issue) => /--d-(?:on-)?hue-/.test(issue.fg)).map(describeIssue)).toEqual([]);
+    for (const surface of ['--d-bg', '--d-panel', '--d-card'] as const) expect(contrast(palette['--d-hue-red']!, palette[surface]!)).toBeGreaterThanOrEqual(NON_TEXT);
+  });
+
+  it.each(LOOK_KINDS)('keeps every %s hue in its range, 3:1 as a mark and at AA on its tints, for random seeds and random hue seeds', (kind) => {
+    const next = random(kind === 'dark' ? 0x4e7 : 0x1e7);
+    const any = (): string => formatHex([next(), next(), next(), 1]);
+    const failures = Array.from({ length: 60 }, () => {
+      const colors = randomSeeds(next, kind);
+      const tokens = Object.fromEntries(HUES.filter(() => next() < 0.7).map((hue) => [hueToken(hue), any()]));
+      return { colors, tokens, palette: deriveLook(colors, kind, tokens) };
+    }).flatMap(({ colors, tokens, palette }) => {
+      const issues = [...hueIssues(palette), ...checkPalette(palette, kind).filter((issue) => /--d-(?:on-)?hue-/.test(issue.fg)).map(describeIssue)];
+      return issues.length === 0 ? [] : [`${JSON.stringify({ colors, tokens })}: ${issues.join('; ')}`];
+    });
+    expect(failures).toEqual([]);
+  }, RANDOM_LOOKS_TIMEOUT_MS);
 
   it('keeps each following token on the token it follows, overridden or not, until the theme sets the following token itself', () => {
     const colors = BUILTIN_THEME.looks.dark!.colors;
@@ -187,7 +235,7 @@ describe('deriveLook', () => {
       return issues.length === 0 ? [] : [`${JSON.stringify(colors)}: ${issues.map(describeIssue).join('; ')}`];
     });
     expect(failures).toEqual([]);
-  });
+  }, RANDOM_LOOKS_TIMEOUT_MS);
 
   // The close button's plain press, the danger fill at 80% over the title bar, gives its label 3.97:1 in the built-in dark look.
   it.each(LOOK_KINDS)('derives an opaque %s --d-danger-press that --d-on-danger reads at AA on, for the built-in look and random seeds', (kind) => {
@@ -200,7 +248,7 @@ describe('deriveLook', () => {
       return press !== undefined && parseHex(press)?.[3] === 1 && ratio >= AA ? [] : [`${label} on ${press}: ${ratio.toFixed(2)}`];
     });
     expect(failures).toEqual([]);
-  });
+  }, RANDOM_LOOKS_TIMEOUT_MS);
 
   it('starts --d-danger-press from the danger fill at 80% over the opaque title bar, follows overrides and takes none itself', () => {
     const colors = BUILTIN_THEME.looks.dark!.colors;

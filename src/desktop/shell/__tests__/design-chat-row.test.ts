@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import type { DamoclesShellApi, ShellChat, ShellChatList } from '../../preload/shell-channels';
 import type { OverlayAnswer } from '../../preload/overlay-channels';
 import ChatsSection from '../components/ChatsSection.vue';
+import { createChatListStore } from '../chat-list-store';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, chat, fakeShellApi } from './fakes';
 
@@ -24,7 +25,7 @@ afterEach(() => {
 
 function mountChats(api: DamoclesShellApi): VueWrapper {
   const wrapper = mount(ChatsSection, {
-    props: { api, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'parent', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
+    props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'parent', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
     global: { plugins: [shellI18n] },
     attachTo: document.body,
   });
@@ -97,9 +98,9 @@ describe('a design chat in the sidebar', () => {
     expect(wrapper.findAll('[data-chat-id]').map((row) => row.attributes('data-chat-id'))).toEqual(['parent', 'design', 'second']);
     const [first, last] = ['design', 'second'].map((id) => wrapper.get(`[data-chat-id="${id}"]`));
     expect(first!.find('[data-testid="chat-tree-line"]').exists()).toBe(true);
-    expect(first!.get('[data-testid="chat-tree-elbow"]').classes()).not.toContain('rounded-bl-5');
+    expect(first!.get('[data-testid="chat-tree-elbow"]').classes()).not.toContain('rounded-es-5');
     expect(last!.find('[data-testid="chat-tree-line"]').exists()).toBe(false);
-    expect(last!.get('[data-testid="chat-tree-elbow"]').classes()).toEqual(expect.arrayContaining(['rounded-bl-5', 'border-l', 'border-b']));
+    expect(last!.get('[data-testid="chat-tree-elbow"]').classes()).toEqual(expect.arrayContaining(['rounded-es-5', 'border-s', 'border-b']));
     expect(wrapper.find('[data-chat-id="parent"] [data-testid="chat-tree-elbow"]').exists()).toBe(false);
   });
 
@@ -148,7 +149,7 @@ describe('a design chat in the sidebar', () => {
 
   it('slides in a design chat that appears after the first list, and leaves the first list still', async () => {
     let chats: ShellChat[] = [PARENT];
-    const api = fakeShellApi([], { listChats: vi.fn(async (projectKey: string): Promise<ShellChatList> => ({ projectKey, chats, tags: [] })) });
+    const api = fakeShellApi([], { listChats: vi.fn(async (projectKey: string): Promise<ShellChatList> => ({ projectKey, chats, tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } })) });
     const wrapper = mountChats(api);
     await flushPromises();
     expect(wrapper.get('[data-chat-id="parent"]').classes()).not.toContain('d-row-arrive');
@@ -172,7 +173,9 @@ describe('a design chat in the sidebar', () => {
     expect(actions.element.closest('[aria-hidden="true"]')).not.toBeNull();
     expect(actions.attributes('aria-haspopup')).toBe('menu');
     expect(actions.attributes('aria-expanded')).toBe('false');
-    expect(wrapper.find('[data-chat-id="parent"] [data-testid="chat-action-menu"]').exists()).toBe(false);
+    // a plain row's shows only once its actions fold into it
+    expect((wrapper.get('[data-chat-id="parent"] [data-testid="chat-action-menu"]').element as HTMLElement).style.display).toBe('none');
+    expect((actions.element as HTMLElement).style.display).toBe('');
 
     api.answerNext({ kind: 'menu', itemId: 'exportDesign' });
     await actions.trigger('click');
@@ -218,7 +221,7 @@ describe('a design chat in the sidebar', () => {
     const OTHERS = Array.from({ length: 20 }, (_, index) => chat({ id: `other-${index}`, title: `Other ${index}`, timestamp: Date.now() - index }));
     const OLD_PARENT = { ...PARENT, timestamp: Date.now() - 60_000 };
     let chats: ShellChat[] = [...OTHERS, OLD_PARENT];
-    const api = fakeShellApi([], { listChats: vi.fn(async (projectKey: string): Promise<ShellChatList> => ({ projectKey, chats, tags: [] })) });
+    const api = fakeShellApi([], { listChats: vi.fn(async (projectKey: string): Promise<ShellChatList> => ({ projectKey, chats, tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } })) });
     const wrapper = mountChats(api);
     await flushPromises();
 

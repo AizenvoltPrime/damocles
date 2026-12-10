@@ -80,7 +80,7 @@ function setNoticeEnabled(notice: NoticeKind, enabled: boolean): void {
     role="status"
     data-testid="settings-workspace-untrusted"
   >
-    <!-- Only the chat page may send setProjectTrusted; the desktop overlay points at the Projects list's trust action. -->
+    <!-- Only the chat page may send setProjectTrusted; the desktop overlay points at the project header's Untrusted badge and the project menu's Trust project. -->
     <span class="sm-banner-text">{{ hostCapabilities.settingsInPanel ? t('settingsModal.workspaceUntrusted') : t('settingsModal.workspaceUntrustedProjects') }}</span>
     <SettingButton
       v-if="hostCapabilities.settingsInPanel"

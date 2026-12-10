@@ -268,6 +268,32 @@ describe('the remote selection', () => {
   });
 });
 
+describe('the worktree records an authority\'s core published last', () => {
+  const chat = (id: string): Record<string, unknown> => ({ id, kind: 'chat', projectPath: '/srv/acme', worktreeRoot: `/srv/home/.damocles/worktrees/acme/${id}`, branch: 'damocles/fix', createdAt: 1 });
+
+  it('keeps them per authority across a relaunch, leaves no entry for none, and Forget host drops them', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    await state.setWorktreeRecords('ssh+h1', [chat('abcd1234')]);
+    const reread = await RemoteState.open(userData, () => undefined);
+    expect(reread.worktreeRecords('ssh+h1')).toEqual([chat('abcd1234')]);
+    expect(reread.worktreeRecords('ssh+h2')).toEqual([]);
+
+    await reread.setWorktreeRecords('ssh+h1', []);
+    expect(JSON.parse(fs.readFileSync(path.join(userData, REMOTE_STATE_FILE), 'utf8')).authorities).toEqual({});
+    await reread.setWorktreeRecords('ssh+h1', [chat('abcd1235')]);
+    await reread.forgetAuthority('ssh+h1');
+    expect((await RemoteState.open(userData, () => undefined)).worktreeRecords('ssh+h1')).toEqual([]);
+  });
+
+  // the registry rule judges each record as it is served, so the file keeps only records' shape
+  it('reads a list that is no list of records as none, and drops an entry that is no record', async () => {
+    fs.writeFileSync(path.join(userData, REMOTE_STATE_FILE), JSON.stringify({ version: 1, authorities: { 'ssh+h1': { worktreeRecords: [chat('abcd1234'), 'x', null, [1]] }, 'ssh+h2': { worktreeRecords: 'x' } } }));
+    const state = await RemoteState.open(userData, () => undefined);
+    expect(state.worktreeRecords('ssh+h1')).toEqual([chat('abcd1234')]);
+    expect(state.worktreeRecords('ssh+h2')).toEqual([]);
+  });
+});
+
 describe('the last chats', () => {
   it('keeps a remote project\'s last chat under its authority, and Forget host drops it', async () => {
     const state = await RemoteState.open(userData, () => undefined);

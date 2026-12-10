@@ -576,10 +576,12 @@ export function browserPageHtml(parts: BrowserPageParts): string {
     color: var(--vscode-input-foreground, #cccccc);
     font-family: system-ui, -apple-system, sans-serif;
     font-size: 12px;
-    outline: none;
   }
+  /* a transparent outline, not none: forced colors paint it, and ignore the border color */
   #url-input:focus {
     border-color: var(--vscode-focusBorder, #007fd4);
+    outline: 1px solid transparent;
+    outline-offset: -1px;
   }
   #not-secure {
     flex: none;
@@ -605,9 +607,12 @@ export function browserPageHtml(parts: BrowserPageParts): string {
     height: 100%;
     display: block;
     cursor: default;
-    outline: none;
     -webkit-user-drag: none;
     user-select: none;
+  }
+  #screen:focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: -2px;
   }
 
   #placeholder {

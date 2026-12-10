@@ -5,8 +5,9 @@ import { isSettingsSectionId, type SettingsSectionId } from '../../shared/settin
 import { MAX_BROWSER_URL_LENGTH } from '../../shared/typed-address';
 import { isArtifactId, type ArtifactDeleteResult, type ArtifactList, type SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { isTimeZone } from '../../shared/themes/schedule';
+import { isTagColor, type TagColor } from '../../shared/tag-colors';
 import { HOST_ID } from '../daemon/control-messages';
-import { MAX_HOST_NAME_LENGTH, type NameCheck, type OverlayAnswer, type OverlayRect, type OverlayRequest, type WslDistroInfo } from '../preload/overlay-channels';
+import { MAX_HOST_NAME_LENGTH, type CommitFlyoutClosed, type CommitFlyoutLeft, type CommitFlyoutMove, type CommitFlyoutRequest, type CommitFlyoutTarget, type NameCheck, type OverlayAnswer, type OverlayRect, type OverlayRequest, type WslDistroInfo } from '../preload/overlay-channels';
 import { isWslDistroName } from './remote/wsl/distro-name';
 import type { PanelTheme } from '../preload/panel-channels';
 import {
@@ -31,6 +32,7 @@ import {
   GRID_SLOTS,
   MAX_CHAT_NAME_LENGTH,
   MAX_EDITOR_LINE,
+  MAX_EDITOR_TAB_INDEX,
   MAX_EDITOR_TEXT_CHARS,
   MAX_COPY_IN_PATH_LENGTH,
   MAX_COPY_IN_PATHS,
@@ -42,6 +44,8 @@ import {
   MAX_SEARCH_PAYLOAD_MATCHES,
   MAX_SHELL_COORDINATE,
   MAX_REORDER_KEYS,
+  MAX_STARRED_CHATS,
+  MAX_WORKTREE_ORDER,
   MAX_TAG_LENGTH,
   parsePageMotion,
   SHELL_CHANNELS,
@@ -62,6 +66,7 @@ import {
   type EditorSaveResult,
   type EditorSelectionRange,
   type EditorTabRequest,
+  type EditorMoveTabRequest,
   type EditorFocusPageRequest,
   type EditorEdit,
   type EditorTextChange,
@@ -173,7 +178,7 @@ import {
 import { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_OMITTED_LINES } from '../preload/terminal-attachment-cap';
 import { REVIEW_CHANNELS, type ChatReviewFileDiffResult, type ChatReviewSendResult } from '../preload/review-channels';
 import { PORTS_CHANNELS, type PortsView } from '../preload/ports-channels';
-import { FORGE_CHANNELS, type CiChanged, type ForgeChanged, type JobLogUpdate } from '../preload/forge-channels';
+import { FORGE_CHANNELS, JOB_LOG_ACTIONS, type CiChanged, type ForgeChanged, type JobLogAction, type JobLogUpdate } from '../preload/forge-channels';
 import type { CiStatusView, CommitStatusView, JobLogView } from '../../shared/forge/ci';
 import type { AuthorAvatars, ContainingChange, HistoryForgeContext } from '../../shared/forge/history';
 import type { ShellPortsActions } from './remote/ports/ports-controller';
@@ -210,7 +215,7 @@ import { MAX_CONTEXT_LINES, MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX
 import { GestureGrant, isActivationKey, isContextMenuKey, isContextMenuMouse, isPrimaryClick } from './clipboard-gestures';
 import { isRelativeOrRoot } from '../local-services/confine';
 import { PROJECTS_VIEWS } from '../local-services/desktop-configuration';
-import { parseOverlayRequest, parseRect } from './overlay';
+import { parseCommitFlyoutMove, parseCommitFlyoutRequest, parseOverlayRequest, parseRect } from './overlay';
 import { APP_ORIGIN, SHELL_PAGE_URL } from './protocol';
 import { loadAppPage, loggableUrl, mainFrameLoadFailed } from './security';
 import { asJsonValue, isPanelSender } from './views';
@@ -246,14 +251,28 @@ export interface ShellActions {
   renameChat(chatId: string, name: string): Promise<ChatMutationResult>;
   // tag is trimmed and within bounds; null removes it
   tagChat(chatId: string, tag: string | null): Promise<ChatMutationResult>;
+  // tag is trimmed and within bounds; color passed isTagColor
+  setTagColor(tag: string, color: TagColor): Promise<void>;
   // deleteArtifacts: the chat's artifacts folder goes too, after its session file
   deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult>;
+  // order: distinct ids, within MAX_WORKTREE_ORDER; main checks the project is listed. Resolves whether it saved the order.
+  setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
+  // main resolves the chat's project
+  setStarred(chatId: string, starred: boolean): Promise<void>;
+  // toIndex: within MAX_STARRED_CHATS; main checks it against the project's starred chats. Resolves whether it saved the move.
+  moveStarred(chatId: string, toIndex: number): Promise<boolean>;
   // the chat's own artifacts; undefined when no checkbox shows (its core lacks artifacts.gallery, the setting is off)
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
   // a design chat row's Export design…: the export dialog of the row's design
   exportDesign(chatId: string): Promise<void>;
   // request is a validated copy; focus returns to the shell page when the popup closes
   requestOverlay(request: OverlayRequest, returnFocus: WebContents): Promise<OverlayAnswer>;
+  // The Graph's commit card; request, update and move are validated copies, and focus returns to the shell page when it closes
+  commitFlyout(request: CommitFlyoutRequest, returnFocus: WebContents): Promise<CommitFlyoutClosed>;
+  updateCommitFlyout(update: CommitFlyoutRequest): void;
+  moveCommitFlyout(move: CommitFlyoutMove): void;
+  closeCommitFlyout(): void;
+  focusCommitFlyout(): void;
   // window DIP
   openAppMenu(anchor: { readonly x: number; readonly y: number }): void;
   toggleTheme(): void;
@@ -272,7 +291,7 @@ export interface ShellActions {
   // a busy daemon of another protocol: switch once its agents finish, or now after a confirmation (false: the user kept it)
   switchHostWhenIdle(hostId: string): Promise<void>;
   switchHostNow(hostId: string): Promise<boolean>;
-  // the Projects section; keys and groups are checked against main's own lists when the store writes
+  // the project rail; keys and groups are checked against main's own lists when the store writes
   setProjectsView(view: ProjectsView): Promise<void>;
   setProjectGroupCollapsed(group: string, collapsed: boolean): Promise<void>;
   reorderProjects(order: readonly string[]): Promise<boolean>;
@@ -358,6 +377,8 @@ export interface ShellActions {
     jobLog(tabId: string): Promise<JobLogView>;
     jobLogRead(tabId: string): Promise<void>;
     jobLogVisible(tabId: string, visible: boolean): void;
+    // false: the tab has no log read yet
+    jobLogAction(tabId: string, action: JobLogAction): Promise<boolean>;
   };
   readonly gestures: ShellGestureActions;
   openQuickOpen(): Promise<void>;
@@ -538,6 +559,8 @@ export interface ShellEditorActions {
   content(documentId: string): ShellDocumentContent;
   open(request: EditorOpenRequest): Promise<EditorOpenResult>;
   tab(request: EditorTabRequest): Promise<void>;
+  // false: main moved nothing, the tab or the index being gone
+  moveTab(request: EditorMoveTabRequest): boolean;
   // edit: undefined for a malformed report; true asks the shell for the document's whole buffer
   edit(documentId: string, edit: EditorEdit | undefined): boolean;
   save(request: EditorTextRequest, as: boolean): Promise<EditorSaveResult>;
@@ -755,9 +778,38 @@ const isHostId = (value: unknown): value is string => typeof value === 'string' 
 // A name as typed, before trimming; the host store's rule bounds the trimmed name.
 const MAX_TYPED_HOST_NAME_LENGTH = MAX_HOST_NAME_LENGTH * 8;
 
+// A copy of a list, or undefined: Array.from reads a structured clone's holes as undefined, which every would pass over.
+function listOf(raw: unknown): unknown[] | undefined {
+  return Array.isArray(raw) ? Array.from(raw as unknown[]) : undefined;
+}
+
 // A copy of an array of ids within MAX_REORDER_KEYS; undefined for anything else.
 function keyList(raw: unknown): string[] | undefined {
-  return Array.isArray(raw) && raw.length <= MAX_REORDER_KEYS && raw.every(isShellId) ? [...raw] : undefined;
+  const list = listOf(raw);
+  return list && list.length <= MAX_REORDER_KEYS && list.every(isShellId) ? list : undefined;
+}
+
+/** A worktree group order from the shell: a project key and at most MAX_WORKTREE_ORDER ids, duplicates dropped; undefined for anything else. */
+export function parseWorktreeOrder(raw: unknown): { readonly projectKey: string; readonly order: string[] } | undefined {
+  const call = exactRecord(raw, ['projectKey', 'order']);
+  const order = listOf(call?.['order']);
+  if (!call || !isShellId(call['projectKey']) || !order || order.length > MAX_WORKTREE_ORDER || !order.every(isShellId)) return undefined;
+  return { projectKey: call['projectKey'], order: [...new Set(order)] };
+}
+
+/** A star from the shell: a chat id and a boolean; undefined for anything else. */
+export function parseStarCall(raw: unknown): { readonly chatId: string; readonly starred: boolean } | undefined {
+  const call = exactRecord(raw, ['chatId', 'starred']);
+  if (!call || !isShellId(call['chatId']) || typeof call['starred'] !== 'boolean') return undefined;
+  return { chatId: call['chatId'], starred: call['starred'] };
+}
+
+/** A starred chat's move from the shell: a chat id and an index below MAX_STARRED_CHATS; undefined for anything else. */
+export function parseMoveStarred(raw: unknown): { readonly chatId: string; readonly toIndex: number } | undefined {
+  const call = exactRecord(raw, ['chatId', 'toIndex']);
+  const toIndex = call?.['toIndex'];
+  if (!call || !isShellId(call['chatId']) || !Number.isSafeInteger(toIndex) || (toIndex as number) < 0 || (toIndex as number) >= MAX_STARRED_CHATS) return undefined;
+  return { chatId: call['chatId'], toIndex: toIndex as number };
 }
 
 // A screenshot notice's id as main issued it (randomUUID).
@@ -881,8 +933,8 @@ const isSearchId = (value: unknown): value is number => boundedInteger(value, 0,
 
 // Distinct ids: a repeated empty match would be replaced once per repetition.
 function parseMatchIds(value: unknown): number[] | undefined {
-  if (!boundedArray(value, MAX_SEARCH_PAYLOAD_MATCHES) || value.length === 0) return undefined;
-  return value.every(isSearchId) && new Set(value).size === value.length ? [...value] : undefined;
+  const ids = parseOptionalMatchIds(value);
+  return ids && ids.length > 0 ? ids : undefined;
 }
 
 function parseFileKey(raw: unknown): SearchFileKey | undefined {
@@ -904,8 +956,9 @@ function parseFileKeys(raw: unknown): SearchFileKey[] | undefined {
 
 // Distinct ids; none at all is allowed where files carry the request (a dismissal of whole files).
 function parseOptionalMatchIds(value: unknown): number[] | undefined {
-  if (!boundedArray(value, MAX_SEARCH_PAYLOAD_MATCHES)) return undefined;
-  return value.every(isSearchId) && new Set(value).size === value.length ? [...value] : undefined;
+  const ids = boundedArray(value, MAX_SEARCH_PAYLOAD_MATCHES) ? listOf(value) : undefined;
+  if (!ids || !ids.every(isSearchId)) return undefined;
+  return new Set(ids).size === ids.length ? ids : undefined;
 }
 
 /** search:start from the shell, within the contract's bounds, or undefined. */
@@ -1065,6 +1118,13 @@ export function parseEditorTab(raw: unknown): EditorTabRequest | undefined {
   const action = value ? own(value, 'action') : undefined;
   const tabId = value ? own(value, 'tabId') : undefined;
   return oneOf(EDITOR_TAB_ACTIONS, action) && isShellId(tabId) ? { action, tabId } : undefined;
+}
+
+export function parseEditorMoveTab(raw: unknown): EditorMoveTabRequest | undefined {
+  const value = exactRecord(raw, ['tabId', 'toIndex']);
+  const tabId = value?.['tabId'];
+  const toIndex = value?.['toIndex'];
+  return isShellId(tabId) && boundedInteger(toIndex, 0, MAX_EDITOR_TAB_INDEX) ? { tabId, toIndex } : undefined;
 }
 
 export function parseEditorFocusPage(raw: unknown): EditorFocusPageRequest | undefined {
@@ -1546,9 +1606,30 @@ export class ShellHost {
       if (tag === undefined) throw new Error('Malformed tag from the shell');
       return this.actions.tagChat(this.id(id), tag);
     });
+    this.handle(SHELL_CHANNELS.chatsTagColor, (raw) => {
+      const call = exactRecord(raw, ['tag', 'color']);
+      const tag = call ? chatTag(call['tag']) : undefined;
+      if (!call || typeof tag !== 'string' || tag !== call['tag'] || !isTagColor(call['color'])) throw new Error('Malformed tag color from the shell');
+      return this.actions.setTagColor(tag, call['color']);
+    });
     this.handle(SHELL_CHANNELS.chatsDelete, (id, deleteArtifacts) => {
       if (deleteArtifacts !== undefined && deleteArtifacts !== true) throw new Error('Malformed delete flag from the shell');
       return this.actions.deleteChat(this.id(id), deleteArtifacts);
+    });
+    this.handle(SHELL_CHANNELS.chatsStar, (raw) => {
+      const call = parseStarCall(raw);
+      if (!call) throw new Error('Malformed star from the shell');
+      return this.actions.setStarred(call.chatId, call.starred);
+    });
+    this.handle(SHELL_CHANNELS.chatsMoveStarred, (raw) => {
+      const call = parseMoveStarred(raw);
+      if (!call) throw new Error('Malformed starred chat move from the shell');
+      return this.actions.moveStarred(call.chatId, call.toIndex);
+    });
+    this.handle(SHELL_CHANNELS.chatsWorktreeOrder, (raw) => {
+      const call = parseWorktreeOrder(raw);
+      if (!call) throw new Error('Malformed worktree group order from the shell');
+      return this.actions.setWorktreeOrder(call.projectKey, call.order);
     });
     this.handle(SHELL_CHANNELS.chatArtifacts, (id) => this.actions.chatArtifacts(this.id(id)));
     this.handle(SHELL_CHANNELS.designExport, (id) => this.actions.exportDesign(this.id(id)));
@@ -1557,6 +1638,23 @@ export class ShellHost {
       if (!request) throw new Error('Malformed overlay request from the shell');
       return this.actions.requestOverlay(request, this.window.webContents);
     });
+    this.handle(SHELL_CHANNELS.commitFlyout, (raw) => {
+      const request = parseCommitFlyoutRequest(raw);
+      if (!request) throw new Error('Malformed commit card from the shell');
+      return this.actions.commitFlyout(request, this.window.webContents);
+    });
+    this.on(SHELL_CHANNELS.commitFlyoutUpdate, (raw) => {
+      const update = parseCommitFlyoutRequest(raw);
+      if (update) this.actions.updateCommitFlyout(update);
+      else this.log('[shell] ignoring a malformed commit card update');
+    });
+    this.on(SHELL_CHANNELS.commitFlyoutMove, (raw) => {
+      const move = parseCommitFlyoutMove(raw);
+      if (move) this.actions.moveCommitFlyout(move);
+      else this.log('[shell] ignoring a malformed commit card move');
+    });
+    this.on(SHELL_CHANNELS.commitFlyoutClose, () => this.actions.closeCommitFlyout());
+    this.on(SHELL_CHANNELS.commitFlyoutFocus, () => this.actions.focusCommitFlyout());
     this.handle(SHELL_CHANNELS.appMenu, (raw) => {
       const anchor = shellPoint(raw);
       if (!anchor) throw new Error('Malformed menu anchor from the shell');
@@ -1878,6 +1976,11 @@ export class ShellHost {
       const request = parseEditorTab(raw);
       if (!request) throw new Error('Malformed tab action from the shell');
       return editor.tab(request);
+    });
+    this.handle(SHELL_CHANNELS.editorMoveTab, (raw) => {
+      const request = parseEditorMoveTab(raw);
+      if (!request) throw new Error('Malformed tab move from the shell');
+      return editor.moveTab(request);
     });
     for (const [channel, as] of [[SHELL_CHANNELS.editorSave, false], [SHELL_CHANNELS.editorSaveAs, true]] as const) {
       this.handle(channel, (raw) => {
@@ -2370,6 +2473,12 @@ export class ShellHost {
       }
       forge.jobLogVisible(call['tabId'], call['visible']);
     });
+    this.handle(FORGE_CHANNELS.jobLogAction, (raw) => {
+      const call = exactRecord(raw, ['tabId', 'action']);
+      const action = call?.['action'];
+      if (!call || typeof call['tabId'] !== 'string' || call['tabId'] === '' || call['tabId'].length > 256 || !JOB_LOG_ACTIONS.some((known) => known === action)) throw new Error('Malformed job log action from the shell');
+      return forge.jobLogAction(call['tabId'], action as JobLogAction);
+    });
   }
 
   forgeChanged(changed: ForgeChanged): void {
@@ -2614,6 +2723,16 @@ export class ShellHost {
 
   filesClipboardChanged(change: FilesClipboardChanged): void {
     this.send(SHELL_CHANNELS.filesClipboardChanged, change);
+  }
+
+  // The commit card's Try again: the shell reads the commit's CI again and updates the card.
+  commitFlyoutRetry(target: CommitFlyoutTarget): void {
+    this.send(SHELL_CHANNELS.commitFlyoutRetry, target);
+  }
+
+  // Keyboard focus left the commit card for this page, which focuses the history row or asks for the Tab past the history.
+  commitFlyoutLeft(left: CommitFlyoutLeft): void {
+    this.send(SHELL_CHANNELS.commitFlyoutLeft, left);
   }
 
   // Keyboard focus moves to the window's own page; the shell then focuses the part (the sidebar's current row, the active editor).

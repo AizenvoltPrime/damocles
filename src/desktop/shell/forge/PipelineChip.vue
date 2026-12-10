@@ -8,10 +8,11 @@ import type { DamoclesShellApi } from '../../preload/shell-channels';
 import { ciLook, ciOtherCommit, ciPipelineName, ciStateWord } from './ci-view';
 
 /**
- * The CI chip between the branch and sync buttons, drawn like SyncButton: the pipeline's state icon, "done/total" while it
- * runs, the failed count once it failed. A click opens the job list in the overlay, end-aligned to the chip.
+ * The CI chip after the branch button, drawn like SyncButton: the pipeline's state icon, "done/total" while it runs, the
+ * failed count once it failed. A click opens the job list in the overlay, end-aligned to the chip. repoPath: the repository on
+ * its server, which the title and accessible name keep when the count folds.
  */
-const props = defineProps<{ api: DamoclesShellApi; repoId: string; status: Exclude<CiStatusView, { status: 'none' }> }>();
+const props = defineProps<{ api: DamoclesShellApi; repoId: string; status: Exclude<CiStatusView, { status: 'none' }>; repoPath?: string | undefined }>();
 const { t } = useI18n();
 
 const pipeline = computed(() => (props.status.status === 'ready' ? props.status.pipeline : undefined));
@@ -22,7 +23,7 @@ const text = computed(() => {
   if (shown?.state === 'failed' && shown.failedCount > 0) return String(shown.failedCount);
   return '';
 });
-const name = computed(() => {
+const summary = computed(() => {
   const shown = pipeline.value;
   if (props.status.status === 'error') return t('forge.ci.chip.error');
   if (!shown) return t('forge.ci.chip.loading');
@@ -31,9 +32,11 @@ const name = computed(() => {
   if (shown.state === 'failed' && shown.failedCount > 0) return t('forge.ci.chip.failed', { ...named, count: shown.failedCount }, shown.failedCount);
   return t('forge.ci.chip.state', named);
 });
+const withRepo = (said: string): string => (props.repoPath === undefined ? said : t('forge.chip.withRepo', { summary: said, repo: props.repoPath }));
+const name = computed(() => withRepo(summary.value));
 const otherCommit = computed(() => (props.status.status === 'ready' ? ciOtherCommit(props.status) : undefined));
 const title = computed(() => {
-  if (props.status.status === 'error') return props.status.message;
+  if (props.status.status === 'error') return withRepo(props.status.message);
   if (!pipeline.value) return name.value;
   return otherCommit.value === undefined ? t('forge.ci.chip.title', { name: name.value }) : t('forge.ci.chip.titleOther', { name: name.value, sha: otherCommit.value });
 });
@@ -114,12 +117,13 @@ defineExpose({ showJobs });
         ><component :is="look.icon" /></span>
       </Transition>
     </span>
-    <!-- The chip gives way before the branch name: a narrow row keeps its icon, and its name keeps the count. -->
+    <!-- The count folds below 16rem of sidebar or 12rem of branch row, leaving the icon; its name keeps the count. -->
     <span
       v-if="text"
       aria-hidden="true"
       data-testid="forge-ci-chip-text"
-      class="@max-[14rem]/branchrow:hidden"
+      data-fold="mid"
+      class="@max-[16rem]/sb:hidden @max-[12rem]/branchrow:hidden"
       :class="look?.tone"
     >{{ text }}</span>
   </Button>

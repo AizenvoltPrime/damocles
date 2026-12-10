@@ -4,7 +4,7 @@ import { englishText, l, type LocalizedText } from '../localized-text.ts';
 import { FONT_NAME, MAX_FONT_BYTES, MAX_THEME_FONTS, reservedFontName } from './fonts.ts';
 import {
   CHAT_COLUMN_RANGE, DENSITY_RANGE, DIM_RANGE, LINE_HEIGHT_RANGE, MAX_ANIMATION_FRAMES, MAX_ARRANGEMENT_COORDINATE, MAX_BLUR_PX, MAX_INSTANT_MS, MAX_MOVING_BYTES, MAX_STRIP_FRAMES,
-  MAX_SET_CHARACTERS, MAX_THEME_ASSETS, MIN_ARRANGEMENT_SECTION,
+  MAX_SET_CHARACTERS, MAX_THEME_ASSETS, MIN_ARRANGEMENT_SECTION, MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_PANE,
   MAX_THEME_AUTHOR_CHARS, MAX_THEME_DESCRIPTION_CHARS, MAX_THEME_LICENSE_CHARS, MAX_THEME_NAME_CHARS, MAX_THEME_VERSION_CHARS, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, ONE_LINE_NAME, RADIUS_RANGE, SURFACE_OPACITY_RANGE, USER_THEME_ID,
 } from './limits.ts';
 import { isValidTokenValue, OVERRIDABLE_TOKENS, SHADOW_TOKEN, type TokenName } from './tokens.ts';
@@ -26,11 +26,13 @@ export const ORIGIN_KINDS = ['created', 'duplicate', 'import', 'vscode', 'base16
 // Themes from outside this computer: every origin but one made here.
 export const OUTSIDE_ORIGIN_KINDS: ReadonlySet<string> = new Set(ORIGIN_KINDS.filter((kind) => kind !== 'created' && kind !== 'duplicate'));
 export const LOOK_SEEDS = ['background', 'panel', 'text', 'accent', 'success', 'warning', 'danger', 'info'] as const;
-// Must match GRID_PANES and SIDEBAR_SECTIONS in src/desktop/preload/shell-channels.ts.
+// Must match GRID_PANES, SIDEBAR_SECTIONS and TOOL_IDS in src/desktop/preload/shell-channels.ts.
 export const ARRANGEMENT_PANES = ['chat', 'editor', 'terminal'] as const;
 export const ARRANGEMENT_SECTIONS = ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'] as const;
+export const ARRANGEMENT_TOOLS = ['files', 'scm', 'graph', 'repos', 'search', 'ports'] as const;
 type ArrangementPane = (typeof ARRANGEMENT_PANES)[number];
 export type ArrangementSection = (typeof ARRANGEMENT_SECTIONS)[number];
+export type ArrangementTool = (typeof ARRANGEMENT_TOOLS)[number];
 
 export type LookColors = Readonly<Record<(typeof LOOK_SEEDS)[number], string>>;
 export type FontChoice = { readonly installed: string } | { readonly asset: string; readonly family: string };
@@ -82,6 +84,16 @@ export interface Arrangement {
   readonly sidebarWidth?: number;
   readonly sectionOrder?: readonly ArrangementSection[];
   readonly sections?: Partial<Record<ArrangementSection, { readonly collapsed: boolean; readonly size?: number }>>;
+  // the whole tools dock, by the rules of ShellDockLayout (parseArrangementDock); preferred to sectionOrder and sections
+  readonly dock?: ArrangementDock;
+}
+export interface ArrangementDock {
+  readonly order: readonly ArrangementTool[];
+  readonly open: ArrangementTool;
+  readonly folded: boolean;
+  readonly splits: ReadonlyArray<{ readonly tool: ArrangementTool; readonly size: number }>;
+  readonly hidden: readonly ArrangementTool[];
+  readonly height: number;
 }
 export interface Origin {
   readonly kind: (typeof ORIGIN_KINDS)[number];
@@ -178,6 +190,14 @@ const arrangement = Type.Object({
   sidebarWidth: optional(coordinate),
   sectionOrder: optional(Type.Array(literals(ARRANGEMENT_SECTIONS), { minItems: ARRANGEMENT_SECTIONS.length - 1, maxItems: ARRANGEMENT_SECTIONS.length, uniqueItems: true })),
   sections: optional(partialOf(ARRANGEMENT_SECTIONS, Type.Object({ collapsed: Type.Boolean(), size: optional(range(MIN_ARRANGEMENT_SECTION, MAX_ARRANGEMENT_COORDINATE)) }))),
+  dock: optional(Type.Object({
+    order: Type.Array(literals(ARRANGEMENT_TOOLS), { minItems: ARRANGEMENT_TOOLS.length, maxItems: ARRANGEMENT_TOOLS.length, uniqueItems: true }),
+    open: literals(ARRANGEMENT_TOOLS),
+    folded: Type.Boolean(),
+    splits: Type.Array(Type.Object({ tool: literals(ARRANGEMENT_TOOLS), size: range(MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_PANE) }), { maxItems: ARRANGEMENT_TOOLS.length - 1 }),
+    hidden: Type.Array(literals(ARRANGEMENT_TOOLS), { maxItems: ARRANGEMENT_TOOLS.length - 1, uniqueItems: true }),
+    height: range(MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_COORDINATE),
+  })),
 });
 const side = Type.Integer({ minimum: 1, maximum: 8192 });
 const assetMeta = Type.Object({
@@ -306,6 +326,42 @@ export function parseSectionOrder(raw: unknown): readonly ArrangementSection[] |
   return [...order.slice(0, scm + 1), 'graph', ...order.slice(scm + 1)];
 }
 
+const isArrangementTool = (value: unknown): value is ArrangementTool => (ARRANGEMENT_TOOLS as readonly unknown[]).includes(value);
+const inRange = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+
+// Array.from reads a structured clone's holes as undefined, which every and Set would pass over or count.
+function uniqueTools(raw: unknown): ArrangementTool[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const tools = Array.from(raw as unknown[]);
+  return tools.every(isArrangementTool) && new Set(tools).size === tools.length ? tools : undefined;
+}
+
+/**
+ * A tools dock rebuilt field by field, or undefined unless it keeps every rule of ShellDockLayout: the order a permutation
+ * of the tools, the open tool never hidden, not every tool but Ports hidden, the splits unique, never the open or a hidden
+ * tool, each within the pane bounds, and the height within MIN_ARRANGEMENT_PANE and MAX_ARRANGEMENT_COORDINATE.
+ */
+export function parseArrangementDock(raw: unknown): ArrangementDock | undefined {
+  if (!isRecord(raw)) return undefined;
+  const field = (key: string): unknown => (Object.hasOwn(raw, key) ? raw[key] : undefined);
+  const order = uniqueTools(field('order'));
+  const open = field('open');
+  const folded = field('folded');
+  const hidden = uniqueTools(field('hidden'));
+  const rawSplits = field('splits');
+  const height = field('height');
+  if (!order || order.length !== ARRANGEMENT_TOOLS.length || !isArrangementTool(open) || typeof folded !== 'boolean' || !hidden || !Array.isArray(rawSplits)) return undefined;
+  if (!inRange(height, MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_COORDINATE) || hidden.includes(open) || ARRANGEMENT_TOOLS.every((tool) => tool === 'ports' || hidden.includes(tool))) return undefined;
+  const splits: Array<{ tool: ArrangementTool; size: number }> = [];
+  for (const split of Array.from(rawSplits as unknown[])) {
+    const tool = isRecord(split) && Object.hasOwn(split, 'tool') ? split['tool'] : undefined;
+    const size = isRecord(split) && Object.hasOwn(split, 'size') ? split['size'] : undefined;
+    if (!isArrangementTool(tool) || tool === open || hidden.includes(tool) || splits.some((kept) => kept.tool === tool) || !inRange(size, MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_PANE)) return undefined;
+    splits.push({ tool, size });
+  }
+  return { order, open, folded, splits, hidden, height };
+}
+
 // The two schema failures whose own message does not say what is wrong: a one-line name, and a key the closed `assets` refuses.
 function schemaMessage(error: { readonly keyword: string; readonly params: object; readonly message: string }): LocalizedText {
   if (error.keyword === 'pattern' && 'pattern' in error.params && error.params.pattern === ONE_LINE_NAME) return l('must be one line, with no control or text direction characters');
@@ -353,6 +409,8 @@ function codeChecks(theme: ThemeFile, options: { readonly builtin?: boolean; rea
   if (grid && new Set(Object.values(grid.slots)).size !== ARRANGEMENT_PANES.length) fail('/layout/grid/slots', l('must place each pane in exactly one slot'));
   const order = theme.layout?.sectionOrder;
   if (order && !parseSectionOrder(order)) fail('/layout/sectionOrder', l('must name every section once'));
+  const dock = theme.layout?.dock;
+  if (dock && !parseArrangementDock(dock)) fail('/layout/dock', l('must name every tool once, open no hidden or split tool, and keep a tool other than Ports shown'));
   for (const ref of assetRefs(theme)) {
     const asset = theme.assets?.[ref.sha];
     if (!asset) fail(ref.path, l('asset {0} is not in assets', ref.sha));

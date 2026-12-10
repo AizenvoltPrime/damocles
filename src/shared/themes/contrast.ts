@@ -1,7 +1,7 @@
 import { colorMix, over, parseHex, toLinear, TRANSPARENT, type Rgba } from './color';
 import {
-  DANGER_PRESS_TOKEN, fillToken, onToken, PANE_SOURCES, RUN_TOKENS, safetyOnToken, safetyToken, SEED_TONES, STATUS_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette,
-  type TokenName,
+  DANGER_PRESS_TOKEN, fillToken, HUES, hueTextToken, hueToken, onHueToken, onToken, PANE_SOURCES, RUN_TOKENS, SAFETY_HUES, safetyOnToken, safetyToken, STATUS_TOKENS, SYNTAX_TOKENS,
+  THINKING_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName,
 } from './tokens';
 
 export { colorMix, over, TRANSPARENT, type Rgba } from './color';
@@ -56,7 +56,8 @@ export const BACKGROUND_ANSI: Readonly<Record<LookKind, TokenName>> = { dark: '-
 export type ContrastRule =
   | 'text' | 'on-fill' | 'tint-text' | 'row-text' | 'hover-text' | 'menu-hint' | 'design-strip' | 'ansi' | 'safety'
   // Non-text contrast (WCAG 1.4.11), warnings: a tone's fill below 3:1 on bg or panel, which the editor warns about and an
-  // unfixed seed is saved with, and the switch knob, which derivation always meets and only an override can fail.
+  // unfixed seed is saved with, a hue below 3:1 on a surface or pane, which derivation meets wherever some lightness does, and
+  // the switch knob, which derivation always meets and only an override can fail.
   | 'fill' | 'switch-knob';
 
 const WARNING_RULES: ReadonlySet<ContrastRule> = new Set(['fill', 'switch-knob']);
@@ -87,10 +88,16 @@ const each = (rule: ContrastRule, fgs: readonly TokenName[], bgs: readonly Backd
 
 const ansiOf = (kind: LookKind): TokenName[] => Array.from({ length: 16 }, (_, i): TokenName => `--d-ansi-${i}`).filter((token) => token !== BACKGROUND_ANSI[kind]);
 
+const PAIRS = new Map<LookKind, readonly ContrastPair[]>();
+
 /** Every contrast requirement of a palette of `kind`, the rules palette-contrast.test.ts holds the built-in looks to. */
 export function contrastPairs(kind: LookKind): readonly ContrastPair[] {
-  return [...surfacePairs(kind), ...panePairs(ansiOf(kind))];
+  let pairs = PAIRS.get(kind);
+  if (!pairs) PAIRS.set(kind, (pairs = Object.freeze([...surfacePairs(kind), ...panePairs(ansiOf(kind))])));
+  return pairs;
 }
+
+const HUE_MARK_SURFACES: readonly TokenName[] = ['--d-bg', '--d-panel', '--d-card'];
 
 // Every pair but the panes' and headers'.
 function surfacePairs(kind: LookKind): ContrastPair[] {
@@ -117,8 +124,14 @@ function surfacePairs(kind: LookKind): ContrastPair[] {
     // ToggleSwitch's knob on its off track (WCAG 1.4.11 non-text contrast).
     ...each('switch-knob', ['--d-on-accent'], [opaque('--d-faint')], NON_TEXT),
     ...each('ansi', ansi, ['--d-bg', '--d-panel', '--d-card'].map((token) => opaque(token as TokenName))),
-    ...SEED_TONES.flatMap((tone) => each('safety', [safetyOnToken(tone)], [opaque(safetyToken(tone))])),
+    ...SAFETY_HUES.flatMap((hue) => each('safety', [safetyOnToken(hue)], [opaque(safetyToken(hue))])),
     ...TONES.flatMap((tone) => each('fill', [fillToken(tone)], [opaque('--d-bg'), opaque('--d-panel')], NON_TEXT)),
+    // A hue paints a tag's dot and swatch on these surfaces (TagDot.vue, TagPicker.vue) and labels a badge on its tint.
+    ...HUES.flatMap((hue) => [
+      ...each('on-fill', [onHueToken(hue)], [opaque(hueToken(hue))]),
+      ...each('tint-text', [hueTextToken(hue)], TINTED_SURFACES.map((surface) => layered(hueToken(hue), surface, MAX_TINT))),
+      ...each('fill', [hueToken(hue)], HUE_MARK_SURFACES.map(opaque), NON_TEXT),
+    ]),
   ];
 }
 
@@ -136,6 +149,7 @@ function panePairs(ansi: readonly TokenName[]): ContrastPair[] {
     ...each('text', [...text, ...(own[pane] ?? [])], [opaque(pane)]),
     ...(terminal.has(pane) ? each('ansi', ansi, [opaque(pane)]) : []),
     ...TONES.flatMap((tone) => each('tint-text', [toneTextToken(tone)], [layered(fillToken(tone), pane, MAX_TINT)])),
+    ...HUES.flatMap((hue) => [...each('tint-text', [hueTextToken(hue)], [layered(hueToken(hue), pane, MAX_TINT)]), ...each('fill', [hueToken(hue)], [opaque(pane)], NON_TEXT)]),
     ...Object.entries(TINTED_ROWS).flatMap(([row, texts]) => each('row-text', texts, [layered(row as TokenName, pane)])),
     ...(pane === '--d-pane-chat' ? each('design-strip', ROW_TEXT, [layered(fillToken('design'), pane, DESIGN_STRIP_TINT)]) : []),
     // the trusted window controls' minimize and maximize, pressed under the pointer, paint --d-border2 over the title bar

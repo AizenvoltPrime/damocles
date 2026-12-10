@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitOutputTooLargeError, type GitResult } from '../git-runner';
 import { GitUntrustedError } from '../errors';
-import { parseDecorations, parseHistory, parseShortStat, readHeadRefs, resolveBaseRef } from '../history';
+import { parseDecorations, parseHistory, parseNumStat, readHeadRefs, resolveBaseRef } from '../history';
 import type { Repository } from '../repository';
 
 const A = 'a'.repeat(40);
@@ -59,12 +59,30 @@ describe('parseDecorations', () => {
   });
 });
 
-describe('parseShortStat', () => {
-  it('reads files, insertions and deletions, any of the last two absent', () => {
-    expect(parseShortStat(' 3 files changed, 10 insertions(+), 2 deletions(-)\n')).toEqual({ files: 3, insertions: 10, deletions: 2 });
-    expect(parseShortStat(' 1 file changed, 1 insertion(+)\n')).toEqual({ files: 1, insertions: 1, deletions: 0 });
-    expect(parseShortStat(' 1 file changed, 4 deletions(-)\n')).toEqual({ files: 1, insertions: 0, deletions: 4 });
-    expect(parseShortStat('')).toEqual({ files: 0, insertions: 0, deletions: 0 });
+describe('parseNumStat', () => {
+  it('reads each file\'s counts by its path at the commit, a rename\'s and a tab in a name included, and none for a binary file', () => {
+    const output = '3\t1\tsrc/a.ts\0' + '0\t0\t\0old name.txt\0new name.txt\0' + '-\t-\timage.png\0' + '2\t0\ttab\there.txt\0';
+    expect([...parseNumStat(output).counts]).toEqual([
+      ['src/a.ts', { insertions: 3, deletions: 1 }],
+      ['new name.txt', { insertions: 0, deletions: 0 }],
+      ['tab\there.txt', { insertions: 2, deletions: 0 }],
+    ]);
+    expect(parseNumStat('').counts.size).toBe(0);
+  });
+
+  it('reads a copy\'s record by its new path, and a binary rename as a file with no counts', () => {
+    const output = '4\t0\t\0src/base.ts\0src/copy.ts\0' + '-\t-\t\0logo.png\0assets/logo.png\0';
+    expect([...parseNumStat(output).counts]).toEqual([['src/copy.ts', { insertions: 4, deletions: 0 }]]);
+  });
+
+  it('totals the stat line: every record a file, a binary one included, and the summed counts', () => {
+    const output = '3\t1\tsrc/a.ts\0' + '-\t-\timage.png\0' + '0\t2\t\0old.txt\0new.txt\0';
+    expect(parseNumStat(output).stat).toEqual({ files: 3, insertions: 3, deletions: 3 });
+    expect(parseNumStat('').stat).toEqual({ files: 0, insertions: 0, deletions: 0 });
+  });
+
+  it('throws on a rename record cut short, so a stray field never shifts the rest', () => {
+    expect(() => parseNumStat('1\t1\t\0only-old.txt')).toThrow(/does not line up/);
   });
 });
 

@@ -282,7 +282,9 @@ describe('sidebar and title bar hooks', () => {
         await flushPromises();
         collect('sidebar', seen.sidebar);
         collect('titlebar', seen.titlebar);
-        expectNoneOutside(['sidebar', 'titlebar']);
+        // every region's hooks: a shell attribute that reuses another region's hook name would collide with it
+        expect(document.querySelectorAll('[data-testid="tools-dock"] [role="tab"]').length, selected).toBeGreaterThan(0);
+        expectNoneOutside(CSS_REGIONS);
         // data-selected has three carriers and is listed once, so each is pinned on its own
         expect(attributes('[data-project-row][data-selected]', 'data-project-key'), selected).toEqual([selected]);
         expect(attributes('[data-chat-row][data-selected]', 'data-chat-id'), selected).toEqual([SELECTED_CHAT]);

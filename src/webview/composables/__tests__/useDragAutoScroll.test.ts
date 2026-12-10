@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope, ref, type EffectScope } from 'vue';
 import { useDragAutoScroll } from '../useDragAutoScroll';
 
@@ -26,8 +26,36 @@ const over = (clientY: number) => ({ clientY }) as DragEvent;
 
 let scope: EffectScope;
 
-function autoScroll(element: HTMLElement) {
-  return scope.run(() => useDragAutoScroll(ref(element), OPTIONS))!;
+function autoScroll(element: HTMLElement, axis: 'x' | 'y' = 'y') {
+  return scope.run(() => useDragAutoScroll(ref(element), axis, OPTIONS))!;
+}
+
+// A strip spanning x 100-300 whose content is 1000px wide; a right-to-left one scrolls from 0 down to -800, as Chromium's does.
+function fakeStrip(scrollLeft: number, rtl = false) {
+  const element = document.createElement('div');
+  if (rtl) element.dir = 'rtl';
+  document.body.append(element);
+  const state = { scrollLeft };
+  Object.defineProperties(element, {
+    scrollWidth: { configurable: true, get: () => 1000 },
+    clientWidth: { configurable: true, get: () => 200 },
+    scrollLeft: { configurable: true, get: () => state.scrollLeft, set: (value: number) => { state.scrollLeft = value; } },
+  });
+  element.getBoundingClientRect = () => ({ top: 0, bottom: 30, left: 100, right: 300, width: 200, height: 30, x: 100, y: 0, toJSON: () => ({}) });
+  return { element, state };
+}
+
+const at = (clientX: number) => ({ clientX, clientY: 10 });
+
+// The scroll each of `frames` frames made along x.
+function stepsAlong(state: { scrollLeft: number }, frames: number): number[] {
+  const steps: number[] = [];
+  for (let i = 0; i < frames; i++) {
+    const before = state.scrollLeft;
+    vi.advanceTimersToNextFrame();
+    steps.push(state.scrollLeft - before);
+  }
+  return steps;
 }
 
 // The scroll each of `frames` frames made.
@@ -49,6 +77,14 @@ beforeEach(() => {
 afterEach(() => {
   scope.stop();
   vi.useRealTimers();
+  document.body.innerHTML = '';
+});
+
+beforeAll(() => {
+  // the user agent's rule; happy-dom computes no direction from the attribute itself
+  const sheet = document.createElement('style');
+  sheet.textContent = '[dir="rtl"] { direction: rtl; }';
+  document.head.append(sheet);
 });
 
 describe('useDragAutoScroll', () => {
@@ -165,5 +201,54 @@ describe('useDragAutoScroll', () => {
     scope.stop();
     expect(stepsOver(state, 3)).toEqual([0, 0, 0]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ends the loop at a scroll the scroller did not make, as at an end a fractional zoom leaves out of reach', () => {
+    const { element, state } = fakeScroller(400);
+    Object.defineProperty(element, 'scrollTop', { configurable: true, get: () => state.scrollTop, set: () => {} });
+    const { onDragOver } = autoScroll(element);
+    onDragOver(over(300));
+    vi.advanceTimersToNextFrame();
+    // only the idle stop is left
+    expect(vi.getTimerCount()).toBe(1);
+  });
+});
+
+describe('useDragAutoScroll along x', () => {
+  it('scrolls a strip from its left and right edges', () => {
+    const { element, state } = fakeStrip(400);
+    const { track } = autoScroll(element, 'x');
+    track(at(300));
+    expect(stepsAlong(state, 2)).toEqual([14, 14]);
+    track(at(200));
+    expect(stepsAlong(state, 1)).toEqual([0]);
+    track(at(100));
+    expect(stepsAlong(state, 2)).toEqual([-14, -14]);
+  });
+
+  it('scrolls a right-to-left strip, whose scrollLeft runs from 0 down to minus its end, and stops at either end', () => {
+    const { element, state } = fakeStrip(0, true);
+    const { track } = autoScroll(element, 'x');
+    // the right edge is its start, where it already is
+    track(at(300));
+    expect(stepsAlong(state, 2)).toEqual([0, 0]);
+    expect(vi.getTimerCount()).toBe(0);
+    track(at(100));
+    expect(stepsAlong(state, 2)).toEqual([-14, -14]);
+    state.scrollLeft = -795;
+    expect(stepsAlong(state, 2)).toEqual([-5, 0]);
+    expect(state.scrollLeft).toBe(-800);
+    expect(vi.getTimerCount()).toBe(0);
+    track(at(300));
+    expect(stepsAlong(state, 1)).toEqual([14]);
+  });
+
+  it('keeps scrolling a pointer drag held still at an edge, with no idle stop and no hold', () => {
+    const { element, state } = fakeStrip(0);
+    const { track, holding } = autoScroll(element, 'x');
+    track(at(299));
+    vi.advanceTimersByTime(2000);
+    expect(state.scrollLeft).toBeGreaterThan(100);
+    expect(holding.value).toBe(false);
   });
 });

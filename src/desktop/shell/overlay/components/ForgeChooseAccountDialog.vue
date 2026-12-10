@@ -164,7 +164,7 @@ const ownerWord = computed(() => t(dialog.value.kind === 'github' ? 'forgeAsk.ad
         :aria-label="t('forgeAsk.listLabel', { server: dialog.server })"
         :aria-activedescendant="optionId(active)"
         :aria-busy="rows.checking || undefined"
-        class="mt-1.5 flex flex-col gap-0.5 rounded-9 outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
+        class="mt-1.5 flex flex-col gap-0.5 rounded-9 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
         @keydown="onKeydown"
       >
         <li

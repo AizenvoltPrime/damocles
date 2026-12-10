@@ -142,7 +142,7 @@ const opaqueRgb = computed(() => {
 const HUE_TRACK = getSliderBackgroundStyle({ space: "hsb", h: 0, s: 100, b: 100, alpha: 1 }, "hue", "hsb")
 // The thumb sits on any picked color, so its ring is white in both themes, not a theme token. The ring paints over the
 // shadow, so the dark edge spreads 3px to show 1px outside the 2px ring.
-const THUMB = "block size-4 rounded-full ring-2 ring-white shadow-[0_0_0_3px_var(--d-scrim),0_1px_3px_var(--d-scrim)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+const THUMB = "block size-4 rounded-full ring-2 ring-white shadow-[0_0_0_3px_var(--d-scrim),0_1px_3px_var(--d-scrim)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
 const SLIDER = "relative flex h-4 w-full touch-none items-center select-none"
 const CHECKERBOARD = "bg-[repeating-conic-gradient(var(--d-border2)_0_25%,var(--d-panel)_0_50%)] bg-size-[0.5rem_0.5rem]"
 </script>

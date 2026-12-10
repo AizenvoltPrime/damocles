@@ -107,7 +107,7 @@ useDockPromptDigits(cardRef, (digit) => {
           <!-- Scrolls when long; focusable so a keyboard user can scroll it too. -->
           <div
             v-if="current.changes.length > 0"
-            class="mt-1.5 max-h-30 overflow-y-auto rounded-md outline-none focus-visible:ring-1 focus-visible:ring-(--d-design-fill)"
+            class="mt-1.5 max-h-30 overflow-y-auto rounded-md focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-design-fill)"
             role="region"
             :aria-label="t('design.versionPrompt.changes', { version: current.toVersion })"
             tabindex="0"
@@ -120,7 +120,7 @@ useDockPromptDigits(cardRef, (digit) => {
         <div class="px-1.5 pt-1 pb-1.5">
           <ListboxRoot
             v-model="selected"
-            class="flex flex-col outline-none"
+            class="flex flex-col focus-visible:outline-hidden"
             orientation="vertical"
           >
             <DockPromptOptions
@@ -131,7 +131,7 @@ useDockPromptDigits(cardRef, (digit) => {
                 v-for="(option, index) in choices"
                 :key="option.value"
                 :value="option.value"
-                class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors outline-none data-highlighted:bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] data-highlighted:text-(--d-design-text)"
+                class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors focus-visible:outline-hidden data-highlighted:bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] data-highlighted:text-(--d-design-text)"
                 :data-testid="`design-version-${option.value}`"
                 @select="answer(option.promptId, option.value)"
               >

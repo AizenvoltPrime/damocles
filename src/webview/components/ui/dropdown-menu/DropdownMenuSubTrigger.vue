@@ -21,7 +21,7 @@ const forwardedProps = useForwardProps(delegatedProps)
   <DropdownMenuSubTrigger
     v-bind="definedProps(forwardedProps)"
     :class="cn(
-      'flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none focus:bg-accent data-[state=open]:bg-accent',
+      'flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-sm focus-visible:outline-hidden focus:bg-accent data-[state=open]:bg-accent',
       props.class,
     )"
   >

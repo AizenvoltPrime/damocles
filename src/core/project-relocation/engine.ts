@@ -160,9 +160,20 @@ export class RelocationEngine {
     return this.progressById.get(id);
   }
 
-  /** e2e only: after this many sessions are committed, pause the run as `stopped` or hang holding the lock; once. */
+  /**
+   * e2e only: after this many sessions are committed, or as `step` starts once they are, pause the run as `stopped` or hang
+   * holding the lock; once.
+   */
   setPauseAfter(pauseAfter: RelocationPauseAfter | null): void {
     this.pauseAfter = pauseAfter?.sessions === null ? null : pauseAfter;
+  }
+
+  private async stopForE2e(committed: number): Promise<void> {
+    const pauseAfter = this.pauseAfter;
+    if (!pauseAfter || pauseAfter.sessions === null || committed < pauseAfter.sessions) return;
+    this.pauseAfter = null;
+    if (pauseAfter.mode === 'pause') throw new RelocationPause({ code: 'stopped' });
+    await new Promise<never>(() => undefined);
   }
 
   /** Settles once no run of this engine is in flight. */
@@ -249,14 +260,14 @@ export class RelocationEngine {
         },
         sessionCommitted: async () => {
           committed++;
-          const pauseAfter = this.pauseAfter;
-          if (!pauseAfter || pauseAfter.sessions === null || committed < pauseAfter.sessions) return;
-          this.pauseAfter = null;
-          if (pauseAfter.mode === 'pause') throw new RelocationPause({ code: 'stopped' });
-          await new Promise<never>(() => undefined);
+          if (this.pauseAfter?.step === undefined) await this.stopForE2e(committed);
         },
       };
-      const outcome = await this.steps[name](context).catch((err: unknown) => {
+      const runStep = async (): Promise<StepOutcome> => {
+        if (this.pauseAfter?.step === name) await this.stopForE2e(committed);
+        return this.steps[name](context);
+      };
+      const outcome = await runStep().catch((err: unknown) => {
         if (!(err instanceof RelocationPause)) this.log(`[ProjectRelocations] ${id}: ${name} failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
         return pausedBy(err);
       });

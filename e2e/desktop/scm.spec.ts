@@ -13,6 +13,8 @@ import { git, initRepo } from './support/git';
 import { seedStubModel, writeUserSettings } from './support/hermetic';
 import { startOpenAIStub, STUB_MODEL_ID } from './support/openai-stub';
 import { COMMIT_MESSAGE_OUTPUT_TOOL } from '../../src/core/scm/commit-message';
+import { MIN_PANE_SIZE } from '../../src/desktop/preload/shell-channels';
+import { dockLayout, openTool, paneHeading, paneSash, splitTool, toolPane, toolTab } from './support/dock';
 
 // Source control (plan slice 10): every acceptance criterion of the slice, against real git in the hermetic home.
 const HOOKS = { DAMOCLES_E2E_HOOKS: '1' };
@@ -80,7 +82,8 @@ test('a project with a nested repository and a submodule lists three repositorie
   await overlay.keyboard.press('Escape');
   await expect(overlayMenu(overlay)).toHaveCount(0);
 
-  // B3 in the Files tree: the submodule's folder shows S, the edit M, and the ignored file is faded.
+  // B3 in the Files tree, split below Source control: the submodule's folder shows S, the edit M, and the ignored file is faded.
+  await splitTool(app, shell, 'files');
   await filesRow(shell, 'libs').click();
   await expect(filesRow(shell, 'libs/sub').getByTestId('files-decoration')).toHaveText('S');
   await expect(filesRow(shell, 'libs')).toHaveAttribute('aria-expanded', 'true');
@@ -239,38 +242,41 @@ test('a merge in progress shows Commit Merge and Abort Merge; a rebase shows Con
   expect(await git(home, home.project, 'log', '-1', '--format=%s')).toBe('Feat edit');
 });
 
-test('the Source control title reads whole beside its actions at the default width, its count badge giving way whole first', async ({ foreground: _foreground, home, launch }) => {
+test('the Changes tab counts the changes; split at the default width, the Changes heading reads whole with its count at rest, and its actions show beside it, its name whole', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project, { 'a.ts': 'export const a = 1;\n' });
   for (let index = 0; index < 12; index++) fs.writeFileSync(path.join(home.project, `new-${index}.ts`), '\n');
   const { app } = await launch();
   const shell = await openScmProject(app, home.project);
-  const badge = scmSection(shell).getByTestId('scm-count');
-  await expect(badge).toHaveText('12');
+  await expect(toolTab(shell, 'scm').getByTestId('tools-dock-count')).toHaveText('12');
+  // a split pane's header shows its heading; the open pane's title is its tab
+  await openTool(shell, 'files');
+  await splitTool(app, shell, 'scm');
+  await expect(paneHeading(shell, 'scm').getByTestId('sidebar-section-title')).toHaveText('Changes');
+  await expect(paneHeading(shell, 'scm').getByTestId('tool-pane-count')).toHaveText('12');
+  await expect(toolTab(shell, 'scm')).toHaveAccessibleDescription('12 changes');
   const header = scmSection(shell).getByTestId('sidebar-section-header');
-  // Boxes include transforms, so the actions' slide-in and the badge's pop finish first; the claim is about the layout.
-  const measure = (): Promise<{ whole: boolean; badge: string; clear: boolean }> => header.evaluate(async (element) => {
+  // Boxes include transforms, so the actions' slide-in finishes first; the claim is about the layout.
+  const measure = (): Promise<{ whole: boolean; clear: boolean }> => header.evaluate(async (element) => {
     const finite = element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity);
     await Promise.all(finite.map((animation) => animation.finished.catch(() => undefined)));
-    const box = (testId: string): DOMRect | undefined => element.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect();
     const title = element.querySelector<HTMLElement>('[data-testid="sidebar-section-title"]')!;
-    const line = box('sidebar-section-title-line')!;
-    const count = box('scm-count')!;
-    const actions = box('sidebar-section-actions');
+    const heading = element.querySelector('[data-testid="tool-pane-heading"]')!.getBoundingClientRect();
+    const actions = element.querySelector('[data-testid="sidebar-section-actions"]')?.getBoundingClientRect();
     return {
       whole: title.scrollWidth <= title.clientWidth,
-      // the badge shows whole on the title's line, or not at all
-      badge: count.right <= line.right + 0.5 && count.bottom <= line.bottom + 0.5 ? 'shown' : count.top >= line.bottom - 0.5 ? 'gone' : 'cut',
-      clear: actions === undefined || actions.width === 0 || actions.left >= title.getBoundingClientRect().right,
+      clear: actions === undefined || actions.width === 0 || actions.left >= heading.right,
     };
   });
+  // as in VS Code's pane headers, the actions take room from the title, which shortens; its names keep the whole word
   await header.hover();
   await expect(scmSection(shell).getByTestId('sidebar-section-actions')).toBeVisible();
-  expect(await measure()).toEqual({ whole: true, badge: expect.stringMatching(/^(shown|gone)$/), clear: true });
-  // at rest the badge has the room again
+  expect((await measure()).clear).toBe(true);
+  await expect(toolPane(shell, 'scm')).toHaveAccessibleName('Source control');
+  await expect(paneHeading(shell, 'scm')).toHaveAccessibleName(/^Changes\s*12 changes$/);
   await shell.mouse.move(1200, 600);
   await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await expect(scmSection(shell).getByTestId('sidebar-section-actions')).toBeHidden();
-  expect(await measure()).toEqual({ whole: true, badge: 'shown', clear: true });
+  expect(await measure()).toEqual({ whole: true, clear: true });
 });
 
 test('Source control shorter than its branch row and commit box scrolls them with its changes, so a change stays in reach of the pointer and the keys', async ({ foreground: _foreground, home, launch }) => {
@@ -280,8 +286,11 @@ test('Source control shorter than its branch row and commit box scrolls them wit
   const shell = await openScmProject(app, home.project);
   await expect(changeRow(shell, 'workingTree', 'a.ts')).toBeVisible();
 
-  // End on the sash above Source control leaves it its minimum, as a short display does
-  await shell.locator('[data-testid="section-sash"][data-between="files scm"]').press('End');
+  // split below Files, Home on its sash leaves it its minimum, as a short display does
+  await openTool(shell, 'files');
+  await splitTool(app, shell, 'scm');
+  await paneSash(shell, 'scm').press('Home');
+  await expect.poll(async () => (await dockLayout(app)).splits).toEqual([{ tool: 'scm', size: MIN_PANE_SIZE }]);
   await settled(shell);
   const body = scmSection(shell).getByTestId('scm-body');
   expect(await body.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
@@ -315,7 +324,8 @@ test('an untrusted project runs no git, and granting trust activates Source cont
   const { app } = await launch({ env: HOOKS });
   await addProject(app, home.project, false);
   const shell = await shellPage(app);
-  // The minimum window, where the card is taller than its section: its action must still scroll into reach.
+  await openTool(shell, 'scm');
+  // The minimum window, where the card is taller than its pane: its action must still scroll into reach.
   await onMainWindow(app, (win) => win.setContentSize(900, 600));
   await expect(state(shell)).toHaveAttribute('data-state', 'untrusted');
   await expect(state(shell)).toContainText('Trust this folder to use source control');
@@ -339,7 +349,7 @@ test('more than 10,000 changes shows the status limit warning', async ({ home, l
   const { app } = await launch({ env: HOOKS });
   const shell = await openScmProject(app, home.project);
   await expect(scmSection(shell).getByTestId('scm-too-many')).toHaveText('Too many changes were detected. Only the first 10000 changes will be shown below.', { timeout: 60_000 });
-  await expect(scmSection(shell).getByTestId('scm-count')).toHaveText('10000');
+  await expect(toolTab(shell, 'scm').getByTestId('tools-dock-count')).toHaveText('10000');
 });
 
 test('a folder without a repository offers Initialize Repository, which runs git init there and activates the view', async ({ home, launch }) => {
@@ -347,6 +357,7 @@ test('a folder without a repository offers Initialize Repository, which runs git
   const { app } = await launch({ env: HOOKS });
   await openProjectChat(app, home.project);
   const shell = await shellPage(app);
+  await openTool(shell, 'scm');
   await expect(state(shell)).toHaveAttribute('data-state', 'noRepository');
   await expect(state(shell)).toContainText("The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.");
   await state(shell).getByTestId('scm-state-action').click();

@@ -4,7 +4,8 @@ import type { Page } from '@playwright/test';
 import { createTestPki } from '../desktop/support/certs';
 import { startForgeStub, type ForgeStub } from '../desktop/support/forge-stub';
 import { readyOverlay } from '../desktop/support/overlay';
-import { clickAccountChip, commitMessage, scmSection, setSection } from '../desktop/support/scm';
+import { clickAccountChip, commitMessage, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
 import { shellPage } from '../desktop/support/shell';
 import { clickMenu } from '../desktop/support/ui';
@@ -19,6 +20,8 @@ import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG
 
 const APP = '/srv/app';
 const GITLAB = 'gitlab.com';
+// the target's remote, whose path the account button's name ends with
+const REPO = 'alexios-s/damocles';
 
 async function tokenSignIn(overlay: Page, token: string, login: string): Promise<void> {
   await overlay.getByRole('button', { name: `Add account: ${GITLAB}`, exact: true }).click();
@@ -76,18 +79,18 @@ test('an SSH project resolves its ssh alias on the target and uses prod-1\'s def
   await openRemoteFolder(app, hostId, APP);
   await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
-  const chip = scmSection(shell).getByTestId('forge-account-chip');
+  const chip = scmSection(shell).getByTestId('scm-branch-row').getByTestId('forge-account-chip');
   // the alias resolved on the target: gl-work is gitlab.com, whose host default is work-alexios
-  await expect(chip).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`, { timeout: 60_000 });
+  await expect(chip).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`, { timeout: 60_000 });
 
   // No default: both accounts can push to alexios-s/damocles, so the push asks once, naming prod-1 in its where-line
   ({ overlay } = await openRemoteHostSettings(app, hostId));
   await overlay.getByLabel(`Default account on ${GITLAB}`, { exact: true }).click();
   await overlay.getByRole('option', { name: 'No default', exact: true }).click();
   await closeSettingsModal(overlay);
-  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, { timeout: 30_000 });
+  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, { timeout: 30_000 });
   overlay = await readyOverlay(app);
   await clickMenu(app, 'damocles.git.push');
   const ask = overlay.getByRole('alertdialog', { name: `Which ${GITLAB} account should app use?`, exact: true });
@@ -99,7 +102,7 @@ test('an SSH project resolves its ssh alias on the target and uses prod-1\'s def
   await expect(ask).toHaveCount(0);
   await clickAccountChip(chip);
   await overlay.getByRole('menu', { name: 'Accounts for app', exact: true }).getByRole('menuitemradio', { name: /^work-alexios/ }).click();
-  await expect(chip).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`, { timeout: 30_000 });
+  await expect(chip).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`, { timeout: 30_000 });
 
   // a host default again, then Forget host: the bindings and the default of ssh+<hostId> go
   ({ overlay } = await openRemoteHostSettings(app, hostId));

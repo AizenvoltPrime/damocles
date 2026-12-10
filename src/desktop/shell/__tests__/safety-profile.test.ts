@@ -5,7 +5,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import type { ShellProject, ShellState } from '../../preload/shell-channels';
 import { canonicalHostColor, type HostColor } from '@shared/host-colors';
 import TitleBar from '../components/TitleBar.vue';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import ProjectRail from '../components/ProjectRail.vue';
+import { createWslReopens } from '../components/wsl-reopen';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import GitConsentDialog from '../overlay/components/GitConsentDialog.vue';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, fakeShellApi } from './fakes';
@@ -49,9 +51,9 @@ describe('title bar safety stripe', () => {
     const wrapper = track(mount(TitleBar, { props: { api: fakeShellApi(), state: onRemote(remote('prod-1', 'danger')) }, global: { provide: PAGE_PROVIDE, plugins: [shellI18n] } }));
     const stripe = wrapper.get('[data-testid="title-bar-stripe"]');
     expect(stripe.attributes('data-tone')).toBe('danger');
-    expect(stripe.classes()).toContain('d-tone-danger');
+    expect(stripe.classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
     const name = wrapper.get('[data-testid="title-bar-host-name"]');
-    expect(name.classes()).toEqual(expect.arrayContaining(['d-tone-danger', 'bg-(--tone)', 'text-(--tone-on)']));
+    expect(name.classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety', 'bg-(--tone)', 'text-(--tone-on)']));
     expect(name.text()).toBe('prod-1');
     await wrapper.setProps({ state: onRemote(remote('prod-eu', 'danger')) });
     expect(wrapper.get('[data-testid="title-bar-host-name"]').text()).toBe('prod-eu');
@@ -139,35 +141,48 @@ describe('title bar host chip', () => {
   });
 });
 
-describe('host details from the Projects list', () => {
+describe('host details from the rail and the project header', () => {
   const HOST = { hostId: 'h1', kind: 'ssh', authorityKey: 'ssh+h1', name: 'prod-1', connection: 'connected', signInNeeded: false } as const;
-  const mountList = (api: ReturnType<typeof fakeShellApi>, view: 'flat' | 'grouped'): VueWrapper => track(mount(ProjectsSection, {
-    props: { api, projects: [remote('prod-1')], selectedKey: undefined, hosts: [HOST], view, groups: { order: ['ssh+h1'], collapsed: [] }, platform: 'win32', collapsed: false, bodySize: 150 },
+  const mountRail = (api: ReturnType<typeof fakeShellApi>, view: 'flat' | 'grouped'): VueWrapper => track(mount(ProjectRail, {
+    props: { api, projects: [remote('prod-1')], selectedKey: undefined, hosts: [HOST], view, groups: { order: ['ssh+h1'], collapsed: [] }, platform: 'win32', wslReopens: createWslReopens(api) },
     global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
     attachTo: document.body,
   }));
+  const mountHeader = (api: ReturnType<typeof fakeShellApi>, project: ShellProject = remote('prod-1')): VueWrapper => track(mount(ProjectHeader, {
+    props: { api, project, host: HOST, projectKey: project.key, newChatShortcut: 'Ctrl+N' },
+    global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
+    attachTo: document.body,
+  }));
+  // the header's badge, or the cap's dot
+  const mountTarget = (api: ReturnType<typeof fakeShellApi>, place: 'header' | 'cap'): { wrapper: VueWrapper; selector: string } => (place === 'header'
+    ? { wrapper: mountHeader(api), selector: '[data-testid="host-badge"]' }
+    : { wrapper: mountRail(api, 'grouped'), selector: '[data-testid="project-group-host-details"]' });
 
   const RECT = { x: 160, y: 72, width: 64, height: 18 };
   // the element the card should hang from, at RECT, where the row around it is elsewhere
   const placeAt = (element: Element): void => {
     element.getBoundingClientRect = () => ({ left: RECT.x, top: RECT.y, width: RECT.width, height: RECT.height, right: RECT.x + RECT.width, bottom: RECT.y + RECT.height, x: RECT.x, y: RECT.y, toJSON: () => ({}) });
   };
-  const HOST_ELEMENT = { flat: '[data-testid="host-badge"]', grouped: '[data-testid="project-group-host-details"]' } as const;
 
-  it('opens the host\'s card under a flat row\'s badge without selecting the row', async () => {
+  it('opens the host\'s card under the project header\'s badge, a button named for it', async () => {
     const api = fakeShellApi();
-    const wrapper = mountList(api, 'flat');
-    const badge = wrapper.get('[data-testid="host-badge"]');
-    expect(badge.classes()).toContain('cursor-pointer');
+    const badge = mountHeader(api).get('[data-testid="host-badge"]');
+    expect([badge.element.tagName, badge.attributes('aria-label')]).toEqual(['BUTTON', 'Details for prod-1']);
     placeAt(badge.element);
     await badge.trigger('click');
     expect(api.showHostCard).toHaveBeenCalledWith('h1', RECT);
-    expect(api.selectProject).not.toHaveBeenCalled();
   });
 
-  it('opens it from a group header\'s dot without toggling the group', async () => {
+  it('makes the header\'s host badge itself the button, a mark that acts, under no rule that resizes its status dot', () => {
+    const badge = mountHeader(fakeShellApi()).get('[data-testid="host-badge"]');
+    expect([badge.attributes('type'), badge.attributes('data-trusted-mark'), badge.attributes('data-mark-action')]).toEqual(['button', '', '']);
+    // shadcn's Button sizes every svg under it, which draws the 10px dot at 16px past the badge's edge
+    expect(badge.get('[data-testid="host-status-dot"]').element.closest('[class*="[&_svg]:size-"]')).toBeNull();
+  });
+
+  it('opens it from a cap\'s dot without folding the group', async () => {
     const api = fakeShellApi();
-    const wrapper = mountList(api, 'grouped');
+    const wrapper = mountRail(api, 'grouped');
     const dot = wrapper.get('[data-testid="project-group-host-details"]');
     placeAt(dot.element);
     await dot.trigger('click');
@@ -175,12 +190,12 @@ describe('host details from the Projects list', () => {
     expect(api.setProjectGroupCollapsed).not.toHaveBeenCalled();
   });
 
-  it.each(['flat', 'grouped'] as const)('asks main once for a double click in the %s view, and again once the card closed', async (view) => {
+  it.each(['header', 'cap'] as const)('asks main once for a double click on the %s, and again once the card closed', async (place) => {
     const api = fakeShellApi();
     let closeCard!: () => void;
     vi.mocked(api.showHostCard).mockImplementation(() => new Promise<void>((resolve) => (closeCard = resolve)));
-    const wrapper = mountList(api, view);
-    const target = wrapper.get(HOST_ELEMENT[view]);
+    const { wrapper, selector } = mountTarget(api, place);
+    const target = wrapper.get(selector);
     await target.trigger('click');
     await target.trigger('click');
     expect(api.showHostCard).toHaveBeenCalledTimes(1);
@@ -195,7 +210,7 @@ describe('host details from the Projects list', () => {
     const error = new Error('Malformed host card request');
     vi.mocked(api.showHostCard).mockRejectedValueOnce(error);
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const wrapper = mountList(api, 'flat');
+    const wrapper = mountHeader(api);
     await wrapper.get('[data-testid="host-badge"]').trigger('click');
     await flushPromises();
     expect(logged).toHaveBeenCalledWith('[projects] opening the host card failed', error);
@@ -204,28 +219,22 @@ describe('host details from the Projects list', () => {
     logged.mockRestore();
   });
 
-  it('leaves a click on the badge of a host with no saved record to the row', async () => {
+  it('shows a host with no saved record as a plain badge, which opens no card', async () => {
     const api = fakeShellApi();
     const loopback: ShellProject = { ...remote('Local daemon'), key: 'loopback|/srv/api', authority: { kind: 'loopback', key: 'loopback', name: 'Local daemon' } };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [loopback], selectedKey: undefined, hosts: [], view: 'flat', groups: { order: ['loopback'], collapsed: [] }, platform: 'win32', collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const badge = wrapper.get('[data-testid="host-badge"]');
-    expect(badge.classes()).not.toContain('cursor-pointer');
+    const badge = mountHeader(api, loopback).get('[data-testid="host-badge"]');
+    expect(badge.element.tagName).toBe('SPAN');
     await badge.trigger('click');
     expect(api.showHostCard).not.toHaveBeenCalled();
-    expect(api.selectProject).toHaveBeenCalledWith('loopback|/srv/api');
   });
 
-  it.each(['flat', 'grouped'] as const)('offers Details for the host in the %s view\'s menu, the keyboard\'s way to the card', async (view) => {
+  it.each(['flat', 'grouped'] as const)('offers Details for the host in the %s view\'s menu, the keyboard\'s way to the card, hung from the avatar or cap', async (view) => {
     const api = fakeShellApi();
     vi.mocked(api.requestOverlay).mockResolvedValue({ kind: 'menu', itemId: 'hostDetails' });
-    const wrapper = mountList(api, view);
-    placeAt(wrapper.get(HOST_ELEMENT[view]).element);
-    const target = view === 'flat' ? '[data-project-key="ssh+h1|/srv/api"]' : '[data-testid="project-group-header"]';
-    await wrapper.get(target).trigger('contextmenu', { clientX: 5, clientY: 5 });
+    const wrapper = mountRail(api, view);
+    const target = wrapper.get(view === 'flat' ? '[data-project-key="ssh+h1|/srv/api"]' : '[data-testid="project-group-header"]');
+    placeAt(target.element);
+    await target.trigger('contextmenu', { clientX: 5, clientY: 5 });
     await flushPromises();
     const menu = vi.mocked(api.requestOverlay).mock.calls[0]![0];
     expect(menu.kind === 'menu' && menu.items.find((item) => item.kind === 'item' && item.id === 'hostDetails')).toMatchObject({ label: 'Details for prod-1', icon: 'server' });
@@ -234,17 +243,17 @@ describe('host details from the Projects list', () => {
 });
 
 describe('host badge tone', () => {
-  const mountProjects = (project: ShellProject): VueWrapper => track(mount(ProjectsSection, {
-    props: { api: fakeShellApi(), projects: [project], selectedKey: project.key, hosts: [], view: 'flat', groups: STATE.projectGroups, platform: 'win32', collapsed: false, bodySize: 150 },
+  const mountHeader = (project: ShellProject): VueWrapper => track(mount(ProjectHeader, {
+    props: { api: fakeShellApi(), project, projectKey: project.key, newChatShortcut: 'Ctrl+N' },
     global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
     attachTo: document.body,
   }));
 
-  it('tints a project row\'s host badge with the host\'s tone, and keeps an uncolored host muted', () => {
-    expect(mountProjects(remote('prod-1', 'danger')).get('[data-testid="host-badge"]').classes()).toContain('d-tone-danger');
-    const plain = mountProjects(remote('lab')).get('[data-testid="host-badge"]').classes();
+  it('tints the project header\'s host badge with the host\'s tone, and keeps an uncolored host muted', () => {
+    expect(mountHeader(remote('prod-1', 'danger')).get('[data-testid="host-badge"]').classes()).toContain('d-hue-red');
+    const plain = mountHeader(remote('lab')).get('[data-testid="host-badge"]').classes();
     expect(plain).toContain('d-tone-muted');
-    expect(plain.some((name) => name === 'd-tone-danger')).toBe(false);
+    expect(plain.some((name) => name === 'd-hue-red')).toBe(false);
   });
 });
 
@@ -263,7 +272,7 @@ describe('git credential consent', () => {
     expect(document.getElementById(dialog().getAttribute('aria-labelledby')!)!.textContent?.trim()).toBe('prod-1 wants to use your saved credentials for github.com');
     const host = dialog().querySelector<HTMLElement>('[data-testid="git-consent-host"]')!;
     expect(host.dataset.tone).toBe('danger');
-    expect(host.classList.contains('d-tone-danger')).toBe(true);
+    expect(host.classList.contains('d-hue-red')).toBe(true);
     expect(dialog().textContent).toContain('github.com');
     expect([...dialog().querySelectorAll('button')].map((button) => button.textContent?.trim())).toEqual(['Deny', 'Always for prod-1', 'Allow once']);
     expect(document.activeElement?.textContent?.trim()).toBe('Deny');

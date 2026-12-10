@@ -5,13 +5,13 @@ import { LINUX_TARGET, serverPackage } from './support/release-mirror';
 import { expectNoAxeViolations } from '../desktop/support/axe';
 import { quickPick } from '../desktop/support/editor';
 import { overlayPage, shellPage, shellState } from '../desktop/support/shell';
-import { projectRow } from '../desktop/support/shell-ui';
+import { projectHeader } from '../desktop/support/shell-ui';
 import { answerDialogs } from '../desktop/support/ui';
 import { announcedSteps, browseTo, connectDialog, connectDialogClosed, CONNECT_TO_HOST_MENU, folderBrowser, hostCard, hostSearch, installPercents, openConnect, openInBrowser, recordTimeline, STEP_LABELS, stepOrder, stepRow, timeline, trustQuestion } from './support/connect-ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { addHost, expect, hostNamed, lastConnectStep, openRemoteFolder, PACKAGED_TAG, remoteEnv, remoteHosts, remoteProjectKey, SSH_TAG, test } from './support/remote';
 
-const badgeOf = (shell: Page, key: string): Locator => projectRow(shell, key).getByTestId('host-badge');
+const badgeOf = (shell: Page, key: string): Locator => projectHeader(shell, key).getByTestId('host-badge');
 
 test('Connect to Host lists the ssh config hosts, shows every step with the download progress, and opens /srv/app as a project with the host badge', { tag: SSH_TAG }, async ({ foreground: _foreground, launch, mirror, ssh, sshd }) => {
   const fixture = await sshd('prod-1');
@@ -55,7 +55,8 @@ test('Connect to Host lists the ssh config hosts, shows every step with the down
   const key = await remoteProjectKey(app, host, '/srv/app');
   const shell = await shellPage(app);
   await expect(badgeOf(shell, key)).toContainText('prod-1');
-  await expect(badgeOf(shell, key).getByRole('img', { name: 'prod-1, Connected' })).toHaveAttribute('data-connection', 'connected');
+  await expect(badgeOf(shell, key).getByTestId('host-status-dot')).toHaveAttribute('aria-label', 'prod-1, Connected');
+  await expect(badgeOf(shell, key).getByTestId('host-status-dot')).toHaveAttribute('data-connection', 'connected');
   // selected once the trust question is answered
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(key);
   // Damocles changed nothing under ~/.ssh: ssh found the host key it already had.

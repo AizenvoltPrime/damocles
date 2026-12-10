@@ -5,18 +5,21 @@ import { hostColorDataTone, hostColorLook } from '@shared/host-colors';
 import type { HostColor } from '@shared/host-colors';
 
 // A remote host's name as this computer's host store names it, tinted with its safety color. leading: a part before the name,
-// such as the Projects list's status dot, which then names the host to assistive technology itself.
-const props = defineProps<{ name: string; title?: string | undefined; color?: HostColor | undefined }>();
+// such as the Projects list's status dot, which then names the host to assistive technology itself. as="button": the badge is
+// itself the control, a mark that acts (data-mark-action), never wrapped in a Button, whose icon rule resizes the dot.
+const props = defineProps<{ name: string; title?: string | undefined; color?: HostColor | undefined; as?: 'span' | 'button' | undefined }>();
 defineSlots<{ leading?: () => unknown }>();
 const look = computed(() => hostColorLook(props.color));
 </script>
 
 <template>
   <Badge
-    as="span"
+    :as="as ?? 'span'"
+    :type="as === 'button' ? 'button' : undefined"
     variant="tone"
     data-testid="host-name-badge"
     data-trusted-mark
+    :data-mark-action="as === 'button' ? '' : undefined"
     class="inline-flex h-4.5 max-w-27 shrink-0 border-0 bg-(--tone)/15 px-1.5 align-middle text-10 font-semibold transition-colors duration-200"
     :class="[look.class, $slots.leading && 'gap-1.25 pl-1.25']"
     :style="look.style"

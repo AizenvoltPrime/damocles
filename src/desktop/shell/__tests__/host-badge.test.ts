@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { PROJECT_CONNECTIONS, type ProjectConnection, type ShellProject } from '../../preload/shell-channels';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, fakeShellApi } from './fakes';
 
@@ -32,8 +32,9 @@ const loopback = (connection: ProjectConnection): ShellProject => ({
   waiting: 0,
 });
 
-function mountWith(projects: readonly ShellProject[]): VueWrapper {
-  const wrapper = mount(ProjectsSection, { props: { api: fakeShellApi(), projects, selectedKey: 'p1', hosts: [], view: 'flat', groups: STATE.projectGroups, platform: 'win32', collapsed: false, bodySize: 150 }, global: { provide: PAGE_PROVIDE, plugins: [shellI18n] }, attachTo: document.body });
+// The project header's badge for the selected project.
+function mountWith([project]: readonly ShellProject[]): VueWrapper {
+  const wrapper = mount(ProjectHeader, { props: { api: fakeShellApi(), project, projectKey: project?.key, newChatShortcut: 'Ctrl+N' }, global: { provide: PAGE_PROVIDE, plugins: [shellI18n] }, attachTo: document.body });
   mounted.push(wrapper);
   return wrapper;
 }
@@ -62,13 +63,22 @@ describe('host badge', () => {
     expect(glyphs.size).toBe(PROJECT_CONNECTIONS.length);
   });
 
-  it('titles a remote row with its host and path', () => {
-    expect(mountWith([loopback('connected')]).get('[role="option"]').attributes('title')).toBe('Local daemon: C:\\work\\remote');
+  it('puts a remote project\'s path beside its badge, whole in the path\'s title', () => {
+    const path = mountWith([loopback('connected')]).get('[data-testid="project-header-path"]');
+    expect([path.text(), path.attributes('title')]).toEqual(['C:\\work\\remote', 'C:\\work\\remote']);
+  });
+
+  it('gives the where line the header\'s whole width, below the name and New chat rather than beside New chat', () => {
+    const header = mountWith([loopback('connected')]).get('[data-testid="project-header"]');
+    const where = header.get('[data-testid="project-header-where"]').element;
+    const split = header.get('[data-testid="new-chat"]').element.parentElement!;
+    expect([where.parentElement, split.parentElement]).toEqual([header.element, header.element]);
+    expect(where.classList).toContain('col-span-2');
   });
 
   it('swaps the glyph in place when the state changes', async () => {
     const wrapper = mountWith([loopback('connecting')]);
-    await wrapper.setProps({ projects: [loopback('connected')] });
+    await wrapper.setProps({ project: loopback('connected') });
     const dot = wrapper.get('[data-testid="host-status-dot"]');
     expect(dot.attributes('data-connection')).toBe('connected');
     expect(dot.findAll('svg')).toHaveLength(1);

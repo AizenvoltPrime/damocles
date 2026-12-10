@@ -3,12 +3,15 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { WORKTREES_ROOT_DIR } from '../../core/paths';
 import { l } from '../../core/l10n';
 import { LocalizedError } from '../../shared/localized-text';
+import { GitUntrustedError } from '../../core/scm/errors';
 import { SCM_SETTING_KEYS } from '../../core/scm/settings-keys';
-import type { GitRunner } from '../../core/scm/git-runner';
+import { revision, type GitRunner } from '../../core/scm/git-runner';
 import { folderKey } from '../../core/workspace-folders/folder-key';
+import { findGitDir, GIT_FILE_READ_LIMIT, reachesAnotherHost, readBounded } from '../../core/workspace-folders/git-head';
 import { nulList, projectGit, removeAbandonedTempFolders, worktreeOptions } from '../../core/worktrees/create';
 import type { WorktreeHostServices } from '../../core/worktrees/host';
 import {
@@ -27,15 +30,21 @@ import {
   worktreeFolderState,
 } from '../../core/worktrees/integrate';
 import { folderInRepository, linkedWorktreeOf, pruneWorktrees, scanLeftovers } from '../../core/worktrees/leftovers';
+import { mergeFacts, mergeTips, squashMerged, type PatchIdCache, type WorktreeMergeFacts } from '../../core/worktrees/merged';
 import { WorktreeRegistry, type ChatWorktreeRecord } from '../../core/worktrees/registry';
 import type { Disposable } from '../../platform/disposable';
+import type { FileWatcherFactory } from '../../platform/file-watcher';
+import type { ChatRepository } from '../../shared/forge/tools';
 import type { WorktreeCalls } from '../core-protocol';
+import { createChatRepositories } from './forge-repository';
 import type { CoreScm } from './scm';
 import type { CorePlatform } from './platform';
 
 export interface CoreWorktrees extends Disposable {
   readonly registry: WorktreeRegistry;
   readonly services: WorktreeHostServices;
+  // reads the merge facts of the project's live chat worktrees again, as when its chat list is read
+  refreshProject(projectKey: string): void;
 }
 
 /** The worktree's checked-out submodules (git refuses to remove a worktree holding one without --force), and those with uncommitted work. */
@@ -110,7 +119,14 @@ export interface WorktreeCallDeps {
   // undefined when main's probe found no git
   readonly git: () => GitRunner | undefined;
   readonly isTrusted: (folder: string) => boolean;
+  // the repository source control opened for a project folder (WorktreeHostServices.projectRepository), once its discovery settled
+  readonly projectRepository: (projectPath: string) => Promise<string | undefined>;
   readonly holds: FinishHolds;
+  readonly patchIds: PatchIdCache;
+  // the merge publisher's facts of a record, undefined where it holds none
+  readonly heldFacts?: (worktreeId: string) => WorktreeMergeFacts | undefined;
+  // a folder's repository as the GitHub and GitLab tools read it (forge-repository.ts)
+  readonly repository: (folder: string) => Promise<ChatRepository>;
   readonly log: (line: string) => void;
 }
 
@@ -134,7 +150,12 @@ export function worktreeCalls(deps: WorktreeCallDeps): WorktreeCalls {
   };
   const isTrusted = (folder: string): boolean => deps.isTrusted(folder);
   return {
-    options: (projectPath) => worktreeOptions(requireGit(), projectPath),
+    options: async (projectPath) => {
+      const git = requireGit();
+      // a parent repository source control has not opened stays closed until D9's answer
+      if ((await deps.projectRepository(projectPath)) === undefined) return { available: false, reason: 'notGit' };
+      return worktreeOptions(git, projectPath);
+    },
     // the project's live chat worktrees whose folder exists, but those a finish action holds, with their changes against baseCommit
     continueRows: async (projectPath, heldIds) => {
       const git = requireGit();
@@ -164,8 +185,16 @@ export function worktreeCalls(deps: WorktreeCallDeps): WorktreeCalls {
     deleteFacts: async (id) => {
       const record = liveChat(id);
       const git = requireGit();
-      const [uncommitted, unmerged, contained, submodules] = await Promise.all([uncommittedFiles(record, git), unmergedCommits(record, git), branchContained(record, git), submoduleState(record, git)]);
-      return { uncommitted, unmerged, contained, submodules };
+      // the tip main checks merged-state's facts against, so a commit made after them never reads as merged
+      const tip = projectGit(git, record.projectPath).text(record.projectPath, ['rev-parse', '--verify', `refs/heads/${revision(record.branch)}^{commit}`]);
+      const [uncommitted, unmerged, contained, submodules, branchSha] = await Promise.all([uncommittedFiles(record, git), unmergedCommits(record, git), branchContained(record, git), submoduleState(record, git), tip]);
+      return { uncommitted, unmerged, contained, submodules, branchSha };
+    },
+    squashMerged: async (id) => (await squashMerged(liveChat(id), requireGit(), deps.patchIds, deps.heldFacts?.(id))) ?? null,
+    forgeRepository: async (id) => {
+      const read = await deps.repository(liveChat(id).workingFolder);
+      if (read.ok) return { kind: 'repository', repository: read.repository };
+      return read.pending ? { kind: 'pending' } : { kind: 'none' };
     },
     removeWorktree: async (id, hold, options) => removeWorktree(held(id, hold), requireGit(), registry, options),
     scanLeftovers: (projects) => scanLeftovers({ registry, git: deps.git(), projects, isTrusted }),
@@ -204,6 +233,207 @@ export function worktreeCalls(deps: WorktreeCallDeps): WorktreeCalls {
   };
 }
 
+export interface MergePublisherDeps {
+  readonly registry: WorktreeRegistry;
+  readonly git: () => GitRunner | undefined;
+  readonly publish: (facts: readonly WorktreeMergeFacts[]) => void;
+  readonly log: (line: string) => void;
+}
+
+export interface MergePublisher extends Disposable {
+  // reads again the facts of the live chat records `which` picks whose branch, target, upstream or base moved; settles once
+  // a read that covers this call ended
+  refresh(which: (record: ChatWorktreeRecord) => boolean): Promise<void>;
+  // the record's facts as last read, which the squash check takes instead of reading them again
+  facts(worktreeId: string): WorktreeMergeFacts | undefined;
+}
+
+/** The worktreeMerge publisher: the facts of every live chat record, published whole and only when they changed. */
+export function createMergePublisher(deps: MergePublisherDeps): MergePublisher {
+  const { registry, log } = deps;
+  // by record id: what the facts were read at, and the facts, undefined where mergeFacts has none
+  const held = new Map<string, { readonly at: string; readonly facts: WorktreeMergeFacts | undefined }>();
+  // records whose last read failed and was logged
+  const failing = new Set<string>();
+  let published: string | undefined;
+  let queued: Array<{ readonly which: (record: ChatWorktreeRecord) => boolean; readonly done: () => void }> = [];
+  let running = false;
+  let disposed = false;
+
+  const read = async (which: (record: ChatWorktreeRecord) => boolean): Promise<void> => {
+    const git = deps.git();
+    const live = registry.records().filter((record): record is ChatWorktreeRecord => record.kind === 'chat' && record.deletedAt === undefined);
+    const ids = new Set(live.map((record) => record.id));
+    for (const id of held.keys()) if (!ids.has(id) || git === undefined) held.delete(id);
+    for (const id of failing) if (!ids.has(id)) failing.delete(id);
+    if (git !== undefined) {
+      await Promise.all(live.filter(which).map(async (record) => {
+        try {
+          const tips = await mergeTips(record, git);
+          const at = JSON.stringify([tips ?? null, record.baseCommit, record.landedCommit ?? null, record.pendingBase ?? null]);
+          if (held.get(record.id)?.at === at) return;
+          held.set(record.id, { at, facts: tips === undefined ? undefined : await mergeFacts(record, git, tips) });
+          failing.delete(record.id);
+        } catch (err) {
+          held.delete(record.id);
+          // an untrusted project runs no git; a trust change reads it again
+          if (err instanceof GitUntrustedError) return;
+          // logged once until the record reads again, since every chat list read retries it
+          if (!failing.has(record.id)) log(`[worktrees] reading the merge facts of ${record.worktreeRoot} failed: ${err instanceof Error ? err.message : String(err)}`);
+          failing.add(record.id);
+        }
+      }));
+    }
+    if (disposed) return;
+    const facts = live.flatMap((record) => {
+      const entry = held.get(record.id)?.facts;
+      return entry !== undefined ? [entry] : [];
+    });
+    const text = JSON.stringify(facts);
+    if (text === published) return;
+    published = text;
+    deps.publish(facts);
+    // e2e/remote/worktree-merged.spec.ts waits for this line before asserting that an older app ignores the facts
+    log(`[worktrees] published the merge facts of ${facts.length === 0 ? 'no worktree' : facts.map((entry) => entry.worktreeId).join(', ')}`);
+  };
+
+  // one read at a time; triggers that arrive meanwhile are joined into the next one
+  const drain = async (): Promise<void> => {
+    running = true;
+    while (queued.length > 0 && !disposed) {
+      const batch = queued;
+      queued = [];
+      try {
+        await read((record) => batch.some((entry) => entry.which(record)));
+      } catch (err) {
+        log(`[worktrees] reading the merge facts failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+      }
+      for (const entry of batch) entry.done();
+    }
+    running = false;
+  };
+
+  return {
+    refresh: (which) => {
+      if (disposed) return Promise.resolve();
+      const done = new Promise<void>((resolve) => queued.push({ which, done: resolve }));
+      if (!running) void drain();
+      return done;
+    },
+    facts: (worktreeId) => held.get(worktreeId)?.facts,
+    dispose: () => {
+      disposed = true;
+      for (const entry of queued) entry.done();
+      queued = [];
+    },
+  };
+}
+
+export interface MergeTriggerDeps {
+  readonly registry: Pick<WorktreeRegistry, 'records' | 'onDidChange'>;
+  readonly watchers: FileWatcherFactory;
+  readonly onDidChangeTrust: (listener: () => void) => Disposable;
+  readonly refresh: (which: (record: ChatWorktreeRecord) => boolean) => void;
+  // ref events and chat list reads of a project within this long of the first read it once
+  readonly delayMs?: number;
+  readonly log: (line: string) => void;
+}
+
+export interface MergeTriggers extends Disposable {
+  chatListRead(projectKey: string): void;
+}
+
+const MERGE_TRIGGER_DELAY_MS = 300;
+
+// What a record's facts read from it besides git: a change of anything else reads nothing again.
+const factsInputs = (record: ChatWorktreeRecord): string => JSON.stringify([record.projectPath, record.branch, record.baseCommit, record.landedCommit ?? null, record.pendingBase ?? null]);
+
+/**
+ * When the merge publisher reads facts again: a registry change, for the records it touched; a ref, HEAD or config change in
+ * a live record's project repository, watched here whatever Source control watches; a trust change; a chat list read.
+ */
+export function mergeTriggers(deps: MergeTriggerDeps): MergeTriggers {
+  const delayMs = deps.delayMs ?? MERGE_TRIGGER_DELAY_MS;
+  const liveChats = (): ChatWorktreeRecord[] => deps.registry.records().filter((record): record is ChatWorktreeRecord => record.kind === 'chat' && record.deletedAt === undefined);
+
+  const pending = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const later = (projectKey: string): void => {
+    pending.add(projectKey);
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      const keys = new Set(pending);
+      pending.clear();
+      deps.refresh((record) => keys.has(folderKey(record.projectPath)));
+    }, delayMs);
+  };
+
+  // by project key
+  const watches = new Map<string, { disposed: boolean; readonly watchers: Disposable[] }>();
+  const watchRefs = async (projectKey: string, projectPath: string, held: { disposed: boolean; readonly watchers: Disposable[] }): Promise<void> => {
+    const gitDir = await findGitDir(projectPath);
+    if (gitDir === undefined || held.disposed) return;
+    // a project folder that is a linked worktree keeps its HEAD in its own git dir and its refs in the common one
+    const common = await readBounded(path.join(gitDir, 'commondir'), GIT_FILE_READ_LIMIT);
+    const commonDir = common === undefined ? gitDir : path.resolve(gitDir, common.trim());
+    if (held.disposed || reachesAnotherHost(commonDir, projectPath)) return;
+    const globs: ReadonlyArray<readonly [string, string]> = commonDir === gitDir
+      ? [[commonDir, 'refs/**'], [commonDir, '{HEAD,packed-refs,config}']]
+      : [[commonDir, 'refs/**'], [commonDir, '{packed-refs,config}'], [gitDir, 'HEAD']];
+    const changed = (): void => later(projectKey);
+    for (const [base, glob] of globs) {
+      const watcher = deps.watchers.watch(base, glob);
+      watcher.onDidCreate(changed);
+      watcher.onDidChange(changed);
+      watcher.onDidDelete(changed);
+      held.watchers.push(watcher);
+    }
+  };
+  const release = (held: { disposed: boolean; readonly watchers: Disposable[] }): void => {
+    held.disposed = true;
+    for (const watcher of held.watchers.splice(0)) watcher.dispose();
+  };
+  const syncWatches = (live: readonly ChatWorktreeRecord[]): void => {
+    const wanted = new Map(live.map((record) => [folderKey(record.projectPath), record.projectPath]));
+    for (const [key, held] of watches) {
+      if (wanted.has(key)) continue;
+      release(held);
+      watches.delete(key);
+    }
+    for (const [key, projectPath] of wanted) {
+      if (watches.has(key)) continue;
+      const held = { disposed: false, watchers: [] };
+      watches.set(key, held);
+      watchRefs(key, projectPath, held).catch((err: unknown) => deps.log(`[worktrees] watching the refs of ${projectPath} failed: ${err instanceof Error ? err.message : String(err)}`));
+    }
+  };
+
+  let seen = new Map(liveChats().map((record) => [record.id, factsInputs(record)]));
+  syncWatches(liveChats());
+  const records = deps.registry.onDidChange(() => {
+    const live = liveChats();
+    const now = new Map(live.map((record) => [record.id, factsInputs(record)]));
+    const touched = new Set([...now].filter(([id, inputs]) => seen.get(id) !== inputs).map(([id]) => id));
+    const left = [...seen.keys()].some((id) => !now.has(id));
+    seen = now;
+    syncWatches(live);
+    // a record that left is dropped from the facts by the read itself
+    if (touched.size > 0 || left) deps.refresh((record) => touched.has(record.id));
+  });
+  const trust = deps.onDidChangeTrust(() => deps.refresh(() => true));
+
+  return {
+    chatListRead: (projectKey) => later(projectKey),
+    dispose: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      records.dispose();
+      trust.dispose();
+      for (const held of watches.values()) release(held);
+      watches.clear();
+    },
+  };
+}
+
 export function startCoreWorktrees(platform: CorePlatform, scm: CoreScm, holds: FinishHolds, log: (line: string) => void): CoreWorktrees {
   const { endpoint } = platform;
   const registry = new WorktreeRegistry({ rootDir: WORKTREES_ROOT_DIR, watcherFactory: platform.fileWatchers, log, lastRecords: platform.init.worktreeRecords });
@@ -211,7 +441,10 @@ export function startCoreWorktrees(platform: CorePlatform, scm: CoreScm, holds: 
   const publish = (): void => endpoint.publish('worktrees', { records: [...registry.records()] });
   const changes = registry.onDidChange(publish);
   publish();
-  const calls = worktreeCalls({ registry, git: () => scm.runner, isTrusted: (folder) => platform.trust.isTrusted(folder), holds, log });
+  const merge = createMergePublisher({ registry, git: () => scm.runner, publish: (facts) => endpoint.publish('worktreeMerge', { facts }), log });
+  const mergeTriggered = mergeTriggers({ registry, watchers: platform.fileWatchers, onDidChangeTrust: (listener) => platform.trust.onDidChangeTrust(listener), refresh: (which) => void merge.refresh(which), log });
+  void merge.refresh(() => true);
+  const calls = worktreeCalls({ registry, git: () => scm.runner, isTrusted: (folder) => platform.trust.isTrusted(folder), projectRepository: (projectPath) => scm.discoveredProjectRepository(projectPath), holds, patchIds: new Map(), heldFacts: (id) => merge.facts(id), repository: createChatRepositories(scm, log), log });
   // main is trusted to send each call's own arguments; the protocol checked them as bounded JSON
   endpoint.serve('worktrees.call', ({ method, args }) => (calls[method] as (...callArgs: readonly unknown[]) => Promise<unknown>)(...args));
 
@@ -249,9 +482,12 @@ export function startCoreWorktrees(platform: CorePlatform, scm: CoreScm, holds: 
   return {
     registry,
     services,
+    refreshProject: (projectKey) => mergeTriggered.chatListRead(projectKey),
     dispose: () => {
       steps.dispose();
       changes.dispose();
+      mergeTriggered.dispose();
+      merge.dispose();
       registry.dispose();
     },
   };

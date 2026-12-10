@@ -481,7 +481,7 @@ defineExpose({
           <button
             type="button"
             data-testid="scm-amend-cancel"
-            class="ml-auto shrink-0 cursor-pointer rounded-xs underline underline-offset-2 outline-none hover:text-(--d-text) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
+            class="ml-auto shrink-0 cursor-pointer rounded-xs underline underline-offset-2 focus-visible:outline-hidden hover:text-(--d-text) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
             :aria-label="t('scm.commit.cancelAmendAria')"
             @click="cancelAmend"
           >
@@ -535,7 +535,7 @@ defineExpose({
                 data-testid="scm-commit"
                 :data-ready="ready || undefined"
                 :data-variant="amending ? 'amend' : 'commit'"
-                class="flex cursor-pointer items-center gap-1.5 px-2.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset"
+                class="flex cursor-pointer items-center gap-1.5 px-2.5 focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset"
                 :class="ready ? 'hover:bg-(--d-on-accent)/10 focus-visible:ring-(--d-on-accent)/70' : 'hover:bg-(--d-border2) hover:text-(--d-text) focus-visible:ring-(--d-accent-fill)'"
                 :aria-busy="phase === 'busy' || undefined"
                 :title="t('scm.commit.withShortcut', { label, shortcut })"
@@ -585,7 +585,7 @@ defineExpose({
                 :aria-expanded="menuOpen"
                 :aria-label="t('scm.commit.moreActions')"
                 :title="t('scm.commit.moreActions')"
-                class="flex w-5.5 cursor-pointer items-center justify-center border-l border-current/20 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset"
+                class="flex w-5.5 cursor-pointer items-center justify-center border-l border-current/20 focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset"
                 :class="ready ? 'hover:bg-(--d-on-accent)/10 focus-visible:ring-(--d-on-accent)/70' : 'hover:bg-(--d-border2) hover:text-(--d-text) focus-visible:ring-(--d-accent-fill)'"
                 @click="openCommitMenu"
               >

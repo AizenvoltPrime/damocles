@@ -4,7 +4,8 @@ import type { ChatChangeTotals } from '../../core/pi-session/chat-review';
 import type { ChatActivity, TurnOutcome } from '../../core/pi-session/session-state';
 import type { SessionFileWrite } from '../../core/pi-session/session-store/session-file-write';
 import type { UsageThresholdCrossing } from '../../core/pi-session/usage-thresholds';
-import type { Coded, MovedFromCandidate, PreflightAnswer, PreflightRequest, RelocationRequest, RelocationView } from '../../core/project-relocation/types';
+import type { Coded, MovedFromCandidate, PreflightAnswer, PreflightRequest, RelocationRequest, RelocationStepName, RelocationView } from '../../core/project-relocation/types';
+import type { WorktreeMergeFacts } from '../../core/worktrees/merged';
 import type { ManagedServer } from '../../core/scm/askpass/credential-config';
 import type { MatchableServer } from '../../core/forge/remote-url';
 import type { ClientForgeServer } from '../../shared/git-credential';
@@ -60,7 +61,7 @@ export class CoreClient implements Disposable {
   // a folder key open as a project may also be a working folder another project owns, so the two roles are kept apart
   private folders: { readonly defaultKey: string; readonly projects: ReadonlyMap<string, FolderTargetEntry>; readonly owned: ReadonlyMap<string, FolderTargetEntry> } | undefined;
   private readonly subscriptions: Disposable[];
-  private readonly foldersListeners = new Set<() => void>();
+  private readonly foldersListeners = new Set<(branchMoved: readonly string[]) => void>();
   private heldMemory: readonly HeldMemoryQueue[] = [];
   private readonly heldMemoryListeners = new Set<() => void>();
   // this computer's core: the avatar keys of its Git hosting accounts; a daemon's core publishes none
@@ -79,14 +80,22 @@ export class CoreClient implements Disposable {
   readonly abandons: boolean;
   // whether core serves design.previewAnswer: a local core always, a daemon's only when it lists design.infoMissing
   readonly answersMissingPages: boolean;
+  private mergeFacts: readonly WorktreeMergeFacts[] = [];
+  private readonly mergeFactsListeners = new Set<() => void>();
+  // whether core serves the worktreeMerge mirror, squashMerged and forgeRepository: a local core always, a daemon's only when it lists worktrees.merged
+  readonly mergesWorktrees: boolean;
+  // whether core takes a CI attachment: a local core always, a daemon's only when it lists attachments.ci
+  readonly takesCiAttachments: boolean;
 
-  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, relocates: boolean = keys.authorityKey === 'local', abandons: boolean = keys.authorityKey === 'local', answersMissingPages: boolean = keys.authorityKey === 'local') {
+  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, relocates: boolean = keys.authorityKey === 'local', abandons: boolean = keys.authorityKey === 'local', answersMissingPages: boolean = keys.authorityKey === 'local', mergesWorktrees: boolean = keys.authorityKey === 'local', takesCiAttachments: boolean = keys.authorityKey === 'local') {
     this.endpoint = endpoint;
     this.adoptView = adoptView;
     this.keys = keys;
     this.relocates = relocates;
     this.abandons = relocates && abandons;
     this.answersMissingPages = answersMissingPages;
+    this.mergesWorktrees = mergesWorktrees;
+    this.takesCiAttachments = takesCiAttachments;
     this.subscriptions = [
       endpoint.onMirror('chats', ({ panelId, entry }) => {
         const previous = this.chatsById.get(panelId);
@@ -102,12 +111,15 @@ export class CoreClient implements Disposable {
       }),
       endpoint.onMirror('folderTargets', ({ defaultKey, targets }) => {
         const shown = targets.map((target) => folderTargetToShell(keys, target));
+        const before = this.folders?.projects ?? new Map<string, FolderTargetEntry>();
         this.folders = {
           defaultKey: keys.toShell(defaultKey),
           projects: new Map(shown.filter((target) => target.ownerKey === undefined).map((target) => [target.key, target])),
           owned: new Map(shown.filter((target) => target.ownerKey !== undefined).map((target) => [target.key, target])),
         };
-        for (const listener of [...this.foldersListeners]) listener();
+        const after = this.folders.projects;
+        const branchMoved = [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.get(key)?.branch !== after.get(key)?.branch);
+        for (const listener of [...this.foldersListeners]) listener(branchMoved);
       }),
       endpoint.onMirror('heldMemory', ({ queues }) => {
         this.heldMemory = queues;
@@ -131,6 +143,12 @@ export class CoreClient implements Disposable {
         for (const listener of [...this.relocationListeners]) listener();
       }));
     }
+    if (mergesWorktrees) {
+      this.subscriptions.push(endpoint.onMirror('worktreeMerge', ({ facts }) => {
+        this.mergeFacts = facts;
+        for (const listener of [...this.mergeFactsListeners]) listener();
+      }));
+    }
   }
 
   dispose(): void {
@@ -140,6 +158,7 @@ export class CoreClient implements Disposable {
     this.heldMemoryListeners.clear();
     this.forgeListeners.clear();
     this.relocationListeners.clear();
+    this.mergeFactsListeners.clear();
   }
 
   // ---- the chats mirror
@@ -190,7 +209,8 @@ export class CoreClient implements Disposable {
     return this.resolve(key)?.branch;
   }
 
-  onFoldersChanged(listener: () => void): Disposable {
+  /** branchMoved: the projects whose branch (branchOf) the change moved, as a checkout made outside the app does. */
+  onFoldersChanged(listener: (branchMoved: readonly string[]) => void): Disposable {
     this.foldersListeners.add(listener);
     return { dispose: () => { this.foldersListeners.delete(listener); } };
   }
@@ -322,8 +342,8 @@ export class CoreClient implements Disposable {
     return this.request('chats.restoreDraft', { panelId, content });
   }
 
-  restorePages(viewId: string, urls: readonly string[], activePage: number | undefined): Promise<void> {
-    return this.request('chats.restorePages', { viewId, urls, ...(activePage !== undefined ? { activePage } : {}) });
+  reopenPages(viewId: string, urls: readonly string[], activePage: number | undefined, ids: readonly string[] | undefined): Promise<{ readonly deferred: readonly number[] }> {
+    return this.request('chats.reopenPages', { viewId, urls, ...(activePage !== undefined ? { activePage } : {}), ...(ids !== undefined ? { ids } : {}) });
   }
 
   async mention(panelId: string, target: AuthorityMentionTarget): Promise<void> {
@@ -416,8 +436,9 @@ export class CoreClient implements Disposable {
     return this.request('catalog.tag', { sessionId, tag });
   }
 
-  deleteSession(sessionId: string, deleteArtifacts?: true): Promise<CatalogResult> {
-    return this.request('catalog.delete', { sessionId, ...(deleteArtifacts ? { deleteArtifacts } : {}) });
+  // quiet: core announces no refused lease, since the caller names every chat that stayed
+  deleteSession(sessionId: string, deleteArtifacts?: true, quiet?: true): Promise<CatalogResult> {
+    return this.request('catalog.delete', { sessionId, ...(deleteArtifacts ? { deleteArtifacts } : {}), ...(quiet ? { quiet } : {}) });
   }
 
   // ---- the session store's files, which only their core writes
@@ -436,9 +457,12 @@ export class CoreClient implements Disposable {
     return this.request('browser.newPage', { chatViewId, ...(url !== undefined ? { url } : {}) });
   }
 
-  /** Local chats' browser sends the certificate filter names to origin for the rest of this app session; a running browser restarts. */
-  useClientCertificate(origin: string, filter: ClientCertificateFilter): Promise<void> {
-    return this.request('browser.useClientCertificate', { origin, filter });
+  /**
+   * Local chats' browser sends the certificate filter names to origin for the rest of this app session; a running browser
+   * restarts, and each page it reopens carries the id pageIds names for its view.
+   */
+  useClientCertificate(origin: string, filter: ClientCertificateFilter, pageIds: Readonly<Record<string, string>>): Promise<void> {
+    return this.request('browser.useClientCertificate', { origin, filter, pageIds });
   }
 
   // this computer's core: a remote chat's browser tool in its authority's context
@@ -956,6 +980,18 @@ export class CoreClient implements Disposable {
     return { dispose: () => { this.relocationListeners.delete(listener); } };
   }
 
+  // ---- merged detection (docs/invariants.md "Worktree chats"); a daemon's core only when it lists worktrees.merged
+
+  /** The worktreeMerge mirror: the merge facts of each live chat worktree that has a target branch. */
+  worktreeMergeFacts(): readonly WorktreeMergeFacts[] {
+    return this.mergeFacts;
+  }
+
+  onWorktreeMergeFactsChanged(listener: () => void): Disposable {
+    this.mergeFactsListeners.add(listener);
+    return { dispose: () => { this.mergeFactsListeners.delete(listener); } };
+  }
+
   relocationPreflight(request: PreflightRequest): Promise<PreflightAnswer> {
     return this.relocationRequest('projects.relocationPreflight', request);
   }
@@ -1043,8 +1079,8 @@ export class CoreClient implements Disposable {
     return this.request('e2e.holdShutdown', {});
   }
 
-  e2eRelocationPauseAfter(sessions: number | null, mode: 'pause' | 'hang'): Promise<void> {
-    return this.request('e2e.relocationPauseAfter', { sessions, mode });
+  e2eRelocationPauseAfter(sessions: number | null, mode: 'pause' | 'hang', step?: RelocationStepName): Promise<void> {
+    return this.request('e2e.relocationPauseAfter', { sessions, mode, ...(step !== undefined ? { step } : {}) });
   }
 
   e2eThemeStoreFetches(): Promise<Result<'e2e.themeStoreFetches'>> {
@@ -1385,6 +1421,10 @@ export class CoreClient implements Disposable {
 
   forgeHistoryContaining(params: Params<'forge.history.containing'>): Promise<Result<'forge.history.containing'>> {
     return this.request('forge.history.containing', params);
+  }
+
+  forgeBranchChange(params: Params<'forge.branchChange'>): Promise<Result<'forge.branchChange'>> {
+    return this.request('forge.branchChange', params);
   }
 
   forgeBranchProtection(params: Params<'forge.branchProtection'>): Promise<Result<'forge.branchProtection'>> {

@@ -7,9 +7,14 @@ import type { ScmArtifactsResult, ScmChange, ScmRepoSnapshot, ScmStashArtifact, 
 import type { RepoAccountsView } from '../../../shared/forge/bindings';
 import { shellI18n } from '../i18n';
 import { createScmStore, SCM_STORE, type ScmStore } from '../scm/scm-store';
+import { CHAT_LIST_STORE, createChatListStore } from '../chat-list-store';
 import { COMMIT_VARIANTS } from '../scm/scm-menus';
 import ScmSection from '../scm/ScmSection.vue';
-import { FakeResizeObserver, fakeScmApi, fakeShellApi, NO_CLONE, SCM_SETTINGS, type FakeScmApi, type FakeShellApi } from './fakes';
+import Sidebar from '../components/Sidebar.vue';
+import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
+import { DEFAULT_DOCK_LAYOUT, TOOL_IDS, type ShellDockLayout, type ShellState } from '../../preload/shell-channels';
+import { hideTool } from '../../preload/sidebar-dock';
+import { FakeResizeObserver, fakeScmApi, fakeShellApi, NO_CLONE, PAGE_PROVIDE, SCM_SETTINGS, STATE, type FakeScmApi, type FakeShellApi } from './fakes';
 
 const change = (path: string, status: ScmChange['status'] = 'MODIFIED'): ScmChange => ({ path, status, letter: 'M', tone: 'modified', strike: false });
 
@@ -439,6 +444,31 @@ describe('the Stashes group', () => {
   });
 });
 
+describe('Source control in the tools dock', () => {
+  it('stops CI polling when its Changes tab is hidden', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    const scm = fakeScmApi({ views: [view(['r1'], 'r1')], snapshots: [snapshot('r1', {})], decorations: [], settings: SCM_SETTINGS, clone: NO_CLONE });
+    const shell = fakeShellApi();
+    const store = createScmStore(scm);
+    await store.start();
+    const dock: ShellDockLayout = { ...DEFAULT_DOCK_LAYOUT, open: 'scm' };
+    const shown: ShellState = { ...STATE, layout: { ...STATE.layout, dock } };
+    const wrapper = mount(Sidebar, {
+      props: { api: shell, state: shown },
+      global: { plugins: [shellI18n], provide: { ...PAGE_PROVIDE, [EDITOR_STORE]: createEditorStore(shell), [SCM_STORE]: store, [CHAT_LIST_STORE as symbol]: createChatListStore(shell) } },
+      attachTo: document.body,
+    });
+    mounted.push(wrapper);
+    await flushPromises();
+    expect(shell.forge.ciWatch).toHaveBeenLastCalledWith('r1', true);
+
+    const hidden: ShellState = { ...shown, layout: { ...shown.layout, dock: hideTool(dock, 'scm', new Set(TOOL_IDS)) }, layoutRevision: shown.layoutRevision + 1 };
+    await wrapper.setProps({ state: hidden });
+    await flushPromises();
+    expect(shell.forge.ciWatch).toHaveBeenLastCalledWith('r1', false);
+  });
+});
+
 describe('the account chip in Source control', () => {
   const ACCOUNT = { id: 'gitlab.com|1', login: 'alexios-s', needsSignIn: false };
   const accountsView = (checkFailed = false): RepoAccountsView => ({
@@ -486,5 +516,60 @@ describe('the account chip in Source control', () => {
     const notice = wrapper.get('[data-testid="forge-check-failed"]');
     expect(notice.attributes('role')).toBe('status');
     expect(notice.text()).toContain('Damocles could not reach gitlab.com to check which of your accounts can push here.');
+  });
+
+  // a keyboard user reads every word, so none is cut or kept only in a hover title
+  it('wraps could not reach onto more lines, whole and with no hover-only title, and Try again checks again', async () => {
+    const { wrapper, shell } = await mountSection([snapshot('r1', {})]);
+    shell.forge.views.set('r1', accountsView(true));
+    shell.forge.changed({});
+    await flushPromises();
+    const text = wrapper.get('[data-testid="forge-check-failed-text"]');
+    expect(text.classes()).not.toContain('truncate');
+    expect(text.classes().some((name) => name.startsWith('line-clamp'))).toBe(false);
+    expect(text.classes()).toContain('wrap-break-word');
+    expect(text.attributes('title')).toBeUndefined();
+    expect(text.text()).toBe('Damocles could not reach gitlab.com to check which of your accounts can push here.');
+    const retry = wrapper.get('[data-testid="forge-check-failed"] button');
+    expect(retry.classes()).toContain('shrink-0');
+    expect(retry.text()).toBe('Try again');
+    await retry.trigger('click');
+    await flushPromises();
+    expect(shell.forge.repoAccounts).toHaveBeenLastCalledWith('r1', true);
+  });
+
+  it('puts CI right after the branch and the account after a separator at the end of the branch row, not in the header', async () => {
+    const { wrapper, shell } = await mountSection([{ ...snapshot('r1', {}), remotes: ['origin'] }]);
+    shell.forge.views.set('r1', accountsView());
+    shell.forge.ci.set('r1', { status: 'ready', pipeline: { serverId: 'gitlab.com', serverName: 'gitlab.com', kind: 'gitlab', id: 7, number: 42, state: 'running', jobsDone: 3, jobsTotal: 5, failedCount: 0, canRetry: false, canCancel: true, jobs: [] } });
+    shell.forge.changed({});
+    shell.forge.ciChanged({ repoId: 'r1', status: shell.forge.ci.get('r1')! });
+    await flushPromises();
+    const row = wrapper.get('[data-testid="scm-branch-row"]');
+    const order = [...row.element.querySelectorAll('[data-testid]')]
+      .map((element) => element.getAttribute('data-testid'))
+      .filter((id) => ['scm-branch', 'forge-ci-chip', 'scm-sync', 'forge-account-separator', 'forge-account-chip'].includes(id!));
+    expect(order).toEqual(['scm-branch', 'forge-ci-chip', 'scm-sync', 'forge-account-separator', 'forge-account-chip']);
+    expect(wrapper.find('[data-testid="forge-account-chip"]').element.closest('[data-testid="scm-branch-row"]')).not.toBeNull();
+    // the CI chip's name keeps the repository on its server
+    expect(row.get('[data-testid="forge-ci-chip"]').attributes('aria-label')).toBe('Pipeline #42 running, 3 of 5 jobs done, alexios-s/alpha');
+    expect(row.get('[data-testid="forge-account"]').classes()).toContain('shrink-0');
+  });
+
+  it('folds the branch row by its own width and the sidebar\'s: Publish below 18rem, local below 14rem, the CI count below 12rem', async () => {
+    const { wrapper, shell } = await mountSection([{ ...snapshot('r1', {}), remotes: ['origin'] }]);
+    shell.forge.ci.set('r1', { status: 'ready', pipeline: { serverId: 'gitlab.com', serverName: 'gitlab.com', kind: 'gitlab', id: 7, number: 42, state: 'failed', jobsDone: 5, jobsTotal: 5, failedCount: 2, canRetry: true, canCancel: false, jobs: [] } });
+    shell.forge.ciChanged({ repoId: 'r1', status: shell.forge.ci.get('r1')! });
+    await flushPromises();
+    const row = wrapper.get('[data-testid="scm-branch-row"]');
+    expect(row.classes()).toContain('@container/branchrow');
+    expect(row.get('[data-testid="scm-branch-local"]').classes()).toContain('@max-[14rem]/branchrow:hidden');
+    const publish = row.get('[data-testid="scm-sync-label"]').element.closest('.inline-grid')!;
+    expect(publish.className).toContain('@max-[18rem]/branchrow:hidden');
+    expect(publish.className).toContain('@max-[16rem]/sb:hidden');
+    expect(row.get('[data-testid="forge-ci-chip-text"]').classes()).toEqual(expect.arrayContaining(['@max-[12rem]/branchrow:hidden', '@max-[16rem]/sb:hidden']));
+    // only the branch name shrinks
+    expect(row.get('[data-testid="scm-branch"]').classes()).toContain('flex-[0_1_auto]');
+    for (const id of ['forge-ci-chip', 'scm-sync']) expect(row.get(`[data-testid="${id}"]`).classes()).toContain('shrink-0');
   });
 });

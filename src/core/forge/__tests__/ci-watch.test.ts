@@ -20,6 +20,7 @@ interface WorldState {
   job: CiState;
   log: string;
   failure?: Error;
+  jobFailure?: Error;
   logFailure?: Error;
   gate?: Promise<void>;
   // a log read takes its text, then waits for this
@@ -55,6 +56,7 @@ function world(options: { readonly liveLogs?: boolean; readonly attempts?: boole
     },
     async job(_ctx, jobId) {
       calls.job++;
+      if (state.jobFailure) throw state.jobFailure;
       const jobState = jobId === state.newer && state.newerState !== undefined ? state.newerState : state.job;
       return { job: job(jobState, jobId), pipeline: { id: 54312, number: 4312 }, ...(state.runActive !== undefined ? { runActive: state.runActive } : {}) };
     },
@@ -420,6 +422,8 @@ describe('log polling', () => {
     expect(finished.calls.log).toBe(3);
     await vi.advanceTimersByTimeAsync(10 * LOG_BACKOFF_MAX_MS);
     expect(finished.calls.log).toBe(3);
+    // the server may still serve it until the third refusal, which says it is gone
+    expect(logViews(finished.events).map((view) => (view.status === 'error' ? view.failure : view.status))).toEqual(['unavailable', 'gone']);
     finished.watcher.dispose();
 
     const running = world();
@@ -428,6 +432,74 @@ describe('log polling', () => {
     await vi.advanceTimersByTimeAsync(LOG_POLL_MS + 2 * LOG_POLL_MS + 4 * LOG_POLL_MS + 8 * LOG_POLL_MS);
     expect(running.calls.log).toBe(1 + 4);
     running.watcher.dispose();
+  });
+
+  it('says a job the server lacks or removed is gone, and reads it no more', async () => {
+    for (const failure of [new ForgeHttpError('notFound', 'no job', { status: 404 }), new ForgeHttpError('server', 'removed', { status: 410 })]) {
+      const w = world();
+      w.state.jobFailure = failure;
+      expect(await w.watcher.jobLog('l', REPO, 9203)).toMatchObject({ status: 'error', failure: 'gone' });
+      await vi.advanceTimersByTimeAsync(10 * LOG_BACKOFF_MAX_MS);
+      expect(w.calls.job).toBe(1);
+      w.watcher.dispose();
+    }
+  });
+
+  it('says a first read that could not reach the server, was limited or refused the sign-in is unavailable, and reads it again at the backoff, shown or not, until it answers', async () => {
+    const failures = [
+      new ForgeHttpError('network', 'offline'),
+      new ForgeHttpError('rateLimited', 'limited', { status: 429, retryAt: Date.now() + LOG_POLL_MS }),
+      new ForgeHttpError('unauthorized', 'refused', { status: 401 }),
+      new ForgeHttpError('server', 'down', { status: 503 }),
+    ];
+    for (const failure of failures) {
+      const w = world();
+      w.state.jobFailure = failure;
+      expect(await w.watcher.jobLog('l', REPO, 9203)).toMatchObject({ status: 'error', failure: 'unavailable' });
+      // the tab is hidden: a watch that never answered still reads at the backoff
+      await w.watcher.watch('l', undefined, false);
+      await vi.advanceTimersByTimeAsync(2 * LOG_POLL_MS);
+      expect(w.calls.job).toBe(2);
+      delete w.state.jobFailure;
+      await vi.advanceTimersByTimeAsync(4 * LOG_POLL_MS);
+      expect(logViews(w.events).at(-1)).toMatchObject({ status: 'ready', reset: true, text: 'line 1\n' });
+      // answered and hidden: read no more until shown
+      const reads = w.calls.job;
+      await vi.advanceTimersByTimeAsync(10 * LOG_BACKOFF_MAX_MS);
+      expect(w.calls.job).toBe(reads);
+      w.watcher.dispose();
+    }
+  });
+
+  it('says a log whose access check the server could not answer is unavailable, and resolves and reads it again at the backoff while hidden', async () => {
+    const unreachable: CiResolution = { kind: 'error', message: { message: 'Could not reach {0}. Check the connection and try again.', args: ['gitlab.com'] } };
+    const w = world({ resolutions: [unreachable, unreachable] });
+    expect(await w.watcher.jobLog('l', REPO, 9203)).toMatchObject({ status: 'error', message: unreachable.message, failure: 'unavailable' });
+    await w.watcher.watch('l', undefined, false);
+    expect(w.calls.job).toBe(0);
+    // the second check fails too, after the first backoff; the third answers after the doubled one
+    await vi.advanceTimersByTimeAsync(2 * LOG_POLL_MS);
+    expect(w.calls.job).toBe(0);
+    await vi.advanceTimersByTimeAsync(4 * LOG_POLL_MS);
+    expect(w.calls.job).toBe(1);
+    expect(logViews(w.events).at(-1)).toMatchObject({ status: 'ready', reset: true, text: 'line 1\n' });
+    const reads = w.calls.job;
+    await vi.advanceTimersByTimeAsync(10 * LOG_BACKOFF_MAX_MS);
+    expect(w.calls.job).toBe(reads);
+    w.watcher.dispose();
+  });
+
+  it('says a job no account can read yet is unavailable, and reads it at once when an account comes, shown or not', async () => {
+    const w = world({ resolutions: [{ kind: 'none' }] });
+    expect(await w.watcher.jobLog('l', REPO, 9203)).toMatchObject({ status: 'error', failure: 'unavailable' });
+    await w.watcher.watch('l', undefined, false);
+    await vi.advanceTimersByTimeAsync(10 * LOG_BACKOFF_MAX_MS);
+    expect(w.calls.job).toBe(0);
+    w.watcher.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.calls.job).toBe(1);
+    expect(logViews(w.events)).toEqual([expect.objectContaining({ status: 'ready', reset: true, text: 'line 1\n' })]);
+    w.watcher.dispose();
   });
 
   it('sends nothing for an empty log the server serves without an ETag', async () => {
@@ -444,7 +516,7 @@ describe('log polling', () => {
   it('answers that CI status is off and reads nothing while it is, then reads the whole log again once it is on', async () => {
     let enabled = false;
     const w = world({ enabled: () => enabled });
-    expect(await w.watcher.jobLog('l', REPO, 9203)).toEqual({ status: 'error', message: { message: 'CI status is off in Settings.' } });
+    expect(await w.watcher.jobLog('l', REPO, 9203)).toEqual({ status: 'error', message: { message: 'CI status is off in Settings.' }, failure: 'unavailable' });
     expect(await w.watcher.jobAction(REPO, { jobId: 9203 }, 'retry')).toEqual({ ok: false });
     expect(await w.watcher.webUrl(REPO, { jobId: 9203 })).toBeNull();
     await vi.advanceTimersByTimeAsync(10 * LOG_POLL_MS);
@@ -459,7 +531,7 @@ describe('log polling', () => {
     const reads = w.calls.log;
     await vi.advanceTimersByTimeAsync(10 * LOG_POLL_MS);
     expect(w.calls.log).toBe(reads);
-    expect(logViews(w.events).slice(1)).toEqual([{ status: 'error', message: { message: 'CI status is off in Settings.' }, job: expect.objectContaining({ id: 9203 }) }]);
+    expect(logViews(w.events).slice(1)).toEqual([{ status: 'error', message: { message: 'CI status is off in Settings.' }, failure: 'unavailable', job: expect.objectContaining({ id: 9203 }) }]);
     w.watcher.dispose();
   });
 

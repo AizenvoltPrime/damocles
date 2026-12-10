@@ -11,6 +11,7 @@ import { shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, openRemoteFolder, remoteEnv } from './support/remote';
 import { newRemoteChat } from './support/target-agent';
+import { hideSidebar } from './support/banners';
 
 // Review captures of the reconnect and offline UI in both themes, not tests: only the screenshots project matches them.
 const SHOTS = process.env['DAMOCLES_RECONNECT_SHOTS'] ?? path.join(os.tmpdir(), 'damocles-reconnect-shots');
@@ -55,11 +56,14 @@ test('slow ring and sparkline, reconnect countdown with queued messages, dimmed 
   target.proxy.delay(0);
 
   target.proxy.refuse();
+  // the sidebar's notices card names the host while it shows; hidden, the chat's banner does
+  await expect(shell.getByTestId('sidebar-notices').getByTestId('connection-banner-countdown')).toBeVisible({ timeout: 60_000 });
+  await capture(app, 'sidebar-reconnecting', shell, () => shell.getByTestId('sidebar'));
+  await hideSidebar(app);
   await expect(tab.getByTestId('chat-connection-banner-countdown')).toBeVisible({ timeout: 60_000 });
   for (const text of ['Run the migrations', 'Then restart the API']) await sendPrompt(tab, text);
   await expect(tab.getByTestId('held-message')).toHaveCount(2);
   await capture(app, 'chat-reconnecting', tab, () => tab.locator('body'));
-  await capture(app, 'sidebar-reconnecting', shell, () => shell.getByTestId('sidebar'));
 
   // the host is reinstalled while away: the next attempt meets a changed key, the one failure that stops the loop
   await target.fixture.rotateHostKey();

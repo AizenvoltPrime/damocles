@@ -77,13 +77,21 @@ describe('the CI view helpers', () => {
 });
 
 describe('PipelineChip', () => {
-  function mountChip(status: Exclude<CiStatusView, { status: 'none' }>) {
+  function mountChip(status: Exclude<CiStatusView, { status: 'none' }>, repoPath?: string) {
     const api = fakeShellApi();
-    const wrapper = mount(PipelineChip, { props: { api, repoId: 'r1', status }, global: { plugins: [shellI18n] }, attachTo: document.body });
+    const wrapper = mount(PipelineChip, { props: { api, repoId: 'r1', status, repoPath }, global: { plugins: [shellI18n] }, attachTo: document.body });
     mounted.push(wrapper);
     return { wrapper, api };
   }
   const chip = (wrapper: VueWrapper) => wrapper.get('[data-testid="forge-ci-chip"]');
+
+  it('folds its count to the icon in a narrow sidebar or branch row, its name and title keeping the count and the repository', () => {
+    const { wrapper } = mountChip(ready({ state: 'failed', failedCount: 2 }), 'grp/damocles');
+    expect(wrapper.get('[data-testid="forge-ci-chip-text"]').classes()).toEqual(expect.arrayContaining(['@max-[16rem]/sb:hidden', '@max-[12rem]/branchrow:hidden']));
+    expect(chip(wrapper).attributes('aria-label')).toBe('Pipeline #4312 failed, 2 jobs failed, grp/damocles');
+    expect(chip(wrapper).attributes('title')).toBe('Pipeline #4312 failed, 2 jobs failed, grp/damocles. Show jobs');
+    expect(chip(wrapper).classes()).toContain('shrink-0');
+  });
 
   it('shows a running pipeline with a spinner, done of total and the contract name', () => {
     const { wrapper } = mountChip(ready());
@@ -116,6 +124,10 @@ describe('PipelineChip', () => {
     expect(chip(error.wrapper).attributes('aria-label')).toBe('CI status unavailable');
     expect(chip(error.wrapper).attributes('title')).toBe('Damocles could not read CI from gitlab.indigital.gr.');
     expect(error.wrapper.get('[data-testid="forge-ci-chip-icon"]').attributes('data-icon')).toBe('error');
+    // the title keeps the repository, as every other state's does
+    const named = mountChip({ status: 'error', message: 'Damocles could not read CI from gitlab.indigital.gr.' }, 'grp/damocles');
+    expect(chip(named.wrapper).attributes('title')).toBe('Damocles could not read CI from gitlab.indigital.gr., grp/damocles');
+    expect(chip(named.wrapper).attributes('aria-label')).toBe('CI status unavailable, grp/damocles');
 
     const loading = mountChip({ status: 'loading' });
     expect(loading.wrapper.get('[data-testid="forge-ci-chip-loading"]').attributes('aria-label')).toBe('Checking CI');
@@ -175,11 +187,11 @@ describe('the job list popover', () => {
   const answers: OverlayAnswer[] = [];
   const request: Extract<OverlayRequest, { kind: 'pipeline' }> = { kind: 'pipeline', repoId: 'r1', anchor: { x: 200, y: 100, width: 40, height: 28 } };
 
-  async function mountPopover(status: CiStatusView | null = ready()): Promise<VueWrapper> {
+  async function mountPopover(status: CiStatusView | null = ready(), shown: Extract<OverlayRequest, { kind: 'pipeline' }> = request): Promise<VueWrapper> {
     api = fakeOverlayApi();
     if (status) api.pipelines.set('r1', status);
     answers.length = 0;
-    const wrapper = mount(PipelinePopover, { props: { api, request, onAnswer: (answer: OverlayAnswer) => answers.push(answer) }, global: { plugins: [shellI18n] }, attachTo: document.body });
+    const wrapper = mount(PipelinePopover, { props: { api, request: shown, onAnswer: (answer: OverlayAnswer) => answers.push(answer) }, global: { plugins: [shellI18n] }, attachTo: document.body });
     mounted.push(wrapper);
     await flushPromises();
     return wrapper;
@@ -255,6 +267,42 @@ describe('the job list popover', () => {
     await flushPromises();
     expect(api.forgeOpenOnServer).toHaveBeenCalledWith('r1', { pipelineId: PIPELINE.id });
     expect(wrapper.get('[data-testid="forge-pipeline-status"]').text()).toBe('Opened Pipeline #4312 on gitlab.indigital.gr in your browser.');
+  });
+
+  it('copies the pipeline\'s link through main and says so, or says it could not', async () => {
+    const wrapper = await mountPopover();
+    button('Copy link')!.click();
+    await flushPromises();
+    expect(api.forgeCopyLink).toHaveBeenCalledWith('r1', { pipelineId: PIPELINE.id });
+    expect(wrapper.get('[data-testid="forge-pipeline-status"]').text()).toBe('Copied the link to Pipeline #4312.');
+    vi.mocked(api.forgeCopyLink).mockResolvedValueOnce({ ok: true, value: null });
+    button('Copy link')!.click();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="forge-pipeline-alert"]').text()).toBe('Damocles could not copy this link.');
+  });
+
+  it('adds the pipeline to the chat and closes, so the composer takes focus', async () => {
+    await mountPopover();
+    const add = button('Add to Chat')!;
+    expect(add.getAttribute('aria-disabled')).toBeNull();
+    add.click();
+    await flushPromises();
+    expect(api.forgePipelineToChat).toHaveBeenCalledWith('r1');
+    expect(answers).toEqual([{ kind: 'dismissed' }]);
+  });
+
+  it('keeps Add to Chat off with main\'s reason for a chat whose host cannot take CI', async () => {
+    const reason = 'prod-1 runs an older Damocles that cannot take CI in a chat. Update Damocles there to add CI to its chats.';
+    const wrapper = await mountPopover(ready(), { ...request, addToChatRefusal: reason });
+    const add = button('Add to Chat')!;
+    expect(add.getAttribute('aria-disabled')).toBe('true');
+    expect(add.getAttribute('title')).toBe(reason);
+    expect(document.getElementById(add.getAttribute('aria-describedby')!)?.textContent).toBe(reason);
+    add.click();
+    await flushPromises();
+    expect(api.forgePipelineToChat).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="forge-pipeline-alert"]').text()).toBe(reason);
+    expect(answers).toEqual([]);
   });
 
   it('shows why CI could not be read, with Try again', async () => {

@@ -51,7 +51,11 @@ const announcement = computed(() => {
 </script>
 
 <template>
-  <div class="contents">
+  <!-- While the desktop window's sidebar names the host in its notices card, the page shows neither banner. -->
+  <div
+    v-if="!host?.noticesInSidebar"
+    class="contents"
+  >
     <!-- A host waiting on a version switch is not offline: its banner takes the connection banner's place. -->
     <HostUpdateBanner
       v-if="host?.update"

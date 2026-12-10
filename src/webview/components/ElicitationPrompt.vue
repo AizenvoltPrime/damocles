@@ -183,7 +183,7 @@ function onFieldInput(prop: { key: string; type: unknown }, raw: string) {
               <input
                 :id="`elicitation-${prop.key}`"
                 :type="prop.type === 'number' || prop.type === 'integer' ? 'number' : 'text'"
-                class="h-8.5 w-full rounded-10 border border-(--d-border2) bg-(--d-input) px-2.75 text-12.5 text-(--d-text) outline-none focus:border-(--d-accent-fill)"
+                class="h-8.5 w-full rounded-10 border border-(--d-border2) bg-(--d-input) px-2.75 text-12.5 text-(--d-text) focus-visible:outline-hidden focus:border-(--d-accent-fill)"
                 :value="formValues[prop.key] ?? ''"
                 @input="onFieldInput(prop, ($event.target as HTMLInputElement).value)"
               >

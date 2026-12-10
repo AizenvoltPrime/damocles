@@ -37,6 +37,7 @@ import { USER_ENDPOINT_GOOGLE_FEATURE, USER_ENDPOINT_IMAGES_FEATURE } from '../.
 import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE } from '../../../shared/types/artifacts';
 import { ARTIFACT_CHECK_CLIENT_ABSENT, ARTIFACTS_CHECK_FEATURE, ARTIFACTS_STATE_SNAPSHOT_FEATURE } from '../../../shared/artifact-check';
 import { systemTheme } from '../../../shared/themes/system-theme';
+import { CI_ATTACHMENT_FEATURE } from '../../../shared/types/chat-attachment';
 import { DEFAULT_RENDER_MEDIA, DESIGN_JOURNEY_UPDATE_NEEDED, DESIGN_PREVIEW_CLIENT_ABSENT, DESIGN_RENDER_CLIENT_ABSENT, DESIGN_RENDER_PREDATES } from '../../../shared/design-render';
 
 const quiet = (): void => undefined;
@@ -472,6 +473,45 @@ describe('core routes', () => {
     expect(CORE_MIRROR_ROUTES.relocations).toEqual({ to: 'materialized', needs: 'projects.relocate' });
   });
 
+  it('give a daemon core\'s worktree merge facts to an app that lists worktrees.merged, at its attach and on each change, and never to one that does not', async () => {
+    const h = setUp();
+    const facts = (contained: boolean) => ({ facts: [{ worktreeId: 'w1', branchSha: 'a'.repeat(40), ahead: true, target: 'main', targetSha: 'b'.repeat(40), contained }] });
+    h.core.publish('worktreeMerge', facts(false));
+    await flush();
+    const seen: Array<[string, boolean]> = [];
+    // an app that predates the topic would close its connection on its name
+    const older = h.client('c-old', { features: [], before: (main) => main.onMirror('worktreeMerge', () => void seen.push(['c-old', false])) });
+    const current = h.client('c1', { features: ['worktrees.merged'], before: (main) => main.onMirror('worktreeMerge', ({ facts: [first] }) => void seen.push(['c1', first!.contained])) });
+    await flush();
+    h.core.publish('worktreeMerge', facts(true));
+    await flush();
+    expect(seen).toEqual([['c1', false], ['c1', true]]);
+    expect(older.close).not.toHaveBeenCalled();
+    expect(current.close).not.toHaveBeenCalled();
+    expect(CORE_MIRROR_ROUTES.worktreeMerge).toEqual({ to: 'materialized', needs: 'worktrees.merged' });
+    expect(FEATURES).toContain('worktrees.merged');
+  });
+
+  it('pass squashMerged and forgeRepository to a daemon\'s core over worktrees.call, and never serve forge.branchChange there', async () => {
+    const h = setUp();
+    const served: unknown[] = [];
+    h.core.serve('worktrees.call', (params) => {
+      served.push(params);
+      return params.method === 'squashMerged' ? 'squash' : { kind: 'none' };
+    });
+    h.core.serve('forge.branchChange', () => {
+      served.push('forge.branchChange');
+      return null;
+    });
+    const client = h.client('c1', { features: ['worktrees.merged'] });
+    expect(await client.main.request('worktrees.call', { method: 'squashMerged', args: ['w1'] })).toBe('squash');
+    expect(await client.main.request('worktrees.call', { method: 'forgeRepository', args: ['w1'] })).toEqual({ kind: 'none' });
+    const repo = { authorityKey: 'ssh+h1', project: 'app', endpoints: [] };
+    await expect(client.main.request('forge.branchChange', { repo, branch: 'feature', base: 'main', branchSha: 'a'.repeat(40) })).rejects.toThrow('forge.branchChange is not available on this host');
+    expect(served).toEqual([{ method: 'squashMerged', args: ['w1'] }, { method: 'forgeRepository', args: ['w1'] }]);
+    expect(MAIN_REQUEST_ROUTES['forge.branchChange']).toBe('refused');
+  });
+
   it('pass design.markup from a client to its core, which writes the markup into its own design folder', async () => {
     const h = setUp();
     const client = h.client('c1');
@@ -867,6 +907,8 @@ describe('core routes', () => {
     h.core.serve('e2e.routedRequests', () => []);
     await expect(client.main.request('core.shutdown', {})).rejects.toThrow('not available');
     await expect(client.main.request('chats.restorePages', { viewId: 'v', urls: [] })).rejects.toThrow('not available');
+    h.core.serve('chats.reopenPages', served);
+    await expect(client.main.request('chats.reopenPages', { viewId: 'v', urls: [] })).rejects.toThrow('not available');
     await expect(client.main.request('browser.newPage', { chatViewId: 'v' })).rejects.toThrow('not available');
     h.core.serve('browser.useClientCertificate', served);
     await expect(client.main.request('browser.useClientCertificate', { origin: 'https://a.test:443', filter: { ISSUER: {}, SUBJECT: { CN: 'a' } } })).rejects.toThrow('not available');
@@ -1516,7 +1558,7 @@ describe('a client the wire refuses a message for', () => {
 
 describe('several clients', () => {
   // client a shows panel-1 in view-1 (its page holds token-1); client b joins it by its stored session
-  async function shared(h: Harness, drainedB?: () => Promise<void>, features?: readonly string[]) {
+  async function shared(h: Harness, drainedB?: () => Promise<void>, features?: readonly string[], featuresB: readonly string[] | undefined = features) {
     h.core.serve('chats.restore', () => undefined);
     const joins: Array<Record<string, unknown>> = [];
     h.core.serve('views.join', (params) => {
@@ -1527,7 +1569,7 @@ describe('several clients', () => {
     await a.main.request('chats.restore', { viewId: 'view-1' });
     a.main.postPanel('view-1', 'message', { message: { type: 'ready', panelToken: 'token-1' } });
     h.core.publish('chats', { panelId: 'panel-1', entry: entry('panel-1', 'view-1') });
-    const b = h.client('connection-2', { drained: drainedB, clientId: 'device-b', features });
+    const b = h.client('connection-2', { drained: drainedB, clientId: 'device-b', features: featuresB });
     expect(await b.main.request('views.join', { viewId: 'view-b', viewKey: 'token-of-b', sessionId: 'S1' })).toEqual({ panelId: 'panel-1' });
     const keyOfB = joins[0]!['joining'] as string;
     return { a, b, joins, keyOfB };
@@ -1766,6 +1808,31 @@ describe('several clients', () => {
       ['a', 'view-1', 'post', { type: 'processing', json: '{}' }],
       ['a', 'view-1', 'post', { type: 'statusUpdate', json: '{}' }],
       ['b', 'view-b', 'post', { type: 'statusUpdate', json: '{}' }],
+    ]);
+  });
+
+  // an older desktop app opens a chat on this daemon: its webview has no CI chip and would garble a ci info
+  it('send a client whose attach did not list attachments.ci each CI chip as terminal output named by its CI, and others as core sent them', async () => {
+    const h = setUp();
+    const { a, b } = await shared(h, undefined, [CI_ATTACHMENT_FEATURE], []);
+    const seen: Array<[string, string, unknown]> = [];
+    a.main.onPanel((_viewId, envelope) => { if (envelope.op === 'post') seen.push(['a', (envelope.payload as { type: string }).type, JSON.parse((envelope.payload as { json: string }).json)]); });
+    b.main.onPanel((_viewId, envelope) => { if (envelope.op === 'post') seen.push(['b', (envelope.payload as { type: string }).type, JSON.parse((envelope.payload as { json: string }).json)]); });
+    const ci = { id: 'ci-1', kind: 'ci', provider: 'gitlab', serverName: 'gitlab.com', pipelineNumber: 4312, job: 'unit', state: 'failed', ref: 'main', lineCount: 2, omittedLines: 7, preview: 'npm test\nFAIL' };
+    const terminal = { id: 't-1', kind: 'terminal', source: 'selection', commandLine: null, exitCode: null, terminalTitle: 'bash', lineCount: 1, omittedLines: 0, preview: 'ok' };
+    const asTerminal = { id: 'ci-1', kind: 'terminal', source: 'command', commandLine: 'GitLab CI · gitlab.com #4312 · unit · failed', exitCode: null, terminalTitle: 'gitlab.com', lineCount: 2, omittedLines: 7, preview: 'npm test\nFAIL' };
+    const update = { type: 'terminalAttachmentsUpdate', attachments: [ci, terminal], focusComposer: true };
+    const replay = { type: 'userReplay', content: 'Why?', terminalAttachments: [{ ...ci, id: 'e1:0', job: undefined, pipelineNumber: 0, provider: 'github', serverName: 'github.com' }] };
+    h.core.postPanel('view-1', 'post', { type: 'terminalAttachmentsUpdate', json: JSON.stringify(update) });
+    h.core.postPanel('view-1', 'post', { type: 'userReplay', json: JSON.stringify(replay) });
+    h.core.postPanel('view-1', 'post', { type: 'statusUpdate', json: '{"type":"statusUpdate","kind":"ci"}' });
+    expect(seen).toEqual([
+      ['a', 'terminalAttachmentsUpdate', update],
+      ['b', 'terminalAttachmentsUpdate', { ...update, attachments: [asTerminal, terminal] }],
+      ['a', 'userReplay', replay],
+      ['b', 'userReplay', { ...replay, terminalAttachments: [{ ...asTerminal, id: 'e1:0', commandLine: 'GitHub CI · github.com · failed', terminalTitle: 'github.com' }] }],
+      ['a', 'statusUpdate', { type: 'statusUpdate', kind: 'ci' }],
+      ['b', 'statusUpdate', { type: 'statusUpdate', kind: 'ci' }],
     ]);
   });
 

@@ -26,6 +26,8 @@ export interface BridgeHost {
   readonly canCheckForUpdates?: true;
   // the host has a saved record, so allowYolo may ask; absent for a host main never asks about
   readonly canAllowYolo?: true;
+  // the window's shown sidebar names this host's connection and update in its notices card, so the page shows neither banner
+  readonly noticesInSidebar?: true;
 }
 
 /** A saved host as this computer's host store names it, and why a Connect would not help while it is away. */
@@ -38,6 +40,11 @@ export interface BridgeHostName {
   readonly appOutdated?: AppOutdated;
   // the app's updater runs, so an outdated host offers Check for updates; absent in the unpackaged app
   readonly canCheckForUpdates?: true;
+}
+
+/** A stored chat's star in its project. */
+export interface BridgeStar {
+  readonly starred: boolean;
 }
 
 /** `window.damoclesBridge`, exposed by the desktop panel preload through contextBridge; payloads are untyped at that boundary. */
@@ -83,4 +90,9 @@ export interface DamoclesBridge {
   exportArtifact(artifactId: string): void;
   // a design chat header's Export design…: the export dialog, then the system Save dialog
   exportDesign(designId: string): void;
+  // the chat's star as main publishes it: heard at once when main's init named it, then on each change; null: the chat cannot
+  // be starred (no first message yet, or a mirrored transcript). Absent where the host has no stars.
+  onStar?(listener: (star: BridgeStar | null) => void): () => void;
+  // the chat header's star button: main stars or unstars the page's own chat
+  toggleStar?(): void;
 }

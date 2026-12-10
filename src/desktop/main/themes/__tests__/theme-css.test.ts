@@ -159,7 +159,8 @@ describe('the custom CSS main paints', () => {
     const scoped = scopedThemeCss({ css: Object.fromEntries(CSS_REGIONS.map((region) => [region, 'p { color: red }'])) });
     const regionsIn = (css: string | undefined): string[] => [...(css ?? '').matchAll(/data-theme-scope~="(\w+)"/g)].map((match) => match[1]!);
     expect(regionsIn(pageCustomCss(scoped, 'chat'))).toEqual(['transcript', 'composerStatus', 'chatChrome']);
-    expect(regionsIn(pageCustomCss(scoped, 'shell'))).toEqual(['sidebar', 'editorChrome', 'terminalChrome', 'titlebar']);
+    // the sidebar paints its paint-only roots apart
+    expect(regionsIn(pageCustomCss(scoped, 'shell'))).toEqual(['sidebar', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar']);
   });
 
   it('paints nothing for a theme with no CSS', () => {

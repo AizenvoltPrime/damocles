@@ -566,9 +566,22 @@ describe('desktop: a browser scope per chat, pages beside their chat', () => {
     install(true, false);
     const svc = service();
     const a = chatHost();
-    await svc.restoreChatPages(a, ['https://one.example/'], 0);
+    expect(await svc.restoreChatPages(a, ['https://one.example/', 'https://two.example/'], 0)).toEqual([0, 1]);
     await svc.openNewPageForChat(a);
     expect(created).toEqual([]);
+  });
+
+  it('answers the pages a browser that did not start could not take, and none it tried or skipped', async () => {
+    const logSpy = vi.spyOn(logger, 'log').mockImplementation(() => {});
+    const svc = unlaunchedService();
+    vi.mocked(launchBrowserContext).mockRejectedValueOnce(new Error('Chrome is missing'));
+    vi.mocked(launchBrowserContext).mockResolvedValueOnce(launchedContext(fakePage()).context as never);
+    const a = chatHost();
+    expect(await svc.restoreChatPages(a, ['https://one.example/', 'file:///c:/secret', 'https://two.example/'], 0, undefined, ['id-one', 'id-secret', 'id-two'])).toEqual([0]);
+    expect(entries(svc).map((entry) => hostOf(entry).options.restoreId)).toEqual(['id-two']);
+    expect(logLines(logSpy)).toContain('[Browser] The browser did not start to restore a page — Chrome is missing');
+    logSpy.mockRestore();
+    await svc.dispose();
   });
 
   it('shows the chat\'s own page on the header open, and opens a blank one only in a chat without a page', async () => {
@@ -715,6 +728,24 @@ describe('desktop: a browser scope per chat, pages beside their chat', () => {
     await svc.restoreChatPages(a, ['about:blank', 'https://two.example/'], 0);
     expect(svc.chatScope(a).listTabs().map((tab) => tab.url)).toEqual(['about:blank', 'https://two.example/']);
     expect(navigated).toEqual(['https://two.example/']);
+  });
+
+  it('names on each restored page the saved id it reopens, none on a page it skipped, and none on a page it did not restore', async () => {
+    const svc = service();
+    const a = chatHost();
+    await svc.restoreChatPages(a, ['https://one.example/', 'file:///c:/secret', 'https://two.example/'], 0, undefined, ['id-one', 'id-secret', 'id-two']);
+    await svc.openNewPageForChat(a);
+    expect(entries(svc).map((entry) => hostOf(entry).options.restoreId)).toEqual(['id-one', 'id-two', undefined]);
+  });
+
+  it('names the saved id on the page a restore\'s launch adopts', async () => {
+    const svc = unlaunchedService();
+    const initial = fakePage();
+    vi.mocked(launchBrowserContext).mockResolvedValueOnce(launchedContext(initial).context as never);
+    const a = chatHost();
+    await svc.restoreChatPages(a, ['https://one.example/', 'https://two.example/'], 1, undefined, ['id-one', 'id-two']);
+    expect(entries(svc).map((entry) => [entry.page === initial, hostOf(entry).options.restoreId])).toEqual([[true, 'id-one'], [false, 'id-two']]);
+    await svc.dispose();
   });
 });
 

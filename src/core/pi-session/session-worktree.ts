@@ -138,7 +138,7 @@ export class SessionWorktree implements Disposable {
         const record = this.record();
         if (record && record.deletedAt === undefined && folderKey(record.projectPath) === folderKey(projectPath)) this.refreshGit();
       }));
-      // Whether the chat shows a state at all follows source control's repository for its project (D9).
+      // Whether the chat shows a state at all follows the host's repository for its project.
       this.subscriptions.push(host.onDidChangeProjectRepository((projectPath) => {
         if (folderKey(this.projectPath()) !== folderKey(projectPath)) return;
         this.refreshGit();
@@ -425,8 +425,7 @@ export class SessionWorktree implements Disposable {
     const view = this.binding.view();
     const readOnly = this.readOnly();
     const project = this.projectPath();
-    // Only a chat of a trusted project with a repository source control has open (D9), or one that is history only, has a
-    // worktree state to show.
+    // Only a chat of a trusted project whose repository the host knows, or one that is history only, has a worktree state to show.
     if (!readOnly && (!this.deps.isTrusted(project) || this.deps.host()?.projectRepository(project) === undefined)) return undefined;
     const live = this.inLiveWorktree();
     const phase: WorktreePhase = readOnly ? 'deleted' : view?.phase ?? (live ? 'ready' : 'none');

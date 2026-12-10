@@ -580,7 +580,7 @@ function handleFitToView(): void {
       <div
         ref="containerRef"
         tabindex="-1"
-        class="relative min-h-0 flex-1 overflow-hidden outline-none [&>svg]:block"
+        class="relative min-h-0 flex-1 overflow-hidden focus-visible:outline-hidden [&>svg]:block"
       >
         <div
           v-if="loading || store.graphLoading"

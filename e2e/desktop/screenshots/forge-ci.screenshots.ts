@@ -5,7 +5,8 @@ import { CI_UI_FIXTURES } from '../support/forge-stub';
 import { expect, test } from '../support/fixtures';
 import { git, initRepo } from '../support/git';
 import { overlayViewState, readyOverlay } from '../support/overlay';
-import { openScmProject, scmSection, setSection } from '../support/scm';
+import { openScmProject, scmSection } from '../support/scm';
+import { openTool } from '../support/dock';
 import { saveScreenshot, setPageSize, showTheme, THEMES, windowShot } from '../support/screenshots';
 import { setContentSize } from '../support/settings';
 import { shellPage } from '../support/shell';
@@ -48,7 +49,7 @@ test('CI chip and job list, job log tab and CI status row in Dark and Light at 3
     stub.gitlab.ci.reset();
     const shell = await openScmProject(app, dir);
     const chip = scmSection(shell).getByTestId('forge-ci-chip');
-    await expect(chip).toHaveAccessibleName('Pipeline #4312 running, 3 of 5 jobs done', { timeout: 30_000 });
+    await expect(chip).toHaveAccessibleName('Pipeline #4312 running, 3 of 5 jobs done, alexios-s/damocles', { timeout: 30_000 });
 
     // the running CI chip, then its job list
     await everyWidth(app, testInfo, 's2-ci-chip', shell);
@@ -80,13 +81,13 @@ test('CI chip and job list, job log tab and CI status row in Dark and Light at 3
     await expect(shell.getByTestId('job-log-tail')).toBeVisible({ timeout: 30_000 });
     await everyWidth(app, testInfo, 's5-finished', shell);
 
-    // the commit's CI status row
+    // the commit's details card with its CI line
     stub.gitlab.ci.sha = (await git(home, dir, 'rev-parse', 'HEAD')).trim();
     stub.gitlab.ci.pipelineState = 'success';
-    await setSection(shell, 'graph-section', true);
+    await openTool(shell, 'graph');
     const graph = shell.getByTestId('graph-section');
     await graph.getByTestId('graph-row').first().click();
-    await expect(graph.getByRole('link', { name: 'Pipeline #4312 passed', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(overlay.getByTestId('commit-flyout').getByRole('link', { name: 'Pipeline #4312 passed', exact: true })).toBeVisible({ timeout: 30_000 });
     await everyWidth(app, testInfo, 's6-status', shell);
   } finally {
     await stub.close();

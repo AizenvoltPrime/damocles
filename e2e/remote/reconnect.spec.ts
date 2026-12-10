@@ -42,7 +42,7 @@ async function connect(app: ElectronApplication, home: HermeticHome): Promise<{ 
   return { hostId, key, shell: await shellPage(app) };
 }
 
-/** Retry on the failure banner: the chat page's when a prod-1 chat covers the chat slot, else the shell's. */
+/** Retry on the failure notice: the sidebar's notices card while the sidebar is shown, else the chat page's banner or the shell's. */
 async function retry(app: ElectronApplication): Promise<void> {
   let button: Locator | undefined;
   await expect.poll(async () => {
@@ -56,7 +56,7 @@ async function retry(app: ElectronApplication): Promise<void> {
   await button!.click();
 }
 
-/** Sign in on the banner: the chat page's when a chat of the host covers the chat slot, else the shell's. */
+/** Sign in on the notice: the sidebar's notices card while the sidebar is shown, else the chat page's banner or the shell's. */
 async function signIn(app: ElectronApplication, hostName: string): Promise<void> {
   let button: Locator | undefined;
   await expect.poll(async () => {
@@ -374,7 +374,7 @@ test("a fresh attach that meets an unknown host key while Settings shows the hos
   await shutdownHostDaemon(app, hostId, target.fixture);
 });
 
-test('an agent turn running when the connection drops finishes during a 2-minute drop, and the chat shows the whole transcript after reconnect', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, proxied }) => {
+test('an agent turn running when the connection drops finishes during a 2-minute drop, and the chat shows the whole transcript after reconnect; meanwhile the drop shows in the sidebar\'s notices card while the sidebar shows, and above the chat and in the gutter only while it is hidden', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, proxied }) => {
   test.setTimeout(900_000);
   const target = await proxied('prod-1');
   const stub = await startTargetStub(home, target.fixture);
@@ -388,6 +388,16 @@ test('an agent turn running when the connection drops finishes during a 2-minute
     await expect(tab.getByText('Part one.', { exact: false })).toBeVisible({ timeout: 60_000 });
     target.proxy.refuse();
     await expect(banner(shell)).toBeVisible({ timeout: 30_000 });
+    // with the sidebar shown its notices card alone names the host: not the chat page, not the gutter's strip
+    await expect(shell.getByTestId('sidebar-notices').getByTestId('connection-banner')).toBeVisible();
+    await expect(shell.getByTestId('connection-banner-edge')).toHaveCount(0);
+    await expect(tab.getByTestId('chat-connection-banner')).toHaveCount(0);
+    await shell.getByTestId('toggle-sidebar').click();
+    await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 10_000 });
+    await expect(shell.getByTestId('connection-banner-edge')).toBeVisible();
+    await expect(shell.getByTestId('notice-card')).toHaveCount(0);
+    await shell.getByTestId('toggle-sidebar').click();
+    await expect(tab.getByTestId('chat-connection-banner')).toHaveCount(0, { timeout: 10_000 });
     // the run goes on on the target with nobody connected, and ends there: its session file holds the whole reply
     release();
     await expect.poll(async () => (await target.fixture.sh("grep -rl 'Part three' /home/dev/.damocles/pi/agent/sessions || true", 'dev')).trim(), { timeout: 60_000 }).not.toBe('');

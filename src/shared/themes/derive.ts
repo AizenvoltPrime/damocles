@@ -1,11 +1,11 @@
 import { BUILTIN_PALETTES } from './builtin';
 import { BLACK, colorMix, formatHex, fromOklch, parseHex, quantize, toOklch, WHITE, withAlpha, type Oklch, type Rgba } from './color';
-import { AA, BACKGROUND_ANSI, backdropColor, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
+import { AA, BACKGROUND_ANSI, backdropColor, backdropTokens, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
 import type { LookColors } from './schema';
 import {
-  ANSI_TOKENS, DANGER_PRESS_TOKEN, fillToken, FOLLOWING_TOKENS, FONT_TOKENS, isValidTokenValue, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS, PANE_SOURCES, SAFETY_TOKENS, SEED_TONES,
-  SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type FollowingToken, type LookKind, type SeedTone, type ThemePalette,
-  type Tone, type TokenName,
+  ANSI_TOKENS, DANGER_PRESS_TOKEN, fillToken, FOLLOWING_TOKENS, FONT_TOKENS, HUE_DERIVED_TOKENS, HUES, hueTextToken, hueToken, isValidTokenValue, onHueToken, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS,
+  PANE_SOURCES, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type FollowingToken,
+  type Hue, type LookKind, type SeedTone, type ThemePalette, type Tone, type TokenName,
 } from './tokens';
 import { paneColor } from './wallpapers';
 
@@ -207,6 +207,113 @@ function deriveColors(colors: LookColors, kind: LookKind, pairs: readonly Contra
   return palette;
 }
 
+// Each named hue's OKLCH hue range in degrees, which a look's hue seed is turned into; gray takes any hue below its chroma.
+export const HUE_RANGES: Readonly<Record<Exclude<Hue, 'gray'>, readonly [number, number]>> = {
+  red: [10, 40],
+  amber: [55, 95],
+  green: [130, 175],
+  blue: [220, 258],
+  indigo: [260, 290],
+  purple: [292, 325],
+};
+export const GRAY_MAX_CHROMA = 0.04;
+// So a named hue other than gray never reads as gray.
+export const HUE_MIN_CHROMA = 0.06;
+// How far inside its bounds a moved seed is aimed, so rounding to a hex rarely takes it out; the search checks the hex anyway.
+const HUE_MARGIN = 2;
+const CHROMA_MARGIN = 0.01;
+// Below this OKLCH chroma a seed's hue is noise, so a named hue aims at the middle of its range instead.
+const ACHROMATIC = 0.02;
+// Coarser than L_STEP: each candidate may take a gamut search, and a hue that already passes is kept exact before any step.
+const HUE_L_STEP = 0.004;
+
+const HUE_SEEDS: ReadonlySet<TokenName> = new Set(HUES.map(hueToken));
+
+/** `hue` itself when within `[from, to]`, else the nearer bound around the circle. */
+function clampHue(hue: number, from: number, to: number): number {
+  if (hue >= from && hue <= to) return hue;
+  const around = (bound: number): number => Math.min(Math.abs(hue - bound), 360 - Math.abs(hue - bound));
+  return around(from) <= around(to) ? from : to;
+}
+
+/** Whether `c` reads as `hue`: in its range at its least chroma, or for gray at most its chroma. */
+function readsAs(hue: Hue, c: Rgba): boolean {
+  const lch = toOklch(c);
+  if (hue === 'gray') return lch.c <= GRAY_MAX_CHROMA;
+  const [from, to] = HUE_RANGES[hue];
+  return lch.c >= HUE_MIN_CHROMA && lch.h >= from && lch.h <= to;
+}
+
+/** `seed`'s OKLCH with its hue and chroma moved just inside `hue`'s bounds. */
+function hueTarget(hue: Hue, seed: Rgba): Oklch {
+  const lch = toOklch(seed);
+  if (hue === 'gray') return { ...lch, c: Math.min(lch.c, GRAY_MAX_CHROMA - CHROMA_MARGIN) };
+  const [from, to] = HUE_RANGES[hue];
+  const h = lch.c < ACHROMATIC ? (from + to) / 2 : clampHue(lch.h, from + HUE_MARGIN, to - HUE_MARGIN);
+  return { l: lch.l, c: Math.max(lch.c, HUE_MIN_CHROMA + CHROMA_MARGIN), h };
+}
+
+/**
+ * `start` as it is when it reads as `hue` and `ok` accepts it, else the color at `target`'s hue and chroma (as far as the gamut
+ * allows) of the nearest lightness to `target`'s that reads as `hue` and that `ok` accepts; undefined when none does.
+ */
+function hueLightness(hue: Hue, start: Rgba, target: Oklch, ok: (c: Rgba) => boolean): Rgba | undefined {
+  const accept = (c: Rgba): boolean => readsAs(hue, c) && ok(c);
+  if (accept(quantize(start))) return quantize(start);
+  for (let step = 0; step * HUE_L_STEP <= 1; step++) {
+    for (const l of step === 0 ? [target.l] : [target.l + step * HUE_L_STEP, target.l - step * HUE_L_STEP]) {
+      if (l < 0 || l > 1) continue;
+      const candidate = quantize(fromOklch({ ...target, l }));
+      if (accept(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** The tokens deriveHues reads besides the hues themselves: --d-bg for the label and every backdrop a hue pair names. */
+function hueReads(pairs: readonly ContrastPair[]): TokenName[] {
+  const hues = new Set<TokenName>([...HUE_SEEDS, ...HUE_DERIVED_TOKENS]);
+  return [...new Set<TokenName>(['--d-bg', ...pairs.filter((pair) => hues.has(pair.fg)).flatMap((pair) => backdropTokens(pair.bg))])].filter((token) => !hues.has(token));
+}
+
+const distinct = (constraints: readonly Constraint[]): Constraint[] =>
+  [...new Map(constraints.map((constraint) => [`${formatHex(constraint.against)} ${constraint.min}`, constraint])).values()];
+
+/**
+ * Each hue's mark, its label and its text shade, from the look's seed for it or the built-in hue, against `out`'s final surfaces:
+ * the mark at 3:1 on them with a label at AA, and the text at AA on its tints, each moved in lightness only, its hue kept in range.
+ */
+function deriveHues(out: Record<TokenName, string>, kind: LookKind, seeds: ReadonlyMap<TokenName, Rgba>, pairs: readonly ContrastPair[]): void {
+  const palette: Palette = new Map(Object.entries(out).flatMap(([token, value]): Array<[TokenName, Rgba]> => {
+    const c = parseHex(value);
+    return c ? [[token as TokenName, c]] : [];
+  }));
+  const read: ColorReader = (name, opaque) => {
+    const c = palette.get(name);
+    return c && (!opaque || c[3] === 1) ? c : undefined;
+  };
+  const labels = [WHITE, nearBlack(palette.get('--d-bg')!)];
+  const best = (fill: Rgba): Rgba => labels.reduce((a, b) => (contrast(b, fill) > contrast(a, fill) ? b : a));
+  const labeled = (c: Rgba): boolean => contrast(best(c), c) >= AA;
+  for (const hue of HUES) {
+    const token = hueToken(hue);
+    const seed = seeds.get(token) ?? builtinColor(kind, token);
+    const target = hueTarget(hue, seed);
+    const marks = distinct(pairs.flatMap((pair): Constraint[] => {
+      const against = pair.rule === 'fill' && pair.fg === token ? backdropColor(pair.bg, read) : undefined;
+      return against ? [{ against, min: pair.min }] : [];
+    }));
+    // a label at AA and the hue's chroma meet somewhere in the middle lightnesses, so the second search ends
+    const fill = hueLightness(hue, seed, target, (c) => labeled(c) && passes(c, marks)) ?? hueLightness(hue, seed, target, labeled) ?? labeledFill(seed, labels, marks).fill;
+    palette.set(token, fill);
+    out[token] = formatHex(fill);
+    out[onHueToken(hue)] = formatHex(best(fill));
+    const text = distinct(constraintsOf(hueTextToken(hue), pairs, palette));
+    const shade = hueLightness(hue, fill, { ...target, l: toOklch(fill).l }, (c) => passes(c, text)) ?? adjustLightness(fill, text);
+    out[hueTextToken(hue)] = formatHex(shade);
+  }
+}
+
 /** The hex of each on-tone label whose switch-knob pair `palette` fails, which that token must not take. */
 function failedKnobs(palette: Palette, pairs: readonly ContrastPair[]): Map<TokenName, string> {
   return new Map(pairs.flatMap((pair): Array<[TokenName, string]> => {
@@ -266,13 +373,20 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
   const palette: Record<TokenName, string> = { ...derived };
   const overridable = new Set<TokenName>(OVERRIDABLE_TOKENS);
   const overridden = new Set<TokenName>();
+  // A hue override is a seed, read opaque; deriveHues tunes it like the built-in one.
+  const hueSeeds = new Map<TokenName, Rgba>();
   for (const [token, value] of Object.entries(tokens ?? {}) as [TokenName, string | undefined][]) {
     const lower = value?.toLowerCase();
     if (lower === undefined || !overridable.has(token) || !isValidTokenValue(token, lower)) continue;
-    palette[token] = lower;
+    if (HUE_SEEDS.has(token)) hueSeeds.set(token, withAlpha(parseHex(lower)!, 1));
+    else palette[token] = lower;
     overridden.add(token);
   }
   for (const token of following) if (!overridden.has(token)) palette[token] = followedValue(palette, token)!;
+  deriveHues(derived, kind, new Map(), pairs);
+  if (hueSeeds.size === 0 && hueReads(pairs).every((token) => palette[token] === derived[token])) {
+    for (const token of [...HUE_SEEDS, ...HUE_DERIVED_TOKENS]) palette[token] = derived[token]!;
+  } else deriveHues(palette, kind, hueSeeds, pairs);
   for (const out of [derived, palette]) {
     out[SURFACE_ALPHA_TOKEN] = '1';
     out[STRIP_ALPHA_TOKEN] = '1';

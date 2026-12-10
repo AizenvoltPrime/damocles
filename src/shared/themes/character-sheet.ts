@@ -12,13 +12,14 @@ export const SHEET_CELL_AIM = 96;
 export const MAX_SHEET_SCALE = 8;
 export const SHEET_FRAMES_PER_LINE = 12;
 export const MAX_SHEET_FRAMES = 48;
-// ProjectRow's avatar, size-5.5 at the default text size and density 1; a theme's density scales it.
-export const SIDEBAR_AVATAR_PX = 22;
+// RailAvatar's avatar, size-7 at the default text size and density 1; a theme's density scales it.
+export const SIDEBAR_AVATAR_PX = 28;
 
 const PAD = 16;
 const LEGEND = 28;
-// the label column and its gap: the widest label line, "×1 · 256 frames", is 78 px in the pinned font
-const LABEL = 92;
+// the label column and its GAP: the label cell, LABEL - GAP, must stay wider than the widest label line, "×1 · 256 frames",
+// 78 px in the pinned font
+const LABEL = 90;
 const CELL_PAD = 6;
 const GAP = 10;
 const FRAME_GAP = 4;

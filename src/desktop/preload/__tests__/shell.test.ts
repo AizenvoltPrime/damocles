@@ -54,7 +54,7 @@ describe('shell preload', () => {
     ]);
   });
 
-  it('sends the Projects section calls as plain copies on their own channels', async () => {
+  it('sends the project rail calls as plain copies on their own channels', async () => {
     await import('../shell');
     const api = H.exposed!;
     H.invoked.length = 0;
@@ -76,6 +76,18 @@ describe('shell preload', () => {
       ['damocles:shell:hosts:rename-on-card', { hostId: 'h' }],
       ['damocles:shell:connect:open', {}],
     ]);
+  });
+
+  it('invokes a worktree group order as a plain copy, so the page learns whether main saved it', async () => {
+    await import('../shell');
+    const api = H.exposed!;
+    H.invoked.length = 0;
+    H.sent.length = 0;
+    const order = ['b', 'a'];
+    await api.setWorktreeOrder('p', order);
+    expect(H.invoked).toEqual([[SHELL_CHANNELS.chatsWorktreeOrder, { projectKey: 'p', order: ['b', 'a'] }]]);
+    expect((H.invoked[0]![1] as { order: unknown }).order).not.toBe(order);
+    expect(H.sent).toEqual([]);
   });
 
   it('sends a host card\'s anchor as a plain copy of its four fields, never the DOMRect it was given', async () => {

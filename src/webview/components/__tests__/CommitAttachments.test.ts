@@ -5,6 +5,7 @@ import { setActivePinia, createPinia } from 'pinia';
 import ChatInput from '../ChatInput.vue';
 import UserMessageBlock from '../UserMessageBlock.vue';
 import CommitAttachmentChip from '../CommitAttachmentChip.vue';
+import CiAttachmentChip from '../CiAttachmentChip.vue';
 import { i18n } from '@/i18n';
 import { commitTime } from '@/utils/clock';
 import { useUIStore } from '@/stores/useUIStore';
@@ -12,7 +13,7 @@ import { useStreamingStore } from '@/stores/useStreamingStore';
 import { createInputHandlers } from '@/composables/message-handler/handlers/input-handlers';
 import { createHistoryHandlers } from '@/composables/message-handler/handlers/history-handlers';
 import type { ChatInputExposed, HandlerContext } from '@/composables/message-handler/types';
-import type { CommitAttachmentInfo } from '@shared/types/chat-attachment';
+import type { CiAttachmentInfo, CommitAttachmentInfo } from '@shared/types/chat-attachment';
 import type { TerminalAttachmentInfo } from '@shared/types/terminal-attachment';
 import type { ChatMessage } from '@shared/types/session';
 
@@ -115,6 +116,91 @@ describe('commit attachment chips', () => {
     const chips = row.get('[data-testid="user-message-terminal-attachments"]').findAll('[data-testid="commit-attachment-chip"]');
     expect(chips).toHaveLength(1);
     expect(chips[0]!.find('[data-testid="commit-attachment-remove"]').exists()).toBe(false);
+  });
+});
+
+describe('CI attachment chips', () => {
+  const job: CiAttachmentInfo = {
+    id: 'ci1', kind: 'ci', provider: 'gitlab', serverName: 'gitlab.indigital.gr', pipelineNumber: 4312, job: 'unit', state: 'failed', ref: 'main',
+    lineCount: 2000, omittedLines: 300, preview: 'FAIL src/a.test.ts\n<b>bold</b>',
+  };
+
+  it('names the job and its state, the whole label in its title and accessible name, announces it, and asks core to remove it', async () => {
+    const wrapper = composer();
+    useUIStore().setTerminalAttachments([job]);
+    await wrapper.vm.$nextTick();
+    const chip = wrapper.get('[data-testid="ci-attachment-chip"]');
+    expect(chip.get('[data-testid="ci-attachment-name"]').text()).toBe('unit');
+    expect(chip.get('[data-testid="ci-attachment-state"]').text()).toBe('failed');
+    expect(chip.get('[data-testid="ci-attachment-preview-button"]').attributes('aria-label')).toBe('Preview unit · failed');
+    expect(wrapper.get('[data-testid="terminal-attachments"] + p').text()).toBe('CI attached: unit · failed');
+    await chip.get('[data-testid="ci-attachment-remove"]').trigger('click');
+    expect(posted).toContainEqual({ type: 'removeTerminalAttachment', id: 'ci1' });
+  });
+
+  it('names a pipeline by its number, GitHub\'s checks as Checks, and a state it has no word for as the server\'s', () => {
+    const { job: _job, ...pipeline } = job;
+    const named = (info: CiAttachmentInfo): string => {
+      const wrapper = mount(CiAttachmentChip, { props: { attachment: info }, global: { plugins: [i18n] }, attachTo: document.body });
+      mounted.push(wrapper);
+      return wrapper.get('[data-testid="ci-attachment-preview-button"]').attributes('title')!;
+    };
+    expect(named(pipeline)).toBe('Pipeline #4312 · failed');
+    expect(named({ ...pipeline, provider: 'github', pipelineNumber: 0, state: 'passed' })).toBe('Checks · passed');
+    expect(named({ ...pipeline, state: 'waiting_for_resource' as CiAttachmentInfo['state'] })).toBe('Pipeline #4312 · waiting_for_resource');
+  });
+
+  it('previews the end of what it holds as plain text, with the earlier lines not attached', async () => {
+    const wrapper = mount(CiAttachmentChip, { props: { attachment: job }, global: { plugins: [i18n] }, attachTo: document.body });
+    mounted.push(wrapper);
+    wrapper.get('[data-testid="ci-attachment-preview-button"]').element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+    await wrapper.vm.$nextTick();
+    const preview = document.querySelector('[data-testid="ci-attachment-preview"]');
+    const text = preview?.querySelector('[data-testid="ci-attachment-preview-text"]');
+    expect(text?.textContent).toBe('FAIL src/a.test.ts\n<b>bold</b>');
+    expect(text?.querySelector('b')).toBeNull();
+    expect(preview?.textContent).toContain('300 earlier lines not attached');
+    expect(preview?.querySelector('[data-testid="ci-attachment-details"]')?.textContent?.trim()).toBe('gitlab.indigital.gr · main');
+    expect(text?.getAttribute('aria-label')).toBe('End of log: unit');
+  });
+
+  async function openPreview(info: CiAttachmentInfo): Promise<Element | null> {
+    const wrapper = mount(CiAttachmentChip, { props: { attachment: info }, global: { plugins: [i18n] }, attachTo: document.body });
+    mounted.push(wrapper);
+    wrapper.get('[data-testid="ci-attachment-preview-button"]').element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+    await wrapper.vm.$nextTick();
+    return document.querySelector('[data-testid="ci-attachment-preview"]');
+  }
+
+  it('says when the count of earlier lines not attached is a floor', async () => {
+    const preview = await openPreview({ ...job, omittedAtLeast: true });
+    expect(preview?.textContent).toContain('300 or more earlier lines not attached');
+  });
+
+  it('says a pipeline with no jobs has none, in a region named by the pipeline, where its preview would be blank', async () => {
+    const { job: _job, ...pipeline } = job;
+    const preview = await openPreview({ ...pipeline, lineCount: 0, omittedLines: 0, preview: '' });
+    const text = preview?.querySelector('[data-testid="ci-attachment-preview-text"]');
+    expect(text?.textContent).toBe('No jobs');
+    expect(text?.getAttribute('aria-label')).toBe('Jobs: Pipeline #4312');
+  });
+
+  it('renders a replayed message\'s CI chip on the bubble, with no remove', async () => {
+    const streaming = useStreamingStore();
+    const ctx = { stores: { streamingStore: streaming } } as unknown as HandlerContext;
+    createHistoryHandlers().userReplay!({ type: 'userReplay', content: 'why?', terminalAttachments: [job], sdkMessageId: 'u1', promptIndex: 0 }, ctx);
+    streaming.flushReplayQueue();
+    const user = streaming.messages.find((message) => message.role === 'user')!;
+    const row = mount(UserMessageBlock, {
+      props: { message: user as ChatMessage, messageIndex: 0, canRewind: false, promptIndex: 0 },
+      global: { plugins: [i18n], stubs: { MarkdownRenderer: true } },
+    });
+    mounted.push(row);
+    const chips = row.get('[data-testid="user-message-terminal-attachments"]').findAll('[data-testid="ci-attachment-chip"]');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.find('[data-testid="ci-attachment-remove"]').exists()).toBe(false);
   });
 });
 

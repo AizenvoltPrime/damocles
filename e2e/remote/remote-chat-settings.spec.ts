@@ -7,6 +7,7 @@ import { readUserSettings, type HermeticHome } from '../desktop/support/hermetic
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { closeSettingsModal, openSettingsModal, settingsModal, settingsNav, settingsRow } from '../desktop/support/settings';
 import { overlayPage, shellPage } from '../desktop/support/shell';
+import { hideSidebar } from './support/banners';
 import { listChats } from '../desktop/support/shell-ui';
 import { awaitTurnEnd, hostMessages, postFromWebview, recordHostMessages } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
@@ -184,6 +185,7 @@ test('a remote chat\'s pin and Tools switches save this computer\'s user setting
     expect(readUserSettings(home)).not.toHaveProperty(['damocles.pi.webSearch.enabled']);
 
     // the host away: Compass off still saves here, and the remote chat applies it once main republishes clientUser
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     await compass.click();

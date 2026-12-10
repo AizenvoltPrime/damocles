@@ -117,7 +117,14 @@ export type JobLogViewOf<Message> =
     }
   // the job's steps are in job.steps; the log opens once the job finishes
   | { readonly status: 'githubRunning'; readonly job: CiJobView; readonly serverName: string }
-  | { readonly status: 'error'; readonly message: Message; readonly job?: CiJobView; readonly serverName?: string };
+  | { readonly status: 'error'; readonly message: Message; readonly job?: CiJobView; readonly serverName?: string; readonly failure?: JobLogFailure };
+
+/**
+ * Why a log read failed. gone: the server lacks or removed the job (404, 410), or kept refusing a finished job's log; the
+ * watch reads it no more. unavailable: it may answer later (no connection, a rate limit, a refused sign-in, a server error,
+ * no account yet, CI status off). Absent: a core that does not tell, read as unavailable.
+ */
+export type JobLogFailure = 'gone' | 'unavailable';
 
 export type CommitStatusView = CommitStatusViewOf<string>;
 

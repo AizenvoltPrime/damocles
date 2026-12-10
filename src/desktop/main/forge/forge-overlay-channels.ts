@@ -25,6 +25,8 @@ export interface ForgeOverlayActions {
   jobAction(repoId: string, target: CiTarget, action: CiAction): Promise<boolean>;
   jobLogOpen(repoId: string, jobId: number): Promise<void>;
   openOnServer(repoId: string, target: CiTarget): Promise<string | null>;
+  copyLink(repoId: string, target: CiTarget): Promise<string | null>;
+  pipelineToChat(repoId: string): Promise<boolean>;
   // returns the unsubscribe
   onCiChanged(listener: (changed: CiChanged) => void): () => void;
   // the clone picker: accounts, one account's section, a pasted address's row, and Enter
@@ -117,6 +119,16 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
     const target = parseCiTarget(call?.['target']);
     if (!call || !target) throw malformed('forge.openOnServer');
     return actions.openOnServer(shownRepo(raw, 'forge.openOnServer'), target);
+  });
+  overlay.handleWhileOpen(FORGE_CHANNELS.copyLink, pipelineOpen, (raw) => {
+    const call = exactFields(raw, ['repoId', 'target']);
+    const target = parseCiTarget(call?.['target']);
+    if (!call || !target) throw malformed('forge.copyLink');
+    return actions.copyLink(shownRepo(raw, 'forge.copyLink'), target);
+  });
+  overlay.handleWhileOpen(FORGE_CHANNELS.pipelineToChat, pipelineOpen, (raw) => {
+    if (!exactFields(raw, ['repoId'])) throw malformed('forge.pipelineToChat');
+    return actions.pipelineToChat(shownRepo(raw, 'forge.pipelineToChat'));
   });
 
   // the clone picker's: answered only while it is open; keys and pasted text go to core, which never trusts them

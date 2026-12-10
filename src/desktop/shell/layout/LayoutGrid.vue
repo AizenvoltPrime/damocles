@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useElementSize } from '@vueuse/core';
-import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSizes, ShellState } from '../../preload/shell-channels';
+import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSizes, ShellStarredChat, ShellState } from '../../preload/shell-channels';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
 import { NO_MODAL_LAYERS } from '@shared/damocles-bridge';
 import { remPx } from '@/composables/useRemPx';
@@ -14,9 +14,12 @@ import { LAYOUT_SETTLED_EVENT } from '../content-bounds';
 import Sash from './Sash.vue';
 import PaneGrip from './PaneGrip.vue';
 import TerminalPane from './TerminalPane.vue';
+import StarredTabs from '../components/StarredTabs.vue';
 
 // focusOverlay: the editor covers the window, so nothing else in the grid takes focus or pointer input.
 const props = defineProps<{ api: DamoclesShellApi; state: ShellState; focusOverlay: boolean; sidebarSliding: boolean }>();
+// starredTabsLeft: Delete unstarred the last starred tab, whose focus needs a place outside the grid's strip
+const emit = defineEmits<{ starredTabsLeft: [] }>();
 const { t, locale } = useI18n();
 
 // rem the pointer travels on a grip before a press becomes a drag.
@@ -27,6 +30,9 @@ const root = ref<HTMLElement | null>(null);
 const chatSlot = ref<HTMLElement | null>(null);
 // The editor's focus overlay hides the chat view, and its modal layers with it.
 const chatModal = computed(() => (props.state.chatViewShown && !props.focusOverlay ? props.state.chatModal : NO_MODAL_LAYERS));
+const NO_STARS: readonly ShellStarredChat[] = [];
+// the selected project's stars, which the chat list state names once it is that project's
+const starred = computed(() => (props.state.chatList !== undefined && props.state.chatList.projectKey === props.state.selected.projectKey ? props.state.chatList.starred : NO_STARS));
 const { width: gridWidth, height: gridHeight } = useElementSize(root);
 
 // The grid owns its sash sizes: a sash edits them here and reports them, and main's sizes replace them only when main
@@ -286,6 +292,30 @@ defineExpose({ chatSlot, root });
       class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--d-pane-chat)"
       :style="{ gridArea: area('chat') }"
     >
+      <!-- Above the chat slot, so main lays the chat view under it; one height while shown (R8). Like the gutter, it takes no
+           input while the chat page shows a modal layer, under one scrim for each the page paints. -->
+      <div
+        v-if="starred.length > 0"
+        class="relative isolate"
+        :inert="chatModal.open"
+      >
+        <StarredTabs
+          :api="api"
+          :starred="starred"
+          :project-key="state.selected.projectKey"
+          :selected-chat-id="state.selected.chatId"
+          @leave="emit('starredTabsLeft')"
+        />
+        <TransitionGroup name="t-overlay">
+          <div
+            v-for="layer in chatModal.scrims"
+            :key="layer"
+            aria-hidden="true"
+            class="absolute inset-0 bg-(--d-scrim) backdrop-blur-xs"
+            data-testid="starred-tabs-scrim"
+          />
+        </TransitionGroup>
+      </div>
       <div class="flex min-h-0 min-w-0 flex-1">
         <!-- The chat view covers its slot, so its grip lives in a gutter beside it; the gutter's top cell continues the chat
              header (h-11.5, header background, bottom border), so the grip sits where the editor's and terminal's do, and the

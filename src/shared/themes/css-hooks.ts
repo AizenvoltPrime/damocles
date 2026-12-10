@@ -63,11 +63,11 @@ export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
     { selector: '[data-notice-tone]', values: ['info', 'warning', 'danger', 'design'], meaning: 'On a `notice` block: the tone its border and icon take.' },
   ],
   sidebar: [
-    { selector: '[data-project-row]', values: [], meaning: 'On each project row of the Projects section.' },
-    { selector: '[data-project-state]', values: ['idle', 'running', 'waiting'], meaning: 'On a project row: `waiting` while one of its chats waits on you, else `running` while one runs, else `idle`.' },
+    { selector: '[data-project-row]', values: [], meaning: 'On each project avatar of the project rail.' },
+    { selector: '[data-project-state]', values: ['idle', 'running', 'waiting'], meaning: 'On a project avatar: `waiting` while one of its chats waits on you, else `running` while one runs, else `idle`.' },
     { selector: '[data-chat-row]', values: [], meaning: 'On each chat row of the Chats section.' },
     { selector: '[data-chat-state]', values: ['idle', 'running', 'waiting'], meaning: 'On a chat row: `waiting` while the chat waits on you, `running` while it runs, else `idle`.' },
-    { selector: '[data-selected]', values: [], meaning: 'On the selected project row and its avatar, and on the selected chat row.' },
+    { selector: '[data-selected]', values: [], meaning: 'On the selected project avatar and its character or letter, and on the selected chat row.' },
     ...AVATAR_HOOKS,
   ],
   titlebar: [

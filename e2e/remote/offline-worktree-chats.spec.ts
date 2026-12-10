@@ -7,14 +7,15 @@ import { sendPrompt } from '../desktop/support/loopback-agent';
 import { shellPage } from '../desktop/support/shell';
 import { chatRow, listChats } from '../desktop/support/shell-ui';
 import { awaitTurnEnd, chatInput } from '../desktop/support/ui';
-import { optIn } from '../desktop/support/worktree-chat';
+import { groupHeader } from '../desktop/support/worktree-chat';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { daemonVersions, installOlderServer } from './support/older-server';
 import { LINUX_TARGET, SERVER_PACKAGES_DIR, serverPackage } from './support/release-mirror';
 import { addHost, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { chatShowing } from './support/remote-runs';
-import { TARGET_HOME, TARGET_USER, type SshdFixture } from './support/sshd';
+import { TARGET_HOME, type SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { mergeOnTarget, targetRegistry, targetRepo, targetWorktreeChat } from './support/worktree-target';
 
 // A remote project's offline Chats list is its session mirror's (docs/invariants.md "Remote daemon and wire"): its worktree
 // chats' session files live in their working folders' session folders, which mirror.syncProject brings under worktree.<id>,
@@ -26,30 +27,6 @@ const OLD = '3.6.9';
 const CURRENT_PACKAGE = path.join(SERVER_PACKAGES_DIR, serverPackage(LINUX_TARGET));
 // mirror names of a worktree chat's session file: worktree.<worktree id>/<timestamp>_<session id>.jsonl
 const WORKTREE_SESSION = /^worktree\.[0-9a-z]{8}\/[^/]+\.jsonl$/;
-
-/** A git repository at `folder` on the target, with one commit, so its chats can opt into a worktree. */
-async function targetRepo(fixture: Pick<SshdFixture, 'sh'>, folder: string): Promise<void> {
-  await fixture.sh([
-    "git config --global user.name 'E2E Dev'",
-    'git config --global user.email dev@prod-1.invalid',
-    `git init -q -b main '${folder}'`,
-    `cd '${folder}'`,
-    'mkdir src && echo one > src/a.txt && git add -A && git commit -q -m init',
-  ].join(' && '), TARGET_USER);
-}
-
-interface WorktreeRecord {
-  readonly kind: 'chat' | 'adopted';
-  readonly projectPath?: string;
-  readonly workingFolder: string;
-  readonly deletedAt?: number;
-}
-
-/** The target's worktree registry records (core's registry.json). */
-async function targetRegistry(fixture: Pick<SshdFixture, 'sh'>): Promise<WorktreeRecord[]> {
-  const text = await fixture.sh(`f=${TARGET_HOME}/.damocles/worktrees/registry.json; [ -f "$f" ] && cat "$f" || true`, TARGET_USER);
-  return text.trim() === '' ? [] : (JSON.parse(text) as { records?: WorktreeRecord[] }).records ?? [];
-}
 
 // The project's Chats list, loaded chats and stored ones, less the chats with no conversation that opening a project makes;
 // offline it is the mirror's stored chats alone.
@@ -65,11 +42,8 @@ async function chatTitled(app: ElectronApplication, key: string, title: string):
 }
 
 /** One turn in a chat working in its own chat worktree, then one in a plain chat of the project; resolves their ids. */
-async function worktreeAndPlainChats(app: ElectronApplication, key: string): Promise<{ readonly worktreeId: string; readonly plainId: string }> {
-  const worktreeTab = await optIn(app);
-  await sendPrompt(worktreeTab, 'Worktree chat');
-  await expect(worktreeTab.getByText('Echo: Worktree chat', { exact: true })).toBeVisible({ timeout: 60_000 });
-  await awaitTurnEnd(worktreeTab);
+async function worktreeAndPlainChats(app: ElectronApplication, fixture: Pick<SshdFixture, 'sh'>, key: string): Promise<{ readonly worktreeId: string; readonly plainId: string }> {
+  await targetWorktreeChat(app, fixture, REPO, 'Worktree chat');
   const plainTab = await newRemoteChat(app, key);
   await sendPrompt(plainTab, 'Plain chat');
   await expect(plainTab.getByText('Echo: Plain chat', { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -97,7 +71,7 @@ test('with the host offline its project lists the worktree chat it lists online,
     const hostId = await addHost(first.app, { alias: 'prod-1', name: 'prod-1' });
     const key = await openRemoteFolder(first.app, hostId, REPO);
     await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, REPO);
-    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, key);
+    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, fixture, key);
     const online = (await listChats(first.app, key)).chats.map((chat) => chat.id).sort();
     expect(online).toEqual([plainId, worktreeId].sort());
     // the worktree chat's file lands in the project's one mirror folder, under its worktree's folder
@@ -120,6 +94,43 @@ test('with the host offline its project lists the worktree chat it lists online,
   }
 });
 
+test('a worktree group that shows "Merged into main" online stays a live group offline, from the last records, with no merged line', { tag: SSH_TAG }, async ({ home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(900_000);
+  const fixture = await sshd('prod-1');
+  await targetRepo(fixture, REPO);
+  const stub = await startTargetStub(home, fixture);
+  try {
+    const env = remoteEnv(ssh, mirror);
+    const first = await launch({ env });
+    const hostId = await addHost(first.app, { alias: 'prod-1', name: 'prod-1' });
+    const key = await openRemoteFolder(first.app, hostId, REPO);
+    await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, REPO);
+    const record = await targetWorktreeChat(first.app, fixture, REPO, 'Merged worktree chat');
+    const chatId = await chatTitled(first.app, key, 'Merged worktree chat');
+    const onlineShell = await shellPage(first.app);
+    await mergeOnTarget(fixture, REPO, record);
+    await expect(groupHeader(onlineShell, record.id).getByTestId('chat-group-merged')).toHaveText(/^Merged into main\s*·\s*Clean up…$/, { timeout: 60_000 });
+    const projectMirror = projectMirrorFolder(path.join(home.userData, 'remote', hostId, 'mirror'), targetFolderKeyOf(key)!);
+    await expect.poll(() => filesUnder(projectMirror).filter((file) => WORKTREE_SESSION.test(file) && file.endsWith(`_${chatId}.jsonl`)), { timeout: 60_000 }).toHaveLength(1);
+    await shutdownHostDaemon(first.app, hostId, fixture);
+    await first.close();
+
+    const app = await launchOffline(() => launch({ env }), fixture, hostId, key);
+    const shell = await shellPage(app);
+    await expect(chatRow(shell, chatId)).toBeVisible({ timeout: 60_000 });
+    expect(await hostState(app, hostId)).not.toBe('connected');
+    // the group stays from the last records, live, with no merged line while the host cannot say
+    await expect(groupHeader(shell, record.id)).toBeVisible();
+    await expect(groupHeader(shell, record.id)).toHaveAttribute('data-group-status', 'live');
+    await expect(chatRow(shell, chatId)).not.toContainText('Worktree deleted');
+    expect((await listChats(app, key)).worktrees.some((group) => group.key === record.id && group.status === 'live' && group.merged === undefined)).toBe(true);
+    await expect(shell.locator('[data-testid="chat-list"] [data-testid="chat-group-merged"]')).toHaveCount(0);
+    expect((await listChats(app, key)).worktrees.filter((group) => group.merged !== undefined)).toEqual([]);
+  } finally {
+    await stub.close();
+  }
+});
+
 test('a worktree chat whose working folder is also a project lists under its own project, offline as online, and the folder lists its own chat alone', { tag: SSH_TAG }, async ({ home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
@@ -131,7 +142,7 @@ test('a worktree chat whose working folder is also a project lists under its own
     const hostId = await addHost(first.app, { alias: 'prod-1', name: 'prod-1' });
     const key = await openRemoteFolder(first.app, hostId, REPO);
     await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, REPO);
-    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, key);
+    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, fixture, key);
     const workingFolder = (await targetRegistry(fixture)).find((record) => record.kind === 'chat' && record.projectPath === REPO && record.deletedAt === undefined)?.workingFolder;
     expect(workingFolder).toBeDefined();
     const mirrorRoot = path.join(home.userData, 'remote', hostId, 'mirror');
@@ -185,7 +196,7 @@ test('a daemon without mirror.worktreeChats mirrors only the project\'s own chat
     const key = await openRemoteFolder(first.app, hostId, REPO);
     await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, REPO);
     expect(await daemonVersions(fixture)).toEqual([OLD]);
-    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, key);
+    const { worktreeId, plainId } = await worktreeAndPlainChats(first.app, fixture, key);
     expect((await listChats(first.app, key)).chats.map((chat) => chat.id).sort()).toEqual([plainId, worktreeId].sort());
     const projectMirror = projectMirrorFolder(path.join(home.userData, 'remote', hostId, 'mirror'), targetFolderKeyOf(key)!);
     await expect.poll(() => filesUnder(projectMirror).filter((file) => file.endsWith(`_${plainId}.jsonl`)), { timeout: 60_000 }).toHaveLength(1);

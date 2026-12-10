@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { DEFAULT_GRID_LAYOUT, SIDEBAR_SECTIONS, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShownFolder, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
+import { DEFAULT_CHAT_VIEW, DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShownFolder, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
 import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ChimeTone, NotificationCenterState } from '../../preload/notifications';
 import type { DamoclesPortsApi, PortsView } from '../../preload/ports-channels';
@@ -19,7 +19,7 @@ import type { ArtifactDeleteResult, ArtifactList, ArtifactPruneResult, ArtifactR
 import { BUILTIN_THEME } from '../../../shared/themes/builtin';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../../../shared/themes/install';
-import type { ArtifactHistoryView, OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
+import type { ArtifactHistoryView, CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
 
 /** What a page root provides the components a test mounts without it: its characters, none shown. */
 export const PAGE_PROVIDE = { [PAGE_CHARACTERS as symbol]: createPageCharacters().characters };
@@ -59,19 +59,19 @@ export const STATE: ShellState = {
   layout: {
     sidebarVisible: true,
     sidebarWidth: 300,
-    sections: { projects: { collapsed: false, size: 150 }, chats: { collapsed: false }, files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } },
-    sectionOrder: SIDEBAR_SECTIONS,
+    dock: DEFAULT_DOCK_LAYOUT,
     grid: DEFAULT_GRID_LAYOUT,
     search: {},
     scm: { viewMode: 'list', sortKey: 'path' },
     repositories: {},
     graph: {},
+    chatView: DEFAULT_CHAT_VIEW,
   },
   layoutRevision: 0,
   themeRevision: 0,
   dockInset: 0,
   dockPeek: false,
-  shortcuts: { newChat: 'Ctrl+N', newChatInWorktree: 'Shift+Alt+N', toggleSidebar: 'Ctrl+B', settings: 'Ctrl+,', quickOpen: 'Ctrl+P', toggleTerminal: 'Ctrl+`', newTerminal: 'Ctrl+Shift+`', splitTerminal: 'Ctrl+Shift+5', closeEditor: 'Ctrl+W', searchAgain: 'Ctrl+Shift+R', toggleQueryDetails: 'Ctrl+Shift+J', focusNextSearchResult: 'F4',
+  shortcuts: { newChat: 'Ctrl+N', newChatInWorktree: 'Shift+Alt+N', toggleSidebar: 'Ctrl+B', settings: 'Ctrl+,', quickOpen: 'Ctrl+P', toggleTerminal: 'Ctrl+`', newTerminal: 'Ctrl+Shift+`', splitTerminal: 'Ctrl+Shift+5', closeEditor: 'Ctrl+W', moveTabLeft: 'Ctrl+Shift+PageUp', moveTabRight: 'Ctrl+Shift+PageDown', searchAgain: 'Ctrl+Shift+R', toggleQueryDetails: 'Ctrl+Shift+J', focusNextSearchResult: 'F4',
     editorMenu: { goToDefinition: 'F12', goToReferences: 'Shift+F12', renameSymbol: 'F2', changeAllOccurrences: 'Ctrl+F2', formatDocument: 'Shift+Alt+F', cut: 'Ctrl+X', copy: 'Ctrl+C', paste: 'Ctrl+V', commandPalette: 'Ctrl+Shift+P' } },
   notifications: { unseen: 0, doNotDisturb: false, popupsOff: false, attention: 0 },
   engineHalted: false,
@@ -81,6 +81,7 @@ export const STATE: ShellState = {
   projectGroups: { order: ['local'], collapsed: [] },
   search: SEARCH_SETTINGS,
   sidebar: { alwaysShowHeaderActions: false },
+  tagColors: {},
   shownFolders: {
     p1: { projectKey: 'p1', root: { projectKey: 'p1' }, rootKey: 'p1', fsPath: '/w/alpha', canShowWorktree: false },
     p2: { projectKey: 'p2', root: { projectKey: 'p2' }, rootKey: 'p2', fsPath: '/w/beta', canShowWorktree: false },
@@ -88,7 +89,7 @@ export const STATE: ShellState = {
 };
 
 export function chat(overrides: Partial<ShellChat> & { id: string }): ShellChat {
-  return { title: overrides.id, timestamp: Date.now(), status: 'idle', loaded: false, readOnly: false, actions: ['rename', 'tag', 'delete'], ...overrides };
+  return { title: overrides.id, timestamp: Date.now(), status: 'idle', loaded: false, readOnly: false, actions: ['star', 'rename', 'tag', 'delete'], ...overrides };
 }
 
 export const TERMINAL_STATE: TerminalState = {
@@ -273,6 +274,13 @@ export type FakeShellApi = DamoclesShellApi & {
   // answers the next requestOverlay call; unanswered requests resolve dismissed
   answerNext: (answer: OverlayAnswer) => void;
   overlayRequests: OverlayRequest[];
+  // the commit cards the shell asked for; as main does, a new one answers the open one replaced and closeCommitFlyout answers
+  // it cleared; closeFlyout answers the open one as the card itself would
+  commitFlyouts: CommitFlyoutRequest[];
+  closeFlyout: (closed: CommitFlyoutClosed) => void;
+  // main's relay of the card's Try again, and of Tab out of either end of the card
+  commitFlyoutRetry: (target: CommitFlyoutTarget) => void;
+  commitFlyoutLeft: (left: CommitFlyoutLeft) => void;
   // main's update state push
   pushUpdate: (snapshot: UpdateSnapshot) => void;
   // main's editor pane and Files pushes
@@ -361,6 +369,7 @@ export function fakeForgeShellApi(): FakeForgeShellApi {
     jobLogRead: vi.fn(async () => undefined),
     onJobLog: vi.fn(jobLogUpdate.listen),
     jobLogVisible: vi.fn(),
+    jobLogAction: vi.fn(async () => true),
     historyContext: vi.fn(async (repoId: string) => contexts.get(repoId) ?? null),
     authorAvatars: vi.fn(async (_repoId: string, authors: readonly HistoryAuthor[]): Promise<AuthorAvatars> =>
       Object.fromEntries(authors.flatMap((author) => {
@@ -388,6 +397,15 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
   const shownFolder = emitter<ShownFolder>();
   const answers: OverlayAnswer[] = [];
   const overlayRequests: OverlayRequest[] = [];
+  const commitFlyouts: CommitFlyoutRequest[] = [];
+  let flyoutOpen: ((closed: CommitFlyoutClosed) => void) | undefined;
+  const answerFlyout = (closed: CommitFlyoutClosed): void => {
+    const resolve = flyoutOpen;
+    flyoutOpen = undefined;
+    resolve?.(closed);
+  };
+  const flyoutRetry = emitter<CommitFlyoutTarget>();
+  const flyoutLeft = emitter<CommitFlyoutLeft>();
   const updateListeners = new Set<(s: UpdateSnapshot) => void>();
   const editorState = emitter<ShellEditorState>();
   const documentChanged = emitter<EditorDocumentChange>();
@@ -412,6 +430,8 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     projectKey,
     chats,
     tags: [...new Set(chats.flatMap((c) => (c.tag ? [c.tag] : [])))].sort(),
+    worktrees: [],
+    projectFolder: { counts: { needsYou: 0, running: 0 } },
   });
   return {
     getState: vi.fn(async () => STATE),
@@ -436,11 +456,26 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     worktreeFinish: vi.fn(async () => {}),
     renameChat: vi.fn(async () => ({ ok: true as const })),
     tagChat: vi.fn(async () => ({ ok: true as const })),
+    setTagColor: vi.fn(async () => {}),
+    setWorktreeOrder: vi.fn(async () => true),
+    setStarred: vi.fn(async () => {}),
+    moveStarred: vi.fn(async () => true),
     deleteChat: vi.fn(async () => ({ ok: true as const })),
     requestOverlay: vi.fn(async (request: OverlayRequest) => {
       overlayRequests.push(request);
       return answers.shift() ?? { kind: 'dismissed' as const };
     }),
+    commitFlyout: vi.fn((request: CommitFlyoutRequest) => {
+      answerFlyout({ reason: 'replaced' });
+      commitFlyouts.push(request);
+      return new Promise<CommitFlyoutClosed>((resolve) => (flyoutOpen = resolve));
+    }),
+    updateCommitFlyout: vi.fn(),
+    moveCommitFlyout: vi.fn(),
+    closeCommitFlyout: vi.fn(() => answerFlyout({ reason: 'cleared' })),
+    focusCommitFlyout: vi.fn(),
+    onCommitFlyoutRetry: vi.fn(flyoutRetry.listen),
+    onCommitFlyoutLeft: vi.fn(flyoutLeft.listen),
     openAppMenu: vi.fn(async () => {}),
     toggleTheme: vi.fn(async () => {}),
     restartEngine: vi.fn(async () => {}),
@@ -499,6 +534,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     onDocumentChanged: vi.fn(documentChanged.listen),
     openEditor: vi.fn(async () => ({ ok: true as const, tabId: 't1' })),
     editorTab: vi.fn(async () => {}),
+    moveEditorTab: vi.fn(async () => true),
     reportEdit: vi.fn(),
     saveDocument: vi.fn(async () => ({ ok: true as const })),
     saveDocumentAs: vi.fn(async () => ({ ok: true as const })),
@@ -613,6 +649,10 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     focusPart: (part) => { for (const l of focusListeners) l(part); },
     answerNext: (answer) => { answers.push(answer); },
     overlayRequests,
+    commitFlyouts,
+    closeFlyout: answerFlyout,
+    commitFlyoutRetry: flyoutRetry.emit,
+    commitFlyoutLeft: flyoutLeft.emit,
     pushUpdate: (snapshot) => { for (const l of updateListeners) l(snapshot); },
     pushEditorState: editorState.emit,
     documentChanged: documentChanged.emit,
@@ -704,6 +744,10 @@ export type FakeOverlayApi = DamoclesOverlayApi & {
   // what forgePipeline answers per repository (absent: null), and main's CI pushes while a pipeline request is open
   pipelines: Map<string, CiStatusView>;
   forgeCiChanged: (changed: CiChanged) => void;
+  // main's pushes while a commitFlyout request is open: its new content, its moved anchor, and the shell's Tab focusing the card
+  commitFlyoutUpdate: (update: CommitFlyoutRequest) => void;
+  commitFlyoutMove: (move: CommitFlyoutMove) => void;
+  commitFlyoutFocus: () => void;
   // main's state pushes while a forgePublish or forgeFork request is open
   forgePublishState: (state: PublishState) => void;
   forgeForkState: (state: ForkState) => void;
@@ -770,6 +814,9 @@ export function fakeOverlayApi(): FakeOverlayApi {
   const forgeRows = emitter<ChooseAccountRows>();
   const forge: FakeOverlayApi['forge'] = { defaults: new Map() };
   const forgeCiChanged = emitter<CiChanged>();
+  const commitFlyoutUpdate = emitter<CommitFlyoutRequest>();
+  const commitFlyoutMove = emitter<CommitFlyoutMove>();
+  const commitFlyoutFocus = emitter<void>();
   const pipelines = new Map<string, CiStatusView>();
   const forgePublishState = emitter<PublishState>();
   const forgeForkState = emitter<ForkState>();
@@ -935,11 +982,30 @@ export function fakeOverlayApi(): FakeOverlayApi {
     forgeJobAction: vi.fn(async () => opened(true)),
     forgeJobLogOpen: vi.fn(async () => opened(undefined)),
     forgeOpenOnServer: vi.fn(async () => opened<string | null>('gitlab.indigital.gr')),
+    forgeCopyLink: vi.fn(async () => opened<string | null>('gitlab.indigital.gr')),
+    forgePipelineToChat: vi.fn(async () => opened(true)),
     forgeCloneAccounts: vi.fn(async () => opened<CloneAccountsView>({ empty: 'noAccount' })),
     forgeCloneSearch: vi.fn(async (accountId: string, _query: string, requestId: number) => opened<CloneSearchAnswer>({ requestId, accountId, rows: [] })),
     forgeClonePaste: vi.fn(async () => opened<ClonePasteAnswer>({ row: null })),
     forgeCloneStart: vi.fn(async () => opened<CloneStartAnswer>({ kind: 'started' })),
     onForgeCiChanged: vi.fn(forgeCiChanged.listen),
+    placeCommitFlyout: vi.fn(async () => opened(undefined)),
+    leaveCommitFlyout: vi.fn(async () => opened(undefined)),
+    commitFlyoutOpenChanges: vi.fn(async () => opened(undefined)),
+    commitFlyoutAddToChat: vi.fn(async () => opened(undefined)),
+    commitFlyoutCopyMessage: vi.fn(async () => opened(undefined)),
+    commitFlyoutCopyHash: vi.fn(async () => opened(undefined)),
+    commitFlyoutOpenFile: vi.fn(async () => opened(undefined)),
+    commitFlyoutOpenReference: vi.fn(async () => opened(undefined)),
+    commitFlyoutOpenPipeline: vi.fn(async () => opened<string | null>('gitlab.indigital.gr')),
+    commitFlyoutOpenMerged: vi.fn(async () => opened(undefined)),
+    commitFlyoutRetryStatus: vi.fn(async () => opened(undefined)),
+    onCommitFlyoutUpdate: vi.fn(commitFlyoutUpdate.listen),
+    onCommitFlyoutMove: vi.fn(commitFlyoutMove.listen),
+    onCommitFlyoutFocus: vi.fn(commitFlyoutFocus.listen),
+    commitFlyoutUpdate: commitFlyoutUpdate.emit,
+    commitFlyoutMove: commitFlyoutMove.emit,
+    commitFlyoutFocus: () => commitFlyoutFocus.emit(undefined),
     // a test sets each answer with mockResolvedValue; absent, the artifact has no history
     artifactHistory: vi.fn(async () => opened<ArtifactHistoryView | undefined>(undefined)),
     artifactRestore: vi.fn(async () => opened<ArtifactRestoreResult>('missing')),

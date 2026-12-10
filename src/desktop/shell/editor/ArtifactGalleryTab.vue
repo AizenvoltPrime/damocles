@@ -238,7 +238,7 @@ function pin(element: Element): void {
 
 const SELECT = 'relative flex h-7.5 min-w-0 flex-[0_1_auto] items-center rounded-8 border border-(--d-border2) bg-(--d-input) transition-[border-color,box-shadow] duration-150 focus-within:border-(--d-accent-fill) focus-within:shadow-[0_0_0_3px_var(--d-accent-soft)] @max-[30rem]/gallery:flex-1';
 const SELECT_LABEL = 'cursor-pointer ps-2.5 text-11 whitespace-nowrap text-(--d-faint-text)';
-const SELECT_CONTROL = 'h-full min-w-0 flex-1 cursor-pointer appearance-none truncate border-0 bg-transparent ps-1.5 pe-7 text-12 text-(--d-text) outline-none [&>option]:bg-(--d-card) [&>option]:text-(--d-text)';
+const SELECT_CONTROL = 'h-full min-w-0 flex-1 cursor-pointer appearance-none truncate border-0 bg-transparent ps-1.5 pe-7 text-12 text-(--d-text) focus-visible:outline-hidden [&>option]:bg-(--d-card) [&>option]:text-(--d-text)';
 const STATE = 'flex flex-col items-center gap-2.5 px-4 py-14 text-center';
 const STATE_TITLE = 'm-0 text-13.5 font-semibold wrap-anywhere';
 const STATE_TEXT = 'm-0 max-w-96 text-12.5/relaxed text-pretty text-(--d-muted)';
@@ -317,7 +317,7 @@ const STATE_BUTTON = 'd-press h-8 rounded-9 border-(--d-border2) bg-transparent 
                 :placeholder="t('editor.artifactGallery.searchPlaceholder')"
                 autocomplete="off"
                 spellcheck="false"
-                class="h-full min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) outline-none placeholder:text-(--d-faint) [&::-webkit-search-cancel-button]:appearance-none"
+                class="h-full min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint) [&::-webkit-search-cancel-button]:appearance-none"
               >
               <Button
                 v-if="query !== ''"

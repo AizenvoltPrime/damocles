@@ -3,6 +3,7 @@
 // When the overlay cannot show one, the question goes to the message asker, which falls back to the OS box.
 import type { WebContents } from 'electron';
 import type { OverlayAnswer, OverlayRequest, WorktreeDialog, WorktreeDialogAnswer, WorktreeFile } from '../../preload/overlay-channels';
+import type { WorktreeMerged } from '../../preload/shell-channels';
 import type { AskMessage, MessageQuestion } from '../message-dialog';
 import { boundWorktreeDialog } from '../overlay';
 import { visibleText } from '../../../shared/visible-text';
@@ -28,7 +29,7 @@ export interface WorktreeDialogDeps {
 export function cancelAnswer(dialog: WorktreeDialog): WorktreeDialogAnswer {
   switch (dialog.dialog) {
     case 'setupReview': return { dialog: 'setupReview', choice: 'skip' };
-    case 'delete': return { dialog: 'delete', choice: 'cancel', deleteBranch: dialog.deleteBranchDefault };
+    case 'delete': return { dialog: 'delete', choice: 'cancel', deleteBranch: dialog.deleteBranchDefault, deleteChats: false, deleteArtifacts: false };
     case 'mergeMessage': return { dialog: 'mergeMessage', choice: 'cancel', message: '' };
     case 'rewritten': return { dialog: 'rewritten', choice: 'cancel' };
     case 'refusal': return { dialog: 'refusal', choice: 'ok' };
@@ -44,6 +45,15 @@ const list = (lines: readonly string[]): string => lines.join('\n');
 // A file as the message box lists it: its status letter, then its path.
 const fileLine = (file: WorktreeFile): string => `${file.letter} ${file.path}`;
 
+/** How the Delete worktree question says the branch landed; WorktreeDialog.vue's worktree.dialog.merged* say the same. */
+function mergedLine(merged: WorktreeMerged, t: WorktreeDialogDeps['t']): string {
+  const into = visibleText(merged.into);
+  if (merged.change) return merged.change.kind === 'pullRequest' ? t('Merged into {0} through #{1}', into, merged.change.number) : t('Merged into {0} through !{1}', into, merged.change.number);
+  if (merged.via === 'squash') return t('Merged into {0} (squash)', into);
+  if (merged.via === 'rebase') return t('Merged into {0} (rebase)', into);
+  return t('Merged into {0}', into);
+}
+
 function asMessage(dialog: WorktreeDialog, t: WorktreeDialogDeps['t']): { readonly question: MessageQuestion; readonly answers: readonly WorktreeDialogAnswer[] } | null {
   switch (dialog.dialog) {
     case 'setupReview':
@@ -56,11 +66,16 @@ function asMessage(dialog: WorktreeDialog, t: WorktreeDialogDeps['t']): { readon
         question: {
           severity: 'danger',
           message: t('Delete worktree'),
-          detail: list([dialog.path, ...[...dialog.uncommitted, ...dialog.submoduleChanges].map(fileLine), ...dialog.unmergedCommits.map((commit) => `${commit.hash.slice(0, 7)} ${commit.subject}`)].map(visibleText)),
+          detail: list([
+            ...[dialog.path, ...[...dialog.uncommitted, ...dialog.submoduleChanges].map(fileLine)].map(visibleText),
+            ...(dialog.merged ? [mergedLine(dialog.merged, t)] : []),
+            ...dialog.unmergedCommits.map((commit) => visibleText(`${commit.hash.slice(0, 7)} ${commit.subject}`)),
+          ]),
           actions: [t('Delete worktree')],
           cancelLabel: t('Cancel'),
         },
-        answers: [{ dialog: 'delete', choice: 'delete', deleteBranch: dialog.deleteBranchDefault }],
+        // the message box offers no choice about the chats, so they stay as read-only history
+        answers: [{ dialog: 'delete', choice: 'delete', deleteBranch: dialog.deleteBranchDefault, deleteChats: false, deleteArtifacts: false }],
       };
     case 'mergeMessage':
       return null;

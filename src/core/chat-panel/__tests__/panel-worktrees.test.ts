@@ -197,6 +197,13 @@ describe.skipIf(!HAS_GIT)('panel worktrees: opt-in and first send', { timeout: 1
     expect(h.registry.records()).toEqual([]);
   });
 
+  // git finds the repository from the folder, as it finds a parent repository D9 has not opened
+  it('refuses an opt-in in a project whose repository source control has not opened', async () => {
+    const h = harness('opt-in-unopened', { repository: false });
+    await expect(h.worktrees.setOptIn('p1', { startRef: 'refs/heads/main', bringChanges: false })).rejects.toMatchObject({ text: { message: "This folder isn't in a git repository" } });
+    expect(h.worktrees.viewOf('p1')).toBeUndefined();
+  });
+
   it('holds the first prompt through creation and an approved setup, sends it on exit 0, and asks again only when the commands change', async () => {
     const h = harness('first-send');
     write(path.join(h.project, '.damocles', 'worktree.json'), JSON.stringify({ setup: ['echo one'] }));
@@ -674,6 +681,14 @@ describe.skipIf(!HAS_GIT)('panel worktrees: hand-off', { timeout: 120_000 }, () 
     h.session.worktree.busy = () => true;
     await h.worktrees.chatMove('p1', 'worktree');
     expect(h.host.confirmHandOff).not.toHaveBeenCalled();
+  });
+
+  it('creates no worktree for a hand-off in a project whose repository source control has not opened', async () => {
+    const h = harness('handoff-unopened', { repository: false });
+    h.instance.session = fakeSession(true, 'handoff-unopened-session') as never;
+    await h.worktrees.chatMove('p1', 'worktree');
+    expect(h.host.confirmHandOff).not.toHaveBeenCalled();
+    expect(h.registry.records()).toEqual([]);
   });
 
   it('hands a chat on a detached HEAD off to a worktree started from HEAD\'s commit', async () => {

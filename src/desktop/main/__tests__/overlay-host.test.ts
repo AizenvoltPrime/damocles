@@ -4,7 +4,7 @@ const H = vi.hoisted(() => ({ webPreferences: [] as unknown[] }));
 
 vi.mock('electron', async () => (await import('./fake-overlay-electron')).fakeOverlayElectron(H.webPreferences));
 
-import { MAX_MESSAGE_ACTIONS, OVERLAY_ACK_TIMEOUT_MS, OVERLAY_CHANNELS, OVERLAY_REQUEST_PUSHES, type OverlayAnswer, type OverlayRasterRequest, type OverlayRequest, type RasterArt } from '../../preload/overlay-channels';
+import { MAX_MESSAGE_ACTIONS, OVERLAY_ACK_TIMEOUT_MS, OVERLAY_CHANNELS, OVERLAY_REQUEST_PUSHES, type CommitFlyoutRequest, type OverlayAnswer, type OverlayRasterRequest, type OverlayRequest, type RasterArt } from '../../preload/overlay-channels';
 import { createQuickPickManyAsker, OverlayHost, overlayHtml, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, RASTER_TIMEOUT_MS, type QuickPickAskerDeps } from '../overlay';
 import { OVERLAY_PAGE_URL, resolveAppRequest } from '../protocol';
 import { fakeOverlayWindow, type FakeOverlayView } from './fake-overlay-electron';
@@ -733,6 +733,28 @@ describe('overlay focus', () => {
     expect(focusedOutside).toBe(1);
   });
 
+  // Add to Chat from the job list focuses the composer while the popup is open; its close must not take that focus back
+  it('leaves focus where another view of the window took it while the popup was open', async () => {
+    loaded();
+    const { WebContentsView } = await import('electron');
+    const chat = new WebContentsView({ webPreferences: {} }) as unknown as FakeView;
+    window.contentView.addChildView(chat);
+    const answer = host.request(MENU, returnFocus as never);
+    chat.webContents.hasFocus = true;
+    view().webContents.hasFocus = false;
+    emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'dismissed' });
+    await answer;
+    expect(host.mode).toBe('hidden');
+    expect(returnFocus.focus).not.toHaveBeenCalled();
+    expect(focusedOutside).toBe(0);
+    // a later popup that nothing else took focus from returns it as before
+    const next = host.request(MENU, returnFocus as never);
+    chat.webContents.hasFocus = false;
+    emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'dismissed' });
+    await next;
+    expect(returnFocus.focus).toHaveBeenCalledTimes(1);
+  });
+
   it('never returns focus to the overlay itself when a popup opened from it closes', async () => {
     loaded();
     const answer = host.request(MENU, view().webContents as never);
@@ -991,6 +1013,10 @@ describe('overlay request validation', () => {
     ['a warning without its running flag', { kind: 'confirm', title: 'T', message: 'm', warning: { text: 'w' }, confirmLabel: 'OK', cancelLabel: 'No', danger: true }],
     ['too many tags', { kind: 'tagPicker', anchor: MENU.anchor, tags: Array.from({ length: 501 }, (_, i) => `t${i}`), placeholder: '' }],
     ['a long tag', { kind: 'tagPicker', anchor: MENU.anchor, tags: ['x'.repeat(51)], placeholder: '' }],
+    ['a color of a tag it does not name', { kind: 'tagPicker', anchor: MENU.anchor, tags: ['bug'], placeholder: '', colors: { docs: 'info' } }],
+    ['a tag color outside the palette', { kind: 'tagPicker', anchor: MENU.anchor, tags: ['bug'], placeholder: '', colors: { bug: 'teal' } }],
+    ['tag colors that are no record', { kind: 'tagPicker', anchor: MENU.anchor, tags: ['bug'], placeholder: '', colors: ['info'] }],
+    ['a full-colors flag that is not true', { kind: 'tagPicker', anchor: MENU.anchor, tags: ['bug'], placeholder: '', colorsFull: false }],
   ])('rejects %s', (_name, raw) => {
     expect(parseOverlayRequest(raw)).toBeUndefined();
   });
@@ -1006,6 +1032,18 @@ describe('overlay request validation', () => {
     expect(parseOverlayAnswer({ kind: 'tagPicker', tag: null }, picker)).toEqual({ kind: 'tagPicker', tag: null });
     expect(parseOverlayAnswer({ kind: 'tagPicker', tag: '   ' }, picker)).toBeUndefined();
     expect(parseOverlayAnswer({ kind: 'tagPicker', tag: 'x'.repeat(51) }, picker)).toBeUndefined();
+  });
+
+  it('carries the tag colors a picker names, and a picked color only with a tag', () => {
+    const picker = parseOverlayRequest({ kind: 'tagPicker', anchor: MENU.anchor, current: 'ui', tags: ['bug'], placeholder: '', colors: { bug: 'design', ui: '#00809a99' } })!;
+    expect(picker).toMatchObject({ colors: { bug: 'design', ui: '#00809a99' } });
+    expect(parseOverlayRequest({ kind: 'tagPicker', anchor: MENU.anchor, tags: ['bug'], placeholder: '', colorsFull: true })).toMatchObject({ colorsFull: true });
+    expect(parseOverlayAnswer({ kind: 'tagPicker', tag: ' bug ', color: 'muted' }, picker)).toEqual({ kind: 'tagPicker', tag: 'bug', color: 'muted' });
+    expect(parseOverlayAnswer({ kind: 'tagPicker', tag: 'new', color: '#00809a99' }, picker)).toEqual({ kind: 'tagPicker', tag: 'new', color: '#00809a99' });
+    for (const color of ['teal', '#00809A99', '#00809a', '#00809a00', 'faint', null]) {
+      expect(parseOverlayAnswer({ kind: 'tagPicker', tag: 'bug', color }, picker)).toBeUndefined();
+    }
+    expect(parseOverlayAnswer({ kind: 'tagPicker', tag: null, color: 'info' }, picker)).toBeUndefined();
   });
 
   it('asks a multi-select quick pick only with a max of 1 to its selectable items, and takes 1..max distinct offered ids in item order', () => {
@@ -1072,7 +1110,10 @@ describe('overlay request validation', () => {
     expect(parseOverlayAnswer({ kind: 'refPicker', choice: 'auto' }, picker)).toEqual({ kind: 'refPicker', choice: 'auto' });
     expect(parseOverlayAnswer({ kind: 'refPicker', choice: 'all' }, picker)).toEqual({ kind: 'refPicker', choice: 'all' });
     expect(parseOverlayAnswer({ kind: 'refPicker', choice: ['refs/tags/v1', 'refs/heads/main'] }, picker)).toEqual({ kind: 'refPicker', choice: ['refs/tags/v1', 'refs/heads/main'] });
-    for (const choice of [[], ['refs/heads/other'], ['refs/heads/main', 'refs/heads/main'], 'none', [1]]) expect(parseOverlayAnswer({ kind: 'refPicker', choice }, picker)).toBeUndefined();
+    // a structured clone keeps an array's holes
+    const holed = Object.assign(new Array<unknown>(2), ['refs/heads/main']);
+    for (const choice of [[], ['refs/heads/other'], ['refs/heads/main', 'refs/heads/main'], 'none', [1], holed]) expect(parseOverlayAnswer({ kind: 'refPicker', choice }, picker)).toBeUndefined();
+    expect(parseOverlayRequest({ ...request, selected: holed })).toBeUndefined();
     expect(parseOverlayAnswer({ kind: 'refPicker', choice: 'auto', extra: true }, picker)).toBeUndefined();
     const many = Array.from({ length: 51 }, (_, i) => ({ id: `refs/heads/b${i}`, name: `b${i}` }));
     const wide = parseOverlayRequest({ kind: 'refPicker', anchor: MENU.anchor, refs: many, selected: 'auto', failed: false, omitted: 0 })!;
@@ -1740,5 +1781,290 @@ describe('pushes addressed to an open request', () => {
     host.send(OVERLAY_CHANNELS.prefsChanged, { values: {} });
     emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'settings', closed: true });
     expect(sentOn(OVERLAY_CHANNELS.prefsChanged)).toEqual([]);
+  });
+});
+
+describe('the commit card (panel mode)', () => {
+  const HASH = 'a'.repeat(40);
+  const OTHER = 'b'.repeat(40);
+  // shell CSS px: the 1200 x 800 content area at the shell's 1.25 zoom
+  const ANCHOR = { sidebar: { x: 0, y: 40, width: 300, height: 600 }, row: { x: 0, y: 200, width: 300, height: 26 }, dock: { x: 0, y: 400, width: 300, height: 240 }, top: 40, viewport: { width: 960, height: 640 } };
+  const content = (hash: string): CommitFlyoutRequest => ({
+    repoId: 'repo-1',
+    hash,
+    anchor: ANCHOR,
+    view: {
+      commit: { hash, parents: [], author: 'Ada', email: 'ada@example.com', authorDate: 1_700_000_000_000, subject: 'Fix login', refs: [] },
+      details: { state: 'loading' },
+      status: null,
+      merged: null,
+    },
+  });
+  const card = (hash: string): OverlayRequest => ({ kind: 'commitFlyout', ...content(hash) });
+  const update = content(HASH);
+  const sentOn = (channel: string): unknown[] => view().webContents.send.mock.calls.filter(([sent]) => sent === channel).map(([, payload]) => payload);
+  const shell = { focus: vi.fn(), isDestroyed: () => false };
+
+  beforeEach(() => {
+    shell.focus.mockClear();
+  });
+
+  // The shell keeps focus on its history row, so arrow keys go on moving through the history.
+  it('opens without taking focus or drawing attention, stays hidden until the page places the card, then covers only its rect at the shell zoom', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    expect(host.mode).toBe('panel');
+    expect(view().visible).toBe(false);
+    expect(view().webContents.focus).not.toHaveBeenCalled();
+    expect(activations).toBe(0);
+    expect(sentKinds()).toEqual(['commitFlyout']);
+    onScreen();
+    const other = {};
+    window.contentView.addChildView(other);
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    expect(view().bounds).toEqual({ x: 385, y: 235, width: 500, height: 375 });
+    expect(view().visible).toBe(true);
+    expect(window.children.at(-1)).toBe(other);
+    // a resize keeps the card's rect, cut to the window, until the page places it again
+    window.contentBounds = { x: 0, y: 0, width: 800, height: 500 };
+    window.emit('resize');
+    expect(view().bounds).toEqual({ x: 385, y: 235, width: 415, height: 265 });
+    window.contentBounds = { x: 0, y: 0, width: 300, height: 200 };
+    window.emit('resize');
+    expect(view().visible).toBe(false);
+    expect(view().webContents.focus).not.toHaveBeenCalled();
+  });
+
+  it('restacks above every view as it opens', () => {
+    loaded();
+    const other = {};
+    window.contentView.addChildView(other);
+    void host.request(card(HASH), shell as never);
+    expect(window.children.at(-1)).toBe(host.view);
+  });
+
+  it('takes focus only when the shell asks, once it is on screen, gives it back on leave, and returns it to the shell on Escape', async () => {
+    loaded();
+    const closed = host.request(card(HASH), shell as never);
+    onScreen();
+    // a Tab right after Enter, before the page placed the card, focuses it as it shows
+    host.focusCommitFlyout();
+    expect(view().webContents.focus).not.toHaveBeenCalled();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    expect(view().webContents.focus).toHaveBeenCalledTimes(1);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutFocus)).toEqual([{}]);
+    host.placeCommitFlyout({ x: 308, y: 180, width: 400, height: 300 });
+    expect(view().webContents.focus).toHaveBeenCalledTimes(1);
+    expect(host.leaveCommitFlyout()).toBe(true);
+    expect(shell.focus).toHaveBeenCalledTimes(1);
+    expect(host.isOpen('commitFlyout')).toBe(true);
+    host.focusCommitFlyout();
+    expect(view().webContents.focus).toHaveBeenCalledTimes(2);
+    view().webContents.hasFocus = true;
+    emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'commitFlyout', reason: 'escape' });
+    await expect(closed).resolves.toEqual({ kind: 'commitFlyout', reason: 'escape' });
+    expect(host.mode).toBe('hidden');
+    expect(view().visible).toBe(false);
+    expect(shell.focus).toHaveBeenCalledTimes(2);
+    expect(focusedOutside).toBe(0);
+    // the panel started no wait for activation, so it ends none
+    expect(closings).toBe(0);
+  });
+
+  it('leaves focus where it is when it closes while the overlay does not hold it, and tells the page', async () => {
+    loaded();
+    const closed = host.request(card(HASH), shell as never);
+    const id = onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    view().webContents.hasFocus = false;
+    host.closeCommitFlyout('focusLost');
+    await expect(closed).resolves.toEqual({ kind: 'commitFlyout', reason: 'focusLost' });
+    expect(cancelled()).toEqual([id]);
+    expect(host.mode).toBe('hidden');
+    expect(shell.focus).not.toHaveBeenCalled();
+    expect(focusedOutside).toBe(0);
+    // nothing open: the shell's close changes nothing
+    host.closeCommitFlyout('cleared');
+    expect(cancelled()).toEqual([id]);
+  });
+
+  it('closes first for any other request, which opens as it does today with its own focus target', async () => {
+    loaded();
+    const closed = host.request(card(HASH), shell as never);
+    const id = onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    const menuReturn = { focus: vi.fn(), isDestroyed: () => false };
+    const menu = host.request(MENU, menuReturn as never);
+    await expect(closed).resolves.toEqual({ kind: 'commitFlyout', reason: 'superseded' });
+    expect(cancelled()).toEqual([id]);
+    expect(host.mode).toBe('full');
+    expect(view().bounds).toEqual({ x: 0, y: 0, width: 1200, height: 800 });
+    expect(view().webContents.focus).toHaveBeenCalledTimes(1);
+    emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'dismissed' });
+    await menu;
+    expect(menuReturn.focus).toHaveBeenCalledTimes(1);
+    expect(shell.focus).not.toHaveBeenCalled();
+    expect(closings).toBe(1);
+  });
+
+  // A popup asked by a key while the card holds focus names the overlay as the page that asked.
+  it('returns focus to the shell, not the chat, when a popup asked from the focused card closes', async () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    host.focusCommitFlyout();
+    const quickOpen = host.request({ kind: 'quickOpen', mode: 'files' }, view().webContents as never);
+    emit(OVERLAY_CHANNELS.answer, own(), lastRequestId(), { kind: 'dismissed' });
+    await quickOpen;
+    expect(shell.focus).toHaveBeenCalledTimes(1);
+    expect(focusedOutside).toBe(0);
+  });
+
+  it('drops a focus the shell asked for when the card closes before it shows, and leaves nothing unfocused', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    onScreen();
+    host.focusCommitFlyout();
+    host.closeCommitFlyout('cleared');
+    void host.request(card(OTHER), shell as never);
+    onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    expect(view().webContents.focus).not.toHaveBeenCalled();
+    expect(host.leaveCommitFlyout()).toBe(false);
+    expect(shell.focus).not.toHaveBeenCalled();
+    host.closeCommitFlyout('cleared');
+    host.focusCommitFlyout();
+    expect(lines).toContain('[overlay] not focusing a commit card that is not open');
+  });
+
+  it('closes for one of main\'s questions too, so the question\'s scrim never sits over it', async () => {
+    loaded();
+    const closed = host.request(card(HASH), shell as never);
+    onScreen();
+    void host.request({ kind: 'message', severity: 'warning', message: 'Delete the branch?', actions: ['Delete'], cancelLabel: 'Cancel' }, undefined);
+    await expect(closed).resolves.toEqual({ kind: 'commitFlyout', reason: 'superseded' });
+    expect(host.isOpen('message')).toBe(true);
+    expect(host.mode).toBe('full');
+  });
+
+  it('closes a menu that is open as it opens, and the menu\'s focus goes back where it came from', async () => {
+    loaded();
+    const menuReturn = { focus: vi.fn(), isDestroyed: () => false };
+    const menu = host.request(MENU, menuReturn as never);
+    onScreen();
+    void host.request(card(HASH), shell as never);
+    await expect(menu).resolves.toEqual({ kind: 'dismissed' });
+    expect(menuReturn.focus).toHaveBeenCalledTimes(1);
+    expect(host.mode).toBe('panel');
+    expect(view().visible).toBe(false);
+  });
+
+  it('puts another commit\'s card in place of the open one, which neither hides nor moves the view', async () => {
+    loaded();
+    const first = host.request(card(HASH), shell as never);
+    const id = onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    view().setVisible.mockClear();
+    const second = host.request(card(OTHER), shell as never);
+    await expect(first).resolves.toEqual({ kind: 'commitFlyout', reason: 'replaced' });
+    expect(sentKinds()).toEqual(['commitFlyout']);
+    expect(cancelled()).toEqual([]);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutUpdate)).toEqual([content(OTHER)]);
+    expect(view().setVisible.mock.calls.some(([visible]) => visible === false)).toBe(false);
+    expect(view().bounds).toEqual({ x: 385, y: 235, width: 500, height: 375 });
+    expect(host.openCommitFlyout()?.hash).toBe(OTHER);
+    expect(view().webContents.focus).not.toHaveBeenCalled();
+    emit(OVERLAY_CHANNELS.answer, own(), id, { kind: 'commitFlyout', reason: 'close' });
+    await expect(second).resolves.toEqual({ kind: 'commitFlyout', reason: 'close' });
+  });
+
+  it('takes the shell\'s update only for the open card\'s repository and commit', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    onScreen();
+    host.updateCommitFlyout({ ...update, hash: OTHER });
+    host.updateCommitFlyout({ ...update, repoId: 'repo-2' });
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutUpdate)).toEqual([]);
+    expect(lines.filter((line) => line === '[overlay] dropped an update of a commit card that is not open')).toHaveLength(2);
+    const ready = { ...update, view: { ...update.view, merged: { kind: 'mergeRequest' as const, number: 4, serverName: 'GitLab' } } };
+    host.updateCommitFlyout(ready);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutUpdate)).toEqual([ready]);
+    expect(host.openCommitFlyout()?.view.merged).toEqual(ready.view.merged);
+  });
+
+  // the page draws the card at the view's origin, so a view narrower than the card's device px would cut its last column
+  it('sizes the view up from the card\'s CSS px at a fractional device scale, so its last column and row show', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    onScreen();
+    host.placeCommitFlyout({ x: 310, y: 190, width: 401, height: 301 });
+    expect(view().bounds).toEqual({ x: 388, y: 238, width: 502, height: 377 });
+  });
+
+  it('pushes a moved anchor of the open card alone, without its view, and drops one of another card', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    onScreen();
+    const anchor = { ...ANCHOR, row: { ...ANCHOR.row, y: 240 } };
+    host.moveCommitFlyout({ repoId: 'repo-1', hash: OTHER, anchor });
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutMove)).toEqual([]);
+    host.moveCommitFlyout({ repoId: 'repo-1', hash: HASH, anchor });
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutMove)).toEqual([{ repoId: 'repo-1', hash: HASH, anchor }]);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutUpdate)).toEqual([]);
+    expect(host.openCommitFlyout()?.anchor).toEqual(anchor);
+  });
+
+  it('takes an update and a move of a waiting card of the same repository and commit into the request it sends', () => {
+    host.load();
+    void host.request(card(HASH), shell as never);
+    const ready = { ...update, view: { ...update.view, details: { state: 'failed' as const } } };
+    host.updateCommitFlyout(ready);
+    const anchor = { ...ANCHOR, row: { ...ANCHOR.row, y: 240 } };
+    host.moveCommitFlyout({ repoId: 'repo-1', hash: HASH, anchor });
+    host.updateCommitFlyout({ ...update, hash: OTHER });
+    view().webContents.emit('did-finish-load');
+    expect(sentOn(OVERLAY_CHANNELS.request)).toEqual([{ requestId: lastRequestId(), request: { kind: 'commitFlyout', ...ready, anchor } }]);
+  });
+
+  it('carries a focus held for the card it replaces over to the card that takes its place', () => {
+    loaded();
+    void host.request(card(HASH), shell as never);
+    const id = lastRequestId();
+    emit(OVERLAY_CHANNELS.ack, own(), id);
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    host.focusCommitFlyout();
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutFocus)).toEqual([]);
+    void host.request(card(OTHER), shell as never);
+    emit(OVERLAY_CHANNELS.shown, own(), id);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutFocus)).toEqual([{}]);
+    expect(sentOn(OVERLAY_CHANNELS.commitFlyoutUpdate)).toEqual([content(OTHER)]);
+  });
+
+  // the shell moves its own focus on from there, in the dock's order on screen
+  it('gives focus back to the shell after Tab past the card\'s last control, sending it no key, the card left open', () => {
+    const page = { focus: vi.fn(), isDestroyed: () => false, sendInputEvent: vi.fn() };
+    loaded();
+    void host.request(card(HASH), page as never);
+    onScreen();
+    host.placeCommitFlyout({ x: 308, y: 188, width: 400, height: 300 });
+    host.focusCommitFlyout();
+    expect(host.leaveCommitFlyout()).toBe(true);
+    expect(page.focus).toHaveBeenCalledTimes(1);
+    expect(page.sendInputEvent).not.toHaveBeenCalled();
+    expect(host.isOpen('commitFlyout')).toBe(true);
+  });
+
+  it('closes a card that waits for the page to load, and rejects with every open request when the page goes', async () => {
+    host.load();
+    const waiting = host.request(card(HASH), shell as never);
+    host.closeCommitFlyout('cleared');
+    await expect(waiting).resolves.toEqual({ kind: 'commitFlyout', reason: 'cleared' });
+    view().webContents.emit('did-finish-load');
+    expect(sentKinds()).toEqual([]);
+    const open = host.request(card(HASH), shell as never);
+    view().webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    await expect(open).rejects.toThrow('The overlay page stopped');
+    expect(host.mode).toBe('hidden');
   });
 });

@@ -6,7 +6,7 @@ import { pickerPlacement, typeAheadMatch } from '../overlay/components/new-chat-
 import { branchLabels, placeChipFolds, placeOf, tabPlaces } from '../editor/editor-place';
 import TabPlaceChip from '../editor/TabPlaceChip.vue';
 import { toOverlayMenu, worktreeRowMenu } from '../scm/scm-menus';
-import SidebarSection from '../components/SidebarSection.vue';
+import ToolPane from '../components/ToolPane.vue';
 import Breadcrumbs from '../editor/Breadcrumbs.vue';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver } from './fakes';
@@ -155,10 +155,10 @@ describe('the Repositories worktree row', () => {
   });
 });
 
-describe('a section header chip', () => {
+describe('a tool pane header chip', () => {
   it('rises over the title actions while pointed at or focused', async () => {
-    const wrapper = mount(SidebarSection, {
-      props: { section: 'files', collapsed: false },
+    const wrapper = mount(ToolPane, {
+      props: { tool: 'files', collapsed: false },
       slots: { chip: '<button data-testid="chip">fix-login</button>', actions: '<button>New file</button>' },
       global: { plugins: [shellI18n] },
       attachTo: document.body,

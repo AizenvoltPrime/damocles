@@ -57,7 +57,7 @@ const follow = useStickToBottom(
     aria-modal="true"
     :aria-labelledby="titleId"
     tabindex="-1"
-    class="@container/overlay absolute inset-0 flex items-center justify-center p-2 outline-none @min-[45rem]/app:p-5.5"
+    class="@container/overlay absolute inset-0 flex items-center justify-center p-2 focus-visible:outline-hidden @min-[45rem]/app:p-5.5"
     :style="{ zIndex }"
   >
     <div
@@ -153,7 +153,7 @@ const follow = useStickToBottom(
         ref="body"
         :tabindex="followKey === undefined ? undefined : -1"
         class="relative min-h-0 overflow-x-hidden overflow-y-auto"
-        :class="[fill ? 'flex-1' : 'flex-[0_1_auto]', followKey !== undefined && 'outline-none']"
+        :class="[fill ? 'flex-1' : 'flex-[0_1_auto]', followKey !== undefined && 'focus-visible:outline-hidden']"
         style="scrollbar-gutter: stable"
       >
         <slot />

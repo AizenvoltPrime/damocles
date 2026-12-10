@@ -9,6 +9,7 @@ import { connectDialog } from './support/connect-ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { addHost, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { hideSidebar } from './support/banners';
 
 const APP = '/srv/app';
 
@@ -107,7 +108,12 @@ test('a launch with the host unreachable connects only hosts with restored views
     // read-only: a card names the outage in place of the composer
     await expect(transcript.getByTestId('composer-offline')).toContainText('prod-1 is offline');
     await expect(chatInput(transcript)).toHaveCount(0);
-    // the outage banner sits under the chat header, which keeps the pane's top; the shell draws none over the chat page
+    // with the sidebar shown its notices card alone names the host
+    await expect(relaunched.getByTestId('sidebar-notices').getByTestId('connection-banner')).toBeVisible();
+    await expect(transcript.getByTestId('chat-connection-banner')).toHaveCount(0);
+    await expect(relaunched.getByTestId('connection-banner-edge')).toHaveCount(0);
+    // hidden, the outage banner sits under the chat header, which keeps the pane's top; the shell draws none over the chat page
+    await hideSidebar(app);
     const banner = transcript.getByTestId('chat-connection-banner');
     // a host with restored views is retried by the reconnect loop, which the banner counts down to
     await expect(banner).toHaveAttribute('data-state', 'reconnecting');

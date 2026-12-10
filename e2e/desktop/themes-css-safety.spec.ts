@@ -484,9 +484,11 @@ for (const { name, look, settings } of STYLED) {
     const { app } = await launch();
     const tab = await openProjectChat(app, home.project);
     const statusBox = tab.getByTestId('composer-status-box');
-    const before = { chrome: await chatChrome(tab), status: (await statusBox.boundingBox())!.height, place: await placeLook(tab) };
     const working = await runRowFit(openai, tab);
     const waiting = await runRowFit(openai, tab, 'waiting');
+    // the header's Star shows once the chat has a message and narrows the place line's column, so measure after it
+    await expect(tab.getByTestId('chat-header-star')).toBeVisible(CHECKED);
+    const before = { chrome: await chatChrome(tab), status: (await statusBox.boundingBox())!.height, place: await placeLook(tab) };
     // without a theme the run status row's box holds the row whole at this density and text size too
     expect(working.outside).toBeLessThanOrEqual(0.5);
     expect(waiting.outside).toBeLessThanOrEqual(0.5);
@@ -526,11 +528,11 @@ test('a theme that strikes through the sidebar leaves the Untrusted badge unstru
   const { app } = await launch();
   await addProject(app, home.project, false);
   const shell = await shellPage(app);
-  const badge = shell.getByTestId('untrusted-badge');
+  const badge = shell.getByTestId('project-header').getByTestId('untrusted-badge');
   await expect(badge).toBeVisible();
-  const name = badge.locator('xpath=ancestor::*[@role="option"][1]').getByText(path.basename(home.project), { exact: true });
-  await expect(name).toBeVisible();
-  // the theme's rule paints in the sidebar: the project's name takes the decoration and the cursor
+  const name = shell.getByTestId('sidebar-projects').locator('[data-avatar="letter"]').first();
+  await expect(name).toHaveText(path.basename(home.project).charAt(0).toUpperCase());
+  // the theme's rule paints in the sidebar: the rail's avatar letter takes the decoration and the cursor
   await expect.poll(() => name.evaluate((element) => getComputedStyle(element).textDecorationLine)).toBe('line-through');
   expect(await name.evaluate((element) => getComputedStyle(element).cursor)).toBe('wait');
 
@@ -547,11 +549,11 @@ test('a theme that strikes through the sidebar leaves the Untrusted badge unstru
       return count;
     }, [SHELL_URL, rect] as const);
   };
-  // a row added to the list fades in, and a capture before that ends reads no text
+  // an avatar added to the rail fades in, and a capture before that ends reads no text
   await settled(shell);
   expect(await red(name)).toBeGreaterThan(0);
   expect(await red(badge)).toBe(0);
-  // the badge is a control of its own, so it keeps the pointer whatever cursor the theme gives the row
+  // the badge is a control of its own, so it keeps the pointer whatever cursor the theme gives the sidebar
   expect(await badge.evaluate((element) => getComputedStyle(element).cursor)).toBe('pointer');
 });
 

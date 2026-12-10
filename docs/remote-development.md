@@ -2,7 +2,7 @@
 
 This page covers opening projects on other machines from the desktop app: supported targets, what runs where, what Damocles sends to a host and changes there, installing the server, WSL, dev containers, the `damocles` command and known limitations.
 
-The desktop app opens projects on other machines: a server over SSH, a WSL distro on Windows, or a dev container. Remote projects sit in the Projects list beside your local ones, each with its host's name and a status dot. Files, the editor, terminals, Search, Quick Open, source control and the agent work on them as on a local project.
+The desktop app opens projects on other machines: a server over SSH, a WSL distro on Windows, or a dev container. Remote projects sit in the project rail beside your local ones, under their host's cap with its status dot. Files, the editor, terminals, Search, Quick Open, source control and the agent work on them as on a local project.
 
 ## Targets and what runs where
 
@@ -25,7 +25,7 @@ When a host's Forward my SSH agent is on and no SSH agent answers on this comput
 
 ### Connecting
 
-Connect with the Projects header's Connect to host button, File › Connect to Host... (Remote: Connect to Host... in the command palette), or Remote folder... in the Projects add menu. The Connect dialog lists your saved hosts, the aliases in `~/.ssh/config`, your WSL distros and Dev Containers, and takes `user@host[:port]` or a pasted ssh command. A new host gets a name you choose, which Damocles saves in its own host list and never in `~/.ssh/config`. Rename it any time from the host card, a project's menu or Settings › Remote hosts, which also sets its color for the title bar stripe and badges: one of the 5 theme tones, or any color and opacity from the custom swatch's picker.
+Connect with the Connect to host button in the project rail's foot, File › Connect to Host... (Remote: Connect to Host... in the command palette), or Remote folder... in the menu of the rail foot's Add project button. The Connect dialog lists your saved hosts, the aliases in `~/.ssh/config`, your WSL distros and Dev Containers, and takes `user@host[:port]` or a pasted ssh command. A new host gets a name you choose, which Damocles saves in its own host list and never in `~/.ssh/config`. Rename it any time from the host card, a project's menu or Settings › Remote hosts, which also sets its color for the title bar stripe and badges: one of the 5 theme tones, or any color and opacity from the custom swatch's picker.
 
 ### What runs where
 
@@ -39,7 +39,7 @@ A terminal on a host runs in a small Damocles process of its own there, apart fr
 
 ### Dropped connections
 
-A dropped connection shows nothing for 2 seconds. After that the host's dot turns amber, a banner counts down to the next try, and you keep working: saves stay on this computer and upload when the host is back (a file that changed there meanwhile opens in the merge editor), messages wait and send in order, and terminals pause. A changed host key stops the connection until you fix it.
+A dropped connection shows nothing for 2 seconds. After that the host's dot turns amber, a notice counts down to the next try (in the sidebar's notices card while the sidebar is shown, else in a banner above the chat), and you keep working: saves stay on this computer and upload when the host is back (a file that changed there meanwhile opens in the merge editor), messages wait and send in order, and terminals pause. A changed host key stops the connection until you fix it.
 
 ### Moved project folders
 
@@ -51,7 +51,7 @@ When you quit while remote chats are working, Damocles asks: **Keep running** le
 
 ### Ports and the browser
 
-Ports that programs on the target listen on forward to this computer by themselves (`damocles.desktop.remote.autoForwardPorts`); after 20 automatic forwards on one host, only ports printed in its terminals and the agent's shell forward (`damocles.desktop.remote.autoForwardPortsFallback`). The Ports section lists them with Open in browser, Change local port and Stop forwarding. The agent's browser runs on this computer, with its own profile for each host, and cannot reach this computer's local network unless you turn on that host's "Let the agent's browser reach this computer's local network". Forwarded ports always work.
+Ports that programs on the target listen on forward to this computer by themselves (`damocles.desktop.remote.autoForwardPorts`); after 20 automatic forwards on one host, only ports printed in its terminals and the agent's shell forward (`damocles.desktop.remote.autoForwardPortsFallback`). The Ports tool in the sidebar's tools dock lists them with Open in browser, Change local port and Stop forwarding. The agent's browser runs on this computer, with its own profile for each host, and cannot reach this computer's local network unless you turn on that host's "Let the agent's browser reach this computer's local network". Forwarded ports always work.
 
 The agent can open the host's own project and design files with `file://` addresses: `BrowserOpen file:///home/you/app/docs/index.html` loads the host's file through a local http server on this computer, which reads it from the host and serves it only to that host's browser profile. A project's pages get relative links, module scripts and `fetch` of the project's files (scripts only in a trusted project); a design's pages load their own styles, images and fonts, run scripts only when the design is interactive, and fetch nothing. A folder address opens its `index.html`, and the address's query and `#fragment` reach the page. The agent sees the `file://` address back. The chat's project (a worktree chat's working folder) and its design folder open unasked; a page in another folder of the host asks you first, and approving it serves that folder of the host, read on the host, to this chat until the chat closes, as in a local chat ([The browser](browser.md)). A `file://` address naming another machine (`file://server/...`) is refused with a message that names the chat's folders. There is one server per host and folder, shared by every chat of that folder on the host, and each chat reaches it on an address of its own (`http://<random>.localhost:<port>`), so no other chat's page or agent opens its pages; it closes once the last chat view of that folder closes, and any HTML preview tab of the folder that opened it in your browser has closed too. When the Damocles app on this computer is too old to serve these files, or a folder outside the project, the agent's open answers that it needs updating; a Damocles server on the host too old to ask refuses the page as before.
 

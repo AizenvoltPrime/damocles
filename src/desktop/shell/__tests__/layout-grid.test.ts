@@ -306,4 +306,33 @@ describe('a sash sizing the pane before it', () => {
     expect(sash.emitted('resize')).toEqual([[183]]);
     expect(sash.emitted('commit')).toHaveLength(1);
   });
+
+  // rem-derived bounds are fractional in a compact theme; End must read as the maximum (WAI-ARIA window splitter)
+  it('reports its value and bounds in whole pixels, so Home and End reach exactly the minimum and maximum', async () => {
+    wrapper = mount(Sash, { props: { orientation: 'horizontal', label: 'Resize', value: 300.4, min: 60.4, max: 614.15625 }, global: { plugins: [shellI18n] } });
+    const sash = wrapper;
+    expect([sash.attributes('aria-valuemin'), sash.attributes('aria-valuenow'), sash.attributes('aria-valuemax')]).toEqual(['61', '300', '614']);
+    await sash.trigger('keydown', { key: 'End' });
+    await sash.trigger('keydown', { key: 'Home' });
+    expect(sash.emitted('resize')).toEqual([[614], [61]]);
+    await sash.setProps({ value: 614 });
+    expect(sash.attributes('aria-valuenow')).toBe(sash.attributes('aria-valuemax'));
+  });
+});
+
+describe('layout grid Starred tabs', () => {
+  // main lays the chat view on the chat slot, so the strip above it keeps one height while shown
+  it('puts the selected project\'s stars above the chat slot at one height, and none for no stars or another project\'s', () => {
+    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1', title: 'Fix login' }] } });
+    const pane = wrapper!.get('[data-testid="grid-pane-chat"]').element;
+    const strip = pane.querySelector('[data-testid="starred-tabs"]')!;
+    expect([...strip.classList]).toEqual(expect.arrayContaining(['h-9', 'shrink-0']));
+    expect(strip.compareDocumentPosition(pane.querySelector('[data-testid="chat-slot"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    wrapper!.unmount();
+    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
+    expect(wrapper!.find('[data-testid="starred-tabs"]').exists()).toBe(false);
+    wrapper!.unmount();
+    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p2', worktreeOrder: [], starred: [{ id: 'c9' }] } });
+    expect(wrapper!.find('[data-testid="starred-tabs"]').exists()).toBe(false);
+  });
 });

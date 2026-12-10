@@ -8,7 +8,9 @@ import type { DesktopApp, LaunchOptions } from './app';
 import { writeUserSettings, type HermeticHome } from './hermetic';
 import { codeEditor, editorShows, openInEditor } from './editor';
 import { git, initRepo } from './git';
-import { openScmProject, setSection } from './scm';
+import { openScmProject } from './scm';
+import { openTool } from './dock';
+import { readyOverlay } from './overlay';
 import { setContentSize } from './settings';
 import { recordToasts, selectedProjectKey } from './shell';
 import { recordOpenExternal } from './updates';
@@ -78,21 +80,26 @@ export async function launchHistory(launch: (options?: LaunchOptions) => Promise
   stub.indigital.ci.sha = sha;
   stub.indigital.ci.pipelineState = 'success';
   const shell = await openScmProject(app, dir);
-  await setSection(shell, 'graph-section', true);
+  await openTool(shell, 'graph');
   await expect(graphRow(shell, SUBJECT)).toBeVisible({ timeout: 30_000 });
   return { app, stub, shell, dir, sha, server };
 }
 
 export const graph = (shell: Page): Locator => shell.getByTestId('graph-section');
 export const graphRow = (shell: Page, subject: string): Locator => graph(shell).getByTestId('graph-row').filter({ has: shell.getByTestId('graph-subject').getByText(subject, { exact: true }) });
-export const detailRow = (shell: Page, kind: string): Locator => graph(shell).locator(`[data-testid="graph-detail"][data-kind="${kind}"]`);
+// the HEAD commit's details card, in the overlay view's panel mode, named by its subject
+export const headCard = (overlay: Page): Locator => overlay.getByRole('dialog', { name: SUBJECT, exact: true });
 export const blameText = (shell: Page): Locator => codeEditor(shell).locator('.qd-blame');
 export const blameCard = (shell: Page): Locator => shell.getByTestId('blame-card');
 export const line = (shell: Page, n: number): Locator => codeEditor(shell).locator('.view-line', { hasText: `line${n} =` });
 
-export async function expandHead(shell: Page): Promise<void> {
+/** Opens the HEAD commit's details card with a click on its row; the card is the overlay page's. */
+export async function openHeadCard(app: ElectronApplication, shell: Page): Promise<Locator> {
+  const overlay = await readyOverlay(app);
   await graphRow(shell, SUBJECT).getByTestId('graph-subject').click();
-  await expect(graphRow(shell, SUBJECT)).toHaveAttribute('aria-expanded', 'true');
+  const card = headCard(overlay);
+  await expect(card).toBeVisible();
+  return card;
 }
 
 /** src/a.ts in the editor with the caret on line 3, Alexios Stefanopoulos's, and its blame shown. */

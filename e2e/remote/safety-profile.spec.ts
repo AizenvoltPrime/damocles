@@ -3,7 +3,7 @@ import { activeChat } from '../desktop/support/fixtures';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { closeSettingsModal } from '../desktop/support/settings';
 import { shellPage, shellState } from '../desktop/support/shell';
-import { projectRow, titleBar } from '../desktop/support/shell-ui';
+import { projectHeader, titleBar } from '../desktop/support/shell-ui';
 import { awaitTurnEnd, hostMessages, postFromWebview, recordHostMessages } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { exited, requestQuit } from './support/remote-runs';
@@ -31,20 +31,21 @@ test('prod-1 in red: its badge, the title-bar stripe and the host chip take the 
       const { selected } = await shellState(app);
       return selected.projectKey === key && selected.chatId !== undefined;
     }, { timeout: 60_000 }).toBe(true);
-    const badge = projectRow(shell, key).getByTestId('host-badge');
+    // the selected project's header badge, its tone on the host's name
+    const badge = projectHeader(shell, key).getByTestId('host-badge');
     const stripe = titleBar(shell).getByTestId('title-bar-stripe');
     const chip = titleBar(shell).getByTestId('title-bar-host');
     const label = chip.getByTestId('title-bar-host-name');
 
-    // Red: the badge, the stripe and the chip take the danger tone, and the chip names the host.
+    // Red: the badge, the stripe and the chip take the red hue, and the chip names the host.
     const { overlay, block } = await openRemoteHostSettings(app, hostId);
     const red = block.getByRole('radiogroup', { name: 'Color' }).getByRole('radio', { name: 'Red', exact: true });
     await red.click();
     await expect(red).toBeChecked();
-    await expect(badge).toHaveClass(/\bd-tone-danger\b/);
+    await expect(badge).toHaveClass(/\bd-hue-red\b/);
     await expect(stripe).toHaveAttribute('data-tone', 'danger');
     await expect(chip).toHaveAttribute('data-tone', 'danger');
-    await expect(label).toHaveClass(/\bd-tone-danger\b/);
+    await expect(label).toHaveClass(/\bd-hue-red\b/);
     await expect(label).toHaveText('prod-1');
 
     // A rename in Settings renames the chip while the modal is still open.
@@ -144,7 +145,7 @@ test('prod-1 in a 60% teal custom color: the hex field writes it once, and the b
   await expect.poll(async () => (await shellState(second.app)).projects.some((project) => project.key === key), { timeout: 60_000 }).toBe(true);
   const shell = await shellPage(second.app);
   await shell.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
-  await expect(projectRow(shell, key).getByTestId('host-badge')).toHaveClass(/\bd-tone-custom\b/);
+  await expect(projectHeader(shell, key).getByTestId('host-badge')).toHaveClass(/\bd-tone-custom\b/);
   await expect(titleBar(shell).getByTestId('title-bar-stripe')).toHaveAttribute('data-tone', 'custom');
   const chip = titleBar(shell).getByTestId('title-bar-host');
   await expect(chip).toHaveAttribute('data-tone', 'custom');

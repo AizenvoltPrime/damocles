@@ -292,7 +292,7 @@ watch([phase, cancellable], async ([now, canCancel], [before, couldCancel]) => {
             data-overlay-initial-focus
             data-testid="forge-publish-owner"
             :aria-describedby="ids.ownerHint"
-            class="h-8 w-full min-w-0 cursor-pointer rounded-9 border border-(--d-border2) bg-(--d-input) px-2.5 text-12.5 text-(--d-text) outline-none hover:border-(--d-accent-fill) focus-visible:border-(--d-accent-fill)"
+            class="h-8 w-full min-w-0 cursor-pointer rounded-9 border border-(--d-border2) bg-(--d-input) px-2.5 text-12.5 text-(--d-text) focus-visible:outline-hidden hover:border-(--d-accent-fill) focus-visible:border-(--d-accent-fill)"
           >
             <optgroup
               v-for="account in dialog.accounts"
@@ -436,7 +436,7 @@ watch([phase, cancellable], async ([now, canCancel], [before, couldCancel]) => {
               data-testid="forge-publish-name"
               :aria-invalid="refusal ? 'true' : undefined"
               :aria-describedby="ids.nameMessage"
-              class="min-w-0 flex-1 border-0 bg-transparent font-mono text-12.5 text-(--d-text) outline-none"
+              class="min-w-0 flex-1 border-0 bg-transparent font-mono text-12.5 text-(--d-text) focus-visible:outline-hidden"
               @input="onNameInput"
               @keydown.enter.prevent="submit"
             >

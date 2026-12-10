@@ -2,43 +2,27 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Button } from '@/components/ui/button';
-import { useHostConnection } from '@/composables/useHostConnection';
-import { hostAttention, type ShellHost } from '../../preload/shell-channels';
+import type { ShellHost } from '../../preload/shell-channels';
 import HostStatusDot from './HostStatusDot.vue';
-import { hostStateLabel, removedText } from '../host-label';
+import { hostStateLabel } from '../host-label';
 import HostUpdateBanner from '@/components/HostUpdateBanner.vue';
 import { BANNER_TONE, hostUpdateTone } from '@/components/banner-tone';
 import { useUpdateClock } from '@/components/host-update-clock';
+import { useConnectionNotice, type ConnectionNotice } from '../connection-notice';
 
 // The attempt main started at launch never opens a dialog itself; Sign in opens it on the waiting prompt.
 // edge: the strip alone, continuing a chat page's banner (webview ConnectionBanner.vue) across the gutter; keep the one-line min-h-8 equal (both take their colors from BANNER_TONE).
-const props = defineProps<{ host: ShellHost | undefined; edge?: boolean }>();
+// card: the body of the sidebar's notices card, which paints the tone and speaks the notice from the one it passes (notice).
+const props = defineProps<{ host: ShellHost | undefined; edge?: boolean; card?: boolean; notice?: ConnectionNotice }>();
 const emit = defineEmits<{ reconnect: [hostId: string]; signIn: [hostId: string]; showLog: [hostId: string]; editHost: [hostId: string]; switchWhenIdle: [hostId: string]; switchNow: [hostId: string]; checkForUpdates: [] }>();
 const { t } = useI18n();
 const clock = useUpdateClock();
 
-const view = useHostConnection(() => (props.host ? { hostId: props.host.hostId, connected: props.host.connection === 'connected', reconnect: props.host.reconnect, attention: hostAttention(props.host) } : undefined));
-const kind = view.kind;
-const tone = computed(() => BANNER_TONE[kind.value === 'failed' ? 'danger' : kind.value === 'reconnected' ? 'success' : 'warning']);
+// the card passes one notice for its whole life
+const notice = props.notice ?? useConnectionNotice(() => props.host, t);
+const { kind, seconds, removed, announcement } = notice;
+const tone = computed(() => BANNER_TONE[notice.tone.value ?? 'warning']);
 const STRIP = 'flex min-h-8 shrink-0 items-center gap-2 border-b transition-colors duration-200 ease-out';
-
-// Remove Damocles server ran on a host that is not connected: only its Connect installs the server again.
-const removed = computed(() => (props.host && (kind.value === 'offline' || kind.value === 'failed') ? removedText(props.host, t) : undefined));
-
-// The live region says what changed and never counts down, so a screen reader hears each state once.
-const announcement = computed(() => {
-  const name = props.host?.name ?? '';
-  if (props.host?.update) return '';
-  if (removed.value !== undefined) return removed.value;
-  switch (kind.value) {
-    case 'reconnecting': return t('remote.banner.announce.reconnecting', { name });
-    case 'failed': return t('remote.banner.announce.failed', { name });
-    case 'reconnected': return t('remote.banner.reconnected', { name });
-    case 'signIn': return t('remote.banner.signIn', { name });
-    case 'offline': return t('remote.banner.offline', { name });
-    default: return '';
-  }
-});
 </script>
 
 <template>
@@ -56,6 +40,7 @@ const announcement = computed(() => {
       :host-name="host.name"
       :update="host.update"
       :can-check-for-updates="host.canCheckForUpdates"
+      :card="card"
       @switch-when-idle="emit('switchWhenIdle', host.hostId)"
       @switch-now="emit('switchNow', host.hostId)"
       @check-for-updates="emit('checkForUpdates')"
@@ -76,8 +61,8 @@ const announcement = computed(() => {
         data-testid="connection-banner"
         :data-state="kind"
         :data-host-id="host.hostId"
-        class="connection-banner @container/banner px-3.5 py-1 text-12"
-        :class="[STRIP, tone]"
+        class="connection-banner @container/banner text-12"
+        :class="card ? 'flex items-center gap-2' : [STRIP, tone, 'px-3.5 py-1']"
       >
         <HostStatusDot
           :connection="host.connection"
@@ -93,9 +78,10 @@ const announcement = computed(() => {
           <span
             class="min-w-0 grow @max-[24rem]/banner:basis-full"
             data-testid="connection-banner-text"
+            data-notice-text
           >
             <i18n-t
-              v-if="kind === 'reconnecting' && view.seconds.value !== undefined && view.seconds.value > 0"
+              v-if="kind === 'reconnecting' && seconds !== undefined && seconds > 0"
               keypath="remote.banner.reconnectingIn"
               scope="global"
             >
@@ -103,7 +89,7 @@ const announcement = computed(() => {
               <template #seconds><span
                 class="tabular-nums"
                 data-testid="connection-banner-countdown"
-              >{{ view.seconds.value }}</span></template>
+              >{{ seconds }}</span></template>
             </i18n-t>
             <template v-else-if="kind === 'reconnecting'">{{ t('remote.banner.reconnecting', { name: host.name }) }}</template>
             <template v-else-if="removed">{{ removed }}</template>
@@ -146,13 +132,14 @@ const announcement = computed(() => {
         </div>
       </div>
     </Transition>
+    <!-- HostUpdateBanner's own status speaks an update here -->
     <p
-      v-if="!edge"
+      v-if="!edge && !card"
       class="sr-only"
       aria-live="polite"
       data-testid="connection-banner-announcement"
     >
-      {{ announcement }}
+      {{ host?.update ? '' : announcement }}
     </p>
   </div>
 </template>

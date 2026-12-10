@@ -10,6 +10,7 @@ import { overlayPage, pressKeys, PRIMARY, recordedPopupToasts, recordToasts, she
 import { chatRow, listChats } from '../desktop/support/shell-ui';
 import { awaitTurnEnd, chatInput } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
+import { hideSidebar } from './support/banners';
 import { addHost, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
 
@@ -118,9 +119,12 @@ test('with the host offline its project lists the chats of the session mirror wi
     const transcript = await chatShowing(app, 'Echo: Second turn');
     await expect(transcript.getByText('Echo: First turn', { exact: true })).toBeVisible();
     await expect(transcript.getByTestId('chat-header-title')).toHaveText(FIRST);
-    // the outage banner sits under the header, which keeps the pane's top
-    // the reconnect loop retries the host behind the banner's countdown
+    // the reconnect loop retries the host behind the banner's countdown, which the sidebar's notices card names while it shows
+    await expect(relaunched.getByTestId('sidebar-notices').getByTestId('connection-banner')).toBeVisible();
+    await expect(transcript.getByTestId('chat-connection-banner')).toHaveCount(0);
+    await hideSidebar(app);
     await expect(transcript.getByTestId('chat-connection-banner')).toContainText(/Reconnecting to prod-1 in \d+ s/);
+    // the outage banner sits under the header, which keeps the pane's top
     expect((await transcript.getByTestId('chat-header').boundingBox())?.y).toBe(0);
     await expect(transcript.getByTestId('composer-offline')).toContainText('prod-1 is offline');
     await expect(chatInput(transcript)).toHaveCount(0);

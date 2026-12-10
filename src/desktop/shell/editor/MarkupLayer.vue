@@ -475,7 +475,7 @@ const CURSOR: Record<MarkupSession['tool'], string> = { pen: 'cursor-crosshair',
       :aria-describedby="helpId"
       data-testid="design-markup-canvas"
       :data-tool="tool"
-      class="relative touch-none outline-none select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+      class="relative touch-none select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
       :class="sending ? 'pointer-events-none cursor-progress' : draggingPin !== null ? 'cursor-grabbing' : CURSOR[tool]"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -586,7 +586,7 @@ const CURSOR: Record<MarkupSession['tool'], string> = { pen: 'cursor-crosshair',
                 :data-kind="pin.kind"
                 :data-element="pin.anchor?.element"
                 :class="cn(
-                  'flex size-full items-center justify-center rounded-full text-11 leading-none font-semibold tabular-nums ring-2 ring-(--d-bg) transition-[box-shadow,background-color,color] duration-150 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)',
+                  'flex size-full items-center justify-center rounded-full text-11 leading-none font-semibold tabular-nums ring-2 ring-(--d-bg) transition-[box-shadow,background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)',
                   draggingPin === pin.id ? 'cursor-grabbing' : 'cursor-pointer',
                   pin.kind === 'change'
                     ? 'bg-(--d-design-fill) text-(--d-on-design) shadow-[0_0.125rem_0.5rem_-0.125rem_var(--d-scrim)] hover:shadow-[0_0_0_4px_color-mix(in_srgb,var(--d-design-fill)_30%,transparent),0_0.125rem_0.5rem_-0.125rem_var(--d-scrim)]'

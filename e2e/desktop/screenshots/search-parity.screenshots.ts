@@ -9,6 +9,7 @@ import { closeSettingsModal, openSettingsModal, setContentSize } from '../suppor
 import { overlayPage, pressKeys, PRIMARY, selectedProjectKey, SHELL_URL, shellPage } from '../support/shell';
 import { codeEditor, editorShows, editorTab, filesRow, openInEditor } from '../support/editor';
 import { clickSectionAction, sectionAction } from '../support/shell-ui';
+import { growDock, openTool } from '../support/dock';
 
 // Review captures for Search's VS Code parity and the Search Editor, saved to DAMOCLES_SCREENSHOT_DIR, dark and light.
 const OUT = process.env.DAMOCLES_SCREENSHOT_DIR ?? path.join(process.env.USERPROFILE ?? REPO_ROOT, '.damocles', 'screenshots', 'search-parity');
@@ -113,11 +114,6 @@ async function setViewMode(shell: Page, mode: 'list' | 'tree'): Promise<void> {
   await expect(button).toHaveAttribute('data-view-mode', mode);
 }
 
-/** Opens or collapses a sidebar section by its header, so Search gets the sidebar's height in the captures. */
-async function setSection(shell: Page, testId: string, open: boolean): Promise<void> {
-  await setOpen(shell.getByTestId(testId).locator('button[aria-expanded]').first(), open);
-}
-
 async function menuShot(app: ElectronApplication, row: Locator, name: string): Promise<void> {
   const overlay = await overlayPage(app);
   await row.click({ button: 'right' });
@@ -141,8 +137,8 @@ test('search parity captures', async ({ foreground: _foreground, home, launch })
   await pressKeys(app, '/shell/', 'F', [PRIMARY, 'shift']);
   await expect(searchQuery(shell)).toBeFocused();
   const sidebar = shell.getByTestId('sidebar');
-  await setSection(shell, 'sidebar-chats', false);
-  await setSection(shell, 'files-section', false);
+  // Search takes the height the chat list can spare in the captures
+  await growDock(shell);
 
   for (const theme of THEMES) {
     await showTheme(app, chat, theme);
@@ -216,12 +212,12 @@ test('search parity captures', async ({ foreground: _foreground, home, launch })
     await expect.poll(() => fs.existsSync(target)).toBe(true);
     await pressKeys(app, '/shell/', 'W', [PRIMARY]);
     await expect(editorTab(shell, `Search: saved-${theme}`)).toHaveCount(0);
-    await setSection(shell, 'files-section', true);
+    await openTool(shell, 'files');
     await expect(filesRow(shell, `saved-${theme}.code-search`)).toBeVisible();
     await filesRow(shell, `saved-${theme}.code-search`).click();
     await expect(shell.getByTestId('search-editor')).toBeVisible();
     await windowShot(app, t('code-search-reopened'));
-    await setSection(shell, 'files-section', false);
+    await openTool(shell, 'search');
     // Every Search Editor tab of this theme closes, so the next theme's frames start from the same state.
     const searchTabs = shell.locator('[data-testid="editor-tab"][data-kind="searchEditor"]');
     while ((await searchTabs.count()) > 0) {

@@ -97,7 +97,9 @@ describe.each(LOOK_KINDS)('checkPalette on the %s palette', (kind) => {
       '--d-muted text --d-pane-sidebar', '--s-kw text --d-pane-editor', '--d-ansi-2 ansi --d-pane-terminal', '--d-status-cache text --d-pane-chat', '--d-muted text --d-pane-chat-header',
     ]));
     expect(named.filter((name) => name.endsWith(' --d-pane-titlebar'))).toEqual([]);
-    expect(set.every((issue) => issue.severity === 'error')).toBe(true);
+    // a tag's hue dot on a pane is a mark, which only warns below 3:1
+    const warnings = set.filter((issue) => issue.severity === 'warning');
+    expect(warnings.every((issue) => issue.rule === 'fill' && issue.fg.startsWith('--d-hue-') && issue.bg.startsWith('--d-pane-'))).toBe(true);
   });
 
   // plain --d-faint-text and the host chip's --d-warning-text on a plain panel are drawn only on panes and headers

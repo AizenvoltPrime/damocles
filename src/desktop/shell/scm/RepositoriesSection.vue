@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
 import type { ScmArtifactsResult, ScmRunRequest } from '../../preload/scm-channels';
 import type { DamoclesShellApi, ShellPlatform } from '../../preload/shell-channels';
-import SidebarSection from '../components/SidebarSection.vue';
+import ToolPane from '../components/ToolPane.vue';
 import { TOOLBAR_BUTTON } from '../components/sidebar-section';
 import ArtifactRow from './ArtifactRow.vue';
 import ScmStateCard from './ScmStateCard.vue';
@@ -55,9 +55,8 @@ const props = defineProps<{
   // the project's expanded row ids as the layout keeps them (AD8)
   expanded: readonly string[] | undefined;
   collapsed: boolean;
-  bodySize?: number | undefined;
 }>();
-const emit = defineEmits<{ toggle: []; expanded: [rows: string[]] }>();
+const emit = defineEmits<{ expanded: [rows: string[]] }>();
 const { t, locale } = useI18n();
 const store = inject(SCM_STORE)!;
 
@@ -76,7 +75,7 @@ const BUMP_MS = 450;
 // Type-ahead keystrokes further apart than this start a new search.
 const TYPE_AHEAD_RESET_MS = 500;
 
-const section = ref<InstanceType<typeof SidebarSection> | null>(null);
+const section = ref<InstanceType<typeof ToolPane> | null>(null);
 const treeId = useId();
 const helpId = useId();
 
@@ -546,14 +545,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <SidebarSection
+  <ToolPane
     ref="section"
-    section="repos"
-    :count="ready ? repos.length : undefined"
+    tool="repos"
+    :count="ready ? { value: repos.length, label: t('dock.count.repos', repos.length) } : undefined"
     :collapsed="collapsed"
-    :body-size="bodySize"
     data-testid="repositories-section"
-    @toggle="emit('toggle')"
   >
     <template
       v-if="(view?.closedCount ?? 0) > 0 || ready"
@@ -619,7 +616,7 @@ onBeforeUnmount(() => {
           data-testid="repositories-tree"
           :aria-label="t('repositories.treeLabel')"
           :aria-describedby="helpId"
-          class="relative min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 outline-none"
+          class="relative min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 focus-visible:outline-hidden"
           @keydown="onKeydown"
         >
           <!-- One highlight that slides between rows as the selection moves (plan section 7, Moving selection). -->
@@ -671,5 +668,5 @@ onBeforeUnmount(() => {
         </p>
       </div>
     </Transition>
-  </SidebarSection>
+  </ToolPane>
 </template>

@@ -1,9 +1,10 @@
 // The source control and worktree work desktop main asks Damocles Core for by name; core serves each name from its own
 // ScmService, Repository objects and worktree registry (core-host/scm.ts, worktrees.ts), and nothing outside these lists.
 import type { WorktreeFile, WorktreeOptions } from '../../core/worktrees/create';
-import type { ApplyOutcome, MergeOutcome, UpdateOutcome, WorktreeFolderState } from '../../core/worktrees/integrate';
+import type { ApplyOutcome, MergeOutcome, RemoveOptions, RemoveOutcome, UpdateOutcome, WorktreeFolderState } from '../../core/worktrees/integrate';
 import type { LeftoverFinding } from '../../core/worktrees/leftovers';
 import type { AdoptInput } from '../../core/worktrees/registry';
+import type { ForgeRepository } from '../../shared/forge/tools';
 
 export const SCM_CALLS = [
   'setProjects', 'setAutofetchProject', 'autofetchNow', 'refresh', 'rediscover', 'init', 'openFolder', 'close', 'reopen', 'openParents', 'trustUnsafe',
@@ -25,7 +26,7 @@ export type RepositoryCall = (typeof REPOSITORY_CALLS)[number];
 export const WORKTREE_CALLS = [
   'options', 'continueRows', 'apply', 'targetBranch', 'isRewritten', 'uncommittedFiles', 'mergeInto', 'rebaseOnto', 'updateFrom',
   'folderState', 'deleteFacts', 'removeWorktree', 'scanLeftovers', 'prune', 'markUsed', 'upsertAdopted', 'markAdoptedRemoved',
-  'adoptOpenWorktrees',
+  'adoptOpenWorktrees', 'squashMerged', 'forgeRepository',
 ] as const;
 export type WorktreeCall = (typeof WORKTREE_CALLS)[number];
 
@@ -48,7 +49,12 @@ export interface DeleteFacts {
   readonly unmerged: readonly { readonly hash: string; readonly subject: string }[];
   readonly contained: boolean;
   readonly submodules: { readonly initialized: boolean; readonly changed: readonly string[] };
+  // the branch tip these facts were read at; absent from a core without 'worktrees.merged'
+  readonly branchSha?: string;
 }
+
+/** The repository a chat worktree belongs to, as a Git hosting server matches it; pending while core's projects still load. */
+export type WorktreeRepository = { readonly kind: 'repository'; readonly repository: ForgeRepository } | { readonly kind: 'pending' } | { readonly kind: 'none' };
 
 /** Each of WORKTREE_CALLS as core serves it, records named by id; a finish action names its hold second. */
 export interface WorktreeCalls {
@@ -64,13 +70,18 @@ export interface WorktreeCalls {
   updateFrom(worktreeId: string, hold: string): Promise<UpdateOutcome>;
   folderState(worktreeId: string): Promise<WorktreeFolderState>;
   deleteFacts(worktreeId: string): Promise<DeleteFacts>;
-  removeWorktree(worktreeId: string, hold: string, options: { readonly deleteBranch: boolean; readonly force: boolean }): Promise<void>;
+  // an older core ignores options.branchSha and answers undefined
+  removeWorktree(worktreeId: string, hold: string, options: RemoveOptions): Promise<RemoveOutcome | undefined>;
   scanLeftovers(projects: readonly string[]): Promise<readonly LeftoverFinding[]>;
   prune(projectPath: string): Promise<void>;
   markUsed(worktreeId: string): Promise<void>;
   upsertAdopted(input: AdoptInput): Promise<void>;
   markAdoptedRemoved(worktreePath: string): Promise<void>;
   adoptOpenWorktrees(projects: readonly { readonly key: string; readonly fsPath: string }[]): Promise<void>;
+  // null unless the branch is ahead of its baseCommit and not contained in its target; a daemon serves it only with 'worktrees.merged'
+  squashMerged(worktreeId: string): Promise<'squash' | 'rebase' | null>;
+  // read from the worktree's own folder, so a project in a subfolder of its repository has one too; served with squashMerged
+  forgeRepository(worktreeId: string): Promise<WorktreeRepository>;
 }
 
 // The most arguments any listed call takes.

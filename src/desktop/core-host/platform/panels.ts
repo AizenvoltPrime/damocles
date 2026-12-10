@@ -266,6 +266,7 @@ export function createCorePanels(deps: CorePanelsDeps): CorePanels {
         localResourceRoots: options.localResourceRoots,
         ...(options.column !== undefined ? { column: options.column } : {}),
         ...(options.owner !== undefined ? { owner: ownerOf(options.owner) } : {}),
+        ...(options.restoreId !== undefined ? { restoreId: options.restoreId } : {}),
         ...(options.parent !== undefined ? { parent: parentOf(options.parent) } : {}),
       };
       const panel = proxy(randomUUID(), options.kind);

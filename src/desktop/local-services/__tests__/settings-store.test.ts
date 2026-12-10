@@ -10,7 +10,7 @@ import { parseContributedConfiguration, settingTypeFits } from '../../../core/co
 import { readContributedConfiguration } from '../../../core/config/read-contributed-configuration';
 import { updateConfigAtEffectiveScope } from '../../../core/chat-panel/settings-manager/utils';
 import { DesktopSettingsStore, EMPTY_SETTINGS_RETRY_MS } from '../settings-store';
-import { DESKTOP_CONFIGURATION, RESTORE_LAYOUT_SETTING, SEARCH_FOLLOW_SYMLINKS_SETTING, SEARCH_SMART_CASE_SETTING, SEARCH_USE_PARENT_IGNORE_FILES_SETTING, TERMINAL_PROFILES_SETTING, THEME_SETTING } from '../desktop-configuration';
+import { CHATS_TAG_COLORS_SETTING, DESKTOP_CONFIGURATION, RESTORE_LAYOUT_SETTING, SEARCH_FOLLOW_SYMLINKS_SETTING, SEARCH_SMART_CASE_SETTING, SEARCH_USE_PARENT_IGNORE_FILES_SETTING, TERMINAL_PROFILES_SETTING, THEME_SETTING } from '../desktop-configuration';
 import { createDesktopWalkSettings } from '../walk-settings';
 import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
 
@@ -188,6 +188,24 @@ describe('DesktopSettingsStore user scope', () => {
     expect(readJson(userFile)).toEqual({ permissions: { deny: ['Bash(rm:*)'] }, 'damocles.model': 'next' });
     expect(store.get('damocles.model')).toBe('next');
     expect(changes).toEqual([['damocles.model'], ['damocles.effort']]);
+  });
+
+  it('builds an updateWith value from the file as the earlier writes left it, so two concurrent changes of one key both land', async () => {
+    writeJson(userFile, { [CHATS_TAG_COLORS_SETTING]: { docs: 'info' }, 'damocles.model': 'kept' });
+    const { store } = harness();
+    const add = (tag: string, color: string): Promise<void> =>
+      store.updateWith(CHATS_TAG_COLORS_SETTING, (current) => ({ ...(current as Record<string, string>), [tag]: color }), 'user');
+    await Promise.all([add('auth', 'danger'), add('ui', 'success')]);
+    expect(readJson(userFile)).toEqual({ [CHATS_TAG_COLORS_SETTING]: { docs: 'info', auth: 'danger', ui: 'success' }, 'damocles.model': 'kept' });
+    expect(store.get(CHATS_TAG_COLORS_SETTING)).toEqual({ docs: 'info', auth: 'danger', ui: 'success' });
+  });
+
+  it('leaves the file as it is when updateWith answers the current value itself', async () => {
+    fs.mkdirSync(path.dirname(userFile), { recursive: true });
+    fs.writeFileSync(userFile, `{"${CHATS_TAG_COLORS_SETTING}": {"docs": "info"}}`);
+    const { store } = harness();
+    await store.updateWith(CHATS_TAG_COLORS_SETTING, (current) => current, 'user');
+    expect(fs.readFileSync(userFile, 'utf8')).toBe(`{"${CHATS_TAG_COLORS_SETTING}": {"docs": "info"}}`);
   });
 
   it('refuses to overwrite a user file that does not parse', async () => {

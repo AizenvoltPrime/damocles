@@ -26,7 +26,7 @@ const { zIndex, root, titleId } = useOverlayDialog(() => emit('close'), { paint:
     aria-modal="true"
     :aria-labelledby="titleId"
     tabindex="-1"
-    class="absolute inset-0 flex flex-col bg-background overflow-hidden outline-none"
+    class="absolute inset-0 flex flex-col bg-background overflow-hidden focus-visible:outline-hidden"
     :style="{ zIndex }"
   >
     <header class="flex items-center gap-3 px-4 py-3 bg-muted border-b border-border/30 shrink-0">

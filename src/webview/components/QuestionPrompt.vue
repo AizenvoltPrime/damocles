@@ -359,7 +359,7 @@ watch(() => store.currentTabIndex, () => {
           >
             <button
               type="button"
-              class="flex min-w-0 flex-1 items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 py-1.5 text-left transition-colors outline-none hover:border-(--d-border2) focus-visible:border-(--d-accent-fill)"
+              class="flex min-w-0 flex-1 items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 py-1.5 text-left transition-colors focus-visible:outline-hidden hover:border-(--d-border2) focus-visible:border-(--d-accent-fill)"
               data-testid="question-design-other"
               @click="handleCustomInputClick"
             >
@@ -412,7 +412,7 @@ watch(() => store.currentTabIndex, () => {
             <!-- Keyed by question, so each question's options mount and take focus as dock prompt options do. -->
             <ListboxRoot
               :key="currentQuestion.question"
-              class="flex flex-col outline-none"
+              class="flex flex-col focus-visible:outline-hidden"
               orientation="vertical"
             >
               <DockPromptOptions
@@ -423,7 +423,7 @@ watch(() => store.currentTabIndex, () => {
                   v-for="(option, index) in currentQuestion.options"
                   :key="option.label"
                   :value="option.label"
-                  class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 text-left transition-colors outline-none data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
+                  class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 text-left transition-colors focus-visible:outline-hidden data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
                   :data-option-label="option.label"
                   :aria-describedby="option.preview?.kind === 'markdown' ? previewHintId : undefined"
                   @select="handleOptionSelect(option.label)"
@@ -465,7 +465,7 @@ watch(() => store.currentTabIndex, () => {
 
                 <ListboxItem
                   value="__custom__"
-                  class="mx-1 mt-0.75 flex items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 py-1.5 text-left transition-colors outline-none data-highlighted:border-(--d-accent-fill)"
+                  class="mx-1 mt-0.75 flex items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 py-1.5 text-left transition-colors focus-visible:outline-hidden data-highlighted:border-(--d-accent-fill)"
                   @select="handleCustomInputClick"
                 >
                   <Check
@@ -488,7 +488,7 @@ watch(() => store.currentTabIndex, () => {
                 <ListboxItem
                   v-if="isMultiSelect"
                   value="__next__"
-                  class="mt-1 flex items-center justify-end gap-1.5 rounded-9 px-2.5 py-1.25 text-12.5 font-semibold text-(--d-accent) transition-colors outline-none data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
+                  class="mt-1 flex items-center justify-end gap-1.5 rounded-9 px-2.5 py-1.25 text-12.5 font-semibold text-(--d-accent) transition-colors focus-visible:outline-hidden data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
                   @select="handleNextOrSubmit"
                 >
                   {{ isLastQuestionTab ? t('question.reviewAnswers') : t('question.nextQuestion') }}
@@ -524,7 +524,7 @@ watch(() => store.currentTabIndex, () => {
                 :key="shownPreviewOption.label"
                 :aria-labelledby="`${previewTitleId} ${previewOptionId}`"
                 tabindex="0"
-                class="min-h-0 flex-1 d-swap-in overflow-auto px-3 py-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset [&_.markdown-renderer>:first-child]:mt-0! [&_.markdown-renderer>:last-child]:mb-0!"
+                class="min-h-0 flex-1 d-swap-in overflow-auto px-3 py-1.5 text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset [&_.markdown-renderer>:first-child]:mt-0! [&_.markdown-renderer>:last-child]:mb-0!"
                 data-testid="question-option-preview-body"
               >
                 <MarkdownRenderer

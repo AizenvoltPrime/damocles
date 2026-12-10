@@ -1,9 +1,9 @@
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
 import type { ForgeStub } from '../support/forge-stub';
-import { blameCard, blameLine3, detailRow, expandHead, launchHistory } from '../support/forge-history';
+import { blameCard, blameLine3, launchHistory, openHeadCard } from '../support/forge-history';
 import { expect, test } from '../support/fixtures';
 import { saveScreenshot, setPageSize, settled, showTheme, THEMES, windowShot } from '../support/screenshots';
-import { setSection } from '../support/scm';
+import { growDock } from '../support/dock';
 import { setContentSize } from '../support/settings';
 import { shellPage } from '../support/shell';
 import { clickMenu } from '../support/ui';
@@ -43,12 +43,13 @@ test('history details in Dark and Light at 390, 768 and 1280 px', async ({ foreg
   try {
     const run = await launchHistory(launch, home, 1280, {}, (started) => (stub = started));
     const { app, shell } = run;
-    await expandHead(shell);
-    await expect(detailRow(shell, 'status')).toHaveAccessibleName('Pipeline #4312 passed, Merged in !45', { timeout: 30_000 });
     await blameLine3(run);
-    // the design's sidebar: the Graph alone at 24rem, so rows keep their avatar and author and the status row shows
-    for (const section of ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section']) await setSection(shell, section, false);
+    // the design's sidebar: the Graph alone at 24rem, so rows keep their avatar and author
+    await growDock(shell);
     await sidebarTo(shell, 384);
+    // the HEAD commit's details card beside it, opened last since a press elsewhere closes it
+    const card = await openHeadCard(app, shell);
+    await expect(card.getByTestId('commit-flyout-merged')).toHaveText('Merged in !45', { timeout: 30_000 });
 
     // the Graph with avatars and the expanded commit
     await everyWidth(app, testInfo, 's6-history', shell, [390, 768, 1280]);

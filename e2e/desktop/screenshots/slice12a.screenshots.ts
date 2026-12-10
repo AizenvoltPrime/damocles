@@ -7,7 +7,8 @@ import { git } from '../support/git';
 import { menuItem, overlayMenu, readyOverlay } from '../support/overlay';
 import { hostMessage, openProjectChat, rest, setFont, setReducedMotion, settled, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { setContentSize } from '../support/settings';
-import { setSection, submenuItem } from '../support/scm';
+import { submenuItem } from '../support/scm';
+import { splitTool } from '../support/dock';
 import { CHIP_START, chatRow, edit, filesChip, HELD_SETUP, newMenu, openRowWorktreeMenu, optIn, setupReview, withStub } from '../support/worktree-chat';
 import { shellPage, shellState } from '../support/shell';
 import { openInEditor } from '../support/editor';
@@ -42,11 +43,10 @@ async function look(app: ElectronApplication, theme: Theme, font: number, tab?: 
   }
 }
 
-// The section title actions take no space at rest (D65), as the captures show them; a pointer over the Chats header reveals them.
+// New chat's chevron sits in the project header, always shown.
 async function openNewMenu(app: ElectronApplication): Promise<Page> {
   const shell = await shellPage(app);
-  await shell.getByTestId('sidebar-chats').getByTestId('sidebar-section-header').hover();
-  await shell.getByTestId('new-chat-options').click();
+  await shell.getByTestId('project-header').getByTestId('new-chat-options').click();
   const overlay = await readyOverlay(app);
   await expect(newMenu(overlay)).toBeVisible();
   return overlay;
@@ -148,7 +148,7 @@ test('slice 12a shell captures: New menu, rows, Files chip, tab chip, Projects a
     const worktreeKey = (await shellState(app)).shownFolders[projectKey]!.rootKey;
     expect((await openInEditor(app, { projectKey: worktreeKey, relativePath: 'a.ts' })).ok).toBe(true);
     expect((await openInEditor(app, { projectKey, relativePath: 'a.ts' })).ok).toBe(true);
-    await setSection(shell, 'repositories-section', true);
+    await splitTool(app, shell, 'repos');
 
     for (const { theme, font } of passes()) {
       const t = (name: string): string => `${name}-${theme}-${font}`;
@@ -255,8 +255,12 @@ test('slice 12a dialog captures: every worktree question', async ({ foreground: 
       unmergedCommits: [{ hash: '9f3c2a17b0c4e5d6', subject: 'Never redirect back to /login after sign-in' }],
       deleteBranchDefault: false,
       deleteBranchLocked: false,
+      chats: ['Fix the login redirect', 'Write the auth tests'],
+      moreChats: 0,
+      artifactCount: 2,
+      busy: false,
     }],
-    ['dialog-delete-clean', { dialog: 'delete', path: 'C:\\Users\\you\\.damocles\\worktrees\\acme-api\\k3f9a2c1', branch: 'damocles/fix-login-redirect', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false }],
+    ['dialog-delete-clean', { dialog: 'delete', path: 'C:\\Users\\you\\.damocles\\worktrees\\acme-api\\k3f9a2c1', branch: 'damocles/fix-login-redirect', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false, chats: [], moreChats: 0, artifactCount: 0, busy: false }],
     ['dialog-merge-message', { dialog: 'mergeMessage', branch: 'damocles/fix-login-redirect', target: 'main', files: [{ path: 'src/auth/redirect.ts', letter: 'M' }, { path: 'test/auth.spec.ts', letter: 'A' }] }],
     ['dialog-rewritten', { dialog: 'rewritten', branch: 'main' }],
     ['dialog-apply-refused', { dialog: 'refusal', action: 'apply', files: [{ path: 'src/auth/redirect.ts', letter: 'M' }] }],

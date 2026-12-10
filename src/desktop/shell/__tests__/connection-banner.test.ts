@@ -182,6 +182,19 @@ describe('connection banner', () => {
     for (const button of actions.findAll('button')) expect(clippingOnPath(button.element, shown.element)).toEqual([]);
   });
 
+  it("as the notices card's body, draws no strip of its own and leaves the live region to the card", async () => {
+    const wrapper = mount(ConnectionBanner, { props: { host: { ...HOST, connection: 'offline' }, card: true }, global: { plugins: [shellI18n] } });
+    mounted.push(wrapper);
+    const shown = banner(wrapper);
+    expect(shown.text()).toBe('prod-1 is offlineReconnect');
+    expect(shown.classes()).not.toContain('border-b');
+    expect(shown.classes()).not.toContain('min-h-8');
+    expect(wrapper.get('[data-testid="connection-banner-text"]').attributes('data-notice-text')).toBe('');
+    expect(wrapper.find('[data-testid="connection-banner-announcement"]').exists()).toBe(false);
+    await shown.get('button').trigger('click');
+    expect(wrapper.emitted('reconnect')).toEqual([['h1']]);
+  });
+
   it('draws only the strip on the gutter edge, with no text and no live region', async () => {
     const wrapper = mount(ConnectionBanner, { props: { host: { ...HOST, connection: 'offline' }, edge: true }, global: { plugins: [shellI18n] } });
     mounted.push(wrapper);
@@ -207,5 +220,13 @@ describe('chat slot placeholder', () => {
     expect([api.reconnectHost, api.showHostLog, api.renameHostOnCard].map((call) => vi.mocked(call).mock.calls)).toEqual([[['h1']], [['h1']], [['h1']]]);
     await wrapper.get('button:not([data-testid^="connection-banner"])').trigger('click');
     expect(api.newChat).toHaveBeenCalledOnce();
+  });
+
+  it('shows no banner without a host, as while the sidebar names it, and only a quiet line for a project whose folder is not there', () => {
+    const wrapper = mount(ChatPlaceholder, { props: { api: fakeShellApi(), project: { ...PROJECT, presence: 'missing' }, host: undefined }, global: { plugins: [shellI18n] } });
+    mounted.push(wrapper);
+    expect(wrapper.find('[data-testid="connection-banner"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="absent-project"]').text()).toBe("app's chats open again once its folder is back.");
+    expect(wrapper.find('button').exists()).toBe(false);
   });
 });

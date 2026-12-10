@@ -281,6 +281,21 @@ describe('RelocationEngine', () => {
     expect(onDisk()[0]!.state).toBe('coreDone');
   });
 
+  it('the e2e pause-after with a step stops the run as that step starts, before it runs, once, and a retry runs it', async () => {
+    const calls: RelocationStepName[] = [];
+    const engine = openEngine(openStore(), stepTable(calls));
+    engine.setPauseAfter({ sessions: 0, mode: 'pause', step: 'artifacts' });
+    const record = written(await engine.begin(input('r1')));
+    await engine.whenIdle();
+    expect(calls).toEqual(['checkpoints', 'sessions']);
+    expect(onDisk()[0]).toMatchObject({ state: 'paused', steps: { sessions: { state: 'done' }, artifacts: { state: 'pending', failure: { code: 'stopped' } } } });
+
+    await engine.retry(record.id);
+    await engine.whenIdle();
+    expect(calls).toEqual(['checkpoints', 'sessions', ...RELOCATION_STEPS.slice(RELOCATION_STEPS.indexOf('artifacts'))]);
+    expect(onDisk()[0]!.state).toBe('coreDone');
+  });
+
   it('a run reads its record from disk once it holds the lock, so a record another process paused meanwhile runs no step', async () => {
     const other = openStore();
     await journaled(other, 'r1', 'running', { checkpoints: { state: 'done' } });

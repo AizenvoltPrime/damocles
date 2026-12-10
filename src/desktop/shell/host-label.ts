@@ -62,6 +62,12 @@ export function withUpdatePhrase(state: string, update: HostUpdate | undefined, 
   return `${state}, ${t(`projects.update.${badge}`, params)}`;
 }
 
+/** A host's state with no latency figure, for a name that must not change with each measurement: "Not connected, update pending". */
+export function hostStateText(host: Pick<LabelledHost, 'connection' | 'update' | 'removed'>, t: Translate, clock: UpdateClock): string {
+  const state = t(`projects.connection.${host.connection}`);
+  return withUpdatePhrase(host.removed ? `${state}, ${t('projects.removed')}` : state, host.update, t, clock);
+}
+
 /** A host and its state as one phrase, for its dot's name: "prod-1 · 38 ms", "Slow connection to prod-1 (620 ms)". */
 export function hostStateLabel(host: LabelledHost, t: Translate, clock: UpdateClock): string {
   const state = connectionLabel(host, t);

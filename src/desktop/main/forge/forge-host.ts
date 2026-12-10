@@ -29,8 +29,11 @@ import type { FlowStart, ForkState, PublishOwnersAnswer, PublishState, PublishVi
 import type { OverlayRequest } from '../../preload/overlay-channels';
 import { PublishFlow } from './publish-flow';
 import { ProtectedPushFlow } from './protected-push-flow';
+import type { BranchChangeAnswer } from '../worktrees/merged-state';
 import type { BranchNameCheck, ProtectedPushState } from '../../../shared/forge/protected-push';
 import { SCM_COMMIT_PROTECTED_BRANCHES_FEATURE, type RemoteBranchProtection } from '../../../shared/forge/branch-protection';
+import type { CiAttachmentInput } from '../../../shared/types/chat-attachment';
+import { jobLogAttachment, pipelineAttachment, plainJobLog, type HeldJobLog } from './ci-attachment';
 
 /** The daemon feature that serves scm.call remoteEndpoints; an older daemon is read through remotes, aliases unresolved. */
 export const REMOTE_ENDPOINTS_FEATURE = 'scm.remoteEndpoints';
@@ -75,6 +78,10 @@ export interface ForgeHostDeps {
   readonly showPipelinePopover: (repoId: string, anchor: OverlayRect) => Promise<void>;
   /** Opens or focuses the job's log tab (main/forge/job-log-tabs.ts), focused: a user's click. */
   readonly openJobLog: (repoId: string, jobId: number) => Promise<void>;
+  /** Add to Chat: CI as a pending attachment of the chat Add to Chat reaches for the project; nothing is sent. */
+  readonly addToChat: (projectKey: string, attachment: CiAttachmentInput) => Promise<void>;
+  /** Why that chat cannot take CI (its host runs a Damocles without attachments.ci); undefined when it can. */
+  readonly chatRefusal: (projectKey: string) => string | undefined;
   /** The Publish, fork and protected-branch dialogs: shown and answered, and each one's state pushed while it is open. */
   readonly dialogs: {
     ask(request: OverlayRequest): Promise<OverlayAnswer>;
@@ -119,7 +126,8 @@ export function parseCiTarget(raw: unknown): CiTarget | undefined {
 export const isCiAction = (value: unknown): value is CiAction => value === 'retry' || value === 'cancel';
 
 /** A job of the chip's pipeline as its log tab names it. */
-export type CiJobName = { readonly name: string; readonly state: CiState } & Pick<ShellJobLogTab, 'pipelineNumber' | 'workflow'>;
+// serverName: the id of the server whose pipeline lists the job, which a saved job log tab names
+export type CiJobName = { readonly name: string; readonly state: CiState; readonly serverName?: string } & Pick<ShellJobLogTab, 'pipelineNumber' | 'workflow'>;
 
 /** Core's CI view with its text in main's language. */
 export function renderCiStatus(view: CiStatus | null, render: (text: LocalizedText) => string): CiStatusView | null {
@@ -433,8 +441,8 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     const job = pipeline.jobs.find((candidate) => candidate.id === jobId);
     if (!job) return undefined;
     // a GitHub commit's checks have no number; its job shows its workflow instead
-    if (pipeline.kind === 'gitlab') return { name: job.name, state: job.state, pipelineNumber: pipeline.number };
-    return { name: job.name, state: job.state, ...(job.stage !== '' ? { workflow: job.stage } : {}) };
+    if (pipeline.kind === 'gitlab') return { name: job.name, state: job.state, serverName: pipeline.serverName, pipelineNumber: pipeline.number };
+    return { name: job.name, state: job.state, serverName: pipeline.serverName, ...(job.stage !== '' ? { workflow: job.stage } : {}) };
   }
 
   /** Whether the repository's chip shows a pipeline (the palette's Show Pipeline). */
@@ -521,6 +529,18 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     return this.core('forge history containing', (client) => client.forgeHistoryContaining({ repo, sha }));
   }
 
+  /** Whether the forge mirror holds any Git hosting account; undefined until it arrived. */
+  mirroredAccount(): boolean | undefined {
+    const servers = this.deps.serverWebUrls();
+    return servers === undefined ? undefined : servers.length > 0;
+  }
+
+  /** A chat worktree branch's merged pull or merge request into base whose head is branchSha, asked of this computer's core for a local or remote repository. */
+  async branchChange(repo: CiRepo, request: { readonly branch: string; readonly base: string; readonly branchSha: string }): Promise<BranchChangeAnswer> {
+    const answer = await this.core('forge branch change', (client) => client.forgeBranchChange({ repo, ...request }));
+    return answer === 'noAccount' ? { kind: 'noAccount' } : { kind: 'change', change: answer };
+  }
+
   /** The repository's CI, defining its watch (not shown) when there is none yet. */
   async ciStatus(repoId: string): Promise<CiStatusView | null> {
     if (!this.repository(repoId)) return null;
@@ -569,6 +589,56 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     const page = await this.core('forge ci webUrl', (client) => client.forgeCiWebUrl({ repo, target }));
     if (!page) return null;
     return (await this.openOnManagedOrigin(page.url)) ? page.serverName : null;
+  }
+
+  /** Copy link of the job list: the page's address goes to the clipboard from main, never through a renderer; the server's name, or null. */
+  async copyLink(repoId: string, target: CiTarget): Promise<string | null> {
+    const page = await this.ciPage(repoId, target);
+    if (!page) return null;
+    this.deps.writeClipboard(page.url);
+    return page.serverName;
+  }
+
+  /** Why Add to Chat is off for the repository's CI: the chat it reaches cannot take it; undefined when it can. */
+  chatRefusal(repoId: string): string | undefined {
+    const ref = this.repository(repoId);
+    return ref ? this.deps.chatRefusal(ref.projectKey) : undefined;
+  }
+
+  /** Add to Chat of the job list: the pipeline the chip shows, its jobs' states and its page; false when there is none to add. */
+  async pipelineToChat(repoId: string): Promise<boolean> {
+    const ref = this.repository(repoId);
+    const status = this.ciWatches.get(repoId)?.status;
+    if (!ref || status?.status !== 'ready') return false;
+    const { pipeline } = status;
+    // GitHub's checks are the commit's, which its checks page shows
+    const target: CiTarget = pipeline.kind === 'github' && pipeline.sha !== undefined ? { sha: pipeline.sha } : { pipelineId: pipeline.id };
+    const page = await this.ciPage(repoId, target);
+    await this.deps.addToChat(ref.projectKey, pipelineAttachment(pipeline, page?.url));
+    return true;
+  }
+
+  /** A job log tab's Copy log: its whole log as plain text. */
+  async copyJobLog(held: { readonly view: HeldJobLog }): Promise<void> {
+    this.deps.writeClipboard(await plainJobLog(held.view));
+  }
+
+  /** A job log tab's Add to Chat: the job, its state, its page and the end of its log; false when its repository closed. */
+  async jobLogToChat(held: { readonly repoId: string; readonly view: HeldJobLog }): Promise<boolean> {
+    const ref = this.repository(held.repoId);
+    if (!ref) return false;
+    const page = await this.ciPage(held.repoId, { jobId: held.view.job.id });
+    await this.deps.addToChat(ref.projectKey, await jobLogAttachment(held.view, page?.url));
+    return true;
+  }
+
+  /** The server's page of a pipeline or job, checked against the server's web origin; undefined when core builds none. */
+  private async ciPage(repoId: string, target: CiTarget): Promise<{ readonly url: string; readonly serverName: string } | undefined> {
+    const repo = await this.ciRepo(repoId);
+    if (!repo) return undefined;
+    const page = await this.core('forge ci webUrl', (client) => client.forgeCiWebUrl({ repo, target }));
+    const url = page ? this.managedOrigin(page.url) : undefined;
+    return page && url ? { url: url.href, serverName: page.serverName } : undefined;
   }
 
   /** The guarded opener of a user's click: only an https address on the web origin of a server with an account opens. */
@@ -905,7 +975,7 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     const url = URL.canParse(address) ? new URL(address) : undefined;
     const origins = new Set((this.deps.serverWebUrls() ?? []).flatMap((webUrl) => (URL.canParse(webUrl) ? [new URL(webUrl).origin] : [])));
     if (url && url.protocol === 'https:' && origins.has(url.origin)) return url;
-    this.deps.log('[forge] not opening a page outside its server\'s web origin');
+    this.deps.log('[forge] refusing a page outside its server\'s web origin');
     return undefined;
   }
 

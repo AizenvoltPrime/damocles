@@ -99,7 +99,7 @@ function submit(): void {
         rows="1"
         :placeholder="t('toolCall.cancelNotePlaceholder')"
         :aria-label="t('toolCall.cancelNotePlaceholder')"
-        class="max-h-18 w-44 min-h-6 resize-none overflow-x-hidden overflow-y-auto rounded-md border border-input bg-background px-2 pb-0.5 pt-1 text-xs/4 text-foreground field-sizing-content placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        class="max-h-18 w-44 min-h-6 resize-none overflow-x-hidden overflow-y-auto rounded-md border border-input bg-background px-2 pb-0.5 pt-1 text-xs/4 text-foreground field-sizing-content placeholder:text-muted-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
         @keydown="handleNoteKeydown"
         @keydown.esc.stop.prevent="closeNote"
       />

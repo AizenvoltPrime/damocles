@@ -265,7 +265,7 @@ const routedAddresses = computed(() => (props.route ? addressesThrough(props.rou
         <p
           ref="routedTitle"
           tabindex="-1"
-          class="flex flex-wrap items-center gap-2 font-semibold wrap-anywhere outline-none"
+          class="flex flex-wrap items-center gap-2 font-semibold wrap-anywhere focus-visible:outline-hidden"
         >
           <Route
             class="size-3.5 flex-none text-(--d-warning-text)"

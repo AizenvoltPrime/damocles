@@ -1,6 +1,6 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import type { ForgeStub } from './support/forge-stub';
-import { blameCard, blameLine3, blameText, detailRow, expandHead, graph, graphRow, HEAD_ROW, launchHistory, line, SUBJECT, type HistoryRun } from './support/forge-history';
+import { blameCard, blameLine3, blameText, graph, graphRow, HEAD_ROW, launchHistory, line, openHeadCard, SUBJECT, type HistoryRun } from './support/forge-history';
 import { expect, test } from './support/fixtures';
 import type { DesktopApp, LaunchOptions } from './support/app';
 import type { HermeticHome } from './support/hermetic';
@@ -52,30 +52,33 @@ for (const width of [900, 1280]) {
     test.setTimeout(240_000);
     const run = await launchRun(launch, home, width);
     const { app, shell, server, sha } = run;
-    // the design's default state: the HEAD commit expanded, and the blame card open on one of its lines
-    await expandHead(shell);
+    // the design's default state: the blame of one of the HEAD commit's lines, and the commit's details card
     await blameLine3(run);
+    const card = await openHeadCard(app, shell);
 
-    await expect(shell.getByRole('link', { name: 'Pipeline #4312 passed', exact: true })).toBeVisible({ timeout: 30_000 });
-    await shell.getByRole('link', { name: 'Pipeline #4312 passed', exact: true }).click();
-    await expect(shell.getByText(`Opened Pipeline #4312 on ${server} in your browser.`, { exact: true })).toBeVisible();
+    const pipeline = card.getByRole('link', { name: 'Pipeline #4312 passed', exact: true });
+    await expect(pipeline).toBeVisible({ timeout: 30_000 });
+    await pipeline.click();
+    await expect(card.getByText(`Opened Pipeline #4312 on ${server} in your browser.`, { exact: true })).toBeVisible();
     await clickMenu(app, 'damocles.git.showLineBlame');
     await expect(blameCard(shell)).toBeVisible();
     await shell.getByRole('button', { name: 'Open Commit on Server', exact: true }).click();
     await expectToast(app, `Opened Commit ${sha.slice(0, 7)} on ${server} in your browser.`);
-    await shell.getByRole('treeitem', { name: HEAD_ROW, exact: true }).press('ArrowLeft');
-    await expect(shell.getByRole('link', { name: 'Pipeline #4312 passed', exact: true })).toBeHidden();
+    // Escape in the history closes the card
+    await openHeadCard(app, shell);
+    await shell.getByRole('treeitem', { name: HEAD_ROW, exact: true }).press('Escape');
+    await expect(pipeline).toBeHidden();
   });
 }
 
-test('#123 and !45 in a commit message are links that open on the server, and an expanded commit names its merge request', async ({ home, launch }) => {
+test('#123 and !45 in a commit message are links that open on the server, and the details card names its merge request', async ({ home, launch }) => {
   test.setTimeout(240_000);
   const run = await launchRun(launch, home, 1280);
   const { app, shell, server, stub } = run;
   const web = stub.indigital.webUrl;
-  await expandHead(shell);
+  const card = await openHeadCard(app, shell);
 
-  const message = detailRow(shell, 'message');
+  const message = card.getByTestId('commit-flyout-message');
   await expect(message.getByRole('link')).toHaveText(['#123', '!45']);
   await message.getByRole('link', { name: '#123', exact: true }).click();
   await expect.poll(() => openedExternally(app), { timeout: 30_000 }).toEqual([`${web}/platform/api/-/issues/123`]);
@@ -84,23 +87,29 @@ test('#123 and !45 in a commit message are links that open on the server, and an
   await expect.poll(async () => (await openedExternally(app)).at(-1), { timeout: 30_000 }).toBe(`${web}/platform/api/-/merge_requests/45`);
   await expectToast(app, `Opened !45 on ${server} in your browser.`);
 
-  // the CI status row names the merged MR beside the pipeline, and its !45 opens it too
-  const status = detailRow(shell, 'status');
-  await expect(status).toHaveAccessibleName('Pipeline #4312 passed, Merged in !45', { timeout: 30_000 });
-  await expect(status.getByTestId('graph-merged-text')).toHaveText('Merged in !45');
+  // the CI line names the merged MR beside the pipeline, and its !45 opens it too
+  const status = card.getByTestId('commit-flyout-ci');
+  await expect(status.getByRole('link', { name: 'Pipeline #4312 passed', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(status.getByTestId('commit-flyout-merged')).toHaveText('Merged in !45');
   const before = (await openedExternally(app)).length;
   await status.getByRole('link', { name: '!45', exact: true }).click();
   await expect.poll(async () => (await openedExternally(app)).slice(before), { timeout: 30_000 }).toEqual([`${web}/platform/api/-/merge_requests/45`]);
 
-  // the keyboard: the focused message row's links are in the tab order, and Enter opens the link, not the row
-  await message.focus();
+  // the keyboard: Tab from the history enters the card, whose links are in its tab order, and Enter opens one
+  await openHeadCard(app, shell);
+  await shell.getByRole('treeitem', { name: HEAD_ROW, exact: true }).getByTestId('graph-badge').last().focus();
   await shell.keyboard.press('Tab');
+  await expect(card.getByTestId('commit-flyout-close')).toBeFocused();
+  const overlay = card.page();
+  await overlay.keyboard.press('Tab');
+  await expect(card.getByTestId('commit-flyout-copy-id')).toBeFocused();
+  await overlay.keyboard.press('Tab');
   await expect(message.getByRole('link', { name: '#123', exact: true })).toBeFocused();
-  await shell.keyboard.press('Enter');
+  await overlay.keyboard.press('Enter');
   await expect.poll(async () => (await openedExternally(app)).slice(before), { timeout: 30_000 }).toEqual([`${web}/platform/api/-/merge_requests/45`, `${web}/platform/api/-/issues/123`]);
 });
 
-test('avatars show in the Graph, the commit details, the inline blame and its card; the card toggles and Escape closes it', async ({ foreground: _foreground, home, launch }) => {
+test('avatars show in the Graph, the inline blame and its card; the card toggles and Escape closes it', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(240_000);
   const run = await launchRun(launch, home, 1280);
   const { app, shell, stub } = run;
@@ -110,8 +119,6 @@ test('avatars show in the Graph, the commit details, the inline blame and its ca
   await expectInitialOnly(graphRow(shell, 'Bind the clone to the picked account').getByTestId('forge-avatar'), 'M');
   await expectInitialOnly(graphRow(shell, 'Refresh tokens one at a time').getByTestId('forge-avatar'), 'N');
   expect(stub.pictures.requests).toEqual([]);
-  await expandHead(shell);
-  await expectPicture(detailRow(shell, 'meta').getByTestId('forge-avatar'));
 
   await blameLine3(run);
   await expectPicture(blameText(shell).getByTestId('forge-avatar'));
@@ -141,8 +148,9 @@ test('with showAvatars off nothing shows an avatar and the server gets no avatar
   test.setTimeout(240_000);
   const run = await launchRun(launch, home, 1280, { 'damocles.desktop.forge.showAvatars': false });
   const { app, shell, stub } = run;
-  await expandHead(shell);
-  await expect(detailRow(shell, 'status')).toHaveAccessibleName('Pipeline #4312 passed, Merged in !45', { timeout: 30_000 });
+  const card = await openHeadCard(app, shell);
+  await expect(card.getByTestId('commit-flyout-pipeline')).toHaveText('Pipeline #4312 passed', { timeout: 30_000 });
+  await expect(card.getByTestId('commit-flyout-merged')).toHaveText('Merged in !45', { timeout: 30_000 });
   await expect(graph(shell).getByTestId('forge-avatar')).toHaveCount(0);
 
   await blameLine3(run);

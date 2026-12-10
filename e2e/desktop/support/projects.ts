@@ -1,12 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import type { RelocationStepName } from '../../../src/core/project-relocation/types';
 import type { ProjectsView } from '../../../src/desktop/preload/shell-channels';
 import { filesRow } from './editor';
 import { settled } from './screenshots';
 import { clickSectionAction, cssString, projectsList } from './shell-ui';
 
-// The Projects section's views, groups and reordering (en locale), as a user reaches them.
+// The project rail's views, host groups and reordering (en locale), as a user reaches them.
 
 export const LOCAL_GROUP = 'local';
 export const THIS_COMPUTER = 'This computer';
@@ -17,10 +18,7 @@ export const groupHeader = (shell: Page, group: string): Locator => shell.locato
 export const projectsRefusal = (shell: Page): Locator => shell.getByTestId('projects-refusal');
 export const projectsAnnouncement = (shell: Page): Locator => shell.getByTestId('projects-announcement');
 
-/**
- * Switches the view with the header's title action, as a user does, and waits until the list shows it. The action shows
- * only while the header is hovered, so callers hold the `foreground` fixture.
- */
+/** Switches the view with the rail foot's button, as a user does, and waits until the rail shows it. */
 export async function showView(shell: Page, view: ProjectsView): Promise<void> {
   if (await viewToggle(shell).getAttribute('data-view') !== view) await clickSectionAction(shell, 'projects-view');
   await expect(viewToggle(shell)).toHaveAttribute('data-view', view);
@@ -32,7 +30,7 @@ async function projectGroupCount(shell: Page): Promise<number> {
   return shell.evaluate(async () => new Set((await window.damoclesShell!.getState()).projects.map((project) => project.authority.key)).size);
 }
 
-/** The project keys the list shows, top to bottom. */
+/** The project keys the rail shows, top to bottom. */
 export function shownProjectOrder(shell: Page): Promise<string[]> {
   return projectsList(shell).locator('[role="option"][data-project-key]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-project-key')!));
 }
@@ -48,9 +46,16 @@ export interface StoredSidebar {
   readonly collapsedGroups: readonly string[];
 }
 
-/** The sidebar order, group order and collapsed groups as remote-hosts.json holds them now. */
+/** The sidebar order, group order and collapsed groups as remote-hosts.json holds them now; empty before main first writes it. */
 export function storedSidebar(userData: string): StoredSidebar {
-  const file = JSON.parse(fs.readFileSync(path.join(userData, 'remote-hosts.json'), 'utf8')) as Partial<StoredSidebar>;
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(userData, 'remote-hosts.json'), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { order: [], groupOrder: [], collapsedGroups: [] };
+    throw err;
+  }
+  const file = JSON.parse(text) as Partial<StoredSidebar>;
   return { order: file.order ?? [], groupOrder: file.groupOrder ?? [], collapsedGroups: file.collapsedGroups ?? [] };
 }
 
@@ -60,9 +65,9 @@ export function storedSidebar(userData: string): StoredSidebar {
  * hold the `foreground` fixture. `dragged` is what lifts: the row itself, or the whole group when `row` is its header.
  */
 export async function dragRow(shell: Page, row: Locator, target: Locator, place: 'above' | 'below', dragged: Locator = row): Promise<void> {
+  // the mouse presses where a row is painted, so the user scrolls it to the list's middle, clear of a sub-pixel clip at an edge
+  await row.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
   // rows still gliding from the last move are not where they will be pressed
-  // the mouse presses where a row is painted, so the user scrolls the list to it first
-  await row.scrollIntoViewIfNeeded();
   await settled(shell);
   await expect(row).toBeInViewport({ ratio: 1 });
   await expect(target).toBeInViewport();
@@ -79,6 +84,17 @@ export async function dragRow(shell: Page, row: Locator, target: Locator, place:
   await shell.mouse.move(startX, endY, { steps: 12 });
   await shell.mouse.up();
   await expect(dragged).not.toHaveAttribute('data-dragging', 'true');
+}
+
+/**
+ * Pauses the next project relocation after `sessions` chats moved, or as `step` starts once they have, or hangs it there,
+ * through core's e2e.relocationPauseAfter. Main installs its e2e hooks during startup, and only in a launch with
+ * DAMOCLES_E2E_HOOKS=1.
+ */
+export async function pauseRelocationAfter(app: ElectronApplication, sessions: number, mode: 'pause' | 'hang', step?: RelocationStepName): Promise<void> {
+  type Hooks = { __damoclesE2e?: { relocationPauseAfter(sessions: number | null, mode: 'pause' | 'hang', step?: RelocationStepName): Promise<void> } };
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as Hooks).__damoclesE2e !== undefined)).toBe(true);
+  await app.evaluate((_electron, args) => (globalThis as unknown as Hooks).__damoclesE2e!.relocationPauseAfter(args.sessions, args.mode, args.step), { sessions, mode, step });
 }
 
 /** Expands each folder above `treePath` in Files that is not expanded yet; Files keeps a project's expanded folders. */

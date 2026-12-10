@@ -73,7 +73,7 @@ describe('panel preload', () => {
     expect(bridge.getState()).toBeNull();
     expect(heard).toEqual(['prod-1']);
     expect(bridge.getHost()).toEqual({ hostId: 'h1', name: 'prod-1', computer: 'laptop' });
-    expect([...H.handlers.keys()].sort()).toEqual([PANEL_CHANNELS.message, PANEL_CHANNELS.theme, PANEL_CHANNELS.host, PANEL_CHANNELS.connection, PANEL_CHANNELS.hostNames].sort());
+    expect([...H.handlers.keys()].sort()).toEqual([PANEL_CHANNELS.message, PANEL_CHANNELS.theme, PANEL_CHANNELS.host, PANEL_CHANNELS.connection, PANEL_CHANNELS.hostNames, PANEL_CHANNELS.star].sort());
   });
 
   it('takes a renamed host main pushes, telling the page, and reads the offline transcript flag from the init', async () => {
@@ -119,6 +119,33 @@ describe('panel preload', () => {
     H.handlers.get(PANEL_CHANNELS.hostNames)!({}, renamed);
     expect(heard).toEqual([first, renamed]);
     expect(bridge.getHostNames()).toEqual(renamed);
+  });
+
+  // The init read inside onStar's first call hydrates, which tells every listener: read before subscribing, it tells this one once.
+  it('gives a page the init star exactly once, each star main pushes, nothing once unsubscribed, and toggles with no payload', async () => {
+    vi.resetModules();
+    await import('../panel');
+    const bridge = H.exposed! as NonNullable<typeof H.exposed> & { onStar(listener: (star: unknown) => void): () => void; toggleStar(): void };
+    const heard: unknown[] = [];
+    H.initAnswers.push({ state: null, theme: { kind: 'dark', css: '', reducedMotion: false }, star: { starred: false } });
+    const stop = bridge.onStar((star) => heard.push(star));
+    expect(heard).toEqual([{ starred: false }]);
+    const later: unknown[] = [];
+    const stopLater = bridge.onStar((star) => later.push(star));
+    expect(later).toEqual([{ starred: false }]);
+
+    const push = H.handlers.get(PANEL_CHANNELS.star)!;
+    push({}, { starred: true });
+    push({}, null);
+    expect(heard).toEqual([{ starred: false }, { starred: true }, null]);
+    stop();
+    push({}, { starred: false });
+    expect(heard).toHaveLength(3);
+    expect(later).toEqual([{ starred: false }, { starred: true }, null, { starred: false }]);
+    stopLater();
+
+    bridge.toggleStar();
+    expect(H.sent).toEqual([[PANEL_CHANNELS.toggleStar, undefined]]);
   });
 
   it("sends the banner's Reconnect or Sign in to main on its own channel", async () => {

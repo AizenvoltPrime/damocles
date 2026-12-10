@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_DOCK_LAYOUT } from '../../../preload/shell-channels';
 import type { RenderAppearance } from '../../../../shared/themes/agent';
 import { characterSheetLayout, SHEET_MAX_HEIGHT, SIDEBAR_AVATAR_PX } from '../../../../shared/themes/character-sheet';
 import type { CharacterView } from '../../../../shared/themes/characters';
@@ -37,7 +38,7 @@ const blob = (sha: string): string => `app://damocles/theme-blob/${sha}`;
 // the drawn preview could draw Pip and Bo; Ghost's animated image has no still frame yet
 const APPEARANCE: RenderAppearance = {
   kind: 'dark', css: '', trustedCss: '', platform: 'linux',
-  arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {} },
+  arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {}, dock: DEFAULT_DOCK_LAYOUT },
   characters: {
     characters: [
       view('Pip', { idle: { url: blob(STRIP), strip: { frameWidth: 10, frameHeight: 12, frames: 4, fps: 4 }, moves: true, playable: true }, running: { url: blob(GIF), still: 'app://damocles/theme-cache/b/still.png', moves: true, playable: true } }),
@@ -88,7 +89,7 @@ describe('sheetPlan', () => {
 
   it("sizes the 1x cell's avatar by the theme's density alone, whatever the text size and line spacing", () => {
     expect(sheetPlan(THEME, APPEARANCE).sidebarAvatar).toBe(SIDEBAR_AVATAR_PX);
-    expect(sheetPlan({ ...THEME, style: { density: 1.15 } }, APPEARANCE).sidebarAvatar).toBe(25.3);
+    expect(sheetPlan({ ...THEME, style: { density: 1.15 } }, APPEARANCE).sidebarAvatar).toBe(32.2);
     // the user's text size 20 and the theme's line scale 1.4 reach the page's CSS only, which the sheet pins (drawSheet)
     const roomy = sheetPlan({ ...THEME, style: { lineHeight: 1.4 } }, { ...APPEARANCE, css: ':root { --d-font-size: 20px; --d-line-scale: 1.4; }' });
     const plain = sheetPlan(THEME, APPEARANCE);

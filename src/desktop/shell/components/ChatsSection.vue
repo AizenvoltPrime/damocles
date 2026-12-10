@@ -1,107 +1,94 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useVirtualList } from '@vueuse/core';
-import { ChevronDown, MessageSquareDashed, Plus, Search, Tag, X } from 'lucide-vue-next';
-import { MAX_SEARCH_LENGTH, type DamoclesShellApi, type ShellChat, type ShellChatList } from '../../preload/shell-channels';
+import { Calendar, ChevronDown, GitBranch, MessageSquareDashed, Search, X } from 'lucide-vue-next';
+import { CHAT_GROUPINGS, MAX_SEARCH_LENGTH, PROJECT_GROUP_KEY, type DamoclesShellApi, type ShellChat, type ShellChatView, type ShellStarredChat, type ShellTagColors, type ShellWorktreeGroup, type WorktreeFinishAction } from '../../preload/shell-channels';
+import { tagColorOf } from '@shared/tag-colors';
+import TagDot from './TagDot.vue';
 import { MAX_OVERLAY_ITEMS, tidyMenu, type OverlayMenuItem, type OverlayRect } from '../../preload/overlay-channels';
 import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
-import { chatListRowRem, chatListRows, chatOffers as offers, tagCounts, type ChatListRow } from '../chat-list';
+import { chatListRowRem, chatListRows, chatOffers as offers, orderedWorktreeGroups, tagCounts, type ChatListRow } from '../chat-list';
+import type { ChatListStore } from '../chat-list-store';
 import ChatGroupLabel from './ChatGroupLabel.vue';
-import SidebarSection from './SidebarSection.vue';
 import { TOOLBAR_BUTTON } from './sidebar-section';
 import ChatRow from './ChatRow.vue';
+import WorktreeGroupRow from './WorktreeGroupRow.vue';
 import { finishActionOf, finishMenuItems } from '../worktree-menu';
+import { moveItem } from '../layout/reorder';
+import { usePointerReorder, type PointerDrag } from '../layout/usePointerReorder';
+import { useReorderFeedback } from '../layout/useReorderFeedback';
 import { visibleText } from '@shared/visible-text';
+
+type HeaderRow = Extract<ChatListRow, { kind: 'projectGroup' | 'worktreeGroup' }>;
 
 const props = defineProps<{
   api: DamoclesShellApi;
+  // the chat list main answered, shared with the other views that list the project's chats
+  store: ChatListStore;
   // the selected project, or the home folder when no project is open; absent until main knows either
   projectKey: string | undefined;
   // ShellState.revision of the state projectKey came from
   stateRevision: number;
   projectName: string;
   selectedChatId: string | undefined;
-  newChatShortcut: string;
   newChatInWorktreeShortcut: string;
-  collapsed: boolean;
+  tagColors: ShellTagColors;
+  // ShellState.tagColorsFull
+  tagColorsFull?: true | undefined;
+  // the sidebar's ShellLayout.chatView: the global grouping and this project's folded group keys
+  grouping: ShellChatView['grouping'];
+  folded: readonly string[];
+  // ShellState.chatList.worktreeOrder of projectKey
+  worktreeOrder: readonly string[];
+  // ShellState.chatList.starred of projectKey; absent: none
+  starred?: readonly ShellStarredChat[];
 }>();
-const emit = defineEmits<{ toggle: [] }>();
+const emit = defineEmits<{
+  grouping: [grouping: ShellChatView['grouping']];
+  folded: [projectKey: string, folded: string[]];
+}>();
 const { t } = useI18n();
 
 const SEARCH_DEBOUNCE_MS = 150;
 const STATE_ACTION = 'h-auto rounded-7 border-(--d-border2) bg-transparent px-2.5 py-1 text-xs font-normal text-(--d-text) transition-none hover:border-(--d-accent-fill) hover:bg-transparent hover:text-(--d-accent)';
 
+const headingId = useId();
 const listId = useId();
 const helpId = useId();
 const searchId = useId();
+const groupingId = useId();
 const optionId = (index: number): string => `${listId}-option-${index}`;
 
-const list = shallowRef<ShellChatList | null>(null);
-const found = shallowRef<ShellChatList | null>(null);
+const { list, found, now, loadFailed } = props.store;
 const searchOpen = ref(false);
 const query = ref('');
 const tagFilter = ref<string | undefined>();
 const renamingId = ref<string | undefined>();
-const now = ref(new Date());
-const loadFailed = ref(false);
 
-// A later refresh supersedes an earlier one still in flight.
-let refreshSeq = 0;
-async function refresh(): Promise<void> {
-  const key = props.projectKey;
-  const seq = ++refreshSeq;
-  if (key === undefined) {
-    list.value = null;
-    found.value = null;
-    loadFailed.value = false;
-    return;
-  }
-  const trimmed = query.value.trim();
-  const revision = props.stateRevision;
-  try {
-    const [full, matches] = await Promise.all([
-      props.api.listChats(key, revision),
-      trimmed ? props.api.searchChats(key, trimmed, revision) : Promise.resolve(undefined),
-    ]);
-    if (seq !== refreshSeq) return;
-    // The project left main's list after this state; the state without it, already sent, refreshes the list as its key changes.
-    if (full === null || matches === null) {
-      dropOtherProject(key);
-      return;
-    }
-    now.value = new Date();
-    list.value = full;
-    found.value = matches ?? null;
-    loadFailed.value = false;
-  } catch {
-    if (seq !== refreshSeq) return;
-    dropOtherProject(key);
-    loadFailed.value = true;
-  }
-}
+const refresh = (): Promise<void> => props.store.refresh(props.projectKey, props.stateRevision, query.value);
 
-// Another project's chats never stay on screen under this project's name.
-function dropOtherProject(key: string): void {
-  if (list.value?.projectKey === key) return;
-  list.value = null;
-  found.value = null;
-}
-
-watch(() => props.projectKey, () => {
+// The list leaves a project at the scroll position it comes back to; pre flush, while the rows are still that project's.
+watch(() => props.projectKey, (_key, previous) => {
+  const container = containerProps.ref.value;
+  if (previous !== undefined && container && list.value?.projectKey === previous) props.store.scrollTops.set(previous, container.scrollTop);
   searchOpen.value = false;
   query.value = '';
   tagFilter.value = undefined;
   renamingId.value = undefined;
-  activeId.value = undefined;
+  activeKey.value = undefined;
   void refresh();
-});
+}, { flush: 'pre' });
+watch(() => list.value?.projectKey, (key) => {
+  const container = containerProps.ref.value;
+  if (key !== undefined && container) container.scrollTop = props.store.scrollTops.get(key) ?? 0;
+}, { flush: 'post' });
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(query, () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => void refresh(), SEARCH_DEBOUNCE_MS);
+  searchTimer = setTimeout(() => void props.store.search(props.projectKey, props.stateRevision, query.value), SEARCH_DEBOUNCE_MS);
 });
 
 let stopChanged: (() => void) | undefined;
@@ -114,6 +101,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopChanged?.();
   clearTimeout(searchTimer);
+  const container = containerProps.ref.value;
+  if (container && list.value) props.store.scrollTops.set(list.value.projectKey, container.scrollTop);
+  // the starred tabs show only what main published while no list follows the chats
+  props.store.release();
 });
 
 const allChats = computed(() => list.value?.chats ?? []);
@@ -122,7 +113,14 @@ const shown = computed(() => {
   const source = found.value?.chats ?? allChats.value;
   return tagFilter.value === undefined ? source : source.filter((chat) => chat.tag === tagFilter.value);
 });
-const rows = computed<ChatListRow[]>(() => chatListRows(shown.value, now.value));
+// A search answer or a tag narrows the chats; the rows group them by the groups of the answer they came from, whose counts
+// main takes over all the project's chats.
+const filtering = computed(() => found.value !== null || tagFilter.value !== undefined);
+const rows = computed<ChatListRow[]>(() => {
+  const answer = found.value ?? list.value;
+  if (!answer) return [];
+  return chatListRows(shown.value, answer, now.value, { grouping: props.grouping, order: props.worktreeOrder, folded: props.folded, filtering: filtering.value });
+});
 
 // A design chat that appears after the project's first list slides in once; the first list, and a virtual row scrolled back in, stay still.
 const arrived = ref(new Set<string>());
@@ -155,26 +153,35 @@ const { list: visibleRows, containerProps, wrapperProps } = useVirtualList(rows,
   overscan: 8,
 });
 
-const isEmpty = computed(() => list.value !== null && allChats.value.length === 0 && !query.value.trim());
+// A worktree group with no chats still lists by worktree, so only the date view is empty without chats.
+const isEmpty = computed(() => list.value !== null && allChats.value.length === 0 && (props.grouping === 'date' || list.value.worktrees.length === 0) && !query.value.trim());
 const noMatch = computed(() => list.value !== null && !isEmpty.value && rows.value.length === 0);
 
-// Keyboard position by chat id, so it survives refreshes; the selection itself is main's.
-const activeId = ref<string | undefined>();
+// A row's identity across refreshes; a day label is never an option.
+const headerKey = (row: HeaderRow): string => (row.kind === 'worktreeGroup' ? row.group.key : PROJECT_GROUP_KEY);
+function rowKey(row: ChatListRow): string {
+  switch (row.kind) {
+    case 'chat': return `chat:${row.chat.id}`;
+    case 'group': return `day:${row.group}`;
+    default: return `group:${headerKey(row)}`;
+  }
+}
+const isHeader = (row: ChatListRow | undefined): row is HeaderRow => row?.kind === 'projectGroup' || row?.kind === 'worktreeGroup';
+
+// Keyboard position by row key, so it survives refreshes; the selection itself is main's.
+const activeKey = ref<string | undefined>();
 const activeIndex = computed(() => {
-  const byId = (id: string | undefined): number => (id === undefined ? -1 : rows.value.findIndex((row) => row.kind === 'chat' && row.chat.id === id));
-  const index = byId(activeId.value);
+  const byKey = (key: string | undefined): number => (key === undefined ? -1 : rows.value.findIndex((row) => rowKey(row) === key));
+  const index = byKey(activeKey.value);
   if (index >= 0) return index;
-  const selected = byId(props.selectedChatId);
-  return selected >= 0 ? selected : rows.value.findIndex((row) => row.kind === 'chat');
+  const selected = byKey(props.selectedChatId === undefined ? undefined : `chat:${props.selectedChatId}`);
+  return selected >= 0 ? selected : rows.value.findIndex((row) => row.kind !== 'group');
 });
-const activeChat = computed(() => {
-  const row = rows.value[activeIndex.value];
-  return row?.kind === 'chat' ? row.chat : undefined;
-});
+const activeRow = computed(() => rows.value[activeIndex.value]);
 // Names only a rendered option: a row virtualized out of view, or one replaced by the rename editor, has no element.
 const activeDescendant = computed(() => {
-  const chat = activeChat.value;
-  if (!chat || chat.id === renamingId.value || !visibleRows.value.some((row) => row.index === activeIndex.value)) return undefined;
+  const row = activeRow.value;
+  if (!row || row.kind === 'group' || (row.kind === 'chat' && row.chat.id === renamingId.value) || !visibleRows.value.some((each) => each.index === activeIndex.value)) return undefined;
   return optionId(activeIndex.value);
 });
 
@@ -197,8 +204,8 @@ function moveTo(index: number, direction: 1 | -1): void {
   let next = Math.min(Math.max(index, 0), rows.value.length - 1);
   while (rows.value[next]?.kind === 'group') next += direction;
   const row = rows.value[next];
-  if (row?.kind !== 'chat') return;
-  activeId.value = row.chat.id;
+  if (!row) return;
+  activeKey.value = rowKey(row);
   reveal(next);
 }
 
@@ -208,12 +215,12 @@ function rectOf(element: Element | null | undefined): OverlayRect {
 }
 
 function select(chat: ShellChat): void {
-  activeId.value = chat.id;
+  activeKey.value = `chat:${chat.id}`;
   void props.api.selectChat(chat.id);
 }
 
 function startRename(chat: ShellChat): void {
-  activeId.value = chat.id;
+  activeKey.value = `chat:${chat.id}`;
   renamingId.value = chat.id;
 }
 
@@ -230,14 +237,28 @@ function cancelRename(): void {
 }
 
 async function pickTag(chat: ShellChat, anchor: OverlayRect): Promise<void> {
+  const tags = list.value?.tags ?? [];
+  const named = chat.tag ? [...tags, chat.tag] : tags;
   const answer = await props.api.requestOverlay({
     kind: 'tagPicker',
     anchor,
     ...(chat.tag ? { current: chat.tag } : {}),
-    tags: list.value?.tags ?? [],
+    tags,
     placeholder: t('chats.tagPlaceholder'),
+    colors: Object.fromEntries(named.filter((tag) => Object.hasOwn(props.tagColors, tag)).map((tag) => [tag, props.tagColors[tag]!])),
+    ...(props.tagColorsFull ? { colorsFull: true as const } : {}),
   });
-  if (answer.kind === 'tagPicker' && answer.tag !== (chat.tag ?? null)) await props.api.tagChat(chat.id, answer.tag);
+  if (answer.kind !== 'tagPicker') return;
+  if (answer.tag !== null && answer.color !== undefined) await props.api.setTagColor(answer.tag, answer.color);
+  if (answer.tag !== (chat.tag ?? null)) await props.api.tagChat(chat.id, answer.tag);
+}
+
+const tagColor = (tag: string) => tagColorOf(props.tagColors, tag);
+
+// Main publishes the stars; a row shows only what the state says.
+const starredIds = computed(() => new Set((props.starred ?? []).map((star) => star.id)));
+function toggleStar(chat: ShellChat): void {
+  void props.api.setStarred(chat.id, !starredIds.value.has(chat.id));
 }
 
 // The chat's own artifacts, asked first: with none, or a core that keeps no gallery, the confirmation has no checkbox.
@@ -276,8 +297,11 @@ async function confirmDelete(chat: ShellChat): Promise<void> {
 const menuChatId = ref<string | undefined>();
 
 async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Element | null): Promise<void> {
-  activeId.value = chat.id;
+  activeKey.value = `chat:${chat.id}`;
   const edits: OverlayMenuItem[] = [
+    ...(offers(chat, 'star')
+      ? [starredIds.value.has(chat.id) ? { kind: 'item', id: 'star', label: t('chats.unstar'), icon: 'star-off' } as const : { kind: 'item', id: 'star', label: t('chats.star'), icon: 'star' } as const]
+      : []),
     ...(offers(chat, 'rename') ? [{ kind: 'item', id: 'rename', label: t('chats.rename'), icon: 'pencil' } as const] : []),
     ...(offers(chat, 'tag')
       ? [
@@ -328,6 +352,7 @@ async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Elemen
     return;
   }
   if (answer.itemId === 'open') select(chat);
+  else if (answer.itemId === 'star') toggleStar(chat);
   else if (answer.itemId === 'rename') startRename(chat);
   else if (answer.itemId === 'tag') await pickTag(chat, rectOf(rowElement));
   else if (answer.itemId === 'removeTag') await props.api.tagChat(chat.id, null);
@@ -357,23 +382,197 @@ function onRowActions(chat: ShellChat, button: HTMLElement): void {
   void openMenu(chat, rectOf(button), rowElement(chat));
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  const index = activeIndex.value;
-  const chat = activeChat.value;
-  if (!chat) return;
-  if (event.key === 'ArrowDown') moveTo(index + 1, 1);
-  else if (event.key === 'ArrowUp') moveTo(index - 1, -1);
-  else if (event.key === 'Home') moveTo(0, 1);
-  else if (event.key === 'End') moveTo(rows.value.length - 1, -1);
-  else if (event.key === 'Enter' || event.key === ' ') select(chat);
+// The worktree groups' order as the list shows it, pending ones left out: the one a move rewrites.
+const movableOrder = computed(() => (list.value ? orderedWorktreeGroups(list.value.worktrees, props.worktreeOrder).filter((group) => group.status !== 'pending').map((group) => group.key) : []));
+// The movable groups the rows show, which a filter can narrow.
+const shownMovable = computed(() => rows.value.flatMap((row) => (row.kind === 'worktreeGroup' && row.movable ? [row.group.key] : [])));
+const groupOf = (key: string): ShellWorktreeGroup | undefined => list.value?.worktrees.find((group) => group.key === key);
+const headerElement = (key: string): HTMLElement | null => containerProps.ref.value?.querySelector<HTMLElement>(`[data-group-key="${CSS.escape(key)}"]`) ?? null;
+
+// Moves `key` to `toIndex` among `among` (groups as the list shows them), next to the same neighbour in the whole order;
+// main saves it and the next state shows it. False where main did not save it, or where the whole order lacks the group or
+// that neighbour (a search answer newer than the list), which leaves nothing to place it by.
+async function moveAmong(among: readonly string[], key: string, toIndex: number): Promise<boolean> {
+  const next = moveItem(among, key, toIndex);
+  const projectKey = props.projectKey;
+  if (next === among || projectKey === undefined || list.value?.projectKey !== projectKey || !movableOrder.value.includes(key)) return false;
+  const rest = movableOrder.value.filter((id) => id !== key);
+  const after = next[toIndex + 1];
+  const neighbour = rest.indexOf(after ?? next[toIndex - 1]!);
+  if (neighbour < 0) return false;
+  const at = after !== undefined ? neighbour : neighbour + 1;
+  return props.api.setWorktreeOrder(projectKey, [...rest.slice(0, at), key, ...rest.slice(at)]);
+}
+
+const { announcement: moveAnnouncement, ...feedback } = useReorderFeedback({
+  scroller: containerProps.ref,
+  axis: 'y',
+  order: () => shownMovable.value,
+  element: headerElement,
+  nameOf: (key) => visibleText(groupOf(key)?.branch ?? key),
+  move: (key, toIndex) => moveAmong(shownMovable.value, key, toIndex),
+  announce: (name, position, count) => t('chats.group.moved', { name, position, count }),
+  // a header moves with the chats under it, which the virtual list places anew
+  slide: false,
+});
+
+// A movable header drags among the shown ones, rendered or not; one line marks where the group lands, its chats following it.
+// The other headers stay, since the chats between them do.
+const SETTLE = 'transition-transform duration-260 ease-(--ease-spring)';
+const { drag, onPointerDown, onClickCapture, onTransitionEnd, itemAttrs, clear: clearDrag } = usePointerReorder({
+  container: containerProps.ref,
+  axis: 'y',
+  slot: { kind: 'line' },
+  items: () => {
+    const container = containerProps.ref.value;
+    if (!container) return [];
+    const box = container.getBoundingClientRect();
+    let top = box.top + container.clientTop - container.scrollTop;
+    return rows.value.flatMap((row) => {
+      const height = rowHeight(row);
+      top += height;
+      return row.kind === 'worktreeGroup' && row.movable ? [{ id: row.group.key, rect: { left: box.left, top: top - height, width: box.width, height } }] : [];
+    });
+  },
+  pressed: (target) => {
+    if (target.closest('button')) return undefined;
+    const id = target.closest<HTMLElement>('[data-drag-id]')?.dataset.dragId;
+    return id === undefined ? undefined : { id };
+  },
+  // a drop comes only while its siblings are still the shown groups, which feedback.move moves among
+  drop: (current: PointerDrag) => (moveItem(current.siblings, current.id, current.target) === current.siblings ? Promise.resolve(false) : feedback.move(current.id, current.target)),
+  published: () => props.worktreeOrder,
+  settleClass: SETTLE,
+});
+watch([() => props.worktreeOrder.join('\n'), () => shownMovable.value.join('\n')], () => clearDrag(), { flush: 'pre' });
+
+const dragAttrs = (row: ChatListRow): Record<string, unknown> => (row.kind === 'worktreeGroup' && row.movable ? itemAttrs(row.group.key) : {});
+
+// Px from the list's top where the dragged group would land, or null where it stays.
+const dropLine = computed((): number | null => {
+  const current = drag.value;
+  if (!current?.started || current.phase !== 'dragging' || current.target === current.index) return null;
+  const others = current.siblings.filter((id) => id !== current.id);
+  const headerIndex = (key: string | undefined): number => rows.value.findIndex((row) => row.kind === 'worktreeGroup' && row.group.key === key);
+  const before = others[current.target];
+  if (before !== undefined) return rowTop(headerIndex(before));
+  const last = headerIndex(others.at(-1));
+  const next = rows.value.findIndex((row, index) => index > last && row.kind === 'worktreeGroup');
+  return rowTop(next < 0 ? rows.value.length : next);
+});
+
+function toggleFold(row: HeaderRow): void {
+  const projectKey = props.projectKey;
+  if (projectKey === undefined) return;
+  const key = headerKey(row);
+  activeKey.value = `group:${key}`;
+  emit('folded', projectKey, props.folded.includes(key) ? props.folded.filter((each) => each !== key) : [...props.folded, key]);
+}
+
+function finishGroup(group: ShellWorktreeGroup, action: WorktreeFinishAction): void {
+  const projectKey = props.projectKey;
+  if (projectKey !== undefined && group.worktreeId !== undefined) void props.api.worktreeFinish({ projectKey, worktreeId: group.worktreeId, action });
+}
+
+// Delete worktree as its menu item offers it: never while a chat of it works, nor while its host is away.
+function deleteGroup(group: ShellWorktreeGroup): void {
+  const item = group.finish ? finishMenuItems(t, group.finish, group.baseBranch).find((each) => each.kind === 'item' && finishActionOf(each.id) === 'delete') : undefined;
+  if (item?.kind === 'item' && item.disabled !== true) finishGroup(group, 'delete');
+}
+
+function newChatInGroup(row: HeaderRow): void {
+  if (row.kind === 'projectGroup') {
+    void props.api.newChat(props.projectKey);
+    return;
+  }
+  const target = row.group.newChatIn;
+  // A fresh object: a row's data can be a reactive proxy, which the context bridge cannot clone.
+  if (target) void props.api.newChatInWorktree({ projectKey: target.projectKey, worktreeId: target.worktreeId });
+}
+
+// The header whose menu is open, so it keeps its hover actions shown.
+const menuGroupKey = ref<string | undefined>();
+const MOVE_UP = 'moveUp';
+const MOVE_DOWN = 'moveDown';
+const NEW_CHAT = 'newChat';
+
+async function openGroupMenu(row: HeaderRow, anchor: OverlayRect): Promise<void> {
+  const key = headerKey(row);
+  activeKey.value = `group:${key}`;
+  const group = row.kind === 'worktreeGroup' ? row.group : undefined;
+  if (group?.status === 'pending') return;
+  const at = shownMovable.value.indexOf(key);
+  const items: OverlayMenuItem[] = group
+    ? [
+        ...(group.newChatIn ? [{ kind: 'item', id: NEW_IN_WORKTREE, label: t('worktree.newChatHere'), icon: 'plus' } as const, { kind: 'separator' } as const] : []),
+        ...(group.worktreeId !== undefined && group.finish !== undefined ? finishMenuItems(t, group.finish, group.baseBranch) : []),
+        { kind: 'separator' },
+        { kind: 'item', id: MOVE_UP, label: t('chats.group.moveUp'), disabled: at <= 0 },
+        { kind: 'item', id: MOVE_DOWN, label: t('chats.group.moveDown'), disabled: at < 0 || at === shownMovable.value.length - 1 },
+      ]
+    : [{ kind: 'item', id: NEW_CHAT, label: t('chats.group.newChat'), icon: 'plus' }];
+  menuGroupKey.value = key;
+  const label = group ? visibleText(group.branch) : t('chats.group.projectFolder');
+  const answer = await props.api.requestOverlay({ kind: 'menu', label: t('chats.menuLabel', { title: label }), anchor, items: tidyMenu(items) }).finally(() => {
+    if (menuGroupKey.value === key) menuGroupKey.value = undefined;
+  });
+  if (answer.kind !== 'menu') return;
+  const action = finishActionOf(answer.itemId);
+  if (action && group) finishGroup(group, action);
+  else if (answer.itemId === NEW_IN_WORKTREE || answer.itemId === NEW_CHAT) newChatInGroup(row);
+  else if (answer.itemId === MOVE_UP) feedback.step(key, -1);
+  else if (answer.itemId === MOVE_DOWN) feedback.step(key, 1);
+}
+
+function onGroupMenu(row: HeaderRow, event: MouseEvent): void {
+  void openGroupMenu(row, { x: Math.max(0, event.clientX), y: Math.max(0, event.clientY), width: 0, height: 0 });
+}
+
+function onHeaderKeydown(event: KeyboardEvent, row: HeaderRow, index: number): boolean {
+  const group = row.kind === 'worktreeGroup' ? row.group : undefined;
+  const folded = props.folded.includes(headerKey(row));
+  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    if (row.kind === 'worktreeGroup' && row.movable) feedback.step(row.group.key, event.key === 'ArrowUp' ? -1 : 1);
+  } else if (event.key === 'Enter' || event.key === ' ' || (event.key === 'ArrowRight' && folded) || (event.key === 'ArrowLeft' && !folded)) toggleFold(row);
+  else if (event.key === 'Delete' && group) deleteGroup(group);
+  else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+    reveal(index);
+    void openGroupMenu(row, rectOf(headerElement(headerKey(row))));
+  } else return false;
+  return true;
+}
+
+function onChatKeydown(event: KeyboardEvent, chat: ShellChat, index: number): boolean {
+  if (event.key === 'Enter' || event.key === ' ') select(chat);
   else if (event.key === 'F2' && offers(chat, 'rename')) startRename(chat);
   else if (event.key === 'Delete' && offers(chat, 'delete')) void confirmDelete(chat);
   else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
     reveal(index);
     const element = rowElement(chat);
     void openMenu(chat, rectOf(element), element);
-  } else return;
+  } else return false;
+  return true;
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const index = activeIndex.value;
+  const row = activeRow.value;
+  if (!row || row.kind === 'group') return;
+  if (event.key === 'ArrowDown' && !event.altKey) moveTo(index + 1, 1);
+  else if (event.key === 'ArrowUp' && !event.altKey) moveTo(index - 1, -1);
+  else if (event.key === 'Home') moveTo(0, 1);
+  else if (event.key === 'End') moveTo(rows.value.length - 1, -1);
+  else if (!(row.kind === 'chat' ? onChatKeydown(event, row.chat, index) : onHeaderKeydown(event, row, index))) return;
   event.preventDefault();
+}
+
+function onGroupingKeydown(event: KeyboardEvent): void {
+  const step = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  const next = CHAT_GROUPINGS[(CHAT_GROUPINGS.indexOf(props.grouping) + step + CHAT_GROUPINGS.length) % CHAT_GROUPINGS.length]!;
+  emit('grouping', next);
+  void nextTick(() => document.getElementById(`${groupingId}-${next}`)?.focus());
 }
 
 function focusList(): void {
@@ -455,49 +654,87 @@ function newChat(): void {
   void props.api.newChat();
 }
 
-// The split button's menu (D30, D63) shows in the overlay, above the chat view; the worktree options load there.
-const splitButton = ref<HTMLElement | null>(null);
-const section = ref<InstanceType<typeof SidebarSection> | null>(null);
-const newMenuOpen = ref(false);
-async function openNewMenu(): Promise<void> {
-  const projectKey = props.projectKey;
-  if (projectKey === undefined || newMenuOpen.value) return;
-  newMenuOpen.value = true;
-  try {
-    const asked = props.api.requestOverlay({ kind: 'newChatMenu', anchor: rectOf(splitButton.value), projectKey, projectName: props.projectName, shortcut: props.newChatShortcut });
-    // the title actions stay shown while the menu their chevron opened is up
-    const answer = await (section.value ? section.value.holdActions(asked) : asked);
-    if (answer.kind !== 'newChatMenu') return;
-    if (answer.choice === 'plain') await props.api.newChat(projectKey);
-    else if (answer.choice === 'continueInWorktree') await props.api.newChatInWorktree({ projectKey, worktreeId: answer.worktreeId });
-    else await props.api.newChat(projectKey, { startRef: answer.startRef, bringChanges: answer.bringChanges });
-  } finally {
-    newMenuOpen.value = false;
-  }
+// The current row: the selected chat's, focused through the list; false when the list has no rows.
+function focusCurrentRow(): boolean {
+  const container = containerProps.ref.value;
+  if (!container || rows.value.length === 0) return false;
+  activeKey.value = props.selectedChatId === undefined ? undefined : `chat:${props.selectedChatId}`;
+  reveal(activeIndex.value);
+  container.focus();
+  return true;
 }
 
 defineExpose({
-  focus: (): boolean => {
-    const container = containerProps.ref.value;
-    if (!container || props.collapsed || rows.value.length === 0) return false;
-    activeId.value = props.selectedChatId;
-    reveal(activeIndex.value);
-    container.focus();
-    return true;
+  focus: focusCurrentRow,
+  focusRowOrList: (): void => {
+    if (!focusCurrentRow()) containerProps.ref.value?.focus();
   },
 });
 </script>
 
 <template>
-  <SidebarSection
-    ref="section"
-    section="chats"
+  <!-- The work column's body: always open, it fills the height the header and the dock leave. -->
+  <section
     data-testid="sidebar-chats"
-    :count="list ? allChats.length : undefined"
-    :collapsed="collapsed"
-    @toggle="emit('toggle')"
+    :aria-labelledby="headingId"
+    class="flex min-h-0 flex-col"
   >
-    <template #actions>
+    <!-- The list bar: the heading, the grouping pair, then search. -->
+    <div
+      data-testid="chats-list-bar"
+      class="flex h-7 shrink-0 items-center gap-1 ps-3 pe-2"
+    >
+      <h3
+        :id="headingId"
+        class="flex min-w-0 items-baseline gap-1.5 text-12 font-semibold text-(--d-muted)"
+      >
+        <span class="truncate">{{ t('chats.heading') }}</span>
+        <span
+          v-if="list"
+          data-testid="chats-count"
+          class="font-mono text-10.5 font-normal text-(--d-faint)"
+        >{{ allChats.length }}</span>
+      </h3>
+      <span class="flex-1" />
+      <!-- One global choice; a radio pair of icon buttons with roving focus, which no shadcn part draws as icons. -->
+      <div
+        role="radiogroup"
+        data-testid="chat-grouping"
+        :aria-label="t('chats.groupBy')"
+        class="flex items-center gap-px"
+        @keydown="onGroupingKeydown"
+      >
+        <Button
+          v-for="mode in CHAT_GROUPINGS"
+          :id="`${groupingId}-${mode}`"
+          :key="mode"
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          role="radio"
+          data-testid="chat-grouping-option"
+          :data-mode="mode"
+          :aria-checked="grouping === mode"
+          :tabindex="grouping === mode ? 0 : -1"
+          :class="[TOOLBAR_BUTTON, grouping === mode ? 'bg-(--d-hover) text-(--d-text)' : '']"
+          :aria-label="t(mode === 'worktree' ? 'chats.byWorktree' : 'chats.byDate')"
+          :title="t(mode === 'worktree' ? 'chats.byWorktree' : 'chats.byDate')"
+          @click="emit('grouping', mode)"
+        >
+          <GitBranch
+            v-if="mode === 'worktree'"
+            aria-hidden="true"
+          />
+          <Calendar
+            v-else
+            aria-hidden="true"
+          />
+        </Button>
+      </div>
+      <span
+        aria-hidden="true"
+        class="mx-0.5 h-3.5 w-px bg-(--d-border)"
+      />
       <Button
         type="button"
         variant="ghost"
@@ -515,246 +752,237 @@ defineExpose({
           class="size-3.25"
         />
       </Button>
-      <!-- The split button (D30): the main part is plain New Chat, as Ctrl+N; the chevron opens the worktree menu. Each part
-           rounds its own outer corners and raises itself while focused, so its focus ring shows whole over its neighbour. -->
-      <div
-        ref="splitButton"
-        role="group"
-        :aria-label="t('chats.newGroup')"
-        class="flex h-5.5 shrink-0"
-      >
-        <Button
-          type="button"
-          size="sm"
-          data-testid="new-chat"
-          class="relative h-5.5 gap-1 rounded-s-md rounded-e-none px-1.75 text-11.5 hover:bg-[color-mix(in_srgb,var(--d-accent-fill)_88%,var(--d-text))] focus-visible:z-1 [&_svg]:size-3"
-          :aria-label="t('chats.newChat')"
-          :title="t('chats.newTitle', { shortcut: newChatShortcut })"
-          @click="newChat"
-        >
-          <Plus
-            aria-hidden="true"
-            class="size-3"
-          />
-          {{ t('chats.new') }}
-        </Button>
-        <!-- aria-disabled, not disabled: a disabled button shows no tooltip, and this one says why it waits. -->
-        <Button
-          type="button"
-          size="sm"
-          data-testid="new-chat-options"
-          aria-haspopup="menu"
-          :aria-expanded="newMenuOpen"
-          class="relative h-5.5 rounded-s-none rounded-e-md border-l border-[color-mix(in_srgb,var(--d-on-accent)_25%,transparent)] px-1 hover:bg-[color-mix(in_srgb,var(--d-accent-fill)_88%,var(--d-text))] focus-visible:z-1 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-primary [&_svg]:size-2.75"
-          :class="newMenuOpen ? 'bg-[color-mix(in_srgb,var(--d-accent-fill)_88%,var(--d-text))]' : ''"
-          :aria-disabled="projectKey === undefined || undefined"
-          :aria-label="t('chats.newOptions')"
-          :title="projectKey === undefined ? t('chats.newOptionsNoProject') : t('chats.newOptions')"
-          @click="openNewMenu"
-        >
-          <ChevronDown
-            aria-hidden="true"
-            class="size-2.75 transition-transform duration-200"
-            :class="newMenuOpen ? 'rotate-180' : ''"
-          />
-        </Button>
-      </div>
-    </template>
-
-    <div
-      v-if="searchOpen"
-      class="d-pop-in px-2.5 pt-0.5 pb-1.5"
-    >
-      <!-- The label draws the field around the icon and a bare input; Input's own box would be replaced wholesale. -->
-      <label class="flex h-7 items-center gap-1.75 rounded-7 border border-(--d-border2) bg-(--d-input) px-2.25 focus-within:border-(--d-accent-fill)">
-        <Search
-          aria-hidden="true"
-          class="size-3 shrink-0 text-(--d-faint)"
-        />
-        <input
-          :id="searchId"
-          v-model="query"
-          type="search"
-          data-testid="chat-search"
-          :maxlength="MAX_SEARCH_LENGTH"
-          :aria-label="t('chats.search')"
-          :aria-controls="listId"
-          :placeholder="t('chats.searchPlaceholder', { project: projectName })"
-          class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) outline-none placeholder:text-(--d-faint)"
-          @keydown="onSearchKeydown"
-        >
-      </label>
     </div>
-
+    <!-- The body, not the list bar, is the sidebar scope root. -->
     <div
-      v-if="tags.length > 0"
-      class="flex min-w-0 items-center gap-1 px-2.5 pb-1.5"
+      data-theme-scope="sidebar"
+      class="flex min-h-0 flex-1 flex-col"
     >
       <div
-        ref="chipRow"
-        role="group"
-        :aria-label="t('chats.tagFilters')"
-        class="flex h-5 min-w-0 flex-1 flex-wrap gap-1 overflow-hidden"
+        v-if="searchOpen"
+        class="d-pop-in px-2.5 pt-0.5 pb-1.5"
       >
+        <!-- The label draws the field around the icon and a bare input; Input's own box would be replaced wholesale. -->
+        <label class="flex h-7 items-center gap-1.75 rounded-7 border border-(--d-border2) bg-(--d-input) px-2.25 focus-within:border-(--d-accent-fill)">
+          <Search
+            aria-hidden="true"
+            class="size-3 shrink-0 text-(--d-faint)"
+          />
+          <input
+            :id="searchId"
+            v-model="query"
+            type="search"
+            data-testid="chat-search"
+            :maxlength="MAX_SEARCH_LENGTH"
+            :aria-label="t('chats.search')"
+            :aria-controls="listId"
+            :placeholder="t('chats.searchPlaceholder', { project: projectName })"
+            class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
+            @keydown="onSearchKeydown"
+          >
+        </label>
+      </div>
+
+      <div
+        v-if="tags.length > 0"
+        class="flex min-w-0 items-center gap-1 px-2.5 pb-1.5"
+      >
+        <div
+          ref="chipRow"
+          role="group"
+          :aria-label="t('chats.tagFilters')"
+          class="flex h-5 min-w-0 flex-1 flex-wrap gap-1 overflow-hidden"
+        >
+          <Button
+            v-for="(entry, index) in orderedTags"
+            :key="entry.tag"
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="tag-chip"
+            :data-tag="entry.tag"
+            :aria-pressed="entry.tag === tagFilter"
+            :aria-label="t('chats.tagChip', { tag: entry.tag, n: entry.count }, entry.count)"
+            :title="entry.tag === tagFilter ? t('chats.clearTagFilter') : t('chats.showTagged', { tag: entry.tag })"
+            class="flex h-5 shrink-0 justify-start gap-1 rounded-full px-2 text-11 font-normal transition-none hover:border-(--d-accent-fill) [&_svg]:size-2.5"
+            :class="[
+              entry.tag === tagFilter
+                ? 'border-(--d-border2) bg-(--d-hover) text-(--d-text) hover:bg-(--d-hover) hover:text-(--d-text)'
+                : 'border-(--d-border) bg-transparent text-(--d-muted) hover:bg-transparent hover:text-(--d-muted)',
+              index >= visibleChips ? 'invisible' : '',
+            ]"
+            @click="toggleTagFilter(entry.tag)"
+          >
+            <TagDot :color="tagColor(entry.tag)" />
+            <span class="max-w-20 min-w-0 truncate">{{ entry.tag }}</span>
+            <span
+              class="shrink-0 font-mono text-10"
+              :class="entry.tag === tagFilter ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
+            >{{ entry.count }}</span>
+            <X
+              v-if="entry.tag === tagFilter"
+              aria-hidden="true"
+              class="size-2.5 shrink-0"
+            />
+          </Button>
+        </div>
         <Button
-          v-for="(entry, index) in orderedTags"
-          :key="entry.tag"
+          v-if="hiddenChips > 0"
           type="button"
           variant="outline"
           size="sm"
-          data-testid="tag-chip"
-          :data-tag="entry.tag"
-          :aria-pressed="entry.tag === tagFilter"
-          :title="entry.tag === tagFilter ? t('chats.clearTagFilter') : t('chats.showTagged', { tag: entry.tag })"
-          class="flex h-5 max-w-24 shrink-0 justify-start gap-1 rounded-full px-2 text-11 font-normal transition-none hover:border-(--d-accent-fill) [&_svg]:size-2.5"
-          :class="[
-            entry.tag === tagFilter
-              ? 'border-(--d-accent-fill) bg-(--d-accent-soft) text-(--d-accent-text) hover:bg-(--d-accent-soft) hover:text-(--d-accent-text)'
-              : 'border-(--d-border) bg-transparent text-(--d-muted) hover:bg-transparent hover:text-(--d-muted)',
-            index >= visibleChips ? 'invisible' : '',
-          ]"
-          @click="toggleTagFilter(entry.tag)"
+          data-testid="all-tags"
+          class="flex h-5 shrink-0 gap-0.75 rounded-full border-(--d-border) bg-transparent px-1.75 text-11 font-normal text-(--d-muted) transition-none hover:border-(--d-accent-fill) hover:bg-transparent hover:text-(--d-text) [&_svg]:size-2.5"
+          :aria-label="t('chats.moreTags', { count: hiddenChips })"
+          :title="t('chats.allTags')"
+          aria-haspopup="menu"
+          @click="openAllTags"
         >
-          <X
-            v-if="entry.tag === tagFilter"
+          +{{ hiddenChips }}
+          <ChevronDown
             aria-hidden="true"
-            class="size-2.5 shrink-0"
+            class="size-2.5"
           />
-          <Tag
-            v-else
-            aria-hidden="true"
-            class="size-2.5 shrink-0"
-          />
-          <span class="min-w-0 truncate">{{ entry.tag }}</span>
-          <span
-            class="shrink-0 font-mono text-10"
-            :class="entry.tag === tagFilter ? 'text-(--d-faint-text)' : 'text-(--d-faint)'"
-          >{{ entry.count }}</span>
         </Button>
       </div>
-      <Button
-        v-if="hiddenChips > 0"
-        type="button"
-        variant="outline"
-        size="sm"
-        data-testid="all-tags"
-        class="flex h-5 shrink-0 gap-0.75 rounded-full border-(--d-border) bg-transparent px-1.75 text-11 font-normal text-(--d-muted) transition-none hover:border-(--d-accent-fill) hover:bg-transparent hover:text-(--d-text) [&_svg]:size-2.5"
-        :aria-label="t('chats.moreTags', { count: hiddenChips })"
-        :title="t('chats.allTags')"
-        aria-haspopup="menu"
-        @click="openAllTags"
-      >
-        +{{ hiddenChips }}
-        <ChevronDown
-          aria-hidden="true"
-          class="size-2.5"
-        />
-      </Button>
-    </div>
 
-    <p
-      v-if="noMatch"
-      class="d-fade-in px-4 py-3.5 text-center text-xs text-(--d-faint)"
-      data-testid="chats-no-match"
-    >
-      {{ t('chats.noMatch') }}
-    </p>
-    <div
-      v-if="isEmpty"
-      class="flex d-fade-in flex-col items-center gap-2 px-4 py-4.5 text-center text-xs text-(--d-muted)"
-      data-testid="chats-empty"
-    >
-      <MessageSquareDashed
-        aria-hidden="true"
-        class="size-5.5 text-(--d-faint)"
-      />
-      {{ t('chats.empty', { project: projectName }) }}
-      <Button
-        type="button"
-        variant="outline"
-        :class="STATE_ACTION"
-        @click="newChat"
-      >
-        {{ t('chats.startFirst') }}
-      </Button>
-    </div>
-    <div
-      v-if="loadFailed"
-      class="flex d-fade-in flex-col items-center gap-2 px-4 py-3.5 text-center text-xs"
-      data-testid="chats-load-failed"
-    >
       <p
-        role="alert"
-        class="text-(--d-danger)"
+        v-if="noMatch"
+        class="d-fade-in px-4 py-3.5 text-center text-xs text-(--d-faint)"
+        data-testid="chats-no-match"
       >
-        {{ t('chats.loadFailed') }}
+        {{ t('chats.noMatch') }}
       </p>
-      <Button
-        type="button"
-        variant="outline"
-        :class="STATE_ACTION"
-        @click="refresh"
+      <div
+        v-if="isEmpty"
+        class="flex d-fade-in flex-col items-center gap-2 px-4 py-4.5 text-center text-xs text-(--d-muted)"
+        data-testid="chats-empty"
       >
-        {{ t('chats.retry') }}
-      </Button>
-    </div>
-
-    <!-- A virtualized listbox with aria-activedescendant; no shadcn part virtualizes its rows. -->
-    <div
-      v-bind="containerProps"
-      :id="listId"
-      role="listbox"
-      :tabindex="rows.length > 0 ? 0 : -1"
-      data-testid="chat-list"
-      :aria-label="t('chats.listLabel', { project: projectName })"
-      :aria-describedby="helpId"
-      :aria-activedescendant="activeDescendant"
-      class="group/list min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 focus-visible:outline-none"
-      @keydown="onKeydown"
-    >
-      <div v-bind="wrapperProps">
-        <div
-          v-for="{ data: row, index } in visibleRows"
-          :key="row.kind === 'chat' ? `chat:${row.chat.id}` : `group:${row.group}`"
-          role="none"
-          :style="{ height: `${rowHeight(row)}px` }"
-          :class="row.kind === 'chat' ? 'py-px' : ''"
+        <MessageSquareDashed
+          aria-hidden="true"
+          class="size-5.5 text-(--d-faint)"
+        />
+        {{ t('chats.empty', { project: projectName }) }}
+        <Button
+          type="button"
+          variant="outline"
+          :class="STATE_ACTION"
+          @click="newChat"
         >
-          <ChatGroupLabel
-            v-if="row.kind === 'group'"
-            :group="row.group"
-          />
-          <ChatRow
-            v-else
-            :chat="row.chat"
-            :nested="row.nested"
-            :option-id="optionId(index)"
-            :selected="row.chat.id === selectedChatId"
-            :active="index === activeIndex"
-            :renaming="row.chat.id === renamingId"
-            :opens-here="canOpenHere(row.chat)"
-            :menu-open="row.chat.id === menuChatId"
-            :class="arrived.has(row.chat.id) ? 'd-row-arrive' : ''"
-            @animationend.self="settled(row.chat.id)"
-            @select="select(row.chat)"
-            @new-here="newChatHere(row.chat)"
-            @menu="onRowMenu(row.chat, $event)"
-            @actions="onRowActions(row.chat, $event)"
-            @rename="startRename(row.chat)"
-            @tag="pickTag(row.chat, rectOf(rowElement(row.chat)))"
-            @delete="confirmDelete(row.chat)"
-            @filter-tag="toggleTagFilter"
-            @commit-rename="commitRename(row.chat, $event)"
-            @cancel-rename="cancelRename"
-          />
-        </div>
+          {{ t('chats.startFirst') }}
+        </Button>
       </div>
+      <div
+        v-if="loadFailed"
+        class="flex d-fade-in flex-col items-center gap-2 px-4 py-3.5 text-center text-xs"
+        data-testid="chats-load-failed"
+      >
+        <p
+          role="alert"
+          class="text-(--d-danger)"
+        >
+          {{ t('chats.loadFailed') }}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          :class="STATE_ACTION"
+          @click="refresh"
+        >
+          {{ t('chats.retry') }}
+        </Button>
+      </div>
+
+      <!-- A virtualized listbox with aria-activedescendant; no shadcn part virtualizes its rows. -->
+      <div
+        v-bind="containerProps"
+        :id="listId"
+        role="listbox"
+        :tabindex="rows.length > 0 ? 0 : -1"
+        data-testid="chat-list"
+        :aria-label="t('chats.listLabel', { project: projectName })"
+        :aria-describedby="helpId"
+        :aria-activedescendant="activeDescendant"
+        class="group/list relative min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 focus-visible:outline-hidden"
+        @keydown="onKeydown"
+        @pointerdown="onPointerDown"
+        @click.capture="onClickCapture"
+        @transitionend="onTransitionEnd"
+      >
+        <div v-bind="wrapperProps">
+          <div
+            v-for="{ data: row, index } in visibleRows"
+            :key="rowKey(row)"
+            role="none"
+            v-bind="dragAttrs(row)"
+            :style="{ height: `${rowHeight(row)}px` }"
+            :class="row.kind === 'chat' ? 'py-px' : isHeader(row) ? 'pt-0.5 data-dragging:relative data-dragging:z-5 data-dragging:rounded-lg data-dragging:bg-(--d-card) data-dragging:shadow-(--d-shadow)' : ''"
+          >
+            <ChatGroupLabel
+              v-if="row.kind === 'group'"
+              :group="row.group"
+            />
+            <WorktreeGroupRow
+              v-else-if="isHeader(row)"
+              :row="row"
+              :option-id="optionId(index)"
+              :active="index === activeIndex"
+              :menu-open="menuGroupKey === headerKey(row)"
+              @toggle="toggleFold(row)"
+              @menu="onGroupMenu(row, $event)"
+              @actions="openGroupMenu(row, rectOf($event))"
+              @new-here="newChatInGroup(row)"
+              @finish="row.kind === 'worktreeGroup' && finishGroup(row.group, $event)"
+            />
+            <ChatRow
+              v-else
+              :chat="row.chat"
+              :nested="row.nested"
+              :tag-color="row.chat.tag ? tagColor(row.chat.tag) : undefined"
+              :option-id="optionId(index)"
+              :selected="row.chat.id === selectedChatId"
+              :active="index === activeIndex"
+              :renaming="row.chat.id === renamingId"
+              :opens-here="canOpenHere(row.chat)"
+              :menu-open="row.chat.id === menuChatId"
+              :starred="starredIds.has(row.chat.id)"
+              :class="arrived.has(row.chat.id) ? 'd-row-arrive' : ''"
+              @animationend.self="settled(row.chat.id)"
+              @select="select(row.chat)"
+              @new-here="newChatHere(row.chat)"
+              @menu="onRowMenu(row.chat, $event)"
+              @actions="onRowActions(row.chat, $event)"
+              @star="toggleStar(row.chat)"
+              @rename="startRename(row.chat)"
+              @tag="pickTag(row.chat, rectOf(rowElement(row.chat)))"
+              @delete="confirmDelete(row.chat)"
+              @filter-tag="toggleTagFilter"
+              @commit-rename="commitRename(row.chat, $event)"
+              @cancel-rename="cancelRename"
+            />
+          </div>
+        </div>
+        <div
+          v-if="dropLine !== null"
+          aria-hidden="true"
+          data-testid="chat-group-drop-line"
+          class="pointer-events-none absolute inset-x-1.5 z-6 h-0.5 -translate-y-1/2 rounded-full bg-(--d-accent-fill)"
+          :style="{ top: `${dropLine}px` }"
+        />
+      </div>
+      <p
+        :id="helpId"
+        class="sr-only"
+      >
+        {{ t('chats.keyboardHelp') }}
+      </p>
+      <p
+        role="status"
+        class="sr-only"
+        data-testid="chat-group-moved"
+      >
+        {{ moveAnnouncement }}
+      </p>
     </div>
-    <p
-      :id="helpId"
-      class="sr-only"
-    >
-      {{ t('chats.keyboardHelp') }}
-    </p>
-  </SidebarSection>
+  </section>
 </template>

@@ -5,9 +5,9 @@ import { canonicalHostColor } from '@shared/host-colors';
 import HostBadge from '../HostBadge.vue';
 
 describe('HostBadge', () => {
-  it('tints with a palette tone through its class alone', () => {
+  it('tints with a palette tone through the safety class of the hue it names alone', () => {
     const badge = mount(HostBadge, { props: { name: 'prod-1', color: 'danger' } });
-    expect(badge.classes()).toContain('d-tone-danger');
+    expect(badge.classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
     expect(badge.attributes('data-tone')).toBe('danger');
     expect(badge.attributes('style')).toBeUndefined();
   });

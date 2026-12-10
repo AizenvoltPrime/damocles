@@ -6,8 +6,9 @@ import type { ChatsContinueWorktree, ChatsWorktreeOptions, ShellEditorTab, Shown
 import type { OverlayAnswer } from '../../preload/overlay-channels';
 import OverlayApp from '../overlay/OverlayApp.vue';
 import ChatsSection from '../components/ChatsSection.vue';
+import { createChatListStore } from '../chat-list-store';
 import FilesBranchChip from '../components/FilesBranchChip.vue';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import TabPlaceChip from '../editor/TabPlaceChip.vue';
 import Breadcrumbs from '../editor/Breadcrumbs.vue';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
@@ -117,7 +118,7 @@ describe('git branch names show their hidden characters', () => {
       chat({ id: 'w3', title: 'Moved', worktree: { worktreeId: 'b1b2c3d4', branch: `ax/${BIDI}`, status: 'inProjectFolder' } }),
     ]);
     const wrapper = track(mount(ChatsSection, {
-      props: { api, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));
@@ -170,10 +171,11 @@ describe('git branch names show their hidden characters', () => {
     expect(shownText(crumbs.element)).not.toContain(RAW);
   });
 
-  it('on the Projects list', () => {
-    const projects = [{ ...STATE.projects[0]!, branch: BIDI }];
-    const wrapper = track(mount(ProjectsSection, { props: { api: fakeShellApi(), projects, selectedKey: 'p1', hosts: [], view: 'flat', groups: STATE.projectGroups, platform: 'win32', collapsed: false, bodySize: 150 }, global: { provide: PAGE_PROVIDE, plugins: [shellI18n] }, attachTo: document.body }));
-    expect(wrapper.get('[data-testid="project-branch"]').text()).toBe(SHOWN);
+  it('on the project header\'s path, which never shows the branch', () => {
+    const project = { ...STATE.projects[0]!, fsPath: BIDI, branch: 'release\u202Ebranch' };
+    const wrapper = track(mount(ProjectHeader, { props: { api: fakeShellApi(), project, projectKey: project.key, newChatShortcut: 'Ctrl+N' }, global: { provide: PAGE_PROVIDE, plugins: [shellI18n] }, attachTo: document.body }));
+    expect(wrapper.get('[data-testid="project-header-path"]').text()).toBe(SHOWN);
     expect(shownText(wrapper.element)).not.toContain(RAW);
+    expect(shownText(wrapper.element)).not.toContain('release');
   });
 });

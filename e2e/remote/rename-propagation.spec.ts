@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { shellPage } from '../desktop/support/shell';
+import { hideSidebar } from './support/banners';
 import { awaitTurnEnd } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
@@ -27,6 +28,7 @@ test('with an open prod-1 chat page, renaming prod-1 updates the page\'s permiss
     const title = permissionCard(tab).getByTestId('permission-title');
     await expect(title).toHaveText('Run this command on prod-1?', { timeout: 60_000 });
 
+    await hideSidebar(app);
     target.proxy.refuse();
     const banner = tab.getByTestId('chat-connection-banner');
     await expect(banner).toBeVisible({ timeout: 30_000 });

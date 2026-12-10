@@ -5,7 +5,8 @@ import { git, initRepo, type GitHome } from '../support/git';
 import { writeUserSettings } from '../support/hermetic';
 import { menuItem, overlayMenu } from '../support/overlay';
 import { quickPick } from '../support/editor';
-import { commitMessage, quickInput, scmSection, selectRepo, setSection, submenuItem, write } from '../support/scm';
+import { commitMessage, quickInput, scmSection, selectRepo, submenuItem, write } from '../support/scm';
+import { openTool } from '../support/dock';
 import { dismiss, openProjectChat, saveScreenshot, setFont, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { closeSettingsModal, openSettingsModal, setContentSize } from '../support/settings';
 import { overlayPage, pressKeys, PRIMARY, shellPage } from '../support/shell';
@@ -77,8 +78,7 @@ test('slice 10b captures', async ({ foreground: _foreground, home, launch }, tes
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
   const projectName = path.basename(home.project);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(shell.locator('[data-testid="scm-group"][data-group="index"]')).toBeVisible({ timeout: 30_000 });
 
   // Two commits in `history`, so Up has messages to recall.

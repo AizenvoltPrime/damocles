@@ -3,6 +3,7 @@ import type { ArtifactAttachmentInput, ChatAttachmentInfo, ChatAttachmentInput }
 import type { LocalizedText } from "@shared/localized-text";
 import { l } from "../l10n";
 import { attachmentInfo } from "../terminal-attachment";
+import { redactAttachment } from "./attachment-redaction";
 
 // Pending attachments one composer holds; adding one more drops the oldest.
 export const MAX_PENDING_TERMINAL_ATTACHMENTS = 8;
@@ -42,9 +43,13 @@ export class TerminalAttachmentManager {
     this.onChange = onChange;
   }
 
-  /** False, changing nothing, when the pending text would pass MAX_PENDING_TERMINAL_ATTACHMENT_CHARS. `focusComposer`: the composer takes focus. */
-  add(attachment: ChatAttachmentInput, focusComposer = true): boolean {
+  /**
+   * False, changing nothing, when the pending text would pass MAX_PENDING_TERMINAL_ATTACHMENT_CHARS. `focusComposer`: the
+   * composer takes focus. Text is redacted here, so the chip and the prompt read the same text.
+   */
+  add(captured: ChatAttachmentInput, focusComposer = true): boolean {
     const id = randomUUID();
+    const attachment = redactAttachment(captured);
     const next = [...this.pending, { id, attachment, info: attachmentInfo(id, attachment) }].slice(-MAX_PENDING_TERMINAL_ATTACHMENTS);
     if (pendingChars(next) > MAX_PENDING_TERMINAL_ATTACHMENT_CHARS) return false;
     this.pending = next;

@@ -200,7 +200,7 @@ const arg = computed(() => {
           <CollapsibleContent>
             <!-- Scrolls when long; focusable so a keyboard user can scroll it too. -->
             <ul
-              class="flex max-h-48 flex-col gap-0.5 overflow-y-auto pt-0.5 pe-3 pb-1.5 ps-8 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+              class="flex max-h-48 flex-col gap-0.5 overflow-y-auto pt-0.5 pe-3 pb-1.5 ps-8 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
               tabindex="0"
               :aria-label="tKnown('design.tools.category', category.key, category.key)"
               data-testid="design-inventory-refs"

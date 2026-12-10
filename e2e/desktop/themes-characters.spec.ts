@@ -64,9 +64,9 @@ for (const width of WIDTHS) {
         expect(await animationName(image)).toBe('d-sprite');
         expect(await image.evaluate((element) => getComputedStyle(element).imageRendering)).toBe('pixelated');
       }
-      // a strip is as many boxes wide as it has frames, clipped to one; the row's avatar is 22 px and the title bar's 14 px at 13 px text
+      // a strip is as many boxes wide as it has frames, clipped to one; the row's avatar is 28 px and the title bar's 14 px at 13 px text
       const box = await projectRow(shell, key).getByTestId('project-character').boundingBox();
-      expect(Math.round(box!.width)).toBe(22);
+      expect(Math.round(box!.width)).toBe(28);
       expect(Math.round((await shell.getByTestId('breadcrumb').getByTestId('project-character').boundingBox())!.width)).toBe(14);
       const strip = await row.boundingBox();
       expect(Math.round(strip!.width / box!.width)).toBeGreaterThanOrEqual(2);
@@ -255,9 +255,10 @@ test('outlines the selected project\'s character along its pixels with no box, d
   await expect(character(selected)).toHaveAttribute('data-selection', 'none');
   await expect.poll(() => style(character(selected), 'filter')).toBe('none');
   expect(await style(character(selected), 'box-shadow')).toBe('none');
-  // the row alone marks the selection
+  // the row's bar alone marks the selection
   await expect(projectRow(shell, selected)).toHaveAttribute('aria-selected', 'true');
-  expect(await style(projectRow(shell, selected), 'background-color')).not.toBe(await style(projectRow(shell, key), 'background-color'));
+  await expect(projectRow(shell, selected).getByTestId('rail-selected-mark')).toBeVisible();
+  await expect(projectRow(shell, key).getByTestId('rail-selected-mark')).toHaveCount(0);
 
   writeUserSettings(home, { 'damocles.desktop.themes.dark': PLAIN });
   const letter = projectRow(shell, selected).locator('[data-avatar="letter"]');

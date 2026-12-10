@@ -196,7 +196,7 @@ const ROW_BUTTON = 'd-press h-6 rounded-7 text-12 focus-visible:ring-1 focus-vis
     data-testid="artifact-history"
     :aria-label="t('editor.artifactHistory.label')"
     :data-placement="placed.above ? 'above' : 'below'"
-    class="artifact-history fixed flex flex-col overflow-hidden rounded-11 border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) outline-none"
+    class="artifact-history fixed flex flex-col overflow-hidden rounded-11 border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
     :style="{ ...placed.style, zIndex }"
     @keydown="onKeydown"
   >

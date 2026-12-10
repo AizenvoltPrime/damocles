@@ -175,7 +175,7 @@ onMounted(() => {
         :aria-describedby="request.failed || request.omitted > 0 ? noticeId : undefined"
         :aria-label="t('graph.picker.placeholder')"
         :placeholder="t('graph.picker.placeholder')"
-        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) outline-none placeholder:text-(--d-faint)"
+        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
       >
     </label>
     <div

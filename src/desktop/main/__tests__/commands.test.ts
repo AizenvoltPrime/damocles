@@ -137,6 +137,32 @@ describe('command registry', () => {
     expect(enablement(CHAT)).toEqual([false, false, false, false]);
   });
 
+  it('moves the active editor tab with Ctrl+Shift+PageUp and PageDown on every platform, keyed from the editor only, beside Next and Previous Editor', () => {
+    for (const platform of PLATFORMS) {
+      const byId = new Map(desktopCommands(PROJECTS, actions, platform).map((command) => [command.id, command]));
+      const left = byId.get(MENU_IDS.moveEditorLeft)!;
+      const right = byId.get(MENU_IDS.moveEditorRight)!;
+      expect([left.accelerator, right.accelerator], platform).toEqual(['Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown']);
+      expect([isEnabled(left, EDITOR), isEnabled(right, EDITOR), isEnabled(left, { ...EDITOR, editor: false }), isEnabled(right, NONE)]).toEqual([true, true, false, false]);
+      expect([keyFires(left, EDITOR), keyFires(left, { ...EDITOR, focus: 'chat' }), keyFires(right, { ...EDITOR, focus: 'sidebar' })]).toEqual([true, false, false]);
+      // an editor terminal's xterm keeps the keys for its shell
+      expect(keyFires(right, { ...EDITOR, editorKind: 'terminal', terminalInput: true })).toBe(false);
+      const items = menuItems(platform);
+      const ids = items.map((item) => item.id);
+      expect(ids.slice(ids.indexOf(MENU_IDS.nextEditor), ids.indexOf(MENU_IDS.nextEditor) + 4)).toEqual([MENU_IDS.nextEditor, MENU_IDS.previousEditor, MENU_IDS.moveEditorLeft, MENU_IDS.moveEditorRight]);
+      const keyed = items.filter((item) => item.accelerator === 'Ctrl+Shift+PageUp' || item.accelerator === 'Ctrl+Shift+PageDown');
+      expect(keyed.map((item) => item.id)).toEqual([MENU_IDS.moveEditorLeft, MENU_IDS.moveEditorRight]);
+      expect(keyed.every((item) => item.registerAccelerator === undefined)).toBe(true);
+    }
+    const byId = new Map(desktopCommands(PROJECTS, actions, 'win32').map((command) => [command.id, command]));
+    byId.get(MENU_IDS.moveEditorLeft)!.run(EDITOR, 'accelerator');
+    byId.get(MENU_IDS.moveEditorRight)!.run(EDITOR, 'palette');
+    expect(calls).toEqual(['moveEditorTab:-1', 'moveEditorTab:1']);
+    const labels = (l10n = en) => palette(l10n).list(EDITOR).filter((entry) => entry.id === MENU_IDS.moveEditorLeft || entry.id === MENU_IDS.moveEditorRight).map((entry) => [entry.label, entry.accelerator]);
+    expect(labels()).toEqual([['View: Move Tab Left', 'Ctrl+Shift+PageUp'], ['View: Move Tab Right', 'Ctrl+Shift+PageDown']]);
+    expect(labels(el).map(([label]) => label!.split(': ')[1])).toEqual(['Μετακίνηση καρτέλας αριστερά', 'Μετακίνηση καρτέλας δεξιά']);
+  });
+
   it("disables the commands that need the chat's core on an offline transcript, and keeps the prompt navigator", () => {
     const byId = new Map(desktopCommands(PROJECTS, actions, 'win32').map((command) => [command.id, command]));
     const enabled = (id: string, context: MenuState) => isEnabled(byId.get(id)!, context);

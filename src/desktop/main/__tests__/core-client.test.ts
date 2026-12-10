@@ -81,6 +81,19 @@ describe('CoreClient', () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  it("names the projects whose branch a folder targets change moved, a checkout or a detach made outside the app included, and no working folder", () => {
+    const { client, core } = connect();
+    const moved: string[][] = [];
+    client.onFoldersChanged((branchMoved) => moved.push([...branchMoved]));
+    const other: FolderTargetEntry = { key: 'b', fsPath: path.resolve('/projects/b'), name: 'b', label: 'b', projectScope: true };
+    core.publish('folderTargets', { defaultKey: 'a', targets: [project, other, working] });
+    core.publish('folderTargets', { defaultKey: 'a', targets: [{ ...project, branch: 'feature/x' }, other, { ...working, branch: 'damocles/x' }] });
+    core.publish('folderTargets', { defaultKey: 'a', targets: [{ ...project, branch: 'feature/x' }, { ...other, label: 'renamed' }, working] });
+    core.publish('folderTargets', { defaultKey: 'a', targets: [{ ...project, branch: '1a2b3c4' }, working] });
+    expect(moved).toEqual([['a'], ['a'], [], ['a']]);
+    expect(client.branchOf('a')).toBe('1a2b3c4');
+  });
+
   // docs/invariants.md "Worktree chats", Ownership: a chat of project a works in its worktree w, which is open as a project itself.
   it('keeps a folder open as a project apart from the same folder held as a working folder, as core resolves it', () => {
     const { client, core } = connect();

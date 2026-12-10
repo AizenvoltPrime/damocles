@@ -18,6 +18,8 @@ import { clickMenu } from './support/ui';
 // GitLab (standing in for gitlab.indigital.gr) is 127.0.0.1:<port>, which the journeys use in its place.
 
 const GITLAB = 'gitlab.com';
+// the repository the gitlab.com projects push to, which the account button's name ends with
+const REPO = 'alexios-s/damocles';
 const TOKENS = {
   'alexios-s': 'glpat-stubAlexiosSApi000000008',
   'work-alexios': 'glpat-stubWorkAlexiosApi000001',
@@ -97,15 +99,6 @@ async function widenSidebar(shell: Page, dx: number): Promise<void> {
   await shell.mouse.up();
 }
 
-/** The chip shows its fixed label cut short, which it never should: the label is whole or folded away. */
-const labelCut = (chip: Locator): Promise<boolean> => chip.evaluate((element) => {
-  const label = element.querySelector<HTMLElement>('[data-testid="forge-account-chip-label"] > span.truncate');
-  return label !== null && label.clientWidth + 1 < label.scrollWidth;
-});
-
-const hitsChip = (shell: Page, x: number, y: number): Promise<boolean> =>
-  shell.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('[data-testid="forge-account-chip"]') != null, [x, y]);
-
 /** Opens the chip's menu and returns the overlay that draws it. */
 async function openChipMenu(app: ElectronApplication, shell: Page): Promise<Page> {
   const overlay = await readyOverlay(app);
@@ -134,7 +127,7 @@ async function twoServerProject(run: ForgeRun, home: HermeticHome): Promise<{ re
   run.stub.indigital.projectAccess.get('platform/api')!.set('astef-admin', 20);
   const dir = await project(home, 'damocles', { origin: 'https://git.indigital.gr/platform/api.git', upstream: `https://${GITLAB}/alexios-s/damocles.git` }, 'origin');
   const shell = await openScmProject(run.app, dir);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: astefanopoulos on ${indigital}, chosen automatically; ${GITLAB}, no account chosen`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: astefanopoulos on ${indigital}, chosen automatically, platform/api; ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   return { shell, indigital };
 }
 
@@ -148,12 +141,12 @@ for (const width of [768, 1280]) {
     await setContentSize(run.app, width, 900);
     const overlay = await readyOverlay(run.app);
 
-    await shell.getByRole('button', { name: `Accounts: astefanopoulos on ${indigital}, chosen automatically; alexios-s on ${GITLAB}, chosen by you`, exact: true }).click();
+    await shell.getByRole('button', { name: `Accounts: astefanopoulos on ${indigital}, chosen automatically, platform/api; alexios-s on ${GITLAB}, chosen by you, ${REPO}`, exact: true }).click();
     await expect(overlay.getByRole('menu', { name: 'Accounts for damocles', exact: true })).toBeVisible();
     await overlay.getByText(indigital, { exact: true }).click();
     await expect(overlay.getByRole('menu', { name: indigital, exact: true })).toBeVisible();
     await overlay.getByText('astef-admin', { exact: true }).click();
-    await expect(shell.getByRole('button', { name: `Accounts: astef-admin on ${indigital}, chosen by you; alexios-s on ${GITLAB}, chosen by you`, exact: true })).toBeVisible();
+    await expect(shell.getByRole('button', { name: `Accounts: astef-admin on ${indigital}, chosen by you, platform/api; alexios-s on ${GITLAB}, chosen by you, ${REPO}`, exact: true })).toBeVisible();
     await expect(accountStatus(shell)).toHaveText('damocles now uses astef-admin on ' + indigital + '.');
 
     // each token reached only its own server
@@ -206,7 +199,7 @@ test('keyboard-only menus: ArrowDown opens, ArrowRight enters a submenu, Escape 
   await notice.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(notice).toHaveCount(0, CHECKED);
   // only alexios-s can push to grp/sub/proj
-  await expect(accountChip(site)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`);
+  await expect(accountChip(site)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, grp/sub/proj`);
 });
 
 test('choose and remember: two gitlab.com accounts show Choose account; the choice binds the project and survives a relaunch; Git\'s own credentials binds too; the check shows a loading chip first', async ({ home, launch }) => {
@@ -220,63 +213,59 @@ test('choose and remember: two gitlab.com accounts show Choose account; the choi
   await expect(chipLoading(shell)).toBeVisible();
   await expect(chipLoading(shell)).toHaveAttribute('aria-busy', 'true');
   answerAccess();
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   await expect(accountChip(shell)).toHaveAttribute('data-state', 'choose');
-  // room for the chip's words, which fold to its icon where they would be cut
+  // past 22rem of sidebar the amber state says its whole words
   await widenSidebar(shell, 200);
-  await expect(accountChip(shell).getByTestId('forge-account-chip-label')).toHaveText('Choose account');
+  await expect(accountChip(shell).getByText('Choose account', { exact: true })).toBeVisible();
 
   await pickInChip(run.app, shell, 'work-alexios');
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`);
   await expect(accountStatus(shell)).toHaveText(`personal-site now uses work-alexios on ${GITLAB}.`);
 
   run = await relaunch(run, launch);
   shell = await shellPage(run.app);
   // With no keyring (the Linux runner) the token lived in the first process's memory only, so the kept binding asks for a sign-in.
   const tokenKept = await run.app.evaluate(({ safeStorage }) => process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, ${tokenKept ? 'chosen by you' : 'sign in again'}`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, ${tokenKept ? 'chosen by you' : 'sign in again'}, ${REPO}`, CHECKED);
 
   await pickInChip(run.app, shell, "Use Git's own credentials");
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials`);
-  await expect(accountChip(shell).getByTestId('forge-account-chip-label')).toHaveText("Git's own credentials");
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials, ${REPO}`);
+  // Git's own credentials: the host glyph and a key, no words
+  await expect(accountChip(shell).getByTestId('forge-account-chip-host')).toHaveAttribute('data-host', 'gitlab');
+  await expect(accountChip(shell).getByTestId('forge-account-chip-key')).toBeVisible();
+  await expect(accountChip(shell).getByTestId('forge-account-chip-label')).toHaveText('');
 });
 
-test('account chip at the default sidebar width: Choose account is whole or folded to its icon, at rest, under the title actions and as the sidebar grows and shrinks; the actions never cover its head', async ({ foreground: _foreground, home, launch }) => {
+test('account at the end of the branch row: after a separator, never clipped; Choose below 22rem of sidebar and Choose account past it; the header holds no account', async ({ home, launch }) => {
   const run = await launchForge(launch, home);
   await signIn(run, ['alexios-s', 'work-alexios']);
   const dir = await project(home, 'personal-site', { origin: `https://${GITLAB}/alexios-s/damocles.git` }, 'origin');
   const shell = await openScmProject(run.app, dir);
   const chip = accountChip(shell);
   await expect(chip).toHaveAttribute('data-state', 'choose', CHECKED);
-  const header = scmSection(shell).getByTestId('sidebar-section-header');
-  const away = async (): Promise<void> => {
-    await shell.mouse.move(900, 700);
-    await shell.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const row = scmSection(shell).getByTestId('scm-branch-row');
+  await expect(row.getByTestId('forge-account-chip')).toBeVisible();
+  await expect(row.getByTestId('forge-account-separator')).toBeVisible();
+  await expect(scmSection(shell).getByTestId('sidebar-section-chip').getByTestId('forge-account-chip')).toHaveCount(0);
+  const inRow = async (): Promise<boolean> => {
+    const [chipBox, rowBox] = [(await chip.boundingBox())!, (await row.boundingBox())!];
+    return chipBox.x >= rowBox.x && chipBox.x + chipBox.width <= rowBox.x + rowBox.width + 0.5;
   };
 
-  await away();
-  await expect.poll(() => labelCut(chip)).toBe(false);
-  await header.hover({ position: { x: 20, y: 10 } });
-  await expect(scmSection(shell).getByTestId('sidebar-section-actions')).toBeVisible();
-  await expect.poll(() => labelCut(chip)).toBe(false);
-  const box = (await chip.boundingBox())!;
-  // the chip's head and the faded start of the actions' ground both reach the chip
-  for (const dx of [8, 28]) expect(await hitsChip(shell, box.x + dx, box.y + box.height / 2)).toBe(true);
-  await shell.mouse.move(box.x + 8, box.y + box.height / 2, { steps: 4 });
-  await expect(scmSection(shell).getByTestId('sidebar-section-chip')).toHaveAttribute('data-raised', 'true');
-  const overlay = await readyOverlay(run.app);
-  await shell.mouse.click(box.x + 8, box.y + box.height / 2);
-  await expect(overlayMenu(overlay)).toBeVisible();
+  // the default sidebar (16.5rem) keeps the amber state's first word
+  await expect(chip.getByText('Choose', { exact: true })).toBeVisible();
+  await expect(chip.getByText('Choose account', { exact: true })).toBeHidden();
+  expect(await inRow()).toBe(true);
+  await widenSidebar(shell, 200);
+  await expect(chip.getByText('Choose account', { exact: true })).toBeVisible();
+  expect(await inRow()).toBe(true);
+  await widenSidebar(shell, -200);
+  await expect(chip.getByText('Choose', { exact: true })).toBeVisible();
+  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`);
+  const overlay = await openChipMenu(run.app, shell);
   await overlay.keyboard.press('Escape');
   await expect(overlayMenu(overlay)).toHaveCount(0);
-
-  await away();
-  await widenSidebar(shell, 200);
-  await expect(chip.getByTestId('forge-account-chip-label')).toHaveText('Choose account');
-  await widenSidebar(shell, -200);
-  await away();
-  await expect.poll(() => labelCut(chip)).toBe(false);
-  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`);
 });
 
 test('one account on the server shows it chosen automatically; a project with no remote, or only unknown servers, shows no chip', async ({ home, launch }) => {
@@ -284,8 +273,11 @@ test('one account on the server shows it chosen automatically; a project with no
   await signIn(run, ['alexios-s']);
   const notes = await project(home, 'notes', { origin: `https://${GITLAB}/alexios-s/notes.git` }, 'origin');
   let shell = await openScmProject(run.app, notes);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
-  await expect(accountChip(shell).getByTestId('forge-account-chip-label')).toHaveText(/alexios-s\s*auto/);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, alexios-s/notes`, CHECKED);
+  // the avatar carries its host's glyph; the login follows where the sidebar has room
+  await expect(accountChip(shell).getByTestId('forge-account-chip-host')).toHaveAttribute('data-host', 'gitlab');
+  await widenSidebar(shell, 200);
+  await expect(accountChip(shell).getByText('alexios-s', { exact: true })).toBeVisible();
   for (const [name, remotes] of [['bare', {}], ['elsewhere', { origin: 'https://git.example.test/team/elsewhere.git' }]] as const) {
     shell = await openScmProject(run.app, await project(home, name, remotes));
     await expect(chipLoading(shell)).toHaveCount(0, CHECKED);
@@ -299,7 +291,7 @@ test('account chip empty: a server with no account shows a muted Sign in chip wh
   const indigital = await signIn(run, [], ['astefanopoulos', 'astef-admin']);
   const site = await project(home, 'website', { origin: 'https://github.com/astefanopoulos/damocles.git' }, 'origin');
   const shell = await openScmProject(run.app, site);
-  await expect(accountChip(shell)).toHaveAccessibleName('Sign in to github.com', CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName('Sign in to github.com, astefanopoulos/damocles', CHECKED);
   await expect(accountChip(shell)).toHaveAttribute('data-state', 'signIn');
   const overlay = await openChipMenu(run.app, shell);
   await expect(overlay.getByRole('menu', { name: 'Accounts for website', exact: true })).toBeVisible();
@@ -314,14 +306,17 @@ test('account chip empty: a server with no account shows a muted Sign in chip wh
   const intranetShell = await openScmProject(run.app, intranet);
   await expect(accountChip(intranetShell)).toBeVisible(CHECKED);
   await pickInChip(run.app, intranetShell, 'astef-admin');
-  await expect(accountChip(intranetShell)).toHaveAccessibleName(`Accounts: astef-admin on ${indigital}, chosen by you`);
+  await expect(accountChip(intranetShell)).toHaveAccessibleName(`Accounts: astef-admin on ${indigital}, chosen by you, platform/web`);
   run.stub.indigital.refusedLogins.add('astef-admin');
   run.stub.indigital.projectAccess.get('platform/web')!.set('astef-admin', 30);
   const api = await project(home, 'api', { origin: 'https://git.indigital.gr/platform/api.git' }, 'origin');
   await openScmProject(run.app, api);
   const back = await openScmProject(run.app, intranet);
-  await expect(accountChip(back)).toHaveAccessibleName(`Accounts: astef-admin on ${indigital}, sign in again`, CHECKED);
-  await expect(accountChip(back).getByTestId('forge-account-chip-label')).toContainText('· sign in again');
+  await expect(accountChip(back)).toHaveAccessibleName(`Accounts: astef-admin on ${indigital}, sign in again, platform/web`, CHECKED);
+  // amber, keeping its first words in the default sidebar, which is narrower than 22rem
+  await expect(accountChip(back)).toHaveAttribute('data-state', 'signInAgain');
+  await expect(accountChip(back).getByText('Sign in', { exact: true })).toBeVisible();
+  await expect(accountChip(back).getByText('Sign in again', { exact: true })).toBeHidden();
 });
 
 /**
@@ -337,7 +332,7 @@ async function askOnceProject(run: ForgeRun, home: HermeticHome, uncheckedPush =
   await git(home, dir, 'add', '-A');
   await git(home, dir, 'commit', '-m', 'Ahead of origin');
   const shell = await openScmProject(run.app, dir);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   if (uncheckedPush) await expect(scmSection(shell).getByTestId('forge-check-failed')).toBeVisible();
   return { shell, dir };
 }
@@ -358,7 +353,7 @@ for (const width of [768, 1280]) {
     await expect(overlay.getByRole('button', { name: 'Use work-alexios', exact: true })).toBeVisible();
     await overlay.getByRole('button', { name: 'Use work-alexios', exact: true }).click();
     await expect(shell.getByText(`damocles now uses work-alexios on ${GITLAB}. Pushing…`, { exact: true })).toBeVisible();
-    await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`, CHECKED);
+    await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`, CHECKED);
   });
 }
 
@@ -393,7 +388,7 @@ test('Choose account: the dialog opens checking and its rows follow the check; E
   await overlay.locator('.overlay-dialog:not([inert])').click({ position: { x: 4, y: 4 } });
   await expect(dialog).toHaveCount(0);
   expect(await pushed(run.app)).toBe(false);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`);
 
   // digits pick a row: 3 is Git's own credentials, 4 signs in with another account
   await clickMenu(run.app, 'damocles.git.push');
@@ -418,17 +413,17 @@ test('forgetting: removing the project and signing out drop its binding', async 
   await signIn(run, ['alexios-s', 'work-alexios']);
   const dir = await project(home, 'personal-site', { origin: `https://${GITLAB}/alexios-s/damocles.git` }, 'origin');
   let shell = await openScmProject(run.app, dir);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   await pickInChip(run.app, shell, 'work-alexios');
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`);
 
   const key = await selectedProjectKey(run.app);
   expect(await shell.evaluate((projectKey) => window.damoclesShell!.removeProject(projectKey), key)).toEqual({ ok: true, removed: true });
   shell = await openScmProject(run.app, dir);
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
 
   await pickInChip(run.app, shell, 'alexios-s');
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen by you`);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen by you, ${REPO}`);
   const overlay = await openAccounts(run.app);
   const line = overlay.getByTestId('forge-account-alexios-s');
   await line.getByRole('button', { name: `Manage: alexios-s on ${GITLAB}` }).click();
@@ -439,7 +434,7 @@ test('forgetting: removing the project and signing out drop its binding', async 
   await expect(line).toHaveCount(0);
   await closeSettingsModal(overlay);
   // work-alexios is the only account left, so the project resolves to it again rather than to a forgotten choice
-  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(accountChip(shell)).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
 });
 
 const PROD = 'host-prod-1';

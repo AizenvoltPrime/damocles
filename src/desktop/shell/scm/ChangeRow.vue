@@ -73,7 +73,7 @@ const title = computed(() => {
     :tabindex="current ? 0 : -1"
     :title="title"
     :draggable="row.kind === 'change'"
-    class="scm-row group/row flex cursor-pointer items-center gap-1.75 rounded-6 pr-1 outline-none select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+    class="scm-row group/row flex cursor-pointer items-center gap-1.75 rounded-6 pr-1 focus-visible:outline-hidden select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
     :class="[selected ? 'bg-(--d-accent-soft)' : 'hover:bg-(--d-hover)', arrival ?? '']"
     :style="{ height: `${height}px`, paddingLeft: indent }"
     @click="emit('activate')"

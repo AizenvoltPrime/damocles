@@ -165,7 +165,7 @@ useDockPromptDigits(cardRef, (digit) => {
 
         <!-- Scrolls when long; focusable so a keyboard user can scroll it too. -->
         <div
-          class="flex max-h-64 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-(--d-design-fill) focus-visible:ring-inset"
+          class="flex max-h-64 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-design-fill) focus-visible:ring-inset"
           role="region"
           :aria-label="t('design.approval.details')"
           tabindex="0"
@@ -263,7 +263,7 @@ useDockPromptDigits(cardRef, (digit) => {
         >
           <ListboxRoot
             v-model="selected"
-            class="flex flex-col outline-none"
+            class="flex flex-col focus-visible:outline-hidden"
             orientation="vertical"
           >
             <DockPromptOptions
@@ -274,7 +274,7 @@ useDockPromptDigits(cardRef, (digit) => {
                 v-for="(option, index) in choices"
                 :key="option.value"
                 :value="option.value"
-                class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors outline-none data-highlighted:bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] data-highlighted:text-(--d-design-text)"
+                class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors focus-visible:outline-hidden data-highlighted:bg-[color-mix(in_srgb,var(--d-design-fill)_14%,transparent)] data-highlighted:text-(--d-design-text)"
                 :data-testid="`design-approval-option-${option.value}`"
                 @select="select(option.promptId, option.value)"
               >

@@ -55,6 +55,7 @@ import { createBranchProtectionCache, type BranchProtectionCache, type Protectio
 import type { RemoteBranchProtection } from '../../shared/forge/branch-protection';
 import type { AuthorAvatars, ContainingChange, HistoryAuthor, HistoryForgeContext } from '../../shared/forge/history';
 import { createHistoryDetails, type HistoryDetails } from './history';
+import { branchChange, type BranchChangeQuery, type BranchChangeResult } from './branch-change';
 import { githubCi } from './ci-github';
 import { gitlabCi } from './ci-gitlab';
 import { repoOnServer, type RemoteOrder } from './remote-url';
@@ -246,6 +247,8 @@ export interface ForgeService {
   historyContext(repo: CiRepo): HistoryForgeContext | null;
   authorAvatars(repo: CiRepo, authors: readonly HistoryAuthor[], signal: AbortSignal): Promise<AuthorAvatars>;
   containingChange(repo: CiRepo, sha: string, signal: AbortSignal): Promise<ContainingChange | null>;
+  /** The merged change of a branch whose head is its tip and whose base is query.base, or that no account serves it (branch-change.ts). */
+  branchChange(repo: CiRepo, query: BranchChangeQuery, signal: AbortSignal): Promise<BranchChangeResult>;
   /** The author picture keys main may serve, apart from the mirror's account keys so a new page does not refresh every view. */
   authorAvatarKeys(): readonly string[];
   onAuthorAvatarKeys(listener: () => void): Disposable;
@@ -1196,6 +1199,10 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
 
     containingChange(repo, sha, signal) {
       return loaded ? history.containing(repo, sha, signal) : Promise.resolve(null);
+    },
+
+    branchChange(repo, query, signal) {
+      return loaded ? branchChange({ resolve: (target, resolveSignal) => ciResolve(target, resolveSignal, 'upstream') }, repo, query, signal) : Promise.reject(new Error('Git hosting accounts are not loaded'));
     },
 
     authorAvatarKeys: () => history.keys(),

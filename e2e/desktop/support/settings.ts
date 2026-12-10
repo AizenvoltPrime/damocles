@@ -20,7 +20,9 @@ export async function openSettingsModal(app: ElectronApplication, section?: Sett
   await expect(settingsModal(overlay)).toBeVisible();
   if (section) {
     await settingsNav(overlay, section).click();
-    await expect(settingsNav(overlay, section)).toHaveAttribute('aria-selected', 'true');
+    // a narrow modal replaces its nav with the section's page and a Back button
+    const selected = settingsNav(overlay, section).and(overlay.locator('[aria-selected="true"]'));
+    await expect(selected.or(settingsModal(overlay).getByRole('button', { name: 'Back to all settings', exact: true }))).toBeVisible();
   }
   return overlay;
 }

@@ -9,7 +9,7 @@ import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/o
 import { dragRow, groupHeader, LOCAL_GROUP, projectGroup, projectsAnnouncement, showInFiles, showView, shownProjectOrder, storedSidebar, THIS_COMPUTER, viewToggle } from './support/projects';
 import { filesRow, quickPick } from './support/editor';
 import { selectedProjectKey, shellState } from './support/shell';
-import { projectKeyOf, projectRow, projectsList, readyShell, sectionAction } from './support/shell-ui';
+import { projectKeyOf, projectRow, projectsList, readyShell } from './support/shell-ui';
 import { answerDialogs, askedDialogs, clickMenu, TRUST_PROMPT } from './support/ui';
 
 const NAMES = ['alpha', 'beta', 'gamma'] as const;
@@ -36,27 +36,17 @@ async function shownNames(shell: Page): Promise<string[]> {
   return (await shownProjectOrder(shell)).map((key) => byKey.get(key) ?? key);
 }
 
-// The default open Files, Source control and Graph leave Projects two rows on a 1024x768 screen (macOS runners); a drag
-// between the first and last row needs all three painted.
-function seedSidebarWithRoomForProjects(home: HermeticHome): void {
-  fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
-    version: 2,
-    sidebar: { sidebarVisible: true, sidebarWidth: 264, sections: { projects: { collapsed: false, size: 180 }, chats: { collapsed: false }, files: { collapsed: true, size: 230 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } }, grid: DEFAULT_GRID_LAYOUT },
-  }));
-}
-
 async function readyProjects(shell: Page): Promise<void> {
   await expect(projectsList(shell).locator('[role="option"][data-project-key]')).toHaveCount(NAMES.length);
 }
 
 test('flat view: a dragged project keeps its place after a relaunch, and main wrote the order before the list moved', async ({ foreground: _foreground, home, launch }) => {
   seedProjects(home);
-  seedSidebarWithRoomForProjects(home);
   const first = await launch();
   const shell = await readyShell(first.app);
   await readyProjects(shell);
   expect(await shownNames(shell)).toEqual(['alpha', 'beta', 'gamma']);
-  await expect(viewToggle(shell)).toHaveAttribute('data-view', 'flat');
+  await showView(shell, 'flat');
   const keys = await keysByName(shell);
   const selectedBefore = await selectedProjectKey(first.app);
 
@@ -131,22 +121,20 @@ test('Alt+Up and Alt+Down and the context menu\'s Move up and Move down move a p
   expect(storedSidebar(home.userData).order).toEqual([keys.beta, keys.alpha, keys.gamma]);
 });
 
-test('By host groups the projects under This computer, collapse and the view outlive a relaunch, and both views pass an axe scan', async ({ foreground: _foreground, home, launch }) => {
+test('the rail groups the projects under This computer by default; folding and the view outlive a relaunch, and both views pass an axe scan', async ({ foreground: _foreground, home, launch }) => {
   seedProjects(home);
   const first = await launch();
   const shell = await readyShell(first.app);
   await readyProjects(shell);
   const keys = await keysByName(shell);
-  await expectNoAxeViolations(shell, '[data-testid="sidebar-projects"]');
-
-  await showView(shell, 'grouped');
+  await expect(viewToggle(shell)).toHaveAttribute('data-view', 'grouped');
   await expect(viewToggle(shell)).toHaveAccessibleName('View as List');
-  expect(readUserSettings(home)['damocles.desktop.projects.view']).toBe('grouped');
+  expect(readUserSettings(home)['damocles.desktop.projects.view']).toBeUndefined();
   const local = projectGroup(shell, LOCAL_GROUP);
   await expect(local).toHaveAttribute('role', 'group');
   await expect(local).toHaveAccessibleName(THIS_COMPUTER);
-  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, expanded`);
-  // switching views never reshuffles a host's projects
+  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, 3 projects, expanded`);
+  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('data-kind', 'local');
   expect(await shownNames(shell)).toEqual(['alpha', 'beta', 'gamma']);
   await expectNoAxeViolations(shell, '[data-testid="sidebar-projects"]');
 
@@ -161,18 +149,18 @@ test('By host groups the projects under This computer, collapse and the view out
   await overlay.keyboard.press('Escape');
   await expect(overlayMenu(overlay)).toHaveCount(0);
 
-  // the header row is the group's disclosure: Home makes it active, Left collapses, Right expands, Enter toggles
+  // the cap folds its group: Home makes it active, Left folds, Right unfolds, Enter toggles
   await projectsList(shell).focus();
   await shell.keyboard.press('Home');
   await expect(projectsList(shell)).toHaveAttribute('aria-activedescendant', (await groupHeader(shell, LOCAL_GROUP).getAttribute('id'))!);
   await shell.keyboard.press('ArrowLeft');
-  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, collapsed`);
+  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, 3 projects, collapsed`);
   await expect(local).toHaveAttribute('data-collapsed', 'true');
   await expect(projectRow(shell, keys.alpha!)).toHaveCount(0);
   await shell.keyboard.press('ArrowRight');
   await expect(projectRow(shell, keys.alpha!)).toBeVisible();
   await shell.keyboard.press('Enter');
-  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, collapsed`);
+  await expect(groupHeader(shell, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, 3 projects, collapsed`);
   expect(storedSidebar(home.userData).collapsedGroups).toEqual([LOCAL_GROUP]);
   await expectNoAxeViolations(shell, '[data-testid="sidebar-projects"]');
   await first.close();
@@ -180,7 +168,7 @@ test('By host groups the projects under This computer, collapse and the view out
   const second = await launch();
   const relaunched = await readyShell(second.app);
   await expect(viewToggle(relaunched)).toHaveAttribute('data-view', 'grouped');
-  await expect(groupHeader(relaunched, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, collapsed`);
+  await expect(groupHeader(relaunched, LOCAL_GROUP)).toHaveAttribute('aria-label', `${THIS_COMPUTER}, 3 projects, collapsed`);
   await expect(projectsList(relaunched).locator('[role="option"][data-project-key]')).toHaveCount(0);
   await groupHeader(relaunched, LOCAL_GROUP).click();
   await readyProjects(relaunched);
@@ -188,15 +176,17 @@ test('By host groups the projects under This computer, collapse and the view out
   await showView(relaunched, 'flat');
   expect(await shownNames(relaunched)).toEqual(['beta', 'alpha', 'gamma']);
   expect(readUserSettings(home)['damocles.desktop.projects.view']).toBe('flat');
+  await expect(projectGroup(relaunched, LOCAL_GROUP)).toHaveCount(0);
+  await expectNoAxeViolations(relaunched, '[data-testid="sidebar-projects"]');
 });
 
-const HEADER_TEXTS = [
-  { lang: 'en-US', title: 'Projects', connect: 'Connect to host', viewByHost: 'View by Host', viewAsList: 'View as List' },
-  { lang: 'el-GR', title: 'Έργα', connect: 'Σύνδεση σε απομακρυσμένο υπολογιστή', viewByHost: 'Προβολή ανά υπολογιστή', viewAsList: 'Προβολή ως λίστα' },
+const FOOT_TEXTS = [
+  { lang: 'en-US', add: 'Open a project folder', connect: 'Connect to host', viewByHost: 'View by Host', viewAsList: 'View as List' },
+  { lang: 'el-GR', add: 'Άνοιγμα φακέλου έργου', connect: 'Σύνδεση σε απομακρυσμένο υπολογιστή', viewByHost: 'Προβολή ανά υπολογιστή', viewAsList: 'Προβολή ως λίστα' },
 ] as const;
 
-for (const texts of HEADER_TEXTS) {
-  test(`at the narrowest sidebar the Projects title reads in full, its actions revealed or not (${texts.lang})`, async ({ foreground: _foreground, home, launch }) => {
+for (const texts of FOOT_TEXTS) {
+  test(`at the narrowest sidebar the rail foot stacks Add project, Connect to host and the view switch inside the rail (${texts.lang})`, async ({ foreground: _foreground, home, launch }) => {
     seedProjects(home);
     fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
       version: 2,
@@ -206,35 +196,27 @@ for (const texts of HEADER_TEXTS) {
     const shell = await readyShell(app);
     await readyProjects(shell);
     await expect.poll(async () => Math.round((await shell.getByTestId('sidebar').boundingBox())?.width ?? 0)).toBe(MIN_SIDEBAR_WIDTH);
-    const section = shell.getByTestId('sidebar-projects');
-    const header = section.getByTestId('sidebar-section-header');
-    const title = section.getByTestId('sidebar-section-title');
-    await expect(title).toHaveText(texts.title);
-    const readsInFull = async (): Promise<void> => {
-      expect(await title.evaluate((span) => span.scrollWidth <= span.clientWidth)).toBe(true);
-    };
-    await readsInFull();
-    const toggle = viewToggle(shell);
+    const rail = shell.getByTestId('sidebar-projects');
+    const add = shell.getByTestId('add-project');
     const connect = shell.getByTestId('connect-host');
-    await expect(toggle).toBeHidden();
-    await expect(connect).toBeHidden();
-    // the title actions show on hover, the view switch, then Connect to host, then Open a project folder, and the title keeps its room
-    const add = await sectionAction(shell, 'add-project');
-    await readsInFull();
-    await expect(toggle).toBeVisible();
-    await expect(toggle).toHaveAccessibleName(texts.viewByHost);
-    await expect(toggle).toHaveAttribute('title', texts.viewByHost);
+    const toggle = viewToggle(shell);
+    // always shown, with no hover
+    for (const button of [add, connect, toggle]) await expect(button).toBeVisible();
+    await expect(add).toHaveAccessibleName(texts.add);
     await expect(connect).toHaveAccessibleName(texts.connect);
-    const [toggleBox, connectBox, addBox, outer] = await Promise.all([toggle.boundingBox(), connect.boundingBox(), add.boundingBox(), header.boundingBox()]);
-    expect(toggleBox!.x).toBeGreaterThanOrEqual(outer!.x);
-    expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(connectBox!.x);
-    expect(connectBox!.x + connectBox!.width).toBeLessThanOrEqual(addBox!.x);
-    expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(outer!.x + outer!.width + 0.5);
+    await expect(toggle).toHaveAccessibleName(texts.viewAsList);
+    await expect(toggle).toHaveAttribute('title', texts.viewAsList);
+    const [addBox, connectBox, toggleBox, outer] = await Promise.all([add.boundingBox(), connect.boundingBox(), toggle.boundingBox(), rail.boundingBox()]);
+    expect(addBox!.y + addBox!.height).toBeLessThanOrEqual(connectBox!.y);
+    expect(connectBox!.y + connectBox!.height).toBeLessThanOrEqual(toggleBox!.y);
+    for (const box of [addBox!, connectBox!, toggleBox!]) {
+      expect(box.x).toBeGreaterThanOrEqual(outer!.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(outer!.x + outer!.width + 0.5);
+    }
     await expectNoAxeViolations(shell, '[data-testid="sidebar-projects"]');
     await toggle.click();
-    await expect(toggle).toHaveAttribute('data-view', 'grouped');
-    await expect(toggle).toHaveAccessibleName(texts.viewAsList);
-    await readsInFull();
+    await expect(toggle).toHaveAttribute('data-view', 'flat');
+    await expect(toggle).toHaveAccessibleName(texts.viewByHost);
     await connect.click();
     await expect((await readyOverlay(app)).getByTestId('connect-dialog')).toBeVisible();
   });

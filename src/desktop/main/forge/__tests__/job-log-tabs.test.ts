@@ -10,6 +10,8 @@ import { JobLogTabs } from '../job-log-tabs';
 // a remount answered with the whole text, a hidden tab or blurred window not read, a retried job followed.
 
 const REPO: CiRepo = { authorityKey: 'local', project: 'damocles', endpoints: [], branch: 'feature/forge-accounts' };
+// the repository as a saved tab names it across a relaunch
+const SAVED_REPO = { projectKey: 'c:\\work\\damocles', root: '' };
 const job = (id: number, state: CiJobView['state'] = 'running'): CiJobView => ({ id, name: 'unit', stage: 'test', state, kind: 'job', canRetry: false, canCancel: true, hasLog: true });
 const ready = (id: number, text: string, reset: boolean, state: CiJobView['state'] = 'running'): Extract<CiLog, { status: 'ready' }> => ({ status: 'ready', job: job(id, state), pipeline: { id: 54312, number: 4312 }, serverName: 'gitlab.com', kind: 'gitlab', reset, text, truncated: false, live: state === 'running' });
 
@@ -20,6 +22,10 @@ function world() {
   let running = true;
   // a local core restart gives the repository a new id
   let repoId = 'repo-1';
+  // whether source control can name the saved repository yet
+  let savedRepoState: 'ready' | 'wait' | 'gone' = 'ready';
+  // the repository is open, but what a CI read needs of it (its remotes) cannot be read
+  let unreadable = false;
   const logs: string[] = [];
   const client = {
     forgeCiJobLog: vi.fn(async ({ jobId }: { jobId: number }): Promise<CiLog> => ready(jobId, 'line 1\n', true)),
@@ -28,25 +34,43 @@ function world() {
     forgeCiJobs: vi.fn(async () => null),
   };
   const sent: JobLogUpdate[] = [];
+  let made = 0;
   const pane = {
     showJobLog: vi.fn((jobLog: ShellJobLogTab) => {
       const existing = [...tabs].find(([, tab]) => tab.repoId === jobLog.repoId && tab.jobId === jobLog.jobId)?.[0];
       if (existing) return existing;
-      const tabId = `tab-${tabs.size + 1}`;
+      const tabId = `tab-${++made}`;
       tabs.set(tabId, jobLog);
       return tabId;
     }),
     jobLogTab: (tabId: string) => tabs.get(tabId),
     updateJobLog: (tabId: string, jobLog: ShellJobLogTab) => void tabs.set(tabId, jobLog),
     whenClosed: (tabId: string) => new Promise<void>((resolve) => closers.set(tabId, resolve)),
+    closeJobLog: vi.fn(async (tabId: string) => {
+      tabs.delete(tabId);
+      closers.get(tabId)?.();
+    }),
+    jobLogHeldChanged: vi.fn<(tabId: string) => void>(),
   };
   const host = new JobLogTabs({
     core: (_label, work) => (running ? work(client as unknown as CoreClient) : Promise.reject(new Error('Core services are stopped for the quit'))),
     coreRunning: () => running,
     forge: {
-      ciRepo: async (id) => (id === repoId ? REPO : undefined),
-      ciJob: (_repoId, jobId) => (jobId === 9203 ? { name: 'unit', pipelineNumber: 4312, state: 'running' } : jobId === 9401 ? { name: 'test', workflow: 'CI', state: 'running' } : undefined),
+      ciRepo: async (id) => {
+        if (unreadable) throw new Error('git remote failed');
+        return id === repoId ? REPO : undefined;
+      },
+      ciJob: (_repoId, jobId) => {
+        if (jobId === 9203) return { name: 'unit', pipelineNumber: 4312, state: 'running' };
+        if (jobId === 9205) return { name: 'lint', pipelineNumber: 4312, state: 'passed', serverName: 'gitlab.com' };
+        return jobId === 9401 ? { name: 'test', workflow: 'CI', state: 'running' } : undefined;
+      },
       isWindowFocused: () => focused,
+    },
+    repos: {
+      saved: (id) => (id === repoId ? SAVED_REPO : undefined),
+      open: (id) => id === repoId,
+      find: (saved) => (savedRepoState === 'wait' ? 'wait' : savedRepoState === 'gone' || saved.projectKey !== SAVED_REPO.projectKey ? undefined : repoId),
     },
     pane,
     render: (text) => text.message,
@@ -60,6 +84,8 @@ function world() {
     blur: (value: boolean) => (focused = !value),
     stopCore: () => (running = false),
     renameRepo: (id: string) => (repoId = id),
+    savedRepo: (state: 'ready' | 'wait' | 'gone') => (savedRepoState = state),
+    unreadable: (value: boolean) => (unreadable = value),
   };
 }
 
@@ -85,6 +111,33 @@ describe('job log tabs', () => {
     expect(w.tabs.get('tab-1')?.state).toBe('passed');
     w.host.coreLog('log:other', ready(9203, 'x', false));
     expect(w.sent).toHaveLength(2);
+  });
+
+  it('holds the whole log it read for Copy log and Add to Chat, and nothing for a tab it does not know', async () => {
+    const w = world();
+    await w.host.open('repo-1', 9203, { focus: true });
+    w.host.coreLog('log:tab-1', ready(9203, 'line 2\n', false));
+    expect(w.host.held('tab-1')).toMatchObject({ repoId: 'repo-1', view: { status: 'ready', text: 'line 1\nline 2\n', job: { id: 9203 } } });
+    expect(w.host.held('tab-2')).toBeUndefined();
+  });
+
+  // the editor publishes Copy log and Add to Chat off, with the reason, while the tab holds no log
+  it('tells the editor each time the tab comes to hold a log or stops holding one, and only then', async () => {
+    const w = world();
+    w.client.forgeCiJobLog.mockResolvedValueOnce({ status: 'loading' } as CiLog);
+    await w.host.open('repo-1', 9203, { focus: true });
+    expect(w.host.held('tab-1')).toBeUndefined();
+    expect(w.pane.jobLogHeldChanged).not.toHaveBeenCalled();
+    w.host.coreLog('log:tab-1', ready(9203, 'line 1\n', true));
+    expect(w.pane.jobLogHeldChanged.mock.calls).toEqual([['tab-1']]);
+    w.host.coreLog('log:tab-1', ready(9203, 'line 2\n', false));
+    expect(w.pane.jobLogHeldChanged).toHaveBeenCalledTimes(1);
+    // a new core reads the tab again from its start, holding nothing until that read lands
+    w.client.forgeCiJobLog.mockResolvedValueOnce({ status: 'loading' } as CiLog);
+    w.host.coreAttached();
+    expect(w.pane.jobLogHeldChanged).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(2));
+    expect(w.host.held('tab-1')).toBeUndefined();
   });
 
   it('pauses the log while the tab is hidden or the window blurred, and ends the watch when the tab closes', async () => {
@@ -223,6 +276,183 @@ describe('job log tabs', () => {
     w.close('tab-1');
     await Promise.resolve();
     expect(w.client.forgeCiUnwatch).toHaveBeenCalledWith('log:tab-1');
+  });
+
+  it('saves a job it can name by its repository, server and id, never its log, and nothing of a job the chip does not list', async () => {
+    const w = world();
+    await w.host.open('repo-1', 9205, { focus: true });
+    expect(w.pane.showJobLog).toHaveBeenLastCalledWith(
+      { repoId: 'repo-1', jobId: 9205, jobName: 'lint', pipelineNumber: 4312, state: 'passed' },
+      { focus: true, saved: { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9205 } },
+    );
+    await w.host.open('repo-1', 9999, { focus: true });
+    expect(w.pane.showJobLog).toHaveBeenLastCalledWith({ repoId: 'repo-1', jobId: 9999, jobName: '#9999', state: 'pending' }, { focus: true });
+  });
+
+  it('reopens a saved job log hidden, in the place restore names, once source control names its repository', async () => {
+    const w = world();
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    w.savedRepo('wait');
+    expect(w.host.reopen(saved, 'entry-1')).toBe('wait');
+    expect(w.pane.showJobLog).not.toHaveBeenCalled();
+    w.savedRepo('ready');
+    await w.host.reopen(saved, 'entry-1');
+    expect(w.pane.showJobLog).toHaveBeenLastCalledWith({ repoId: 'repo-1', jobId: 9203, jobName: 'unit', pipelineNumber: 4312, state: 'running' }, { focus: false, restore: 'entry-1', saved });
+    expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(1);
+    // read once, as an open reads it, then left alone until the tab shows
+    expect(w.client.forgeCiWatch).toHaveBeenLastCalledWith({ id: 'log:tab-1', active: false });
+    expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+    expect(await w.host.jobLog('tab-1')).toMatchObject({ status: 'ready', text: 'line 1\n' });
+  });
+
+  it('drops a saved job log whose repository is gone, whose server says the job is gone or that another server answers, logged', async () => {
+    const w = world();
+    const saved = (jobId: number) => ({ kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId }) as const;
+    w.savedRepo('gone');
+    await w.host.reopen(saved(9203), 'entry-1');
+    expect(w.pane.showJobLog).not.toHaveBeenCalled();
+    w.savedRepo('ready');
+
+    // expired or deleted
+    w.client.forgeCiJobLog.mockResolvedValueOnce({ status: 'error', message: { message: '{0} has no such pipeline or job, or the account cannot see it.', args: ['gitlab.com'] }, serverName: 'gitlab.com', failure: 'gone' });
+    await w.host.reopen(saved(9301), 'entry-2');
+    expect(w.pane.closeJobLog).toHaveBeenLastCalledWith('tab-1');
+    w.client.forgeCiJobLog.mockResolvedValueOnce({ ...ready(9302, 'other\n', true), serverName: 'gitlab.example.com' });
+    await w.host.reopen(saved(9302), 'entry-3');
+    expect(w.pane.closeJobLog).toHaveBeenLastCalledWith('tab-2');
+    expect(w.tabs.size).toBe(0);
+    await vi.waitFor(() => expect(w.client.forgeCiUnwatch).toHaveBeenCalledTimes(2));
+    expect(w.logs).toEqual([
+      '[forge] dropping the restored log of job 9301: {0} has no such pipeline or job, or the account cannot see it.',
+      '[forge] dropping the restored log of job 9302: gitlab.example.com answers it, not gitlab.com',
+    ]);
+  });
+
+  it('keeps a saved job log whose first read could not tell in its place, and drops it once a later read says the job is gone', async () => {
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    const unreachable = { status: 'error', message: { message: 'Could not reach {0}. Check the connection and try again.', args: ['gitlab.com'] }, failure: 'unavailable' } as const;
+    const gone = { status: 'error', message: { message: '{0} has no such pipeline or job, or the account cannot see it.', args: ['gitlab.com'] }, serverName: 'gitlab.com', failure: 'gone' } as const;
+    // offline at launch, no account bound yet, a core of an older build that names no kind, the engine not answering
+    const transient: Array<CiLog | Error> = [unreachable, { ...unreachable, message: { message: 'Damocles has no account that can read this log.' } }, { status: 'error', message: { message: '{0} could not answer.', args: ['gitlab.com'] } }, new Error('Core services are restarting')];
+    for (const first of transient) {
+      const w = world();
+      if (first instanceof Error) w.client.forgeCiJobLog.mockRejectedValueOnce(first);
+      else w.client.forgeCiJobLog.mockResolvedValueOnce(first);
+      await w.host.reopen(saved, 'entry-1');
+      expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+      expect(w.tabs.has('tab-1')).toBe(true);
+      // core's watch reads it again once an account or the connection comes, and pushes what that read says
+      w.host.coreLog('log:tab-1', unreachable);
+      expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+      w.host.coreLog('log:tab-1', gone);
+      expect(w.pane.closeJobLog).toHaveBeenCalledWith('tab-1');
+      expect(w.logs.at(-1)).toBe('[forge] dropping the restored log of job 9203: {0} has no such pipeline or job, or the account cannot see it.');
+    }
+  });
+
+  it('reads a saved job log whose first read never reached core again once its repository changes, and judges it then', async () => {
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    const gone = { status: 'error', message: { message: 'gone' }, serverName: 'gitlab.com', failure: 'gone' } as const;
+    for (const firstRead of ['repository', 'engine'] as const) {
+      const w = world();
+      if (firstRead === 'repository') w.unreadable(true);
+      else w.client.forgeCiJobLog.mockRejectedValueOnce(new Error('Core services are restarting'));
+      await w.host.reopen(saved, 'entry-1');
+      expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+      w.unreadable(false);
+      w.client.forgeCiJobLog.mockResolvedValueOnce(gone);
+      // a status of the repository landed: the read core never got goes now
+      w.host.repositoryChanged('repo-2');
+      w.host.repositoryChanged('repo-1');
+      await vi.waitFor(() => expect(w.pane.closeJobLog).toHaveBeenCalledWith('tab-1'));
+      expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(firstRead === 'repository' ? 1 : 2);
+    }
+  });
+
+  it('reads a job log again on a repository change only while core never got its read, and never says an open repository closed', async () => {
+    const w = world();
+    w.unreadable(true);
+    await w.host.open('repo-1', 9203, { focus: true });
+    const failed = await w.host.jobLog('tab-1');
+    expect(failed).toMatchObject({ status: 'error', failure: 'unavailable' });
+    expect(failed.status === 'error' && failed.message).not.toBe('The repository of this job is no longer open.');
+    w.host.repositoryChanged('repo-1');
+    await Promise.resolve();
+    expect(w.client.forgeCiJobLog).not.toHaveBeenCalled();
+    w.unreadable(false);
+    w.host.repositoryChanged('repo-1');
+    await vi.waitFor(() => expect(w.sent.at(-1)).toMatchObject({ tabId: 'tab-1', view: { status: 'ready', text: 'line 1\n' } }));
+    w.host.repositoryChanged('repo-1');
+    await Promise.resolve();
+    expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows the repository and job of a tab the editor reused for the same saved job', async () => {
+    const w = world();
+    await w.host.open('repo-1', 9203, { focus: true });
+    w.renameRepo('repo-1b');
+    w.pane.showJobLog.mockReturnValueOnce('tab-1');
+    await w.host.open('repo-1b', 9203, { focus: true });
+    await vi.waitFor(() => expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(2));
+    expect(w.host.held('tab-1')?.repoId).toBe('repo-1b');
+  });
+
+  it('reads a waiting saved job log again when a new core attaches, and drops it when that read says the job is gone or another server answers', async () => {
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    const unreachable = { status: 'error', message: { message: 'Could not reach {0}. Check the connection and try again.', args: ['gitlab.com'] }, failure: 'unavailable' } as const;
+    for (const next of [{ status: 'error', message: { message: 'gone' }, failure: 'gone' } as const, { ...ready(9203, 'other\n', true), serverName: 'gitlab.example.com' }]) {
+      const w = world();
+      w.client.forgeCiJobLog.mockResolvedValueOnce(unreachable);
+      await w.host.reopen(saved, 'entry-1');
+      w.client.forgeCiJobLog.mockResolvedValueOnce(next);
+      w.host.coreAttached();
+      await vi.waitFor(() => expect(w.pane.closeJobLog).toHaveBeenCalledWith('tab-1'));
+      expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('keeps a waiting saved job log for good once a read brings its log, once it shows, or once the user opens it again', async () => {
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    const unreachable = { status: 'error', message: { message: 'Could not reach {0}. Check the connection and try again.', args: ['gitlab.com'] }, failure: 'unavailable' } as const;
+    const gone = { status: 'error', message: { message: 'gone' }, serverName: 'gitlab.com', failure: 'gone' } as const;
+    const settle: Array<(w: ReturnType<typeof world>) => Promise<void> | void> = [
+      (w) => w.host.coreLog('log:tab-1', ready(9203, 'line 1\n', true)),
+      (w) => w.host.setVisible('tab-1', true),
+      (w) => w.host.open('repo-1', 9203, { focus: true }),
+    ];
+    for (const by of settle) {
+      const w = world();
+      w.client.forgeCiJobLog.mockResolvedValueOnce(unreachable);
+      await w.host.reopen(saved, 'entry-1');
+      await by(w);
+      w.host.coreLog('log:tab-1', gone);
+      expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+      expect(w.tabs.has('tab-1')).toBe(true);
+    }
+  });
+
+  it('keeps a saved job log the user shows or opens again while its first read is still out', async () => {
+    const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;
+    const unreachable = { status: 'error', message: { message: 'Could not reach {0}. Check the connection and try again.', args: ['gitlab.com'] }, failure: 'unavailable' } as const;
+    const gone = { status: 'error', message: { message: 'gone' }, serverName: 'gitlab.com', failure: 'gone' } as const;
+    const claim: Array<(w: ReturnType<typeof world>) => Promise<void> | void> = [
+      (w) => w.host.setVisible('tab-1', true),
+      (w) => w.host.open('repo-1', 9203, { focus: true }),
+    ];
+    for (const by of claim) {
+      const w = world();
+      let answer!: (view: CiLog) => void;
+      w.client.forgeCiJobLog.mockReturnValueOnce(new Promise<CiLog>((resolve) => { answer = resolve; }));
+      const restoring = w.host.reopen(saved, 'entry-1');
+      await vi.waitFor(() => expect(w.client.forgeCiJobLog).toHaveBeenCalledTimes(1));
+      const claimed = by(w);
+      answer(unreachable);
+      await restoring;
+      await claimed;
+      w.host.coreLog('log:tab-1', gone);
+      expect(w.pane.closeJobLog).not.toHaveBeenCalled();
+      expect(w.tabs.has('tab-1')).toBe(true);
+    }
   });
 
   it('ends no log watch at dispose once the core is gone, and logs a failed end while it runs', async () => {

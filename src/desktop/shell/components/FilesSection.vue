@@ -22,10 +22,9 @@ import { EDITOR_STORE } from '../editor/editor-store';
 import { SCM_STORE } from '../scm/scm-store';
 import { TONE_TEXT } from '../scm/scm-list';
 import StatusLetter from '../scm/StatusLetter.vue';
-import SidebarSection from './SidebarSection.vue';
+import ToolPane from './ToolPane.vue';
 import { TOOLBAR_BUTTON } from './sidebar-section';
 import FilesBranchChip from './FilesBranchChip.vue';
-import WslNotice from './WslNotice.vue';
 import FilesTransferRow from './FilesTransferRow.vue';
 
 const props = defineProps<{
@@ -44,11 +43,8 @@ const props = defineProps<{
   // false: the project's host has no trash, so a delete is permanent
   trash: boolean;
   collapsed: boolean;
-  bodySize?: number | undefined;
   // the project's host is away: the tree stays readable, dimmed
   away?: boolean | undefined;
-  // a local project in a WSL distro's file system, whose Reopen in WSL notice tops the tree
-  wslNotice?: { readonly projectKey: string; readonly projectName: string; readonly distro: string } | undefined;
   // a project on another computer, whose menu offers Download...
   remote?: boolean | undefined;
   // the remote project's host is not connected: Download... is disabled
@@ -58,7 +54,7 @@ const props = defineProps<{
   // the shown folder is the project's own and is not there (ShellProject.presence): nothing lists until it is back
   presence?: 'missing' | 'unavailable' | undefined;
 }>();
-const emit = defineEmits<{ toggle: []; expand: [] }>();
+const emit = defineEmits<{ expand: [] }>();
 const { t } = useI18n();
 const editor = inject(EDITOR_STORE)!;
 const scm = inject(SCM_STORE)!;
@@ -914,13 +910,11 @@ defineExpose({ reveal, startCreate, collapseAll });
 </script>
 
 <template>
-  <SidebarSection
-    section="files"
+  <ToolPane
+    tool="files"
     :collapsed="collapsed"
-    :body-size="bodySize"
     data-testid="files-section"
     :has-chip="!!shown?.worktree"
-    @toggle="emit('toggle')"
   >
     <template #chip>
       <Transition name="t-chip">
@@ -993,21 +987,6 @@ defineExpose({ reveal, startCreate, collapseAll });
       :project-key="projectKey"
       @release-focus="focusTree"
     />
-    <Transition
-      name="t-banner"
-      appear
-    >
-      <WslNotice
-        v-if="wslNotice"
-        :key="wslNotice.projectKey"
-        :api="api"
-        :project-key="wslNotice.projectKey"
-        :project-name="wslNotice.projectName"
-        :distro="wslNotice.distro"
-        place="files"
-        class="mx-1.5 mb-1.5 shrink-0"
-      />
-    </Transition>
     <p
       v-if="projectKey === undefined"
       class="px-3 py-2 text-12 text-(--d-faint)"
@@ -1055,7 +1034,7 @@ defineExpose({ reveal, startCreate, collapseAll });
         :aria-describedby="helpId"
         :data-away="away || undefined"
         :data-drop-target="dropTarget ?? undefined"
-        class="d-dim-transition min-h-0 flex-1 overflow-x-hidden pb-2 outline-none"
+        class="d-dim-transition min-h-0 flex-1 overflow-x-hidden pb-2 focus-visible:outline-hidden"
         :class="{ 'opacity-(--d-opacity-disabled)': away, 'overflow-y-hidden! [scrollbar-gutter:stable]': autoScroll.holding.value }"
         @keydown="onKeydown"
         @contextmenu="onTreeContextMenu"
@@ -1126,7 +1105,7 @@ defineExpose({ reveal, startCreate, collapseAll });
               :title="rowTitle(row)"
               draggable="true"
               :data-cut="isCut(row.path) || undefined"
-              class="files-row relative flex cursor-pointer items-center gap-1.25 pr-2.5 outline-none select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+              class="files-row relative flex cursor-pointer items-center gap-1.25 pr-2.5 focus-visible:outline-hidden select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
               :class="row.path === selectedPath || dropTarget === row.path ? 'bg-(--d-accent-soft)' : 'hover:bg-(--d-hover)'"
               :style="{ height: `${remPx(ROW_REM)}px`, paddingLeft: `${INDENT_START_REM + row.depth * INDENT_REM}rem` }"
               @click="activate(row)"
@@ -1245,5 +1224,5 @@ defineExpose({ reveal, startCreate, collapseAll });
         >@</span>{{ dragLabel }}
       </div>
     </Teleport>
-  </SidebarSection>
+  </ToolPane>
 </template>

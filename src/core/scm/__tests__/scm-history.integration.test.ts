@@ -187,19 +187,23 @@ describe.skipIf(!HAS_GIT)('the Graph\'s history', { timeout: 120_000 }, () => {
     const repo = makeRepo(folder('details'));
     const root = git(['rev-parse', 'HEAD'], repo).trim();
     write(path.join(repo, 'b.txt'), 'one\ntwo\n');
+    fs.writeFileSync(path.join(repo, 'c.bin'), Buffer.from([0, 1, 2, 0, 255]));
     git(['mv', 'a.txt', 'renamed.txt'], repo);
     git(['add', '.'], repo);
     git(['commit', '--quiet', '-m', 'Subject line', '-m', 'Body paragraph.'], repo);
     const second = git(['rev-parse', 'HEAD'], repo).trim();
     const { h, repoId } = await open(repo);
-    expect(await h.service.commitDetails(repoId, root)).toMatchObject({ hash: root, parents: [], message: 'first', messageTruncated: false, author: 'Seed', stat: { files: 1, insertions: 1, deletions: 0 }, files: [{ path: 'a.txt', status: 'A' }], filesTruncated: false });
+    expect(await h.service.commitDetails(repoId, root)).toMatchObject({ hash: root, parents: [], message: 'first', messageTruncated: false, author: 'Seed', stat: { files: 1, insertions: 1, deletions: 0 }, files: [{ path: 'a.txt', status: 'A', insertions: 1, deletions: 0 }], filesTruncated: false });
     const details = await h.service.commitDetails(repoId, second);
-    expect(details).toMatchObject({ parents: [root], message: 'Subject line\n\nBody paragraph.', author: 'Damocles Tests', email: 'tests@damocles.invalid', stat: { files: 2, insertions: 2, deletions: 0 } });
-    expect([...details.files].sort((a, b) => a.path.localeCompare(b.path))).toEqual([{ path: 'b.txt', status: 'A' }, { path: 'renamed.txt', oldPath: 'a.txt', status: 'R' }]);
-    // log.showSignature=true would otherwise run gpg for the stat of every expanded commit
-    const stats = h.log.filter((line) => line.includes('--shortstat'));
-    expect(stats.length).toBeGreaterThan(0);
-    for (const line of stats) expect(line).toContain('--no-show-signature');
+    expect(details).toMatchObject({ parents: [root], message: 'Subject line\n\nBody paragraph.', author: 'Damocles Tests', email: 'tests@damocles.invalid', stat: { files: 3, insertions: 2, deletions: 0 } });
+    // numstat's counts by the path at the commit, a rename's included; a binary file has none
+    expect([...details.files].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: 'b.txt', status: 'A', insertions: 2, deletions: 0 },
+      { path: 'c.bin', status: 'A' },
+      { path: 'renamed.txt', oldPath: 'a.txt', status: 'R', insertions: 0, deletions: 0 },
+    ]);
+    // the stat line comes from the numstat read, so no second diff of the commit runs
+    expect(h.log.filter((line) => line.includes('--shortstat'))).toEqual([]);
     expect(await h.service.commitMessage(repoId, second)).toBe('Subject line\n\nBody paragraph.');
     // a tree is an object of the repository but no commit
     const tree = git(['rev-parse', `${second}^{tree}`], repo).trim();

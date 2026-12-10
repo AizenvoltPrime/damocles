@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_DOCK_LAYOUT } from '../../../preload/shell-channels';
 import type { RenderAppearance, ThemeRenderJob } from '../../../../shared/themes/agent';
 import { checkAnalysis, checkAnswer, checkCapture, MAX_RENDER_PNG_BYTES, pngSize, ThemeRenderer, type RenderPage, type RenderServed } from '../theme-renderer';
 import { webpExtended, webpLossy } from '../../../../shared/themes/testing/image-fixtures';
@@ -13,6 +14,7 @@ const ARRANGEMENT: RenderAppearance['arrangement'] = {
   sidebarWidth: 280,
   sectionOrder: ['projects', 'chats'],
   sections: { projects: { collapsed: false, size: 200 }, chats: { collapsed: false } },
+  dock: DEFAULT_DOCK_LAYOUT,
 };
 const APPEARANCE: RenderAppearance = { kind: 'dark', css: '', trustedCss: '', arrangement: ARRANGEMENT, platform: 'linux' };
 const windowJob = (view: 'window' | 'sidebar' = 'window'): Extract<ThemeRenderJob, { kind: 'window' }> => ({ kind: 'window', view, appearance: APPEARANCE, width: 1280, height: 800 });

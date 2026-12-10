@@ -65,21 +65,35 @@ export class WorktreeRecords implements WorktreeRecordReader, Disposable {
     const first = !this.isKnown;
     this.isKnown = true;
     this.published = raw;
-    const records = raw.flatMap((candidate) => {
+    this.judge(first);
+  }
+
+  /**
+   * The records an earlier run saved of what core published last, served while this run's core has published none, so a
+   * host offline since launch keeps its worktree groups. They never make the registry known, so nothing is judged gone by them.
+   */
+  restore(raw: readonly unknown[]): void {
+    if (this.isKnown) return;
+    this.published = raw;
+    this.judge(false);
+  }
+
+  /** The rule's inputs changed (a remote host's open projects): the records core published or a run saved are judged again. */
+  recheck(): void {
+    this.judge(false);
+  }
+
+  private judge(force: boolean): void {
+    const records = this.published.flatMap((candidate) => {
       const record = this.valid(candidate);
       if (!record) this.log(`[worktrees] dropped a worktree record core published that the registry rule refuses: ${JSON.stringify(candidate)?.slice(0, 300)}`);
       return record ? [record] : [];
     });
     const json = JSON.stringify(records);
-    if (json === this.json && !first) return;
+    if (json === this.json && !force) return;
     this.json = json;
     this.current = records;
     this.changed.fire();
-  }
-
-  /** The rule's inputs changed (a remote host's open projects): the records core published last are judged again. */
-  recheck(): void {
-    if (this.isKnown) this.apply(this.published);
   }
 
   known(): boolean {

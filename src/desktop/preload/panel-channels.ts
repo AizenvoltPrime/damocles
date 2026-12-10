@@ -41,6 +41,8 @@ export interface PanelHostLabel {
   readonly canCheckForUpdates?: true;
   // the host has a saved record, so main may ask to allow YOLO on it; absent for loopback
   readonly canAllowYolo?: true;
+  // the window's shown sidebar names this host's connection and update in its notices card, so the page shows neither banner
+  readonly noticesInSidebar?: true;
 }
 
 // The page banner's button: Reconnect (also Reconnect now and Retry), Sign in, Show log or Edit host, and the update banner's
@@ -71,6 +73,14 @@ export interface PanelInit {
   readonly connection?: ChatConnection;
   // present for every chat: /stats and MCP rows, and the model picker's endpoint hosts, name a host by id
   readonly hostNames?: PanelHostNames;
+  // present for every chat: its star, which PANEL_CHANNELS.star updates
+  readonly star?: PanelStar | null;
+}
+
+// A stored chat's star in its project (ShellState.chatList.starred); null: the chat cannot be starred (no first message yet, or
+// a mirrored transcript).
+export interface PanelStar {
+  readonly starred: boolean;
 }
 
 export interface PanelArtifactImport {
@@ -122,4 +132,8 @@ export const PANEL_CHANNELS = {
   artifactExport: 'damocles:panel:artifact-export',
   // renderer → main, PanelDesignExport: a design chat header's Export design…, which core checks the page's chat may open
   designExport: 'damocles:panel:design-export',
+  // main → renderer, PanelStar | null after the chat's star or its session changed
+  star: 'damocles:panel:star',
+  // renderer → main: the chat header's star button; main stars or unstars the page's own chat
+  toggleStar: 'damocles:panel:toggle-star',
 } as const;

@@ -20,6 +20,7 @@ import { addHost, control, expect, lastConnectStep, openRemoteFolder, remoteEnv,
 import { allowSleep, chatShowing, closeRemoteDialog, exited, requestQuit, sleeping, SLEEP } from './support/remote-runs';
 import { TARGET_HOME, type SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { hideSidebar, showSidebar } from './support/banners';
 
 // The app before the update: this tree's server package installed as OLD (and for the protocol cases its daemon's
 // PROTOCOL_VERSION set to OTHER_PROTOCOL), driven by a launch that runs as that version through the e2e hooks. NEWER stands for
@@ -162,9 +163,19 @@ test('after an update the app attaches to the busy older daemon of its protocol 
     await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
     const live = await chatShowing(app, 'Update part one.');
     expect(await daemonVersions(fixture)).toEqual([OLD]);
+    const waitsForAgent = `prod-1 switches to Damocles ${APP_VERSION} when 1 agent finishes.`;
+    // while the sidebar shows, its notices card alone names the pending switch: no strip above the chat, no edge in the gutter
+    await showSidebar(app);
+    const notices = (await shellPage(app)).getByTestId('sidebar-notices');
+    await expect(notices.getByTestId('notice-card')).toHaveAttribute('data-notice', 'host', { timeout: 60_000 });
+    await expect(notices.getByTestId('host-update-banner').getByTestId('host-update-banner-text')).toHaveText(waitsForAgent, { timeout: 60_000 });
+    await expect(live.getByTestId('host-update-banner')).toHaveCount(0);
+    await expect((await shellPage(app)).getByTestId('connection-banner-edge')).toHaveCount(0);
     // the switch the app asked for waits for the agent alone, in the chat page and in the shell, and the daemon's log says so
+    await hideSidebar(app);
     const strip = live.getByTestId('host-update-banner').getByRole('status');
-    await expect(strip).toHaveText(`prod-1 switches to Damocles ${APP_VERSION} when 1 agent finishes.`, { timeout: 60_000 });
+    await expect(strip).toHaveText(waitsForAgent, { timeout: 60_000 });
+    await expect(notices.getByTestId('host-update-banner')).toHaveCount(0);
     // with the chat shown, the shell continues the page's strip across the gutter in the strip's tone
     await expect((await shellPage(app)).locator('[data-testid="connection-banner-edge"][data-state="update"]')).toHaveCount(1);
     await expect.poll(() => targetDaemonLog(fixture), { timeout: 30_000 }).toMatch(/\[lifetime\] connection-\d+ asks to switch once idle; it waits for 1 agent runs, 0 damocles --wait requests, 0 model requests, connected clients that did not ask: none/);
@@ -220,6 +231,7 @@ test('a busy legacy daemon, which has no control.handOver, says its terminal clo
     // installing the new version pruned nothing the running daemon uses
     expect(await fixture.sh(`test -x '${versionFolder(serverVersionOf(LINUX_TARGET))}/bin/damocles-server' && test -x '${versionFolder(OLD)}/bin/damocles-server' && echo both`, 'dev')).toContain('both');
     // the switch the app asked for waits, in the chat page and in the shell, and the daemon's log names what it waits for
+    await hideSidebar(app);
     const strip = live.getByTestId('host-update-banner').getByRole('status');
     await expect(strip).toHaveText(`prod-1 switches to Damocles ${APP_VERSION} when 1 agent finishes. Its terminal closes when it switches.`, { timeout: 60_000 });
     // with the chat shown, the shell continues the page's strip across the gutter in the strip's tone
@@ -317,6 +329,7 @@ test('a busy daemon of another protocol shows its running chats read-only from t
     // the old daemon's chat, opened from the Chats list as a mirrored transcript: its text so far, no composer, and the banner
     const page = await openListedChat(app, 'Second old prompt', 'Second old prompt');
     await expect(chatInput(page)).toHaveCount(0);
+    await hideSidebar(app);
     const banner = page.getByTestId('host-update-banner');
     await expect(banner.getByRole('status')).toHaveText(`prod-1 is running 2 agents on Damocles ${OLD}. Damocles ${APP_VERSION} is ready.`, { timeout: 60_000 });
     expect(await daemonVersions(fixture)).toEqual([OLD]);
@@ -369,6 +382,7 @@ for (const legacy of [false, true]) {
       const { app } = await launch({ env });
       const hostId = await hostIdOf(app);
       const page = await openListedChat(app, 'Stopped by the switch', 'Stopped by the switch');
+      await hideSidebar(app);
       const banner = page.getByTestId('host-update-banner');
       await expect(banner.getByRole('status')).toHaveText(`prod-1 is running 1 agent on Damocles ${OLD}. Damocles ${APP_VERSION} is ready.${legacy ? ' Its terminal closes when it switches.' : ''}`, { timeout: 60_000 });
       await banner.getByRole('button', { name: 'Switch now' }).click();
@@ -420,6 +434,7 @@ test('Switch now on a busy older daemon of the same protocol confirms with its a
     await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
     const page = await chatShowing(app, 'Stopped by the switch');
     expect(await daemonVersions(fixture)).toEqual([OLD]);
+    await hideSidebar(app);
     const banner = page.getByTestId('host-update-banner');
     await expect(banner.getByRole('status')).toHaveText(`prod-1 switches to Damocles ${APP_VERSION} when 1 agent finishes.`, { timeout: 60_000 });
     // the app asked already, so the strip offers only Switch now
@@ -493,6 +508,7 @@ test('an older app meets a newer daemon of another protocol: it shows the outdat
     await expect(chatInput(page)).toHaveCount(0);
     await expect(page.getByText('prod-1 runs a newer Damocles')).toBeVisible();
     await expect(page.getByText('This chat is read-only until this app updates. Its transcript is the copy this computer keeps.')).toBeVisible();
+    await hideSidebar(app);
     const strip = page.getByTestId('host-update-banner');
     await expect(strip.getByRole('status')).toHaveText(`prod-1 runs Damocles ${NEWER}. Update this app to use it.`, { timeout: 60_000 });
     await expect(strip.getByRole('button', { name: 'Switch now' })).toHaveCount(0);
@@ -574,6 +590,7 @@ test('a required update switches the busy older daemon at its deadline; the stri
 
     // the chat page's strip counts down in the danger tone, and names the agent the switch stops
     await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, APP);
+    await hideSidebar(first.app);
     const counting = (await chatShowing(first.app, 'Running the long command.')).getByTestId('host-update-banner');
     await expect(counting).toHaveAttribute('data-tone', 'danger', { timeout: 10_000 });
     await expect(counting).toHaveAttribute('data-state', 'countdown');
@@ -660,6 +677,7 @@ test('an app below the host\'s security floor shows the outdated state and start
   const composer = page.getByTestId('composer-outdated');
   await expect(composer).toContainText('prod-1 needs a newer Damocles');
   await expect(composer).toContainText('This chat is read-only until this app updates. Its transcript is the copy this computer keeps.');
+  await hideSidebar(app);
   const strip = page.getByTestId('host-update-banner');
   await expect(strip.getByRole('status')).toHaveText(`prod-1 needs Damocles ${NEWER} or later. Update this app to use it.`, { timeout: 60_000 });
   await expect(strip).toHaveAttribute('data-tone', 'warning');

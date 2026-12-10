@@ -165,11 +165,11 @@ describe('application menu', () => {
       expect(accelerators.filter((accelerator) => accelerator === 'CmdOrCtrl+,')).toHaveLength(1);
     }
     expect(shellShortcutLabels('win32')).toEqual({
-      newChat: 'Ctrl+N', newChatInWorktree: 'Shift+Alt+N', toggleSidebar: 'Ctrl+B', settings: 'Ctrl+,', quickOpen: 'Ctrl+P', toggleTerminal: 'Ctrl+`', newTerminal: 'Ctrl+Shift+`', splitTerminal: 'Ctrl+Shift+5', closeEditor: 'Ctrl+W', searchAgain: 'Ctrl+Shift+R', toggleQueryDetails: 'Ctrl+Shift+J', focusNextSearchResult: 'F4',
+      newChat: 'Ctrl+N', newChatInWorktree: 'Shift+Alt+N', toggleSidebar: 'Ctrl+B', settings: 'Ctrl+,', quickOpen: 'Ctrl+P', toggleTerminal: 'Ctrl+`', newTerminal: 'Ctrl+Shift+`', splitTerminal: 'Ctrl+Shift+5', closeEditor: 'Ctrl+W', moveTabLeft: 'Ctrl+Shift+PageUp', moveTabRight: 'Ctrl+Shift+PageDown', searchAgain: 'Ctrl+Shift+R', toggleQueryDetails: 'Ctrl+Shift+J', focusNextSearchResult: 'F4',
       editorMenu: { goToDefinition: 'F12', goToReferences: 'Shift+F12', renameSymbol: 'F2', changeAllOccurrences: 'Ctrl+F2', formatDocument: 'Shift+Alt+F', cut: 'Ctrl+X', copy: 'Ctrl+C', paste: 'Ctrl+V', commandPalette: 'Ctrl+Shift+P' },
     });
     expect(shellShortcutLabels('darwin')).toEqual({
-      newChat: '⌘N', newChatInWorktree: '⌥⌘N', toggleSidebar: '⌘B', settings: '⌘,', quickOpen: '⌘P', toggleTerminal: '⌃`', newTerminal: '⌃⇧`', splitTerminal: '⌘\\', closeEditor: '⌘W', searchAgain: '⇧⌘R', toggleQueryDetails: '⇧⌘J', focusNextSearchResult: 'F4',
+      newChat: '⌘N', newChatInWorktree: '⌥⌘N', toggleSidebar: '⌘B', settings: '⌘,', quickOpen: '⌘P', toggleTerminal: '⌃`', newTerminal: '⌃⇧`', splitTerminal: '⌘\\', closeEditor: '⌘W', moveTabLeft: '⌃⇧PageUp', moveTabRight: '⌃⇧PageDown', searchAgain: '⇧⌘R', toggleQueryDetails: '⇧⌘J', focusNextSearchResult: 'F4',
       editorMenu: { goToDefinition: 'F12', goToReferences: '⇧F12', renameSymbol: 'F2', changeAllOccurrences: '⌘F2', formatDocument: '⌥⇧F', cut: '⌘X', copy: '⌘C', paste: '⌘V', commandPalette: '⇧⌘P' },
     });
   });

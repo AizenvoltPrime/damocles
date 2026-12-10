@@ -246,6 +246,8 @@ function setup(overrides: SetupOptions = {}) {
     updateChanges: vi.fn(),
     closeChanges: vi.fn(async () => undefined),
     showChanges: vi.fn(),
+    showTimeline: vi.fn(),
+    showMerge: vi.fn(),
     openInBackground: vi.fn(async () => undefined),
     openReadOnly: vi.fn(),
     openPlaceholder: vi.fn(),
@@ -260,6 +262,7 @@ function setup(overrides: SetupOptions = {}) {
     closeChangesTabs: vi.fn(async () => undefined),
     scmDiffTabs: () => [],
     gitChanged: vi.fn(),
+    reopenSaved: vi.fn(async () => undefined),
   } as unknown as EditorPane;
   const notify = (severity: string) => async (message: string, ...actions: string[]) => {
     notices.push({ severity, message, actions });
@@ -929,7 +932,106 @@ describe('source control host', () => {
     expect(left).toEqual({ name: 'a.ts', content: 'index text' });
     expect(right).toEqual({ path: path.join(projectPath, 'src', 'a.ts') });
     // the index side refreshes after each status of the repository (ShellDiffGit)
-    expect(vi.mocked(editorPane.showDiff).mock.calls[0]![4]).toEqual({ focus: true, scm: { repoId: 'repo-1', git: { path: 'src/a.ts', group: 'workingTree' } } });
+    // and the layout keeps the request that opened it, by the repository's place in its project
+    expect(vi.mocked(editorPane.showDiff).mock.calls[0]![4]).toEqual({
+      focus: true,
+      scm: { repoId: 'repo-1', git: { path: 'src/a.ts', group: 'workingTree' } },
+      saved: { kind: 'diff', repo: { projectKey: 'p', root: '' }, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } },
+    });
+  });
+});
+
+describe('source control host: saved tabs at a relaunch', () => {
+  const repo = { projectKey: 'p', root: '' };
+  const conflicted: Change = { path: 'src/c.ts', status: 'BOTH_MODIFIED', letter: '!', tone: 'conflict', strike: false };
+  const merging: RepositoryStatus = { ...status, operation: 'merge', groups: { ...status.groups, merge: [conflicted] } };
+  const stashes = [{ index: 1, hash: HASH_A, description: 'oldest', branch: null, date: 1 }];
+  const restoreOpts = (saved: object): object => ({ focus: false, restore: 'entry-1', saved });
+
+  it('names a repository by its root in its project, and finds it again by that place once discovery settled', () => {
+    const { host } = setup();
+    expect(host.savedRepo('repo-1')).toEqual(repo);
+    expect(host.savedRepo('repo-2')).toEqual({ projectKey: 'p', root: 'nested' });
+    expect(host.savedRepo('repo-9')).toBeUndefined();
+    expect(host.savedRepoId({ projectKey: 'p', root: 'nested' })).toBe('repo-2');
+    expect(host.savedRepoId({ projectKey: 'p', root: 'other' })).toBeUndefined();
+    expect(host.savedRepoId({ projectKey: 'unlisted', root: '' })).toBeUndefined();
+    expect(setup({ view: { state: 'loading' } }).host.savedRepoId(repo)).toBe('wait');
+    expect(setup({ view: { state: 'noRepository', repos: [] } }).host.savedRepoId(repo)).toBeUndefined();
+  });
+
+  it('waits in every state where the project\'s repositories cannot be known yet or may come back, and drops only on none or no match', () => {
+    const waiting: Array<Partial<ProjectView>> = [
+      { state: 'absent', presence: 'unavailable', repos: [] },
+      // Locate or a relocation can bring a missing folder back and re-key its tabs
+      { state: 'absent', presence: 'missing', repos: [] },
+      { state: 'untrusted', repos: [] },
+      { state: 'gitMissing', repos: [] },
+      // a parent repository waits on the Open Repositories In Parent Folders prompt
+      { state: 'noRepository', repos: [], parents: ['/work'] },
+      { state: 'ready', parents: ['/work'] },
+    ];
+    for (const view of waiting) expect(setup({ view }).host.savedRepoId({ projectKey: 'p', root: 'other' }), JSON.stringify(view)).toBe('wait');
+    expect(setup({ view: { state: 'noRepository', repos: [], parents: [] } }).host.savedRepoId(repo)).toBeUndefined();
+    expect(setup().host.savedRepoId({ projectKey: 'p', root: 'other' })).toBeUndefined();
+  });
+
+  it('reopens each saved kind through the open path that made it, in the place restore names, with no focus and no notice', async () => {
+    const h = setup({ status: merging, artifacts: { stashes } });
+    Object.assign(h.host.deps.documents, { openProjectFile: vi.fn(async () => ({ ok: true, document: { id: 'result' } })) });
+    Object.assign(h.repos.get('repo-1')!, { commitObject: async () => ({ parents: [HASH_A], message: 'subject' }) });
+    const pane = h.editorPane;
+    const diff = { kind: 'diff', repo, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } } as const;
+    await h.host.reopen(diff, 'entry-1');
+    expect(vi.mocked(pane.showDiff).mock.calls.at(-1)![4]).toEqual({ ...restoreOpts(diff), scm: { repoId: 'repo-1', git: { path: 'src/a.ts', group: 'workingTree' } } });
+    const commits = { kind: 'diff', repo, diff: { op: 'commits', left: { commit: HASH_A, path: 'src/a.ts' }, right: { commit: HASH_B, path: 'src/a.ts' } } } as const;
+    await h.host.reopen(commits, 'entry-1');
+    expect(vi.mocked(pane.showDiff).mock.calls.at(-1)![4]).toEqual({ ...restoreOpts(commits), scm: { repoId: 'repo-1' } });
+    for (const changes of [
+      { kind: 'changes', repo, changes: { op: 'group', group: 'workingTree' } },
+      { kind: 'changes', repo, changes: { op: 'commit', commit: HASH_B } },
+      { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH_A, label: 'main' }, right: { hash: HASH_B, label: 'feat' } } },
+      { kind: 'changes', repo, changes: { op: 'stash', hash: HASH_A } },
+    ] as const) {
+      await h.host.reopen(changes, 'entry-1');
+      expect(vi.mocked(pane.showChanges).mock.calls.at(-1)![1]).toEqual(restoreOpts(changes));
+    }
+    const timeline = { kind: 'timeline', repo, repoPath: 'src/a.ts' } as const;
+    await h.host.reopen(timeline, 'entry-1');
+    expect(pane.showTimeline).toHaveBeenLastCalledWith({ repoId: 'repo-1', path: 'src/a.ts' }, 'Timeline: a.ts', restoreOpts(timeline));
+    const merge = { kind: 'merge', repo, repoPath: 'src/c.ts' } as const;
+    await h.host.reopen(merge, 'entry-1');
+    expect(pane.showMerge).toHaveBeenLastCalledWith({ repoId: 'repo-1', path: 'src/c.ts' }, { id: 'result' }, 'Merging: c.ts', restoreOpts(merge));
+    expect(h.notices).toEqual([]);
+  });
+
+  it('opens nothing and tells nothing for a saved tab whose source is gone', async () => {
+    const h = setup({ artifacts: { stashes }, gone: ['gone'] });
+    const pane = h.editorPane;
+    for (const saved of [
+      { kind: 'diff', repo, diff: { op: 'change', path: 'src/committed.ts', group: 'workingTree' } },
+      { kind: 'diff', repo, diff: { op: 'commits', left: { commit: TREE, path: 'src/a.ts' }, right: { commit: HASH_B, path: 'src/a.ts' } } },
+      { kind: 'changes', repo, changes: { op: 'group', group: 'index' } },
+      { kind: 'changes', repo, changes: { op: 'commit', commit: TREE } },
+      { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH_A, label: 'main' }, right: { hash: TREE, label: 'v0' } } },
+      { kind: 'changes', repo, changes: { op: 'stash', hash: HASH_B } },
+      { kind: 'merge', repo, repoPath: 'src/a.ts' },
+      { kind: 'timeline', repo: { projectKey: 'p', root: 'other' }, repoPath: 'src/a.ts' },
+    ] as const) {
+      await h.host.reopen(saved, 'entry-1');
+    }
+    await expect(h.host.reopen({ kind: 'timeline', repo, repoPath: 'gone/x.ts' }, 'entry-1')).rejects.toThrow('ENOENT');
+    expect(pane.showDiff).not.toHaveBeenCalled();
+    expect(pane.showChanges).not.toHaveBeenCalled();
+    expect(pane.showTimeline).not.toHaveBeenCalled();
+    expect(h.notices).toEqual([]);
+  });
+
+  it('waits while its project\'s discovery has not settled, and asks the editor again as repositories change', async () => {
+    const h = setup({ view: { state: 'loading' } });
+    expect(h.host.reopen({ kind: 'timeline', repo, repoPath: 'src/a.ts' }, 'entry-1')).toBe('wait');
+    h.emit({ kind: 'view', projectKey: 'p' });
+    await vi.waitFor(() => expect(h.editorPane.reopenSaved).toHaveBeenCalled());
   });
 });
 
@@ -1039,7 +1141,7 @@ describe('source control host: sides, palette and pushes', () => {
     expect(await host.run({ op: 'openGroupChanges', repoId: 'repo-1', group: 'workingTree' })).toEqual({ ok: true });
     expect(vi.mocked(editorPane.showChanges)).toHaveBeenCalledWith(
       { title: `${path.basename(projectPath)}: Changes`, changes: { repoId: 'repo-1', source: { kind: 'workingTree' }, entries: [{ path: 'src/a.ts', status: 'MODIFIED', letter: 'M', tone: 'modified', strike: false }] } },
-      { focus: true },
+      { focus: true, saved: { kind: 'changes', repo: { projectKey: 'p', root: '' }, changes: { op: 'group', group: 'workingTree' } } },
     );
     expect(await host.run({ op: 'openGroupChanges', repoId: 'repo-1', group: 'index' })).toEqual({ ok: true });
     expect(notices).toEqual([{ severity: 'info', message: 'The repository does not have any staged changes.', actions: [] }]);
@@ -1440,7 +1542,10 @@ describe('source control host: branches, stash, tags and worktrees', () => {
     const { host, editorPane } = setup({ artifacts });
     await host.run({ op: 'viewStash', repoId: 'repo-1', target: { index: 1, hash: HASH_A } });
     const source = { kind: 'stash', index: 1, hash: HASH_A } as const;
-    expect(editorPane.showChanges).toHaveBeenCalledWith({ title: 'Git Stash #1: oldest', changes: { repoId: 'repo-1', source, entries: [PAIR.entries[0]!.change] } }, { focus: true });
+    expect(editorPane.showChanges).toHaveBeenCalledWith(
+      { title: 'Git Stash #1: oldest', changes: { repoId: 'repo-1', source, entries: [PAIR.entries[0]!.change] } },
+      { focus: true, saved: { kind: 'changes', repo: { projectKey: 'p', root: '' }, changes: { op: 'stash', hash: HASH_A } } },
+    );
     expect(await host.fileDiff({ repoId: 'repo-1', source, path: 'src/a.ts' })).toEqual({ kind: 'missing' });
     const open = setup({ artifacts, changesTabs: [{ tabId: 't', state: { title: 'x', changes: { repoId: 'repo-1', source, entries: [] } } }] });
     expect(await open.host.fileDiff({ repoId: 'repo-1', source, path: 'src/a.ts' })).toEqual({ kind: 'patch', patch: 'pair patch' });
@@ -1452,7 +1557,10 @@ describe('source control host: branches, stash, tags and worktrees', () => {
     const { host, editorPane, service } = setup();
     await host.openRefsChanges('repo-1', { hash: HASH_A, label: 'main' }, { hash: HASH_B, label: 'feat' });
     expect(service.diffRefs).toHaveBeenCalledWith('repo-1', HASH_A, HASH_B);
-    expect(editorPane.showChanges).toHaveBeenCalledWith({ title: 'main \u2194 feat', changes: { repoId: 'repo-1', source: { kind: 'refs', left: HASH_A, right: HASH_B }, entries: [PAIR.entries[0]!.change] } }, { focus: true });
+    expect(editorPane.showChanges).toHaveBeenCalledWith(
+      { title: 'main \u2194 feat', changes: { repoId: 'repo-1', source: { kind: 'refs', left: HASH_A, right: HASH_B }, entries: [PAIR.entries[0]!.change] } },
+      { focus: true, saved: { kind: 'changes', repo: { projectKey: 'p', root: '' }, changes: { op: 'refs', left: { hash: HASH_A, label: 'main' }, right: { hash: HASH_B, label: 'feat' } } } },
+    );
     vi.mocked(service.diffRefs).mockResolvedValueOnce({ left: HASH_A, entries: [] });
     await host.openRefsChanges('repo-1', { hash: HASH_A, label: 'main' }, { hash: HASH_A, label: 'v1' });
     expect(vi.mocked(editorPane.showChanges)).toHaveBeenCalledTimes(1);
@@ -1529,7 +1637,7 @@ describe('source control host: branches, stash, tags and worktrees', () => {
     // the row's own ref is not offered; local branches, remote branches and tags each a group, in core's order
     expect(pickRequests[0]!.items.map((item) => item.label)).toEqual(['main', 'origin/main', 'origin/topic', 'v1']);
     expect(service.diffRefs).toHaveBeenCalledWith('repo-1', HASH_A, HASH_B);
-    expect(editorPane.showChanges).toHaveBeenCalledWith(expect.objectContaining({ title: 'origin/main \u2194 feat' }), { focus: true });
+    expect(editorPane.showChanges).toHaveBeenCalledWith(expect.objectContaining({ title: 'origin/main \u2194 feat' }), expect.objectContaining({ focus: true }));
     // a ref no longer listed is refused before any picker
     expect(await host.run({ op: 'compareRef', repoId: 'repo-1', ref: 'refs/heads/gone' })).toEqual({ ok: false, reason: 'failed' });
     await expect(host.run({ op: 'compareRef', repoId: 'repo-1', ref: 'refs/remotes/origin/main' })).rejects.toThrow('Malformed');
@@ -2003,27 +2111,27 @@ describe('source control host: flows after a write, refusals and kept stashes', 
   });
 });
 
-describe('source control host: the project repository', () => {
-  it('answers the repository holding the project folder, and waits for a listed project the service has not been given yet', async () => {
+describe('source control host: the root repository', () => {
+  it('answers the repository of a root, and waits for a listed project the service has not been given yet', async () => {
     const h = setup();
-    expect(h.host.projectRepository('p')).toBe(projectPath);
+    expect(await h.host.rootRepositoryWhenReady('p')).toBe('repo-1');
     let given = false;
     const original = h.service.view;
-    const parentView = { projectKey: 'q', state: 'ready', repos: [{ repoId: 'repo-1', root: projectPath, kind: 'parent' }], closedRoots: [], unsafe: [], parents: [] };
-    Object.assign(h.service, { view: (key: string) => (key === 'q' ? (given ? parentView : undefined) : original(key)) });
+    const rootView = { projectKey: 'q', state: 'ready', repos: [{ repoId: 'repo-1', root: projectPath, kind: 'root' }], closedRoots: [], unsafe: [], parents: [] };
+    Object.assign(h.service, { view: (key: string) => (key === 'q' ? (given ? rootView : undefined) : original(key)) });
     Object.assign(h.host.deps, { projects: () => [{ key: 'p', fsPath: projectPath }, { key: 'q', fsPath: path.join(projectPath, 'q') }] });
     let answer: string | undefined | null = null;
-    const waiting = h.host.projectRepositoryWhenReady('q').then((root) => {
-      answer = root;
-      return root;
+    const waiting = h.host.rootRepositoryWhenReady('q').then((repoId) => {
+      answer = repoId;
+      return repoId;
     });
     await Promise.resolve();
     expect(answer).toBeNull();
     given = true;
     h.emit({ kind: 'view', projectKey: 'q' });
-    expect(await waiting).toBe(projectPath);
+    expect(await waiting).toBe('repo-1');
     // a root main does not list answers at once
-    expect(await h.host.projectRepositoryWhenReady('elsewhere')).toBeUndefined();
+    expect(await h.host.rootRepositoryWhenReady('elsewhere')).toBeUndefined();
   });
 });
 

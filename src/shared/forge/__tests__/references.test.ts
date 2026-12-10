@@ -29,6 +29,16 @@ describe('scanReferences', () => {
     expect(links('see owner/repo#7', 'github')).toEqual([{ sigil: '#', number: 7, path: 'owner/repo' }]);
   });
 
+  // a cut at "#1234" can leave "#12", which would link to another issue
+  it('links no reference that reaches the end of a cut text, and keeps the text whole', () => {
+    const text = 'See #7, group/app!8 and #12';
+    const segments = scanReferences(text, 'gitlab', { cut: true });
+    expect(segments.flatMap((segment) => (segment.reference ? [segment.reference] : []))).toEqual([{ sigil: '#', number: 7 }, { sigil: '!', number: 8, path: 'group/app' }]);
+    expect(joined(segments)).toBe(text);
+    expect(links('See #12. ', 'gitlab')).toEqual([{ sigil: '#', number: 12 }]);
+    expect(scanReferences('See #12.', 'gitlab', { cut: true }).some((segment) => segment.reference)).toBe(true);
+  });
+
   it('takes a reference at the start, after whitespace, ( or [, and before the end, whitespace or . , ; : ) ] ! ?', () => {
     expect(links('#1')).toEqual([{ sigil: '#', number: 1 }]);
     expect(links('[#2] (!3)\t#4\n#5')).toHaveLength(4);

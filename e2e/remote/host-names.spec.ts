@@ -5,7 +5,7 @@ import { sendPrompt } from '../desktop/support/loopback-agent';
 import { menuItem, readyOverlay } from '../desktop/support/overlay';
 import { groupHeader, LOCAL_GROUP, projectGroup, showView, shownGroupOrder, storedSidebar } from '../desktop/support/projects';
 import { holdToast, popupPage, popupToasts, recordToasts, setWindowFocused, shellPage, shellState } from '../desktop/support/shell';
-import { projectRow, projectsList, readyShell } from '../desktop/support/shell-ui';
+import { projectHeader, projectsList, readyShell } from '../desktop/support/shell-ui';
 import { answerDialogs, awaitTurnEnd } from '../desktop/support/ui';
 import { connectDialog, connectDialogClosed, folderBrowser, hostSearch, openConnect } from './support/connect-ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
@@ -13,10 +13,9 @@ import { addHost, control, expect, hostNamed, remoteEnv, remoteHosts, remoteProj
 import { DEPLOY_USER } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
 
-const badgeOf = (shell: Page, key: string): Locator => projectRow(shell, key).getByTestId('host-badge');
+const badgeOf = (shell: Page, key: string): Locator => projectHeader(shell, key).getByTestId('host-badge');
 // the shown permission card: one that answered leaves through a transition while the next one enters
 const permissionCard = (tab: Page): Locator => tab.locator('section[role="region"][aria-label="Permission request"]:not([class*="-leave-"])');
-const groupName = (shell: Page, group: string): Locator => projectGroup(shell, group).getByTestId('project-group-name');
 
 interface CoreState {
   readonly epoch: string | null;
@@ -24,7 +23,7 @@ interface CoreState {
   readonly pid: number | null;
 }
 
-test('a host added as deploy@<address> and named billing-prod shows that name everywhere, the name rules refuse inline, and a rename on the host card or the group header relabels every place at once', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+test('a host added as deploy@<address> and named billing-prod shows that name everywhere, the name rules refuse inline, and a rename on the host card, opened from the Connect dialog\'s Details or from the cap\'s menu, relabels every place at once while a clash or Escape keeps the name', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   const stub = await startTargetStub(home, fixture, DEPLOY_USER);
@@ -51,12 +50,10 @@ test('a host added as deploy@<address> and named billing-prod shows that name ev
     const key = await remoteProjectKey(app, host, `/home/${DEPLOY_USER}`);
     const shell = await shellPage(app);
     await expect(badgeOf(shell, key)).toContainText('billing-prod');
-    // the grouped view heads the host's projects with its name and state
+    // the grouped view caps the host's projects with its name and state
     await showView(shell, 'grouped');
-    await expect(groupName(shell, host.authorityKey)).toHaveText('billing-prod');
     await expect(projectGroup(shell, host.authorityKey)).toHaveAccessibleName('billing-prod');
-    await expect(groupHeader(shell, host.authorityKey)).toHaveAttribute('aria-label', 'billing-prod, Connected, expanded');
-    await showView(shell, 'flat');
+    await expect(groupHeader(shell, host.authorityKey)).toHaveAttribute('aria-label', 'billing-prod, Connected, 1 project, expanded');
 
     // A second host's name is checked as it is typed and refused on submit, against saved hosts' names and ssh aliases alike;
     // an alias of ~/.ssh/config that is no saved host blocks nothing, so prod-1 is saved first.
@@ -128,29 +125,34 @@ test('a host added as deploy@<address> and named billing-prod shows that name ev
     await expect.poll(async () => ((await control(app, host.hostId, 'coreState')) as CoreState).phase, { timeout: 60_000 }).toBe('halted');
     await expect(shell.getByTestId('engine-host-pill')).toHaveText('Engine stopped on billing-east');
 
-    // Rename on the group header, inline: the header, the pill, the notification and the badge follow at once.
-    await showView(shell, 'grouped');
+    // Rename from the cap's menu: the host card opens on its name field, which refuses another host's name and keeps the old
+    // one on Escape; a rename relabels the cap, the pill, the notification and the badge at once.
     await groupHeader(shell, host.authorityKey).click({ button: 'right' });
     await expect(menuItem(overlay, 'rename')).toBeVisible();
     await menuItem(overlay, 'rename').click();
-    const inline = projectGroup(shell, host.authorityKey).getByTestId('host-name-input');
-    await expect(inline).toBeFocused();
-    // a clash is refused on the header too, and Escape puts the old name back
-    await inline.fill('Prod-East');
-    await inline.press('Enter');
-    await expect(projectGroup(shell, host.authorityKey).getByTestId('host-name-error')).toHaveText('Another host is already called prod-east');
-    await inline.press('Escape');
-    await expect(inline).toHaveCount(0);
-    await expect(groupName(shell, host.authorityKey)).toHaveText('billing-east');
-    await groupHeader(shell, host.authorityKey).click({ button: 'right' });
-    await menuItem(overlay, 'rename').click();
-    await inline.fill('billing-west');
-    await inline.press('Enter');
-    await expect(inline).toHaveCount(0);
-    await expect(groupName(shell, host.authorityKey)).toHaveText('billing-west');
+    const capCard = overlay.getByTestId('host-card');
+    const renaming = capCard.getByRole('textbox', { name: 'Host name' });
+    await expect(renaming).toBeFocused();
+    await renaming.fill('Prod-East');
+    await renaming.press('Enter');
+    const clash = 'Another host is already called prod-east';
+    await expect(capCard.getByRole('alert').filter({ hasText: clash })).toHaveText(clash);
+    await expect(renaming).toHaveAttribute('aria-invalid', 'true');
+    await expect(renaming).toHaveAccessibleDescription(clash);
+    await renaming.press('Escape');
+    await expect(renaming).toHaveCount(0);
+    await expect(capCard.getByRole('heading', { name: 'billing-east', exact: true })).toBeVisible();
+    await expect(projectGroup(shell, host.authorityKey)).toHaveAccessibleName('billing-east');
+    expect((await remoteHosts(app)).map((saved) => saved.name).sort()).toEqual(['billing-east', 'prod-east']);
+    await capCard.getByRole('button', { name: 'Rename billing-east' }).click();
+    await expect(renaming).toBeFocused();
+    await renaming.fill('billing-west');
+    await renaming.press('Enter');
+    await expect(capCard.getByRole('heading', { name: 'billing-west', exact: true })).toBeVisible();
+    await overlay.keyboard.press('Escape');
+    await expect(projectGroup(shell, host.authorityKey)).toHaveAccessibleName('billing-west');
     await expect(shell.getByTestId('engine-host-pill')).toHaveText('Engine stopped on billing-west');
     await expect(toast.getByTestId('host-name-badge')).toHaveText('billing-west');
-    await showView(shell, 'flat');
     await expect(badgeOf(shell, key)).toContainText('billing-west');
     expect((await remoteHosts(app)).map((saved) => saved.name).sort()).toEqual(['billing-west', 'prod-east']);
 
@@ -189,7 +191,7 @@ test('a group reorder and a rename made just before quitting are in remote-hosts
   await showView(shell, 'grouped');
   expect(await shownGroupOrder(shell)).toEqual([LOCAL_GROUP, SEEDED_GROUP]);
 
-  // the group header row moves its group with Alt+Up
+  // the cap moves its group with Alt+Up
   await projectsList(shell).focus();
   await shell.keyboard.press('End');
   await shell.keyboard.press('ArrowUp');
@@ -198,10 +200,11 @@ test('a group reorder and a rename made just before quitting are in remote-hosts
   await expect.poll(() => shownGroupOrder(shell)).toEqual([SEEDED_GROUP, LOCAL_GROUP]);
   await groupHeader(shell, SEEDED_GROUP).click({ button: 'right' });
   await menuItem(overlay, 'rename').click();
-  const inline = projectGroup(shell, SEEDED_GROUP).getByTestId('host-name-input');
-  await inline.fill('prod-renamed');
-  await inline.press('Enter');
-  await expect(groupName(shell, SEEDED_GROUP)).toHaveText('prod-renamed');
+  const renaming = overlay.getByTestId('host-card').getByRole('textbox', { name: 'Host name' });
+  await renaming.fill('prod-renamed');
+  await renaming.press('Enter');
+  await expect(projectGroup(shell, SEEDED_GROUP)).toHaveAccessibleName('prod-renamed');
+  await overlay.keyboard.press('Escape');
   // the host was never contacted, so nothing but the store changed
   expect((await shellState(first.app)).projects.find((project) => project.authority.kind === 'ssh')?.connection).not.toBe('connected');
 
@@ -223,7 +226,7 @@ test('a group reorder and a rename made just before quitting are in remote-hosts
   expect(storedSidebar(home.userData).order).toEqual([...flat].reverse());
   const second = await launch({ env: remoteEnv(ssh, mirror) });
   const relaunched = await readyShell(second.app);
-  await expect(groupName(relaunched, SEEDED_GROUP)).toHaveText('prod-final');
+  await expect(projectGroup(relaunched, SEEDED_GROUP)).toHaveAccessibleName('prod-final');
   expect(await shownGroupOrder(relaunched)).toEqual([SEEDED_GROUP, LOCAL_GROUP]);
   expect((await shellState(second.app)).projects.map((project) => project.key)).toEqual([...flat].reverse());
   expect((await remoteHosts(second.app)).map((saved) => saved.name)).toEqual(['prod-final']);

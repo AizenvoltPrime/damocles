@@ -181,8 +181,8 @@ describe('the theme editor contrast list', () => {
     const wrapper = await editor({ ...DARK, background: '#000000', panel: '#999999' });
     const texts = rows(wrapper);
     expect(texts.filter((text) => /^\d+ colors derived from the main colors fail contrast\. Until they pass, menus, dialogs and Settings keep the Damocles colors\.$/.test(text))).toHaveLength(1);
-    // the design tone has no row of its own, and its fill only warns
-    expect(texts).toContain('1 fill or control color derived from the main colors is below 3:1. This is only a warning.');
+    // the design tone and the seven hues have no row of their own, and their fills only warn: no lightness reaches 3:1 on both
+    expect(texts).toContain('8 fill or control colors derived from the main colors are below 3:1. This is only a warning.');
     expect(texts).not.toContain('All colors pass');
   });
 

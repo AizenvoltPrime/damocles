@@ -374,4 +374,10 @@ describe('SessionCatalog with the lease held by another process', () => {
     expect(platform.notifications.calls.map((c) => c.message)).toEqual(Array(3).fill('This conversation is open in another Damocles window.'));
     expect(changes).toEqual([]);
   });
+
+  // a worktree's Delete names every chat that stayed in one summary of its own
+  it('a quiet delete answers leased without announcing it', async () => {
+    expect(await catalog.delete(ID_OLD, { quiet: true })).toEqual({ ok: false, reason: 'leased' });
+    expect(platform.notifications.calls).toEqual([]);
+  });
 });

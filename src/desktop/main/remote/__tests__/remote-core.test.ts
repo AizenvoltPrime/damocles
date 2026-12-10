@@ -6,6 +6,7 @@ import { createFakePlatform, type FakePanelHost } from '../../../../__mocks__/fa
 import type { Disposable } from '../../../../platform/disposable';
 import { FEATURES } from '../../../../remote/protocol-version';
 import type { RelayedMcpServer } from '../../../../shared/remote-user';
+import { CI_ATTACHMENT_FEATURE } from '../../../../shared/types/chat-attachment';
 import { attachedTransport, createLoopback, type ChatEntry, type ChatPermissions, type CoreEndpoint } from '../../../core-protocol';
 import { createEndpoint } from '../../../core-protocol/endpoint';
 import { ERROR_CODEC } from '../../../core-protocol/errors';
@@ -332,6 +333,17 @@ describe('RemoteCore', () => {
     await core.host.ready();
     expect(serviceFeatures).toEqual([daemon.connection.features]);
     expect(serviceFeatures[0]).toContain('askpass.credential.origin');
+  });
+
+  // Add to Chat judges the core it reaches by this, never by a registry another connection may have updated meanwhile
+  it("takes CI attachments on a core only when the welcome of the connection serving it lists attachments.ci", async () => {
+    for (const [features, takes] of [[FEATURES, true], [FEATURES.filter((feature) => feature !== CI_ATTACHMENT_FEATURE), false]] as const) {
+      const daemon = fakeDaemon(EPOCH_A, 'running', features);
+      const { core } = remote(daemon, EPOCH_A);
+      core.connected(daemon.connection);
+      await core.host.ready();
+      expect(core.host.current()?.client.takesCiAttachments).toBe(takes);
+    }
   });
 
   it('attaches to a daemon whose welcome does not list clientMcp without sending it a clientMcp mirror, then or on a change', async () => {

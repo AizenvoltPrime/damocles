@@ -16,6 +16,8 @@ const props = defineProps<{
   update: HostUpdate;
   // the app's updater runs; absent in the unpackaged app
   canCheckForUpdates?: boolean | undefined;
+  // the body of the desktop sidebar's notices card, which paints the tone around it
+  card?: boolean | undefined;
 }>();
 const emit = defineEmits<{ switchWhenIdle: []; switchNow: []; checkForUpdates: [] }>();
 const { t } = useI18n();
@@ -92,8 +94,8 @@ const ACTION = 'h-auto shrink-0 px-0 text-12 font-semibold text-current';
     :data-phase="update.phase"
     :data-state="state"
     :data-tone="tone"
-    class="@container/banner flex min-h-8 shrink-0 items-center gap-2 border-b py-1 ps-4 pe-2.5 text-12 transition-colors duration-200 ease-out"
-    :class="BANNER_TONE[tone]"
+    class="@container/banner flex items-center gap-2 text-12"
+    :class="card ? '' : ['min-h-8 shrink-0 border-b py-1 ps-4 pe-2.5 transition-colors duration-200 ease-out', BANNER_TONE[tone]]"
   >
     <!-- the spin sits on the wrapper so t-icon's entrance never fights it -->
     <span
@@ -111,10 +113,12 @@ const ACTION = 'h-auto shrink-0 px-0 text-12 font-semibold text-current';
       </Transition>
     </span>
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+      <!-- the notices card speaks its notices from one region of its own -->
       <span
         class="min-w-0 grow @max-[24rem]/banner:basis-full"
-        role="status"
+        :role="card ? undefined : 'status'"
         data-testid="host-update-banner-text"
+        data-notice-text
       >
         <i18n-t
           v-if="state === 'countdown' && update.required"

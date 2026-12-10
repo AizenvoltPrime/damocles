@@ -167,6 +167,8 @@ describe('the theme editor\'s CSS section', () => {
     expect(text('en', 'selectorTooLong')).toBe(`The selector is longer than ${CSS_MAX_SELECTOR_CHARS} characters.`);
     expect(text('en', 'url')).toBe(`Only still data: images up to ${CSS_MAX_DATA_URL_CHARS / 1024} KB are allowed; nothing loads from the network.`);
     expect(text('en', 'colorAlpha')).toBe(`A color needs at least ${CSS_MIN_TEXT_ALPHA * 100}% opacity, or a --d- or --s- token.`);
+    expect(text('en', 'hidesFocus')).toBe(`This would hide the keyboard focus indicator. A focus rule must keep an outline or a shadow that shows, at least ${CSS_MIN_TEXT_ALPHA * 100}% opaque.`);
+    expect(text('el', 'hidesFocus')).toBe(`Αυτό θα έκρυβε την ένδειξη εστίασης πληκτρολογίου. Ένας κανόνας εστίασης πρέπει να κρατά ορατό περίγραμμα ή σκιά, με αδιαφάνεια τουλάχιστον ${CSS_MIN_TEXT_ALPHA * 100}%.`);
     expect(text('el', 'tooManyRules')).toBe(`Ξεπερνά το όριο των ${CSS_MAX_RULES} κανόνων.`);
     expect(text('el', 'totalTooLarge')).toBe(`Το CSS του θέματος ξεπερνά τα ${CSS_TOTAL_LIMIT_BYTES / 1024} KB σε όλες τις περιοχές, οπότε αφαιρείται το CSS αυτής της περιοχής.`);
     shellI18n.global.locale.value = 'en';

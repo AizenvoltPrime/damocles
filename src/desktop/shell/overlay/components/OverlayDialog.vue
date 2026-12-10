@@ -193,7 +193,7 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
         :aria-labelledby="named ? `${severityId} ${titleId}` : titleId"
         :aria-describedby="message || $slots.default ? messageId : undefined"
         :class="wide ? 'w-[min(31rem,100%)]' : 'w-[min(27.5rem,100%)]'"
-        class="overlay-dialog-panel flex flex-col gap-3.5 rounded-14 border border-(--d-border2) bg-(--d-card) px-4.5 pt-4.5 pb-4 text-(--d-text) shadow-(--d-shadow) outline-none"
+        class="overlay-dialog-panel flex flex-col gap-3.5 rounded-14 border border-(--d-border2) bg-(--d-card) px-4.5 pt-4.5 pb-4 text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
         @open-auto-focus="onOpenAutoFocus"
         @close-auto-focus.prevent
       >

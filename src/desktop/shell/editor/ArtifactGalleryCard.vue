@@ -104,7 +104,7 @@ defineExpose({ focusMore: () => moreButton.value?.$el.focus(), focusOpen: () => 
           ref="openButton"
           type="button"
           data-testid="artifact-gallery-open"
-          class="min-w-0 truncate text-start outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-(--d-accent-fill)"
+          class="min-w-0 truncate text-start focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-(--d-accent-fill)"
           :title="title"
           @click="emit('open')"
         >

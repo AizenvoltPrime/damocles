@@ -1,7 +1,8 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { activeTab, editorShows, editorTab, openInEditor } from '../desktop/support/editor';
 import { menuItem, overlayMenu, readyOverlay } from '../desktop/support/overlay';
-import { commitMessage, quickInput, quickInputField, scmSection, setSection } from '../desktop/support/scm';
+import { commitMessage, quickInput, quickInputField, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { overlayPage, shellPage } from '../desktop/support/shell';
 import { clickMenu } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
@@ -36,7 +37,7 @@ async function connect(app: ElectronApplication): Promise<{ readonly hostId: str
   const key = await openRemoteFolder(app, hostId, APP);
   await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
   return { hostId, key, shell };
 }

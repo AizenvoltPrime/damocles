@@ -1,7 +1,8 @@
 import { canonicalHexColor, hexColorParts, isHexColor, type HexColor } from './hex-color';
+import { TONE_HUES } from './tone-hues';
 
-// A host's safety color: a palette tone with a --d-<tone>-text shade and a --d-on-<tone> label color (safety-colors.test.ts),
-// or a custom #rrggbbaa color that `.d-tone-custom` in src/webview/style.css renders.
+// A host's safety color: a palette tone, which paints the built-in value of its hue (TONE_HUES) with its text shade and label
+// (safety-colors.test.ts), or a custom #rrggbbaa color that `.d-tone-custom` in src/webview/style.css renders.
 export const HOST_TONES = ['accent', 'success', 'warning', 'danger', 'info'] as const;
 export type HostTone = (typeof HOST_TONES)[number];
 
@@ -32,12 +33,13 @@ export interface HostColorLook {
 }
 
 /**
- * The tone class, plus the custom color's channels that `.d-tone-custom` reads; `untinted` is the tone of a host with no color.
- * A tone also takes `d-safety`, whose rules in src/webview/style.css read the --d-safety-* tokens, the built-in tones whatever the theme.
+ * The hue class of a tone, plus `d-safety`, whose rules in src/webview/style.css read the --d-safety-<hue> tokens, the built-in
+ * hues whatever the theme; or the custom color's channels that `.d-tone-custom` reads. `untinted` is the role tone of a host with
+ * no color.
  */
 export function hostColorLook(color: HostColor | undefined, untinted: HostTone | 'muted' = 'muted'): HostColorLook {
   if (color === undefined) return { class: `d-tone-${untinted}` };
-  if (isHostTone(color)) return { class: `d-tone-${color} d-safety` };
+  if (isHostTone(color)) return { class: `d-hue-${TONE_HUES[color]} d-safety` };
   const { r, g, b, alpha } = hexColorParts(color);
   return { class: 'd-tone-custom', style: { '--host-rgb': `${r} ${g} ${b}`, '--host-alpha': String(alpha) } };
 }

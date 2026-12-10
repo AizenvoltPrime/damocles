@@ -111,11 +111,15 @@ async function openCenter(): Promise<void> {
     centerOpen.value = false;
   }
 }
+
+const sidebarToggle = ref<HTMLElement | null>(null);
+defineExpose({ focusSidebarToggle: (): void => sidebarToggle.value?.focus() });
 </script>
 
 <template>
   <header
     data-testid="title-bar"
+    data-shell-region="title-bar"
     data-wallpaper-panel="titlebar"
     class="title-bar relative flex h-10 shrink-0 items-center border-b border-(--d-border) bg-(--d-pane-titlebar)"
     :class="state.platform === 'darwin' ? 'title-bar-darwin' : ''"
@@ -265,6 +269,7 @@ async function openCenter(): Promise<void> {
     </div>
     <div class="flex shrink-0 items-center gap-0.5 px-2">
       <button
+        ref="sidebarToggle"
         type="button"
         data-testid="toggle-sidebar"
         class="title-bar-control flex h-7 w-7.5 items-center justify-center rounded-7 transition-all duration-150 hover:bg-(--d-hover)"

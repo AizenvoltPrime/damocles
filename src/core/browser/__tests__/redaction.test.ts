@@ -31,6 +31,32 @@ describe('redactSecrets — named keys', () => {
     }
   });
 
+  it('reads an author, an authority or an authorized flag as no credential key, and still redacts an auth key or Authorization', () => {
+    for (const line of [
+      'Author: e2e <e2e@example.com>',
+      'Co-authored-by: Ada <ada@example.com>',
+      '{"authors":["ada"],"authority":"example.com","authorized":true}',
+      'GET /books?author=ada 200',
+    ]) {
+      expect(redactSecrets(line)).toBe(line);
+    }
+    expect(redactUrl('https://example.com/books?author=ada')).toBe('https://example.com/books?author=ada');
+    for (const line of [
+      'auth=abc123def456',
+      'authToken=abc123def456',
+      'X-Auth-Key: abc123def456',
+      'basic_auth=abc123def456',
+      'oauth_verifier=abc123def456',
+      '{"authorization":"abc123def456"}',
+      '{"authorisation":"abc123def456"}',
+      'Authorization: Token abc123def456',
+      'proxy-authorization: abc123def456',
+    ]) {
+      expect(redactSecrets(line)).not.toContain('abc123def456');
+    }
+    expect(redactUrl('https://example.com/cb?auth=abc123def456')).not.toContain('abc123def456');
+  });
+
   it('redacts JSON string values under a credential key', () => {
     const out = redactSecrets('auth response {"user":"ada","access_token":"abc123def456","ttl":300}');
     expect(out).not.toContain('abc123def456');

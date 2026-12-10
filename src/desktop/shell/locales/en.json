@@ -28,26 +28,56 @@
     "label": "Sidebar",
     "resize": "Resize sidebar",
     "sizeValue": "{size} pixels",
-    "resizeBetween": "Resize the {above} and {below} sections",
-    "sectionMenu": "{section} section",
-    "moveUp": "Move Up",
-    "moveDown": "Move Down",
-    "resetOrder": "Reset Section Order",
-    "moved": "{section} moved to position {position} of {count}",
-    "orderReset": "Sections back in their default order"
+    "notices": {
+      "previous": "Previous notice",
+      "next": "Next notice",
+      "position": "{index} of {count}",
+      "announce": "{position}. {text}"
+    }
+  },
+  "dock": {
+    "tools": "Tools",
+    "tab": {
+      "scm": "Changes",
+      "repos": "Repos"
+    },
+    "more": "More tools",
+    "moreCount": "+{n} more tool | +{n} more tools",
+    "fold": "Fold tools",
+    "unfold": "Unfold tools",
+    "resize": "Resize tools",
+    "resizeTool": "Resize {tool}",
+    "tabMenu": "{tool} tab",
+    "moveLeft": "Move left",
+    "moveRight": "Move right",
+    "resetOrder": "Reset order",
+    "splitBelow": "Split below",
+    "splitBelowMore": "Split below…",
+    "moreActions": "More Actions…",
+    "unsplit": "Unsplit",
+    "unsplitTool": "Unsplit {tool}",
+    "hide": "Hide {tool} tab",
+    "hiddenTab": "{tool} (hidden)",
+    "everyToolOpen": "Every tool is open",
+    "moved": "{tool} moved to position {position} of {count}",
+    "orderReset": "Tools back in their default order",
+    "hidden": "{tool} tab hidden. Show it again from More tools.",
+    "splitDone": "{tool} split below {open}",
+    "unsplitDone": "{tool} unsplit",
+    "count": {
+      "scm": "{n} change | {n} changes",
+      "repos": "{n} repository | {n} repositories",
+      "ports": "{n} port | {n} ports"
+    }
   },
   "projects": {
-    "heading": "Projects",
     "listLabel": "Projects",
     "add": "Open a project folder",
     "connect": "Connect to host",
-    "empty": "No projects yet. New chats open in your home folder.",
     "untrusted": "Untrusted",
     "untrustedTitle": "Not trusted. Click to review.",
     "running": "{count} running",
     "waiting": "{count} waiting",
-    "runningTitle": "Chats running",
-    "waitingTitle": "A chat is waiting for you",
     "trust": "Trust project",
     "remove": "Remove project",
     "menuLabel": "Actions for {name}",
@@ -68,7 +98,7 @@
       "shows": "It shows whenever {name} is open.",
       "failed": "Could not save the look of {name}: {reason}"
     },
-    "keyboardHelp": "Arrow keys move, Enter selects or opens a group, Alt+Up and Alt+Down reorder, Shift+F10 opens the menu.",
+    "keyboardHelp": "Arrow keys move, Enter selects a project or collapses and expands a group, Left and Right collapse and expand it, Alt+Up and Alt+Down reorder, Shift+F10 opens the menu.",
     "home": "Home folder",
     "worktreeOf": "A worktree of {project}, opened as its own project",
     "character": "{project} character, {state}",
@@ -78,12 +108,11 @@
       "waiting": "waiting"
     },
     "hostState": "{host}, {state}",
-    "remoteTitle": "{host}: {path}",
     "presence": {
       "missing": "Folder not found",
       "unavailable": "Not available",
-      "missingTitle": "{path} (folder not found)",
-      "unavailableTitle": "{path} (not available)"
+      "moving": "Moving its chats",
+      "paused": "Move paused"
     },
     "locate": {
       "action": "Locate…",
@@ -98,6 +127,9 @@
       "abandonConfirm": "Stop Moving",
       "abandonCancel": "Cancel",
       "unsupported": "Update Damocles on {host} to locate this folder.",
+      "movingTitle": "Moving {name}'s chats",
+      "from": "From",
+      "to": "To",
       "step": {
         "checkpoints": "Moving checkpoints",
         "sessions": "Moving chats",
@@ -108,7 +140,10 @@
         "compass": "Clearing the code index",
         "hostState": "Moving settings",
         "other": "Moving"
-      }
+      },
+      "refusedNotice": "{name} was not located: {reason}",
+      "pausedNotice": "Moving {name}'s chats paused: {reason}",
+      "showProject": "Show project"
     },
     "connection": {
       "connecting": "Connecting",
@@ -140,8 +175,13 @@
       "expanded": "expanded",
       "collapsed": "collapsed",
       "busy": "{count} chat working or waiting | {count} chats working or waiting",
+      "absent": "{count} folder not there | {count} folders not there",
       "openFolder": "Open folder on {name}...",
       "rename": "Rename..."
+    },
+    "rail": {
+      "projectCount": "{count} project | {count} projects",
+      "foldedHint": "Collapsed, click to expand"
     },
     "moveUp": "Move up",
     "moveDown": "Move down",
@@ -203,11 +243,25 @@
     "changeTag": "Change tag",
     "removeTag": "Remove tag",
     "delete": "Delete chat",
+    "star": "Star chat",
+    "unstar": "Unstar chat",
+    "starred": "Starred",
+    "starredTabs": {
+      "label": "Starred chats",
+      "menuLabel": "{title} tab",
+      "open": "Open",
+      "moveLeft": "Move left",
+      "moveRight": "Move right",
+      "unstar": "Unstar",
+      "unstarTitle": "Unstar {title}",
+      "moved": "{name} moved to position {position} of {count}"
+    },
     "menuLabel": "Actions for {title}",
     "tagPlaceholder": "Enter tag…",
     "showTagged": "Show chats tagged {tag}",
     "clearTagFilter": "Clear the tag filter",
     "tagFilters": "Tag filters",
+    "tagChip": "{tag}, {n} chat | {tag}, {n} chats",
     "allTags": "All tags",
     "moreTags": "+{count} more tags",
     "filterTags": "Filter {count} tags",
@@ -220,7 +274,7 @@
     "deleteArtifactsOption": "Also delete its artifact | Also delete its {n} artifacts",
     "deleteArtifactsConfirm": "Delete chat and {n} artifact | Delete chat and {n} artifacts",
     "deleteArtifactsNote": "It stays in the gallery as from a deleted chat. | They stay in the gallery as from a deleted chat.",
-    "keyboardHelp": "Arrow keys move, Enter opens, F2 renames, Delete deletes, Shift+F10 opens the menu.",
+    "keyboardHelp": "Arrow keys move, Enter opens a chat or folds a group, Right and Left unfold and fold it, Alt+Up and Alt+Down reorder worktree groups, F2 renames, Delete deletes, Shift+F10 opens the menu.",
     "newOptions": "New chat options",
     "newGroup": "Start a chat",
     "newOptionsNoProject": "New chat options are available once Damocles has started",
@@ -229,7 +283,25 @@
     "designReadOnly": "Read-only",
     "designReadOnlyHint": "Read-only. This design continues in another chat.",
     "more": "More",
-    "exportDesign": "Export design…"
+    "exportDesign": "Export design…",
+    "groupBy": "Group chats by",
+    "byWorktree": "Group by worktree",
+    "byDate": "Group by date",
+    "group": {
+      "projectFolder": "Project folder",
+      "project": "Project folder · {branch}",
+      "needsYou": "{n} needs you | {n} need you",
+      "running": "{n} running",
+      "expanded": "expanded",
+      "collapsed": "collapsed",
+      "newChat": "New chat",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "moved": "{name} moved to position {position} of {count}",
+      "merged": "Merged into {branch}",
+      "mergedLabel": "merged into {branch}",
+      "cleanUp": "Clean up…"
+    }
   },
   "content": {
     "empty": "No chat selected",
@@ -238,7 +310,8 @@
     "absent": {
       "title": "Damocles can't find {name}",
       "missing": "Its folder may have been moved, renamed or deleted. Its chats open again once the folder is back.",
-      "unavailable": "Its drive, network share or WSL distro is not connected or did not answer. Its chats open again once it is back."
+      "unavailable": "Its drive, network share or WSL distro is not connected or did not answer. Its chats open again once it is back.",
+      "quiet": "{name}'s chats open again once its folder is back."
     }
   },
   "overlay": {
@@ -246,7 +319,25 @@
     "tagPicker": "Tag",
     "existingTags": "Existing tags",
     "save": "Save",
-    "removeTag": "Remove tag"
+    "removeTag": "Remove tag",
+    "tagColor": {
+      "label": "Color for every chat tagged “{tag}”",
+      "labelNoTag": "Color for every chat with this tag",
+      "default": "Default color",
+      "full": "Damocles keeps colors for at most {max} tags. To color this tag, choose Default color for another tag.",
+      "blue": "Blue",
+      "green": "Green",
+      "amber": "Amber",
+      "red": "Red",
+      "indigo": "Indigo",
+      "purple": "Purple",
+      "gray": "Gray",
+      "custom": "Custom color",
+      "customTitle": "Custom color: {value}",
+      "customValue": "{hex} at {opacity}% opacity",
+      "opensPicker": "Opens a color picker",
+      "transparent": "At 0% opacity the tag keeps its color."
+    }
   },
   "toasts": {
     "region": "Notifications",
@@ -1001,7 +1092,7 @@
       },
       "restoreLayout": {
         "label": "Reopen where I left off",
-        "description": "Remembers the open project and chat, the sidebar sections and their sizes, and the pane layout."
+        "description": "Remembers the open project and chat, the tools dock, and the pane layout."
       },
       "restoreDefaultLayout": {
         "label": "Restore default layout",
@@ -1336,8 +1427,8 @@
         "description": "Ask to save unsaved editors of changed files before stashing. Staged asks only about files with staged changes."
       },
       "alwaysShowHeaderActions": {
-        "label": "Always show section actions",
-        "description": "Controls the visibility of sidebar section actions. Section actions may either be always visible, or only visible when that section is focused or hovered over."
+        "label": "Always show tool actions",
+        "description": "Controls the visibility of tool actions. A tool's actions may either be always visible, or only visible when its pane is focused or hovered over."
       },
       "gitBlameEditorDecorationEnabled": {
         "label": "Inline blame",
@@ -1736,10 +1827,13 @@
       "closeTitle": "Close ({shortcut})",
       "pendingUpload": "Saved on this computer. Uploads when {host} reconnects.",
       "hostPath": "{host}: {path}",
-      "uploaded": "Uploaded to {host}."
+      "uploaded": "Uploaded to {host}.",
+      "moved": "{name} moved to position {position} of {count}"
     },
     "menu": {
       "label": "Actions for {title}",
+      "moveLeft": "Move left",
+      "moveRight": "Move right",
       "close": "Close",
       "closeOthers": "Close others",
       "closeRight": "Close to the right",
@@ -2634,7 +2728,6 @@
   "scm": {
     "heading": "Source control",
     "noProject": "Open a project to use source control.",
-    "countAria": "{n} change | {n} changes",
     "refresh": "Refresh",
     "moreActions": "Views and More Actions…",
     "submenu": {
@@ -3256,12 +3349,26 @@
       "setupMessage": "These commands come from .damocles/worktree.json in {project}. They run one after another in the new worktree, in the Setup terminal. Damocles asks again when they change.",
       "run": "Run",
       "skip": "Skip",
-      "deleteTitle": "Delete this worktree?",
+      "deleteTitle": "Delete worktree {name}?",
+      "deleteBusy": "A chat in it was running or waiting on you when this opened. If one still is when you delete, the worktree is not deleted.",
+      "chatsLegend": "Its chat | Its {n} chats",
+      "keepChats": "Keep its chats as read-only history",
+      "keepChatsDetail": "They move under Project folder, marked “Worktree deleted”.",
+      "deleteChats": "Delete its chats too",
+      "deleteChatsDetail": "Their conversations are deleted. This cannot be undone.",
+      "deleteArtifacts": "Also delete their artifact | Also delete their {n} artifacts",
+      "chatList": "Chats in this worktree",
+      "moreChats": "and {n} more",
+      "untitledChat": "New chat",
       "deleteUncommitted": "It has {n} uncommitted change, which will be lost: | It has {n} uncommitted changes, which will be lost:",
       "deleteClean": "It has no uncommitted changes.",
       "deleteSubmodules": "Uncommitted work in its submodules:",
       "deleteUnmerged": "{n} commit on {branch} is not merged: | {n} commits on {branch} are not merged:",
-      "deleteDetail": "The chat stays in Chats as read-only history.",
+      "merged": "Merged into {into}",
+      "mergedPullRequest": "Merged into {into} through #{number}",
+      "mergedMergeRequest": "Merged into {into} through !{number}",
+      "mergedSquash": "Merged into {into} (squash)",
+      "mergedRebase": "Merged into {into} (rebase)",
       "alsoDeleteBranch": "Also delete branch {branch}",
       "deleteConfirm": "Delete worktree",
       "mergeTitle": "Merge {branch} into {target}?",
@@ -3321,8 +3428,8 @@
   "graph": {
     "heading": "Graph",
     "treeLabel": "Graph",
-    "keyboardHelp": "Arrow keys move. Enter or Space expands a commit, Shift+F10 opens its menu. Tab reaches the focused row's ref badges, whose menu opens with Shift+F10.",
-    "refChip": "History item reference",
+    "keyboardHelp": "Arrow keys move. Enter or Space opens a commit's details in a card, beside the sidebar or, in a narrow window, over it, and the arrow keys then show the next commit's. Tab reaches the focused row's ref badges, whose menu opens with Shift+F10, then the open details. Escape closes the details. Shift+F10 on a commit opens its menu.",
+    "flyoutOpened": "Commit details open. Press Tab to move into them, Escape to close them.",
     "refChipAria": "History item reference: {choice}",
     "auto": "Auto",
     "all": "All",
@@ -3359,21 +3466,29 @@
     },
     "state": {
       "untrusted": "Trust this folder to see its history.",
+      "absent": {
+        "missing": "Folder not found. It may have been moved, renamed or deleted. The Graph shows its history again once the folder is back.",
+        "unavailable": "Not available. Its drive, network share or WSL distro is not connected or did not answer. The Graph shows its history again once it is back."
+      },
       "empty": "No commits yet.",
       "failed": "Damocles could not read the history. Show Git Output has the details."
     },
     "details": {
+      "close": "Close commit details",
       "copyCommitId": "Copy Commit ID",
+      "copyCommitIdAria": "Copy Commit ID {hash}",
+      "refs": "References",
+      "refsOmitted": "{n} more reference not shown | {n} more references not shown",
+      "message": "Commit message",
+      "changedFiles": "Changed files",
       "openChanges": "Open Changes",
       "files": "{n} file changed | {n} files changed",
-      "filesShort": "{n} file | {n} files",
       "insertions": "+{n} insertion | +{n} insertions",
       "deletions": "-{n} deletion | -{n} deletions",
       "truncated": "The message is longer; Copy Commit Message copies all of it.",
       "loading": "Loading the commit",
       "failed": "Damocles could not read this commit.",
       "filesTruncated": "Showing the first {n} files.",
-      "messageAria": "Commit message: {message}",
       "fileAria": "{path}, {status}",
       "renamed": "renamed from {path}",
       "status": {
@@ -3407,7 +3522,8 @@
       "pipeline": "{name} {state}",
       "readFailed": "Damocles could not read this commit's CI status.",
       "openFailed": "Damocles could not open the pipeline.",
-      "merged": "Merged in {ref}"
+      "merged": "Merged in {ref}",
+      "none": "No CI status for this commit."
     }
   },
   "remote": {
@@ -3635,7 +3751,14 @@
       "reconnected": "Reconnected to {name}",
       "announce": {
         "reconnecting": "Reconnecting to {name}",
-        "failed": "Couldn't reconnect to {name}"
+        "failed": "Couldn't reconnect to {name}",
+        "update": {
+          "pending": "{name} can switch to Damocles {to}",
+          "required": "{name} must switch to Damocles {to}",
+          "countdown": "{name} switches to Damocles {to} in a few minutes",
+          "switching": "Switching {name} to Damocles {to}",
+          "appOutdated": "{name} needs a newer Damocles. Update this app."
+        }
       }
     },
     "removed": {
@@ -4081,11 +4204,11 @@
     },
     "color": {
       "none": "None",
-      "accent": "Blue",
-      "success": "Green",
-      "warning": "Amber",
-      "danger": "Red",
-      "info": "Indigo",
+      "blue": "Blue",
+      "green": "Green",
+      "amber": "Amber",
+      "red": "Red",
+      "indigo": "Indigo",
       "custom": "Custom color",
       "customTitle": "Custom color: {value}",
       "customValue": "{hex} at {opacity}% opacity",
@@ -4211,12 +4334,13 @@
   "forge": {
     "chip": {
       "aria": "Accounts: {summary}",
-      "auto": "auto",
+      "withRepo": "{summary}, {repo}",
       "choose": "Choose account",
-      "signInAgain": "· sign in again",
-      "ownCredentials": "Git's own credentials",
+      "chooseShort": "Choose",
+      "signInAgain": "Sign in again",
+      "signInAgainShort": "Sign in",
       "signIn": "Sign in",
-      "signInAria": "Sign in to {server}",
+      "signInAria": "Sign in to {server}, {repo}",
       "signInTitle": "No {server} account. Git's own credentials answer.",
       "loading": "Checking accounts"
     },
@@ -4340,7 +4464,12 @@
       "openLogFailed": "Damocles could not open the {job} log.",
       "openFailed": "Damocles could not open this on its server.",
       "opened": "Opened {thing} on {server} in your browser.",
-      "otherCommit": "Shows commit {sha}, not the current one"
+      "otherCommit": "Shows commit {sha}, not the current one",
+      "copyLink": "Copy link",
+      "copied": "Copied the link to {thing}.",
+      "copyFailed": "Damocles could not copy this link.",
+      "addToChat": "Add to Chat",
+      "addFailed": "Damocles could not add {thing} to the chat."
     },
     "log": {
       "label": "{job} log",
@@ -4390,7 +4519,9 @@
         "notice": "Notice:"
       },
       "directionControl": "Text direction character {name}, {code}",
-      "stale": "Could not read new output."
+      "stale": "Could not read new output.",
+      "copyLog": "Copy log",
+      "addToChat": "Add to Chat"
     }
   },
   "forgeAsk": {
@@ -4996,7 +5127,8 @@
         "function": "Theme CSS may not use this function.",
         "url": "Only still data: images up to {limit} KB are allowed; nothing loads from the network.",
         "colorAlpha": "A color needs at least {percent} opacity, or a --d- or --s- token.",
-        "fontFamily": "Only the theme's own fonts, var(--d-font), var(--d-mono) or a generic family are allowed."
+        "fontFamily": "Only the theme's own fonts, var(--d-font), var(--d-mono) or a generic family are allowed.",
+        "hidesFocus": "This would hide the keyboard focus indicator. A focus rule must keep an outline or a shadow that shows, at least {percent} opaque."
       }
     },
     "wallpapers": {
@@ -5204,6 +5336,7 @@
         "headers": "Panel headers and toolbars",
         "text": "Text",
         "tones": "Accent and status",
+        "hues": "Tag colors: tuned to AA, each kept in its hue",
         "status": "Status strip above the message box",
         "run": "Run status above the status strip",
         "thinking": "Thinking blocks",

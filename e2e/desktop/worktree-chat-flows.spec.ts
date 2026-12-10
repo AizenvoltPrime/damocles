@@ -1,32 +1,34 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Locator, Page } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { writeAsar } from '../../scripts/asar-archive.ts';
 import { appHolders } from './support/app';
 import { ARCHIVE } from './support/asar';
 import { describeLeftovers } from './support/file-holders';
 import { activeChat, expect, nextChat, panelIdOf, selectChatPage, test } from './support/fixtures';
-import { git } from './support/git';
+import { git, initRepo } from './support/git';
 import { chatRequests } from './support/openai-stub';
 import { menuItem, readyOverlay } from './support/overlay';
 import { answerToast, overlayPage, popupPage, popupToasts, pressKeys, PRIMARY, recordedToasts, recordToasts, shellPage, shellState } from './support/shell';
 import { openProjectChat } from './support/screenshots';
 import { editorTab, filesRow, openInEditor, quickPick, untilCoreWatchLive, untilWatchLive } from './support/editor';
+import { forgeEnv, inAccounts, startStubOnTestCa, tokenSignIn } from './support/forge';
 import { setContentSize } from './support/settings';
-import { scmSection, setSection } from './support/scm';
+import { scmSection } from './support/scm';
+import { openTool } from './support/dock';
 import { activeTerminal, openTerminal, runInTerminal } from './support/terminal';
 import { addProject, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
-import { holdFile, registryRecords, worktreeRepo, worktreesRoot } from './support/worktree-repo';
+import { holdFile, registryRecords, worktreeRepo, worktreesRoot, type RegistryRecord } from './support/worktree-repo';
 import type { HermeticHome } from './support/hermetic';
-import { clickSectionAction, listChats } from './support/shell-ui';
-import { chatRow, edit, filesChip, HELD_SETUP, liveRecords, openRowWorktreeMenu, optIn, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
+import { clickSectionAction, listChats, projectKeyOf } from './support/shell-ui';
+import { chatRow, deleteDialog, edit, filesChip, groupHeader, HELD_SETUP, liveRecords, openRowWorktreeMenu, optIn, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
 import { submenuItem } from './support/scm';
 
 // Worktree chats past the first send (plan slice 12a): MCP in a worktree chat, the held prompt, Delete
 // with a running terminal, Compare with Workspace, a restart, removing and re-adding the project, a chat worktree opened as a
 // project beside its project's chats working there (a /clear there, removing the project), removing it while a first
 // message waits, the palette's hand-off commands, the leftover report, a worktree removed in a terminal, Delete of a leftover
-// or a watched worktree holding .asar archives, and the .asar files a new worktree gets.
+// or a watched worktree holding .asar archives, the .asar files a new worktree gets, and a worktree group's merged line.
 
 const MCP_SERVER = path.join(import.meta.dirname, 'support', 'mcp-stdio-server.cjs');
 const windows = process.platform === 'win32';
@@ -34,6 +36,16 @@ const windows = process.platform === 'win32';
 const INTEGRATED = windows ? 'windows-powershell' : 'bash';
 const SKIP_PERMISSIONS = { 'damocles.dangerouslySkipPermissions': true };
 const messageDialog = (overlay: Page): Locator => overlay.getByTestId('overlay-message');
+// the dot's spacing is layout, not text
+const MERGED_INTO_MAIN = /^Merged into main\s*·\s*Clean up…$/;
+const mergedLine = (shell: Page, worktreeId: string): Locator => groupHeader(shell, worktreeId).getByTestId('chat-group-merged');
+
+/** Commits `file` with `text` in `folder`, a worktree or the project folder. */
+async function commitFile(h: HermeticHome, folder: string, file: string, text: string, message: string): Promise<void> {
+  fs.writeFileSync(path.join(folder, file), text);
+  await git(h, folder, 'add', '-A');
+  await git(h, folder, 'commit', '-q', '-m', message);
+}
 
 // The one session file of `sessionId` under pi's agent folder, and its text.
 function sessionFileOf(h: HermeticHome, sessionId: string): string {
@@ -144,7 +156,7 @@ test('a failed creation keeps its held prompt after the chat is left and selecte
   });
 });
 
-test('Delete with a program running in the worktree\'s terminal asks about the terminal; Cancel keeps everything, then it removes (rule 14)', async ({ foreground: _foreground, home, launch }) => {
+test('Delete with a program running in the worktree\'s terminal asks about the terminal; Cancel keeps everything, its chats included, then it removes the worktree and its chats (rule 14)', async ({ foreground: _foreground, home, launch }) => {
   const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
   await withStub(home, { 'damocles.desktop.terminal.defaultProfile': INTEGRATED }, async (stub) => {
     stub.replies.push({ chunks: ['Worktree ready'] });
@@ -154,6 +166,7 @@ test('Delete with a program running in the worktree\'s terminal asks about the t
     const tab = await optIn(app);
     await turn(tab, 'Terminal in the worktree', 'Worktree ready');
     const [record] = liveRecords(home);
+    const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'Terminal in the worktree')!.id;
     const shell = await openTerminal(app);
     await expect(activeTerminal(shell)).toHaveAttribute('data-status', 'running');
     await runInTerminal(shell, 'node -e "setInterval(()=>{},1000)"');
@@ -165,7 +178,8 @@ test('Delete with a program running in the worktree\'s terminal asks about the t
     const deleteFromRow = async (): Promise<Page> => {
       const overlay = await openRowWorktreeMenu(app, chatRow(shell, 'Terminal in the worktree'));
       await submenuItem(overlay, 'worktree:delete').click();
-      const dialog = overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]');
+      const dialog = deleteDialog(overlay);
+      await dialog.getByTestId('worktree-dialog-delete-chats').click();
       await dialog.getByTestId('worktree-dialog-delete').click();
       await expect(messageDialog(overlay)).toContainText('Do you want to terminate the active terminal session?');
       return overlay;
@@ -175,15 +189,18 @@ test('Delete with a program running in the worktree\'s terminal asks about the t
     await expect(messageDialog(cancelled)).toHaveCount(0);
     expect(fs.existsSync(record!.worktreeRoot)).toBe(true);
     expect(liveRecords(home).map((each) => each.id)).toEqual([record!.id]);
+    // a removal the user cancelled deletes no chat, though the dialog said to
+    expect((await listChats(app)).chats.map((chat) => chat.id)).toContain(chatId);
 
     const confirmed = await deleteFromRow();
     await confirmed.getByTestId('overlay-message-action-0').click();
     await expect.poll(() => fs.existsSync(record!.worktreeRoot), { timeout: 60_000 }).toBe(false);
     await expect.poll(() => liveRecords(home)).toEqual([]);
+    await expect.poll(async () => (await listChats(app)).chats.map((chat) => chat.id), { timeout: 30_000 }).not.toContain(chatId);
   });
 });
 
-test('Delete of a worktree a process outside Damocles holds open keeps it registered and names its path; Retry after the process ends removes it (D33)', async ({ foreground: _foreground, home, launch }) => {
+test('Delete of a worktree a process outside Damocles holds open keeps it and its chats, and names its path; Retry after the process ends removes it, then its chats (D33)', async ({ foreground: _foreground, home, launch }) => {
   test.skip(!windows, 'only Windows refuses to remove a folder another process has open');
   const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
   await withStub(home, SKIP_PERMISSIONS, async (stub) => {
@@ -197,19 +214,26 @@ test('Delete of a worktree a process outside Damocles holds open keeps it regist
     try {
       await recordToasts(app);
       const shell = await shellPage(app);
+      const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'Held by another process')!.id;
       const overlay = await openRowWorktreeMenu(app, chatRow(shell, 'Held by another process'));
       await submenuItem(overlay, 'worktree:delete').click();
-      await overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]').getByTestId('worktree-dialog-delete').click();
+      const dialog = deleteDialog(overlay);
+      await dialog.getByTestId('worktree-dialog-delete-chats').click();
+      await dialog.getByTestId('worktree-dialog-delete').click();
       await expect.poll(async () => (await recordedToasts(app)).find((toast) => toast.message.includes(record!.worktreeRoot)), { timeout: 60_000 }).toBeDefined();
       const failure = (await recordedToasts(app)).find((toast) => toast.message.includes(record!.worktreeRoot))!;
       expect(failure).toMatchObject({ severity: 'error', actions: ['Retry'] });
       expect(liveRecords(home).map((each) => each.id)).toEqual([record!.id]);
+      // a failed removal deletes no chat
+      expect((await listChats(app)).chats.map((chat) => chat.id)).toContain(chatId);
       await holder.release();
-      // git had deleted the folder's contents and its .git link; Retry finishes the remove with no second question
+      // git had deleted the folder's contents and its .git link; Retry finishes the remove with no second question, and
+      // keeps the choice to delete its chats
       await answerToast(app, failure.id, 'Retry');
       await expect.poll(() => fs.existsSync(record!.worktreeRoot), { timeout: 60_000 }).toBe(false);
       await expect.poll(() => liveRecords(home)).toEqual([]);
-      await expect(chatRow(shell, 'Held by another process').getByTestId('chat-worktree-line')).toHaveText('Worktree deleted', { timeout: 30_000 });
+      await expect.poll(async () => (await listChats(app)).chats.map((chat) => chat.id), { timeout: 30_000 }).not.toContain(chatId);
+      await expect(chatRow(shell, 'Held by another process')).toHaveCount(0);
     } finally {
       await holder.release();
     }
@@ -271,7 +295,7 @@ test('Delete of a worktree whose folder holds an .asar the app watched removes i
     await recordToasts(app);
     const overlay = await openRowWorktreeMenu(app, chatRow(shell, 'Watched archive'));
     await submenuItem(overlay, 'worktree:delete').click();
-    await overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]').getByTestId('worktree-dialog-delete').click();
+    await deleteDialog(overlay).getByTestId('worktree-dialog-delete').click();
     let failure: string | undefined;
     await expect.poll(async () => {
       failure = (await recordedToasts(app)).find((toast) => toast.message.includes(wt))?.message;
@@ -320,7 +344,7 @@ test('Compare with Workspace on a worktree change opens the project folder\'s co
     stub.replies.push(edit(path.join(record!.workingFolder, 'a.ts'), 'a = 1', 'a = 2'), { chunks: ['Raised a'] });
     await turn(tab, 'Raise a', 'Raised a');
     const shell = await shellPage(app);
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     const change = scmSection(shell).locator('[data-testid="scm-change"][data-path="a.ts"]');
     await expect(change).toBeVisible();
     await change.click({ button: 'right' });
@@ -665,5 +689,212 @@ test('at a larger font in a 1000px window a worktree file\'s breadcrumbs end ins
     })).toEqual({ fileInside: true, fileTruncated: true, shown: ['acme', 'file'], projectWhole: true, ellipsis: 'Hidden folders', placeIconOnly: true });
     await shell.locator('[data-testid="editor-breadcrumbs"] [data-crumb-ellipsis] button').focus();
     await expect(shell.locator('[data-reka-popper-content-wrapper] ol').first().locator('li')).toHaveText(['src', 'a folder with a long name', 'another long folder name']);
+  });
+});
+
+/** A worktree chat of `project` after one turn, once no chat holds its worktree; resolves its registry record. */
+async function settledWorktree(app: ElectronApplication, home: HermeticHome, project: string, title: string, opened?: () => Promise<void>): Promise<RegistryRecord> {
+  await openProjectChat(app, project);
+  await opened?.();
+  const tab = await optIn(app);
+  await turn(tab, title, 'Worktree ready');
+  const [record] = liveRecords(home);
+  await expect.poll(async () => (await listChats(app)).worktrees.find((group) => group.key === record!.id)?.finish?.busy, { timeout: 60_000 }).toBe(false);
+  return record!;
+}
+
+test('a fresh worktree shows no merged line; after Merge into its group says "Merged into main · Clean up…", and Clean up opens Delete with its chats kept, its branch deleted and how it merged', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    const { app } = await launch();
+    const record = await settledWorktree(app, home, repo.project, 'Land this worktree');
+    const shell = await shellPage(app);
+    const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'Land this worktree')!.id;
+    // no commit of its own, though main contains its start: never merged
+    await expect(groupHeader(shell, record.id)).toBeVisible();
+    await expect(mergedLine(shell, record.id)).toHaveCount(0);
+    expect((await listChats(app)).worktrees.find((group) => group.key === record.id)?.merged).toBeUndefined();
+
+    await commitFile(home, record.workingFolder, 'b.ts', 'export const b = 1;\n', 'Add b');
+    await recordToasts(app);
+    const overlay = await openRowWorktreeMenu(app, chatRow(shell, 'Land this worktree'));
+    await submenuItem(overlay, 'worktree:merge').click();
+    await expect.poll(async () => (await recordedToasts(app)).map((toast) => toast.message), { timeout: 60_000 }).toContain(`Merged ${record.branch} into main.`);
+    // a clean Merge keeps the worktree shown (D31) until its notice's Show project folder
+    const merged = (await recordedToasts(app)).find((toast) => toast.message === `Merged ${record.branch} into main.`)!;
+    expect(merged.actions).toEqual(['Show project folder']);
+    expect((await shownFolder(app))?.root.worktreeId).toBe(record.id);
+    await answerToast(app, merged.id, 'Show project folder');
+    await expect.poll(async () => (await shownFolder(app))?.root.worktreeId ?? 'project folder').toBe('project folder');
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+    await expect(mergedLine(shell, record.id)).toHaveAttribute('data-via', 'merge');
+    await expect(mergedLine(shell, record.id)).toHaveAttribute('data-into', 'main');
+
+    await groupHeader(shell, record.id).getByTestId('chat-group-clean-up').click();
+    const dialog = deleteDialog(await readyOverlay(app));
+    await expect(dialog).toContainText(`Delete worktree ${record.branch}?`);
+    await expect(dialog.getByTestId('worktree-dialog-merged')).toHaveText('Merged into main');
+    await expect(dialog.getByTestId('worktree-dialog-commits')).toHaveCount(0);
+    await expect(dialog.getByTestId('worktree-dialog-delete-branch')).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByTestId('worktree-dialog-keep-chats')).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByTestId('worktree-dialog-delete-chats')).toHaveAttribute('aria-checked', 'false');
+    await dialog.getByTestId('worktree-dialog-delete').click();
+    await expect.poll(() => fs.existsSync(record.worktreeRoot), { timeout: 60_000 }).toBe(false);
+    expect(await git(home, repo.root, 'branch', '--list', record.branch!)).toBe('');
+    await expect(chatRow(shell, 'Land this worktree').getByTestId('chat-worktree-line')).toHaveText('Worktree deleted', { timeout: 30_000 });
+    expect((await listChats(app)).chats.map((chat) => chat.id)).toContain(chatId);
+  });
+});
+
+test('with no Git hosting account a squash merge in the project folder shows the worktree merged, the dialog says so and deletes its branch by default, and a commit added after it shows it unmerged', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    const { app } = await launch();
+    const record = await settledWorktree(app, home, repo.project, 'Squash this worktree');
+    const shell = await shellPage(app);
+    await openTool(shell, 'scm');
+    await commitFile(home, record.workingFolder, 'b.ts', 'export const b = 1;\n', 'Add b');
+    await commitFile(home, record.workingFolder, 'c.ts', 'export const c = 1;\n', 'Add c');
+    await git(home, repo.root, 'merge', '--squash', record.branch!);
+    await git(home, repo.root, 'commit', '-q', '-m', 'Squashed b and c');
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+    await expect(mergedLine(shell, record.id)).toHaveAttribute('data-via', 'squash');
+
+    // work the merge never saw still shows in the dialog
+    fs.writeFileSync(path.join(record.workingFolder, 'notes.md'), 'not committed\n');
+    await groupHeader(shell, record.id).getByTestId('chat-group-clean-up').click();
+    const overlay = await readyOverlay(app);
+    const dialog = deleteDialog(overlay);
+    await expect(dialog.getByTestId('worktree-dialog-merged')).toHaveText('Merged into main (squash)');
+    await expect(dialog.getByTestId('worktree-dialog-commits')).toHaveCount(0);
+    await expect(dialog.getByTestId('worktree-dialog-files')).toContainText('notes.md');
+    // the branch is no ancestor of main, yet its changes are all there
+    await expect(dialog.getByTestId('worktree-dialog-delete-branch')).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByTestId('worktree-dialog-keep-chats')).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByTestId('worktree-dialog-cancel').click();
+    await expect(dialog).toHaveCount(0);
+
+    await commitFile(home, record.workingFolder, 'd.ts', 'export const d = 1;\n', 'Add d after the squash');
+    await expect(mergedLine(shell, record.id)).toHaveCount(0, { timeout: 60_000 });
+    expect((await listChats(app)).worktrees.find((group) => group.key === record.id)?.merged).toBeUndefined();
+    expect(fs.existsSync(record.worktreeRoot)).toBe(true);
+  });
+});
+
+test('a project in a subfolder of its repository gets worktree chats once the user answers Yes to the parent repository question, and shows its worktree merged after a squash merge', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'mono'), { subfolder: 'packages/app', files: { 'packages/app/a.ts': 'export const a = 1;\n' } });
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    const { app } = await launch();
+    await recordToasts(app);
+    // D9: worktree chats use only the repository Source control opened, so a parent repository waits on the user's answer
+    const record = await settledWorktree(app, home, repo.project, 'Squash this subfolder worktree', async () => {
+      const parentQuestions = async () => (await recordedToasts(app)).filter((notice) => notice.message.includes('in the parent folders'));
+      await expect.poll(async () => (await parentQuestions()).map((notice) => notice.actions), { timeout: 30_000 }).toEqual([['Yes', 'Always', 'Never']]);
+      await answerToast(app, (await parentQuestions())[0]!.id, 'Yes');
+    });
+    expect(record.projectPath).toBe(repo.project);
+    expect(record.repositoryRoot).toBe(repo.root);
+    await commitFile(home, record.workingFolder, 'b.ts', 'export const b = 1;\n', 'Add b');
+    await commitFile(home, record.workingFolder, 'c.ts', 'export const c = 1;\n', 'Add c');
+    await git(home, repo.root, 'merge', '--squash', record.branch!);
+    await git(home, repo.root, 'commit', '-q', '-m', 'Squashed b and c');
+    await expect.poll(async () => (await listChats(app)).worktrees.find((group) => group.key === record.id)?.merged, { timeout: 60_000 }).toEqual({ into: 'main', via: 'squash' });
+    const shell = await shellPage(app);
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+    await expect(mergedLine(shell, record.id)).toHaveAttribute('data-via', 'squash');
+  });
+});
+
+test('a project folder on a detached HEAD has no branch to be merged into, so its merged worktree shows no merged line until the branch is checked out again', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    const { app } = await launch();
+    const record = await settledWorktree(app, home, repo.project, 'Detach the project folder');
+    const shell = await shellPage(app);
+    await openTool(shell, 'scm');
+    await commitFile(home, record.workingFolder, 'b.ts', 'export const b = 1;\n', 'Add b');
+    await git(home, repo.root, 'merge', '--no-ff', '-m', 'Merge the worktree', record.branch!);
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+
+    await git(home, repo.root, 'checkout', '-q', '--detach');
+    await expect(mergedLine(shell, record.id)).toHaveCount(0, { timeout: 60_000 });
+    expect((await listChats(app)).worktrees.find((group) => group.key === record.id)?.merged).toBeUndefined();
+    await git(home, repo.root, 'checkout', '-q', 'main');
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+  });
+});
+
+test('with a GitHub account a pull request merged on the server with the branch\'s tip shows the worktree merged though main was not pulled, and a commit added after it shows it unmerged', async ({ foreground: _foreground, home, launch }) => {
+  const started = await startStubOnTestCa(home);
+  const { stub } = started;
+  try {
+    const repo = await worktreeRepo(home, path.join(home.root, 'damocles'));
+    await git(home, repo.root, 'remote', 'add', 'origin', `${stub.github.webUrl}/astefanopoulos/damocles.git`);
+    await git(home, repo.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await git(home, repo.root, 'branch', '--set-upstream-to', 'origin/main', 'main');
+    await withStub(home, {}, async (openai) => {
+      openai.replies.push({ chunks: ['Worktree ready'] });
+      const { app } = await launch({ env: forgeEnv(started) });
+      await inAccounts(app, (overlay) => tokenSignIn(overlay, 'github.com', 'ghp_stubAstefanopoulosRepo0000000001', 'astefanopoulos'));
+      const record = await settledWorktree(app, home, repo.project, 'Merged on the server');
+      const shell = await shellPage(app);
+      await openTool(shell, 'scm');
+      // the commit is made before the branch moves to it, so the server knows the pull request before the app asks
+      const wt = record.workingFolder;
+      fs.writeFileSync(path.join(wt, 'b.ts'), 'export const b = 1;\n');
+      await git(home, wt, 'add', '-A');
+      const parent = await git(home, wt, 'rev-parse', 'HEAD');
+      const tip = await git(home, wt, 'commit-tree', await git(home, wt, 'write-tree'), '-p', parent, '-m', 'Add b');
+      stub.github.history.branchChanges.push({ number: 12, state: 'merged', branch: record.branch!, headSha: tip, base: 'main' });
+      await git(home, wt, 'update-ref', `refs/heads/${record.branch!}`, tip, parent);
+
+      await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+      await expect(mergedLine(shell, record.id)).toHaveAttribute('data-via', 'pullRequest');
+      expect((await listChats(app)).worktrees.find((group) => group.key === record.id)?.merged).toEqual({ into: 'main', via: 'pullRequest', change: { kind: 'pullRequest', number: 12 } });
+      expect(await git(home, repo.root, 'rev-parse', 'main')).toBe(parent);
+      await groupHeader(shell, record.id).getByTestId('chat-group-clean-up').click();
+      const dialog = deleteDialog(await readyOverlay(app));
+      await expect(dialog.getByTestId('worktree-dialog-merged')).toHaveText('Merged into main through #12');
+      await expect(dialog.getByTestId('worktree-dialog-delete-branch')).toHaveAttribute('aria-checked', 'true');
+      await expect(dialog.getByTestId('worktree-dialog-keep-chats')).toHaveAttribute('aria-checked', 'true');
+      await dialog.getByTestId('worktree-dialog-cancel').click();
+      await expect(dialog).toHaveCount(0);
+
+      const asked = stub.github.history.branchChangeRequests;
+      await commitFile(home, wt, 'c.ts', 'export const c = 1;\n', 'Add c after the merge');
+      await expect(mergedLine(shell, record.id)).toHaveCount(0, { timeout: 60_000 });
+      await expect.poll(() => stub.github.history.branchChangeRequests).toBeGreaterThan(asked);
+    });
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a worktree merged while its project is not selected and its Source control was never loaded shows merged once the project\'s chat list is shown', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  const other = path.join(home.root, 'other');
+  await initRepo(home, other);
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    let desktop = await launch();
+    const record = await settledWorktree(desktop.app, home, repo.project, 'Merged while away');
+    const acme = (await shellState(desktop.app)).selected.projectKey!;
+    await openProjectChat(desktop.app, other);
+    const otherKey = (await shellState(desktop.app)).selected.projectKey!;
+    await desktop.close();
+
+    // a new launch on the other project: nothing loaded acme's Source control since
+    desktop = await launch();
+    await expect.poll(async () => (await shellState(desktop.app)).selected.projectKey, { timeout: 30_000 }).toBe(otherKey);
+    await commitFile(home, record.workingFolder, 'b.ts', 'export const b = 1;\n', 'Add b');
+    await git(home, repo.root, 'merge', '--no-ff', '-m', 'Merge the worktree', record.branch!);
+    const shell = await shellPage(desktop.app);
+    expect(await projectKeyOf(desktop.app, 'acme')).toBe(acme);
+    await shell.evaluate((key) => window.damoclesShell!.selectProject(key), acme);
+    await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
   });
 });

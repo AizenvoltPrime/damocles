@@ -27,6 +27,10 @@ export interface ChatReviewHostDeps {
   readonly sessionId: (chatKey: string) => string | undefined;
   // the chat's title, '' for a new chat
   readonly title: (chatKey: string) => Promise<string>;
+  // the layout saves the chat's review tab: a chat of this computer, whose panel id a relaunch keeps
+  readonly savesReview: (chatKey: string) => boolean;
+  // the chat is loaded or saved to load (panels.json), so a saved review of it may still reopen
+  readonly chatSaved: (chatKey: string) => boolean;
   readonly editorPane: () => EditorPane;
   readonly warn: (message: string) => void;
   readonly t: (message: string, ...args: Array<string | number>) => string;
@@ -83,13 +87,28 @@ export class ChatReviewHost {
   async show(chatKey: string, scope: ChatScope): Promise<void> {
     const session = this.deps.session(chatKey);
     if (!session) throw new Error('The chat is not loaded');
+    await this.open(chatKey, scope, session, undefined);
+  }
+
+  /**
+   * Reopens a saved review without focus in the place restore names, once its chat is loaded; 'wait' while it may still load.
+   * A chat that is gone (deleted, or no longer saved to load) opens nothing.
+   */
+  reopen(chatKey: string, scope: ChatScope, restore: string): 'wait' | Promise<void> {
+    const session = this.deps.session(chatKey);
+    if (session) return this.open(chatKey, scope, session, restore);
+    return this.deps.chatSaved(chatKey) ? 'wait' : Promise.resolve();
+  }
+
+  private async open(chatKey: string, scope: ChatScope, session: ReviewSession, restore: string | undefined): Promise<void> {
     const existing = this.reviewIdOf(chatKey);
     const reviewId = existing ?? randomUUID();
     const review = (existing !== undefined ? this.reviews.get(existing) : undefined) ?? { chatKey, scope, serial: 0, landed: 0, generation: undefined, marks: 0 };
-    review.scope = scope;
+    // a restore takes over a review the user opened again meanwhile, in the scope they chose
+    if (restore === undefined || existing === undefined) review.scope = scope;
     this.reviews.set(reviewId, review);
     try {
-      await this.read(reviewId, review, session, { focus: true, fresh: true });
+      await this.read(reviewId, review, session, { focus: restore === undefined, fresh: true, ...(restore !== undefined ? { restore } : {}) });
     } finally {
       // a tab that never opened leaves no review behind
       if (this.reviews.get(reviewId) === review && !this.isOpen(reviewId)) this.reviews.delete(reviewId);
@@ -98,6 +117,8 @@ export class ChatReviewHost {
 
   /** The totals core published for a chat; its open review tab lists the files again unless it shows that generation. */
   chatChanged(chatKey: string, totals: ChatChangeTotals, generation: number): void {
+    // a chat's first totals say it is loaded, so its saved review may reopen now
+    if (!this.totals.has(chatKey)) void this.deps.editorPane().reopenSaved().catch((err: unknown) => this.deps.log(`[ChatReview] reopening saved tabs failed: ${err instanceof Error ? err.message : String(err)}`));
     const before = this.totals.get(chatKey)?.files ?? 0;
     this.totals.set(chatKey, totals);
     if ((before > 0) !== (totals.files > 0)) this.deps.menuChanged();
@@ -303,7 +324,8 @@ export class ChatReviewHost {
   }
 
   // Reads the review's scope and puts it in its tab, unless the review closed, its scope moved or a later read landed first.
-  private async read(reviewId: string, review: Review, session: ReviewSession, opts: { readonly focus: boolean; readonly fresh: boolean }): Promise<void> {
+  // restore: a saved review's, whose tab takes its saved place.
+  private async read(reviewId: string, review: Review, session: ReviewSession, opts: { readonly focus: boolean; readonly fresh: boolean; readonly restore?: string }): Promise<void> {
     const serial = ++review.serial;
     const scope = review.scope;
     const [snapshot, title] = await Promise.all([session.chatReviewSnapshot(scope, { fresh: opts.fresh }), this.deps.title(review.chatKey)]);
@@ -315,10 +337,11 @@ export class ChatReviewHost {
     }
     const pane = this.deps.editorPane();
     const open = this.isOpen(reviewId);
-    if (opts.focus || !open) {
+    if (opts.focus || opts.restore !== undefined || !open) {
       // a later read that already filled the tab is kept, and the open only focuses it
       const tab = current || !open ? this.tabOf(reviewId, review.chatKey, scope, snapshot, title) : pane.reviewTabs().find((candidate) => candidate.reviewId === reviewId)!;
-      pane.showReview(tab, { focus: opts.focus });
+      const saved = this.deps.savesReview(review.chatKey) ? { saved: { kind: 'review' as const, chat: review.chatKey, scope: tab.scope } } : {};
+      pane.showReview(tab, { focus: opts.focus, ...(opts.restore !== undefined ? { restore: opts.restore } : {}), ...saved });
     } else if (current) {
       pane.updateReview(this.tabOf(reviewId, review.chatKey, scope, snapshot, title));
     }

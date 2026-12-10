@@ -1,27 +1,33 @@
 <script setup lang="ts">
-import { computed, provide, ref, shallowRef, toRaw, watch } from 'vue';
+import { computed, inject, nextTick, provide, ref, shallowRef, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useElementSize, useWindowSize } from '@vueuse/core';
-import { boundGraphChoices, boundRepositoryViewStates, MAX_SEARCH_VIEW_STATES, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, SIDEBAR_SECTIONS, type DamoclesShellApi, type FileRef, type GraphRefChoice, type SearchViewState, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellState, type SidebarSectionId } from '../../preload/shell-channels';
-import type { OverlayMenuItem } from '../../preload/overlay-channels';
+import { boundChatView, boundGraphChoices, boundRepositoryViewStates, MAX_SEARCH_VIEW_STATES, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, TOOL_IDS, type DamoclesShellApi, type FileRef, type GraphRefChoice, type SearchViewState, type ShellChatView, type ShellDockLayout, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellStarredChat, type ShellState, type ToolId } from '../../preload/shell-channels';
+import { CHAT_LIST_STORE } from '../chat-list-store';
+import { projectHost } from '../project-host';
+import { revealTool, setDockHeight, shownDock } from '../../preload/sidebar-dock';
 import { remPx } from '@/composables/useRemPx';
 import { useHostConnection } from '@/composables/useHostConnection';
-import { atRootScale, GRID_SASH_REM, ROW_SASH_OVERLAP_REM, ROW_SASH_REM, SASH_KEY_STEP_REM, SIDEBAR_SECTION_CHROME_REM, storedMinimum } from '../layout';
-import ProjectsSection from './ProjectsSection.vue';
+import { atRootScale, GRID_SASH_REM, paneBounds, SASH_KEY_STEP_REM, SECTION_HEADER_REM, SIDEBAR_CHROME_REM, storedMinimum } from '../layout';
+import ProjectRail from './ProjectRail.vue';
+import ProjectHeader from './ProjectHeader.vue';
+import SidebarNotices from './SidebarNotices.vue';
+import FolderCard from './FolderCard.vue';
+import type { RailNotices } from './sidebar-notices';
+import { folderAbsent } from '../folder-state';
 import SidebarFrame from './SidebarFrame.vue';
 import ChatsSection from './ChatsSection.vue';
+import ToolsDock from './ToolsDock.vue';
 import FilesSection from './FilesSection.vue';
 import PortsSection from './PortsSection.vue';
-import { wslNoticeDistro } from './wsl-reopen';
+import { createWslReopens, wslNoticeDistro } from './wsl-reopen';
 import SearchSection from '../search/SearchSection.vue';
 import ScmSection from '../scm/ScmSection.vue';
 import RepositoriesSection from '../scm/RepositoriesSection.vue';
 import GraphSection from '../graph/GraphSection.vue';
-import { ALWAYS_SHOW_SECTION_ACTIONS, SECTION_ORDER, SECTION_TITLES } from './sidebar-section';
-import Sash from '../layout/Sash.vue';
+import { ALWAYS_SHOW_SECTION_ACTIONS } from './sidebar-section';
 import { COLUMN_MIN_PX, gridAreas, gridMinWidth } from '../layout/layout-model';
-import { fillerSection, fitSections, isSizedSection, moveSash, sashRange, SIZED_SECTIONS, yieldTo, type SectionSizes, type SizedSection, type SplitItem } from '../layout/section-sizes';
-import { dropSection, sameOrder, shiftSection, type SectionOrder } from '../layout/section-order';
+import { moveSash, sashRange, sidebarColumn, yieldTo, type SidebarPart, type SizedPart, type SplitItem } from '../layout/section-sizes';
 
 defineOptions({ name: 'ShellSidebar' });
 
@@ -29,32 +35,53 @@ const props = defineProps<{ api: DamoclesShellApi; state: ShellState }>();
 const { t } = useI18n();
 provide(ALWAYS_SHOW_SECTION_ACTIONS, computed(() => props.state.sidebar.alwaysShowHeaderActions));
 
+// What the rail has to say, which the work column's notices card shows, and the reopens in WSL both start.
+const railNotices = shallowRef<RailNotices>({ lookSaved: '' });
+const wslReopens = createWslReopens(props.api);
+
 const frame = ref<InstanceType<typeof SidebarFrame> | null>(null);
 const root = computed(() => frame.value?.root ?? null);
-const projects = ref<InstanceType<typeof ProjectsSection> | null>(null);
+const projects = ref<InstanceType<typeof ProjectRail> | null>(null);
 const chats = ref<InstanceType<typeof ChatsSection> | null>(null);
 const files = ref<InstanceType<typeof FilesSection> | null>(null);
+// The chat list and the dock below it, which share this box's height.
+const split = ref<HTMLElement | null>(null);
 const { width: windowWidth } = useWindowSize();
-const { height: sidebarHeight } = useElementSize(root);
-// Ports is docked below the ordered sections, as tall as its rows up to its cap; the sections share what it leaves.
-const ports = ref<InstanceType<typeof PortsSection> | null>(null);
-const portsElement = computed(() => (ports.value?.$el instanceof HTMLElement ? ports.value.$el : null));
-const { height: portsHeight } = useElementSize(portsElement, undefined, { box: 'border-box' });
-const portsCollapsed = ref(false);
+const { height: splitHeight } = useElementSize(split);
 
-// The sidebar owns its width, section sizes and Search states: it edits them here and reports them, and main's replace them
-// only when main replaced the layout itself, so a state push carrying older ones never undoes a change.
+// The sidebar owns its width, tools dock, chat view and Search states: it edits them here and reports them, and main's
+// replace them only when main replaced the layout itself, so a state push carrying older ones never undoes a change.
 // Shallow and raw: every change replaces the whole object, and the context bridge cannot clone a Vue proxy.
 const sidebarPart = (state: ShellLayout): ShellSidebarLayout => {
-  const { sidebarWidth, sections, sectionOrder, search, scm, repositories, graph } = toRaw(state);
-  return { sidebarWidth, sections, sectionOrder, search, scm, repositories, graph };
+  const { sidebarWidth, dock, search, scm, repositories, graph, chatView } = toRaw(state);
+  return { sidebarWidth, dock, search, scm, repositories, graph, chatView };
 };
 const layout = shallowRef<ShellSidebarLayout>(sidebarPart(props.state.layout));
 watch(() => props.state.layoutRevision, () => {
   layout.value = sidebarPart(props.state.layout);
 });
 const dragging = ref<{ pointerId: number; startX: number; startWidth: number } | null>(null);
-const rowDragging = ref(false);
+
+const selectedProject = computed(() => props.state.projects.find((project) => project.key === props.state.selected.projectKey));
+// The selected project's host as its banner shows it: away once a drop outlasted the grace, or while it is not connected at all.
+const selectedHost = computed(() => projectHost(props.state.hosts, selectedProject.value));
+const portsHost = computed(() => (selectedProject.value && selectedProject.value.authority.kind !== 'local' ? selectedHost.value : undefined));
+// Ports forwards for a remote project whose host main forwards ports for, as PortsSection reads it.
+const portsOffered = ref(false);
+const available = computed(() => new Set<ToolId>(TOOL_IDS.filter((tool) => tool !== 'ports' || (portsHost.value !== undefined && portsOffered.value))));
+// What the dock shows for this project; derived, never stored.
+const shown = computed(() => shownDock(layout.value.dock, available.value));
+const toolCollapsed = (tool: ToolId): boolean => shown.value.folded || (shown.value.open !== tool && !shown.value.splits.some((split) => split.tool === tool));
+// A folder that is not there, or one whose move is under way or was refused, shows its folder card in the chat list's place.
+const locating = computed(() => (selectedProject.value && folderAbsent(selectedProject.value) ? selectedProject.value : undefined));
+// Focus in a folder card that goes (Remove project, another project, the folder back) moves to the rail, else the current
+// row; pre flush reads it while the card is still there.
+const folderCard = ref<HTMLElement | null>(null);
+watch(() => locating.value?.key, async (now, before) => {
+  if (before === undefined || now === before || !folderCard.value?.contains(document.activeElement)) return;
+  await nextTick();
+  if (!projects.value?.focus()) focusCurrentRow();
+}, { flush: 'pre' });
 
 // The layout main stores is px; its minimums are px at the default font, so they follow the root font and density here.
 const minWidth = computed(() => storedMinimum(MIN_SIDEBAR_WIDTH));
@@ -62,88 +89,39 @@ const minSection = computed(() => storedMinimum(MIN_SECTION_SIZE));
 const gridMin = computed(() => gridMinWidth(gridAreas(props.state.layout.grid), atRootScale(COLUMN_MIN_PX), remPx(GRID_SASH_REM)));
 const maxWidth = computed(() => Math.max(minWidth.value, windowWidth.value - gridMin.value));
 const width = computed(() => Math.min(Math.max(layout.value.sidebarWidth, minWidth.value), maxWidth.value));
-// The filler keeps at least a section's minimum; the other open sections keep their sizes, shrinking in proportion when the
-// sidebar is too short for them.
-const sections = computed(() => layout.value.sections);
-const order = computed(() => layout.value.sectionOrder);
-const filler = computed(() => fillerSection(sections.value));
-const sectionRoom = computed(() => sidebarHeight.value - remPx(SIDEBAR_SECTION_CHROME_REM) - portsHeight.value - minSection.value);
-const fixedSections = computed(() => order.value.filter(isSizedSection).filter((name) => !sections.value[name].collapsed && filler.value !== name));
-const sizes = computed(() => {
-  const stored = Object.fromEntries(SIZED_SECTIONS.map((name) => [name, sections.value[name].size])) as SectionSizes;
-  return fitSections(stored, fixedSections.value, sectionRoom.value, minSection.value);
-});
-const projectsSize = computed(() => sizes.value.projects);
-const filesSize = computed(() => sizes.value.files);
-const searchSize = computed(() => sizes.value.search);
-const reposSize = computed(() => sizes.value.repos);
-const scmSize = computed(() => sizes.value.scm);
-const graphSize = computed(() => sizes.value.graph);
-const emit = defineEmits<{ slide: [running: boolean] }>();
-const bodySize = (name: SizedSection): number | undefined => (filler.value === name ? undefined : sizes.value[name]);
+// The sash's value and bounds are whole px in one rounding, so End's value equals aria-valuemax; the stored width keeps its fraction.
+const sashMin = computed(() => Math.ceil(minWidth.value));
+const sashMax = computed(() => Math.max(sashMin.value, Math.floor(maxWidth.value)));
+const sashNow = computed(() => Math.min(Math.max(Math.round(width.value), sashMin.value), sashMax.value));
 
-// The sections keep their DOM order and show in the user's order through CSS `order` (odd values), so a move never detaches a
-// section, which would reset its lists' scroll and drop focus; `reading-flow` gives Tab and assistive technology the same order.
-const orderOf = (name: SidebarSectionId): number => 2 * order.value.indexOf(name) + 1;
-// VS Code's SplitView (`splitview.ts`): every section top to bottom by its body, the filler's being the height the others leave,
-// and a sash between each two (an even `order`). A sash moves the height between the sections above and below it, looking past
-// collapsed ones, and is disabled when neither side has any to give.
-const splitItems = computed((): SplitItem[] => {
-  const fixedTotal = fixedSections.value.reduce((sum, name) => sum + sizes.value[name], 0);
-  return order.value.map((name) => {
-    if (sections.value[name].collapsed) return { size: 0, min: 0, max: 0 };
-    const size = isSizedSection(name) && name !== filler.value ? sizes.value[name] : Math.max(minSection.value, sectionRoom.value + minSection.value - fixedTotal);
-    return { size, min: minSection.value, max: Number.POSITIVE_INFINITY };
-  });
-});
-const sashes = computed(() => order.value.slice(0, -1).map((above, index) => {
-  // px from the top of the first section's body to the sash, as the WAI-ARIA window splitter's value
-  const position = Math.round(splitItems.value.slice(0, index + 1).reduce((sum, item) => sum + item.size, 0));
-  const range = sashRange(splitItems.value, index);
-  const below = order.value[index + 1]!;
-  return { index, above, below, position, min: position + range.min, max: position + range.max, disabled: range.min >= 0 && range.max <= 0, order: 2 * index + 2 };
+// The chat list over the dock; the dock's size is its pane bodies, one minimum each.
+const closed = computed((): Record<SidebarPart, boolean> => ({ chats: false, dock: shown.value.folded }));
+const minimums = computed((): Record<SidebarPart, number> => ({ chats: minSection.value, dock: paneBounds().min * (1 + shown.value.splits.length) }));
+const paneHeaders = computed(() => (shown.value.folded ? 0 : 1 + shown.value.splits.length));
+const column = computed(() => sidebarColumn({
+  height: splitHeight.value,
+  chrome: remPx(SIDEBAR_CHROME_REM + paneHeaders.value * SECTION_HEADER_REM),
+  closed: closed.value,
+  stored: { dock: layout.value.dock.height },
+  min: minimums.value,
 }));
-// The sections and sash position when a sash drag started: the drag moves from them, so dragging back restores what it took.
-let dragBase: { index: number; items: SplitItem[]; position: number } | undefined;
+const sizes = computed(() => column.value.sizes);
+const dockBody = computed(() => column.value.items[1]!.size);
+const emit = defineEmits<{ slide: [running: boolean] }>();
 
-// "{section} moved to position {position} of {count}", announced politely after a move the user made here.
-const announcement = ref('');
-
-function setOrder(next: SectionOrder, message: string): void {
-  if (sameOrder(next, order.value)) return;
-  layout.value = { ...layout.value, sectionOrder: next };
-  report();
-  announcement.value = message;
-}
-
-function moveSection(name: SidebarSectionId, next: SectionOrder): void {
-  setOrder(next, t('sidebar.moved', { section: t(SECTION_TITLES[name]), position: next.indexOf(name) + 1, count: next.length }));
-}
-
-async function openSectionMenu(name: SidebarSectionId, anchor: { x: number; y: number; width: number; height: number }): Promise<void> {
-  const at = order.value.indexOf(name);
-  const items: OverlayMenuItem[] = [
-    { kind: 'item', id: 'up', label: t('sidebar.moveUp'), disabled: at === 0 },
-    { kind: 'item', id: 'down', label: t('sidebar.moveDown'), disabled: at === order.value.length - 1 },
-    { kind: 'separator' },
-    { kind: 'item', id: 'reset', label: t('sidebar.resetOrder'), disabled: sameOrder(order.value, SIDEBAR_SECTIONS) },
-  ];
-  const answer = await props.api.requestOverlay({ kind: 'menu', label: t('sidebar.sectionMenu', { section: t(SECTION_TITLES[name]) }), anchor, items });
-  if (answer.kind !== 'menu') return;
-  if (answer.itemId === 'up') moveSection(name, shiftSection(order.value, name, -1));
-  else if (answer.itemId === 'down') moveSection(name, shiftSection(order.value, name, 1));
-  else if (answer.itemId === 'reset') setOrder(SIDEBAR_SECTIONS, t('sidebar.orderReset'));
-}
-
-provide(SECTION_ORDER, {
-  dragged: ref<SidebarSectionId | null>(null),
-  orderOf,
-  drop: (moved, target, edge) => moveSection(moved, dropSection(order.value, moved, target, edge)),
-  openMenu: openSectionMenu,
+// VS Code's SplitView (`splitview.ts`): the sash between the chat list and the dock moves the height between them, and is
+// disabled when neither side has any to give.
+const splitItems = computed(() => column.value.items);
+// The dock's sash, whose value is the dock's pane bodies.
+const dockSash = computed(() => {
+  const size = Math.round(dockBody.value);
+  const range = sashRange(splitItems.value, 0);
+  return { min: size - range.max, max: size - range.min, disabled: range.min >= 0 && range.max <= 0 };
 });
+// The parts when a sash drag started: the drag moves from them, so dragging back restores what it took.
+let dragBase: readonly SplitItem[] | undefined;
 
-const selectedProject = computed(() => props.state.projects.find((project) => project.key === props.state.selected.projectKey));
-const filesWslNotice = computed(() => {
+const wslNotice = computed(() => {
   const project = selectedProject.value;
   const distro = project && wslNoticeDistro(project);
   return project && distro !== undefined ? { projectKey: project.key, projectName: project.name, distro } : undefined;
@@ -153,9 +131,6 @@ const shownFolder = computed(() => (selectedProject.value ? props.state.shownFol
 const viewKey = computed(() => shownFolder.value?.rootKey ?? selectedProject.value?.key);
 // a worktree's folder of a project that is not there may still be there
 const filesPresence = computed(() => (viewKey.value === selectedProject.value?.key ? selectedProject.value?.presence : undefined));
-// The selected project's host as its banner shows it: away once a drop outlasted the grace, or while it is not connected at all.
-const selectedHost = computed(() => props.state.hosts.find((host) => host.authorityKey === selectedProject.value?.authority.key));
-const portsHost = computed(() => (selectedProject.value && selectedProject.value.authority.kind !== 'local' ? selectedHost.value : undefined));
 const hostView = useHostConnection(() => (selectedHost.value ? { hostId: selectedHost.value.hostId, connected: selectedHost.value.connection === 'connected', reconnect: selectedHost.value.reconnect } : undefined));
 const filesAway = computed(() => {
   const project = selectedProject.value;
@@ -163,68 +138,48 @@ const filesAway = computed(() => {
   return selectedHost.value?.reconnect ? hostView.shown.value !== undefined : project.connection !== 'connected';
 });
 
-// A collapsed section keeps the size it had, so it reopens at that size even after the sidebar got shorter.
+// A folded dock keeps the size it had, so it unfolds at that size even after the sidebar got shorter.
 function report(): void {
-  const { sections } = layout.value;
-  const settled = (name: SizedSection, size: number) => ({ ...sections[name], size: sections[name].collapsed ? sections[name].size : size });
-  layout.value = {
-    ...layout.value,
-    sidebarWidth: width.value,
-    sections: {
-      ...sections,
-      projects: settled('projects', projectsSize.value),
-      files: settled('files', filesSize.value),
-      search: settled('search', searchSize.value),
-      repos: settled('repos', reposSize.value),
-      scm: settled('scm', scmSize.value),
-      graph: settled('graph', graphSize.value),
-    },
-  };
+  layout.value = { ...layout.value, sidebarWidth: width.value, dock: setDockHeight(layout.value.dock, sizes.value.dock) };
   props.api.reportSidebarLayout(layout.value);
 }
 
-function toggleSection(name: SizedSection | 'chats'): void {
-  const section = layout.value.sections[name];
+function setDockSize(size: number): void {
+  layout.value = { ...layout.value, dock: setDockHeight(layout.value.dock, Math.round(size)) };
+}
+
+// The dock as its tabs, menus, panes and sashes change it; an unfold makes room for it, keeping its stored height.
+function changeDock(dock: ShellDockLayout, done: boolean): void {
   const before = sizes.value;
-  layout.value = { ...layout.value, sections: { ...layout.value.sections, [name]: { ...section, collapsed: !section.collapsed } } };
-  if (name !== 'chats' && section.collapsed) yieldSections(before, name, layout.value.sections[name].size);
-  report();
+  const wasFolded = shown.value.folded;
+  layout.value = { ...layout.value, dock };
+  if (wasFolded && !dock.folded && splitHeight.value > 0 && column.value.fixed.includes('dock')) {
+    setDockSize(yieldTo<SizedPart>(before, column.value.fixed, column.value.room, minimums.value, 'dock', dock.height).dock);
+  }
+  if (done) report();
 }
 
-// The user expanded `name`: it keeps `size`, and the sizes the others give way to are stored.
-function yieldSections(base: SectionSizes, name: SizedSection, size: number): void {
-  if (sidebarHeight.value <= 0 || !fixedSections.value.includes(name)) return;
-  const next = yieldTo(base, fixedSections.value, sectionRoom.value, minSection.value, name, size);
-  const current = layout.value.sections;
-  layout.value = {
-    ...layout.value,
-    sections: { ...current, ...Object.fromEntries(SIZED_SECTIONS.map((each) => [each, { ...current[each], size: next[each] }])) },
-  };
+// A tool's expand (Find in Folder, Reveal in Files, a Source control focus, Search): its tab opens unless it shows already.
+function reveal(tool: ToolId): void {
+  const dock = revealTool(layout.value.dock, tool, available.value);
+  if (dock !== layout.value.dock) changeDock(dock, true);
 }
 
-// The sash below the `index`th section moved to `position`: the open sections other than the filler keep their new sizes, and
-// the filler takes what they leave.
-function moveRowSash(index: number, position: number): void {
-  const base = dragBase?.index === index ? dragBase : { index, items: splitItems.value, position: sashes.value[index]!.position };
-  const next = moveSash(base.items, index, position - base.position);
-  const current = layout.value.sections;
-  const moved = order.value.flatMap((name, at) => (isSizedSection(name) && name !== filler.value && !current[name].collapsed ? [[name, { ...current[name], size: Math.round(next[at]!) }]] : []));
-  layout.value = { ...layout.value, sections: { ...current, ...Object.fromEntries(moved) } };
-}
-
-function startRowDrag(index: number): void {
-  rowDragging.value = true;
-  dragBase = { index, items: splitItems.value, position: sashes.value[index]!.position };
+function startRowDrag(): void {
+  dragBase = splitItems.value;
 }
 
 function endRowDrag(): void {
-  rowDragging.value = false;
   dragBase = undefined;
   report();
 }
 
-function expand(name: SizedSection): void {
-  if (layout.value.sections[name].collapsed) toggleSection(name);
+// The dock sash's value is the dock's size, which grows as it moves up; it moves from where its drag started, so dragging
+// back restores what it took.
+function resizeDock(size: number): void {
+  const items = dragBase ?? splitItems.value;
+  const next = moveSash(items, 0, Math.round(items[1]!.size) - size);
+  if (column.value.fixed.includes('dock')) setDockSize(next[1]!);
 }
 
 // The project's Search query and toggles; the most recently saved projects stay within MAX_SEARCH_VIEW_STATES.
@@ -250,6 +205,26 @@ function saveGraphChoice(root: string, choice: GraphRefChoice): void {
   layout.value = { ...layout.value, graph: boundGraphChoices({ ...others, [root]: choice }) };
   report();
 }
+
+// The chat list's grouping, one choice for every project; main takes the report only within boundChatView's bounds.
+function saveChatView(view: ShellChatView): void {
+  layout.value = { ...layout.value, chatView: boundChatView(view) };
+  report();
+}
+
+// A project's folded chat groups, that project now the newest.
+function saveFoldedGroups(projectKey: string, folded: readonly string[]): void {
+  const { [projectKey]: _previous, ...others } = layout.value.chatView.folded;
+  saveChatView({ grouping: layout.value.chatView.grouping, folded: { ...others, [projectKey]: folded } });
+}
+
+// App.vue's, which the starred tabs share
+const chatListStore = inject(CHAT_LIST_STORE);
+if (!chatListStore) throw new Error('No page provides CHAT_LIST_STORE');
+const selectedChatList = computed(() => (props.state.chatList?.projectKey === props.state.selected.projectKey ? props.state.chatList : undefined));
+// one empty list each, so a render does not hand the chat list a new order to settle a drag on
+const NO_STARS: readonly ShellStarredChat[] = [];
+const NO_KEYS: readonly string[] = [];
 
 // Source control's View & Sort, one choice for every project as in VS Code.
 function saveScmView(patch: Partial<ScmViewOptions>): void {
@@ -298,15 +273,20 @@ function onFocusOut(event: FocusEvent): void {
   props.api.reportFocusedPart(null);
 }
 
+// F6 lands on the current row: the selected chat, or the selected project's avatar when the chat list cannot take focus.
+function focusCurrentRow(): void {
+  if (chats.value?.focus()) return;
+  if (projects.value?.focus()) return;
+  root.value?.querySelector<HTMLElement>('button')?.focus();
+}
+
 defineExpose({
-  // F6 lands on the current row: the selected chat, or the selected project when the chats list cannot take focus.
-  focusCurrentRow: (): void => {
-    if (chats.value?.focus()) return;
-    if (projects.value?.focus()) return;
-    root.value?.querySelector<HTMLElement>('button')?.focus();
+  focusCurrentRow,
+  // a stable place for focus whose control went: the Chats list's current row, else the list itself, else the current row
+  focusChats: (): void => {
+    if (chats.value) chats.value.focusRowOrList();
+    else focusCurrentRow();
   },
-  // false: the Projects list is collapsed or empty
-  focusProjects: (): boolean => projects.value?.focus() ?? false,
   // Reveal in Files: the editor tab's file, selected and scrolled into view in the tree.
   revealFile: (file: FileRef): Promise<void> | undefined => files.value?.reveal(file),
 });
@@ -316,15 +296,15 @@ defineExpose({
   <SidebarFrame
     ref="frame"
     data-testid="sidebar"
+    data-shell-region="sidebar"
     :width="width"
     :visible="state.layout.sidebarVisible"
     :resizing="dragging !== null"
-    :sections-animated="!rowDragging"
     @slide="emit('slide', $event)"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
   >
-    <ProjectsSection
+    <ProjectRail
       ref="projects"
       :api="api"
       :projects="state.projects"
@@ -333,125 +313,157 @@ defineExpose({
       :view="state.projectsView"
       :groups="state.projectGroups"
       :platform="state.platform"
-      :collapsed="layout.sections.projects.collapsed"
-      :body-size="bodySize('projects')"
-      @toggle="toggleSection('projects')"
+      :relocation-notice="state.relocationNotice"
+      :wsl-reopens="wslReopens"
+      @notices="railNotices = $event"
     />
-    <!-- Its value is its position, so it grows the sections above it as it moves down. -->
-    <Sash
-      v-for="sash in sashes"
-      :key="sash.index"
-      orientation="horizontal"
-      pane="before"
-      data-testid="section-sash"
-      :data-between="`${sash.above} ${sash.below}`"
-      class="relative z-3 shrink-0"
-      :style="{ height: `${ROW_SASH_REM}rem`, marginBlock: `-${ROW_SASH_OVERLAP_REM}rem`, order: sash.order }"
-      :label="t('sidebar.resizeBetween', { above: t(SECTION_TITLES[sash.above]), below: t(SECTION_TITLES[sash.below]) })"
-      :value="sash.position"
-      :min="sash.min"
-      :max="sash.max"
-      :disabled="sash.disabled"
-      @start="startRowDrag(sash.index)"
-      @resize="moveRowSash(sash.index, $event)"
-      @commit="endRowDrag()"
-    />
-    <ChatsSection
-      ref="chats"
-      :api="api"
-      :project-key="state.selected.projectKey"
-      :state-revision="state.revision"
-      :project-name="selectedProject?.name ?? t('projects.home')"
-      :selected-chat-id="state.selected.chatId"
-      :new-chat-shortcut="state.shortcuts.newChat"
-      :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
-      :collapsed="layout.sections.chats.collapsed"
-      @toggle="toggleSection('chats')"
-    />
-    <!-- Files lists an open project; the home folder a chat may run in is no project, so it shows the open-a-project hint. -->
-    <FilesSection
-      ref="files"
-      :api="api"
-      :project-key="viewKey"
-      :shown="shownFolder"
-      :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
-      :project-name="selectedProject?.name ?? t('projects.home')"
-      :platform="state.platform"
-      :project-platform="selectedProject?.platform ?? state.platform"
-      :trash="selectedProject?.trash ?? true"
-      :collapsed="layout.sections.files.collapsed"
-      :body-size="bodySize('files')"
-      :away="filesAway"
-      :remote="selectedProject !== undefined && selectedProject.authority.kind !== 'local'"
-      :offline="selectedProject?.connection !== 'connected'"
-      :transfers-unsupported-on="selectedProject?.transfersUnsupported ? selectedProject.authority.name : undefined"
-      :wsl-notice="filesWslNotice"
-      :presence="filesPresence"
-      @toggle="toggleSection('files')"
-      @expand="expand('files')"
-    />
-    <!-- In SIDEBAR_SECTIONS' order, so the default layout's DOM order is its visual order. -->
-    <ScmSection
-      :api="api"
-      :project-key="viewKey"
-      :shown="shownFolder"
-      :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
-      :project-name="selectedProject?.name ?? t('projects.home')"
-      :platform="state.platform"
-      :view-mode="layout.scm.viewMode"
-      :sort-key="layout.scm.sortKey"
-      :collapsed="layout.sections.scm.collapsed"
-      :sidebar-shown="state.layout.sidebarVisible"
-      :body-size="bodySize('scm')"
-      @toggle="toggleSection('scm')"
-      @expand="expand('scm')"
-      @view-options="saveScmView"
-    />
-    <GraphSection
-      :api="api"
-      :project-key="viewKey"
-      :choices="layout.graph"
-      :collapsed="layout.sections.graph.collapsed"
-      :body-size="bodySize('graph')"
-      @toggle="toggleSection('graph')"
-      @choice="saveGraphChoice"
-    />
-    <RepositoriesSection
-      :api="api"
-      :project-key="viewKey"
-      :platform="state.platform"
-      :expanded="selectedProject ? layout.repositories[selectedProject.key] : undefined"
-      :collapsed="layout.sections.repos.collapsed"
-      :body-size="bodySize('repos')"
-      @toggle="toggleSection('repos')"
-      @expanded="selectedProject && saveRepositoryRows(selectedProject.key, $event)"
-    />
-    <SearchSection
-      :api="api"
-      :project-key="viewKey"
-      :project-name="selectedProject?.name ?? t('projects.home')"
-      :platform="state.platform"
-      :saved="selectedProject ? layout.search[selectedProject.key] : undefined"
-      :settings="state.search"
-      :shortcuts="state.shortcuts"
-      :collapsed="layout.sections.search.collapsed"
-      :body-size="bodySize('search')"
-      @toggle="toggleSection('search')"
-      @expand="expand('search')"
-      @view-state="selectedProject && saveSearchView(selectedProject.key, $event)"
-      @reveal-in-files="files?.reveal($event)"
-    />
-    <!-- A remote project's forwarded ports; docked last, outside the user's order. -->
-    <PortsSection
-      v-if="selectedProject && portsHost"
-      ref="ports"
-      :api="api"
-      :project-key="selectedProject.key"
-      :host-id="portsHost.hostId"
-      :host-name="portsHost.name"
-      :collapsed="portsCollapsed"
-      @toggle="portsCollapsed = !portsCollapsed"
-    />
+    <!-- The work column: everything about the selected project. Logical properties, so it mirrors in a right-to-left page. -->
+    <div
+      data-testid="work-column"
+      class="flex min-w-0 flex-1 flex-col"
+    >
+      <ProjectHeader
+        :api="api"
+        :project="selectedProject"
+        :host="selectedHost"
+        :project-key="state.selected.projectKey"
+        :new-chat-shortcut="state.shortcuts.newChat"
+      />
+      <!-- While the sidebar is hidden, the chat's own banner names the host instead. -->
+      <SidebarNotices
+        :api="api"
+        :host="state.layout.sidebarVisible ? selectedHost : undefined"
+        :rail="railNotices"
+        :wsl="wslNotice"
+        :wsl-reopens="wslReopens"
+        @yield-focus="focusCurrentRow"
+      />
+      <div
+        ref="split"
+        data-testid="sidebar-split"
+        class="flex min-h-0 flex-1 flex-col"
+      >
+        <div
+          v-if="locating"
+          ref="folderCard"
+          data-testid="folder-card-scroll"
+          class="overflow-y-auto px-2 pb-2"
+          :style="{ flex: '1 1 0px', minHeight: `${minSection}px` }"
+        >
+          <FolderCard
+            :key="locating.key"
+            :api="api"
+            :project="locating"
+          />
+        </div>
+        <ChatsSection
+          v-else
+          ref="chats"
+          :api="api"
+          :store="chatListStore"
+          :project-key="state.selected.projectKey"
+          :state-revision="state.revision"
+          :project-name="selectedProject?.name ?? t('projects.home')"
+          :selected-chat-id="state.selected.chatId"
+          :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
+          :tag-colors="state.tagColors"
+          :tag-colors-full="state.tagColorsFull"
+          :grouping="layout.chatView.grouping"
+          :folded="state.selected.projectKey !== undefined ? layout.chatView.folded[state.selected.projectKey] ?? NO_KEYS : NO_KEYS"
+          :worktree-order="selectedChatList?.worktreeOrder ?? NO_KEYS"
+          :starred="selectedChatList?.starred ?? NO_STARS"
+          :style="{ flex: '1 1 0px', minHeight: `${minSection}px` }"
+          @grouping="saveChatView({ ...layout.chatView, grouping: $event })"
+          @folded="saveFoldedGroups"
+        />
+        <ToolsDock
+          :api="api"
+          :dock="layout.dock"
+          :available="available"
+          :body-size="dockBody"
+          :sash="dockSash"
+          @change="changeDock"
+          @sash-start="startRowDrag()"
+          @sash-resize="resizeDock"
+          @sash-commit="endRowDrag()"
+        >
+          <!-- Files lists an open project; the home folder a chat may run in is no project, so it shows the open-a-project hint. -->
+          <FilesSection
+            ref="files"
+            :api="api"
+            :project-key="viewKey"
+            :shown="shownFolder"
+            :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
+            :project-name="selectedProject?.name ?? t('projects.home')"
+            :platform="state.platform"
+            :project-platform="selectedProject?.platform ?? state.platform"
+            :trash="selectedProject?.trash ?? true"
+            :collapsed="toolCollapsed('files')"
+            :away="filesAway"
+            :remote="selectedProject !== undefined && selectedProject.authority.kind !== 'local'"
+            :offline="selectedProject?.connection !== 'connected'"
+            :transfers-unsupported-on="selectedProject?.transfersUnsupported ? selectedProject.authority.name : undefined"
+            :presence="filesPresence"
+            @expand="reveal('files')"
+          />
+          <ScmSection
+            :api="api"
+            :project-key="viewKey"
+            :shown="shownFolder"
+            :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
+            :project-name="selectedProject?.name ?? t('projects.home')"
+            :platform="state.platform"
+            :view-mode="layout.scm.viewMode"
+            :sort-key="layout.scm.sortKey"
+            :collapsed="toolCollapsed('scm')"
+            :sidebar-shown="state.layout.sidebarVisible"
+            @expand="reveal('scm')"
+            @view-options="saveScmView"
+          />
+          <GraphSection
+            :api="api"
+            :project-key="viewKey"
+            :platform="state.platform"
+            :choices="layout.graph"
+            :collapsed="toolCollapsed('graph')"
+            :sidebar-shown="state.layout.sidebarVisible"
+            @choice="saveGraphChoice"
+          />
+          <RepositoriesSection
+            :api="api"
+            :project-key="viewKey"
+            :platform="state.platform"
+            :expanded="selectedProject ? layout.repositories[selectedProject.key] : undefined"
+            :collapsed="toolCollapsed('repos')"
+            @expanded="selectedProject && saveRepositoryRows(selectedProject.key, $event)"
+          />
+          <SearchSection
+            :api="api"
+            :project-key="viewKey"
+            :project-name="selectedProject?.name ?? t('projects.home')"
+            :platform="state.platform"
+            :saved="selectedProject ? layout.search[selectedProject.key] : undefined"
+            :settings="state.search"
+            :shortcuts="state.shortcuts"
+            :collapsed="toolCollapsed('search')"
+            @expand="reveal('search')"
+            @view-state="selectedProject && saveSearchView(selectedProject.key, $event)"
+            @reveal-in-files="files?.reveal($event)"
+          />
+          <!-- A remote project's forwarded ports. -->
+          <PortsSection
+            v-if="selectedProject && portsHost"
+            :api="api"
+            :project-key="selectedProject.key"
+            :host-id="portsHost.hostId"
+            :host-name="portsHost.name"
+            :collapsed="toolCollapsed('ports')"
+            @offered="portsOffered = $event"
+            @vue:unmounted="portsOffered = false"
+          />
+        </ToolsDock>
+      </div>
+    </div>
     <!-- A sash: no shadcn part covers a resize handle. -->
     <div
       role="separator"
@@ -459,10 +471,10 @@ defineExpose({
       aria-orientation="vertical"
       data-testid="sidebar-sash"
       :aria-label="t('sidebar.resize')"
-      :aria-valuenow="width"
-      :aria-valuemin="minWidth"
-      :aria-valuemax="maxWidth"
-      :aria-valuetext="t('sidebar.sizeValue', { size: width })"
+      :aria-valuenow="sashNow"
+      :aria-valuemin="sashMin"
+      :aria-valuemax="sashMax"
+      :aria-valuetext="t('sidebar.sizeValue', { size: sashNow })"
       class="absolute inset-y-0 right-0 z-5 w-1.25 cursor-col-resize touch-none hover:bg-(--d-accent-soft) focus-visible:bg-(--d-accent-soft)"
       @pointerdown="onSashDown"
       @pointermove="onSashMove"
@@ -470,13 +482,5 @@ defineExpose({
       @pointercancel="onSashUp"
       @keydown="onSashKeydown"
     />
-    <p
-      data-testid="sidebar-announcement"
-      class="sr-only"
-      role="status"
-      aria-live="polite"
-    >
-      {{ announcement }}
-    </p>
   </SidebarFrame>
 </template>

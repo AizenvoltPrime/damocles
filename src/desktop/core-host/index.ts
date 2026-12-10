@@ -112,6 +112,7 @@ async function start(port: ParentChannel): Promise<void> {
     ...(forge ? { forge } : {}),
     ...(themes ? { themeTools: themes.agent } : {}),
     forgeRepositories: createChatRepositories(scm, (line) => log(line)),
+    onChatList: (projectKey) => worktrees.refreshProject(projectKey),
     chatFolders: coreLocal.chatFolders,
     setPlatform: (next) => coreLocal.setPlatform(next),
     // core's dispose interrupts no worktree git work (git apply must finish), so the shutdown waits for its temp folders

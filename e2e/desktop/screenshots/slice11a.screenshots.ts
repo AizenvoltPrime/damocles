@@ -4,7 +4,8 @@ import { expect, test } from '../support/fixtures';
 import { git, initRepo, type GitHome } from '../support/git';
 import { quickPick } from '../support/editor';
 import { menuItem, overlayMenu } from '../support/overlay';
-import { pickItem, setSection, write } from '../support/scm';
+import { pickItem, write } from '../support/scm';
+import { growDock, openTool } from '../support/dock';
 import { dismiss, openProjectChat, rest, setFont, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { cssString } from '../support/shell-ui';
 import { setContentSize } from '../support/settings';
@@ -75,10 +76,8 @@ test('slice 11a captures', async ({ foreground: _foreground, home, launch }) => 
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
   await selectProject(app, shell, home.project);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'sidebar-chats', false);
-  await setSection(shell, 'sidebar-projects', false);
-  await setSection(shell, 'scm-section', true);
+  await growDock(shell);
+  await openTool(shell, 'scm');
   await expect(shell.getByTestId('scm-branch')).toBeVisible({ timeout: 30_000 });
   const sidebar = shell.getByTestId('sidebar');
 
@@ -88,11 +87,11 @@ test('slice 11a captures', async ({ foreground: _foreground, home, launch }) => 
     const t = (name: string): string => `${name}-${theme}-${font}${suffix}`;
     await selectProject(app, shell, home.project);
 
-    // Collapsed between Source control and Search, then expanded with its groups closed.
-    await setSection(shell, 'repositories-section', false);
+    // A tab beside Changes, then open with its groups closed.
+    await openTool(shell, 'scm');
     await rest(shell);
     await shot(shell, testInfo, t('collapsed'), sidebar);
-    await setSection(shell, 'repositories-section', true);
+    await openTool(shell, 'repos');
     for (const group of ['branches', 'stashes', 'tags', 'worktrees']) await setExpanded(row(shell, 'group', group), false);
     await rest(shell);
     await shot(shell, testInfo, t('single-groups'), sidebar);

@@ -8,8 +8,8 @@ describe('chatActions', () => {
     expect(chatActions(`${NEW_CHAT_ID_PREFIX}panel-1`, true)).toEqual([]);
   });
 
-  it('offers a saved chat rename, tag and delete, and a chat with no session file only delete', () => {
-    expect(chatActions('11111111-2222-4333-8444-555555555555', false)).toEqual(['rename', 'tag', 'delete']);
+  it('offers a saved chat star, rename, tag and delete, and a chat with no session file (no first message) only delete', () => {
+    expect(chatActions('11111111-2222-4333-8444-555555555555', false)).toEqual(['star', 'rename', 'tag', 'delete']);
     expect(chatActions(`${NEW_CHAT_ID_PREFIX}panel-1`, false)).toEqual(['delete']);
   });
 });

@@ -138,7 +138,7 @@ test('Source Control push uses the bound account; the user\'s helper is never as
   await signIn(run, ['alexios-s']);
   const dir = await stubProject(run, home, 'damocles');
   const shell = await openScmProject(run.app, dir);
-  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
 
   await scmPush(run, home, dir);
   const push = pushes(run).at(-1)!;
@@ -171,7 +171,7 @@ test('Git LFS objects push with the bound account, through the batch API git\'s 
   await git(home, dir, 'add', '-A');
   await git(home, dir, 'commit', '--quiet', '-m', 'Add an LFS object');
   const shell = await openScmProject(run.app, dir);
-  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
 
   await scmPush(run, home, dir);
   const objects = [...(run.stub.gitlab.lfsObjects.get(REPO)?.values() ?? [])];
@@ -189,7 +189,7 @@ test('an integrated terminal\'s git uses the account through one GIT_CONFIG_PARA
   const dir = await stubProject(run, home, 'damocles');
   const shell = await openScmProject(run.app, dir);
   const chip = scmSection(shell).getByTestId('forge-account-chip');
-  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
   await openTerminal(run.app);
 
   // git config shows the reset list: Damocles' helper alone, for the stub's URL and for gitlab.com's own git host
@@ -223,7 +223,7 @@ test('an integrated terminal\'s git uses the account through one GIT_CONFIG_PARA
   await clickAccountChip(chip);
   await overlay.getByRole('menu', { name: /^Accounts for / }).getByRole('menuitemradio', { name: /^Use Git's own credentials/ }).click();
   await expect(overlayMenu(overlay)).toHaveCount(0);
-  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials, ${REPO}`, CHECKED);
   await commit(home, dir, 'delegated.txt');
   await terminalOutput(shell, dir, 'git push', 'push2.txt');
   await expect.poll(() => remoteHead(run, home), CHECKED).toBe(await git(home, dir, 'rev-parse', 'HEAD'));
@@ -238,7 +238,7 @@ test('autofetch with an account it cannot resolve asks the user\'s own helper wi
   await signIn(run, ['alexios-s', 'work-alexios']);
   const dir = await stubProject(run, home, 'damocles');
   const shell = await openScmProject(run.app, dir);
-  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(scmSection(shell).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   await autofetchNow(run.app);
   await expect.poll(() => stubCalls(run).filter((call) => call.op === 'get').length, CHECKED).toBeGreaterThan(0);
   await expect.poll(async () => /> git fetch/.test(await gitLog(run.app)), CHECKED).toBe(true);
@@ -282,7 +282,7 @@ test('erase: a token the server revoked is refreshed; when the refresh is refuse
   const dir = await stubProject(run, home, 'damocles');
   const shell = await openScmProject(run.app, dir);
   const chip = scmSection(shell).getByTestId('forge-account-chip');
-  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
   await scmPush(run, home, dir);
   const first = pushes(run).at(-1)!.credential!;
 
@@ -304,6 +304,6 @@ test('erase: a token the server revoked is refreshed; when the refresh is refuse
   run.stub.gitlab.revokeTokens('alexios-s', { refresh: true });
   await commit(home, dir, 'after-refresh-refused.txt');
   await clickMenu(run.app, 'damocles.git.push');
-  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, sign in again`, { timeout: 60_000 });
+  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, sign in again, ${REPO}`, { timeout: 60_000 });
   expect(stubCalls(run)).toEqual([]);
 });

@@ -58,7 +58,7 @@ onMounted(() => {
               :id="headingId"
               ref="heading"
               tabindex="-1"
-              class="text-15 font-semibold tracking-[-.01em] wrap-anywhere outline-none"
+              class="text-15 font-semibold tracking-[-.01em] wrap-anywhere focus-visible:outline-hidden"
             >
               <slot name="title">
                 {{ title }}

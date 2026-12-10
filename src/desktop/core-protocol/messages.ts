@@ -24,6 +24,8 @@ import type { CiChangedEvent, CiCommitStatus, CiLog, CiRepo, CiStatus } from '..
 import type { CloneSearchOutcome, CloneTarget } from '../../core/forge/clone-picker';
 import type { CreateRepositoryOutcome, ForkOutcome, MergeRequestPage, PublishAccountsView, PushAccessOutcome, PushedRepo } from '../../core/forge/publish';
 import type { PushProtection } from '../../core/forge/branch-protection';
+import type { BranchChangeResult } from '../../core/forge/branch-change';
+import type { WorktreeMergeFacts } from '../../core/worktrees/merged';
 import { MAX_OWNER_VALUE_CHARS, MAX_REPOSITORY_NAME_CHARS, MAX_TEMPLATE_CHARS, PUBLISH_VISIBILITIES, type PublishOwnersAnswerOf, type PublishVisibility } from '../../shared/forge/publish';
 import { CLONE_EMPTY_REASONS, CLONE_PILLS, CLONE_PROTOCOLS, CLONE_SEARCH_ERRORS, CLONE_VISIBILITIES, MAX_CLONE_PASTE_CHARS, MAX_CLONE_QUERY_CHARS, type CloneAccount, type CloneAccountsView, type ClonePasteAnswer, type CloneRow, type CloneSource } from '../../shared/forge/clone';
 import type { ForgeLinkTarget } from '../../shared/forge/links';
@@ -88,7 +90,7 @@ import {
 import { MAX_MARKUP_JSON_CHARS } from '../../shared/design-markup';
 import { SETTINGS_ACCOUNT_IDS, SETTINGS_SECTION_IDS, type SettingsAccountId, type SettingsSectionId } from '../../shared/settings-sections';
 import { EDITOR_HARD_MAX_DOCUMENT_BYTES, WORKTREE_PHASES, type ChatPlace, type ChatReviewScope, type SettingsFileScope, type WorktreeFinishAction } from '../../shared/types/messages';
-import { MAX_CALL_ARGS, REPOSITORY_CALLS, SCM_CALLS, WORKTREE_CALLS, type RepositoryCall, type ScmCall, type WorktreeCall } from './scm-calls';
+import { MAX_CALL_ARGS, REPOSITORY_CALLS, SCM_CALLS, WORKTREE_CALLS, type RepositoryCall, type ScmCall, type WorktreeCall, type WorktreeRepository } from './scm-calls';
 import { arr, bool, bytes, data, dict, either, finite, int, INVALID, localized, maybe, nonEmpty, none, num, obj, oneOf, opt, str, type Parser } from './schema';
 import type { LocalizedText } from '../../shared/localized-text';
 import { CHARACTER_SELECTIONS, CSS_REGIONS, LOOK_SEEDS, MAX_TOKEN_VALUE_CHARS, PANELS, type Arrangement, type AssetMeta, type LookColors } from '../../shared/themes/schema';
@@ -160,6 +162,8 @@ export interface PanelCreate {
   readonly column?: number;
   // a browser page's chat, by its view id
   readonly owner?: string;
+  // a browser page a restore reopened: the saved id chats.reopenPages named for it
+  readonly restoreId?: string;
   // a design chat's parent chat, by its view id
   readonly parent?: string;
 }
@@ -523,7 +527,10 @@ export interface MainRequests {
   'chats.sessionFileExists': Call<{ readonly viewId: string; readonly sessionId: string }, boolean>;
   'chats.setWorktreeOptIn': Call<{ readonly panelId: string; readonly startRef: string; readonly bringChanges: boolean }, void>;
   'chats.restoreDraft': Call<{ readonly panelId: string; readonly content: readonly unknown[] }, void>;
-  'chats.restorePages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number }, void>;
+  // ids: each page's saved id, index-aligned with urls, which the page reopened for it carries (PanelCreate.restoreId)
+  'chats.restorePages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number; readonly ids?: readonly string[] }, void>;
+  // chats.restorePages answering deferred: the indexes of the pages it could not try because the browser was off or did not start
+  'chats.reopenPages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number; readonly ids?: readonly string[] }, { readonly deferred: readonly number[] }>;
   'chats.mention': Call<{ readonly panelId: string; readonly target: MentionTargetData }, void>;
   // false: core refused it and told the user
   'chats.addAttachment': Call<{ readonly panelId: string; readonly attachment: unknown; readonly prompt?: string }, boolean>;
@@ -555,7 +562,8 @@ export interface MainRequests {
   'catalog.rename': Call<{ readonly sessionId: string; readonly name: string }, CatalogResult>;
   'catalog.tag': Call<{ readonly sessionId: string; readonly tag: string | null }, CatalogResult>;
   // deleteArtifacts (feature artifacts.gallery): the chat's artifacts folder goes too, after the session file
-  'catalog.delete': Call<{ readonly sessionId: string; readonly deleteArtifacts?: true }, CatalogResult>;
+  // quiet: core announces no refused lease, as a worktree's Delete names every chat that stayed itself; an older core ignores it
+  'catalog.delete': Call<{ readonly sessionId: string; readonly deleteArtifacts?: true; readonly quiet?: true }, CatalogResult>;
   // a session file of this core's own store, which only this core writes (session-file-write.ts); path is native to its
   // machine; expectedSha256: the bytes the editor last read, null for a file it found missing; notOwned reaches only a client
   // whose attach lists files.sessionFileRefusal, any other reads outside (core-routes.ts)
@@ -564,8 +572,9 @@ export interface MainRequests {
   // url: an address of a forwarded port, which main checked; absent opens a blank page
   'browser.newPage': Call<{ readonly chatViewId: string; readonly url?: string }, void>;
   // local chats' browser profile only: Chrome sends the certificate filter names to origin (https://host:port) without asking,
-  // for the rest of this app session
-  'browser.useClientCertificate': Call<{ readonly origin: string; readonly filter: ClientCertificateFilter }, void>;
+  // for the rest of this app session. pageIds: main's id of each page view, which the page the restart reopens for it carries
+  // (PanelCreate.restoreId)
+  'browser.useClientCertificate': Call<{ readonly origin: string; readonly filter: ClientCertificateFilter; readonly pageIds?: Readonly<Record<string, string>> }, void>;
   'worktree.retrySetup': Call<{ readonly worktreeId: string }, void>;
   // the hold's id, or undefined when a chat working there is busy (D33)
   'worktree.beginFinish': Call<{ readonly worktreeId: string; readonly action: WorktreeFinishAction }, string | undefined>;
@@ -725,6 +734,9 @@ export interface MainRequests {
   'forge.history.context': Call<{ readonly repo: CiRepo }, HistoryForgeContext | null>;
   'forge.history.avatars': Call<{ readonly repo: CiRepo; readonly authors: readonly HistoryAuthor[] }, AuthorAvatars>;
   'forge.history.containing': Call<{ readonly repo: CiRepo; readonly sha: string }, ContainingChange | null>;
+  // this computer's core (core/forge/branch-change.ts): branch's merged pull or merge request into base whose head is branchSha,
+  // or 'noAccount' when no account serves the repository
+  'forge.branchChange': Call<{ readonly repo: CiRepo; readonly branch: string; readonly base: string; readonly branchSha: string }, BranchChangeResult>;
   // this computer's core, branch protection (core/forge/branch-protection.ts): the rules it
   // holds for each remote of the repository, answered at once; a missing or stale entry is read in the background
   'forge.branchProtection': Call<{ readonly repo: CiRepo }, readonly RemoteBranchProtection[]>;
@@ -1139,6 +1151,8 @@ export interface CoreMirrorTopics {
   forgeAuthorAvatars: { readonly keys: readonly string[] };
   // pending relocations and those that reached coreDone in this core's run, whole on every change
   relocations: { readonly records: readonly RelocationView[] };
+  // the merge facts of each live chat worktree that has a target branch, whole on every change
+  worktreeMerge: { readonly facts: readonly WorktreeMergeFacts[] };
 }
 
 /** The facts main reads off an open repository; the paths and kind it acts on are parsed field by field, the snapshot as data. */
@@ -1511,6 +1525,7 @@ const panelCreate: Parser<PanelCreate> = obj({
   localResourceRoots: arr(filePath, MAX_ACTIONS),
   column,
   owner: opt(id),
+  restoreId: opt(id),
   parent: opt(id),
 });
 const folderTarget: Parser<FolderTargetEntry> = obj({
@@ -1993,6 +2008,25 @@ const ciCount = int(0, Number.MAX_SAFE_INTEGER);
 const ciState = oneOf(CI_STATES);
 const gitSha: Parser<string> = (raw) => (typeof raw === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(raw) ? raw : INVALID);
 const ciRepo: Parser<CiRepo> = obj({ projectKey: opt(filePath), authorityKey: label, project: label, pushRemote: opt(label), endpoints: remoteEndpoints, branch: opt(label), sha: opt(gitSha) });
+const worktreeRepository: Parser<WorktreeRepository> = either(
+  obj({ kind: oneOf(['repository'] as const), repository: obj({ projectPath: filePath, project: label, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label) }) }),
+  obj({ kind: oneOf(['pending', 'none'] as const) }),
+);
+/** A worktrees.call forgeRepository answer, which no wire parser reads, checked before main builds a CiRepo from it. */
+export function parseWorktreeRepository(raw: unknown): WorktreeRepository | undefined {
+  const parsed = worktreeRepository(raw);
+  return parsed === INVALID ? undefined : parsed;
+}
+const worktreeMergeFacts: Parser<WorktreeMergeFacts> = obj({
+  worktreeId: id,
+  branchSha: gitSha,
+  ahead: bool,
+  target: nonEmpty(MAX_LABEL_CHARS),
+  targetSha: gitSha,
+  upstreamSha: opt(gitSha),
+  upstreamBranch: opt(nonEmpty(MAX_LABEL_CHARS)),
+  contained: bool,
+});
 const protectionPatterns = arr(nonEmpty(MAX_PROTECTION_PATTERN_CHARS), MAX_PROTECTION_PATTERNS);
 const remoteBranchProtection: Parser<RemoteBranchProtection> = obj({
   remote: label,
@@ -2085,7 +2119,7 @@ const ciLog: Parser<CiLog> = either<CiLog, CiLog>(
   ),
   either<CiLog, CiLog>(
     obj({ status: oneOf(['githubRunning'] as const), job: ciJob, serverName: label }),
-    obj({ status: oneOf(['error'] as const), message: localizedMessage, job: opt(ciJob), serverName: opt(label) }),
+    obj({ status: oneOf(['error'] as const), message: localizedMessage, job: opt(ciJob), serverName: opt(label), failure: opt(oneOf(['gone', 'unavailable'] as const)) }),
   ),
 );
 const ciCommitStatus: Parser<CiCommitStatus> = either<CiCommitStatus, CiCommitStatus>(
@@ -2585,7 +2619,8 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'chats.sessionFileExists': method(obj({ viewId: id, sessionId: id }), bool),
   'chats.setWorktreeOptIn': method(obj({ panelId: id, startRef: label, bringChanges: bool }), done),
   'chats.restoreDraft': method(obj({ panelId: id, content: rows }), done),
-  'chats.restorePages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)) }), done),
+  'chats.restorePages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)), ids: opt(arr(id, MAX_ITEMS)) }), done),
+  'chats.reopenPages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)), ids: opt(arr(id, MAX_ITEMS)) }), obj({ deferred: arr(int(0, MAX_ITEMS), MAX_ITEMS) })),
   'chats.mention': method(obj({ panelId: id, target: mentionTarget }), done),
   'chats.addAttachment': method(obj({ panelId: id, attachment: value, prompt: opt(text) }), bool),
   'chats.handOff': method(obj({ panelId: id, to: oneOf(['project', 'worktree'] as const) }), done),
@@ -2607,11 +2642,11 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'catalog.search': method(obj({ projectKey: filePath, query: label }), rows),
   'catalog.rename': method(obj({ sessionId: id, name: label }), catalogResult),
   'catalog.tag': method(obj({ sessionId: id, tag: either(label, nul) }), catalogResult),
-  'catalog.delete': method(obj({ sessionId: id, deleteArtifacts: opt(yes) }), catalogResult),
+  'catalog.delete': method(obj({ sessionId: id, deleteArtifacts: opt(yes), quiet: opt(yes) }), catalogResult),
   'sessionFiles.write': method(obj({ path: filePath, bytes: bytes(EDITOR_HARD_MAX_DOCUMENT_BYTES), expectedSha256: either(sha256Hex, nul) }), sessionFileWrite),
   'folders.setDefault': method(obj({ key: filePath }), done),
   'browser.newPage': method(obj({ chatViewId: id, url: opt(message) }), done),
-  'browser.useClientCertificate': method(obj({ origin: key, filter: obj({ ISSUER: certificatePrincipal, SUBJECT: certificatePrincipal }) }), done),
+  'browser.useClientCertificate': method(obj({ origin: key, filter: obj({ ISSUER: certificatePrincipal, SUBJECT: certificatePrincipal }), pageIds: opt(dict(id, MAX_ID_CHARS, MAX_ITEMS)) }), done),
   'worktree.retrySetup': method(obj({ worktreeId: id }), done),
   'worktree.beginFinish': method(obj({ worktreeId: id, action: oneOf(['apply', 'merge', 'update', 'delete'] as const) }), maybe(id)),
   'worktree.endFinish': method(obj({ hold: id }), done),
@@ -2707,6 +2742,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'forge.history.context': method(obj({ repo: ciRepo }), nullable(obj({ kind: forgeKind, serverName: label, showAvatars: bool }))),
   'forge.history.avatars': method(obj({ repo: ciRepo, authors: arr(historyAuthor, MAX_HISTORY_AUTHORS) }), dict(avatarKeyParser, MAX_AUTHOR_EMAIL_CHARS, MAX_HISTORY_AUTHORS)),
   'forge.history.containing': method(obj({ repo: ciRepo, sha: gitSha }), nullable(obj({ kind: oneOf(['pullRequest', 'mergeRequest'] as const), number: ciId, serverName: label }))),
+  'forge.branchChange': method(obj({ repo: ciRepo, branch: nonEmpty(MAX_LABEL_CHARS), base: nonEmpty(MAX_LABEL_CHARS), branchSha: gitSha }), either(oneOf(['noAccount'] as const), nullable(obj({ kind: oneOf(['pullRequest', 'mergeRequest'] as const), number: ciId, serverName: label })))),
   'forge.branchProtection': method(obj({ repo: ciRepo }), protectedBranches),
   'forge.pushProtection': method(
     obj({ repo: pushedRepo, remote: label, branch: label }),
@@ -2859,7 +2895,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   // each name takes its answers in turn, so a name has at least one
   'e2e.clientNetworkAnswers': method(obj({ answers: dict(arr(arr(nonEmpty(MAX_LABEL_CHARS), MAX_ACTIONS), MAX_ACTIONS, 1), MAX_KEY_CHARS, MAX_ACTIONS) }), done),
   'e2e.stubOAuth': method(obj({ account: (raw) => (typeof raw === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(raw) ? raw : INVALID), expiresInMs: int(1000, 3_600_000), offline: opt(bool) }), done),
-  'e2e.relocationPauseAfter': method(obj({ sessions: nullable(int(0, MAX_ITEMS)), mode: oneOf(['pause', 'hang'] as const) }), done),
+  'e2e.relocationPauseAfter': method(obj({ sessions: nullable(int(0, MAX_ITEMS)), mode: oneOf(['pause', 'hang'] as const), step: opt(oneOf(RELOCATION_STEPS)) }), done),
   'e2e.themeStoreFetches': method(obj({}), obj({ fetches: arr(obj({ url: str(MAX_INSTALL_URL_CHARS), purpose: oneOf(['list', 'thumbnail'] as const) }), MAX_ITEMS) })),
   'user.resolveCredential': method(obj({ provider: id, force: opt(bool) }), brokerAnswer),
   'user.clientAuth': method(nothing, heldAuth),
@@ -2984,6 +3020,7 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     }),
     forgeAuthorAvatars: obj({ keys: arr(avatarKeyParser, MAX_AUTHOR_KEYS) }),
     relocations: obj({ records: arr(relocationView, MAX_ITEMS) }),
+    worktreeMerge: obj({ facts: arr(worktreeMergeFacts, MAX_ITEMS) }),
   },
   panelOps: {
     create: panelCreate,

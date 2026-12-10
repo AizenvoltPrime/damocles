@@ -3,15 +3,15 @@ import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { expect, test } from './support/fixtures';
 import { overlayPage, selectedProjectKey, shellPage, shellState, viewBounds } from './support/shell';
-import { chooseMenuItem, overlayMenu } from './support/overlay';
+import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { closeSettingsModal, openSettingsModal, setContentSize, settingsRow } from './support/settings';
 import { hostMessage, openProjectChat, settled } from './support/screenshots';
 import { activeTabTopRow, openInEditor, toggleTerminal } from './support/editor';
 import { initRepo } from './support/git';
 import { openScmProject, scmSection } from './support/scm';
 import { sectionAction } from './support/shell-ui';
-import { dragAndDrop } from './support/html-drag';
-import { DEFAULT_GRID_LAYOUT, MIN_SECTION_SIZE, type GridPane, type GridSlot } from '../../src/desktop/preload/shell-channels';
+import { dockLayout, dockSash, foldTools, moreTools, openTool, paneHeading, paneSash, shownTabs, splitBelowButton, splitTool, tabMenu, toolPane, toolTab, toolTabs, unfoldTools, unsplitButton } from './support/dock';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MAX_PANE_SIZE, MIN_PANE_SIZE, TOOL_IDS, type GridPane, type GridSlot, type ToolId } from '../../src/desktop/preload/shell-channels';
 
 async function slots(app: ElectronApplication): Promise<Record<GridSlot, GridPane>> {
   return { ...(await shellState(app)).layout.grid.slots };
@@ -209,123 +209,258 @@ async function dragSash(shell: Page, testId: string, dx: number, dy: number): Pr
   await settled(shell);
 }
 
-/**
- * Drags a sidebar section by its header and drops it `y` px below the top of another section. Playwright's dragTo starts no
- * HTML5 drag in Electron, so the pointer goes through the DevTools protocol: Chromium starts the drag from the header itself
- * (draggable, dragstart, the data it set), hands the drag data back, and the drop is dispatched with that data.
- * Callers take the foreground fixture: a move without buttons, as Chromium's replay of an unparked OS cursor over the window
- * sends, ends the press before the drag starts.
- */
-async function dragSection(app: ElectronApplication, shell: Page, from: string, to: string, y: number): Promise<void> {
-  // The sidebar slides and its sections grow in at launch: measure once they rest, or the press misses the header.
-  await expect(shell.locator(`section[data-section="${to}"]`)).toBeVisible();
-  await settled(shell);
-  const target = (await shell.locator(`section[data-section="${to}"]`).boundingBox())!;
-  await dragAndDrop(app, shell, { element: shell.locator(`section[data-section="${from}"] [data-testid="sidebar-section-header"]`), x: 30 }, { x: target.x + 40, y: target.y + y });
-}
-test('a sidebar section dragged by its header lands on the half it is dropped on, keeps its place after a restart, and its header menu moves and resets it', async ({ foreground: _foreground, launch }) => {
-  const header = (shell: Page, name: string) => shell.locator(`section[data-section="${name}"] [data-testid="sidebar-section-header"]`);
-  const visualOrder = async (shell: Page): Promise<string[]> => {
-    const tops = await shell.locator('section[data-section]').evaluateAll((nodes) => nodes.map((node) => [node.getAttribute('data-section')!, node.getBoundingClientRect().top] as const));
-    return [...tops].sort((a, b) => a[1] - b[1]).map(([name]) => name);
-  };
-  const moved = ['projects', 'scm', 'chats', 'files', 'graph', 'repos', 'search'];
+test('a click on the open tab folds the dock and gives its room to Chats; another click, or the chevron, unfolds it; arrows move between tabs and Enter opens one; the fold survives a restart', async ({ foreground: _foreground, launch }) => {
   {
     const { app, close } = await launch();
     const shell = await shellPage(app);
-    // A native HTML5 drag: Source control's header onto the upper half of Chats.
-    await dragSection(app, shell, 'scm', 'chats', 6);
-    await expect.poll(() => visualOrder(shell)).toEqual(moved);
-    await expect(shell.getByTestId('sidebar-announcement')).toHaveText('Source control moved to position 2 of 7');
-    // Tab follows the order on screen (reading-flow), not the DOM's. Collapsing Projects makes its rows inert, hides its title
-    // actions and disables the projects and scm sash, so Tab from Projects' header lands on Source control's.
-    expect(await shell.getByTestId('sidebar').evaluate((nav) => getComputedStyle(nav).getPropertyValue('reading-flow'))).toBe('flex-visual');
-    await header(shell, 'projects').locator('button[aria-controls][aria-expanded]').click();
-    await header(shell, 'projects').locator('button[aria-controls][aria-expanded]').focus();
-    await expect(shell.getByTestId('projects-view')).toBeHidden();
-    await shell.keyboard.press('Tab');
-    await expect(header(shell, 'scm').locator('button[aria-controls][aria-expanded]')).toBeFocused();
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-expanded', 'true');
+    await expect(toolPane(shell, 'files')).toBeVisible();
+    // the open pane is its tab's tab panel
+    await expect(toolPane(shell, 'files')).toHaveAttribute('role', 'tabpanel');
+    await expect(toolPane(shell, 'files')).toHaveAccessibleName('Files');
+    await settled(shell);
+    const chats = async (): Promise<number> => Math.round((await shell.getByTestId('sidebar-chats').boundingBox())!.height);
+    const unfoldedChats = await chats();
+
+    await toolTab(shell, 'files').click();
+    await expect(toolPane(shell, 'files')).toBeHidden();
+    await expect(shell.getByTestId('tools-dock')).toHaveAttribute('data-folded', 'true');
+    await expect(unfoldTools(shell)).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(async () => (await dockLayout(app)).folded).toBe(true);
+    // the open tab stays the open one while folded, its pane collapsed
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-expanded', 'false');
+    await settled(shell);
+    expect(await chats()).toBeGreaterThan(unfoldedChats);
+    await toolTab(shell, 'files').click();
+    await expect(toolPane(shell, 'files')).toBeVisible();
+    await expect.poll(async () => (await dockLayout(app)).folded).toBe(false);
+
+    await foldTools(shell).click();
+    await expect(toolPane(shell, 'files')).toBeHidden();
+    await unfoldTools(shell).click();
+    await expect(toolPane(shell, 'files')).toBeVisible();
+    await expect(foldTools(shell)).toHaveAttribute('aria-expanded', 'true');
+
+    // one tab stop: Right moves the focus without opening, Enter opens
+    await toolTab(shell, 'files').focus();
+    await shell.keyboard.press('ArrowRight');
+    await expect(toolTab(shell, 'scm')).toBeFocused();
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+    await shell.keyboard.press('Enter');
+    await expect(toolTab(shell, 'scm')).toHaveAttribute('aria-selected', 'true');
+    await expect(toolPane(shell, 'scm')).toBeVisible();
+    await expect(toolPane(shell, 'files')).toBeHidden();
+    await shell.keyboard.press('ArrowLeft');
+    await expect(toolTab(shell, 'files')).toBeFocused();
+    await expect(toolTabs(shell).locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
+
+    await foldTools(shell).click();
+    await expect.poll(async () => (await dockLayout(app)).folded).toBe(true);
     await close();
   }
   const { app } = await launch();
   const shell = await shellPage(app);
-  // main read the order the shell reported back from window-layout.json
-  expect((await shellState(app)).layout.sectionOrder).toEqual(moved);
-  await expect.poll(() => visualOrder(shell)).toEqual(moved);
-
-  // Shift+F10 on a header opens its menu; Move Down swaps it with the section below.
-  await header(shell, 'scm').locator('button[aria-controls][aria-expanded]').focus();
-  await shell.keyboard.press('Shift+F10');
-  await chooseMenuItem(app, 'down');
-  await expect.poll(() => visualOrder(shell)).toEqual(['projects', 'chats', 'scm', 'files', 'graph', 'repos', 'search']);
-  await header(shell, 'files').click({ button: 'right' });
-  await chooseMenuItem(app, 'reset');
-  await expect.poll(() => visualOrder(shell)).toEqual(['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search']);
+  await expect(toolTab(shell, 'scm')).toHaveAttribute('aria-selected', 'true');
+  await expect(unfoldTools(shell)).toBeVisible();
+  await expect(toolPane(shell, 'scm')).toBeHidden();
+  expect(await dockLayout(app)).toMatchObject({ open: 'scm', folded: true });
+  await unfoldTools(shell).click();
+  await expect(toolPane(shell, 'scm')).toBeVisible();
 });
 
-test('a sash sits in every gap between sidebar sections wherever they are, and one beside collapsed sections moves the open ones past them', async ({ foreground: _foreground, launch }) => {
+test('Split below… stacks a tool under the open pane, its sash keeps it between 4rem and 24rem, the dock sash sizes the dock, and Unsplit gives its room back to the open pane', async ({ foreground: _foreground, launch }) => {
   const { app } = await launch();
   const shell = await shellPage(app);
-  // within the 1024x768 displays of the macOS and Windows runners, whose work areas cap the height
-  await setContentSize(app, 1000, 660);
+  await expect(toolPane(shell, 'files')).toBeVisible();
   await settled(shell);
-  const height = (name: string): Promise<number> => shell.locator(`section[data-section="${name}"]`).evaluate((node) => Math.round(node.getBoundingClientRect().height));
-  // Each gap's sash: centred on the top of the section below it, and the element the pointer hits there unless disabled.
-  const gaps = (): Promise<Array<{ between: string; atGap: boolean; hit: boolean; disabled: boolean }>> => shell.evaluate(() =>
-    [...document.querySelectorAll<HTMLElement>('[data-testid="section-sash"]')].map((sash) => {
-      const rect = sash.getBoundingClientRect();
-      const below = sash.dataset['between']!.split(' ')[1]!;
-      const top = document.querySelector(`section[data-section="${below}"]`)!.getBoundingClientRect().top;
-      const centre = rect.top + rect.height / 2;
-      return { between: sash.dataset['between']!, atGap: Math.abs(centre - top) <= 2, hit: sash.contains(document.elementFromPoint(rect.left + rect.width / 2, centre)), disabled: sash.hasAttribute('data-disabled') };
-    }));
-  const dragSectionSash = async (between: string, dy: number): Promise<void> => {
-    const box = (await shell.locator(`[data-testid="section-sash"][data-between="${between}"]`).boundingBox())!;
-    await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await shell.mouse.down();
-    await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + dy, { steps: 6 });
-    await shell.mouse.up();
+  const height = async (tool: ToolId): Promise<number> => Math.round((await toolPane(shell, tool).boundingBox())!.height);
+  const alone = await height('files');
+
+  // the open pane's Split below… lists the tools neither open nor split
+  await splitBelowButton(shell, 'files').click();
+  const overlay = await readyOverlay(app);
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await expect.poll(() => overlayMenu(overlay).locator('[data-menu-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-item-id')))).toEqual(['scm', 'graph', 'repos', 'search']);
+  await chooseMenuItem(app, 'search');
+  await expect(toolPane(shell, 'search')).toBeVisible();
+  await expect(toolPane(shell, 'search')).toHaveAttribute('data-pane', 'split');
+  await expect(toolPane(shell, 'files')).toHaveAttribute('data-pane', 'open');
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolTab(shell, 'search')).toHaveAttribute('aria-selected', 'false');
+  await expect.poll(async () => (await dockLayout(app)).splits.map((split) => split.tool)).toEqual(['search']);
+  await settled(shell);
+  expect((await toolPane(shell, 'files').boundingBox())!.y).toBeLessThan((await toolPane(shell, 'search').boundingBox())!.y);
+  expect(await height('files')).toBeLessThan(alone);
+
+  // the split's sash: Home leaves it 4rem, End gives it at most 24rem, and main saves each size
+  const sash = paneSash(shell, 'search');
+  await sash.focus();
+  await shell.keyboard.press('Home');
+  await expect.poll(async () => (await dockLayout(app)).splits).toEqual([{ tool: 'search', size: MIN_PANE_SIZE }]);
+  await expect(sash).toHaveAttribute('aria-valuenow', String(MIN_PANE_SIZE));
+  await shell.keyboard.press('End');
+  await expect.poll(async () => (await dockLayout(app)).splits[0]!.size).toBeGreaterThan(MIN_PANE_SIZE);
+  expect((await dockLayout(app)).splits[0]!.size).toBeLessThanOrEqual(MAX_PANE_SIZE);
+  await expect(sash).toHaveAttribute('aria-valuenow', String((await dockLayout(app)).splits[0]!.size));
+
+  // the dock sash: dragged up, the dock's body grows by as much, and main saves it
+  await settled(shell);
+  const body = Number(await dockSash(shell).getAttribute('aria-valuenow'));
+  const dockSashBox = (await dockSash(shell).boundingBox())!;
+  await shell.mouse.move(dockSashBox.x + dockSashBox.width / 2, dockSashBox.y + dockSashBox.height / 2);
+  await shell.mouse.down();
+  await shell.mouse.move(dockSashBox.x + dockSashBox.width / 2, dockSashBox.y + dockSashBox.height / 2 - 40, { steps: 6 });
+  await shell.mouse.up();
+  await settled(shell);
+  await expect.poll(async () => (await dockLayout(app)).height).toBe(body + 40);
+  await expect(dockSash(shell)).toHaveAttribute('aria-valuenow', String(body + 40));
+
+  // Unsplit: the pane's × takes it out, and Files fills the dock again
+  const withSplit = await height('files');
+  await unsplitButton(shell, 'search').click();
+  await expect(toolPane(shell, 'search')).toBeHidden();
+  await expect.poll(async () => (await dockLayout(app)).splits).toEqual([]);
+  await settled(shell);
+  expect(await height('files')).toBeGreaterThan(withSplit);
+  await expect(splitBelowButton(shell, 'files')).toBeVisible();
+
+  // the tab menu splits and unsplits too
+  await splitTool(app, shell, 'graph');
+  await expect.poll(async () => (await dockLayout(app)).splits.map((split) => split.tool)).toEqual(['graph']);
+  await tabMenu(app, shell, 'graph', 'unsplit');
+  await expect(toolPane(shell, 'graph')).toBeHidden();
+  await expect.poll(async () => (await dockLayout(app)).splits).toEqual([]);
+});
+
+test('Tab follows the dock as drawn: from the open pane it goes on into the pane split below it, though that pane comes first in the page', async ({ launch }) => {
+  const { app } = await launch();
+  const shell = await shellPage(app);
+  await openTool(shell, 'search');
+  await splitTool(app, shell, 'files');
+  await settled(shell);
+  expect((await toolPane(shell, 'search').boundingBox())!.y).toBeLessThan((await toolPane(shell, 'files').boundingBox())!.y);
+  expect(await shell.getByTestId('tools-dock-body').evaluate((body) => {
+    const panes = [...body.querySelectorAll('section[data-dock-tool]')].map((pane) => pane.getAttribute('data-dock-tool'));
+    return panes.indexOf('files') < panes.indexOf('search');
+  })).toBe(true);
+
+  // Shift+Tab from the split's first stop lands on the open pane's last; Tab from there comes back down
+  await unsplitButton(shell, 'files').focus();
+  await shell.keyboard.press('Shift+Tab');
+  await expect(toolPane(shell, 'search').locator(':focus')).toHaveCount(1);
+  await shell.keyboard.press('Tab');
+  await expect(unsplitButton(shell, 'files')).toBeFocused();
+});
+
+test('Hide tab takes a tab out of the strip; More tools lists it with the tabs that do not fit and opens it again', async ({ foreground: _foreground, launch }) => {
+  const { app } = await launch();
+  const shell = await shellPage(app);
+  await expect(toolPane(shell, 'files')).toBeVisible();
+  // a local project has no Ports, so nothing is in More tools yet
+  await expect(moreTools(shell)).toHaveCount(0);
+
+  await tabMenu(app, shell, 'graph', 'hide');
+  await expect(toolTab(shell, 'graph')).toHaveCount(0);
+  await expect.poll(async () => (await dockLayout(app)).hidden).toEqual(['graph']);
+  await expect(moreTools(shell)).toHaveAccessibleName('+1 more tool');
+  await expect(moreTools(shell)).toHaveText(/^\s*\+1/);
+  await moreTools(shell).click();
+  const overlay = await readyOverlay(app);
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await expect(menuItem(overlay, 'graph')).toContainText('Graph (hidden)');
+  await menuItem(overlay, 'graph').click();
+  await expect(toolTab(shell, 'graph')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'graph')).toBeVisible();
+  expect(await dockLayout(app)).toMatchObject({ open: 'graph', hidden: [] });
+  await expect(moreTools(shell)).toHaveCount(0);
+
+  // hiding the open tab opens the next tab after it
+  await tabMenu(app, shell, 'graph', 'hide');
+  await expect(toolTab(shell, 'repos')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'repos')).toBeVisible();
+  expect(await dockLayout(app)).toMatchObject({ open: 'repos', hidden: ['graph'] });
+
+  // in the narrowest sidebar at a larger font, More tools lists the hidden tab and every tab the strip has no room for
+  await dragSash(shell, 'sidebar-sash', -400, 0);
+  await shell.evaluate(() => document.documentElement.style.setProperty('--d-font-size', '16px'));
+  await settled(shell);
+  // the strip re-measures after a resize, so the tabs on screen and the count are read together
+  let unshown: string[] = [];
+  await expect.poll(async () => {
+    const shown = await shownTabs(shell);
+    unshown = ['files', 'scm', 'graph', 'repos', 'search'].filter((tool) => !shown.includes(tool));
+    const count = (await moreTools(shell).allTextContents()).map((text) => text.trim());
+    return count.length === 1 && count[0] === `+${unshown.length}` ? 'agrees' : `${count.join() || 'no button'} with ${unshown.join()} off the strip`;
+  }).toBe('agrees');
+  await moreTools(shell).click();
+  await expect(overlayMenu(overlay)).toBeVisible();
+  const listed = await overlayMenu(overlay).locator('[data-menu-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-item-id')));
+  expect([...listed].sort()).toEqual([...unshown].sort());
+  await overlay.keyboard.press('Escape');
+  await expect(overlayMenu(overlay)).toHaveCount(0);
+});
+
+test('the tab menu moves a tab left and right and Reset order restores the default; a dragged tab lands where it is dropped; the order survives a restart', async ({ foreground: _foreground, launch }) => {
+  const moved = ['repos', 'scm', 'graph', 'files', 'search', 'ports'];
+  {
+    const { app, close } = await launch();
+    const shell = await shellPage(app);
+    await expect(toolPane(shell, 'files')).toBeVisible();
+    await tabMenu(app, shell, 'search', 'moveLeft');
+    await expect.poll(() => shownTabs(shell)).toEqual(['files', 'scm', 'graph', 'search', 'repos']);
+    await expect.poll(async () => (await dockLayout(app)).order).toEqual(['files', 'scm', 'graph', 'search', 'repos', 'ports']);
+    await tabMenu(app, shell, 'files', 'moveRight');
+    await expect.poll(() => shownTabs(shell)).toEqual(['scm', 'files', 'graph', 'search', 'repos']);
+    // Shift+F10 on a focused tab opens its menu
+    await toolTab(shell, 'files').focus();
+    await shell.keyboard.press('Shift+F10');
+    await chooseMenuItem(app, 'moveRight');
+    await expect.poll(() => shownTabs(shell)).toEqual(['scm', 'graph', 'files', 'search', 'repos']);
+
+    // Repos dragged onto the start of the first tab lands first
     await settled(shell);
-  };
-  const enabledAtEveryGap = (between: string[]) => between.map((pair) => ({ between: pair, atGap: true, hit: true, disabled: false }));
+    const from = (await toolTab(shell, 'repos').boundingBox())!;
+    const to = (await toolTab(shell, 'scm').boundingBox())!;
+    await shell.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(to.x + 2, to.y + to.height / 2, { steps: 12 });
+    await shell.mouse.up();
+    await expect.poll(async () => (await dockLayout(app)).order).toEqual(moved);
+    // the drop moves the tab without opening it
+    await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+    await close();
+  }
+  const { app } = await launch();
+  const shell = await shellPage(app);
+  expect((await dockLayout(app)).order).toEqual(moved);
+  await expect.poll(() => shownTabs(shell)).toEqual(moved.filter((tool) => tool !== 'ports'));
+  await tabMenu(app, shell, 'graph', 'resetOrder');
+  await expect.poll(() => shownTabs(shell)).toEqual(['files', 'scm', 'graph', 'repos', 'search']);
+  expect((await dockLayout(app)).order).toEqual([...TOOL_IDS]);
+});
 
-  const toggle = (name: string) => shell.locator(`section[data-section="${name}"] [data-testid="sidebar-section-header"] button[aria-controls][aria-expanded]`);
-  // Repositories and Search are collapsed below the Graph by default and can give or take nothing: VS Code disables those two
-  // sashes.
-  expect(await gaps()).toEqual([
-    ...enabledAtEveryGap(['projects chats', 'chats files', 'files scm', 'scm graph']),
-    { between: 'graph repos', atGap: true, hit: false, disabled: true },
-    { between: 'repos search', atGap: true, hit: false, disabled: true },
-  ]);
-  // With Search open, the sash above collapsed Repositories moves the Graph and Search past it.
-  await toggle('search').click();
-  await settled(shell);
-  await expect.poll(gaps).toEqual(enabledAtEveryGap(['projects chats', 'chats files', 'files scm', 'scm graph', 'graph repos', 'repos search']));
-  const graph = await height('graph');
-  const search = await height('search');
-  await dragSectionSash('graph repos', 40);
-  expect(await height('graph')).toBe(graph + 40);
-  expect(await height('search')).toBe(search - 40);
+test('Restore default layout gives the dock Files open, unfolded, with no splits, no hidden tab and the default order', async ({ foreground: _foreground, home, launch }) => {
+  const { app } = await launch();
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  await openTool(shell, 'search');
+  await splitTool(app, shell, 'graph');
+  await tabMenu(app, shell, 'repos', 'hide');
+  await tabMenu(app, shell, 'scm', 'moveLeft');
+  await foldTools(shell).click();
+  await expect.poll(() => dockLayout(app)).not.toEqual(DEFAULT_DOCK_LAYOUT);
 
-  await toggle('search').click();
-  await settled(shell);
-  await dragSection(app, shell, 'scm', 'projects', 6);
-  await expect.poll(gaps).toEqual([
-    ...enabledAtEveryGap(['scm projects', 'projects chats', 'chats files', 'files graph']),
-    { between: 'graph repos', atGap: true, hit: false, disabled: true },
-    { between: 'repos search', atGap: true, hit: false, disabled: true },
-  ]);
-  // Down, so Source control on top takes 30 px from the sections below it, nearest first: Projects gives what it has above its
-  // minimum (its header and MIN_SECTION_SIZE's body at the default font), and Chats only the rest.
-  const projectsBefore = await height('projects');
-  const chatsBefore = await height('chats');
-  const scmOnTop = await height('scm');
-  const header = Math.round((await shell.locator('section[data-section="projects"] [data-testid="sidebar-section-header"]').boundingBox())!.height);
-  const fromProjects = Math.min(30, projectsBefore - (header + MIN_SECTION_SIZE));
-  await dragSectionSash('scm projects', 30);
-  expect(await height('scm')).toBe(scmOnTop + 30);
-  expect(await height('projects')).toBe(projectsBefore - fromProjects);
-  expect(await height('chats')).toBe(chatsBefore - (30 - fromProjects));
+  const overlay = await openSettingsModal(app, 'appearance');
+  await settingsRow(overlay, 'restore-default-layout').getByRole('button').click();
+  await expect.poll(() => dockLayout(app)).toEqual(DEFAULT_DOCK_LAYOUT);
+  await closeSettingsModal(overlay);
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'files')).toBeVisible();
+  await expect(toolPane(shell, 'graph')).toBeHidden();
+  await expect(shell.getByTestId('tool-pane-unsplit')).toHaveCount(0);
+  await expect.poll(() => shownTabs(shell)).toEqual(['files', 'scm', 'graph', 'repos', 'search']);
 });
 
 test('a sash drag keeps the size it was released at through later state pushes, and main saves it', async ({ home, launch }) => {
@@ -388,72 +523,76 @@ test('the focus overlay fits the window content area with the reference insets a
   await expect(shell.getByTestId('editor-pane')).not.toHaveAttribute('data-focus-overlay', 'on');
 });
 
-test('section titles read in full at rest; title actions show on hover or keyboard focus, and always with Always show section actions', async ({ foreground: _foreground, home, launch }) => {
+test('tool actions show on hover or keyboard focus as the open tab and as a split, a split\'s title reads in full at rest, and they show always with Always show tool actions', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project);
   const { app } = await launch();
   const shell = await openScmProject(app, home.project);
-  const title = scmSection(shell).getByTestId('sidebar-section-title');
   const actions = scmSection(shell).getByTestId('sidebar-section-actions');
   const header = scmSection(shell).getByTestId('sidebar-section-header');
+  // the pointer away from the sidebar and focus elsewhere
+  const away = async (): Promise<void> => {
+    await shell.mouse.move(1200, 600);
+    await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  };
 
-  // the pointer away from the sidebar and focus elsewhere: nothing claims the title's room
-  await shell.mouse.move(1200, 600);
-  await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await expect(actions).toBeHidden();
-  await expect(title).toHaveText(/^source control$/i);
-  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  for (const place of ['open', 'split'] as const) {
+    if (place === 'split') {
+      await openTool(shell, 'files');
+      await splitTool(app, shell, 'scm');
+      await away();
+      const title = scmSection(shell).getByTestId('sidebar-section-title');
+      await expect(title).toHaveText('Changes');
+      expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+    await expect(scmSection(shell)).toHaveAttribute('data-pane', place);
+    await away();
+    await expect(actions).toBeHidden();
 
-  await header.hover();
-  await expect(actions).toBeVisible();
-  await expect(scmSection(shell).getByTestId('scm-more-actions')).toBeVisible();
-  await shell.mouse.move(1200, 600);
-  await expect(actions).toBeHidden();
+    await header.hover();
+    await expect(actions).toBeVisible();
+    await expect(scmSection(shell).getByTestId('scm-more-actions')).toBeVisible();
+    await away();
+    await expect(actions).toBeHidden();
 
-  // the keyboard: focusing the header button shows them, and Tab reaches the first
-  await scmSection(shell).locator('h2 button').focus();
-  await expect(actions).toBeVisible();
-  await shell.keyboard.press('Tab');
-  await expect(scmSection(shell).getByTestId('scm-view-mode')).toBeFocused();
+    // the keyboard: Tab into the header lands on Split below… or Unsplit first, which shows them, then reaches the first
+    await away();
+    await (place === 'open' ? splitBelowButton(shell, 'scm') : unsplitButton(shell, 'scm')).focus();
+    await expect(actions).toBeVisible();
+    await shell.keyboard.press('Tab');
+    await expect(scmSection(shell).getByTestId('scm-view-mode')).toBeFocused();
+  }
 
-  // a collapsed section shows none, even focused
-  await scmSection(shell).locator('h2 button').focus();
-  await shell.keyboard.press('Enter');
-  await expect(scmSection(shell).locator('h2 button')).toHaveAttribute('aria-expanded', 'false');
-  await expect(actions).toBeHidden();
-  await shell.keyboard.press('Enter');
-  await expect(scmSection(shell).locator('h2 button')).toHaveAttribute('aria-expanded', 'true');
-
-  // Settings › Appearance › Always show section actions: shown at rest while on, and off again hides them
+  // Settings › Appearance › Always show tool actions: shown at rest while on, on the open pane and the split alike
   const settings = await openSettingsModal(app, 'appearance');
   const row = settingsRow(settings, 'damocles.desktop.sidebar.alwaysShowHeaderActions');
-  await expect(row).toContainText('Always show section actions');
+  await expect(row).toContainText('Always show tool actions');
   await row.getByRole('switch').click();
   await closeSettingsModal(settings);
-  await shell.mouse.move(1200, 600);
-  await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await away();
   await expect(actions).toBeVisible();
   await expect(shell.getByTestId('files-section').getByTestId('sidebar-section-actions')).toBeVisible();
   const again = await openSettingsModal(app, 'appearance');
   await settingsRow(again, 'damocles.desktop.sidebar.alwaysShowHeaderActions').getByRole('switch').click();
   await closeSettingsModal(again);
-  await shell.mouse.move(1200, 600);
-  await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await away();
   await expect(actions).toBeHidden();
-  // hovering the section still shows them
+  // hovering the pane still shows them
   await sectionAction(shell, 'scm-refresh');
 });
 
-test('in a narrow sidebar a section without a chip keeps its title actions beside the title, which gives way to them', async ({ foreground: _foreground, home, launch }) => {
+test('in a narrow sidebar a split pane without a chip keeps its title actions beside its title, which gives way to them', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project);
   const { app } = await launch();
   const shell = await openScmProject(app, home.project);
+  await openTool(shell, 'files');
+  await splitTool(app, shell, 'scm');
   await dragSash(shell, 'sidebar-sash', -400, 0);
   const header = scmSection(shell).getByTestId('sidebar-section-header');
   await header.hover();
   const actions = scmSection(shell).getByTestId('sidebar-section-actions');
   await expect(actions).toBeVisible();
   await settled(shell);
-  const title = await scmSection(shell).locator('h2').boundingBox();
+  const title = await paneHeading(shell, 'scm').boundingBox();
   const bar = await actions.boundingBox();
   expect(title!.x + title!.width).toBeLessThanOrEqual(bar!.x + 0.5);
 });
@@ -475,14 +614,12 @@ test('keyboard focus on the New split button shows a whole focus ring on New and
     }
     return true;
   });
-  await shell.getByTestId('sidebar-chats').locator('h2 button').focus();
-  // header focus reveals the title actions with a slide from the end edge (d-actions-in); the ring is measured where it lands
-  await settled(shell);
-  await shell.keyboard.press('Tab');
-  await shell.keyboard.press('Tab');
-  await expect(shell.getByTestId('new-chat')).toBeFocused();
-  expect(await ringShown('new-chat')).toBe(true);
-  await shell.keyboard.press('Tab');
+  // the project header's split button comes just before the chat list bar's checked grouping radio in the tab order
+  await shell.getByRole('radiogroup', { name: 'Group chats by' }).getByRole('radio', { checked: true }).focus();
+  await shell.keyboard.press('Shift+Tab');
   await expect(shell.getByTestId('new-chat-options')).toBeFocused();
   expect(await ringShown('new-chat-options')).toBe(true);
+  await shell.keyboard.press('Shift+Tab');
+  await expect(shell.getByTestId('new-chat')).toBeFocused();
+  expect(await ringShown('new-chat')).toBe(true);
 });

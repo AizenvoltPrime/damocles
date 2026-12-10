@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useWindowSize } from '@vueuse/core';
-import { CircleStop, ExternalLink, LoaderCircle, RotateCcw, ScrollText, TriangleAlert } from 'lucide-vue-next';
+import { CircleStop, ExternalLink, Link, LoaderCircle, MessageSquarePlus, RotateCcw, ScrollText, TriangleAlert } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
 import { CI_ACTIVE_STATES, plainCiTarget, type CiAction, type CiJobView, type CiPipelineView, type CiStatusView, type CiTarget } from '@shared/forge/ci';
@@ -168,14 +168,15 @@ async function openLog(job: CiJobView): Promise<void> {
   emit('answer', { kind: 'dismissed' });
 }
 
+// GitHub's checks are the commit's, which its checks page shows
+const pageTarget = (shown: CiPipelineView): CiTarget => (shown.kind === 'github' && shown.sha !== undefined ? { sha: shown.sha } : { pipelineId: shown.id });
+
 async function openOnServer(): Promise<void> {
   const shown = pipeline.value;
   if (!shown) return;
   let server: string | null | undefined;
   try {
-    // GitHub's checks are the commit's, which its checks page shows
-    const target: CiTarget = shown.kind === 'github' && shown.sha !== undefined ? { sha: shown.sha } : { pipelineId: shown.id };
-    server = await answerOf(props.api.forgeOpenOnServer(props.request.repoId, target));
+    server = await answerOf(props.api.forgeOpenOnServer(props.request.repoId, pageTarget(shown)));
   } catch (error) {
     console.error('[ci] main refused to open the pipeline', error);
     server = null;
@@ -183,6 +184,48 @@ async function openOnServer(): Promise<void> {
   if (server === undefined) return;
   if (server === null) alert.value = t('forge.ci.openFailed');
   else say(t('forge.ci.opened', { thing: pipelineName.value, server }));
+}
+
+async function copyLink(): Promise<void> {
+  const shown = pipeline.value;
+  if (!shown) return;
+  alert.value = '';
+  let server: string | null | undefined;
+  try {
+    server = await answerOf(props.api.forgeCopyLink(props.request.repoId, pageTarget(shown)));
+  } catch (error) {
+    console.error('[ci] main refused to copy the link', error);
+    server = null;
+  }
+  if (server === undefined) return;
+  if (server === null) alert.value = t('forge.ci.copyFailed');
+  else say(t('forge.ci.copied', { thing: pipelineName.value }));
+}
+
+const chatRefusal = computed(() => props.request.addToChatRefusal);
+const adding = ref(false);
+
+async function addToChat(): Promise<void> {
+  if (chatRefusal.value !== undefined) {
+    alert.value = chatRefusal.value;
+    return;
+  }
+  if (adding.value || !pipeline.value) return;
+  adding.value = true;
+  alert.value = '';
+  let added: boolean | undefined;
+  try {
+    added = await answerOf(props.api.forgePipelineToChat(props.request.repoId));
+  } catch (error) {
+    console.error('[ci] main refused Add to Chat', error);
+    added = false;
+  } finally {
+    adding.value = false;
+  }
+  if (added === undefined) return;
+  if (!added) alert.value = t('forge.ci.addFailed', { thing: pipelineName.value });
+  // the chat's composer takes focus, as the user asked
+  else emit('answer', { kind: 'dismissed' });
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -214,7 +257,7 @@ const ACTION = 'd-press size-5.5 shrink-0 rounded-6 text-(--d-muted) hover:bg-(-
     data-testid="forge-pipeline"
     :aria-label="pipelineName"
     :data-placement="placed.above ? 'above' : 'below'"
-    class="pipeline-popover fixed flex flex-col overflow-hidden rounded-11 border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) outline-none"
+    class="pipeline-popover fixed flex flex-col overflow-hidden rounded-11 border border-(--d-border2) bg-(--d-card) text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
     :style="placed.style"
     @keydown="onKeydown"
   >
@@ -504,7 +547,7 @@ const ACTION = 'd-press size-5.5 shrink-0 rounded-6 text-(--d-muted) hover:bg-(-
         <button
           type="button"
           data-testid="forge-pipeline-open"
-          class="inline-flex items-center gap-1 text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="inline-flex items-center gap-1 text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           @click="openOnServer"
         >
           {{ t(pipeline.kind === 'github' ? 'forge.ci.checks.openOn' : 'forge.ci.pipeline.openOn', { server: pipeline.serverName }) }}<ExternalLink
@@ -512,6 +555,47 @@ const ACTION = 'd-press size-5.5 shrink-0 rounded-6 text-(--d-muted) hover:bg-(-
             class="size-3"
           />
         </button>
+        <span class="ms-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            data-testid="forge-pipeline-copy-link"
+            :class="ACTION"
+            :aria-label="t('forge.ci.copyLink')"
+            :title="t('forge.ci.copyLink')"
+            @click="copyLink"
+          >
+            <Link aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            data-testid="forge-pipeline-add-to-chat"
+            :class="ACTION"
+            :aria-disabled="chatRefusal !== undefined || adding || undefined"
+            :aria-label="t('forge.ci.addToChat')"
+            :aria-describedby="chatRefusal !== undefined ? `${titleId}-refusal` : undefined"
+            :title="chatRefusal ?? t('forge.ci.addToChat')"
+            @click="addToChat"
+          >
+            <LoaderCircle
+              v-if="adding"
+              aria-hidden="true"
+              class="d-spinning"
+            />
+            <MessageSquarePlus
+              v-else
+              aria-hidden="true"
+            />
+          </Button>
+          <span
+            v-if="chatRefusal !== undefined"
+            :id="`${titleId}-refusal`"
+            class="sr-only"
+          >{{ chatRefusal }}</span>
+        </span>
       </footer>
     </template>
     <div

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import { applyHostTheme } from './apply-theme';
 import type { PanelTheme } from './panel-channels';
-import type { OverlayAnswer } from './overlay-channels';
+import type { CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutTarget, OverlayAnswer } from './overlay-channels';
 import type { ArtifactDeleteResult, ArtifactList, SessionArtifactsSummary } from '../../shared/types/artifacts';
 import {
   SHELL_CHANNELS,
@@ -312,6 +312,7 @@ const forge: DamoclesForgeShellApi = {
   jobLogRead: (tabId) => ipcRenderer.invoke(FORGE_CHANNELS.jobLogRead, { tabId }) as Promise<void>,
   onJobLog: (listener) => subscribe<JobLogUpdate>(FORGE_CHANNELS.jobLogUpdate, listener),
   jobLogVisible: (tabId, visible) => ipcRenderer.send(FORGE_CHANNELS.jobLogVisible, { tabId, visible }),
+  jobLogAction: (tabId, action) => ipcRenderer.invoke(FORGE_CHANNELS.jobLogAction, { tabId, action }) as Promise<boolean>,
   // rebuilt field by field, so no other property of the shell's object crosses
   link: (request) => ipcRenderer.invoke(FORGE_CHANNELS.link, {
     action: request.action,
@@ -347,10 +348,30 @@ const api: DamoclesShellApi = {
   worktreeFinish: (request) => ipcRenderer.invoke(SHELL_CHANNELS.worktreeFinish, { projectKey: request.projectKey, worktreeId: request.worktreeId, action: request.action }) as Promise<void>,
   renameChat: (chatId, name) => ipcRenderer.invoke(SHELL_CHANNELS.chatsRename, chatId, name) as Promise<ChatMutationResult>,
   tagChat: (chatId, tag) => ipcRenderer.invoke(SHELL_CHANNELS.chatsTag, chatId, tag) as Promise<ChatMutationResult>,
+  setTagColor: (tag, color) => ipcRenderer.invoke(SHELL_CHANNELS.chatsTagColor, { tag, color }) as Promise<void>,
   deleteChat: (chatId, deleteArtifacts) => ipcRenderer.invoke(SHELL_CHANNELS.chatsDelete, chatId, ...(deleteArtifacts === true ? [true] : [])) as Promise<ChatMutationResult>,
+  setWorktreeOrder: (projectKey, order) => ipcRenderer.invoke(SHELL_CHANNELS.chatsWorktreeOrder, { projectKey, order: [...order] }) as Promise<boolean>,
+  setStarred: (chatId, starred) => ipcRenderer.invoke(SHELL_CHANNELS.chatsStar, { chatId, starred }) as Promise<void>,
+  moveStarred: (chatId, toIndex) => ipcRenderer.invoke(SHELL_CHANNELS.chatsMoveStarred, { chatId, toIndex }) as Promise<boolean>,
   chatArtifacts: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.chatArtifacts, chatId) as Promise<SessionArtifactsSummary | undefined>,
   exportDesign: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.designExport, chatId) as Promise<void>,
   requestOverlay: (request) => ipcRenderer.invoke(SHELL_CHANNELS.overlayRequest, request) as Promise<OverlayAnswer>,
+  // JSON copies: the page's reactive proxies do not survive a structured clone
+  commitFlyout: (request) => ipcRenderer.invoke(SHELL_CHANNELS.commitFlyout, JSON.parse(JSON.stringify(request))) as Promise<CommitFlyoutClosed>,
+  updateCommitFlyout: (update) => {
+    ipcRenderer.send(SHELL_CHANNELS.commitFlyoutUpdate, JSON.parse(JSON.stringify(update)));
+  },
+  moveCommitFlyout: (move) => {
+    ipcRenderer.send(SHELL_CHANNELS.commitFlyoutMove, JSON.parse(JSON.stringify(move)));
+  },
+  closeCommitFlyout: () => {
+    ipcRenderer.send(SHELL_CHANNELS.commitFlyoutClose, {});
+  },
+  focusCommitFlyout: () => {
+    ipcRenderer.send(SHELL_CHANNELS.commitFlyoutFocus, {});
+  },
+  onCommitFlyoutRetry: (listener) => subscribe<CommitFlyoutTarget>(SHELL_CHANNELS.commitFlyoutRetry, listener),
+  onCommitFlyoutLeft: (listener) => subscribe<CommitFlyoutLeft>(SHELL_CHANNELS.commitFlyoutLeft, listener),
   openAppMenu: (anchor) => ipcRenderer.invoke(SHELL_CHANNELS.appMenu, { x: anchor.x, y: anchor.y }) as Promise<void>,
   toggleTheme: () => ipcRenderer.invoke(SHELL_CHANNELS.toggleTheme) as Promise<void>,
   restartEngine: (authority) => ipcRenderer.invoke(SHELL_CHANNELS.restartEngine, authority) as Promise<void>,
@@ -410,7 +431,7 @@ const api: DamoclesShellApi = {
     ipcRenderer.send(SHELL_CHANNELS.themeApplied, Number(revision));
   },
   reportSidebarLayout: (layout) => {
-    ipcRenderer.send(SHELL_CHANNELS.sidebarLayout, { sidebarWidth: layout.sidebarWidth, sections: layout.sections, sectionOrder: layout.sectionOrder, search: layout.search, scm: layout.scm, repositories: layout.repositories, graph: layout.graph });
+    ipcRenderer.send(SHELL_CHANNELS.sidebarLayout, { sidebarWidth: layout.sidebarWidth, dock: layout.dock, search: layout.search, scm: layout.scm, repositories: layout.repositories, graph: layout.graph, chatView: layout.chatView });
   },
   reportGridSizes: (sizes) => {
     ipcRenderer.send(SHELL_CHANNELS.gridSizes, { sideWidth: sizes.sideWidth, bottomHeight: sizes.bottomHeight });
@@ -437,6 +458,7 @@ const api: DamoclesShellApi = {
       toSide: request.toSide,
     }) as Promise<EditorOpenResult>,
   editorTab: (request) => ipcRenderer.invoke(SHELL_CHANNELS.editorTab, { action: request.action, tabId: request.tabId }) as Promise<void>,
+  moveEditorTab: (request) => ipcRenderer.invoke(SHELL_CHANNELS.editorMoveTab, { tabId: request.tabId, toIndex: request.toIndex }) as Promise<boolean>,
   reportEdit: (edit) => {
     const { documentId, version, seq } = edit;
     ipcRenderer.send(SHELL_CHANNELS.editorEdit, 'changes' in edit

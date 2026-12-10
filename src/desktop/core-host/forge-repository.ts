@@ -14,7 +14,7 @@ export function createChatRepositories(scm: CoreScm, log: (line: string) => void
     const runner = scm.runner;
     if (!runner) return { ok: false, text: 'Git is not installed where this chat runs, so the GitHub and GitLab tools cannot read its repository.' };
     const project = scm.service.trustedProjectAt(identityFolder(folder));
-    if (project === PROJECTS_RESOLVING) return { ok: false, text: 'The projects are still loading. Try again in a moment.' };
+    if (project === PROJECTS_RESOLVING) return { ok: false, text: 'The projects are still loading. Try again in a moment.', pending: true };
     if (project === undefined) return { ok: false, text: "This chat's folder is not in a trusted project, so the GitHub and GitLab tools do not read its repository." };
     const read = async (args: readonly string[]): Promise<{ readonly code: number | null; readonly stdout: string }> => {
       const result = await runner.run({ project, cwd: folder, args, kind: 'read', parsed: true, allowFailure: true, maxOutputBytes: 1024 * 1024 });

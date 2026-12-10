@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ WebContentsView: vi.fn(), nativeTheme: { shouldUseDarkColors: true, on: vi.fn(), off: vi.fn() }, protocol: {} }));
 
-import { MAX_CONFIRM_OPTION_LINES, MAX_MENU_ITEMS, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
+import { MAX_COMMIT_FLYOUT_PATH_BYTES, MAX_COMMIT_FLYOUT_REFS, MAX_CONFIRM_OPTION_LINES, MAX_MENU_ITEMS, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_OVERLAY_TEXT_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
 import { MAX_INPUT_VALUE_LENGTH } from '../../../shared/input-validation';
-import { createInputAsker, createQuickPickAsker, parseBrowseCall, parseConnectRequest, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, type InputBrowseHandler, type InputOverlay } from '../overlay';
+import { createInputAsker, createQuickPickAsker, parseBrowseCall, parseCommitFlyoutRequest, parseConnectRequest, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, type InputBrowseHandler, type InputOverlay } from '../overlay';
 import { moreActionsMenu, toOverlayMenu } from '../../shell/scm/scm-menus';
-import type { OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
+import type { CommitFlyoutRequest, OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
+import { MAX_COMMIT_MESSAGE_CHARS, MAX_SCM_COMMIT_FILES, type ScmCommitDetails } from '../../preload/scm-channels';
 
 const grid = { x: 0, y: 40, width: 1000, height: 700 };
 const slots = { main: 'chat', side: 'editor', bottom: 'terminal' } as const;
@@ -641,3 +642,121 @@ describe('the Connect dialog request', () => {
     expect(parseOverlayAnswer({ kind: 'connect', closed: true }, parsed)).toBeUndefined();
   });
 });
+
+describe('the commit card request', () => {
+  const HASH = 'c'.repeat(40);
+  const PARENT = 'd'.repeat(64);
+  const details = {
+    hash: HASH,
+    parents: [PARENT],
+    message: 'Fix login\n\nCloses #12.',
+    messageTruncated: false,
+    author: 'Ada',
+    email: 'ada@example.com',
+    authorDate: 1_700_000_000_000,
+    stat: { files: 2, insertions: 3, deletions: 1 },
+    files: [{ path: 'src/login.ts', status: 'M', insertions: 3, deletions: 1 }, { path: 'logo.png', oldPath: 'old/logo.png', status: 'R' }],
+    filesTruncated: false,
+  };
+  const request: CommitFlyoutRequest = {
+    repoId: 'repo-1',
+    hash: HASH,
+    anchor: { sidebar: { x: 0, y: 40, width: 300, height: 600 }, row: { x: 0, y: 200, width: 300, height: 26 }, dock: { x: 0, y: 400, width: 300, height: 240 }, top: 40, viewport: { width: 960, height: 640 } },
+    view: {
+      commit: { hash: HASH, parents: [PARENT], author: 'Ada', email: 'ada@example.com', authorDate: 1_700_000_000_000, subject: 'Fix login', refs: [{ id: 'refs/heads/main', name: 'main', kind: 'branch', current: true }, { id: 'HEAD', name: 'HEAD', kind: 'head', current: true }] },
+      details: { state: 'ready', details: details as ScmCommitDetails },
+      status: { status: 'ready', pipeline: { id: 77, number: 12, state: 'passed', serverName: 'GitLab', kind: 'gitlab' } },
+      merged: { kind: 'mergeRequest', number: 4, serverName: 'GitLab' },
+      forgeKind: 'gitlab',
+    },
+  };
+  const withView = (view: Record<string, unknown>): unknown => ({ ...request, view: { ...request.view, ...view } });
+
+  it('keeps a well-formed card, rebuilt with no field the shell added', () => {
+    expect(parseCommitFlyoutRequest(request)).toEqual(request);
+    expect(parseCommitFlyoutRequest({ ...request, extra: 1, view: { ...request.view, avatar: 'x' } })).toEqual(request);
+    for (const state of ['loading', 'failed'] as const) expect(parseCommitFlyoutRequest(withView({ details: { state }, status: { status: 'loading' }, merged: null, forgeKind: undefined }))).toEqual({ ...request, view: { ...request.view, details: { state }, status: { status: 'loading' }, merged: null, forgeKind: undefined } });
+  });
+
+  it('shows control and bidi characters of every text but a path as escapes, cut to their bounds', () => {
+    const parsed = parseCommitFlyoutRequest(withView({
+      commit: { ...request.view.commit, subject: `Fix\u202Elogin${'x'.repeat(MAX_OVERLAY_TEXT_LENGTH)}`, author: 'A\u200Bda' },
+      details: { state: 'ready', details: { ...details, message: 'Fix\u202E login\r\n\nBody', files: [{ path: 'odd\u202Ename.ts', status: 'A' }] } },
+    }))!;
+    expect(parsed.view.commit.subject.startsWith('Fix\\u{202E}login')).toBe(true);
+    expect(parsed.view.commit.subject).toHaveLength(MAX_OVERLAY_TEXT_LENGTH);
+    expect(parsed.view.commit.author).toBe('A\\u{200B}da');
+    const ready = parsed.view.details as Extract<typeof parsed.view.details, { state: 'ready' }>;
+    expect(ready.details.message).toBe('Fix\\u{202E} login\n\nBody');
+    // an action names the file by the path git wrote
+    expect(ready.details.files[0]!.path).toBe('odd\u202Ename.ts');
+  });
+
+  it('refuses a card whose commit is not the request\'s, or whose anchor lies outside its viewport', () => {
+    expect(parseCommitFlyoutRequest({ ...request, hash: 'c'.repeat(39) })).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ commit: { ...request.view.commit, hash: PARENT } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ details: { state: 'ready', details: { ...details, hash: PARENT } } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest({ ...request, repoId: '' })).toBeUndefined();
+    expect(parseCommitFlyoutRequest({ ...request, anchor: { ...request.anchor, row: { x: 0, y: 630, width: 300, height: 26 } } })).toBeUndefined();
+    expect(parseCommitFlyoutRequest({ ...request, anchor: { ...request.anchor, row: { x: 0, y: 614.5, width: 300.5, height: 26 } } })).toBeDefined();
+    expect(parseCommitFlyoutRequest({ ...request, anchor: { ...request.anchor, top: 641 } })).toBeUndefined();
+    expect(parseCommitFlyoutRequest({ ...request, anchor: { ...request.anchor, viewport: { width: Number.POSITIVE_INFINITY, height: 640 } } })).toBeUndefined();
+  });
+
+  it('refuses a malformed ref, file, count, CI state or merge request, and more files than main lists', () => {
+    expect(parseCommitFlyoutRequest(withView({ commit: { ...request.view.commit, refs: [{ id: 'refs/heads/../x', name: 'x', kind: 'branch', current: false }] } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ commit: { ...request.view.commit, refs: [{ id: 'refs/heads/x', name: 'x', kind: 'stash', current: false }] } }))).toBeUndefined();
+    const withDetails = (patch: Record<string, unknown>): unknown => withView({ details: { state: 'ready', details: { ...details, ...patch } } });
+    expect(parseCommitFlyoutRequest(withDetails({ files: [{ path: 'a.ts', status: 'X' }] }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withDetails({ files: [{ path: '', status: 'A' }] }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withDetails({ files: [{ path: 'a.ts', status: 'A', insertions: -1 }] }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withDetails({ files: [{ path: 'a.ts', status: 'A', deletions: 1.5 }] }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withDetails({ stat: { files: 1, insertions: 1 } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withDetails({ files: Array.from({ length: MAX_SCM_COMMIT_FILES + 1 }, (_, index) => ({ path: `f${index}`, status: 'A' })) }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ status: { status: 'ready', pipeline: { id: 1, number: 1, state: 'exploded', serverName: 'GitLab', kind: 'gitlab' } } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ status: { status: 'none' } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ merged: { kind: 'mergeRequest', number: 0, serverName: 'GitLab' } }))).toBeUndefined();
+    expect(parseCommitFlyoutRequest(withView({ forgeKind: 'bitbucket' }))).toBeUndefined();
+  });
+
+  // history's %s and %aN reach the shell unbounded, and a commit under "All" can carry hundreds of branches
+  it('cuts a text past its bound and keeps the first refs with a count of the rest, rather than refusing the card', () => {
+    const long = 'y'.repeat(MAX_COMMIT_MESSAGE_CHARS + 10);
+    const refs = Array.from({ length: MAX_COMMIT_FLYOUT_REFS + 3 }, (_, index) => ({ id: `refs/heads/b${index}`, name: `b${index}`, kind: 'branch', current: false }));
+    const parsed = parseCommitFlyoutRequest(withView({
+      commit: { ...request.view.commit, subject: long, author: long, email: long, refs: [{ id: `refs/heads/${'r'.repeat(2000)}`, name: 'r'.repeat(2000), kind: 'branch', current: false }, ...refs] },
+      details: { state: 'ready', details: { ...details, author: long, message: long } },
+    }))!;
+    expect(parsed).toBeDefined();
+    expect(parsed.view.commit.subject).toHaveLength(MAX_OVERLAY_TEXT_LENGTH);
+    expect(parsed.view.commit.refs).toHaveLength(MAX_COMMIT_FLYOUT_REFS);
+    expect(parsed.view.commit.refs[0]!.id).toBe('refs/heads/b0');
+    expect(parsed.view.refsOmitted).toBe(4);
+    const ready = parsed.view.details as Extract<typeof parsed.view.details, { state: 'ready' }>;
+    expect(ready.details.message).toHaveLength(MAX_COMMIT_MESSAGE_CHARS);
+    expect(ready.details.messageTruncated).toBe(true);
+    expect(parseCommitFlyoutRequest(withView({ commit: { ...request.view.commit, refs: [{ id: 'refs/heads/main', name: 'n'.repeat(500), kind: 'branch', current: true }] } }))!.view.commit.refs[0]!.name).toHaveLength(MAX_OVERLAY_LABEL_LENGTH);
+    expect(parseCommitFlyoutRequest(request)!.view.refsOmitted).toBeUndefined();
+  });
+
+  it('keeps only the files whose paths fit the card\'s bound, and says the list is cut', () => {
+    const files = Array.from({ length: 5000 }, (_, index) => ({ path: `${'p'.repeat(1000)}/${index}`, status: 'A' }));
+    const parsed = parseCommitFlyoutRequest(withView({ details: { state: 'ready', details: { ...details, files } } }))!;
+    const ready = parsed.view.details as Extract<typeof parsed.view.details, { state: 'ready' }>;
+    expect(ready.details.files.length).toBeGreaterThan(0);
+    expect(ready.details.files.length).toBeLessThan(files.length);
+    expect(ready.details.files.reduce((bytes, file) => bytes + Buffer.byteLength(file.path), 0)).toBeLessThanOrEqual(MAX_COMMIT_FLYOUT_PATH_BYTES);
+    expect(ready.details.filesTruncated).toBe(true);
+  });
+
+  it('opens only through its own channel, and the page answers only Escape or ×', () => {
+    expect(parseOverlayRequest({ kind: 'commitFlyout', ...request })).toBeUndefined();
+    const open: OverlayRequest = { kind: 'commitFlyout', ...request };
+    expect(parseOverlayAnswer({ kind: 'commitFlyout', reason: 'escape' }, open)).toEqual({ kind: 'commitFlyout', reason: 'escape' });
+    expect(parseOverlayAnswer({ kind: 'commitFlyout', reason: 'close' }, open)).toEqual({ kind: 'commitFlyout', reason: 'close' });
+    expect(parseOverlayAnswer({ kind: 'commitFlyout', reason: 'replaced' }, open)).toBeUndefined();
+    expect(parseOverlayAnswer({ kind: 'commitFlyout', reason: 'escape' }, MENU_REQUEST)).toBeUndefined();
+  });
+});
+
+const MENU_REQUEST: OverlayRequest = { kind: 'menu', label: 'Actions', anchor: { x: 0, y: 0, width: 1, height: 1 }, items: [{ kind: 'item', id: 'open', label: 'Open' }] };

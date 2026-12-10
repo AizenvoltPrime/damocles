@@ -91,14 +91,14 @@ function onFocusOut(event: FocusEvent): void {
         v-else-if="item.part === 'dayPeriod'"
         :part="item.part"
         :aria-valuetext="periodText(item.value)"
-        class="rounded-sm px-0.5 outline-none focus:bg-accent focus:text-accent-foreground"
+        class="rounded-sm px-0.5 focus-visible:outline-hidden focus:bg-accent focus:text-accent-foreground"
       >
         {{ periodText(item.value) }}
       </TimeFieldInput>
       <TimeFieldInput
         v-else
         :part="item.part"
-        class="rounded-sm px-0.5 outline-none focus:bg-accent focus:text-accent-foreground"
+        class="rounded-sm px-0.5 focus-visible:outline-hidden focus:bg-accent focus:text-accent-foreground"
       >
         {{ item.value }}
       </TimeFieldInput>

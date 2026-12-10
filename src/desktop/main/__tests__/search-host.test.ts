@@ -114,6 +114,9 @@ beforeEach(() => {
     designScreens: { is: () => false, preview: async () => undefined },
     worktreeBranch: () => undefined,
     awaitsRegistry: () => false,
+    reopen: () => 'wait',
+    addToChatRefusal: () => undefined,
+    noJobLog: () => undefined,
   });
   host = new SearchHost({
     osOf: () => process.platform,

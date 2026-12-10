@@ -4,12 +4,15 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import { activeChat, expect, test } from './support/fixtures';
 import { git } from './support/git';
 import { DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
-import { seedStubModel, type HermeticHome } from './support/hermetic';
+import { readUserSettings, seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { onMainWindow, selectedProjectKey, shellState } from './support/shell';
 import { addProject, chatInput, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho } from './support/ui';
 import { chatEntry, chatList, chatRow, clickChat, clickRowAction, clickSectionAction, listChats, projectKeyOf, projectRow, readyShell, renameInline, sectionAction } from './support/shell-ui';
-import { answerConfirm, answerTagPicker, confirmDialog, focusedMenuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
+import { answerConfirm, answerTagPicker, confirmDialog, focusedMenuItem, overlayMenu, overlayViewState, readyOverlay, tagPicker } from './support/overlay';
+import { escapeRegExp, seedStoredChat } from './support/journeys';
+
+const TAG_COLORS = 'damocles.desktop.chats.tagColors';
 
 type RewindItem = { messageId: string; content: string };
 
@@ -32,8 +35,8 @@ function sessionText(root: string, sessionId: string): string {
   return file ? fs.readFileSync(file, 'utf8') : '';
 }
 
-// The default open Files, Source control and Graph leave Chats one row on the 1024x768 screens of the macOS and Windows
-// runners, where the list scrolls a row away from the pointer that hovers it.
+// A layout with no dock and every tool section collapsed becomes a folded dock, so Chats is never cut to a row on the runners'
+// 1024x768 screens, where the list scrolls a row away from the pointer that hovers it.
 function seedSidebarWithRoomForChats(home: HermeticHome): void {
   fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
     version: 2,
@@ -155,6 +158,8 @@ test('sidebar edits: rename, tag and delete change the session files for loaded 
     expect(view.focused).toBe(true);
     await expect.poll(() => focusedMenuItem(overlay)).toBe('open');
     await overlay.keyboard.press('ArrowDown');
+    await expect.poll(() => focusedMenuItem(overlay)).toBe('star');
+    await overlay.keyboard.press('ArrowDown');
     await expect.poll(() => focusedMenuItem(overlay)).toBe('rename');
     await overlay.keyboard.press('End');
     await expect.poll(() => focusedMenuItem(overlay)).toBe('delete');
@@ -186,8 +191,29 @@ test('sidebar edits: rename, tag and delete change the session files for loaded 
     await expect(chatRow(shell, selected).getByTestId('chat-tag')).toHaveText('release');
     await expect.poll(() => sessionText(home.agentDir, selected)).toContain('release');
     await shell.locator('[data-testid="tag-chip"][data-tag="release"]').click();
-    await expect(chatList(shell).getByRole('option')).toHaveCount(1);
+    // the filter keeps the one chat and its group's header
+    await expect(chatList(shell).locator('[data-chat-row][role="option"]')).toHaveCount(1);
+    await expect(chatList(shell).getByTestId('chat-group')).toHaveCount(1);
     await shell.locator('[data-testid="tag-chip"][data-tag="release"]').click();
+
+    // A color picked in the tag picker colors the tag's dot on the badge and the chip, and user settings keep only that pick.
+    await clickRowAction(shell, selected, 'tag');
+    const picker = tagPicker(await readyOverlay(app));
+    await expect(picker.getByRole('radiogroup', { name: 'Color for every chat tagged “release”' })).toBeVisible();
+    await picker.getByRole('radio', { name: 'Red' }).click();
+    await picker.getByTestId('overlay-tag-save').click();
+    await expect(chatRow(shell, selected).getByTestId('tag-dot')).toHaveAttribute('data-tag-color', 'danger');
+    const chip = shell.locator('[data-testid="tag-chip"][data-tag="release"]');
+    await expect(chip.getByTestId('tag-dot')).toHaveAttribute('data-tag-color', 'danger');
+    await expect(chip).toHaveAccessibleName('release, 1 chat');
+    await expect.poll(() => readUserSettings(home)[TAG_COLORS]).toEqual({ release: 'danger' });
+    // Default color gives the tag back its own color, which user settings then leave out
+    await clickRowAction(shell, selected, 'tag');
+    const again = tagPicker(await readyOverlay(app));
+    await again.getByRole('button', { name: 'Default color', exact: true }).click();
+    await again.getByTestId('overlay-tag-save').click();
+    await expect.poll(() => readUserSettings(home)[TAG_COLORS] ?? {}).toEqual({});
+    await expect(chip.getByTestId('tag-dot')).not.toHaveAttribute('data-tag-color', 'danger');
 
     // Delete the loaded chat: the dialog names it, Cancel keeps it, Delete removes the row and the file.
     await clickRowAction(shell, loaded, 'delete');
@@ -203,6 +229,120 @@ test('sidebar edits: rename, tag and delete change the session files for loaded 
   } finally {
     await stub.close();
   }
+});
+
+test('chat grouping: by worktree by default, chats outside a worktree under Project folder; Date is one click away and the choice survives a relaunch', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    {
+      const { app, close } = await launch();
+      const shell = await openProject(app, home.project);
+      const id = await newStoredChat(app, shell, 'grouped chat');
+      const pair = shell.getByTestId('chat-grouping');
+      await expect(pair).toHaveAttribute('role', 'radiogroup');
+      await expect(pair).toHaveAccessibleName('Group chats by');
+      await expect(pair.locator('[data-mode="worktree"]')).toHaveAttribute('aria-checked', 'true');
+      await expect(chatList(shell).locator('[data-testid="chat-group"][data-group-key="project"]')).toContainText('Project folder');
+      expect((await chatEntry(app, id))?.groupKey).toBeUndefined();
+      await pair.locator('[data-mode="date"]').click();
+      await expect(chatList(shell).getByTestId('chat-group')).toHaveCount(0);
+      await expect(chatList(shell)).toContainText('Today');
+      await expect(chatRow(shell, id)).toBeVisible();
+      await expect.poll(async () => (await shellState(app)).layout.chatView.grouping).toBe('date');
+      await close();
+    }
+    const { app, close } = await launch();
+    const shell = await readyShell(app);
+    await expect(shell.locator('[data-testid="chat-grouping-option"][data-mode="date"]')).toHaveAttribute('aria-checked', 'true');
+    await expect(chatList(shell).getByTestId('chat-group')).toHaveCount(0);
+    await close();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('stars: a star from the row, the row menu or the chat header shows in all three; the Starred tabs reorder by key and menu, keep their order across a relaunch, and lose a deleted chat', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(300_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    seedSidebarWithRoomForChats(home);
+    const starredIds = async (app: ElectronApplication): Promise<string[]> => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id);
+    let ids: string[];
+    {
+      const { app, close } = await launch();
+      const shell = await openProject(app, home.project);
+      ids = [];
+      for (let i = 1; i <= 3; i++) ids.push(await newStoredChat(app, shell, `star ${i}`));
+      const [first, second, third] = ids as [string, string, string];
+      const strip = shell.getByTestId('starred-tabs');
+      await expect(strip).toHaveCount(0);
+
+      // From the row's hover action: the row marks it, the strip shows it, and the open chat's header presses its star.
+      await clickChat(shell, first);
+      await clickRowAction(shell, first, 'star');
+      await expect.poll(() => starredIds(app)).toEqual([first]);
+      await expect(chatRow(shell, first).getByTestId('chat-star-mark')).toBeVisible();
+      await expect(strip.locator(`[data-testid="starred-tab"][data-chat-id="${first}"]`)).toHaveAttribute('aria-selected', 'true');
+      await expect((await activeChat(app)).getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+
+      // From the row menu, then from the chat header: each new star joins at the end.
+      await chatRow(shell, second).click({ button: 'right' });
+      const overlay = await readyOverlay(app);
+      await overlay.locator('[data-item-id="star"]').click();
+      await expect.poll(() => starredIds(app)).toEqual([first, second]);
+      await clickChat(shell, third);
+      const header = (await activeChat(app)).getByTestId('chat-header-star');
+      await expect(header).toHaveAttribute('aria-pressed', 'false');
+      await header.click();
+      await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
+      await expect(header).toHaveAttribute('aria-pressed', 'true');
+      await expect(chatRow(shell, third).getByTestId('chat-star-mark')).toBeVisible();
+
+      // Ctrl+Shift+PageUp on a focused tab moves it, and the live region says where.
+      const tab = (id: string) => strip.locator(`[data-testid="starred-tab"][data-chat-id="${id}"]`);
+      await tab(third).focus();
+      await shell.keyboard.press('Control+Shift+PageUp');
+      await expect.poll(() => starredIds(app)).toEqual([first, third, second]);
+      await expect(strip.getByTestId('starred-tab-announcement')).toContainText('moved to position 2 of 3');
+      await expect(tab(third)).toBeFocused();
+
+      // The tab menu's Move left.
+      await tab(second).click({ button: 'right' });
+      await (await readyOverlay(app)).locator('[data-item-id="moveLeft"]').click();
+      await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
+      await close();
+    }
+
+    // The order is the project's, kept in chat-lists.json across a relaunch.
+    const { app, close } = await launch();
+    const shell = await readyShell(app);
+    const [first, second, third] = ids as [string, string, string];
+    await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
+    await expect(shell.getByTestId('starred-tab')).toHaveCount(3);
+
+    // × unstars; a deleted chat leaves the strip.
+    await shell.locator(`[data-testid="starred-tab"][data-chat-id="${first}"]`).hover();
+    await shell.locator(`[data-testid="starred-tab"][data-chat-id="${first}"] [data-testid="starred-tab-unstar"]`).click();
+    await expect.poll(() => starredIds(app)).toEqual([second, third]);
+    await clickRowAction(shell, second, 'delete');
+    await answerConfirm(app, true);
+    await expect.poll(() => starredIds(app)).toEqual([third]);
+    await expect(shell.getByTestId('starred-tab')).toHaveCount(1);
+    await close();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('tag colors: user settings give each tag its color, which its dot shows, and a hand-written value Damocles cannot use is ignored', async ({ home, launch }) => {
+  writeUserSettings(home, { [TAG_COLORS]: { release: 'danger', review: '#00809a99', typo: 'purple', upper: '#00809A99', ' padded': 'info' } });
+  seedStoredChat(home, home.project, { title: 'tagged chat', at: new Date(), tag: 'release' });
+  const { app } = await launch();
+  await expect.poll(async () => (await shellState(app)).tagColors).toEqual({ release: 'danger', review: '#00809a99' });
+  const shell = await openProject(app, home.project);
+  await expect(chatList(shell).getByRole('option', { name: /tagged chat/ }).getByTestId('tag-dot')).toHaveAttribute('data-tag-color', 'danger');
 });
 
 test('chats across projects: per-chat model and thinking, fork with replayed history, and a restart that restores projects, selection and conversation', async ({ foreground: _foreground, home, launch }) => {
@@ -297,9 +437,11 @@ test('the New button stays in place on hover, and enabled controls in the shell,
   await expect(overlayMenu(overlay)).toHaveCount(0);
 });
 
-test("D42: the Projects list and the chat header show each project's branch from git's HEAD, trusted or not, and follow a checkout made outside the app", async ({ home, launch }) => {
+test("D42: main publishes each project's branch from git's HEAD, trusted or not; the chat header and the chat list's Project folder header show it, the project header never does, and both follow a checkout made outside the app", async ({ home, launch }) => {
   await git(home, home.project, 'init', '-q', '-b', 'main');
   await git(home, home.project, 'commit', '-q', '--allow-empty', '-m', 'init');
+  // a stored chat, so the chat list has its Project folder group
+  seedStoredChat(home, home.project, { title: 'stored chat', at: new Date() });
   // An untrusted project opened at a subfolder of its repository.
   const monorepo = path.join(home.root, 'p', 'mono');
   const subfolder = path.join(monorepo, 'packages', 'app');
@@ -317,14 +459,10 @@ test("D42: the Projects list and the chat header show each project's branch from
   }
 
   const project = async (dir: string) => (await shellState(app)).projects.find((p) => p.fsPath === dir);
-  const branchLabel = async (dir: string) => projectRow(shell, (await project(dir))!.key).getByTestId('project-branch');
   await expect.poll(async () => (await project(home.project))?.branch).toBe('main');
-  await expect(await branchLabel(home.project)).toHaveText('main');
   await expect.poll(async () => (await project(subfolder))?.branch).toBe('main');
   expect((await project(subfolder))?.trusted).toBe(false);
-  await expect(await branchLabel(subfolder)).toHaveText('main');
   expect((await project(plain))?.branch).toBeUndefined();
-  await expect(await branchLabel(plain)).toHaveCount(0);
 
   // The selected chat's header reads the same branch for its own folder.
   const homeKey = (await project(home.project))!.key;
@@ -333,13 +471,20 @@ test("D42: the Projects list and the chat header show each project's branch from
   const headerBranch = (await activeChat(app)).getByTestId('chat-header-branch');
   await expect(headerBranch).toHaveText('main');
   await expect(headerBranch).toHaveAttribute('dir', 'ltr');
+  const projectGroup = chatList(shell).getByRole('option', { name: /^Project folder\b/ });
+  const groupNames = (branch: string): RegExp => new RegExp(`^Project folder · ${escapeRegExp(branch)}, `);
+  await expect(projectGroup).toHaveAccessibleName(groupNames('main'));
 
   await git(home, home.project, 'checkout', '-q', '-b', 'feature/x');
-  await expect(await branchLabel(home.project)).toHaveText('feature/x');
+  await expect.poll(async () => (await project(home.project))?.branch).toBe('feature/x');
   await expect(headerBranch).toHaveText('feature/x');
+  await expect(projectGroup).toHaveAccessibleName(groupNames('feature/x'));
+  // D19: the project header says where the project lives, never its branch
+  await expect(shell.getByTestId('project-header')).not.toContainText('feature/x');
 
   await git(home, home.project, 'checkout', '-q', '--detach');
   const shortId = (await git(home, home.project, 'rev-parse', 'HEAD')).slice(0, 7);
-  await expect(await branchLabel(home.project)).toHaveText(shortId);
+  await expect.poll(async () => (await project(home.project))?.branch).toBe(shortId);
   await expect(headerBranch).toHaveText(shortId);
+  await expect(projectGroup).toHaveAccessibleName(groupNames(shortId));
 });

@@ -13,10 +13,12 @@ export const MAX_BLUR_PX = 24;
 export const SURFACE_OPACITY_RANGE = { min: 0.6, max: 1 } as const;
 export const MAX_WALLPAPER_SETS = 8;
 
-// A theme's window arrangement, CSS px. Must match MAX_SHELL_COORDINATE and MIN_SECTION_SIZE in
-// src/desktop/preload/shell-channels.ts.
+// A theme's window arrangement, CSS px. Must match MAX_SHELL_COORDINATE, MIN_SECTION_SIZE, MIN_PANE_SIZE and MAX_PANE_SIZE
+// in src/desktop/preload/shell-channels.ts.
 export const MAX_ARRANGEMENT_COORDINATE = 100_000;
 export const MIN_ARRANGEMENT_SECTION = 60;
+export const MIN_ARRANGEMENT_PANE = 64;
+export const MAX_ARRANGEMENT_PANE = 384;
 
 // A moving wallpaper's caps, checked from its header before anything decodes it.
 export const MAX_MOVING_BYTES: number = 40 * 1024 * 1024;

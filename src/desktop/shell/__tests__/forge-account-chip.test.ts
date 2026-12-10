@@ -1,9 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, ref, Transition, type Ref } from 'vue';
 import AccountChip from '../forge/AccountChip.vue';
-import { SECTION_CHIP_ROOM } from '../components/sidebar-section';
 import ContextMenu from '../overlay/components/ContextMenu.vue';
 import { checkFailedNotice, chipServers } from '../forge/repo-accounts';
 import { applyShellLocale, shellI18n } from '../i18n';
@@ -41,7 +39,7 @@ interface Run {
   readonly forge: { chooseAccount: ReturnType<typeof vi.fn>; openAccounts: ReturnType<typeof vi.fn> };
 }
 
-function mountChip(servers: readonly RepoServerAccounts[], options: { compact?: boolean; answer?: OverlayAnswer; saved?: boolean; room?: Ref<number> } = {}): Run {
+function mountChip(servers: readonly RepoServerAccounts[], options: { answer?: OverlayAnswer; saved?: boolean } = {}): Run {
   const requests: OverlayRequest[] = [];
   const forge = {
     repoAccounts: vi.fn(),
@@ -58,8 +56,8 @@ function mountChip(servers: readonly RepoServerAccounts[], options: { compact?: 
   } as unknown as DamoclesShellApi;
   const view: RepoAccountsView = { projectKey: 'C:/work/damocles', project: 'damocles', servers };
   const wrapper = mount(AccountChip, {
-    props: { api, repoId: 'repo-1', view, servers, compact: options.compact ?? false },
-    global: { plugins: [shellI18n], provide: options.room ? { [SECTION_CHIP_ROOM]: options.room } : {} },
+    props: { api, repoId: 'repo-1', view, servers },
+    global: { plugins: [shellI18n] },
     attachTo: document.body,
   });
   mounted.push(wrapper);
@@ -67,52 +65,74 @@ function mountChip(servers: readonly RepoServerAccounts[], options: { compact?: 
 }
 
 const chip = (): HTMLElement => document.querySelector<HTMLElement>('[data-testid="forge-account-chip"]')!;
-// the label's parts, which the flex gap sets apart on screen
-const label = (): string => [...document.querySelector('[data-testid="forge-account-chip-label"]')!.children].map((part) => part.textContent!.trim()).filter(Boolean).join(' ');
+// happy-dom runs no container query: a part that folds below 22rem of sidebar is data-fold="wide", its stand-in "short"
+const FOLDS_AWAY = '@max-[22rem]/sb:hidden';
+const parts = (): HTMLElement[] => [...document.querySelector('[data-testid="forge-account-chip-label"]')!.children] as HTMLElement[];
+const words = (shown: (part: HTMLElement) => boolean): string => parts().filter(shown).map((part) => part.textContent!.trim()).filter(Boolean).join(' ');
+// the label's parts, which the flex gap sets apart on screen, in a wide sidebar and below 22rem
+const label = (): string => words((part) => part.dataset['fold'] !== 'short');
+const narrowLabel = (): string => words((part) => part.dataset['fold'] !== 'wide');
+const host = (): string | undefined => document.querySelector<HTMLElement>('[data-testid="forge-account-chip-host"]')?.dataset['host'];
 type Item = Extract<OverlayMenuItem, { kind: 'item' }>;
 const menuOf = (run: Run): Extract<OverlayRequest, { kind: 'menu' }> => run.requests[0] as Extract<OverlayRequest, { kind: 'menu' }>;
 
 describe('AccountChip', () => {
-  it('names every server in the contract words, shows the push server with auto and +N, and lists every server in its title', () => {
+  it('names every server and its repository in the contract words, shows the push server\'s avatar with its host glyph, the login and +N', () => {
     mountChip([INDIGITAL, GITLAB]);
-    expect(chip().getAttribute('aria-label')).toBe('Accounts: astefanopoulos on gitlab.indigital.gr, chosen automatically; alexios-s on gitlab.com, chosen by you');
-    expect(chip().getAttribute('title')).toBe('astefanopoulos on gitlab.indigital.gr, chosen automatically\nalexios-s on gitlab.com, chosen by you');
+    expect(chip().getAttribute('aria-label')).toBe('Accounts: astefanopoulos on gitlab.indigital.gr, chosen automatically, grp/damocles; alexios-s on gitlab.com, chosen by you, alexios-s/damocles');
+    expect(chip().getAttribute('title')).toBe('astefanopoulos on gitlab.indigital.gr, chosen automatically, grp/damocles\nalexios-s on gitlab.com, chosen by you, alexios-s/damocles');
     expect(chip().getAttribute('aria-haspopup')).toBe('menu');
-    expect(label()).toBe('A astefanopoulos auto +1');
+    expect(label()).toBe('A astefanopoulos +1');
+    expect(host()).toBe('gitlab');
+    expect(chip().querySelector('[data-forge-mark="gitlab"]')).not.toBeNull();
   });
 
-  it('shows Choose account in the warning tone when nothing resolved', () => {
+  it('folds the login and +N below 22rem of sidebar, leaving the avatar, while its name and title keep them', () => {
+    mountChip([INDIGITAL, GITLAB]);
+    expect(narrowLabel()).toBe('A');
+    for (const part of parts().filter((each) => each.dataset['fold'] === 'wide')) expect(part.className).toContain(FOLDS_AWAY);
+    expect(chip().getAttribute('aria-label')).toContain('astefanopoulos on gitlab.indigital.gr');
+    expect(chip().className).toContain('shrink-0');
+  });
+
+  it('shows Choose account in the warning tone when nothing resolved, which keeps its first word below 22rem', () => {
     mountChip([unresolved(GITLAB, 'choose')]);
     expect(label()).toBe('Choose account');
+    expect(narrowLabel()).toBe('Choose');
+    expect(parts().find((part) => part.dataset['fold'] === 'short')!.className).toContain('@max-[22rem]/sb:inline');
+    expect(host()).toBe('gitlab');
     expect(chip().className).toContain('--d-warning');
-    expect(chip().getAttribute('aria-label')).toBe('Accounts: gitlab.com, no account chosen');
+    expect(chip().getAttribute('aria-label')).toBe('Accounts: gitlab.com, no account chosen, alexios-s/damocles');
   });
 
-  it('shows sign in again in the warning tone', () => {
+  it('shows Sign in again in the warning tone, which keeps Sign in below 22rem', () => {
     mountChip([{ ...INDIGITAL, state: 'signInAgain', account: { ...ADMIN, needsSignIn: true } }]);
-    expect(label()).toBe('A astef-admin · sign in again');
+    expect(label()).toBe('A astef-admin Sign in again');
+    expect(narrowLabel()).toBe('A Sign in');
+    // below 22rem a glyph, not color alone, tells it from the muted Sign in of a server with no account
+    const again = chip().querySelector<HTMLElement>('[data-testid="forge-account-chip-again"]')!;
+    expect(again.dataset['fold']).toBe('short');
+    expect(again.getAttribute('class')).toContain('@max-[22rem]/sb:inline');
     expect(chip().className).toContain('--d-warning');
-    expect(chip().getAttribute('aria-label')).toBe('Accounts: astef-admin on gitlab.indigital.gr, sign in again');
+    expect(chip().getAttribute('aria-label')).toBe('Accounts: astef-admin on gitlab.indigital.gr, sign in again, grp/damocles');
   });
 
-  it("shows Git's own credentials", () => {
-    mountChip([unresolved(INDIGITAL, 'ownCredentials')]);
-    expect(label()).toBe("Git's own credentials");
-    expect(chip().getAttribute('aria-label')).toBe("Accounts: gitlab.indigital.gr, Git's own credentials");
+  it("shows Git's own credentials as the host glyph and a key", () => {
+    mountChip([{ ...unresolved(INDIGITAL, 'ownCredentials'), kind: 'github' }]);
+    expect(label()).toBe('');
+    expect(host()).toBe('github');
+    expect(chip().querySelector('[data-testid="forge-account-chip-key"]')).not.toBeNull();
+    expect(chip().getAttribute('aria-label')).toBe("Accounts: gitlab.indigital.gr, Git's own credentials, grp/damocles");
   });
 
   it('shows a muted Sign in for a server with no account, named for the sign-in', () => {
     mountChip([{ ...unresolved(GITLAB, 'signIn'), server: 'github.com', serverId: 'github.com', kind: 'github', accounts: [] }]);
     expect(label()).toBe('Sign in');
+    expect(host()).toBe('github');
+    expect(chip().querySelector('[data-testid="forge-account-chip-again"]')).toBeNull();
     expect(chip().className).not.toContain('--d-warning');
-    expect(chip().getAttribute('aria-label')).toBe('Sign in to github.com');
-    expect(chip().getAttribute('title')).toBe("No github.com account. Git's own credentials answer.");
-  });
-
-  it('shrinks to the avatar beside the worktree chip, keeping its name', () => {
-    mountChip([INDIGITAL, GITLAB], { compact: true });
-    expect(label()).toBe('A');
-    expect(chip().getAttribute('aria-label')).toContain('astefanopoulos on gitlab.indigital.gr');
+    expect(chip().getAttribute('aria-label')).toBe('Sign in to github.com, alexios-s/damocles');
+    expect(chip().getAttribute('title')).toBe("No github.com account. Git's own credentials answer.\nalexios-s/damocles");
   });
 
   it('opens one submenu per server when there are several, with radio items, avatars and hints', async () => {
@@ -207,7 +227,7 @@ describe('AccountChip', () => {
     expect(servers.map((server) => server.serverId)).toEqual(['indigital', 'gitlab.com']);
     mountChip(servers);
     expect(chip().getAttribute('aria-label')).not.toContain('github.com');
-    expect(label()).toBe('A astefanopoulos auto +1');
+    expect(label()).toBe('A astefanopoulos +1');
   });
 
   it('says SSO required or not approved by the organization for an account its organization refused', async () => {
@@ -240,71 +260,12 @@ describe('AccountChip', () => {
   });
 });
 
-describe('AccountChip: a fixed label is whole or absent', () => {
-  // happy-dom lays nothing out: a text needs 6px a character, and the header leaves it the room less 40px
-  function layOut(room: Ref<number>): void {
-    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return (this.textContent ?? '').length * 6;
-    });
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return Math.min((this.textContent ?? '').length * 6, room.value - 40);
-    });
-  }
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('folds Choose account to its icon where it would be cut, keeps its words in the name and title, and unfolds when the room grows', async () => {
-    const room = ref(100);
-    layOut(room);
-    mountChip([unresolved(GITLAB, 'choose')], { room });
-    await flushPromises();
-    expect(label()).toBe('');
-    expect(chip().className).toContain('--d-warning');
-    expect(chip().getAttribute('aria-label')).toBe('Accounts: gitlab.com, no account chosen');
-    expect(chip().getAttribute('title')).toBe('gitlab.com, no account chosen');
-    room.value = 200;
-    await flushPromises();
+describe('AccountChip: a state change', () => {
+  it('swaps the label to the new state', async () => {
+    const run = mountChip([unresolved(GITLAB, 'choose')]);
     expect(label()).toBe('Choose account');
-  });
-
-  it('folds when it enters after the loading chip left, as Source Control shows it once the check settles', async () => {
-    const room = ref(100);
-    layOut(room);
-    const shown = ref(false);
-    const servers = [unresolved(GITLAB, 'choose')];
-    const api = { forge: { chooseAccount: vi.fn(), openAccounts: vi.fn() }, requestOverlay: vi.fn() } as unknown as DamoclesShellApi;
-    // ScmSection's out-in swap mounts the chip from the leave's end, outside a render flush
-    const Parent = defineComponent({
-      setup: () => () => h(Transition, { name: 't-chip', mode: 'out-in' }, () => (shown.value
-        ? h(AccountChip, { api, repoId: 'repo-1', view: { projectKey: 'C:/work/damocles', project: 'damocles', servers }, servers, compact: false })
-        : h('span', { 'data-testid': 'forge-account-chip-loading' }))),
-    });
-    mounted.push(mount(Parent, { global: { plugins: [shellI18n], provide: { [SECTION_CHIP_ROOM]: room }, stubs: { transition: false } }, attachTo: document.body }));
-    shown.value = true;
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="forge-account-chip"]')).not.toBeNull());
-    await flushPromises();
-    expect(label()).toBe('');
-  });
-
-  it('measures the new label when the state changes', async () => {
-    const room = ref(100);
-    layOut(room);
-    const run = mountChip([unresolved(GITLAB, 'choose')], { room });
-    await flushPromises();
-    expect(label()).toBe('');
     const signIn = [{ ...unresolved(GITLAB, 'signIn'), accounts: [] }];
     await run.wrapper.setProps({ servers: signIn, view: { projectKey: 'C:/work/damocles', project: 'damocles', servers: signIn } });
-    await flushPromises();
-    expect(label()).toBe('Sign in');
-  });
-
-  it('keeps a login, which is the user\'s data, cut with an ellipsis rather than folded', async () => {
-    const room = ref(60);
-    layOut(room);
-    mountChip([INDIGITAL], { room });
-    await flushPromises();
-    expect(label()).toBe('A astefanopoulos auto');
+    await vi.waitFor(() => expect(label()).toBe('Sign in'));
   });
 });

@@ -8,7 +8,8 @@ import { SCM_STORE } from './scm-store';
 import { visibleText } from '@shared/visible-text';
 
 // The prototype's branch button (VS Code's checkout status bar item): the branch, or a detached HEAD's short hash, with the
-// "local" marker while the branch has no upstream; a click runs Checkout to...
+// "local" marker while the branch has no upstream; a click runs Checkout to... It is as wide as its label, and only the label
+// shrinks in a narrow row.
 const props = defineProps<{ snapshot: ScmRepoSnapshot; head: ScmHead }>();
 const { t } = useI18n();
 const store = inject(SCM_STORE)!;
@@ -53,7 +54,7 @@ function checkout(): void {
     :data-detached="detached || undefined"
     :title="title"
     :aria-label="ariaLabel"
-    class="d-press h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-7 border border-(--d-border2) bg-(--d-card) px-2.25 py-0 font-mono text-11.5 font-normal text-(--d-text) transition-colors duration-150 hover:border-(--d-accent-fill) hover:bg-(--d-card) hover:text-(--d-text) focus-visible:border-(--d-accent-fill) focus-visible:ring-0 focus-visible:ring-offset-0 [&_svg]:size-3.25"
+    class="d-press h-7 min-w-9 flex-[0_1_auto] justify-start gap-1.5 rounded-7 border border-(--d-border2) bg-(--d-card) px-2.25 py-0 font-mono text-11.5 font-normal text-(--d-text) transition-colors duration-150 hover:border-(--d-accent-fill) hover:bg-(--d-card) hover:text-(--d-text) focus-visible:border-(--d-accent-fill) focus-visible:ring-0 focus-visible:ring-offset-0 [&_svg]:size-3.25"
     @click="checkout"
   >
     <span
@@ -89,10 +90,11 @@ function checkout(): void {
       </Transition>
     </span>
     <Transition name="t-badge">
+      <!-- Below 14rem of branch row the title keeps it, and Publish's icon, whose word folded below 18rem, still marks the branch. -->
       <span
         v-if="unpublished"
         data-testid="scm-branch-local"
-        class="shrink-0 font-sans text-10 text-(--d-warning-text)"
+        class="shrink-0 font-sans text-10 text-(--d-warning-text) @max-[14rem]/branchrow:hidden"
       >{{ t('scm.branch.local') }}</span>
     </Transition>
     <ChevronsUpDown

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { DamoclesOverlayApi, InputBrowseResult, OverlayAnswer, OverlayRequest, OverlayState, PaletteCommand, QuickOpenResponse, QuickOpenScope } from '../../preload/overlay-channels';
+import type { CommitFlyoutMove, CommitFlyoutRequest, DamoclesOverlayApi, InputBrowseResult, OverlayAnswer, OverlayRequest, OverlayState, PaletteCommand, QuickOpenResponse, QuickOpenScope } from '../../preload/overlay-channels';
 import type { ShellPlatform } from '../../preload/shell-channels';
 import { applyShellLocale, createLocaleHold } from '../i18n';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
@@ -32,6 +32,7 @@ import ForgeForkDialog from './components/ForgeForkDialog.vue';
 import ForgeProtectedBranchDialog from './components/ForgeProtectedBranchDialog.vue';
 import PipelinePopover from './components/PipelinePopover.vue';
 import ArtifactHistoryPopover from './components/ArtifactHistoryPopover.vue';
+import CommitFlyout from './components/CommitFlyout.vue';
 import ArtifactExportDialog from './components/ArtifactExportDialog.vue';
 import BundleImportDialog from './components/BundleImportDialog.vue';
 import DesignExportDialog from './components/DesignExportDialog.vue';
@@ -72,6 +73,9 @@ function close(id: string): boolean {
 // Answers held while their popup plays its exit; main hides the overlay on an answer, which would cut the exit short.
 const leaving = new Map<string, OverlayAnswer>();
 
+// The commit card playing its exit: main still holds it open until the answer, and may put another commit's card in its place.
+let leavingCard: { readonly id: string; readonly hash: string } | undefined;
+
 // Answers go back only for a request main sent and that is still open, so each request is answered at most once.
 function answer(id: string, value: OverlayAnswer): void {
   const entry = open.value.find((candidate) => candidate.id === id);
@@ -79,12 +83,52 @@ function answer(id: string, value: OverlayAnswer): void {
   // The settings modal has already played its own exit when it reports closed.
   if (entry.request.kind === 'settings') props.api.answer(id, value);
   else leaving.set(id, value);
+  if (entry.request.kind === 'commitFlyout') leavingCard = { id, hash: entry.request.hash };
+}
+
+// Main's update of the open card, or another commit's card in its place, under the same request id: the card keeps its
+// instance, so it neither leaves nor enters. A card of another commit arriving while the last one leaves takes its place and
+// drops the leaving card's answer; an update of the leaving card's own commit changes nothing.
+function updateCard(update: CommitFlyoutRequest): void {
+  const request: OverlayRequest = { kind: 'commitFlyout', ...update };
+  const entry = open.value.find((candidate) => candidate.request.kind === 'commitFlyout');
+  if (entry) {
+    open.value = open.value.map((candidate) => (candidate === entry ? { ...entry, request } : candidate));
+    return;
+  }
+  const card = leavingCard;
+  if (!card || !leaving.has(card.id) || card.hash === update.hash) return;
+  leaving.delete(card.id);
+  leavingCard = undefined;
+  open.value = [...open.value, { id: card.id, request, shown: Promise.resolve() }];
+}
+
+// Main's moved anchor of the open card: the view stays the same object, so the card places itself again and renders nothing
+// else; a move of a card that left or was replaced changes nothing.
+function moveCard(move: CommitFlyoutMove): void {
+  const entry = open.value.find((candidate) => candidate.request.kind === 'commitFlyout');
+  if (!entry || entry.request.kind !== 'commitFlyout' || entry.request.repoId !== move.repoId || entry.request.hash !== move.hash) return;
+  const request: OverlayRequest = { ...entry.request, anchor: move.anchor };
+  open.value = open.value.map((candidate) => (candidate === entry ? { ...entry, request } : candidate));
+}
+
+// A commit card main closed: main has already hidden the view or given it another popup's bounds, which the card's exit
+// would stretch to.
+let cancelledCard: string | undefined;
+
+function cancel(id: string): void {
+  if (open.value.some((entry) => entry.id === id && entry.request.kind === 'commitFlyout')) cancelledCard = id;
+  close(id);
 }
 
 // A popup on its way out is already answered: it takes no input and is gone for assistive technology.
 function onBeforeLeave(element: Element): void {
   element.setAttribute('inert', '');
   element.setAttribute('aria-hidden', 'true');
+  if (cancelledCard !== undefined && (element as HTMLElement).dataset.overlayId === cancelledCard) {
+    cancelledCard = undefined;
+    (element as HTMLElement).style.visibility = 'hidden';
+  }
 }
 
 function onAfterLeave(element: Element): void {
@@ -92,14 +136,16 @@ function onAfterLeave(element: Element): void {
   const value = id === undefined ? undefined : leaving.get(id);
   if (id === undefined || value === undefined) return;
   leaving.delete(id);
+  if (leavingCard?.id === id) leavingCard = undefined;
   props.api.answer(id, value);
 }
 
 // Kinds that handle Escape themselves, so the window's handler leaves it to them: the settings modal and the dialogs through
 // the overlay stack (a search query clears first, a dialog above the modal cancels without closing it), the Connect dialog, the dev container confirmation
 // and the Allow YOLO question through their reka dialogs, and Quick Open, New Terminal, the quick pick, the clone picker, the input box and
-// the version history (whose delete confirmation cancels first) in their own keydown.
-const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory']);
+// the version history (whose delete confirmation cancels first), the tag picker (whose color popover closes first) and the
+// commit card (which answers escape, so focus goes back to its history row) in their own keydown.
+const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory', 'tagPicker', 'commitFlyout']);
 
 // Quick Open asks main for each query; the last answer names the files a pick may choose and how main parsed the query. A
 // query starting with ">" is the command palette, as in VS Code: it lists main's commands once per open request.
@@ -219,7 +265,9 @@ onMounted(async () => {
       });
     }, request.kind === 'settings' ? settingsLocalePending : undefined);
   }));
-  stops.push(props.api.onCancel((id) => afterLocale(() => void close(id))));
+  stops.push(props.api.onCancel((id) => afterLocale(() => cancel(id))));
+  stops.push(props.api.onCommitFlyoutUpdate(updateCard));
+  stops.push(props.api.onCommitFlyoutMove(moveCard));
   // Subscribed before the first read, so a language change between the two is not lost.
   stops.push(props.api.onState(applyState));
   window.addEventListener('keydown', onKeydown);
@@ -411,6 +459,15 @@ onBeforeUnmount(() => {
             @answer="answer(entry.id, $event)"
           />
         </div>
+        <!-- The view covers only the card's rect: no backdrop, no click outside it, no focus trap. -->
+        <CommitFlyout
+          v-else-if="entry.request.kind === 'commitFlyout'"
+          :key="entry.id"
+          :data-overlay-id="entry.id"
+          :api="api"
+          :request="entry.request"
+          @answer="answer(entry.id, $event)"
+        />
         <DropZones
           v-else-if="entry.request.kind === 'dropZones'"
           :key="entry.id"

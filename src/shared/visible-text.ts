@@ -24,7 +24,8 @@ export const visibleText = (text: string): string => text.replace(HIDDEN_CHARACT
 // one piece of shown text: an escape visibleText wrote, or one code point
 const SHOWN_PIECE = /\\u\{[0-9A-F]{1,6}\}|[\s\S]/gu;
 
-function cutBetweenPieces(shown: string, max: number): string {
+/** The start of shown text within max UTF-16 units, cut between pieces, so never inside an escape or a surrogate pair. */
+export function headOfShown(shown: string, max: number): string {
   if (shown.length <= max) return shown;
   let end = 0;
   for (const piece of shown.matchAll(SHOWN_PIECE)) {
@@ -34,15 +35,23 @@ function cutBetweenPieces(shown: string, max: number): string {
   return shown.slice(0, end);
 }
 
+/** The end of shown text within max UTF-16 units, cut between pieces as headOfShown cuts. */
+export function tailOfShown(shown: string, max: number): string {
+  if (shown.length <= max) return shown;
+  const from = shown.length - max;
+  for (const piece of shown.matchAll(SHOWN_PIECE)) if (piece.index >= from) return shown.slice(piece.index);
+  return '';
+}
+
 /** visibleText within max UTF-16 units, cut between pieces, so never inside an escape or a surrogate pair. */
-export const boundedVisible = (text: string, max: number): string => cutBetweenPieces(visibleText(text), max);
+export const boundedVisible = (text: string, max: number): string => headOfShown(visibleText(text), max);
 
 /** Multi-line repository text (a commit's message or diff) the same way, keeping tabs and line breaks; CRLF reads as LF. */
 export const visibleLines = (text: string): string =>
   text.replace(/\r\n/g, '\n').replace(HIDDEN_CHARACTERS, (char: string, offset: number, whole: string) => (char === '\n' ? char : shownAs(char, offset, whole)));
 
 /** visibleLines within max UTF-16 units, cut as boundedVisible cuts. */
-export const boundedLines = (text: string, max: number): string => cutBetweenPieces(visibleLines(text), max);
+export const boundedLines = (text: string, max: number): string => headOfShown(visibleLines(text), max);
 
 /** `text` with every string argument, nested ones included, as `visibleLines` shows it; the catalog keys are Damocles' own. */
 export function visibleArgs(text: LocalizedText): LocalizedText {

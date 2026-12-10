@@ -1,11 +1,12 @@
 import * as dns from 'node:dns/promises';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication, Locator } from '@playwright/test';
+import type { ElectronApplication } from '@playwright/test';
 import { createTestPki } from '../desktop/support/certs';
 import { startForgeStub, type ForgeStub } from '../desktop/support/forge-stub';
 import { writeUserSettings, type HermeticHome } from '../desktop/support/hermetic';
-import { commitMessage, scmSection, setSection } from '../desktop/support/scm';
+import { commitMessage, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
 import { overlayPage, shellPage } from '../desktop/support/shell';
 import { clickMenu } from '../desktop/support/ui';
@@ -72,14 +73,14 @@ async function signIn(app: ElectronApplication): Promise<void> {
   await closeSettingsModal(overlay);
 }
 
-async function connect(run: PublishRun): Promise<{ hostId: string; chip: Locator }> {
+async function connect(run: PublishRun): Promise<{ hostId: string }> {
   const hostId = await addHost(run.app, { alias: 'prod-1', name: 'prod-1' });
   await openRemoteFolder(run.app, hostId, APP);
   await remoteProjectKey(run.app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(run.app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible(CHECKED);
-  return { hostId, chip: scmSection(shell).getByTestId('forge-account-chip') };
+  return { hostId };
 }
 
 async function bareHead(run: PublishRun, repoPath: string): Promise<string | undefined> {

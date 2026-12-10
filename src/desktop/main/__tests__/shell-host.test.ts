@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
   protocol: {},
 }));
 
-import { MAX_COPY_IN_PATH_LENGTH, MAX_COPY_IN_PATHS, MAX_EDITOR_LINK_CHARS, MAX_EDITOR_TEXT_CHARS, MAX_FORMAT_ERROR_CHARS, MAX_ID_LENGTH, SHELL_CHANNELS, type ShellChatList, type ShellState } from '../../preload/shell-channels';
+import { MAX_COPY_IN_PATH_LENGTH, MAX_COPY_IN_PATHS, MAX_EDITOR_LINK_CHARS, MAX_EDITOR_TAB_INDEX, MAX_EDITOR_TEXT_CHARS, MAX_FORMAT_ERROR_CHARS, MAX_ID_LENGTH, MAX_STARRED_CHATS, SHELL_CHANNELS, type ShellChatList, type ShellState } from '../../preload/shell-channels';
 import { DEFAULT_SHELL_LAYOUT } from '../window-layout-store';
 import { MAX_PROJECT_KEY_LENGTH, parseRootKey, rootKey } from '../../preload/folder-root';
 import { parseFileDragPayload, serializeFileDragPayload } from '../../../shared/file-drag';
@@ -170,7 +170,11 @@ describe('ShellHost', () => {
       newChat: vi.fn(async () => { throw new Error('no session'); }),
       renameChat: vi.fn(async () => ({ ok: true })),
       tagChat: vi.fn(async () => ({ ok: true })),
-      searchChats: vi.fn(async () => ({ projectKey: 'p', chats: [], tags: [] })),
+      setTagColor: vi.fn(async () => {}),
+      setWorktreeOrder: vi.fn(async () => true),
+      setStarred: vi.fn(async () => {}),
+      moveStarred: vi.fn(async () => true),
+      searchChats: vi.fn(async () => ({ projectKey: 'p', chats: [], tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } })),
       requestOverlay: vi.fn(async () => ({ kind: 'dismissed' })),
       openAppMenu: vi.fn(),
       setContentBounds: vi.fn(),
@@ -368,15 +372,21 @@ describe('ShellHost', () => {
     await expect(call(SHELL_CHANNELS.chatsSelect, 'x'.repeat(MAX_ID_LENGTH + 1))).rejects.toThrow('Malformed id');
     await expect(call(SHELL_CHANNELS.chatsRename, 's-1', '   ')).rejects.toThrow('Malformed chat name');
     await expect(call(SHELL_CHANNELS.chatsTag, 's-1', 'x'.repeat(51))).rejects.toThrow('Malformed tag');
+    for (const payload of [{ tag: 'docs', color: 'teal' }, { tag: ' docs', color: 'info' }, { tag: null, color: 'info' }, { tag: 'docs', color: '#ff000000' }, { tag: 'docs', color: '#FF0000FF' }, { tag: 'docs', color: 'info', extra: 1 }]) {
+      await expect(call(SHELL_CHANNELS.chatsTagColor, payload)).rejects.toThrow('Malformed tag color');
+    }
     await expect(call(SHELL_CHANNELS.chatsSearch, 'p', 'x'.repeat(201))).rejects.toThrow('Malformed search');
     await expect(call(SHELL_CHANNELS.overlayRequest, { kind: 'menu', anchor: { x: 0, y: 0, width: 1, height: 1 }, items: [{ kind: 'item', id: 'a', label: 'A', icon: 'skull' }] })).rejects.toThrow('Malformed overlay request');
     await expect(call(SHELL_CHANNELS.appMenu, { x: 'a', y: 0 })).rejects.toThrow('Malformed menu anchor');
     expect(actions.renameChat).not.toHaveBeenCalled();
     expect(actions.tagChat).not.toHaveBeenCalled();
+    expect(actions.setTagColor).not.toHaveBeenCalled();
     expect(actions.requestOverlay).not.toHaveBeenCalled();
 
     await call(SHELL_CHANNELS.chatsRename, 's-1', '  New name ');
     await call(SHELL_CHANNELS.chatsTag, 's-1', null);
+    await call(SHELL_CHANNELS.chatsTagColor, { tag: 'docs', color: '#00809a99' });
+    expect(actions.setTagColor).toHaveBeenCalledWith('docs', '#00809a99');
     contents.emit('before-mouse-event', { preventDefault: vi.fn() }, { type: 'mouseUp', button: 'left', x: 1, y: 1, modifiers: [] });
     await call(SHELL_CHANNELS.appMenu, { x: 10, y: 20 });
     await call(SHELL_CHANNELS.overlayRequest, { kind: 'confirm', title: 'T', message: 'M', confirmLabel: 'OK', cancelLabel: 'No', danger: true, injected: 1 });
@@ -384,6 +394,40 @@ describe('ShellHost', () => {
     expect(actions.tagChat).toHaveBeenCalledWith('s-1', null);
     expect(actions.openAppMenu).toHaveBeenCalledWith({ x: 15, y: 30 });
     expect(actions.requestOverlay).toHaveBeenCalledWith({ kind: 'confirm', title: 'T', message: 'M', confirmLabel: 'OK', cancelLabel: 'No', danger: true }, contents);
+  });
+
+  it('takes a worktree group order only as a project key and at most 200 ids, dropping repeats, and answers whether main saved it', async () => {
+    host();
+    const order = ipc.handlers.get(SHELL_CHANNELS.chatsWorktreeOrder)!;
+    // a structured clone keeps an array's holes
+    const holed = Object.assign(new Array<unknown>(2), ['a']);
+    for (const raw of [{ projectKey: 'p', order: 'a' }, { projectKey: '', order: [] }, { projectKey: 'p', order: [''] }, { projectKey: 'p', order: [1] }, { projectKey: 'p', order: holed }, { projectKey: 'p', order: Array.from({ length: 201 }, (_, index) => `w${index}`) }, { projectKey: 'p', order: [], extra: 1 }]) {
+      await expect(order(own, raw)).rejects.toThrow('Malformed worktree group order');
+    }
+    expect(actions.setWorktreeOrder).not.toHaveBeenCalled();
+    expect(await order(own, { projectKey: 'p', order: ['b', 'a', 'b'] })).toBe(true);
+    vi.mocked(actions.setWorktreeOrder).mockResolvedValueOnce(false);
+    expect(await order(own, { projectKey: 'p', order: ['a'] })).toBe(false);
+    expect(vi.mocked(actions.setWorktreeOrder).mock.calls).toEqual([['p', ['b', 'a']], ['p', ['a']]]);
+  });
+
+  it('takes a star only as a chat id and a boolean, and a starred chat move only within the 100 stars a project keeps', async () => {
+    host();
+    const star = ipc.handlers.get(SHELL_CHANNELS.chatsStar)!;
+    const move = ipc.handlers.get(SHELL_CHANNELS.chatsMoveStarred)!;
+    for (const raw of [{ chatId: 's-1', starred: 'yes' }, { chatId: '', starred: true }, { chatId: 'x'.repeat(MAX_ID_LENGTH + 1), starred: true }, { chatId: 's-1' }, { chatId: 's-1', starred: true, extra: 1 }, 's-1']) {
+      await expect(star(own, raw)).rejects.toThrow('Malformed star');
+    }
+    for (const raw of [{ chatId: 's-1', toIndex: -1 }, { chatId: 's-1', toIndex: 1.5 }, { chatId: 's-1', toIndex: MAX_STARRED_CHATS }, { chatId: 's-1', toIndex: '1' }, { chatId: '', toIndex: 0 }, { chatId: 's-1', toIndex: 0, extra: 1 }]) {
+      await expect(move(own, raw)).rejects.toThrow('Malformed starred chat move');
+    }
+    expect(actions.setStarred).not.toHaveBeenCalled();
+    expect(actions.moveStarred).not.toHaveBeenCalled();
+    await star(own, { chatId: 's-1', starred: true });
+    await star(own, { chatId: 's-1', starred: false });
+    await move(own, { chatId: 's-1', toIndex: MAX_STARRED_CHATS - 1 });
+    expect(vi.mocked(actions.setStarred).mock.calls).toEqual([['s-1', true], ['s-1', false]]);
+    expect(vi.mocked(actions.moveStarred).mock.calls).toEqual([['s-1', MAX_STARRED_CHATS - 1]]);
   });
 
   it('runs only a known window control', async () => {
@@ -398,8 +442,10 @@ describe('ShellHost', () => {
 
   it('accepts only the sender\'s own in-range layout fields and only the shell parts as focused part', () => {
     host();
-    const { sidebarWidth, sections, sectionOrder, search, scm, repositories, graph } = DEFAULT_SHELL_LAYOUT;
-    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { sidebarWidth: 100, sections, search });
+    const { sidebarWidth, dock, search, scm, repositories, graph, chatView } = DEFAULT_SHELL_LAYOUT;
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { sidebarWidth: 100, search });
+    // a dock that breaks a rule (here a hidden open tab) refuses the whole report
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, dock: { ...dock, hidden: [dock.open] } });
     // A whole layout reaches main as the sidebar's fields alone, so a stale copy of the grid or the visibility never lands.
     ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false });
     ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, { sideWidth: -1, bottomHeight: 230 });
@@ -408,7 +454,7 @@ describe('ShellHost', () => {
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, 'sidebar');
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, 'editor');
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, null);
-    expect(vi.mocked(actions.setSidebarLayout).mock.calls).toEqual([[{ sidebarWidth, sections, sectionOrder, search, scm, repositories, graph }]]);
+    expect(vi.mocked(actions.setSidebarLayout).mock.calls).toEqual([[{ sidebarWidth, dock, search, scm, repositories, graph, chatView }]]);
     expect(vi.mocked(actions.setGridSizes).mock.calls).toEqual([[{ sideWidth: 640, bottomHeight: 300 }]]);
     expect((actions.setFocusedPart as ReturnType<typeof vi.fn>).mock.calls).toEqual([['sidebar'], ['editor'], [null]]);
     expect(lines).toContain('[shell] ignoring a malformed sidebar layout');
@@ -477,7 +523,7 @@ describe('ShellHost', () => {
     expect(vi.mocked(actions.retryRelocation).mock.calls).toEqual([['p1']]);
   });
 
-  it('takes the Projects section calls only well-formed, and hands main copies of the lists', async () => {
+  it('takes the project rail calls only well-formed, and hands main copies of the lists', async () => {
     actions.setProjectsView = vi.fn(async () => undefined);
     actions.setProjectGroupCollapsed = vi.fn(async () => undefined);
     actions.reorderProjects = vi.fn(async () => true);
@@ -501,7 +547,7 @@ describe('ShellHost', () => {
     expect(vi.mocked(actions.reorderProjects).mock.calls[0]![0]).not.toBe(order);
     await expect(call(SHELL_CHANNELS.projectsReorderGroups, { groupOrder: ['ssh+h1', 'local'] })).resolves.toBe(false);
     for (const [channel, field] of [[SHELL_CHANNELS.projectsReorder, 'order'], [SHELL_CHANNELS.projectsReorderGroups, 'groupOrder']] as const) {
-      for (const list of ['a', [1], [''], ['a', null], Array.from({ length: 10_001 }, (_, i) => `k${i}`)]) {
+      for (const list of ['a', [1], [''], ['a', null], Object.assign(new Array<unknown>(2), ['a']), Array.from({ length: 10_001 }, (_, i) => `k${i}`)]) {
         await expect(call(channel, { [field]: list })).rejects.toThrow('Malformed');
       }
       await expect(call(channel, { [field]: [], more: 1 })).rejects.toThrow('Malformed');
@@ -659,7 +705,7 @@ describe('ShellHost', () => {
     const projects = (...keys: string[]): ShellState['projects'] => keys.map((key) => ({ key, name: key, fsPath: key, trusted: true, authority: { key: 'local', kind: 'local', name: 'This computer' }, platform: 'win32', connection: 'connected', trash: true, running: 0, waiting: 0 }));
     let body: Pick<ShellState, 'projects' | 'selected'> = { projects: projects('a', 'b'), selected: { projectKey: 'a' } };
     const known = new Set(['a', 'b']);
-    const listed = (key: string): ShellChatList | undefined => (known.has(key) ? { projectKey: key, chats: [], tags: [] } : undefined);
+    const listed = (key: string): ShellChatList | undefined => (known.has(key) ? { projectKey: key, chats: [], tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } } : undefined);
     actions.state = vi.fn(() => body as never);
     actions.listChats = vi.fn(async (key: string) => listed(key));
     actions.searchChats = vi.fn(async (key: string) => listed(key));
@@ -667,7 +713,7 @@ describe('ShellHost', () => {
     contents.emit('did-finish-load');
     const call = (channel: string, ...args: unknown[]): Promise<unknown> => ipc.handlers.get(channel)!(own, ...args) as Promise<unknown>;
     const held = (await call(SHELL_CHANNELS.getState)) as ShellState;
-    await expect(call(SHELL_CHANNELS.chatsList, 'b', held.revision)).resolves.toEqual({ projectKey: 'b', chats: [], tags: [] });
+    await expect(call(SHELL_CHANNELS.chatsList, 'b', held.revision)).resolves.toEqual({ projectKey: 'b', chats: [], tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } });
 
     known.delete('b');
     body = { projects: projects('a'), selected: { projectKey: 'a' } };
@@ -841,6 +887,17 @@ describe('editor, Files, layout and Quick Open channels', () => {
     for (const channel of [SHELL_CHANNELS.editorOpen, SHELL_CHANNELS.editorSave, SHELL_CHANNELS.filesDelete, SHELL_CHANNELS.filesList, SHELL_CHANNELS.layoutMove, SHELL_CHANNELS.quickOpen]) {
       await expect(call(channel, { projectKey: 'p', relativePath: 'a' }, foreign)).rejects.toThrow('Rejected');
     }
+  });
+
+  it('passes a tab move on only as an exact { tabId, toIndex } with a whole index in bounds, answering whether main moved it', async () => {
+    editor['moveTab'] = vi.fn(() => true);
+    await expect(call(SHELL_CHANNELS.editorMoveTab, { tabId: 't1', toIndex: 2 })).resolves.toBe(true);
+    expect(editor['moveTab']).toHaveBeenCalledWith({ tabId: 't1', toIndex: 2 });
+    for (const payload of [{ tabId: 't1', toIndex: -1 }, { tabId: 't1', toIndex: 1.5 }, { tabId: 't1', toIndex: MAX_EDITOR_TAB_INDEX + 1 }, { tabId: 't1', toIndex: '2' }, { tabId: '', toIndex: 0 }, { tabId: 't1', toIndex: 0, extra: 1 }, { tabId: 't1' }, 't1']) {
+      await expect(call(SHELL_CHANNELS.editorMoveTab, payload), JSON.stringify(payload)).rejects.toThrow('Malformed tab move');
+    }
+    await expect(call(SHELL_CHANNELS.editorMoveTab, { tabId: 't1', toIndex: 0 }, foreign)).rejects.toThrow('Rejected');
+    expect(editor['moveTab']).toHaveBeenCalledTimes(1);
   });
 
   it('passes on a collapsed folder only as an exact confined folder of the shell page', () => {

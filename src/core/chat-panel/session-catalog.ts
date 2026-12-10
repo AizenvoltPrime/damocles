@@ -35,7 +35,8 @@ export interface SessionCatalog {
   /** Null removes the tag. */
   tag(sessionId: string, tag: string | null): Promise<CatalogResult>;
   /** `deleteArtifacts`: the chat's artifacts folder goes too, after the session file and only once it is gone. */
-  delete(sessionId: string, options?: { readonly deleteArtifacts?: boolean }): Promise<CatalogResult>;
+  // quiet: a refused lease is not announced, since the caller names the chats that stayed itself
+  delete(sessionId: string, options?: { readonly deleteArtifacts?: boolean; readonly quiet?: boolean }): Promise<CatalogResult>;
   /** A session was added or removed, or a listed field changed; not for timestamp-only writes. */
   onDidChange(listener: (change: StoredSessionsChange) => void): Disposable;
 }
@@ -169,7 +170,7 @@ export function createSessionCatalog(deps: SessionCatalogDeps): SessionCatalog {
           }
           await Promise.all([...holders].map((holder) => holder.detachFromDeletedSession()));
           await deletePiSession(folder.fsPath, sessionId, storage.metaIndex);
-        }, { joinPanels: true });
+        }, { joinPanels: true, quiet: options?.quiet === true });
         if (!deleted) return LEASED;
         // The file is gone, which is the deletion; a memory cleanup failure leaves it deleted.
         try {

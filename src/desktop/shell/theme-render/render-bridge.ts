@@ -1,5 +1,5 @@
 import type { PlatformBridge } from '@/composables/usePlatformBridge';
-import type { ShellPlatform } from '../../preload/shell-channels';
+import type { DamoclesShellApi, ShellPlatform } from '../../preload/shell-channels';
 import type { TitleBarApi } from '../components/title-bar-api';
 
 // The theme render page has no preload, no bridge and no input: it draws once and is captured. Its stubs reach nothing.
@@ -46,4 +46,12 @@ export const inertTitleBarApi = (platform: ShellPlatform): TitleBarApi => ({
   restartEngine: NO_WINDOW,
   runUpdateAction: NO_WINDOW,
   windowControl: NO_WINDOW,
+});
+
+/** The sample project header's api: its actions, which only a click starts, reject. */
+export const inertProjectHeaderApi = (platform: ShellPlatform): Pick<DamoclesShellApi, 'showHostCard' | 'grantTrust' | 'newChat' | 'newChatInWorktree' | 'requestOverlay'> => ({
+  ...inertTitleBarApi(platform),
+  grantTrust: NO_WINDOW,
+  newChat: NO_WINDOW,
+  newChatInWorktree: NO_WINDOW,
 });

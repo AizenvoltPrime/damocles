@@ -59,6 +59,8 @@ function setup() {
   };
   let sessionId: string | undefined = 'session-1';
   let loaded = true;
+  // the chat is saved in panels.json, so it may still load
+  let saved = true;
   const pane = {
     showReview: vi.fn((tab: ChatReviewTab) => {
       tabs.set(tab.reviewId, tab);
@@ -68,6 +70,7 @@ function setup() {
       if (tabs.has(tab.reviewId)) tabs.set(tab.reviewId, tab);
     }),
     reviewTabs: () => [...tabs.values()],
+    reopenSaved: vi.fn(async () => undefined),
     closeReview: async (reviewId: string) => {
       tabs.delete(reviewId);
       host.reviewClosed(reviewId);
@@ -77,6 +80,8 @@ function setup() {
     session: () => (loaded ? (session as unknown as ChatSession) : undefined),
     sessionId: () => sessionId,
     title: async () => 'Fix it',
+    savesReview: (chatKey) => !chatKey.includes('|'),
+    chatSaved: () => saved,
     editorPane: () => pane as unknown as EditorPane,
     warn: (message) => warnings.push(message),
     t: (message, ...args) => message.replace(/\{(\d+)\}/g, (_match, index: string) => String(args[Number(index)])),
@@ -102,10 +107,54 @@ function setup() {
     unload: () => {
       loaded = false;
     },
+    load: () => {
+      loaded = true;
+    },
+    forget: () => {
+      saved = false;
+    },
   };
 }
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('the review tab across a relaunch', () => {
+  it('saves a chat\'s review by its chat and scope, and nothing of a remote chat\'s, whose view names it for one connection only', async () => {
+    const { host, pane } = setup();
+    await host.show('panel-1', 'turn');
+    expect(pane.showReview).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'turn' }), { focus: true, saved: { kind: 'review', chat: 'panel-1', scope: 'turn' } });
+    await host.show('ssh+box|panel-2', 'chat');
+    expect(pane.showReview).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'chat' }), { focus: true });
+  });
+
+  it('reopens a saved review without focus in the place restore names, waits while its chat may still load, and opens nothing for a chat that is gone', async () => {
+    const { host, pane, session, unload, load } = setup();
+    unload();
+    expect(host.reopen('panel-1', 'chat', 'entry-1')).toBe('wait');
+    load();
+    await host.reopen('panel-1', 'chat', 'entry-1');
+    expect(session.chatReviewSnapshot).toHaveBeenLastCalledWith('chat', { fresh: true });
+    expect(pane.showReview).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'chat' }), { focus: false, restore: 'entry-1', saved: { kind: 'review', chat: 'panel-1', scope: 'chat' } });
+    // a chat's first totals say it loaded, so the editor asks the owners again
+    host.chatChanged('panel-3', { added: 1, removed: 1, files: 1 }, 1);
+    host.chatChanged('panel-3', { added: 2, removed: 1, files: 1 }, 2);
+    expect(pane.reopenSaved).toHaveBeenCalledTimes(1);
+
+    const gone = setup();
+    gone.unload();
+    gone.forget();
+    await gone.host.reopen('panel-9', 'turn', 'entry-2');
+    expect(gone.pane.showReview).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scope of a review the user opened again before its saved tab reopened', async () => {
+    const { host, pane, tab } = setup();
+    await host.show('panel-1', 'turn');
+    await host.reopen('panel-1', 'chat', 'entry-1');
+    expect(pane.showReview).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'turn' }), { focus: false, restore: 'entry-1', saved: { kind: 'review', chat: 'panel-1', scope: 'turn' } });
+    expect(tab().scope).toBe('turn');
+  });
+});
 
 describe('the review tab', () => {
   it('opens with the chat\'s entries read afresh, their revision and whether a line takes comments', async () => {

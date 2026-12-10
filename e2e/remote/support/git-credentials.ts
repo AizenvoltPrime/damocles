@@ -7,7 +7,8 @@ import type { ElectronApplication } from '@playwright/test';
 import { createTestPki } from '../../desktop/support/certs';
 import { startGitHttpServer, type GitHttpServer } from '../../desktop/support/git-http-server';
 import type { HermeticHome } from '../../desktop/support/hermetic';
-import { commitMessage, moreActions, setSection } from '../../desktop/support/scm';
+import { commitMessage, moreActions } from '../../desktop/support/scm';
+import { openTool } from '../../desktop/support/dock';
 import { overlayPage, shellPage } from '../../desktop/support/shell';
 import { expect } from './remote';
 import { containerReachableAddress, HOST_FROM_CONTAINER, runProgram } from './sshd';
@@ -106,7 +107,7 @@ export const newGitPassword = (): string => `git-${randomBytes(9).toString('base
  */
 export async function scmPush(app: ElectronApplication, publish: boolean): Promise<void> {
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
   await moreActions(app, shell, 'push');
   if (!publish) return;

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication } from '@playwright/test';
+import { piSessionDir } from '../../src/core/pi-session/session-store/session-dir';
 import type { ShellProject } from '../../src/desktop/preload/shell-channels';
 import type { DesktopApp } from './support/app';
 import { activeChat, expect, test } from './support/fixtures';
@@ -10,8 +11,6 @@ import { startOpenAIStub } from './support/openai-stub';
 import { recordedToasts, recordToasts, shellState } from './support/shell';
 import { addProject, answerDialogs, answerOpenDialog, askedDialogs, clickMenu, sendAndAwaitEcho, TRUST_PROMPT } from './support/ui';
 
-// piSessionDir's encoding of a folder (src/core/pi-session/session-store/session-dir.ts).
-const sessionDirName = (folder: string): string => `--${folder.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
 const OFFER_TITLE = '\'s chats here?';
 const REMOTE = 'https://git.example.invalid/acme/widgets.git';
 
@@ -19,7 +18,7 @@ const projectAt = async (app: ElectronApplication, fsPath: string): Promise<Shel
 
 /** The session files of `folder`'s session dir, by id. */
 const chatIdsIn = (home: HermeticHome, folder: string): string[] => {
-  const dir = path.join(home.agentDir, 'sessions', sessionDirName(folder));
+  const dir = piSessionDir(folder, home.agentDir);
   return fs.existsSync(dir) ? fs.readdirSync(dir).flatMap((name) => /^[^_.][^_]*_(.+)\.jsonl$/.exec(name)?.[1] ?? []) : [];
 };
 

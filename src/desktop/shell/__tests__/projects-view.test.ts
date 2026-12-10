@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { canonicalHostColor } from '@shared/host-colors';
 import type { ProjectsView, ShellHost, ShellProject, ShellProjectGroups } from '../../preload/shell-channels';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import { RailWithNotices } from './rail-with-notices';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, fakeShellApi, type FakeShellApi } from './fakes';
 
@@ -49,9 +49,9 @@ interface Options {
   api?: FakeShellApi;
 }
 
-function mountSection(options: Options = {}): { wrapper: VueWrapper; api: FakeShellApi } {
+function mountRail(options: Options = {}): { wrapper: VueWrapper; api: FakeShellApi } {
   const api = options.api ?? fakeShellApi();
-  const wrapper = mount(ProjectsSection, {
+  const wrapper = mount(RailWithNotices, {
     props: {
       api,
       projects: options.projects ?? PROJECTS,
@@ -60,8 +60,6 @@ function mountSection(options: Options = {}): { wrapper: VueWrapper; api: FakeSh
       view: options.view ?? 'grouped',
       groups: options.groups ?? GROUPS,
       platform: 'win32',
-      collapsed: false,
-      bodySize: 200,
     },
     global: { provide: PAGE_PROVIDE, plugins: [shellI18n], stubs: { transition: false, 'transition-group': false } },
     attachTo: document.body,
@@ -72,7 +70,7 @@ function mountSection(options: Options = {}): { wrapper: VueWrapper; api: FakeSh
 
 const list = (wrapper: VueWrapper) => wrapper.get('[role="listbox"]');
 const activeOf = (wrapper: VueWrapper): Element | null => document.getElementById(list(wrapper).attributes('aria-activedescendant')!);
-const header = (wrapper: VueWrapper, group: string) => wrapper.get(`[data-testid="project-group-header"][data-group="${group}"]`);
+const cap = (wrapper: VueWrapper, group: string) => wrapper.get(`[data-testid="project-group-header"][data-group="${group}"]`);
 const press = async (wrapper: VueWrapper, key: string, init: KeyboardEventInit = {}) => {
   await list(wrapper).trigger('keydown', { key, ...init });
   await flushPromises();
@@ -82,13 +80,11 @@ const menuLabels = (api: FakeShellApi): string[] => {
   return request?.kind === 'menu' ? request.items.map((item) => (item.kind === 'item' ? `${item.label}${item.disabled ? ' (disabled)' : ''}` : '-')) : [];
 };
 
-describe('Projects view toggle', () => {
-  it('is one title action named for the other view, and a click sets the view main stores', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
+describe('the rail view toggle', () => {
+  it('is one button in the rail foot named for the other view, and a click sets the view main stores', async () => {
+    const { wrapper, api } = mountRail({ view: 'flat' });
     const toggle = () => wrapper.get('[data-testid="projects-view"]');
     expect(wrapper.findAll('[data-testid="projects-view"]')).toHaveLength(1);
-    expect(toggle().element.closest('[data-testid="sidebar-section-actions"]')).not.toBeNull();
-    expect(wrapper.find('[data-testid="sidebar-section-chip"]').exists()).toBe(false);
     expect(toggle().attributes('data-view')).toBe('flat');
     expect(toggle().attributes('aria-label')).toBe('View by Host');
     expect(toggle().attributes('title')).toBe('View by Host');
@@ -100,40 +96,30 @@ describe('Projects view toggle', () => {
     await wrapper.setProps({ view: 'grouped' });
     expect(toggle().attributes('data-view')).toBe('grouped');
     expect(toggle().attributes('aria-label')).toBe('View as List');
-    expect(toggle().attributes('title')).toBe('View as List');
-    expect(toggle().attributes('aria-pressed')).toBeUndefined();
     await toggle().trigger('click');
     expect(api.setProjectsView).toHaveBeenLastCalledWith('flat');
   });
 
   it('names the action in Greek', () => {
     shellI18n.global.locale.value = 'el';
-    const toggle = (view: ProjectsView) => mountSection({ view }).wrapper.get('[data-testid="projects-view"]');
+    const toggle = (view: ProjectsView) => mountRail({ view }).wrapper.get('[data-testid="projects-view"]');
     expect(toggle('flat').attributes('aria-label')).toBe('Προβολή ανά υπολογιστή');
     expect(toggle('grouped').attributes('aria-label')).toBe('Προβολή ως λίστα');
   });
 
-  it('folds the Untrusted badge of a remote row to its shield in a narrow flat row, so the name keeps room', () => {
-    const projects = [project('a', LOCAL, { trusted: false }), project('x', PROD, { trusted: false })];
-    const label = (wrapper: VueWrapper, key: string) => wrapper.get(`[data-project-key="${key}"] [data-testid="untrusted-badge"] span:last-child`);
-    const flat = mountSection({ view: 'flat', projects });
-    expect(label(flat.wrapper, 'x').classes()).toContain('@max-[14.5rem]/row:sr-only');
-    expect(label(flat.wrapper, 'x').text()).toBe('Untrusted');
-    expect(label(flat.wrapper, 'a').classes()).not.toContain('@max-[14.5rem]/row:sr-only');
-    expect(label(mountSection({ projects }).wrapper, 'x').classes()).not.toContain('@max-[14.5rem]/row:sr-only');
-  });
-
-  it('draws one list in flat view, each remote row with its host badge', () => {
-    const { wrapper } = mountSection({ view: 'flat' });
+  it('draws avatars with no caps in flat view, a remote avatar with its host\'s connection dot', () => {
+    const { wrapper } = mountRail({ view: 'flat', projects: [...PROJECTS.slice(0, 3), project('y', PROD, { connection: 'offline' })] });
     expect(wrapper.find('[data-testid="project-group"]').exists()).toBe(false);
     expect(wrapper.findAll('[role="option"]').map((option) => option.attributes('data-project-key'))).toEqual(['a', 'x', 'b', 'y']);
-    expect(wrapper.get('[data-project-key="x"] [data-testid="host-badge"]').text()).toBe('prod-1');
+    expect(wrapper.get('[data-project-key="x"] [data-testid="host-status-dot"]').attributes('data-connection')).toBe('connected');
+    expect(wrapper.get('[data-project-key="y"] [data-testid="host-status-dot"]').attributes('data-connection')).toBe('offline');
+    expect(wrapper.find('[data-project-key="a"] [data-testid="host-status-dot"]').exists()).toBe(false);
   });
 });
 
-describe('grouped Projects view', () => {
-  it('is one listbox of groups, each labelled by its header row and holding its projects in the one order', () => {
-    const { wrapper } = mountSection();
+describe('the grouped rail', () => {
+  it('is one listbox of groups, each labelled by its name and holding its projects in the one order', () => {
+    const { wrapper } = mountRail();
     const groups = wrapper.findAll('[role="listbox"] > [role="group"]');
     expect(groups.map((group) => group.attributes('data-group'))).toEqual(['local', 'ssh+h1']);
     for (const group of groups) {
@@ -144,15 +130,14 @@ describe('grouped Projects view', () => {
     }
     expect(groups[0]!.findAll('[data-project-key]').map((row) => row.attributes('data-project-key'))).toEqual(['a', 'b']);
     expect(groups[1]!.findAll('[data-project-key]').map((row) => row.attributes('data-project-key'))).toEqual(['x', 'y']);
-    expect(header(wrapper, 'local').attributes('aria-label')).toBe('This computer, expanded');
-    expect(header(wrapper, 'ssh+h1').attributes('aria-label')).toBe('prod-1, Connected, expanded');
-    // the group header names the host, so a remote row shows its folder and no badge
-    expect(wrapper.get('[data-project-key="x"] [data-testid="project-path"]').text()).toBe('/srv/x');
-    expect(wrapper.find('[data-project-key="x"] [data-testid="host-badge"]').exists()).toBe(false);
+    expect(cap(wrapper, 'local').attributes('aria-label')).toBe('This computer, 2 projects, expanded');
+    expect(cap(wrapper, 'ssh+h1').attributes('aria-label')).toBe('prod-1, Connected, 2 projects, expanded');
+    // the cap names the host, so an avatar carries no dot of its own
+    expect(wrapper.find('[data-project-key="x"] [data-testid="host-status-dot"]').exists()).toBe(false);
   });
 
-  it('moves the active descendant across headers and project rows', async () => {
-    const { wrapper } = mountSection();
+  it('moves the active descendant across caps and avatars', async () => {
+    const { wrapper } = mountRail();
     const seen: string[] = [];
     const name = (element: Element | null): string => element?.getAttribute('data-project-key') ?? `[${element?.getAttribute('data-group')}]`;
     seen.push(name(activeOf(wrapper)));
@@ -163,10 +148,12 @@ describe('grouped Projects view', () => {
     expect(seen).toEqual(['a', 'b', '[ssh+h1]', 'x', 'y', 'y']);
     await press(wrapper, 'Home');
     expect(name(activeOf(wrapper))).toBe('[local]');
+    await press(wrapper, 'End');
+    expect(name(activeOf(wrapper))).toBe('y');
   });
 
-  it('toggles a header row with Enter and Space, opens it with Right and closes it with Left', async () => {
-    const { wrapper, api } = mountSection();
+  it('folds a cap with Enter and Space, unfolds it with Right and folds it with Left', async () => {
+    const { wrapper, api } = mountRail();
     await press(wrapper, 'Home');
     await press(wrapper, 'Enter');
     expect(api.setProjectGroupCollapsed).toHaveBeenLastCalledWith('local', true);
@@ -185,41 +172,67 @@ describe('grouped Projects view', () => {
     expect(api.setProjectGroupCollapsed).toHaveBeenCalledTimes(4);
   });
 
-  it('draws a collapsed group without its rows, keeping its status dot and a count of busy chats', async () => {
-    const projects = [project('a', LOCAL), project('x', PROD, { running: 1 }), project('y', PROD, { waiting: 1, connection: 'offline' })];
-    const { wrapper } = mountSection({ projects, groups: { order: GROUPS.order, collapsed: ['ssh+h1'] } });
+  it('selects a project with Enter and a click', async () => {
+    const { wrapper, api } = mountRail();
+    await press(wrapper, 'ArrowDown');
+    await press(wrapper, 'Enter');
+    expect(api.selectProject).toHaveBeenLastCalledWith('b');
+    await wrapper.get('[data-project-key="y"]').trigger('click');
+    expect(api.selectProject).toHaveBeenLastCalledWith('y');
+  });
+
+  it('draws a folded group with its cap alone and the group\'s most urgent pip', async () => {
+    const projects = [project('a', LOCAL, { running: 2 }), project('x', PROD, { running: 1 }), project('y', PROD, { waiting: 2, connection: 'offline' })];
+    const { wrapper } = mountRail({ projects, groups: { order: GROUPS.order, collapsed: ['local', 'ssh+h1'] } });
     const group = wrapper.get('[data-group="ssh+h1"][data-testid="project-group"]');
     expect(group.attributes('data-collapsed')).toBe('true');
     expect(group.findAll('[data-project-key]')).toHaveLength(0);
-    expect(group.get('[data-testid="host-status-dot"]').attributes('data-connection')).toBe('connected');
-    const count = group.get('[data-testid="group-activity-badge"]');
-    expect(count.text()).toBe('2');
-    expect(count.classes()).toContain('d-tone-warning');
-    expect(header(wrapper, 'ssh+h1').attributes('aria-label')).toBe('prod-1, Connected, collapsed, 2 chats working or waiting');
-    expect(wrapper.find('[data-group="local"] [data-testid="group-activity-badge"]').exists()).toBe(false);
+    const pip = group.get('[data-testid="group-activity-pip"]');
+    expect([pip.attributes('data-pip'), pip.text(), pip.attributes('aria-hidden')]).toEqual(['waiting', '2', 'true']);
+    expect(cap(wrapper, 'ssh+h1').attributes('aria-label')).toBe('prod-1, Connected, 2 projects, collapsed, 3 chats working or waiting');
+    // running alone breathes, with no count
+    const local = wrapper.get('[data-group="local"] [data-testid="group-activity-pip"]');
+    expect([local.attributes('data-pip'), local.text()]).toEqual(['running', '']);
+
+    await wrapper.setProps({ groups: { order: GROUPS.order, collapsed: [] } });
+    expect(wrapper.findAll('[data-testid="group-activity-pip"]').filter((pip) => !pip.classes().includes('t-badge-leave-active'))).toEqual([]);
+    expect(wrapper.get('[data-group="ssh+h1"] [data-testid="host-status-dot"]').attributes('data-connection')).toBe('connected');
   });
 
-  it('tints a group icon in its tone\'s text shade, and shows a custom color as a dot on an icon left in the header\'s color', () => {
+  it('shows each host kind\'s glyph on its cap', () => {
+    const projects = [
+      project('a', LOCAL),
+      project('x', PROD),
+      project('w', { kind: 'wsl', key: 'wsl+Ubuntu', hostId: 'w1', name: 'Ubuntu' }),
+      project('c', { kind: 'container', key: 'container+c1', hostId: 'c1', name: 'api-dev' }),
+    ];
+    const { wrapper } = mountRail({ projects, groups: { order: ['local', 'ssh+h1', 'wsl+Ubuntu', 'container+c1'], collapsed: [] } });
+    const kinds = wrapper.findAll('[data-testid="project-group-header"]').map((header) => [header.attributes('data-kind'), header.get('[data-testid="project-group-icon"]').classes().find((name) => name.startsWith('lucide-'))]);
+    expect(kinds).toEqual([['local', 'lucide-monitor-icon'], ['ssh', 'lucide-server-icon'], ['wsl', 'lucide-square-terminal-icon'], ['container', 'lucide-box-icon']]);
+  });
+
+  it('tints a cap\'s glyph in its tone\'s text shade, and shows a custom color as a dot on a glyph left in the cap\'s color', () => {
     const hosts: ShellHost[] = [
       { hostId: 'h1', kind: 'ssh', authorityKey: 'ssh+h1', name: 'prod-1', color: 'danger', connection: 'connected', signInNeeded: false },
       { hostId: 'h2', kind: 'ssh', authorityKey: 'ssh+h2', name: 'staging', color: canonicalHostColor('#ffff8080')!, connection: 'connected', signInNeeded: false },
     ];
     const projects = [...PROJECTS, project('z', STAGING)];
-    const { wrapper } = mountSection({ projects, hosts, groups: { order: [...GROUPS.order, 'ssh+h2'], collapsed: [] } });
-    const icon = (group: string) => header(wrapper, group).get<SVGElement>('[data-testid="project-group-icon"]');
-    expect(icon('ssh+h1').classes()).toContain('d-tone-danger');
-    expect(header(wrapper, 'ssh+h1').find('[data-testid="project-group-color"]').exists()).toBe(false);
-    expect(icon('ssh+h2').classes().filter((name) => name.startsWith('d-tone-') || name.startsWith('text-'))).toEqual([]);
-    expect(icon('ssh+h2').attributes('style')).toBeUndefined();
-    const dot = header(wrapper, 'ssh+h2').get<HTMLElement>('[data-testid="project-group-color"]');
+    const { wrapper } = mountRail({ projects, hosts, groups: { order: [...GROUPS.order, 'ssh+h2'], collapsed: [] } });
+    const mark = (group: string) => cap(wrapper, group).get<HTMLElement>('[data-trusted-mark]');
+    expect(mark('ssh+h1').classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
+    expect(cap(wrapper, 'ssh+h1').find('[data-testid="project-group-color"]').exists()).toBe(false);
+    // the cap's own muted tone, whose --tone a folded cap's tint mixes from
+    expect(mark('ssh+h2').classes().filter((name) => name.startsWith('d-tone-'))).toEqual(['d-tone-muted']);
+    expect(cap(wrapper, 'ssh+h2').get('[data-testid="project-group-icon"]').attributes('style')).toBeUndefined();
+    const dot = cap(wrapper, 'ssh+h2').get<HTMLElement>('[data-testid="project-group-color"]');
     expect(dot.classes()).toEqual(expect.arrayContaining(['d-tone-custom', 'bg-(--tone)']));
     expect(dot.element.style.getPropertyValue('--host-rgb')).toBe('255 255 128');
     expect(dot.attributes('aria-hidden')).toBe('true');
-    expect(icon('local').classes().some((name) => name.startsWith('d-tone-'))).toBe(false);
+    expect(mark('local').classes().filter((name) => name.startsWith('d-tone-'))).toEqual(['d-tone-muted']);
   });
 
-  it('opens the header menu with Shift+F10 and the Menu key, and with a right click', async () => {
-    const { wrapper, api } = mountSection();
+  it('opens the cap menu with Shift+F10 and the Menu key, and with a right click', async () => {
+    const { wrapper, api } = mountRail();
     await press(wrapper, 'End');
     await press(wrapper, 'ArrowUp');
     await press(wrapper, 'ArrowUp');
@@ -229,16 +242,16 @@ describe('grouped Projects view', () => {
     expect(menuLabels(api)).toEqual(['Details for prod-1', 'Open folder on prod-1...', 'Rename...', '-', 'Move up', 'Move down (disabled)']);
     await press(wrapper, 'ContextMenu');
     expect(api.overlayRequests).toHaveLength(2);
-    await header(wrapper, 'local').trigger('contextmenu', { clientX: 5, clientY: 6 });
+    await cap(wrapper, 'local').trigger('contextmenu', { clientX: 5, clientY: 6 });
     await flushPromises();
     expect(api.overlayRequests.at(-1)).toMatchObject({ label: 'Actions for This computer', anchor: { x: 5, y: 6 } });
     expect(menuLabels(api)).toEqual(['Move up (disabled)', 'Move down']);
   });
 
-  it('opens another folder on the host from the header and the project menus', async () => {
-    const { wrapper, api } = mountSection();
+  it('opens another folder on the host from the cap and the project menus', async () => {
+    const { wrapper, api } = mountRail();
     api.answerNext({ kind: 'menu', itemId: 'openFolder' });
-    await header(wrapper, 'ssh+h1').trigger('contextmenu');
+    await cap(wrapper, 'ssh+h1').trigger('contextmenu');
     await flushPromises();
     expect(api.openHostFolder).toHaveBeenLastCalledWith('h1');
     api.answerNext({ kind: 'menu', itemId: 'openFolder' });
@@ -249,11 +262,26 @@ describe('grouped Projects view', () => {
     expect(api.openConnect).not.toHaveBeenCalled();
   });
 
+  it('renames a host on its card, from the cap menu and from a project menu in either view', async () => {
+    const { wrapper, api } = mountRail();
+    api.answerNext({ kind: 'menu', itemId: 'rename' });
+    await cap(wrapper, 'ssh+h1').trigger('contextmenu');
+    await flushPromises();
+    api.answerNext({ kind: 'menu', itemId: 'rename' });
+    await wrapper.get('[data-project-key="x"]').trigger('contextmenu');
+    await flushPromises();
+    await wrapper.setProps({ view: 'flat' });
+    api.answerNext({ kind: 'menu', itemId: 'rename' });
+    await wrapper.get('[data-project-key="y"]').trigger('contextmenu');
+    await flushPromises();
+    expect(vi.mocked(api.renameHostOnCard).mock.calls).toEqual([['h1'], ['h1'], ['h1']]);
+    expect(api.renameHost).not.toHaveBeenCalled();
+  });
 });
 
 describe('reordering by keyboard and menu', () => {
-  it('moves a project one place in the whole list in flat view with Alt+Up and Alt+Down', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
+  it('moves a project one place in the whole rail in flat view with Alt+Up and Alt+Down', async () => {
+    const { wrapper, api } = mountRail({ view: 'flat' });
     await wrapper.get('[data-project-key="x"]').trigger('click');
     await press(wrapper, 'ArrowDown', { altKey: true });
     expect(api.reorderProjects).toHaveBeenLastCalledWith(['a', 'b', 'x', 'y']);
@@ -263,8 +291,8 @@ describe('reordering by keyboard and menu', () => {
     expect(activeOf(wrapper)?.getAttribute('data-project-key')).toBe('x');
   });
 
-  it('moves a project among its group\'s positions in grouped view, other rows staying where they are', async () => {
-    const { wrapper, api } = mountSection();
+  it('moves a project among its group\'s positions in grouped view, other avatars staying where they are', async () => {
+    const { wrapper, api } = mountRail();
     await wrapper.get('[data-project-key="x"]').trigger('click');
     await press(wrapper, 'ArrowDown', { altKey: true });
     expect(api.reorderProjects).toHaveBeenLastCalledWith(['a', 'y', 'b', 'x']);
@@ -272,28 +300,30 @@ describe('reordering by keyboard and menu', () => {
     expect(api.reorderProjects).toHaveBeenCalledOnce();
   });
 
-  it('moves a group with Alt+Up on its header, keeping a group with no project shown in its place', async () => {
-    const { wrapper, api } = mountSection({ groups: { order: ['local', 'loopback', 'ssh+h1'], collapsed: [] } });
-    await header(wrapper, 'ssh+h1').trigger('click');
+  it('moves a group with Alt+Up on its cap, keeping a group with no project shown in its place', async () => {
+    const { wrapper, api } = mountRail({ groups: { order: ['local', 'loopback', 'ssh+h1'], collapsed: [] } });
+    await press(wrapper, 'End');
+    await press(wrapper, 'ArrowUp');
+    await press(wrapper, 'ArrowUp');
     await press(wrapper, 'ArrowUp', { altKey: true });
     expect(api.reorderProjectGroups).toHaveBeenLastCalledWith(['ssh+h1', 'loopback', 'local']);
     expect(api.reorderProjects).not.toHaveBeenCalled();
   });
 
-  it('runs Move up and Move down from the project and header menus', async () => {
-    const { wrapper, api } = mountSection();
+  it('runs Move up and Move down from the project and cap menus', async () => {
+    const { wrapper, api } = mountRail();
     api.answerNext({ kind: 'menu', itemId: 'moveUp' });
     await wrapper.get('[data-project-key="b"]').trigger('contextmenu');
     await flushPromises();
     expect(api.reorderProjects).toHaveBeenLastCalledWith(['b', 'x', 'a', 'y']);
     api.answerNext({ kind: 'menu', itemId: 'moveDown' });
-    await header(wrapper, 'local').trigger('contextmenu');
+    await cap(wrapper, 'local').trigger('contextmenu');
     await flushPromises();
     expect(api.reorderProjectGroups).toHaveBeenLastCalledWith(['ssh+h1', 'local']);
   });
 
   it('announces each move, a repeated one too, and nothing main refused', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
+    const { wrapper, api } = mountRail({ view: 'flat' });
     const region = wrapper.get('[data-testid="projects-announcement"]');
     const texts: string[] = [];
     new MutationObserver(() => texts.push(region.text())).observe(region.element, { childList: true, characterData: true, subtree: true });
@@ -305,9 +335,10 @@ describe('reordering by keyboard and menu', () => {
     texts.length = 0;
     await press(wrapper, 'ArrowUp', { altKey: true });
     expect(texts).toEqual([]);
-    // the inline line is the one report of a refused order
-    expect(wrapper.get('[data-testid="projects-refusal"]').attributes('role')).toBe('alert');
+    // the notices card is the one report of a refused order
     expect(wrapper.get('[data-testid="projects-refusal"]').text()).toBe('The order could not be saved. Try again.');
+    await flushPromises();
+    expect(wrapper.get('[role="alert"][data-testid="notice-alert"]').text()).toBe('The order could not be saved. Try again.');
   });
 });
 
@@ -316,108 +347,108 @@ describe('reordering by drag', () => {
   function layout(boxes: ReadonlyMap<Element, { top: number; height: number }>): void {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       const box = boxes.get(this) ?? { top: 0, height: 0 };
-      return new DOMRect(0, box.top, 200, box.height);
+      return new DOMRect(0, box.top, 36, box.height);
     });
     vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => {});
   }
-  const pointer = (type: string, clientY: number): PointerEvent => new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientY });
+  const pointer = (type: string, clientY: number): PointerEvent => new PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, clientY });
 
-  it('drops a row on another place in flat view, and a short press still selects', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
-    const rows = ['a', 'x', 'b', 'y'].map((key) => wrapper.get(`[data-project-key="${key}"]`).element);
-    layout(new Map(rows.map((row, index) => [row, { top: index * 35, height: 34 }])));
+  it('drops an avatar on another place in flat view, and a short press still selects', async () => {
+    const { wrapper, api } = mountRail({ view: 'flat' });
+    const avatars = ['a', 'x', 'b', 'y'].map((key) => wrapper.get(`[data-project-key="${key}"]`).element);
+    layout(new Map(avatars.map((avatar, index) => [avatar, { top: index * 42, height: 36 }])));
 
     // 2px is under the 0.25rem threshold
-    rows[0]!.dispatchEvent(pointer('pointerdown', 10));
+    avatars[0]!.dispatchEvent(pointer('pointerdown', 10));
     window.dispatchEvent(pointer('pointermove', 12));
     await flushPromises();
-    expect(rows[0]!.hasAttribute('data-dragging')).toBe(false);
+    expect(avatars[0]!.hasAttribute('data-dragging')).toBe(false);
     window.dispatchEvent(pointer('pointerup', 12));
-    rows[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    avatars[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flushPromises();
     expect(api.selectProject).toHaveBeenCalledWith('a');
     expect(api.reorderProjects).not.toHaveBeenCalled();
 
-    rows[3]!.dispatchEvent(pointer('pointerdown', 120));
-    window.dispatchEvent(pointer('pointermove', 60));
-    window.dispatchEvent(pointer('pointermove', 30));
+    avatars[3]!.dispatchEvent(pointer('pointerdown', 140));
+    window.dispatchEvent(pointer('pointermove', 70));
+    window.dispatchEvent(pointer('pointermove', 40));
     await flushPromises();
-    expect(rows[3]!.getAttribute('data-dragging')).toBe('true');
-    window.dispatchEvent(pointer('pointerup', 30));
+    expect(avatars[3]!.getAttribute('data-dragging')).toBe('true');
+    window.dispatchEvent(pointer('pointerup', 40));
     list(wrapper).element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flushPromises();
     expect(api.reorderProjects).toHaveBeenCalledWith(['a', 'y', 'x', 'b']);
     expect(api.selectProject).toHaveBeenCalledTimes(1);
   });
 
-  it('slides a project dropped on another host\'s group back and says why in the inline alert', async () => {
+  it('slides a project dropped on another host\'s group back and says why in the notices card', async () => {
     const projects = [project('app', PROD), project('billing', PROD), project('web', STAGING)];
-    const { wrapper, api } = mountSection({ projects, groups: { order: ['local', 'ssh+h1', 'ssh+h2'], collapsed: [] } });
+    const { wrapper, api } = mountRail({ projects, groups: { order: ['local', 'ssh+h1', 'ssh+h2'], collapsed: [] } });
     const prod = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]').element;
     const staging = wrapper.get('[data-testid="project-group"][data-group="ssh+h2"]').element;
     const app = wrapper.get('[data-project-key="app"]').element;
     const billing = wrapper.get('[data-project-key="billing"]').element;
-    layout(new Map([[prod, { top: 0, height: 100 }], [app, { top: 30, height: 34 }], [billing, { top: 65, height: 34 }], [staging, { top: 100, height: 70 }]]));
+    layout(new Map([[prod, { top: 0, height: 120 }], [app, { top: 40, height: 36 }], [billing, { top: 82, height: 36 }], [staging, { top: 120, height: 80 }]]));
 
-    app.dispatchEvent(pointer('pointerdown', 40));
-    window.dispatchEvent(pointer('pointermove', 140));
+    app.dispatchEvent(pointer('pointerdown', 50));
+    window.dispatchEvent(pointer('pointermove', 160));
     await flushPromises();
     expect(staging.getAttribute('data-refuse')).toBe('true');
-    window.dispatchEvent(pointer('pointerup', 140));
+    window.dispatchEvent(pointer('pointerup', 160));
     await flushPromises();
 
     expect(api.reorderProjects).not.toHaveBeenCalled();
     expect(app.hasAttribute('data-dragging')).toBe(false);
     expect(staging.hasAttribute('data-refuse')).toBe(false);
-    const alert = wrapper.get('[data-testid="projects-refusal"]');
-    expect(alert.attributes('role')).toBe('alert');
-    expect(alert.text()).toContain('app is on prod-1. Open a folder on staging instead?');
+    const refusal = wrapper.get('[data-testid="projects-refusal"]');
+    expect(refusal.text()).toContain('app is on prod-1. Open a folder on staging instead?');
+    expect(wrapper.get('[role="alert"][data-testid="notice-alert"]').text()).toBe(refusal.get('[data-notice-text]').text());
     await wrapper.get('[data-testid="projects-refusal-action"]').trigger('click');
     expect(api.openHostFolder).toHaveBeenCalledWith('h2');
   });
 
-  it('drops a project among the positions of its group in grouped view, other rows staying where they are', async () => {
-    const { wrapper, api } = mountSection();
+  it('drops a project among the positions of its group in grouped view, other avatars staying where they are', async () => {
+    const { wrapper, api } = mountRail();
     const x = wrapper.get('[data-project-key="x"]').element;
     const y = wrapper.get('[data-project-key="y"]').element;
-    layout(new Map([[x, { top: 100, height: 34 }], [y, { top: 135, height: 34 }]]));
+    layout(new Map([[x, { top: 140, height: 36 }], [y, { top: 182, height: 36 }]]));
 
-    y.dispatchEvent(pointer('pointerdown', 150));
-    window.dispatchEvent(pointer('pointermove', 105));
-    window.dispatchEvent(pointer('pointerup', 105));
+    y.dispatchEvent(pointer('pointerdown', 200));
+    window.dispatchEvent(pointer('pointermove', 145));
+    window.dispatchEvent(pointer('pointerup', 145));
     await flushPromises();
     expect(api.reorderProjects).toHaveBeenCalledWith(['a', 'y', 'b', 'x']);
   });
 
-  it('lets a dropped row go when the state after a saved write keeps the old order, so the next drag starts', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
-    const rows = ['a', 'x', 'b', 'y'].map((key) => wrapper.get(`[data-project-key="${key}"]`).element);
-    layout(new Map(rows.map((row, index) => [row, { top: index * 35, height: 34 }])));
-    rows[3]!.dispatchEvent(pointer('pointerdown', 120));
-    window.dispatchEvent(pointer('pointermove', 30));
-    window.dispatchEvent(pointer('pointerup', 30));
+  it('lets a dropped avatar go when the state after a saved write keeps the old order, so the next drag starts', async () => {
+    const { wrapper, api } = mountRail({ view: 'flat' });
+    const avatars = ['a', 'x', 'b', 'y'].map((key) => wrapper.get(`[data-project-key="${key}"]`).element);
+    layout(new Map(avatars.map((avatar, index) => [avatar, { top: index * 42, height: 36 }])));
+    avatars[3]!.dispatchEvent(pointer('pointerdown', 140));
+    window.dispatchEvent(pointer('pointermove', 40));
+    window.dispatchEvent(pointer('pointerup', 40));
     await flushPromises();
     expect(api.reorderProjects).toHaveBeenCalledWith(['a', 'y', 'x', 'b']);
-    expect(rows[3]!.getAttribute('data-dragging')).toBe('true');
-    // a write that raced this one: main's next state lists the rows as they were
+    expect(avatars[3]!.getAttribute('data-dragging')).toBe('true');
+    // a write that raced this one: main's next state lists the avatars as they were
     await wrapper.setProps({ projects: [...PROJECTS] });
     await flushPromises();
-    expect(rows[3]!.hasAttribute('data-dragging')).toBe(false);
-    rows[3]!.dispatchEvent(new TransitionEvent('transitionend', { bubbles: true, propertyName: 'transform' }));
+    expect(avatars[3]!.hasAttribute('data-dragging')).toBe(false);
+    avatars[3]!.dispatchEvent(new TransitionEvent('transitionend', { bubbles: true, propertyName: 'transform' }));
     await flushPromises();
-    rows[0]!.dispatchEvent(pointer('pointerdown', 10));
-    window.dispatchEvent(pointer('pointermove', 120));
+    avatars[0]!.dispatchEvent(pointer('pointerdown', 10));
+    window.dispatchEvent(pointer('pointermove', 140));
     await flushPromises();
-    expect(rows[0]!.getAttribute('data-dragging')).toBe('true');
+    expect(avatars[0]!.getAttribute('data-dragging')).toBe('true');
   });
 
-  it('drops a group above another by its header', async () => {
-    const { wrapper, api } = mountSection();
+  it('drops a group above another by its cap', async () => {
+    const { wrapper, api } = mountRail();
     const local = wrapper.get('[data-testid="project-group"][data-group="local"]').element;
     const prod = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]').element;
-    layout(new Map([[local, { top: 0, height: 100 }], [prod, { top: 101, height: 100 }]]));
+    layout(new Map([[local, { top: 0, height: 120 }], [prod, { top: 126, height: 120 }]]));
 
-    header(wrapper, 'ssh+h1').element.dispatchEvent(pointer('pointerdown', 110));
+    cap(wrapper, 'ssh+h1').element.dispatchEvent(pointer('pointerdown', 140));
     window.dispatchEvent(pointer('pointermove', 20));
     await flushPromises();
     expect(prod.getAttribute('data-dragging')).toBe('true');
@@ -428,125 +459,21 @@ describe('reordering by drag', () => {
   });
 });
 
-describe('renaming a host', () => {
-  it('renames in place on the group header: Enter saves, a refusal shows inline and shakes, Escape restores', async () => {
-    const api = fakeShellApi([], {
-      renameHost: vi.fn(async (_hostId: string, name: string) => (name === 'staging' ? { ok: false as const, reason: 'taken' as const, clashWith: 'staging' } : { ok: true as const, name })),
-    });
-    const { wrapper } = mountSection({ api });
-    api.answerNext({ kind: 'menu', itemId: 'rename' });
-    await wrapper.get('[data-project-key="x"]').trigger('contextmenu');
-    await flushPromises();
-    const group = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]');
-    const input = group.get<HTMLInputElement>('[data-testid="host-name-input"]');
-    expect(document.activeElement).toBe(input.element);
-    expect(input.element.value).toBe('prod-1');
-
-    await input.setValue('staging');
-    await input.trigger('keydown', { key: 'Enter' });
-    await flushPromises();
-    expect(api.renameHost).toHaveBeenLastCalledWith('h1', 'staging');
-    expect(group.get('[data-testid="host-name-error"]').text()).toBe('Another host is already called staging');
-    expect(input.classes()).toContain('d-shake');
-
-    await input.trigger('keydown', { key: 'Escape' });
-    await flushPromises();
-    expect(group.find('[data-testid="host-name-input"]').exists()).toBe(false);
-    expect(group.get('[data-testid="project-group-name"]').text()).toBe('prod-1');
-    expect(api.renameHost).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(list(wrapper).element);
-
-    api.answerNext({ kind: 'menu', itemId: 'rename' });
-    await header(wrapper, 'ssh+h1').trigger('contextmenu');
-    await flushPromises();
-    await group.get('[data-testid="host-name-input"]').setValue('billing-prod');
-    await group.get('[data-testid="host-name-input"]').trigger('keydown', { key: 'Enter' });
-    await flushPromises();
-    expect(api.renameHost).toHaveBeenLastCalledWith('h1', 'billing-prod');
-    expect(group.find('[data-testid="host-name-input"]').exists()).toBe(false);
-  });
-
-  it('saves on leaving the field, and restores the old name when main refuses it there', async () => {
-    const api = fakeShellApi([], {
-      renameHost: vi.fn(async (_hostId: string, name: string) => (name === 'staging' ? { ok: false as const, reason: 'taken' as const, clashWith: 'staging' } : { ok: true as const, name })),
-    });
-    const { wrapper } = mountSection({ api });
-    const outside = document.body.appendChild(document.createElement('button'));
-    const group = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]');
-    const rename = async (name: string): Promise<void> => {
-      api.answerNext({ kind: 'menu', itemId: 'rename' });
-      await header(wrapper, 'ssh+h1').trigger('contextmenu');
-      await flushPromises();
-      await group.get('[data-testid="host-name-input"]').setValue(name);
-      outside.focus();
-      await flushPromises();
-    };
-    await rename('staging');
-    expect(api.renameHost).toHaveBeenLastCalledWith('h1', 'staging');
-    expect(group.find('[data-testid="host-name-input"]').exists()).toBe(false);
-    expect(group.get('[data-testid="project-group-name"]').text()).toBe('prod-1');
-    await rename('billing-prod');
-    expect(api.renameHost).toHaveBeenLastCalledWith('h1', 'billing-prod');
-    expect(group.find('[data-testid="host-name-input"]').exists()).toBe(false);
-    expect(document.activeElement).toBe(outside);
-    outside.remove();
-  });
-
-  it('says in place that the name was not saved when main could not save it, keeping the field open for another try', async () => {
-    const api = fakeShellApi([], {
-      renameHost: vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('ipc')).mockResolvedValue({ ok: true as const, name: 'billing-prod' }),
-    });
-    const { wrapper } = mountSection({ api });
-    api.answerNext({ kind: 'menu', itemId: 'rename' });
-    await header(wrapper, 'ssh+h1').trigger('contextmenu');
-    await flushPromises();
-    const group = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]');
-    const input = group.get<HTMLInputElement>('[data-testid="host-name-input"]');
-    await input.setValue('billing-prod');
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await input.trigger('keydown', { key: 'Enter' });
-      await flushPromises();
-      expect(group.get('[data-testid="host-name-error"]').text()).toBe('The name could not be saved. Try again.');
-      expect(input.element.value).toBe('billing-prod');
-    }
-    await input.trigger('keydown', { key: 'Enter' });
-    await flushPromises();
-    expect(api.renameHost).toHaveBeenCalledTimes(3);
-    expect(group.find('[data-testid="host-name-input"]').exists()).toBe(false);
-  });
-
-  it('opens the host card to rename from a project menu in flat view', async () => {
-    const { wrapper, api } = mountSection({ view: 'flat' });
-    api.answerNext({ kind: 'menu', itemId: 'rename' });
-    await wrapper.get('[data-project-key="x"]').trigger('contextmenu');
-    await flushPromises();
-    expect(api.renameHostOnCard).toHaveBeenCalledWith('h1');
-    expect(wrapper.find('[data-testid="host-name-input"]').exists()).toBe(false);
-  });
-
-  it('swaps a group header\'s name when the host is renamed', async () => {
-    const { wrapper } = mountSection();
-    await wrapper.setProps({ projects: PROJECTS.map((entry) => (entry.authority.key === 'ssh+h1' ? { ...entry, authority: { ...PROD, name: 'billing-prod' } } : entry)) });
-    // the old name leaves before the new one enters
-    expect(wrapper.get('[data-group="ssh+h1"] [data-testid="project-group-name"] .t-swap-leave-active').text()).toBe('prod-1');
-  });
-});
-
-describe('a project added to the list', () => {
+describe('a project added to the rail', () => {
   it('drops into place, then plays the attention ring once', async () => {
-    const { wrapper } = mountSection({ view: 'flat' });
+    const { wrapper } = mountRail({ view: 'flat' });
     expect(wrapper.find('.d-row-drop').exists()).toBe(false);
     await wrapper.setProps({ projects: [...PROJECTS, project('api', PROD)] });
-    const row = wrapper.get('[data-project-key="api"]');
-    expect(row.classes()).toContain('d-row-drop');
-    row.element.dispatchEvent(new AnimationEvent('animationend', { animationName: 'd-tuck-in' }));
+    const avatar = wrapper.get('[data-project-key="api"]');
+    expect(avatar.classes()).toContain('d-row-drop');
+    avatar.element.dispatchEvent(new AnimationEvent('animationend', { animationName: 'd-tuck-in' }));
     await flushPromises();
-    expect(row.classes()).not.toContain('d-row-drop');
-    expect(row.classes()).toContain('d-attention');
+    expect(avatar.classes()).not.toContain('d-row-drop');
+    expect(avatar.classes()).toContain('d-attention');
   });
 
-  it('opens its collapsed group in grouped view', async () => {
-    const { wrapper, api } = mountSection({ groups: { order: GROUPS.order, collapsed: ['ssh+h1'] } });
+  it('unfolds its folded group in grouped view', async () => {
+    const { wrapper, api } = mountRail({ groups: { order: GROUPS.order, collapsed: ['ssh+h1'] } });
     await wrapper.setProps({ projects: [...PROJECTS, project('api', PROD)] });
     expect(api.setProjectGroupCollapsed).toHaveBeenCalledWith('ssh+h1', false);
   });

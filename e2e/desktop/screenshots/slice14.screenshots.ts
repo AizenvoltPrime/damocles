@@ -5,7 +5,7 @@ import { expect, test } from '../support/fixtures';
 import { setWindowContentSize } from '../support/browser';
 import { filesRow } from '../support/editor';
 import { confirmDialog } from '../support/overlay';
-import { setSection } from '../support/scm';
+import { growDock } from '../support/dock';
 import { openProjectChat, saveScreenshot, setReducedMotion, settled, showShellTheme, THEMES, windowShot } from '../support/screenshots';
 import { overlayPage, PRIMARY, pressKeys, selectedProjectKey, shellPage } from '../support/shell';
 import { SHELL_CHANNELS, type FilesTransferProgress } from '../../../src/desktop/preload/shell-channels';
@@ -80,7 +80,7 @@ test('slice 14 captures', async ({ clipboard: _clipboard, home, launch }, testIn
   await setWindowContentSize(app, 1440, 900);
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
-  for (const section of ['sidebar-projects', 'sidebar-chats']) await setSection(shell, section, false);
+  await growDock(shell);
   for (const folder of ['src', 'src/assets', 'tests']) await filesRow(shell, folder).click();
   await expect(filesRow(shell, 'src/assets/logo.svg')).toBeVisible();
   const key = await selectedProjectKey(app);

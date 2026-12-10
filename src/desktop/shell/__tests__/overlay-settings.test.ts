@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useSettingWritesStore } from '@/components/settings/settings-writes';
 import ExtensionUiDialog from '@/components/ExtensionUiDialog.vue';
 import { VSCODE_HOST_CAPABILITIES } from '@shared/types/messages';
+import settingsSchema from '@shared/generated/settings-schema.json' with { type: 'json' };
 import type { OverlayPrefs, OverlayPrefWrite, OverlaySettingsPage, PopupAnswer, RemoteHostEntry } from '../../preload/overlay-channels';
 import OverlayApp from '../overlay/OverlayApp.vue';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
@@ -320,11 +321,11 @@ describe('overlay settings', () => {
     expect(document.querySelector('[data-testid="settings-row-damocles.desktop.reduceMotion"] [data-testid="setting-error"]')!.textContent).toContain('not allowed');
   });
 
-  it('lists Always show section actions in Appearance, off by default, with its strings in English and Greek, and writes its key', async () => {
+  it('lists Always show tool actions in Appearance, off by default, with its strings in English and Greek, and writes its key', async () => {
     await openSettings(1, 'appearance');
     await flushPromises();
     const row = document.querySelector<HTMLElement>('[data-testid="settings-row-damocles.desktop.sidebar.alwaysShowHeaderActions"]')!;
-    expect(row.querySelector('[id^="settings-row-label-"]')!.textContent!.trim()).toBe('Always show section actions');
+    expect(row.querySelector('[id^="settings-row-label-"]')!.textContent!.trim()).toBe('Always show tool actions');
     const toggle = row.querySelector<HTMLElement>('[role="switch"]')!;
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     toggle.click();
@@ -333,6 +334,10 @@ describe('overlay settings', () => {
       const key = `settingsHost.rows.alwaysShowHeaderActions.${part}`;
       expect(shellI18n.global.te(key, 'en') && shellI18n.global.te(key, 'el'), key).toBe(true);
     }
+    // it governs the tool panes' header actions, and the row says what settings.json's schema says
+    const description = shellI18n.global.t('settingsHost.rows.alwaysShowHeaderActions.description', {}, { locale: 'en' });
+    expect(description).toBe('Controls the visibility of tool actions. A tool\'s actions may either be always visible, or only visible when its pane is focused or hovered over.');
+    expect(settingsSchema.user.properties['damocles.desktop.sidebar.alwaysShowHeaderActions'].description).toBe(description);
   });
 
   it('reverts a preference whose write call fails and says so in the user\'s language, never with the invoke error', async () => {

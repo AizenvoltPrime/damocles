@@ -5,6 +5,7 @@ import { IPC_HANDLER_ERROR_ANNOTATION } from '../desktop/support/fixtures';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { closeSettingsModal, markElement, openSettingsModal } from '../desktop/support/settings';
 import { shellPage, shellState } from '../desktop/support/shell';
+import { hideSidebar } from './support/banners';
 import { clickMenu } from '../desktop/support/ui';
 import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
@@ -165,6 +166,7 @@ test("a new remote chat holding a message keeps its host tab's page when a daemo
     const chat = await newRemoteChat(app, key);
     // what it holds names the new chat's session, which ends with the daemon
     const typedIn = await namedConversation(chat);
+    await hideSidebar(app);
 
     const overlay = await openSettingsModal(app, 'defaults');
     await expectTabLoaded(overlay, 'host');

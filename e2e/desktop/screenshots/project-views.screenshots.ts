@@ -6,10 +6,10 @@ import { expect, test } from '../support/fixtures';
 import type { HermeticHome } from '../support/hermetic';
 import { showView } from '../support/projects';
 import { settled, showShellTheme, THEMES } from '../support/screenshots';
-import { projectsList, readyShell, sectionAction } from '../support/shell-ui';
+import { projectsList, readyShell } from '../support/shell-ui';
 import type { DesktopApp, LaunchOptions } from '../support/app';
 
-// Review captures of the Projects section's flat and by-host views in both themes, not tests: only the screenshots project matches them.
+// Review captures of the project rail's flat and by-host views in both themes, not tests: only the screenshots project matches them.
 const SHOTS = process.env['DAMOCLES_PROJECT_SHOTS'] ?? path.join(os.tmpdir(), 'damocles-project-views');
 const HOST = 'h0e2eshots';
 
@@ -26,7 +26,7 @@ function seed(home: HermeticHome, sidebarWidth?: number): void {
     hosts: { [HOST]: { id: HOST, kind: 'ssh', destination: { kind: 'alias', alias: 'prod-1' }, name: 'prod-1', recentFolders: [], settings: {} } },
     groupOrder: [],
   }));
-  // room for every row of both views
+  // the dock folded, so the chat list beside the rail shows whole
   const collapsed = { collapsed: true, size: 200 };
   fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
     version: 2,
@@ -46,28 +46,23 @@ async function capture(launch: (options?: LaunchOptions) => Promise<DesktopApp>,
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const view of ['flat', 'grouped'] as const) {
     await showView(shell, view);
-    // the switch keeps focus after its click, which keeps the title actions shown
+    // the switch keeps focus after its click, which would ring it in the capture
     await shell.getByTestId('breadcrumb').hover();
     await shell.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     for (const theme of THEMES) {
       await showShellTheme(app, theme);
       await settled(shell);
       await shell.getByTestId('sidebar').screenshot({ path: path.join(SHOTS, `${name}-${view}-${theme}.png`), animations: 'disabled' });
-      // the header's view switch, Connect to host and Open a project folder, revealed by hover
-      await sectionAction(shell, 'connect-host');
-      await settled(shell);
-      await shell.getByTestId('sidebar').screenshot({ path: path.join(SHOTS, `${name}-${view}-${theme}-actions.png`), animations: 'disabled' });
-      await shell.getByTestId('breadcrumb').hover();
     }
   }
 }
 
-test('Projects section, flat and by host', async ({ foreground: _foreground, home, launch }) => {
+test('the project rail, flat and by host', async ({ foreground: _foreground, home, launch }) => {
   seed(home);
   await capture(launch, 'projects');
 });
 
-test('Projects section at the narrowest sidebar, flat and by host', async ({ foreground: _foreground, home, launch }) => {
+test('the project rail at the narrowest sidebar, flat and by host', async ({ foreground: _foreground, home, launch }) => {
   seed(home, MIN_SIDEBAR_WIDTH);
   await capture(launch, 'projects-narrowest');
 });

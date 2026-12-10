@@ -181,7 +181,7 @@ onMounted(() => {
         :aria-describedby="messageId"
         :placeholder="request.placeholder"
         :maxlength="MAX_INPUT_VALUE_LENGTH"
-        class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) outline-none placeholder:text-(--d-faint)"
+        class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
         :class="request.validation ? 'font-mono text-12.5' : 'text-13'"
         @input="touched = true; browseFailed = false; refusal = undefined"
         @keydown="onKeydown"

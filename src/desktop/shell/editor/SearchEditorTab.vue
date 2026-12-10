@@ -481,7 +481,7 @@ const messageText = computed(() => {
           v-if="message?.kind === 'stale'"
           type="button"
           data-testid="search-editor-run"
-          class="cursor-pointer font-medium text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+          class="cursor-pointer font-medium text-(--d-accent) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
           @click="rerun().then(() => code?.focus())"
         >
           {{ t('searchEditor.runSearch') }}

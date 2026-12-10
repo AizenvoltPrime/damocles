@@ -142,7 +142,7 @@ const statusText = computed(() => statusOverride.value ?? t("promptNavigator.sta
         <input
           v-model="query"
           type="text"
-          class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) outline-none placeholder:text-(--d-faint)"
+          class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
           :placeholder="t('promptNavigator.searchPlaceholder')"
           role="combobox"
           aria-controls="prompt-nav-listbox"

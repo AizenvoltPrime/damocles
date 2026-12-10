@@ -38,6 +38,8 @@ function setUp(open: { readonly settings?: boolean; readonly pipeline?: string; 
     jobAction: vi.fn(async () => true),
     jobLogOpen: vi.fn(async () => undefined),
     openOnServer: vi.fn(async () => 'gitlab.indigital.gr'),
+    copyLink: vi.fn(async () => 'gitlab.indigital.gr'),
+    pipelineToChat: vi.fn(async () => true),
     onCiChanged: vi.fn((next) => {
       ciListener = next;
       return () => undefined;
@@ -113,6 +115,18 @@ describe('the job list\'s forge channels', () => {
     expect(() => call(FORGE_CHANNELS.jobLogOpen, { repoId: 'repo-1', jobId: 1.5 })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.openOnServer, { repoId: 'repo-1', target: { url: 'https://evil.test' } })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.ciStatus, { repoId: 'repo-1', extra: true })).toThrow(/Malformed/);
+  });
+
+  it('copy the shown pipeline\'s link and add it to the chat only for the open job list\'s repository, and refuse a malformed call', async () => {
+    const { call, actions } = setUp({ pipeline: 'repo-1' });
+    expect(await call(FORGE_CHANNELS.copyLink, { repoId: 'repo-1', target: { pipelineId: 4312 } })).toBe('gitlab.indigital.gr');
+    expect(actions.copyLink).toHaveBeenCalledWith('repo-1', { pipelineId: 4312 });
+    expect(await call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-1' })).toBe(true);
+    expect(actions.pipelineToChat).toHaveBeenCalledWith('repo-1');
+    expect(() => call(FORGE_CHANNELS.copyLink, { repoId: 'repo-1', target: { url: 'https://evil.test' } })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-1', text: 'forged log' })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-2' })).toThrow(/does not show/);
+    expect(setUp({ settings: true }).call(FORGE_CHANNELS.copyLink, { repoId: 'repo-1', target: { pipelineId: 1 } })).toBe('closed');
   });
 
   it('pushes the open job list\'s repository\'s changes only', () => {

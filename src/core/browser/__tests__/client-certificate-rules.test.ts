@@ -139,23 +139,27 @@ describe('BrowserService client certificates', () => {
     const close = vi.fn(async () => {});
     priv.context = { close };
     priv.userDataDir = profile;
-    const page = (owner: PanelHost, url: string, unreachableUrl: string | null = null) => {
+    // the id main keyed each page's tab by, which the page core reopens for it carries back
+    const pageIds = new Map<PanelHost, string>();
+    const page = (owner: PanelHost, url: string, unreachableUrl: string | null = null, pageId?: string) => {
       const key = { url };
-      priv.pages.set(key, { page: key, chat: owner, closing: false, lastUrl: url, unreachableUrl, pendingAck: null, ackRestartTimer: null, picker: { stopPicking: async () => {} }, panel: { dispose: vi.fn() } });
+      const host = { url } as unknown as PanelHost;
+      if (pageId !== undefined) pageIds.set(host, pageId);
+      priv.pages.set(key, { page: key, chat: owner, closing: false, lastUrl: url, unreachableUrl, pendingAck: null, ackRestartTimer: null, picker: { stopPicking: async () => {} }, panel: { dispose: vi.fn(), host } });
       return key;
     };
-    page(first, 'https://a.test/');
-    const shown = page(first, 'https://b.test/');
+    page(first, 'https://a.test/', null, 'id-a');
+    const shown = page(first, 'https://b.test/', null, 'id-b');
     page(second, 'https://ok.test/', 'https://down.test/');
     priv.scopes.get(priv.humanScopeId(first))!.currentPage = shown;
-    const restore = vi.spyOn(service, 'restoreChatPages').mockResolvedValue();
+    const restore = vi.spyOn(service, 'restoreChatPages').mockResolvedValue([]);
 
-    await service.useClientCertificate('https://intranet.test:443', FILTER);
+    await service.useClientCertificate('https://intranet.test:443', FILTER, (host) => pageIds.get(host));
 
     expect(close).toHaveBeenCalledTimes(1);
     expect(restore.mock.calls).toEqual([
-      [first, ['https://a.test/', 'https://b.test/'], 1, undefined],
-      [second, ['https://down.test/'], undefined, undefined],
+      [first, ['https://a.test/', 'https://b.test/'], 1, undefined, ['id-a', 'id-b']],
+      [second, ['https://down.test/'], undefined, undefined, [undefined]],
     ]);
     // the profile is prepared again for the relaunch, so the reopened pages get the rule
     restore.mockRestore();
@@ -177,7 +181,7 @@ describe('BrowserService client certificates', () => {
       restoreTarget,
       ownsOrigin: () => true,
     });
-    const restore = vi.spyOn(service, 'restoreChatPages').mockResolvedValue();
+    const restore = vi.spyOn(service, 'restoreChatPages').mockResolvedValue([]);
 
     await service.useClientCertificate('https://intranet.test:443', FILTER);
 

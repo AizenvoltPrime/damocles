@@ -136,6 +136,7 @@ export function startCoreForge(platform: CorePlatform, scm: CoreScm, log: (line:
   endpoint.serve('forge.history.context', ({ repo }) => forge.historyContext(repo));
   endpoint.serve('forge.history.avatars', ({ repo, authors }, signal) => forge.authorAvatars(repo, authors, signal));
   endpoint.serve('forge.history.containing', ({ repo, sha }, signal) => forge.containingChange(repo, sha, signal));
+  endpoint.serve('forge.branchChange', ({ repo, branch, base, branchSha }, signal) => forge.branchChange(repo, { branch, base, branchSha }, signal));
   // answered from memory; a missing or stale entry is read in the background, never while a commit waits
   endpoint.serve('forge.branchProtection', ({ repo }) => forge.branchProtection(repo));
   // a refused push waits for this, so a missing or stale entry is read once now

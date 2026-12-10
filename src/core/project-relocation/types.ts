@@ -146,4 +146,6 @@ export type RelocationCode = RelocationRefusalCode | RelocationPauseCode | Reloc
 export interface RelocationPauseAfter {
   readonly sessions: number | null;
   readonly mode: 'pause' | 'hang';
+  /** Stop as this step starts, once `sessions` are committed; absent: right after that commit. */
+  readonly step?: RelocationStepName;
 }

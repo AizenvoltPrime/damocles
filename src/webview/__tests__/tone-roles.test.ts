@@ -11,6 +11,7 @@ const EXTENSIONS = new Set(['.vue', '.ts', '.css', '.html']);
 const TONES = '(?:accent|success|warning|danger|info|design)';
 // A token inside var() or a Tailwind v4 short form such as bg-(--d-accent); `-fill` marks the fill token.
 const OCCURRENCE = new RegExp(`(var\\(|-\\()--d-${TONES}(-fill)?(?![\\w-])`, 'g');
+const HUE_OCCURRENCE = /(var\(|-\()--d-(?:hue|safety)-(?:blue|green|amber|red|indigo|purple|gray)(-text)?(?![\w-])/g;
 
 const FILL_UTILITIES = /^(bg|border(-[trblxyse])?|ring(-offset)?|inset-ring|outline|stroke|fill|from|via|to|decoration|divide(-[xy])?|shadow|inset-shadow|drop-shadow|accent)$/;
 const TEXT_UTILITIES = /^(text|caret|placeholder)$/;
@@ -125,6 +126,21 @@ describe('tone roles', () => {
 
   it('puts no -fill token in a text position', () => {
     expect(found.filter((use) => use.fill && use.role === 'text').map((use) => `${use.where} ${use.token}`)).toEqual([]);
+  });
+
+  // A hue's mark is --d-hue-<hue> at 3:1, its text --d-hue-<hue>-text at 4.5:1 on its tint.
+  it('puts a hue token only in a fill position and a hue text token only in a text position', () => {
+    const hues = ROOTS.flatMap(sourceFiles).flatMap((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      return [...source.matchAll(HUE_OCCURRENCE)].map((match) => ({
+        where: `${path.relative(SRC, file)}:${source.slice(0, match.index).split('\n').length} ${match[0]}`,
+        text: match[2] !== undefined,
+        role: roleAt(source, match.index, match[1] === '-('),
+      }));
+    });
+    expect(hues.filter((use) => !use.text && use.role === 'fill').length).toBeGreaterThanOrEqual(7);
+    expect(hues.filter((use) => use.text && use.role === 'text').length).toBeGreaterThanOrEqual(7);
+    expect(hues.filter((use) => (use.text ? use.role === 'fill' : use.role === 'text')).map((use) => use.where)).toEqual([]);
   });
 
   it('gives a motion helper beside a tone text class its fill through --tone', () => {

@@ -13,7 +13,7 @@ import { git as gitIn, initRepo } from '../desktop/support/git';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { startOpenAIStub, STUB_MODEL_ID, type OpenAIStub } from '../desktop/support/openai-stub';
 import { overlayPage, shellPage, shellState } from '../desktop/support/shell';
-import { listChats, projectRow } from '../desktop/support/shell-ui';
+import { listChats, projectRow, projectsList } from '../desktop/support/shell-ui';
 import { connectDialog, openConnect } from './support/connect-ui';
 import { shootThemes } from './support/review-shots';
 import { agentInTerminal, agentSockets, awaitContainerConnected, CONTAINER_ENV, containerHosts, engine, containerServerProcesses, copyFixture, DEVCONTAINER_TAG, editConfig, inContainer, leftovers, removeLeftovers, shutdownContainerDaemon, upOutsideDamocles, type ContainerHost } from './support/devcontainer';
@@ -392,6 +392,41 @@ test.describe('Dev Containers on this computer', () => {
       if (last?.containerId !== undefined && (await containerServerProcesses(last.containerId).catch(() => [])).length > 0) await shutdownContainerDaemon(app, last.hostId, last.containerId);
       await removeLeftovers(keys);
       await agent.close();
+    }
+  });
+
+  test('S3 journey: a dev container\'s cap folds its project away and unfolds it', { tag: DEVCONTAINER_TAG }, async ({ foreground: _foreground, home, launch }) => {
+    test.setTimeout(900_000);
+    const folder = copyFixture(home.root);
+    fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [folder] }));
+    const keys: string[] = [];
+    const { app } = await launch({ env: CONTAINER_ENV });
+    try {
+      const local = (await shellState(app)).projects.find((project) => project.fsPath === folder)!;
+      const overlay = await reopenInContainer(app, local.key);
+      await folderTrust(overlay, folder).getByRole('button', { name: 'Trust Folder' }).click();
+      const trust = overlay.getByTestId('devcontainer-trust');
+      await expect(trust).toBeVisible({ timeout: 300_000 });
+      await trust.getByTestId('devcontainer-trust-accept').click();
+      const record = await recordOf(app);
+      keys.push(record.container);
+      await awaitContainerConnected(app, record);
+
+      // the container's group: its cap, an option named with its state and fold, and its project's avatar
+      const group = projectsList(await shellPage(app)).getByRole('group', { name: record.name, exact: true });
+      const cap = group.getByRole('option', { name: /, 1 project, (expanded|collapsed)/ });
+      await expect(cap).toHaveAccessibleName(/, 1 project, expanded$/);
+      await expect(group.getByRole('option')).toHaveCount(2);
+      await cap.click();
+      await expect(cap).toHaveAccessibleName(/, 1 project, collapsed$/);
+      await expect(group.getByRole('option')).toHaveCount(1);
+      await cap.click();
+      await expect(cap).toHaveAccessibleName(/, 1 project, expanded$/);
+      await expect(group.getByRole('option')).toHaveCount(2);
+    } finally {
+      const last = (await containerHosts(app).catch(() => []))[0];
+      if (last?.containerId !== undefined && (await containerServerProcesses(last.containerId).catch(() => [])).length > 0) await shutdownContainerDaemon(app, last.hostId, last.containerId);
+      await removeLeftovers(keys);
     }
   });
 });

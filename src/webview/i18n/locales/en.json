@@ -2837,7 +2837,7 @@
     "imageNeedsKey": "Needs an OpenRouter or Radius key or sign-in. Add one under Models & accounts.",
     "imageNeedsProviderKey": "The chosen model needs a {provider} key or sign-in. Add one under Models & accounts.",
     "workspaceUntrusted": "Trust this folder to save workspace settings.",
-    "workspaceUntrustedProjects": "Trust this project in the Projects list to save workspace settings.",
+    "workspaceUntrustedProjects": "Trust this project to save workspace settings: click Untrusted in the project header, or choose Trust project in the project's menu.",
     "trustFolder": "Trust folder",
     "fileValues": {
       "title": "Values from settings files",
@@ -3889,7 +3889,9 @@
     "toggleTerminalShortcut": "Toggle terminal ({shortcut})",
     "reviewChanges": "Review this chat's changes ({n} file) | Review this chat's changes ({n} files)",
     "reviewChangesLabel": "Review this chat's changes: {added} lines added and {removed} removed in {n} file | Review this chat's changes: {added} lines added and {removed} removed in {n} files",
-    "reviewChangesItem": "Review changes"
+    "reviewChangesItem": "Review changes",
+    "star": "Star chat",
+    "unstar": "Unstar chat"
   },
   "history": {
     "search": "Search conversations",
@@ -3993,6 +3995,33 @@
     "omitted": "{n} more line not shown | {n} more lines not shown",
     "omittedAtLeast": "{n} or more lines not shown",
     "previewRegion": "Commit"
+  },
+  "ciAttachment": {
+    "label": "{name} · {state}",
+    "pipeline": "Pipeline #{n}",
+    "checks": "Checks",
+    "preview": "Preview {label}",
+    "remove": "Remove {label}",
+    "removeTitle": "Remove",
+    "added": "CI attached: {label}",
+    "previewTail": "Preview of the last {n} line | Preview of the last {n} lines",
+    "omitted": "{n} earlier line not attached | {n} earlier lines not attached",
+    "omittedAtLeast": "{n} or more earlier lines not attached",
+    "previewRegionJob": "End of log: {name}",
+    "previewRegionPipeline": "Jobs: {name}",
+    "emptyJob": "No output",
+    "emptyPipeline": "No jobs",
+    "state": {
+      "running": "running",
+      "passed": "passed",
+      "failed": "failed",
+      "canceled": "canceled",
+      "skipped": "skipped",
+      "created": "created",
+      "pending": "pending",
+      "scheduled": "scheduled",
+      "manual": "manual"
+    }
   },
   "worktree": {
     "chip": "Worktree from {branch}",
@@ -4850,7 +4879,8 @@
         "function": "theme CSS may not use this function",
         "url": "only still data: images up to {limit} KB are allowed; nothing loads from the network",
         "colorAlpha": "a color needs at least {percent} opacity, or a --d- or --s- token",
-        "fontFamily": "only the theme's own fonts, var(--d-font), var(--d-mono) or a generic family are allowed"
+        "fontFamily": "only the theme's own fonts, var(--d-font), var(--d-mono) or a generic family are allowed",
+        "hidesFocus": "this would hide the keyboard focus indicator; a focus rule must keep an outline or a shadow that shows, at least {percent} opaque"
       }
     },
     "card": {

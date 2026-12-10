@@ -41,10 +41,11 @@ const REDACTED = '[redacted]';
 
 /**
  * Key fragment matched against query-string, JSON and assignment keys. Substring rather than
- * whole-word, so `X-Api-Key`, `user_password` and `refreshToken` are all caught.
+ * whole-word, so `X-Api-Key`, `user_password` and `refreshToken` are all caught. `auth` followed by `or` counts only as
+ * `authorization`, so an author, an authority or an authorized flag (`Author:`, `Co-authored-by:`) is no credential key.
  */
 const SENSITIVE_KEY_FRAGMENT =
-  'pass(?:word|wd|phrase)?|secret|token|api[-_]?key|auth(?:orization)?|session[-_]?id|credential|private[-_]?key|signature|cookie';
+  'pass(?:word|wd|phrase)?|secret|token|api[-_]?key|auth(?:ori[sz]ation|(?!or))|session[-_]?id|credential|private[-_]?key|signature|cookie';
 
 /** Bound on the characters of a key surrounding the sensitive fragment. A real key is short; the bound
  *  is what keeps the two runs either side of the fragment from backtracking against each other. */

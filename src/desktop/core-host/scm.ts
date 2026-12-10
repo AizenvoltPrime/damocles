@@ -34,6 +34,8 @@ export interface CoreScm extends Disposable {
   readonly runner: (GitRunner & GitCloner) | undefined;
   // the root of the repository source control opened for a project folder, its own or a parent's (D9)
   projectRepository(projectPath: string): string | undefined;
+  // projectRepository once the project's discovery left loading, the project left the list or source control was disposed
+  discoveredProjectRepository(projectPath: string): Promise<string | undefined>;
   // a listed project whose repository's branches or HEAD changed (AD4), by its path as listed
   onDidChangeRefs(listener: (projectPath: string) => void): Disposable;
   // a project folder whose repositories source control discovered again
@@ -352,6 +354,19 @@ export function startCoreScm(platform: CorePlatform, gitLog: LogSink, log: (line
   const projectsOf = new Map<string, string>();
   const refsListeners = new Set<(projectPath: string) => void>();
   const repositoryListeners = new Set<(projectPath: string) => void>();
+  // by project key: the reads waiting for its discovery
+  const discoveryWaits = new Map<string, Array<() => void>>();
+  let disposed = false;
+  const endWaits = (projectKey: string): void => {
+    const waits = discoveryWaits.get(projectKey);
+    discoveryWaits.delete(projectKey);
+    for (const wait of waits ?? []) wait();
+  };
+  const projectRepository = (projectPath: string): string | undefined => {
+    const view = service.view(folderKey(projectPath));
+    const repo = view?.repos.find((candidate) => candidate.kind === 'root') ?? view?.repos.find((candidate) => candidate.kind === 'parent');
+    return repo ? service.repository(repo.repoId)?.repo.root : undefined;
+  };
   const fire = (listeners: ReadonlySet<(projectPath: string) => void>, projectPath: string): void => {
     for (const listener of [...listeners]) {
       try {
@@ -369,6 +384,7 @@ export function startCoreScm(platform: CorePlatform, gitLog: LogSink, log: (line
     else if (event.kind === 'clone') endpoint.publish('scm', { kind: 'clone', state: service.cloneState() });
     endpoint.emit('scm.changed', { event });
     if (event.kind === 'view') {
+      if (service.view(event.projectKey)?.state !== 'loading') endWaits(event.projectKey);
       const projectPath = projectsOf.get(event.projectKey);
       if (projectPath !== undefined) fire(repositoryListeners, projectPath);
     }
@@ -391,6 +407,7 @@ export function startCoreScm(platform: CorePlatform, gitLog: LogSink, log: (line
       // a project folder, never a chat worktree root main lists beside it (main/worktrees/roots.ts)
       for (const project of projects) if (project.key === folderKey(project.path)) projectsOf.set(project.key, project.path);
       service.setProjects(projects);
+      for (const key of [...discoveryWaits.keys()]) if (!projectsOf.has(key)) endWaits(key);
       return undefined;
     }
     return (calls[method] as (...callArgs: unknown[]) => unknown).apply(service, [...args]);
@@ -420,10 +437,13 @@ export function startCoreScm(platform: CorePlatform, gitLog: LogSink, log: (line
   return {
     service,
     runner,
-    projectRepository: (projectPath) => {
-      const view = service.view(folderKey(projectPath));
-      const repo = view?.repos.find((candidate) => candidate.kind === 'root') ?? view?.repos.find((candidate) => candidate.kind === 'parent');
-      return repo ? service.repository(repo.repoId)?.repo.root : undefined;
+    projectRepository,
+    discoveredProjectRepository: (projectPath) => {
+      const key = folderKey(projectPath);
+      if (disposed || !projectsOf.has(key) || service.view(key)?.state !== 'loading') return Promise.resolve(projectRepository(projectPath));
+      return new Promise((resolve) => {
+        discoveryWaits.set(key, [...(discoveryWaits.get(key) ?? []), () => resolve(projectRepository(projectPath))]);
+      });
     },
     onDidChangeRefs: (listener) => {
       refsListeners.add(listener);
@@ -448,11 +468,13 @@ export function startCoreScm(platform: CorePlatform, gitLog: LogSink, log: (line
     projectFolders: () => projectsOf,
     askpassFor: (label) => askpass.register('interactive', label),
     dispose: () => {
+      disposed = true;
       subscription.dispose();
       relayMoved?.dispose();
       refsListeners.clear();
       repositoryListeners.clear();
       service.dispose();
+      for (const key of [...discoveryWaits.keys()]) endWaits(key);
     },
   };
 }

@@ -5,6 +5,8 @@ import type { TerminalProfileOption, TerminalProjectOption } from '../../preload
 import { compareScoredItems, prepareQuery, scoreItem, type FuzzyItem, type ItemScore, type PreparedQuery } from '../../../core/quick-open/fuzzy-match';
 import { glyphLook, terminalGlyph } from '../terminal/terminal-icons';
 import { hostColorLook, isHostColor, isHostTone, type HostColor, type HostColorLook } from '../../../shared/host-colors';
+import { safetyTextToken } from '../../../shared/themes/tokens';
+import { TONE_HUES } from '../../../shared/tone-hues';
 import { QUICK_PICK_ICON_COMPONENTS } from './icons';
 
 // The quick pick's rows: a reusable list of items with match ranges, grouped under separators. Quick Open fills it with
@@ -334,11 +336,11 @@ export interface TerminalProjectLabels {
 // The project step's row for the home folder; no project key starts with a colon.
 export const TERMINAL_HOME_ROW = ':home';
 
-// A host's folder icons as its Projects group icon draws: a tone's AA text shade, or for a custom colour, which has no contrast
-// floor, the muted icon with the colour as a dot.
+// A host's folder icons as its Projects group icon draws: its hue's AA safety text shade, or for a custom colour, which has no
+// contrast floor, the muted icon with the colour as a dot.
 function hostIcon(color: HostColor | undefined): Pick<QuickPickItem, 'iconColor' | 'iconDot'> {
   if (color === undefined || !isHostColor(color)) return { iconColor: 'var(--d-muted)' };
-  return isHostTone(color) ? { iconColor: `var(--d-safety-${color}-text)` } : { iconColor: 'var(--d-muted)', iconDot: hostColorLook(color) };
+  return isHostTone(color) ? { iconColor: `var(${safetyTextToken(TONE_HUES[color])})` } : { iconColor: 'var(--d-muted)', iconDot: hostColorLook(color) };
 }
 
 /**

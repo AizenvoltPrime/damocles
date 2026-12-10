@@ -2,16 +2,20 @@
 // popup window's page both run the overlay preload; main listens on each one's own webContents.ipc, which only that page's
 // messages reach, and answers the popup page only on getState and the toast channels.
 
-import type { ChatsContinueWorktree, ChatsWorktreeOptions, DropZonesPointer, GridPane, GridSlot, NewChatWorktree, ProjectConnection, ShellGridLayout, ShellLocale, ShellPlatform } from './shell-channels';
+import type { ChatsContinueWorktree, ChatsWorktreeOptions, DropZonesPointer, GridPane, GridSlot, NewChatWorktree, ProjectConnection, ShellGridLayout, ShellLocale, ShellPlatform, WorktreeMerged } from './shell-channels';
 import type { SettingsAccountId, SettingsSectionId, SettingsTarget } from '../../shared/settings-sections';
 import type { DesktopLanguageSetting } from '../local-services/desktop-configuration';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/types/messages';
 import type { ChimeTone, NotificationBody, NotificationCenterState, ToastAnswer } from './notifications';
 import type { ReleaseIndex, ReleaseNotes, UpdateSnapshot, VersionInfo } from './updates';
-import type { ScmLetter } from './scm-channels';
+import type { ScmCommitDetails, ScmHistoryCommit, ScmLetter } from './scm-channels';
+import type { CommitStatusView } from '../../shared/forge/ci';
+import type { ContainingChange } from '../../shared/forge/history';
+import type { ForgeReference } from '../../shared/forge/references';
 import type { HostLatency, HostReconnect, HostRemoved } from '../../shared/host-connection';
 import type { LinkRefusal } from '../../platform/file-confinement';
 import type { HostColor } from '../../shared/host-colors';
+import type { TagColor } from '../../shared/tag-colors';
 import type { AppOutdated, HostUpdate } from '../../shared/host-update';
 import type { LocalizedText } from '../../shared/localized-text';
 import { SSH_FAILURE_CODES, type ConnectFailure, type ConnectFailureCode, type HostActionResult, type SshFailureCode } from '../../shared/connect-failure';
@@ -251,6 +255,19 @@ export const OVERLAY_CHANNELS = {
   hostsForget: 'damocles:overlay:hosts:forget',
   // { hostId }: ends the connect request and opens Settings > Remote hosts at the host; answers while a connect request is open
   hostsOpenSettings: 'damocles:overlay:hosts:open-settings',
+  // The open commit card's; each answers closed unless the open commitFlyout request is of the call's repository and commit,
+  // and rejects a malformed call
+  // { repoId, hash, rect: OverlayRect } → void: the card's rect in shell CSS px, inside its anchor's viewport and over or
+  // beside the sidebar, which the overlay view takes as its bounds
+  commitFlyoutPlace: 'damocles:overlay:commit-flyout:place',
+  // { repoId, hash, action: CommitFlyoutAction } → void
+  commitFlyoutAction: 'damocles:overlay:commit-flyout:action',
+  // { repoId, hash, path } → void: path one of the open card's files
+  commitFlyoutOpenFile: 'damocles:overlay:commit-flyout:open-file',
+  // { repoId, hash, reference: ForgeReference } → void: a reference scanReferences finds in the open card's message
+  commitFlyoutOpenReference: 'damocles:overlay:commit-flyout:open-reference',
+  // { repoId, hash } → string | null: the server's name once main opened the card's pipeline; null: nothing was opened
+  commitFlyoutOpenPipeline: 'damocles:overlay:commit-flyout:open-pipeline',
   // main → renderer
   // OverlayState after the UI language changed
   state: 'damocles:overlay:state',
@@ -324,6 +341,12 @@ export const OVERLAY_CHANNELS = {
   forgeForkState: 'damocles:overlay:forge:fork-state',
   // main -> renderer, ProtectedPushState: the open forgeProtectedBranch request's state after Push to a New Branch
   forgeProtectedState: 'damocles:overlay:forge:protected-state',
+  // main -> renderer, CommitFlyoutRequest: the open card's whole content, another commit's when a new card took its place
+  commitFlyoutUpdate: 'damocles:overlay:commit-flyout:update',
+  // main -> renderer, CommitFlyoutMove: the open card's anchor after a scroll or a resize, its content unchanged
+  commitFlyoutMove: 'damocles:overlay:commit-flyout:move',
+  // main -> renderer, {}: the overlay view took keyboard focus for the card, which focuses its first control
+  commitFlyoutFocus: 'damocles:overlay:commit-flyout:focus',
 } as const;
 
 export interface OverlayRequestPush {
@@ -370,6 +393,9 @@ export const OVERLAY_REQUEST_PUSHES: ReadonlyMap<string, OverlayRequestPush> = n
   [OVERLAY_CHANNELS.forgePublishState, { kinds: ['forgePublish'], latest: true }],
   [OVERLAY_CHANNELS.forgeForkState, { kinds: ['forgeFork'], latest: true }],
   [OVERLAY_CHANNELS.forgeProtectedState, { kinds: ['forgeProtectedBranch'], latest: true }],
+  [OVERLAY_CHANNELS.commitFlyoutUpdate, { kinds: ['commitFlyout'], latest: true }],
+  [OVERLAY_CHANNELS.commitFlyoutMove, { kinds: ['commitFlyout'], latest: true }],
+  [OVERLAY_CHANNELS.commitFlyoutFocus, { kinds: ['commitFlyout'], latest: true }],
 ]);
 
 // The steps of a connection attempt, in the order they run; an attempt may skip installing. building runs only for a container
@@ -998,6 +1024,8 @@ export const OVERLAY_ICONS = [
   'square',
   'square-code',
   'square-terminal',
+  'star',
+  'star-off',
   'tag',
   'tags',
   'text-select',
@@ -1022,6 +1050,8 @@ export const MAX_OVERLAY_ID_LENGTH = 200;
 // A palette command id; an Open Chat in Project id carries the project's absolute path.
 export const MAX_COMMAND_ID_LENGTH = 5000;
 export const MAX_OVERLAY_TAGS = 500;
+// The tags damocles.desktop.chats.tagColors keeps a color for: as many as a project's chat list names.
+export const MAX_TAG_COLORS: number = MAX_OVERLAY_TAGS;
 export const MAX_OVERLAY_TEXT_LENGTH = 2000;
 // Buttons of a message dialog besides Cancel.
 export const MAX_MESSAGE_ACTIONS = 4;
@@ -1070,6 +1100,79 @@ export interface OverlayRect extends OverlayPoint {
   readonly width: number;
   readonly height: number;
 }
+
+// The Graph's commit card (design C10), drawn in the overlay's panel mode: the overlay view covers only the card's rect.
+// Every number is shell CSS px in window content coordinates.
+export interface CommitFlyoutAnchor {
+  readonly sidebar: OverlayRect;
+  // the commit's history row
+  readonly row: OverlayRect;
+  // the tools dock, which a card placed over the sidebar sits above
+  readonly dock: OverlayRect;
+  // the title bar's bottom edge; the card never goes above it
+  readonly top: number;
+  // the shell's innerWidth and innerHeight
+  readonly viewport: { readonly width: number; readonly height: number };
+}
+
+export type CommitFlyoutDetails = { readonly state: 'loading' } | { readonly state: 'failed' } | { readonly state: 'ready'; readonly details: ScmCommitDetails };
+
+// Refs a commit card lists; main leaves out the rest and counts them.
+export const MAX_COMMIT_FLYOUT_REFS = 500;
+// UTF-8 bytes of a commit card's paths, old paths included; main leaves out the files past it, as past MAX_SCM_COMMIT_FILES.
+export const MAX_COMMIT_FLYOUT_PATH_BYTES: number = 4 * 1024 * 1024;
+
+// Main rebuilds it field by field: texts other than paths reach the page through visibleText (visibleLines for the message),
+// cut to their bounds.
+export interface CommitFlyoutView {
+  readonly commit: ScmHistoryCommit;
+  readonly details: CommitFlyoutDetails;
+  // null: no CI row (no registered server, no account, no pipeline)
+  readonly status: Exclude<CommitStatusView, { status: 'none' }> | null;
+  readonly merged: ContainingChange | null;
+  // absent: no registered server, so the message links nothing
+  readonly forgeKind?: 'github' | 'gitlab';
+  // main's count of the commit's refs past MAX_COMMIT_FLYOUT_REFS; absent when it lists them all
+  readonly refsOmitted?: number;
+}
+
+// Which card a call names; main refuses a call unless the open card is of this repository and commit.
+export interface CommitFlyoutTarget {
+  readonly repoId: string;
+  readonly hash: string;
+}
+
+export interface CommitFlyoutRequest extends CommitFlyoutTarget {
+  readonly anchor: CommitFlyoutAnchor;
+  readonly view: CommitFlyoutView;
+}
+
+// The open card's anchor after a scroll or a resize, sent each frame without its view.
+export interface CommitFlyoutMove extends CommitFlyoutTarget {
+  readonly anchor: CommitFlyoutAnchor;
+}
+
+// escape and close: the card's own Escape and ×; replaced: a card of another commit took its place; superseded: another popup
+// opened; focusLost: a view other than the shell and the overlay took focus; cleared: the shell closed it, or the project
+// changed, or the overlay could not show it
+export const COMMIT_FLYOUT_CLOSE_REASONS = ['escape', 'close', 'replaced', 'superseded', 'focusLost', 'cleared'] as const;
+export type CommitFlyoutCloseReason = (typeof COMMIT_FLYOUT_CLOSE_REASONS)[number];
+
+export interface CommitFlyoutClosed {
+  readonly reason: CommitFlyoutCloseReason;
+}
+
+// Keyboard focus leaving the card for the shell: backward (Shift+Tab off its first control) to the history row, forward (Tab
+// past its last) to the first stop past the Graph pane in the dock's order on screen.
+export type CommitFlyoutLeave = 'backward' | 'forward';
+
+export interface CommitFlyoutLeft extends CommitFlyoutTarget {
+  readonly direction: CommitFlyoutLeave;
+}
+
+// The card's actions that carry nothing but the card's target and answer nothing.
+export const COMMIT_FLYOUT_ACTIONS = ['openChanges', 'addToChat', 'copyMessage', 'copyHash', 'openMerged', 'retryStatus', 'leaveBackward', 'leaveForward'] as const;
+export type CommitFlyoutAction = (typeof COMMIT_FLYOUT_ACTIONS)[number];
 
 // What main does itself when the user picks an item: cut, copy or paste on the page that asked, or allow one paste into its
 // active terminal. Main sets such an item's label and icon, and keeps it only in a menu a context-menu click or key opened.
@@ -1173,6 +1276,10 @@ export type OverlayRequest =
       readonly current?: string;
       readonly tags: readonly string[];
       readonly placeholder: string;
+      // ShellState.tagColors' entries for current and tags; a tag without one shows defaultTagColor
+      readonly colors?: Readonly<Record<string, TagColor>>;
+      // ShellState.tagColorsFull: a tag without an entry in colors can get no color
+      readonly colorsFull?: true;
     }
   // The Graph's ref picker (A.4): Auto, All, then the repository's branches, remote branches and tags, any of which may be
   // picked together; selected names only refs it offers. failed: a group of refs could not be read; omitted: refs past
@@ -1300,8 +1407,11 @@ export type OverlayRequest =
   // as a message does, and its rows follow on forgeChooseAccountRows
   | { readonly kind: 'forgeChooseAccount'; readonly dialog: ForgeChooseAccountDialog }
   // The CI chip's job list, end-aligned to the chip; it reads the repository's CI through FORGE_CHANNELS.ciStatus and
-  // follows forgeCiChanged. It answers only dismissed.
-  | { readonly kind: 'pipeline'; readonly repoId: string; readonly anchor: OverlayRect }
+  // follows forgeCiChanged. It answers only dismissed. addToChatRefusal: why its Add to Chat is off.
+  | { readonly kind: 'pipeline'; readonly repoId: string; readonly anchor: OverlayRect; readonly addToChatRefusal?: string }
+  // the Graph's commit card, only from the shell's commitFlyout: the overlay's panel mode, which neither covers the window nor
+  // takes focus as it opens
+  | ({ readonly kind: 'commitFlyout' } & CommitFlyoutRequest)
   // An artifact tab's version history, hung from its version pill; it reads and acts through the artifact* channels with
   // tabId, which main maps to the tab's chat and artifact. It answers only dismissed.
   | { readonly kind: 'artifactHistory'; readonly tabId: string; readonly anchor: OverlayRect }
@@ -1435,8 +1545,18 @@ export type WorktreeDialog =
       readonly uncommitted: readonly WorktreeFile[];
       readonly submoduleChanges: readonly WorktreeFile[];
       readonly unmergedCommits: readonly WorktreeCommit[];
+      // how the branch landed, shown instead of its commits, which then count as merged
+      readonly merged?: WorktreeMerged;
       readonly deleteBranchDefault: boolean;
       readonly deleteBranchLocked: boolean;
+      // the titles of the chats it holds, at most MAX_WORKTREE_DIALOG_CHATS in Chats list order ('' is untitled), and how
+      // many more it holds; none: the dialog offers no choice about chats
+      readonly chats: readonly string[];
+      readonly moreChats: number;
+      // the artifacts of those chats, which "Delete its chats too" may delete with them
+      readonly artifactCount: number;
+      // one of those chats runs or waits on the user
+      readonly busy: boolean;
     }
   // D33: Merge into {target} with uncommitted worktree files, which are committed first with this message
   | { readonly dialog: 'mergeMessage'; readonly branch: string; readonly target: string; readonly files: readonly WorktreeFile[] }
@@ -1476,6 +1596,7 @@ export interface LeftoverItem {
 
 // Bounds of a worktree dialog; main cuts its lists to them and refuses an answer outside them.
 export const MAX_WORKTREE_DIALOG_ITEMS = 200;
+export const MAX_WORKTREE_DIALOG_CHATS = 5;
 export const MAX_WORKTREE_COMMIT_MESSAGE_CHARS: number = 64 * 1024;
 
 export type MessageSeverity = 'info' | 'warning' | 'danger';
@@ -1654,8 +1775,8 @@ export type OverlayAnswer =
   | { readonly kind: 'menu'; readonly itemId: string }
   // checked: the option's box, present exactly when the request has an option
   | { readonly kind: 'confirm'; readonly confirmed: boolean; readonly checked?: boolean }
-  // null removes the tag
-  | { readonly kind: 'tagPicker'; readonly tag: string | null }
+  // null removes the tag; color: the user picked one for every chat with the tag, only with a tag
+  | { readonly kind: 'tagPicker'; readonly tag: string | null; readonly color?: TagColor }
   // the Graph's ref choice; an empty selection is 'auto'
   | { readonly kind: 'refPicker'; readonly choice: OverlayRefChoice }
   // sent once the modal's exit animation ended
@@ -1710,12 +1831,15 @@ export type OverlayAnswer =
   // the protected-branch dialog's Open Merge Request / Open Pull Request, in its done state only; main opens the create page
   | { readonly kind: 'forgeProtectedBranch'; readonly openMergeRequest: true }
   // Save in the project look dialog: the project's own look, null for Use the current theme
-  | { readonly kind: 'projectLook'; readonly look: ProjectLook | null };
+  | { readonly kind: 'projectLook'; readonly look: ProjectLook | null }
+  // the commit card closed; the page answers only escape or close, main settles the other reasons itself
+  | { readonly kind: 'commitFlyout'; readonly reason: CommitFlyoutCloseReason };
 
 // Each answers only the dialog of the same name.
 export type WorktreeDialogAnswer =
   | { readonly dialog: 'setupReview'; readonly choice: 'run' | 'skip' }
-  | { readonly dialog: 'delete'; readonly choice: 'delete' | 'cancel'; readonly deleteBranch: boolean }
+  // deleteChats only when the request listed a chat; deleteArtifacts only with deleteChats and an artifactCount above 0
+  | { readonly dialog: 'delete'; readonly choice: 'delete' | 'cancel'; readonly deleteBranch: boolean; readonly deleteChats: boolean; readonly deleteArtifacts: boolean }
   // message: non-blank, within MAX_WORKTREE_COMMIT_MESSAGE_CHARS, when committing
   | { readonly dialog: 'mergeMessage'; readonly choice: 'commit' | 'cancel'; readonly message: string }
   | { readonly dialog: 'rewritten'; readonly choice: 'rebase' | 'apply' | 'cancel' }
@@ -2508,6 +2632,10 @@ export interface DamoclesOverlayApi {
   forgeJobLogOpen(repoId: string, jobId: number): Promise<PopupAnswer<void>>;
   // the server's name for the polite status; null: nothing was opened
   forgeOpenOnServer(repoId: string, target: CiTarget): Promise<PopupAnswer<string | null>>;
+  // the server's name once main copied the page's address; null: nothing was copied
+  forgeCopyLink(repoId: string, target: CiTarget): Promise<PopupAnswer<string | null>>;
+  // false: no pipeline to add
+  forgePipelineToChat(repoId: string): Promise<PopupAnswer<boolean>>;
   // returns the unsubscribe
   onForgeCiChanged(listener: (changed: CiChanged) => void): () => void;
   // the version history popover's artifact tab; each answers closed unless an artifactHistory request of tabId is open
@@ -2532,4 +2660,32 @@ export interface DamoclesOverlayApi {
   onForgePublishState(listener: (state: PublishState) => void): () => void;
   onForgeForkState(listener: (state: ForkState) => void): () => void;
   onForgeProtectedState(listener: (state: ProtectedPushState) => void): () => void;
+  // The open commit card (OVERLAY_CHANNELS.commitFlyout*); each answers closed unless the open card is target's repository and
+  // commit, as for a card another took the place of
+  // the card's rect in shell CSS px; the overlay view shows once the first rect arrives
+  placeCommitFlyout(target: CommitFlyoutTarget, rect: OverlayRect): Promise<PopupAnswer<void>>;
+  // Shift+Tab off the card's first control (backward) or Tab past its last (forward): keyboard focus goes back to the shell,
+  // which main tells the direction (onCommitFlyoutLeft); the card stays open
+  leaveCommitFlyout(target: CommitFlyoutTarget, direction: CommitFlyoutLeave): Promise<PopupAnswer<void>>;
+  // the Graph commit menu's Open Changes, Add Commit to Chat, Copy Commit Message and Copy Commit ID
+  commitFlyoutOpenChanges(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  commitFlyoutAddToChat(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  commitFlyoutCopyMessage(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  commitFlyoutCopyHash(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  // path: one of the card's files; its diff at the commit opens
+  commitFlyoutOpenFile(target: CommitFlyoutTarget, path: string): Promise<PopupAnswer<void>>;
+  // a reference scanReferences finds in the card's message; main opens it and its toast says so, as today
+  commitFlyoutOpenReference(target: CommitFlyoutTarget, reference: ForgeReference): Promise<PopupAnswer<void>>;
+  // the server's name for the card's polite status; null: nothing was opened
+  commitFlyoutOpenPipeline(target: CommitFlyoutTarget): Promise<PopupAnswer<string | null>>;
+  // the card's merged MR/PR; main opens it and its toast says so, as today
+  commitFlyoutOpenMerged(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  // Try again on a failed CI read: the shell reads the status again and sends it through updateCommitFlyout
+  commitFlyoutRetryStatus(target: CommitFlyoutTarget): Promise<PopupAnswer<void>>;
+  // the open card's whole content after the shell's reads, or another commit's in its place; returns the unsubscribe
+  onCommitFlyoutUpdate(listener: (update: CommitFlyoutRequest) => void): () => void;
+  // the open card's anchor after a scroll or a resize; returns the unsubscribe
+  onCommitFlyoutMove(listener: (move: CommitFlyoutMove) => void): () => void;
+  // main focused the overlay view for the card (the shell's Tab); returns the unsubscribe
+  onCommitFlyoutFocus(listener: () => void): () => void;
 }

@@ -10,6 +10,7 @@ export const SCM_CALL_LOCALIZED_TEXT: { readonly [M in ScmCall]?: readonly strin
 
 export const WORKTREE_CALL_LOCALIZED_TEXT: { readonly [M in WorktreeCall]?: readonly string[] } = {
   mergeInto: ['[kind="refused"].message'],
+  removeWorktree: ['.branchKept'],
   rebaseOnto: ['[kind="refused"].message'],
   updateFrom: ['[kind="refused"].message'],
 };

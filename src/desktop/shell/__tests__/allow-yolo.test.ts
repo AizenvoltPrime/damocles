@@ -83,7 +83,7 @@ describe('Allow YOLO', () => {
     const dialog = await ask(undefined, 'danger');
     const badge = dialog.querySelector<HTMLElement>('[data-testid="allow-yolo-host"]')!;
     expect(badge.textContent!.trim()).toBe('prod-1');
-    expect(badge.classList.contains('d-tone-danger')).toBe(true);
+    expect(badge.classList.contains('d-hue-red')).toBe(true);
   });
 
   it('hangs from the start of a control in the left half, and above it when the room is there', async () => {

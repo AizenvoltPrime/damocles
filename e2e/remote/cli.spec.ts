@@ -16,6 +16,7 @@ import { shutdownHostDaemon } from './support/daemon-teardown';
 import { openRemoteHostSettings, setHostSwitch } from './support/host-settings-ui';
 import { CURRENT_PACKAGE, daemonVersions, installOlderServer, OLD, switchToThisVersion, versionFolder } from './support/older-server';
 import { portRow } from './support/ports-ui';
+import { reachTool } from '../desktop/support/journeys';
 import { LINUX_TARGET, serverVersionOf } from './support/release-mirror';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test, type RemoteFixtures } from './support/remote';
 import { TARGET_HOME, type SshdFixture } from './support/sshd';
@@ -168,6 +169,7 @@ test('BROWSER links from a remote terminal: xdg-open asks, the host\'s switch sk
   test.setTimeout(600_000);
   const { app, shell, hostId, fixture } = await openOnProd(home, launch, { mirror, ssh }, sshd);
   await recordOpenExternal(app);
+  await reachTool(app, shell, 'ports');
 
   expect(await exitOf(shell, 'xdg-open https://example.test/login')).toBe(0);
   // the popup window exists once the first notice asks for it

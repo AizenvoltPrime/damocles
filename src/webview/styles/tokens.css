@@ -61,22 +61,45 @@
   --d-design-fill: var(--d-design);
   /* Desktop's pressed window close button; VS Code draws none, and --d-on-danger is picked against this fill. */
   --d-danger-press: var(--d-danger-fill);
-  /* A host's safety colors; desktop pins them to its built-in tones whatever the theme. */
-  --d-safety-accent: var(--d-accent);
-  --d-safety-success: var(--d-success);
-  --d-safety-warning: var(--d-warning);
-  --d-safety-danger: var(--d-danger);
-  --d-safety-info: var(--d-info);
-  --d-safety-on-accent: var(--d-on-accent);
-  --d-safety-on-success: var(--d-on-success);
-  --d-safety-on-warning: var(--d-on-warning);
-  --d-safety-on-danger: var(--d-on-danger);
-  --d-safety-on-info: var(--d-on-info);
-  --d-safety-accent-text: var(--d-accent-text);
-  --d-safety-success-text: var(--d-success-text);
-  --d-safety-warning-text: var(--d-warning-text);
-  --d-safety-danger-text: var(--d-danger-text);
-  --d-safety-info-text: var(--d-info-text);
+  /* Tag and host hues: VS Code's chart colors keep their hue in every theme, which its link, status and error colors need not. */
+  --d-hue-blue: var(--vscode-charts-blue, #3794ff);
+  --d-hue-green: var(--vscode-charts-green, #89d185);
+  --d-hue-amber: var(--vscode-charts-yellow, #cca700);
+  --d-hue-red: var(--vscode-charts-red, #f14c4c);
+  --d-hue-purple: var(--vscode-charts-purple, #b180d7);
+  /* VS Code has no indigo chart color; halfway from blue to purple in OKLCH is one. */
+  --d-hue-indigo: color-mix(in oklch, var(--d-hue-blue), var(--d-hue-purple));
+  --d-hue-gray: var(--d-muted);
+  --d-on-hue-blue: color(from var(--d-hue-blue) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-green: color(from var(--d-hue-green) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-amber: color(from var(--d-hue-amber) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-red: color(from var(--d-hue-red) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-indigo: color(from var(--d-hue-indigo) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-purple: color(from var(--d-hue-purple) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-on-hue-gray: color(from var(--d-hue-gray) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
+  --d-hue-blue-text: color-mix(in srgb, var(--d-hue-blue) 70%, var(--d-text));
+  --d-hue-green-text: color-mix(in srgb, var(--d-hue-green) 70%, var(--d-text));
+  --d-hue-amber-text: color-mix(in srgb, var(--d-hue-amber) 70%, var(--d-text));
+  --d-hue-red-text: color-mix(in srgb, var(--d-hue-red) 70%, var(--d-text));
+  --d-hue-indigo-text: color-mix(in srgb, var(--d-hue-indigo) 70%, var(--d-text));
+  --d-hue-purple-text: color-mix(in srgb, var(--d-hue-purple) 70%, var(--d-text));
+  --d-hue-gray-text: color-mix(in srgb, var(--d-hue-gray) 70%, var(--d-text));
+  /* A host's safety colors; desktop pins them to its built-in hues whatever the theme. */
+  --d-safety-blue: var(--d-hue-blue);
+  --d-safety-green: var(--d-hue-green);
+  --d-safety-amber: var(--d-hue-amber);
+  --d-safety-red: var(--d-hue-red);
+  --d-safety-indigo: var(--d-hue-indigo);
+  --d-safety-on-blue: var(--d-on-hue-blue);
+  --d-safety-on-green: var(--d-on-hue-green);
+  --d-safety-on-amber: var(--d-on-hue-amber);
+  --d-safety-on-red: var(--d-on-hue-red);
+  --d-safety-on-indigo: var(--d-on-hue-indigo);
+  --d-safety-blue-text: var(--d-hue-blue-text);
+  --d-safety-green-text: var(--d-hue-green-text);
+  --d-safety-amber-text: var(--d-hue-amber-text);
+  --d-safety-red-text: var(--d-hue-red-text);
+  --d-safety-indigo-text: var(--d-hue-indigo-text);
 
   --d-accent-soft: color-mix(in srgb, var(--d-accent) 15%, transparent);
   /* Text on a tint of its tone, a hover or a diff row: leaning toward the theme foreground gains contrast in dark, light and high contrast themes alike. */

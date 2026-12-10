@@ -286,7 +286,7 @@ watch(() => props.design.decisions.length, async (count, previous) => {
             role="region"
             :aria-labelledby="decisionsLabelId"
             tabindex="0"
-            class="d-overflow-strip flex h-full items-center overflow-x-auto overflow-y-hidden overscroll-x-contain focus-visible:outline-none"
+            class="d-overflow-strip flex h-full items-center overflow-x-auto overflow-y-hidden overscroll-x-contain focus-visible:outline-hidden"
             :class="fadeClass"
             data-testid="design-decisions"
             @wheel="onWheel"

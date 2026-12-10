@@ -19,8 +19,17 @@ export const QUICK_SETUP = `node -e "require('fs').writeFileSync('setup-ran.txt'
 
 export const newMenu = (overlay: Page): Locator => overlay.getByTestId('new-chat-menu');
 export const setupReview = (overlay: Page): Locator => overlay.locator('[data-dialog="setupReview"] [data-testid="worktree-dialog"]');
-export const chatRow = (shell: Page, title: string): Locator => shell.locator('[data-testid="chat-list"] [role="option"]', { hasText: title });
-export const chatRows = (shell: Page): Locator => shell.locator('[data-testid="chat-list"] [role="option"]');
+export const deleteDialog = (overlay: Page): Locator => overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]');
+// Chat rows only: the list's group headers are options too.
+export const chatRow = (shell: Page, title: string): Locator => shell.locator('[data-testid="chat-list"] [data-chat-row][role="option"]', { hasText: title });
+export const chatRows = (shell: Page): Locator => shell.locator('[data-testid="chat-list"] [data-chat-row][role="option"]');
+// A chat list group header by its key: a worktree id, `pending:{chatId}`, or 'project' for the Project folder.
+export const groupHeader = (shell: Page, key: string): Locator => shell.locator(`[data-testid="chat-list"] [data-testid="chat-group"][data-group-key="${key}"]`);
+export const groupHeaders = (shell: Page): Locator => shell.locator('[data-testid="chat-list"] [data-testid="chat-group"]');
+// The listbox's next option after a group's header when it is a chat; none for an empty or folded group.
+export const firstChatOf = (shell: Page, key: string): Locator => groupHeader(shell, key).locator('xpath=following::*[@role="option"][1][@data-chat-row]');
+export const groupingOption = (shell: Page, mode: 'worktree' | 'date'): Locator => shell.locator(`[data-testid="chat-grouping-option"][data-mode="${mode}"]`);
+export const groupKeys = async (shell: Page): Promise<string[]> => (await groupHeaders(shell).evaluateAll((rows) => rows.map((row) => row.getAttribute('data-group-key') ?? '')));
 // Source control's header shows the same chip, so the Files one is named by its section.
 export const filesChip = (shell: Page): Locator => shell.getByTestId('files-section').getByTestId('files-branch-chip');
 // The Files chip's start (its icon and slug): the section's title actions lie over its tail while they show.

@@ -6,9 +6,10 @@ import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { readyOverlay } from './support/overlay';
 import { recordedToasts, recordToasts, SHELL_URL, shellState } from './support/shell';
-import { chatRow, clickChat, projectRow, readyShell } from './support/shell-ui';
+import { chatRow, projectRow, readyShell } from './support/shell-ui';
 import { addProject, chatInput, sendAndAwaitEcho } from './support/ui';
 import { scmSection } from './support/scm';
+import { openTool } from './support/dock';
 
 function savedSessionIds(home: HermeticHome): string[] {
   const file = path.join(home.userData, 'panels.json');
@@ -63,25 +64,35 @@ test('a project whose folder moved while the app was closed shows Folder not fou
     const shell = await readyShell(app);
 
     await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === projectKey)?.presence).toBe('missing');
-    const row = projectRow(shell, projectKey);
-    await expect(row.getByTestId('presence-badge')).toHaveText('Folder not found');
-    await expect(row).toHaveAttribute('title', `${home.project} (folder not found)`);
-    // the saved selection was the project, which shows its placeholder in place of a chat
+    const header = shell.getByTestId('project-header');
+    // the state word comes before the path, whose title is the whole path; the rail's avatar dims with the folder mark
+    await expect(header.getByTestId('project-header-folder')).toHaveText('Folder not found');
+    await expect(header.getByTestId('project-header-path')).toHaveAttribute('title', home.project);
+    const avatar = projectRow(shell, projectKey);
+    await expect(avatar).toHaveAttribute('data-absent', '');
+    await expect(avatar).toHaveAttribute('aria-label', /, Folder not found$/);
+    await expect(avatar.locator('[data-pip="folder"]')).toBeVisible();
+    // the saved selection was the project: one card in the chat list's place, Locate… first, and one quiet line in the chat area
     await expect.poll(async () => (await shellState(app)).selected).toEqual({ projectKey });
-    await expect(shell.getByTestId('absent-project')).toContainText("Damocles can't find");
-    await expect(shell.getByTestId('absent-project-path')).toHaveText(home.project);
+    const card = shell.getByTestId('sidebar-split').getByTestId('project-locate');
+    await expect(card.getByTestId('project-locate-title')).toContainText("Damocles can't find");
+    await expect(card.getByTestId('project-locate-path')).toHaveText(home.project);
+    await expect(card.getByRole('button').first()).toHaveAttribute('data-testid', 'project-locate-button');
+    await expect(shell.getByTestId('absent-project')).toHaveText(/'s chats open again once its folder is back\.$/);
+    await expect(shell.getByTestId('absent-project').getByRole('button')).toHaveCount(0);
     expect(await loadedSessionIds(app)).not.toContain(sessionId);
     expect(savedSessionIds(home)).toContain(sessionId);
     // Source control says the folder is not there, and offers neither Initialize Repository nor Clone
+    await openTool(shell, 'scm');
     const scmState = scmSection(shell).getByTestId('scm-state');
     await expect(scmState).toHaveAttribute('data-state', 'absent');
     await expect(scmState).toContainText('Folder not found.');
     await expect(scmState.getByTestId('scm-state-action')).toHaveCount(0);
     await expect(scmState.getByTestId('scm-state-secondary')).toHaveCount(0);
 
-    // its listed chat shows the placeholder too, and opens nothing
-    await expect(chatRow(shell, sessionId!)).toBeVisible();
-    await clickChat(shell, sessionId!);
+    // the card stands in for its chat list; its chat, selected from elsewhere, shows the placeholder too and opens nothing
+    await expect(chatRow(shell, sessionId!)).toHaveCount(0);
+    await shell.evaluate((id) => window.damoclesShell!.selectChat(id), sessionId!);
     await expect(shell.getByTestId('absent-project')).toBeVisible();
     expect((await shellState(app)).chatViewShown).toBe(false);
     expect(await loadedSessionIds(app)).not.toContain(sessionId);
@@ -90,7 +101,9 @@ test('a project whose folder moved while the app was closed shows Folder not fou
     fs.renameSync(moved, home.project);
     await focusWindow(app);
     await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === projectKey)?.presence).toBeUndefined();
-    await expect(row.getByTestId('presence-badge')).toHaveCount(0);
+    await expect(header.getByTestId('project-header-folder')).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    await expect(avatar).not.toHaveAttribute('data-absent');
     await expect(scmState).toHaveAttribute('data-state', 'noRepository');
     await expect.poll(async () => (await shellState(app)).selected).toEqual({ projectKey, chatId: sessionId });
     await expect.poll(() => loadedSessionIds(app)).toContain(sessionId);
@@ -123,7 +136,7 @@ test('a project folder deleted while the app runs shows as missing on focus, and
   await projectRow(shell, doomedKey).click();
   await expect(shell.getByTestId('absent-project')).toBeVisible();
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(doomedKey);
-  await shell.getByTestId('absent-project-remove').click();
+  await shell.getByTestId('project-locate-remove').click();
   await expect.poll(async () => (await shellState(app)).projects.map((p) => p.key)).toEqual([keptKey]);
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(keptKey);
 });
@@ -140,6 +153,7 @@ test('Source control of a selected project whose folder is deleted while the app
   const shell = await readyShell(app);
   await projectRow(shell, doomedKey).click();
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(doomedKey);
+  await openTool(shell, 'scm');
   const scmState = scmSection(shell).getByTestId('scm-state');
   await expect(scmState).toHaveAttribute('data-state', 'noRepository', { timeout: 30_000 });
 

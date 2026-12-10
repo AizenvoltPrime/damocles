@@ -6,6 +6,7 @@ import { activeChat } from '../desktop/support/fixtures';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { agentRequests, call, lastToolResult, type OpenAIStub } from '../desktop/support/openai-stub';
 import { shellPage } from '../desktop/support/shell';
+import { hideSidebar } from './support/banners';
 import { awaitTurnEnd, hostMessages, recordHostMessages } from '../desktop/support/ui';
 import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { test as flakyTest } from './support/flaky';
@@ -189,10 +190,12 @@ test('an outbox the target holds for a device away 30 days shows on the host car
     await stub.close();
   }
 });
-/** Opens the remote chat's memory popup from its header's More menu, where a chat as narrow as the test window folds it. */
+/** Opens the remote chat's memory popup: its header's Memory button while the header is roomy, else its More menu's item. */
 async function openMemoryPopup(tab: Page): Promise<Locator> {
-  await tab.getByTestId('chat-header-more').click();
-  await tab.getByTestId('chat-header-more-menu').locator('[data-action="memory"]').click();
+  const button = tab.getByTestId('chat-header').getByRole('button', { name: 'Memory', exact: true });
+  const item = tab.getByTestId('chat-header-more-menu').locator('[data-action="memory"]');
+  if (!(await button.isVisible())) await tab.getByTestId('chat-header-more').click();
+  await button.or(item).click();
   const panel = tab.getByTestId('memory-panel');
   await expect(panel).toBeVisible();
   return panel;
@@ -261,6 +264,7 @@ flakyTest('a remote chat\'s memory popup lists this computer\'s notes and global
     expect(listed).toMatch(/global:[^:"]+:/);
 
     // the host away: this computer's list is asked again and answered, and every change still lands here
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     const answered = (await hostMessages(tab, 'userMemoriesUpdate')).length;

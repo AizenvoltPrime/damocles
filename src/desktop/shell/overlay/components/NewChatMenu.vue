@@ -221,7 +221,7 @@ function onFilterKeydown(event: KeyboardEvent): void {
   event.stopPropagation();
 }
 
-const rowClass = 'flex cursor-pointer items-center gap-2.25 rounded-7 px-2.25 outline-none hover:bg-(--d-hover) focus:bg-(--d-hover)';
+const rowClass = 'flex cursor-pointer items-center gap-2.25 rounded-7 px-2.25 focus-visible:outline-hidden hover:bg-(--d-hover) focus:bg-(--d-hover)';
 const optionClass = 'h-7 cursor-pointer gap-2.25 rounded-7 px-2.25 font-mono text-11.5 text-(--d-text) data-highlighted:bg-(--d-hover) data-highlighted:text-(--d-text) data-[state=checked]:bg-(--d-accent-soft) [&_svg]:size-3.25';
 // The group heading is ListboxGroupLabel, the group's first child.
 const continueId = useId();
@@ -278,7 +278,7 @@ const pickerGroupClass = 'p-0 [&>:first-child]:px-2.25 [&>:first-child]:pt-1.25 
         :aria-busy="options === 'loading' || undefined"
         :title="reason"
         data-testid="new-chat-menu-worktree"
-        class="flex shrink-0 items-center gap-2.5 rounded-7 px-2.25 py-1.5 outline-none"
+        class="flex shrink-0 items-center gap-2.5 rounded-7 px-2.25 py-1.5 focus-visible:outline-hidden"
         :class="canToggle ? 'cursor-pointer hover:bg-(--d-hover) focus:bg-(--d-hover)' : 'cursor-default focus:bg-(--d-hover)'"
         @click="toggleWorktree"
         @keydown="onRowKeydown($event, toggleWorktree)"
@@ -342,7 +342,7 @@ const pickerGroupClass = 'p-0 [&>:first-child]:px-2.25 [&>:first-child]:pt-1.25 
               :title="startTitle"
               :aria-label="`${t('worktree.newMenu.startFrom')}: ${nameOf(start)}`"
               data-testid="new-chat-menu-start"
-              class="flex h-7 cursor-pointer items-center gap-1.5 rounded-7 border border-(--d-border2) bg-(--d-card) px-2.25 font-mono text-11.5 outline-none transition-colors hover:border-(--d-accent-fill) focus:border-(--d-accent-fill)"
+              class="flex h-7 cursor-pointer items-center gap-1.5 rounded-7 border border-(--d-border2) bg-(--d-card) px-2.25 font-mono text-11.5 focus-visible:outline-hidden transition-colors hover:border-(--d-accent-fill) focus:border-(--d-accent-fill)"
               @click="openPicker('branch')"
               @keydown="onRowKeydown($event, () => openPicker('branch'), 'own')"
             >
@@ -372,7 +372,7 @@ const pickerGroupClass = 'p-0 [&>:first-child]:px-2.25 [&>:first-child]:pt-1.25 
               tabindex="-1"
               :aria-checked="bringChanges"
               data-testid="new-chat-menu-bring"
-              class="-mx-1 flex cursor-pointer rounded-7 px-1 py-0.5 outline-none focus:bg-(--d-hover)"
+              class="-mx-1 flex cursor-pointer rounded-7 px-1 py-0.5 focus-visible:outline-hidden focus:bg-(--d-hover)"
               @click="toggleBring"
               @keydown="onRowKeydown($event, toggleBring)"
             >

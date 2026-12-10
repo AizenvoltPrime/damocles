@@ -8,7 +8,6 @@ import { writeUserSettings, type HermeticHome } from './support/hermetic';
 import { overlayPage, pressKeys, PRIMARY, shellPage, shellState } from './support/shell';
 import { activeTab, codeEditor, conflictBar, DOCUMENT_END, editorShows, editorTab, filesRow, openInEditor, quickOpen, quickPick, saveWithKeyboard, untilWatchLive } from './support/editor';
 import { activeTerminal, openTerminal, runInTerminal, terminalText, waitForOutputLine } from './support/terminal';
-import { projectRow } from './support/shell-ui';
 import { setReducedMotion, showShellTheme } from './support/screenshots';
 import { installPrettierStub } from './support/prettier';
 import { answerDialogs, clickMenu } from './support/ui';
@@ -46,7 +45,8 @@ async function stores(home: HermeticHome): Promise<{ projects: string; trust: st
 async function shootBadge(shell: Page, key: string, name: string): Promise<void> {
   if (REVIEW_SHOTS === undefined) return;
   fs.mkdirSync(REVIEW_SHOTS, { recursive: true });
-  await projectRow(shell, key).screenshot({ path: path.join(REVIEW_SHOTS, `${name}.png`), animations: 'disabled' });
+  await expect(shell.getByTestId('project-header')).toHaveAttribute('data-project-key', key);
+  await shell.getByTestId('project-header').screenshot({ path: path.join(REVIEW_SHOTS, `${name}.png`), animations: 'disabled' });
 }
 
 async function typeAtEnd(shell: Page, text: string): Promise<void> {
@@ -75,8 +75,9 @@ test('a folder opened through the local daemon has its host badge, and its files
     expect(key.startsWith('loopback|')).toBe(true);
     const project = (await shellState(app)).projects.find((candidate) => candidate.key === key)!;
     expect(project).toMatchObject({ authority: { kind: 'loopback', name: LOCAL_DAEMON }, connection: 'connected', trusted: true });
-    // The badge names the host, and the dot's name says its state in words, so it never rests on colour.
-    const badge = projectRow(shell, key).getByTestId('host-badge');
+    // The project header's badge names the host, and the dot's name says its state in words, so it never rests on colour.
+    await expect(shell.getByTestId('project-header')).toHaveAttribute('data-project-key', key);
+    const badge = shell.getByTestId('project-header').getByTestId('host-badge');
     await expect(badge).toContainText(LOCAL_DAEMON);
     await expect(badge.getByRole('img', { name: `${LOCAL_DAEMON}, Connected` })).toHaveAttribute('data-connection', 'connected');
     if (REVIEW_SHOTS !== undefined) {

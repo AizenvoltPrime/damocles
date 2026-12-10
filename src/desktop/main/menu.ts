@@ -7,6 +7,8 @@ import {
   acceleratorLabel,
   CLOSE_EDITOR_ACCELERATOR,
   EDITOR_MENU_ACCELERATORS,
+  MOVE_TAB_LEFT_ACCELERATOR,
+  MOVE_TAB_RIGHT_ACCELERATOR,
   splitTerminalAccelerator,
   FOCUS_NEXT_SEARCH_RESULT_ACCELERATOR,
   NEW_CHAT_ACCELERATOR,
@@ -57,6 +59,8 @@ export function shellShortcutLabels(platform: NodeJS.Platform = process.platform
     newTerminal: acceleratorLabel(NEW_TERMINAL_ACCELERATOR, platform),
     splitTerminal,
     closeEditor: acceleratorLabel(CLOSE_EDITOR_ACCELERATOR, platform),
+    moveTabLeft: acceleratorLabel(MOVE_TAB_LEFT_ACCELERATOR, platform),
+    moveTabRight: acceleratorLabel(MOVE_TAB_RIGHT_ACCELERATOR, platform),
     ...search,
     editorMenu,
   };
@@ -180,6 +184,8 @@ export interface MenuActions {
   closeEditor(): void;
   // 1 activates the next editor tab, -1 the previous one
   cycleEditor(delta: 1 | -1): void;
+  // 1 moves the active editor tab one place right, -1 one place left
+  moveEditorTab(delta: 1 | -1): void;
   toggleEditor(): void;
   // byKeyboard: Ctrl+`, which focuses a shown terminal that lacks focus (VS Code's toggle); a click shows or hides the pane
   toggleTerminal(byKeyboard: boolean): void;
@@ -478,6 +484,8 @@ export function installApplicationMenu(
       // Shown with Ctrl+Tab, which the chat items register and route here while the editor holds focus.
       item(MENU_IDS.nextEditor),
       item(MENU_IDS.previousEditor),
+      item(MENU_IDS.moveEditorLeft),
+      item(MENU_IDS.moveEditorRight),
       item(MENU_IDS.focusNextPart),
       item(MENU_IDS.focusPreviousPart),
       { type: 'separator' },

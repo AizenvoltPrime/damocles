@@ -9,6 +9,7 @@ import { MAX_ARTIFACT_THUMBNAIL_BYTES, MAX_ARTIFACT_THUMBNAIL_HEIGHT, MAX_ARTIFA
 import { boundedVisible, visibleText } from '../../../shared/visible-text';
 import { ARTIFACT_ALLOW_PROTECTION_MS, MAX_ARTIFACT_TABS, type ArtifactActionRequest, type ArtifactTabStatus, type ShellArtifact, type ShellEditorTab } from '../../preload/shell-channels';
 import type { BrowserTabsEditor } from '../browser-tabs';
+import { chatTabKey, parseChatTabKey } from '../chat-tab-keys';
 import { GestureGrant, isActivationKey, isPrimaryClick } from '../clipboard-gestures';
 import type { PartStep } from '../page-focus';
 import { buildPageView, captureLastFrame, evictedViews, frameArea, lastFrameOf, layViews, newViewToken, presentedImage, type ViewFrame } from '../page-views';
@@ -34,7 +35,10 @@ const THUMBNAIL_DELAY_MS = 1_000;
 const FRAME_MS = 3_000;
 
 export interface ArtifactTabsDeps {
-  readonly editor: Pick<BrowserTabsEditor, 'activeTabId' | 'activateBrowserTab' | 'leaveBrowserTab' | 'browserTabsChanged'>;
+  readonly editor: Pick<BrowserTabsEditor, 'activeTabId' | 'activateBrowserTab' | 'leaveBrowserTab' | 'browserTabsChanged'> & {
+    // the chat's tab order keys now name the view its conversation reopened in (EditorPane.rekeyChat)
+    rekeyChat(fromPanelId: string, toPanelId: string): void;
+  };
   readonly window: { isDestroyed(): boolean; getContentBounds(): Rectangle; readonly contentView: { addChildView(view: WebContentsView): void; removeChildView(view: WebContentsView): void } };
   // the overlay moves above a view just added
   readonly onRestack: () => void;
@@ -246,7 +250,7 @@ export class ArtifactTabs {
   // the tab layout last showed, so lastShown counts each time a tab is shown, not each layout
   private lastShownId: string | undefined;
   // the tabs of chats closed while their core is replaced, by the key their reopened view is restored under
-  private readonly kept = new Map<string, { readonly artifactIds: readonly string[]; readonly active: string | undefined; readonly shown: boolean }>();
+  private readonly kept = new Map<string, { readonly chatPanelId: string; readonly artifactIds: readonly string[]; readonly active: string | undefined; readonly shown: boolean }>();
   // an artifact's Clear saved state in flight, by `${authority}\n${artifactId}`: its views load once it settled
   private readonly clearing = new Map<string, Promise<void>>();
   private readonly console: ArtifactConsole;
@@ -334,6 +338,21 @@ export class ArtifactTabs {
 
   holds(tabId: string): boolean {
     return this.visibleTab(tabId) !== undefined;
+  }
+
+  /** The tab order key of an artifact tab of the selected chat; undefined for any other tab. */
+  orderKey(tabId: string): string | undefined {
+    const tab = this.visibleTab(tabId);
+    return tab && chatTabKey('artifact', tab.chat.panelId, tab.artifactId);
+  }
+
+  holdsTabKey(key: string): boolean | undefined {
+    const parsed = parseChatTabKey(key);
+    if (parsed?.kind !== 'artifact') return undefined;
+    for (const [chat, entry] of this.chats) if (chat.panelId === parsed.chatPanelId) return entry.tabs.some((tab) => tab.artifactId === parsed.item);
+    // a chat closed while its core is replaced holds its tabs until its conversation reopens
+    for (const kept of this.kept.values()) if (kept.chatPanelId === parsed.chatPanelId) return kept.artifactIds.includes(parsed.item);
+    return undefined;
   }
 
   focused(): boolean {
@@ -826,15 +845,19 @@ export class ArtifactTabs {
     this.chats.delete(chat);
     for (const tab of entry?.tabs ?? []) this.dropTab(tab, false);
     if (keptAs !== undefined && entry && entry.tabs.length > 0) {
-      this.kept.set(keptAs, { artifactIds: entry.tabs.map((tab) => tab.artifactId), active: entry.active?.artifactId, shown: entry.shown });
+      this.kept.set(keptAs, { chatPanelId: chat.panelId, artifactIds: entry.tabs.map((tab) => tab.artifactId), active: entry.active?.artifactId, shown: entry.shown });
     }
   }
 
-  /** The conversation of a chat closed as `keptAs` reopened in `chat`: its tabs come back there, the one shown shown again. */
+  /**
+   * The conversation of a chat closed as `keptAs` reopened in `chat`: its tabs come back there, in their arranged places, the
+   * one shown shown again.
+   */
   reopened(chat: ArtifactChat, keptAs: string): void {
     const kept = this.kept.get(keptAs);
     if (!kept) return;
     this.kept.delete(keptAs);
+    this.deps.editor.rekeyChat(kept.chatPanelId, chat.panelId);
     this.restore(chat, kept.artifactIds.map((artifactId) => ({ artifactId })));
     const entry = this.chats.get(chat)!;
     entry.active = entry.tabs.find((tab) => tab.artifactId === kept.active) ?? entry.active;

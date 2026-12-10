@@ -130,7 +130,7 @@ function open(file: string): void {
       tabindex="0"
       :aria-label="t('design.markup.marks', { id: feedbackId })"
       data-testid="markup-message-marks"
-      class="flex max-h-48 flex-col gap-1.5 overflow-y-auto px-3 py-2 text-12 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+      class="flex max-h-48 flex-col gap-1.5 overflow-y-auto px-3 py-2 text-12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--d-accent-fill)"
     >
       <li
         v-for="(mark, index) in marks"

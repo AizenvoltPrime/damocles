@@ -846,6 +846,9 @@ export interface ScmCommitFileChange {
   // a rename's or copy's source, at the first parent
   readonly oldPath?: string;
   readonly status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
+  // git's --numstat lines added and removed; absent for a binary file
+  readonly insertions?: number;
+  readonly deletions?: number;
 }
 
 export interface ScmCommitDetails {
@@ -858,7 +861,8 @@ export interface ScmCommitDetails {
   readonly email: string;
   // ms since the epoch
   readonly authorDate: number;
-  // --shortstat against the first parent (the empty tree for a root commit); absent on git before 2.31
+  // numstat's totals against the first parent (the empty tree for a root commit), a binary file counted as a file; an earlier
+  // core leaves it out on git before 2.31
   readonly stat?: { readonly files: number; readonly insertions: number; readonly deletions: number };
   // against the first parent, or the empty tree for a root commit; the first MAX_SCM_COMMIT_FILES
   readonly files: readonly ScmCommitFileChange[];
@@ -1357,8 +1361,9 @@ export function parseScmTimelineCursor(raw: unknown): { readonly hash: string; r
 function parseHistoryRefs(raw: unknown): ScmHistoryRefs | undefined {
   if (raw === 'auto' || raw === 'all') return raw;
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_SCM_HISTORY_REFS) return undefined;
-  const refs = raw as unknown[];
-  return refs.every((ref) => isFullRefName(ref, ANY_REF)) && new Set(refs).size === refs.length ? [...(refs as string[])] : undefined;
+  // Array.from reads a structured clone's holes as undefined, which every would pass over
+  const refs = Array.from(raw as unknown[]);
+  return refs.every((ref) => isFullRefName(ref, ANY_REF)) && new Set(refs).size === refs.length ? (refs as string[]) : undefined;
 }
 
 export function parseScmHistory(raw: unknown): ScmHistoryRequest | undefined {

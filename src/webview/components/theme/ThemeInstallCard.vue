@@ -282,7 +282,7 @@ const subTag = computed(() => (props.variant === 'dialog' ? DialogDescription : 
 
     <!-- Scrolls when long; focusable so a keyboard user can scroll it too. -->
     <div
-      class="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
+      class="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
       :class="variant === 'dock' ? 'max-h-80' : 'max-h-[30rem]'"
       role="region"
       :aria-label="t('themeInstall.details')"

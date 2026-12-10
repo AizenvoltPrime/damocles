@@ -26,6 +26,7 @@ const ARRANGEMENT: Required<Arrangement> = {
     repos: { collapsed: true, size: 200 },
     search: { collapsed: true, size: 200 },
   },
+  dock: { order: ['files', 'scm', 'graph', 'repos', 'search', 'ports'], open: 'files', folded: true, splits: [], hidden: [], height: 200 },
 };
 const PIP: CharacterView = { name: 'Pip', states: { idle: { url: 'app://damocles/theme-blob/unserved', moves: false, playable: false } } };
 const job = (overrides: Partial<RenderAppearance> = {}, view: 'window' | 'sidebar' = 'sidebar'): Extract<ThemeRenderJob, { kind: 'window' }> => ({
@@ -107,9 +108,10 @@ describe('the window job', () => {
 
   it("fails with a sample component's own error when one throws while rendering", async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { search: _search, ...sections } = ARRANGEMENT.sections;
-    const drawn = drawWindow(job({ arrangement: { ...ARRANGEMENT, sections } }), host(), (owned) => (apps = owned));
-    await expect(drawn).rejects.toThrow("The render job's arrangement has no search section");
+    // the sample project is local, so a dock that shows only Ports has no tab to show
+    const dock = { ...ARRANGEMENT.dock, open: 'ports', hidden: ['files', 'scm', 'graph', 'repos', 'search'] } as const;
+    const drawn = drawWindow(job({ arrangement: { ...ARRANGEMENT, dock } }), host(), (owned) => (apps = owned));
+    await expect(drawn).rejects.toThrow('The tools dock has no visible tool');
     await expect(drawn).rejects.toBeInstanceOf(AggregateError);
   });
 

@@ -3,7 +3,8 @@ import { chatRequests } from '../desktop/support/openai-stub';
 import { writeUserSettings } from '../desktop/support/hermetic';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { activeTab, codeEditor, conflictBar, diffEditor, DOCUMENT_END, editorShows, editorTab, filesRow, openInEditor, quickOpen, quickPick, saveWithKeyboard } from '../desktop/support/editor';
-import { moreActions, commitMessage, scmSection, setSection } from '../desktop/support/scm';
+import { moreActions, commitMessage, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { overlayPage, pressKeys, PRIMARY, shellPage } from '../desktop/support/shell';
 import { openTerminal, runInTerminal, waitForOutputLine } from '../desktop/support/terminal';
 import { answerDialogs, awaitTurnEnd } from '../desktop/support/ui';
@@ -121,7 +122,7 @@ test('on an SSH project, Files, the editor, a terminal with shell integration, s
     await waitForOutputLine(terminalShell, `on-prod-1 in ${APP}`);
 
     // Git: the replace shows as a change, and a commit and a push land in the target's repositories.
-    await setSection(shell, 'scm-section', true);
+    await openTool(shell, 'scm');
     const change = scmSection(shell).locator('[data-testid="scm-change"][data-group="workingTree"][data-path="src/remote.ts"]');
     await expect(change).toHaveAttribute('data-letter', 'M', { timeout: 60_000 });
     await change.focus();
@@ -132,7 +133,7 @@ test('on an SSH project, Files, the editor, a terminal with shell integration, s
     await expect.poll(() => fixture.sh(`git -C ${APP} log -1 --format=%s`, 'dev').then((out) => out.trim())).toBe('Replace on prod-1');
     await moreActions(app, shell, 'push');
     await expect.poll(() => fixture.sh('git --git-dir=/srv/origin.git log -1 --format=%s main', 'dev').then((out) => out.trim()), { timeout: 60_000 }).toBe('Replace on prod-1');
-    await setSection(shell, 'scm-section', false);
+    await openTool(shell, 'files');
 
     // One agent turn: the chat's bash tool runs on the target, and the stub hears its result.
     const tab = await newRemoteChat(app, key);
@@ -178,7 +179,7 @@ test('on an SSH project added through a symlinked folder, Source control opens i
   const shell = await shellPage(app);
 
   // core names the change under the realpath; it opens as the linked project's file
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   const changed = scmSection(shell).locator('[data-testid="scm-change"][data-group="workingTree"][data-path="app.ts"]');
   await expect(changed).toHaveAttribute('data-letter', 'M', { timeout: 60_000 });
   await changed.click();
@@ -195,7 +196,7 @@ test('on an SSH project added through a symlinked folder, Source control opens i
   expect(await activeTab(app)).toMatchObject({ kind: 'code', projectKey: key, relativePath: 'out/hostname' });
   await editorShows(shell, 'prod-1');
   await expect.poll(async () => (await activeTab(app))?.readOnly).toBe(false);
-  await setSection(shell, 'scm-section', false);
+  await openTool(shell, 'files');
 
   await shutdownHostDaemon(app, hostId, fixture);
 });

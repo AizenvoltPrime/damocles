@@ -1,10 +1,10 @@
 // The window arrangement's parsers, shared by main's window-layout.json and a theme's `layout`, and when a pick applies one,
 // shared by main and core. Pure: no Node, no Electron.
 import { MAX_ARRANGEMENT_COORDINATE, MIN_ARRANGEMENT_SECTION } from './limits';
-import { ARRANGEMENT_PANES, ARRANGEMENT_SECTIONS, OUTSIDE_ORIGIN_KINDS, parseSectionOrder, type Arrangement, type ArrangementSection, type Origin, type ThemeFile } from './schema';
+import { ARRANGEMENT_PANES, ARRANGEMENT_SECTIONS, OUTSIDE_ORIGIN_KINDS, parseArrangementDock, parseSectionOrder, type Arrangement, type ArrangementSection, type Origin, type ThemeFile } from './schema';
 
-export { MAX_ARRANGEMENT_COORDINATE, MIN_ARRANGEMENT_SECTION } from './limits';
-export { parseSectionOrder, type ArrangementSection } from './schema';
+export { MAX_ARRANGEMENT_COORDINATE, MAX_ARRANGEMENT_PANE, MIN_ARRANGEMENT_PANE, MIN_ARRANGEMENT_SECTION } from './limits';
+export { parseArrangementDock, parseSectionOrder, type ArrangementDock, type ArrangementSection } from './schema';
 export type ArrangementPane = (typeof ARRANGEMENT_PANES)[number];
 // Must match GRID_SLOTS in src/desktop/preload/shell-channels.ts.
 export const ARRANGEMENT_SLOTS = ['main', 'side', 'bottom'] as const;
@@ -81,7 +81,7 @@ export function parseGridLayout(raw: unknown): ArrangementGridLayout | undefined
 /** A theme's window arrangement (the schema's Arrangement), or undefined when any field it has is malformed. */
 export function parseArrangement(raw: unknown): Arrangement | undefined {
   if (!isRecord(raw)) return undefined;
-  const out: { grid?: NonNullable<Arrangement['grid']>; sidebarWidth?: number; sectionOrder?: readonly ArrangementSection[]; sections?: NonNullable<Arrangement['sections']> } = {};
+  const out: { grid?: NonNullable<Arrangement['grid']>; sidebarWidth?: number; sectionOrder?: readonly ArrangementSection[]; sections?: NonNullable<Arrangement['sections']>; dock?: NonNullable<Arrangement['dock']> } = {};
   const grid = field(raw, 'grid');
   if (grid !== undefined) {
     const parsed = isRecord(grid) ? parseGridLayout({ ...grid, maximized: null }) : undefined;
@@ -110,6 +110,12 @@ export function parseArrangement(raw: unknown): Arrangement | undefined {
       parsed[id as ArrangementSection] = { collapsed: section['collapsed'], ...(size !== undefined ? { size } : {}) };
     }
     out.sections = parsed;
+  }
+  const dock = field(raw, 'dock');
+  if (dock !== undefined) {
+    const parsed = parseArrangementDock(dock);
+    if (!parsed) return undefined;
+    out.dock = parsed;
   }
   return out;
 }

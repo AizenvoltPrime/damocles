@@ -172,7 +172,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
         v-if="!folded"
         ref="button"
         type="button"
-        class="d-press d-tone-info flex h-7 shrink-0 items-center gap-1.5 rounded-7 ps-2 pe-1.25 text-12 font-medium transition-colors hover:bg-(--tone)/16 focus-visible:ring-1 focus-visible:ring-(--d-info-fill) focus-visible:outline-none aria-expanded:bg-(--tone)/24 aria-expanded:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tone)_40%,transparent)]"
+        class="d-press d-tone-info flex h-7 shrink-0 items-center gap-1.5 rounded-7 ps-2 pe-1.25 text-12 font-medium transition-colors hover:bg-(--tone)/16 focus-visible:ring-1 focus-visible:ring-(--d-info-fill) focus-visible:outline-hidden aria-expanded:bg-(--tone)/24 aria-expanded:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tone)_40%,transparent)]"
         :class="compact && 'ps-1.5'"
         aria-haspopup="dialog"
         :aria-expanded="open"
@@ -226,7 +226,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
         <button
           v-if="bridge"
           type="button"
-          class="d-press ms-auto flex h-6.5 shrink-0 items-center gap-1.5 self-center rounded-7 border border-(--d-border2) px-2.5 text-12 text-(--d-text) hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:outline-none"
+          class="d-press ms-auto flex h-6.5 shrink-0 items-center gap-1.5 self-center rounded-7 border border-(--d-border2) px-2.5 text-12 text-(--d-text) hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:outline-hidden"
           :title="t('artifacts.gallery.importTitle')"
           data-testid="artifact-gallery-import"
           @click="importBundle"
@@ -255,7 +255,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
           ref="search"
           v-model="query"
           type="search"
-          class="h-full min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) outline-none placeholder:text-(--d-faint) [&::-webkit-search-cancel-button]:appearance-none"
+          class="h-full min-w-0 flex-1 border-0 bg-transparent text-12 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint) [&::-webkit-search-cancel-button]:appearance-none"
           :placeholder="t('artifacts.gallery.searchPlaceholder')"
           autocomplete="off"
           spellcheck="false"
@@ -320,7 +320,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
                   <span class="flex min-w-0 items-center gap-1.5">
                     <button
                       type="button"
-                      class="min-w-0 truncate text-start text-12.5 font-medium outline-none after:absolute after:inset-0 after:rounded-7 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--d-accent-fill)"
+                      class="min-w-0 truncate text-start text-12.5 font-medium focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-7 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--d-accent-fill)"
                       :aria-describedby="`${ids}-${row.artifactId}-sub`"
                       :data-artifact-open="row.artifactId"
                       @click="openArtifact(row)"
@@ -453,7 +453,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
           </p>
           <button
             type="button"
-            class="d-press d-tone-info mt-1 flex h-7.5 items-center rounded-8 bg-(--tone)/16 px-3 text-12 font-medium hover:bg-(--tone)/24 focus-visible:ring-1 focus-visible:ring-(--d-info-fill) focus-visible:outline-none"
+            class="d-press d-tone-info mt-1 flex h-7.5 items-center rounded-8 bg-(--tone)/16 px-3 text-12 font-medium hover:bg-(--tone)/24 focus-visible:ring-1 focus-visible:ring-(--d-info-fill) focus-visible:outline-hidden"
             @click="askForDashboard"
           >
             {{ t('artifacts.gallery.askForDashboard') }}
@@ -461,7 +461,7 @@ function onDeleteCloseAutoFocus(event: Event): void {
           <button
             v-if="bridge"
             type="button"
-            class="d-press flex h-7.5 items-center gap-1.5 rounded-8 border border-(--d-border2) px-3 text-12 hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:outline-none"
+            class="d-press flex h-7.5 items-center gap-1.5 rounded-8 border border-(--d-border2) px-3 text-12 hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:outline-hidden"
             :title="t('artifacts.gallery.importTitle')"
             data-testid="artifact-gallery-import-bundle"
             @click="importBundle"

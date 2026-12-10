@@ -174,13 +174,13 @@ const frameWord = (count: number): string => `${count} frame${count === 1 ? '' :
           data-sheet-cell="sidebar"
           :style="box(line.sidebar)"
         >
-          <!-- ProjectRow's avatar, as the sidebar draws it at the default text size -->
+          <!-- RailAvatar's avatar, as the rail draws it at the default text size -->
           <ProjectAvatar
             :name="SAMPLE_SELECTED_NAME"
             :project-key="keyOf(row.character)"
             :state="line.state"
             decorative
-            class="rounded-md text-11"
+            class="rounded-lg text-12"
             :style="sidebarAvatar"
           />
         </div>

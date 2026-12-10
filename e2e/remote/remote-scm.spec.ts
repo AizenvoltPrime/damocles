@@ -1,6 +1,7 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { activeTab, codeEditor, diffEditor, editorShows, openInEditor, quickPick } from '../desktop/support/editor';
-import { answerInput, commitMessage, moreActions, pickItem, quickInput, quickInputField, scmSection, setSection } from '../desktop/support/scm';
+import { answerInput, commitMessage, moreActions, pickItem, quickInput, quickInputField, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { overlayPage, pressKeys, PRIMARY, shellPage } from '../desktop/support/shell';
 import { answerDialogs, clickMenu } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
@@ -57,7 +58,7 @@ test('on an SSH repository Open Changes, a timeline commit diff, a stash diff, t
   const key = await openRemoteFolder(app, hostId, APP);
   await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 60_000 });
 
   // Open Changes: the target's index against its working file, in the SSH project.

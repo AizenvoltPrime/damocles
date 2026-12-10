@@ -7,18 +7,18 @@ import { SIDEBAR_AVATAR_PX } from '@shared/themes/character-sheet';
 import type { Arrangement, Panel } from '@shared/themes/schema';
 import type { ShellWallpaper } from '@shared/themes/wallpapers';
 import { GRID_SLOTS, type GridSlot, type ShellGridLayout } from '../../preload/shell-channels';
-import { GRID_SASH_REM, SECTION_HEADER_REM } from '../layout';
+import { GRID_SASH_REM } from '../layout';
 import { COLUMN_MIN_PX, gridAreas, ROW_MIN_PX, slotSizes } from '../layout/layout-model';
 import { px, regionLayouts, type Rect } from '../themes/wallpaper-layout';
 
 // The sample window's sidebar at the sheet's pinned 16 px root, where Tailwind spacing is these px times the theme's density
 // and a rem is not. TitleBar.vue's h-10:
 const TITLE_BAR = 40;
-// the projects list's (px-1.5) and the row's (px-2) left padding, and the list's top padding (pt-0.5) plus half the row (h-8.5)
-const ROW_LEFT = 6 + 8;
-const ROW_TOP = 2 + 17;
+// SampleWindow's grouped rail (ProjectRail.vue): the avatar's box centred in the w-12 rail and the avatar in it (size-9 around
+// size-7), and down to the first avatar's centre: the rail's pt-1.5, the size-9 cap less its -mb-1, the gap-1.5, half the box
+const AVATAR_LEFT = 6 + 4;
+const AVATAR_TOP = 6 + 36 - 4 + 6 + 18;
 const ROOT_PX = 16;
-const HEADER_PX = SECTION_HEADER_REM * ROOT_PX;
 const SASH_PX = GRID_SASH_REM * ROOT_PX;
 
 export interface CropStyles {
@@ -72,8 +72,8 @@ export function wallpaperCrop(wallpaper: ShellWallpaper, arrangement: Required<A
   const [layout] = regionLayouts([wallpaper], sampleWindowRects(arrangement, titleBar), { x: 0, y: 0, ...THEME_RENDER_SIZE });
   if (!layout) throw new Error(`The sample window shows no region for the ${wallpaper.panel} wallpaper`);
   const { rect: region, image, margin } = layout;
-  // the first project avatar's centre: below the title bar and the section's header
-  const spot = { x: ROW_LEFT * density + sidebarAvatar / 2, y: titleBar + HEADER_PX + ROW_TOP * density };
+  // the first project avatar's centre, below the title bar
+  const spot = { x: AVATAR_LEFT * density + sidebarAvatar / 2, y: titleBar + AVATAR_TOP * density };
   const centre = {
     x: clamp(spot.x, region.x + cell.width / 2, region.x + region.width - cell.width / 2),
     y: clamp(spot.y, region.y + cell.height / 2, region.y + region.height - cell.height / 2),

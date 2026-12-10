@@ -143,6 +143,7 @@ function setup(root: string, opts: { worktrees?: Artifacts['rows']; picks?: stri
     fileRenamed: vi.fn(async (_projectKey: string, _from: string, renameOnDisk: () => Promise<unknown>) => renameOnDisk()),
     closeActive: vi.fn(async () => undefined),
     gitChanged: vi.fn(),
+    reopenSaved: vi.fn(async () => undefined),
   } as unknown as EditorPane;
   const resolved: string[] = [];
   const picks = [...(opts.picks ?? [])];
@@ -342,7 +343,11 @@ describe('remote source control: diffs, the timeline and worktrees', () => {
     expect(file).toEqual(SRC);
     expect(left).toEqual({ name: 'a.ts', content: 'git side\n' });
     expect(right).toEqual({ file: SRC });
-    expect(opts).toEqual({ focus: true, scm: { repoId: 'repo-r', git: { path: 'src/a.ts', group: 'workingTree' } } });
+    expect(opts).toEqual({
+      focus: true,
+      scm: { repoId: 'repo-r', git: { path: 'src/a.ts', group: 'workingTree' } },
+      saved: { kind: 'diff', repo: { projectKey: APP, root: '' }, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } },
+    });
   });
 
   it('opens the timeline, a stash, a compare and their file patches, none of which names a local path', async () => {

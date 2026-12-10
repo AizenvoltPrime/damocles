@@ -114,6 +114,14 @@ export async function installOlderServer(fixture: SshdFixture, archive: string, 
   return version;
 }
 
+/** The FEATURES list of the daemon installed as server version `version`, read from its bundle. */
+export async function daemonFeatures(fixture: Pick<SshdFixture, 'sh'>, version: string): Promise<string[]> {
+  const folder = versionFolder(version);
+  // no double quote may appear in the script, which sh -c reads inside a pair
+  const script = `const t=require('fs').readFileSync(process.argv[1],'utf8');const lists=[...t.matchAll(/\\bFEATURES = \\[([^\\]]*)\\]/g)];if(lists.length!==1)throw new Error('FEATURES = [ occurs '+lists.length+' times');process.stdout.write('['+lists[0][1]+']')`;
+  return JSON.parse(await fixture.sh(`'${folder}/node/node' -e "${script}" '${folder}/dist/daemon.js'`, 'dev')) as string[];
+}
+
 /**
  * The app of this version connects to /srv/app on the host, where this version's server runs once the idle OLD server handed
  * over (or none ran), and the active terminal is back in its tab, its shell still in OLD's terminal host, which it adopted.

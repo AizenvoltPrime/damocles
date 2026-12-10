@@ -5,6 +5,7 @@ import { Check, Eye, Folder, FolderInput, FolderTree, GitMerge, Play, Sparkles, 
 import { visibleText } from '@shared/visible-text';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { MAX_WORKTREE_COMMIT_MESSAGE_CHARS, type DamoclesOverlayApi, type OverlayAnswer, type WorktreeDialogAnswer, type WorktreeDialogRequest } from '../../../preload/overlay-channels';
 import { answerOf } from '../popup-answer';
@@ -25,6 +26,31 @@ const shown = (text: string): string => visibleText(text);
 const deleteBranch = ref(props.request.dialog === 'delete' ? props.request.deleteBranchDefault : false);
 const checkboxId = useId();
 const lockedId = useId();
+// Delete: Keep stays the default, since deleted chats cannot come back; main refuses artifacts without the chats.
+const CHATS_CHOICES = ['keep', 'delete'] as const;
+const chatsChoice = ref<(typeof CHATS_CHOICES)[number]>('keep');
+const deleteArtifacts = ref(false);
+const chatsId = useId();
+// Keep clears the artifacts tick, so choosing Delete again starts it unticked
+function chooseChats(choice: unknown): void {
+  chatsChoice.value = choice === 'delete' ? 'delete' : 'keep';
+  if (chatsChoice.value === 'keep') deleteArtifacts.value = false;
+}
+const deleteChatsChoice = (): { readonly deleteChats: boolean; readonly deleteArtifacts: boolean } => {
+  const deleteChats = chatsChoice.value === 'delete';
+  return { deleteChats, deleteArtifacts: deleteChats && deleteArtifacts.value };
+};
+const deleteChatCount = computed(() => (props.request.dialog === 'delete' ? props.request.chats.length + props.request.moreChats : 0));
+// Delete: how the branch landed, as main's message box says it (worktree-dialogs.ts mergedLine).
+const mergedText = computed(() => {
+  const merged = props.request.dialog === 'delete' ? props.request.merged : undefined;
+  if (!merged) return '';
+  const into = shown(merged.into);
+  if (merged.change) return t(merged.change.kind === 'pullRequest' ? 'worktree.dialog.mergedPullRequest' : 'worktree.dialog.mergedMergeRequest', { into, number: merged.change.number });
+  if (merged.via === 'squash') return t('worktree.dialog.mergedSquash', { into });
+  if (merged.via === 'rebase') return t('worktree.dialog.mergedRebase', { into });
+  return t('worktree.dialog.merged', { into });
+});
 
 // Merge: the commit message the worktree's uncommitted files are committed with.
 const message = ref('');
@@ -75,11 +101,11 @@ function shapeOf(request: WorktreeDialogRequest): Shape {
     case 'delete':
       return {
         severity: 'danger',
-        title: t('worktree.dialog.deleteTitle'),
+        title: t('worktree.dialog.deleteTitle', { name: shown(request.branch) }),
         buttons: [cancelButton(), { label: t('worktree.dialog.deleteConfirm'), variant: 'fill', icon: Trash2, testId: 'worktree-dialog-delete' }],
         answers: [
-          () => ({ dialog: 'delete', choice: 'cancel', deleteBranch: deleteBranch.value }),
-          () => ({ dialog: 'delete', choice: 'delete', deleteBranch: deleteBranch.value }),
+          () => ({ dialog: 'delete', choice: 'cancel', deleteBranch: deleteBranch.value, deleteChats: false, deleteArtifacts: false }),
+          () => ({ dialog: 'delete', choice: 'delete', deleteBranch: deleteBranch.value, ...deleteChatsChoice() }),
         ],
         initialFocus: 0,
         cancelIndex: 0,
@@ -235,6 +261,13 @@ const DANGER_BUTTON = `${DIALOG_BUTTON} border-(--d-danger-fill)/40 text-(--d-da
       >
         {{ shown(request.path) }}
       </p>
+      <p
+        v-if="request.busy"
+        data-testid="worktree-dialog-busy"
+        class="text-12.5 text-pretty text-(--d-warning-text)"
+      >
+        {{ t('worktree.dialog.deleteBusy') }}
+      </p>
       <p class="text-12.5 text-(--d-muted)">
         {{ request.uncommitted.length > 0 ? t('worktree.dialog.deleteUncommitted', { n: request.uncommitted.length }, request.uncommitted.length) : t('worktree.dialog.deleteClean') }}
       </p>
@@ -254,6 +287,18 @@ const DANGER_BUTTON = `${DIALOG_BUTTON} border-(--d-danger-fill)/40 text-(--d-da
           test-id="worktree-dialog-submodules"
         />
       </template>
+      <p
+        v-if="request.merged"
+        data-testid="worktree-dialog-merged"
+        :data-via="request.merged.via"
+        class="flex items-center gap-1.5 text-12.5 text-(--d-success-text)"
+      >
+        <GitMerge
+          aria-hidden="true"
+          class="size-3.25 shrink-0"
+        />
+        <span class="min-w-0">{{ mergedText }}</span>
+      </p>
       <template v-if="request.unmergedCommits.length > 0">
         <p class="text-12.5 text-(--d-muted)">
           {{ t('worktree.dialog.deleteUnmerged', { n: request.unmergedCommits.length, branch: shown(request.branch) }, request.unmergedCommits.length) }}
@@ -275,9 +320,92 @@ const DANGER_BUTTON = `${DIALOG_BUTTON} border-(--d-danger-fill)/40 text-(--d-da
           </li>
         </ul>
       </template>
-      <p class="text-11 text-pretty text-(--d-faint-text)">
-        {{ t('worktree.dialog.deleteDetail') }}
-      </p>
+      <template v-if="deleteChatCount > 0">
+        <fieldset
+          data-testid="worktree-dialog-chats-choice"
+          class="flex flex-col gap-1.5"
+        >
+          <legend
+            :id="`${chatsId}-legend`"
+            class="mb-1 text-12 font-medium text-(--d-muted)"
+          >
+            {{ t('worktree.dialog.chatsLegend', { n: deleteChatCount }, deleteChatCount) }}
+          </legend>
+          <RadioGroup
+            :model-value="chatsChoice"
+            :aria-labelledby="`${chatsId}-legend`"
+            class="flex flex-col gap-1.5"
+            @update:model-value="chooseChats"
+          >
+            <label
+              v-for="choice in CHATS_CHOICES"
+              :key="choice"
+              class="flex cursor-pointer items-start gap-2"
+            >
+              <RadioGroupItem
+                :id="`${chatsId}-${choice}`"
+                :value="choice"
+                :data-testid="`worktree-dialog-${choice}-chats`"
+                :aria-labelledby="`${chatsId}-${choice}-title`"
+                :aria-describedby="`${chatsId}-${choice}-detail`"
+                class="mt-0.5 size-3.75"
+              />
+              <span class="flex min-w-0 flex-col">
+                <span
+                  :id="`${chatsId}-${choice}-title`"
+                  class="text-12.5"
+                >{{ t(choice === 'keep' ? 'worktree.dialog.keepChats' : 'worktree.dialog.deleteChats') }}</span>
+                <span
+                  :id="`${chatsId}-${choice}-detail`"
+                  class="text-11 text-pretty text-(--d-faint-text)"
+                >{{ t(choice === 'keep' ? 'worktree.dialog.keepChatsDetail' : 'worktree.dialog.deleteChatsDetail') }}</span>
+              </span>
+            </label>
+          </RadioGroup>
+          <div
+            v-if="request.artifactCount > 0"
+            class="flex items-start gap-2 ps-5.75"
+          >
+            <Checkbox
+              :id="`${chatsId}-artifacts`"
+              :checked="deleteArtifacts && chatsChoice === 'delete'"
+              :disabled="chatsChoice !== 'delete'"
+              data-testid="worktree-dialog-delete-artifacts"
+              class="mt-0.5 size-3.75 shrink-0 rounded-xs border-(--d-border2) data-[state=checked]:border-(--d-accent-fill) data-[state=checked]:bg-(--d-accent-fill) data-[state=checked]:text-(--d-on-accent) [&_svg]:size-2.75"
+              @update:checked="deleteArtifacts = $event"
+            />
+            <label
+              :for="`${chatsId}-artifacts`"
+              class="text-12.5"
+              :class="chatsChoice === 'delete' ? 'cursor-pointer' : 'text-(--d-faint-text)'"
+            >{{ t('worktree.dialog.deleteArtifacts', { n: request.artifactCount }, request.artifactCount) }}</label>
+          </div>
+        </fieldset>
+        <ul
+          :aria-label="t('worktree.dialog.chatList')"
+          data-testid="worktree-dialog-chats"
+          class="max-h-32 overflow-y-auto rounded-9 border border-(--d-border) bg-(--d-panel) p-1"
+        >
+          <li
+            v-for="(title, index) in request.chats"
+            :key="index"
+            class="flex h-6.5 min-w-0 items-center px-1.75 text-12"
+            :title="title === '' ? t('worktree.dialog.untitledChat') : shown(title)"
+          >
+            <span
+              class="min-w-0 truncate"
+              :class="title === '' ? 'text-(--d-faint-text)' : ''"
+            >{{ title === '' ? t('worktree.dialog.untitledChat') : shown(title) }}</span>
+          </li>
+          <li
+            v-if="request.moreChats > 0"
+            data-testid="worktree-dialog-more-chats"
+            class="flex h-6.5 items-center px-1.75 text-12 text-(--d-faint-text)"
+          >
+            {{ t('worktree.dialog.moreChats', { n: request.moreChats }) }}
+          </li>
+        </ul>
+      </template>
       <div class="flex items-start gap-2">
         <Checkbox
           :id="checkboxId"

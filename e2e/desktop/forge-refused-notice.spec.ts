@@ -10,7 +10,8 @@ import { git, initRepo } from './support/git';
 import { call, lastToolResultRequest, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { overlayMenu, readyOverlay } from './support/overlay';
 import { recordingCredentialHelper } from './support/recording-credential-helper';
-import { clickAccountChip, commitMessage, scmSection, setSection } from './support/scm';
+import { clickAccountChip, commitMessage, scmSection } from './support/scm';
+import { openTool } from './support/dock';
 import { openProjectChat } from './support/screenshots';
 import { closeSettingsModal } from './support/settings';
 import { shellPage } from './support/shell';
@@ -75,16 +76,16 @@ async function damoclesProject(run: RefusedRun, home: HermeticHome): Promise<Pag
 /** Binds the project to `login` in Source Control's account chip. */
 async function bindInChip(app: ElectronApplication, login: string): Promise<void> {
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
-  // The title actions arrive with the repository and shorten the title, moving the chip, so it is clicked once the repository shows.
+  await openTool(shell, 'scm');
+  // The account button ends the branch row, which shows once the repository does.
   await expect(commitMessage(shell)).toBeVisible(CHECKED);
-  const chip = scmSection(shell).getByTestId('forge-account-chip');
+  const chip = scmSection(shell).getByTestId('scm-branch-row').getByTestId('forge-account-chip');
   await expect(chip).toBeVisible(CHECKED);
   const overlay = await readyOverlay(app);
   await clickAccountChip(chip);
   await overlay.getByRole('menu', { name: /^Accounts for / }).getByRole('menuitemradio', { name: new RegExp(`^${login}`) }).click();
   await expect(overlayMenu(overlay)).toHaveCount(0);
-  await expect(chip).toHaveAccessibleName(`Accounts: ${login} on ${GITLAB}, chosen by you`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: ${login} on ${GITLAB}, chosen by you, ${REPO}`, CHECKED);
 }
 
 test('refused-git notice: a refused agent shell shows the notice under its card, and its menu replays the journey\'s first half', async ({ home, launch }) => {
@@ -118,7 +119,7 @@ test('refused-git notice: a refused agent shell shows the notice under its card,
   await expect(tab.getByRole('button', { name: 'Choose account', exact: true })).toBeFocused();
 
   // the binding is the project's: Source Control's chip follows it, and the agent's next fetch signs in as work-alexios
-  await expect(scmSection(await shellPage(run.app)).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you`, CHECKED);
+  await expect(scmSection(await shellPage(run.app)).getByTestId('forge-account-chip')).toHaveAccessibleName(`Accounts: work-alexios on ${GITLAB}, chosen by you, ${REPO}`, CHECKED);
   const gitBefore = run.stub.gitlab.requests.length;
   run.openai.replies.push(call('bash', { command: 'git fetch origin && echo fetched-ok' }));
   await sendAndAwaitEcho(tab, 'fetch again');

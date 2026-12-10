@@ -198,7 +198,7 @@ const footerNote = computed(() => {
   return { text: t('overlays.mcp.form.writtenTo'), danger: false };
 });
 
-const FIELD = 'h-8 min-w-0 rounded-lg border bg-(--d-input) px-2.5 text-12.5 text-(--d-text) outline-none transition-colors placeholder:text-(--d-faint) focus:border-(--d-accent-fill) disabled:opacity-60';
+const FIELD = 'h-8 min-w-0 rounded-lg border bg-(--d-input) px-2.5 text-12.5 text-(--d-text) focus-visible:outline-hidden transition-colors placeholder:text-(--d-faint) focus:border-(--d-accent-fill) disabled:opacity-60';
 const fieldClass = (error: unknown, mono = true): string[] => [FIELD, mono ? 'font-mono' : '', error ? 'border-(--d-danger-fill)' : 'border-(--d-border2)'];
 const ICON_BUTTON = 'flex size-8 flex-none items-center justify-center rounded-lg text-(--d-faint) transition-colors hover:bg-(--d-hover)';
 const ADD_BUTTON = '-ml-1 flex h-6.5 items-center gap-1.25 self-start rounded-7 px-2.25 text-xs text-(--d-accent) transition-colors hover:bg-(--d-hover) hover:text-(--d-accent-text)';

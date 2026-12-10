@@ -6,17 +6,17 @@ import { graphRow } from './support/forge-history';
 import { git } from './support/git';
 import { writeUserSettings } from './support/hermetic';
 import { chatRequests } from './support/openai-stub';
-import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
-import { onMainWindow, pressKeys, shellPage, shellState } from './support/shell';
+import { answerConfirm, menuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
+import { pressKeys, shellPage, shellState } from './support/shell';
 import { dismiss, openProjectChat } from './support/screenshots';
 import { activeTab, DOCUMENT_END, editorShows, editorState, openInEditor } from './support/editor';
-import { setSection, submenuItem } from './support/scm';
-import { setContentSize } from './support/settings';
+import { submenuItem } from './support/scm';
+import { openTool, splitTool } from './support/dock';
 import { addProject, chatInput } from './support/ui';
-import { clickSectionAction, listChats } from './support/shell-ui';
+import { chatList, clickRowAction, clickSectionAction, listChats } from './support/shell-ui';
 import { worktreeRepo, worktreesRoot } from './support/worktree-repo';
 import { chatRowFrames, largestLogo, recordChatRow, type ChatRowFrame } from './support/chat-row-frames';
-import { CHIP_START, chatRow, chatRows, closeNewMenu, edit, filesChip, HELD_SETUP, liveRecords, NEW_IN_WORKTREE_KEYS, newMenu, openNewMenu, openRowWorktreeMenu, optIn, QUICK_SETUP, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
+import { CHIP_START, chatRow, closeNewMenu, edit, filesChip, firstChatOf, groupHeader, groupingOption, groupKeys, HELD_SETUP, liveRecords, NEW_IN_WORKTREE_KEYS, newMenu, openNewMenu, openRowWorktreeMenu, optIn, QUICK_SETUP, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
 import { composerFrames, recordComposerFrames } from './support/composer-frames';
 
 // Worktree chats (plan slice 12a, D30 to D33, D63): the New split button's menu, the first send with setup, the views
@@ -69,8 +69,10 @@ test('a press on the worktree toggle\'s subtitle while it swaps for the loaded o
   const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
   const { app } = await launch();
   await openProjectChat(app, repo.project);
+  const shell = await shellPage(app);
   // the Graph's first load repaints the sidebar, which ends the header hover the New menu's button needs
-  await expect(graphRow(await shellPage(app), 'Initial commit')).toBeVisible({ timeout: 30_000 });
+  await openTool(shell, 'graph');
+  await expect(graphRow(shell, 'Initial commit')).toBeVisible({ timeout: 30_000 });
   const overlay = await readyOverlay(app);
   // the subtitle's exit lasts until the press is down, so the press lands on the leaving side whatever the runner's pace
   const exitHeld = await overlay.addStyleTag({ content: '.t-swap-leave-active{animation-duration:1000s !important}' });
@@ -200,28 +202,42 @@ test('D63 options, an opt-in left before sending, then the first send: setup rev
       expect((await shellState(app)).selected.chatId).toBe(chatId);
     });
 
-    await test.step('in a narrow sidebar at a larger font the branch chips end in an ellipsis inside their headers, with the full branch in their names', async () => {
-      const [width, height] = await onMainWindow(app, (win) => win.getContentSize() as [number, number]);
-      await setContentSize(app, 900, 660);
+    await test.step('in a narrow sidebar at a larger font the branch chips stay inside their headers, the open pane\'s ending in an ellipsis, with the full branch in their names', async () => {
+      const sash = shell.getByRole('separator', { name: 'Resize sidebar', exact: true });
+      const restWidth = Number(await sash.getAttribute('aria-valuenow'));
+      await splitTool(app, shell, 'scm');
       await shell.evaluate(() => document.documentElement.style.setProperty('--d-font-size', '16px'));
+      const step = async (key: 'ArrowLeft' | 'ArrowRight'): Promise<void> => {
+        const before = await sash.getAttribute('aria-valuenow');
+        await sash.press(key);
+        await expect(sash).not.toHaveAttribute('aria-valuenow', before!);
+      };
+      // narrowed a step at a time from the widest sidebar until the Files label must shorten, before its header folds it away
+      const filesLabel = filesChip(shell).getByTestId('files-branch-chip-label');
+      const fit = (): Promise<string> => filesLabel.evaluate((label) => (!label.checkVisibility() ? 'folded' : label.scrollWidth > label.clientWidth ? getComputedStyle(label).textOverflow : 'whole'));
+      await sash.press('End');
+      await expect.poll(async () => (await sash.getAttribute('aria-valuenow')) === (await sash.getAttribute('aria-valuemax'))).toBe(true);
+      while ((await fit()) === 'whole') await step('ArrowLeft');
+      expect(await fit()).toBe('ellipsis');
       const chips = () => shell.evaluate(() => [...document.querySelectorAll('[data-testid="files-branch-chip"]')].map((chip) => {
         const header = chip.closest('[data-testid="sidebar-section-header"]')!.getBoundingClientRect();
         const main = chip.querySelector('[data-testid="files-branch-chip-main"]')!.getBoundingClientRect();
         const label = chip.querySelector('[data-testid="files-branch-chip-label"]')!;
         return {
-          section: chip.closest('[data-section]')!.getAttribute('data-section'),
+          tool: chip.closest('[data-dock-tool]')!.getAttribute('data-dock-tool'),
           inside: chip.getBoundingClientRect().right <= header.right && label.getBoundingClientRect().right <= main.right + 0.5,
           shortened: label.scrollWidth > label.clientWidth ? getComputedStyle(label).textOverflow : 'whole',
         };
       }));
-      // Source control's longer title and count leave its chip too little room for the whole branch.
+      // Files open and Source control split below it, each chip with the room its header leaves
       await expect.poll(chips).toEqual([
-        { section: 'files', inside: true, shortened: expect.stringMatching(/^(whole|ellipsis)$/) },
-        { section: 'scm', inside: true, shortened: 'ellipsis' },
+        { tool: 'files', inside: true, shortened: 'ellipsis' },
+        { tool: 'scm', inside: true, shortened: expect.stringMatching(/^(whole|ellipsis)$/) },
       ]);
       for (const chip of await shell.getByTestId('files-branch-chip-main').all()) await expect(chip).toHaveAttribute('aria-label', 'Worktree ax/fix-the-login-redirect');
       await shell.evaluate(() => document.documentElement.style.removeProperty('--d-font-size'));
-      await setContentSize(app, width, height);
+      await sash.press('Home');
+      while (Number(await sash.getAttribute('aria-valuenow')) < restWidth) await step('ArrowRight');
     });
 
     await test.step('the same relative path opens as two tabs, the worktree one with the branch chip', async () => {
@@ -252,7 +268,7 @@ test('D63 options, an opt-in left before sending, then the first send: setup rev
       const worktreeChat = (await shellState(app)).selected.chatId;
       await clickSectionAction(shell, 'new-chat');
       await expect.poll(async () => (await shellState(app)).selected.chatId).not.toBe(worktreeChat);
-      await setSection(shell, 'repositories-section', true);
+      await openTool(shell, 'repos');
       const group = shell.locator('[data-testid="repositories-row"][data-kind="group"][data-name="worktrees"]');
       await expect(group).toBeVisible();
       if ((await group.getAttribute('aria-expanded')) !== 'true') await group.getByTestId('repositories-twistie').click();
@@ -377,12 +393,20 @@ test('Delete worktree from the chat row leaves read-only history: "Worktree dele
     await submenuItem(overlay, 'worktree:delete').click();
     const dialog = overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]');
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('Delete this worktree?');
+    await expect(dialog).toContainText(`Delete worktree ${record!.branch}?`);
     await expect(dialog).toContainText(`Also delete branch ${record!.branch}`);
+    // the dialog keeps the chats unless the user picks otherwise
+    await expect(dialog.getByTestId('worktree-dialog-chats')).toContainText('Short lived worktree');
+    await expect(dialog.getByTestId('worktree-dialog-keep-chats')).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByTestId('worktree-dialog-delete-chats')).toHaveAttribute('aria-checked', 'false');
     await dialog.getByTestId('worktree-dialog-delete').click();
     await expect.poll(() => fs.existsSync(record!.worktreeRoot), { timeout: 60_000 }).toBe(false);
     await expect(row.getByTestId('chat-worktree-line')).toHaveText('Worktree deleted');
     await expect(row).toHaveAttribute('data-read-only', 'true');
+    // a deleted worktree is no group: its chat lists under Project folder
+    await expect(groupHeader(shell, record!.id)).toHaveCount(0);
+    expect((await listChats(app)).chats.find((chat) => chat.title === 'Short lived worktree')?.groupKey).toBeUndefined();
+    await expect(groupHeader(shell, 'project')).toBeVisible();
     const deleting = await chatRowFrames(shell);
     expect(statusRuns(deleting)).toEqual(['live', 'deleted']);
     expect(largestLogo(deleting)).toBe(0);
@@ -428,8 +452,8 @@ test('New chat in this worktree from the row +, the New menu and the shortcut: e
       await expect(tab.getByTestId('chat-header-worktree')).toContainText(record!.branch!);
       await expect(tab.getByTestId('worktree-status')).toHaveCount(0);
       await expect(chatInput(tab)).toBeVisible();
-      await expect(chatRows(shell).first()).toHaveAttribute('aria-selected', 'true');
-      await expect(chatRows(shell).first()).toHaveAttribute('data-worktree', 'live');
+      await expect(firstChatOf(shell, record!.id)).toHaveAttribute('aria-selected', 'true');
+      await expect(firstChatOf(shell, record!.id)).toHaveAttribute('data-worktree', 'live');
       expect(liveRecords(home).map((each) => each.id)).toEqual([record!.id]);
       expect((await shownFolder(app))?.root.worktreeId).toBe(record!.id);
       return tab;
@@ -450,7 +474,7 @@ test('New chat in this worktree from the row +, the New menu and the shortcut: e
       await expect(fromRow.getByText('Raised a in the worktree')).toBeVisible({ timeout: 60_000 });
       expect(fs.readFileSync(worktreeFile, 'utf8')).toBe('export const a = 2;\n');
       expect(fs.readFileSync(path.join(repo.project, 'a.ts'), 'utf8')).toBe('export const a = 1;\n');
-      await expect(chatRows(shell).first().getByTestId('chat-title')).toHaveText('Raise a in the shared worktree');
+      await expect(firstChatOf(shell, record!.id).getByTestId('chat-title')).toHaveText('Raise a in the shared worktree');
       // the composer says the worktree is shared, and with how many other chats
       await expect(fromRow.getByTestId('composer-worktree-shares')).toContainText('with 1 other chat');
     });
@@ -509,5 +533,149 @@ test('a relaunch brings the worktree\'s editor tabs back once its core published
     expect((await openInEditor(app, { projectKey: worktreeKey, relativePath: 'a.ts' })).ok).toBe(true);
     await editorShows(shell, '// unsaved');
     await close();
+  });
+});
+
+// The group main lists a chat under, by its title.
+const groupOf = async (app: Parameters<typeof listChats>[0], title: string): Promise<string | undefined> => (await listChats(app)).chats.find((chat) => chat.title === title)?.groupKey;
+
+test('chats list under worktree headers, newest first; a moved group keeps its place, and the order and folds survive Date view, search and a relaunch', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    let older: string;
+    let newer: string;
+    let projectKey: string;
+    {
+      const { app, close } = await launch();
+      await openProjectChat(app, repo.project);
+      const shell = await shellPage(app);
+      stub.replies.push({ chunks: ['Older one done'] });
+      const first = await optIn(app);
+      await send(first, 'Older worktree chat');
+      await expect(first.getByText('Older one done')).toBeVisible({ timeout: 60_000 });
+      stub.replies.push({ chunks: ['Newer one done'] });
+      const second = await optIn(app);
+      await send(second, 'Newer worktree chat');
+      await expect(second.getByText('Newer one done')).toBeVisible({ timeout: 60_000 });
+      await expect.poll(() => liveRecords(home).length).toBe(2);
+      older = (await groupOf(app, 'Older worktree chat'))!;
+      newer = (await groupOf(app, 'Newer worktree chat'))!;
+      projectKey = (await shellState(app)).selected.projectKey!;
+      expect(new Set([older, newer, ...liveRecords(home).map((record) => record.id)]).size).toBe(2);
+
+      // By worktree is the default: a group not in the saved order leads, newest first.
+      await expect(groupingOption(shell, 'worktree')).toHaveAttribute('aria-checked', 'true');
+      await expect.poll(async () => (await groupKeys(shell)).filter((key) => key !== 'project')).toEqual([newer, older]);
+      await expect(firstChatOf(shell, older).getByTestId('chat-title')).toHaveText('Older worktree chat');
+
+      // Move up from the header's menu, then Alt+Down and Alt+Up from the keyboard; main saves the order.
+      await groupHeader(shell, older).click({ button: 'right' });
+      const overlay = await readyOverlay(app);
+      await menuItem(overlay, 'moveUp').click();
+      await expect.poll(async () => (await shellState(app)).chatList?.worktreeOrder).toEqual([older, newer]);
+      await expect.poll(async () => (await groupKeys(shell)).filter((key) => key !== 'project')).toEqual([older, newer]);
+      await chatList(shell).focus();
+      await shell.keyboard.press('Alt+ArrowDown');
+      await expect.poll(async () => (await shellState(app)).chatList?.worktreeOrder).toEqual([newer, older]);
+      await shell.keyboard.press('Alt+ArrowUp');
+      await expect.poll(async () => (await shellState(app)).chatList?.worktreeOrder).toEqual([older, newer]);
+
+      // Fold the newer group: only its header stays.
+      await groupHeader(shell, newer).click();
+      await expect(groupHeader(shell, newer)).toHaveAttribute('data-folded', 'true');
+      await expect(firstChatOf(shell, newer)).toHaveCount(0);
+      await expect.poll(async () => (await shellState(app)).layout.chatView.folded[projectKey]).toEqual([newer]);
+
+      // Date view lists no groups; back by worktree, the order and the fold are as they were.
+      await groupingOption(shell, 'date').click();
+      await expect(groupHeader(shell, older)).toHaveCount(0);
+      await expect(chatList(shell)).toContainText('Today');
+      await expect.poll(async () => (await shellState(app)).layout.chatView.grouping).toBe('date');
+      await groupingOption(shell, 'worktree').click();
+      await expect.poll(async () => (await groupKeys(shell)).filter((key) => key !== 'project')).toEqual([older, newer]);
+      await expect(groupHeader(shell, newer)).toHaveAttribute('data-folded', 'true');
+
+      // A search shows the folded group's match and hides the group without one; clearing it folds the group again.
+      await shell.getByTestId('chat-search-toggle').click();
+      await shell.getByTestId('chat-search').fill('Newer worktree');
+      await expect(groupHeader(shell, older)).toHaveCount(0);
+      await expect(firstChatOf(shell, newer).getByTestId('chat-title')).toHaveText('Newer worktree chat');
+      await shell.getByTestId('chat-search').press('Escape');
+      await expect(groupHeader(shell, older)).toBeVisible();
+      await expect(firstChatOf(shell, newer)).toHaveCount(0);
+      await close();
+    }
+    const { app, close } = await launch();
+    const shell = await shellPage(app);
+    await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(projectKey);
+    await expect.poll(async () => (await groupKeys(shell)).filter((key) => key !== 'project'), { timeout: 30_000 }).toEqual([older, newer]);
+    await expect(groupHeader(shell, newer)).toHaveAttribute('data-folded', 'true');
+    await expect(firstChatOf(shell, older).getByTestId('chat-title')).toHaveText('Older worktree chat');
+    await close();
+  });
+});
+
+test('deleting a worktree\'s last chat asks nothing more: the worktree stays as an empty group that starts a chat in it', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Only chat done'] });
+    const { app } = await launch();
+    await openProjectChat(app, repo.project);
+    const shell = await shellPage(app);
+    const tab = await optIn(app);
+    await send(tab, 'The only worktree chat');
+    await expect(tab.getByText('Only chat done')).toBeVisible({ timeout: 60_000 });
+    const [record] = liveRecords(home);
+    const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'The only worktree chat')!.id;
+    await expect.poll(async () => (await listChats(app)).chats.find((chat) => chat.id === chatId)?.status, { timeout: 60_000 }).toBe('idle');
+
+    await clickRowAction(shell, chatId, 'delete');
+    await answerConfirm(app, true);
+    await expect(chatRow(shell, 'The only worktree chat')).toHaveCount(0);
+    // no prompt follows the delete: the overlay hides and the worktree stays, listed as an empty group
+    await expect.poll(async () => (await overlayViewState(app)).visible).toBe(false);
+    await expect(groupHeader(shell, record!.id)).toBeVisible();
+    await expect(firstChatOf(shell, record!.id)).toHaveCount(0);
+    expect(liveRecords(home).map((each) => each.id)).toEqual([record!.id]);
+    expect(fs.existsSync(record!.worktreeRoot)).toBe(true);
+
+    // its header's New chat here starts a chat in it
+    await groupHeader(shell, record!.id).hover();
+    await groupHeader(shell, record!.id).getByTestId('chat-group-new').click();
+    const fresh = await nextChat(app, [tab]);
+    await expect(fresh.getByTestId('chat-header-worktree')).toContainText(record!.branch!);
+    expect((await shownFolder(app))?.root.worktreeId).toBe(record!.id);
+  });
+});
+
+test('Delete worktree from its header with "Delete its chats too" removes the worktree, then its chats', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, {}, async (stub) => {
+    stub.replies.push({ chunks: ['Doomed chat done'] });
+    const { app } = await launch();
+    await openProjectChat(app, repo.project);
+    const shell = await shellPage(app);
+    const tab = await optIn(app);
+    await send(tab, 'Doomed worktree chat');
+    await expect(tab.getByText('Doomed chat done')).toBeVisible({ timeout: 60_000 });
+    const [record] = liveRecords(home);
+    const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'Doomed worktree chat')!.id;
+    await expect.poll(async () => (await listChats(app)).worktrees.find((group) => group.key === record!.id)?.finish?.busy, { timeout: 60_000 }).toBe(false);
+
+    await groupHeader(shell, record!.id).hover();
+    await groupHeader(shell, record!.id).getByTestId('chat-group-delete').click();
+    const overlay = await readyOverlay(app);
+    const dialog = overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]');
+    await expect(dialog).toContainText(`Delete worktree ${record!.branch}?`);
+    await expect(dialog.getByTestId('worktree-dialog-chats')).toContainText('Doomed worktree chat');
+    await expect(dialog.getByTestId('worktree-dialog-keep-chats')).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByTestId('worktree-dialog-delete-chats').click();
+    await expect(dialog.getByTestId('worktree-dialog-delete-chats')).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByTestId('worktree-dialog-delete').click();
+
+    await expect.poll(() => fs.existsSync(record!.worktreeRoot), { timeout: 60_000 }).toBe(false);
+    await expect.poll(async () => (await listChats(app)).chats.some((chat) => chat.id === chatId), { timeout: 30_000 }).toBe(false);
+    await expect(groupHeader(shell, record!.id)).toHaveCount(0);
+    await expect(chatRow(shell, 'Doomed worktree chat')).toHaveCount(0);
   });
 });

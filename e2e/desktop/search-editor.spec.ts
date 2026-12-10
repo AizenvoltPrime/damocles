@@ -6,6 +6,7 @@ import { overlayPage, pressKeys, PRIMARY, selectedProjectKey, shellPage } from '
 import { menuItem, overlayMenu } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { activeTab, editorState, editorTab, filesRow, saveWithKeyboard } from './support/editor';
+import { openTool } from './support/dock';
 import { writeUserSettings } from './support/hermetic';
 import { clickSectionAction } from './support/shell-ui';
 
@@ -152,6 +153,7 @@ test('Save As writes VS Code\'s .code-search format, and opening the file again 
   await pressKeys(app, '/shell/', 'W', [PRIMARY]);
   await expect.poll(async () => (await editorState(app)).tabs.some((tab) => tab.id === searchTab.id)).toBe(false);
 
+  await openTool(shell, 'files');
   await expect(filesRow(shell, 'saved.code-search')).toBeVisible();
   await filesRow(shell, 'saved.code-search').click();
   await expect(searchEditor(shell)).toBeVisible();

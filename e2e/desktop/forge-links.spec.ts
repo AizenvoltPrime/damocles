@@ -9,7 +9,8 @@ import type { HermeticHome } from './support/hermetic';
 import { codeEditor, editorShows, openInEditor } from './support/editor';
 import { git, initRepo } from './support/git';
 import { chooseMenuItem, readyOverlay } from './support/overlay';
-import { bareClone, openScmProject, setSection } from './support/scm';
+import { bareClone, openScmProject } from './support/scm';
+import { openTool } from './support/dock';
 import { answerToast, recordedToasts, recordToasts, selectedProjectKey } from './support/shell';
 import { clickMenu } from './support/ui';
 import { openedExternally, recordOpenExternal } from './support/updates';
@@ -132,7 +133,7 @@ test('Open File on Server opens the selected lines and Open Commit on Server the
   await expect.poll(async () => (await recordedToasts(run.app)).filter((toast) => toast.message === status).length, { timeout: 30_000 }).toBe(2);
 
   // the Graph's commit menu
-  await setSection(run.shell, 'graph-section', true);
+  await openTool(run.shell, 'graph');
   const row = run.shell.getByTestId('graph-section').getByTestId('graph-row').first();
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.getByTestId('graph-subject').click({ button: 'right' });

@@ -31,12 +31,14 @@ const snapshot: ScmRepoSnapshot = {
 };
 
 const mounted: VueWrapper[] = [];
+const hosts: HTMLElement[] = [];
 beforeEach(() => {
   shellI18n.global.locale.value = 'en';
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
 });
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  for (const host of hosts.splice(0)) host.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -51,10 +53,18 @@ function scmWith(...pages: ScmHistoryResult[]): FakeScmApi {
 async function mountGraph(scm: FakeScmApi, shell: FakeShellApi): Promise<VueWrapper> {
   const store = createScmStore(scm);
   await store.start();
+  // the sidebar and the tools dock the commit card's anchor measures
+  const sidebar = document.createElement('div');
+  sidebar.dataset['shellRegion'] = 'sidebar';
+  const dock = document.createElement('div');
+  dock.dataset['shellRegion'] = 'tools-dock';
+  sidebar.append(dock);
+  document.body.append(sidebar);
+  hosts.push(sidebar);
   const wrapper = mount(GraphSection, {
-    props: { api: shell, projectKey: 'p1', choices: {}, collapsed: false },
+    props: { api: shell, projectKey: 'p1', platform: 'linux', choices: {}, collapsed: false, sidebarShown: true },
     global: { plugins: [shellI18n], provide: { [SCM_STORE]: store } },
-    attachTo: document.body,
+    attachTo: dock,
   });
   mounted.push(wrapper);
   await flushPromises();
@@ -68,7 +78,8 @@ const shellWith = (context: HistoryForgeContext | null): FakeShellApi => {
   return shell;
 };
 const graphRows = (wrapper: VueWrapper) => wrapper.findAll('[data-testid="graph-row"]');
-const detail = (wrapper: VueWrapper, kind: string) => wrapper.find(`[data-testid="graph-detail"][data-kind="${kind}"]`);
+// what the commit card shows now: the last update, or the request that opened it
+const cardView = (shell: FakeShellApi) => vi.mocked(shell.updateCommitFlyout).mock.calls.at(-1)?.[0].view ?? shell.commitFlyouts.at(-1)!.view;
 
 describe('avatar batching (history-view.ts)', () => {
   it('asks each lower-cased email once, with the oldest commit naming it, in calls of at most 100 authors', () => {
@@ -203,86 +214,29 @@ describe('commit details', () => {
     return wrapper;
   }
 
-  it('draws the author\'s avatar in the meta row and links #123, !45 and damocles/forge#12, which open by id only', async () => {
-    const shell = shellWith(GITLAB);
-    const wrapper = await expand(shell);
-    expect(detail(wrapper, 'meta').get('[data-testid="forge-avatar"] img').attributes('src')).toBe('app://damocles/forge/avatar/k-alexios');
-    const message = detail(wrapper, 'message');
-    expect(message.get('[data-testid="graph-message"]').text()).toBe(MESSAGE);
-    const links = message.findAll('[role="link"]');
-    expect(links.map((link) => link.text())).toEqual(['#123', '!45', 'damocles/forge#12']);
-    expect(links[0]!.classes()).toContain('text-(--d-accent-text)');
-    // the focused row's links are in the tab order, the others' not
-    expect(links[0]!.attributes('tabindex')).toBe('-1');
+  it('sends the card the message with the server\'s kind, so it links references; none with no registered server', async () => {
+    const gitlab = shellWith(GITLAB);
+    await expand(gitlab);
+    expect(cardView(gitlab)).toMatchObject({ forgeKind: 'gitlab', details: { state: 'ready', details: { message: MESSAGE } } });
 
-    await links[1]!.trigger('click');
-    await links[2]!.trigger('click');
-    expect(shell.forge.link).toHaveBeenNthCalledWith(1, { action: 'openReference', repoId: 'r1', reference: { sigil: '!', number: 45 } });
-    expect(shell.forge.link).toHaveBeenNthCalledWith(2, { action: 'openReference', repoId: 'r1', reference: { sigil: '#', number: 12, path: 'damocles/forge' } });
-  });
-
-  it('leaves the message as text and asks for no merge request with no registered server; GitHub never links !45', async () => {
     const none = shellWith(null);
-    const plain = await expand(none);
-    expect(detail(plain, 'message').findAll('[role="link"]')).toHaveLength(0);
+    await expand(none);
+    expect(cardView(none).forgeKind).toBeUndefined();
     expect(none.forge.containingChange).not.toHaveBeenCalled();
-    expect(detail(plain, 'meta').find('[data-testid="forge-avatar"]').exists()).toBe(false);
-
-    const github = await expand(shellWith({ kind: 'github', serverName: 'github.com', showAvatars: true }));
-    expect(detail(github, 'message').findAll('[role="link"]').map((link) => link.text())).toEqual(['#123', 'damocles/forge#12']);
+    expect(none.forge.commitStatus).not.toHaveBeenCalled();
+    expect(cardView(none)).toMatchObject({ status: null, merged: null });
   });
 
-  it('names the merged MR in the status row beside the pipeline, and its link opens it', async () => {
+  it('sends the card the pipeline and the merged MR once each is read', async () => {
     const shell = shellWith(GITLAB);
     shell.forge.commits.set(hash(1), { status: 'ready', pipeline: { id: 99_001, number: 4312, state: 'passed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } });
     shell.forge.containing.set(hash(1), { kind: 'mergeRequest', number: 45, serverName: 'gitlab.indigital.gr' });
-    const wrapper = await expand(shell);
+    await expand(shell);
     expect(shell.forge.containingChange).toHaveBeenCalledWith('r1', hash(1));
-    const row = detail(wrapper, 'status');
-    expect(row.attributes('aria-label')).toBe('Pipeline #4312 passed, Merged in !45');
-    expect(row.get('[data-testid="graph-merged-text"]').text()).toBe('Merged in !45');
-    // beside a pipeline, a narrow card sheds "Merged in" for the bare link, which the row's name still words
-    expect(row.get('[data-testid="graph-merged-text"]').classes()).toContain('@max-[18rem]/card:hidden');
-    expect(row.get('[data-testid="graph-merged-short"]').classes()).toContain('@min-[18rem]/card:hidden');
-    expect(row.get('[data-testid="graph-merged-short"]').text()).toBe('!45');
-    expect(row.get('[data-testid="graph-ci-link"]').text()).toBe('Pipeline #4312 passed');
-    await row.get('[data-testid="graph-merged-link"]').trigger('click');
-    expect(shell.forge.link).toHaveBeenCalledWith({ action: 'openReference', repoId: 'r1', reference: { sigil: '!', number: 45 } });
-  });
-
-  it('shows the row for a merged pull request alone when there is no pipeline, and Enter opens it', async () => {
-    const shell = shellWith({ kind: 'github', serverName: 'github.com', showAvatars: true });
-    shell.forge.containing.set(hash(1), { kind: 'pullRequest', number: 12, serverName: 'github.com' });
-    const wrapper = await expand(shell);
-    const row = detail(wrapper, 'status');
-    expect(row.text()).toBe('Merged in #12');
-    expect(row.find('[data-testid="graph-ci-link"]').exists()).toBe(false);
-    await row.trigger('focus');
-    await wrapper.get('[data-testid="graph-tree"]').trigger('keydown', { key: 'Enter' });
-    expect(shell.forge.link).toHaveBeenCalledWith({ action: 'openReference', repoId: 'r1', reference: { sigil: '#', number: 12 } });
-  });
-
-  it('puts the focused row\'s links in the tab order with a resting underline, and renders markup in a message as text', async () => {
-    const shell = shellWith(GITLAB);
-    const scm = scmWith({ ok: true, page: { commits: PAGE_1, load: LOAD } });
-    vi.mocked(scm.commitDetails).mockImplementation(async ({ hash: asked }) => ({ ok: true, details: { hash: asked, parents: [], message: 'Fix <img src=x onerror=alert(1)> in #7', messageTruncated: false, author: 'A', email: 'a@x.gr', authorDate: NOW, files: [], filesTruncated: false } }));
-    const wrapper = await mountGraph(scm, shell);
-    await graphRows(wrapper)[0]!.trigger('click');
-    await flushPromises();
-    const message = detail(wrapper, 'message');
-    expect(message.find('img').exists()).toBe(false);
-    expect(message.get('[data-testid="graph-message"]').text()).toBe('Fix <img src=x onerror=alert(1)> in #7');
-    await message.trigger('focus');
-    const link = message.get('[role="link"]');
-    expect(link.attributes('tabindex')).toBe('0');
-    expect(link.classes()).toEqual(expect.arrayContaining(['underline', 'decoration-dotted', 'hover:decoration-solid']));
-  });
-
-  it('reads no CI status and shows no checking row with no registered server', async () => {
-    const shell = shellWith(null);
-    const wrapper = await expand(shell);
-    expect(shell.forge.commitStatus).not.toHaveBeenCalled();
-    expect(detail(wrapper, 'status').exists()).toBe(false);
+    expect(cardView(shell)).toMatchObject({
+      status: { status: 'ready', pipeline: { number: 4312, state: 'passed' } },
+      merged: { kind: 'mergeRequest', number: 45 },
+    });
   });
 
   it('asks a commit\'s merged change once while an ask is out, however often the commit opens', async () => {
@@ -290,33 +244,33 @@ describe('commit details', () => {
     let answer!: (change: null) => void;
     vi.mocked(shell.forge.containingChange).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
     const wrapper = await expand(shell);
-    await graphRows(wrapper)[0]!.trigger('click');
+    await graphRows(wrapper)[1]!.trigger('click');
     await graphRows(wrapper)[0]!.trigger('click');
     await flushPromises();
-    expect(shell.forge.containingChange).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(shell.forge.containingChange).mock.calls.filter(([, asked]) => asked === hash(1))).toHaveLength(1);
     answer(null);
     await flushPromises();
   });
 
-  it('drops the merged change and the CI row once no registered server is left', async () => {
+  it('drops the merged change, the CI line and the links once no registered server is left', async () => {
     const shell = shellWith(GITLAB);
     shell.forge.commits.set(hash(1), { status: 'ready', pipeline: { id: 99_001, number: 4312, state: 'passed', serverName: 'gitlab.indigital.gr', kind: 'gitlab' } });
     shell.forge.containing.set(hash(1), { kind: 'mergeRequest', number: 45, serverName: 'gitlab.indigital.gr' });
-    const wrapper = await expand(shell);
-    expect(detail(wrapper, 'status').exists()).toBe(true);
+    await expand(shell);
+    expect(cardView(shell).status).not.toBeNull();
     shell.forge.contexts.delete('r1');
     shell.forge.changed({});
     await flushPromises();
-    expect(detail(wrapper, 'status').exists()).toBe(false);
-    expect(detail(wrapper, 'message').findAll('[role="link"]')).toHaveLength(0);
+    expect(cardView(shell)).toMatchObject({ status: null, merged: null });
+    expect(cardView(shell).forgeKind).toBeUndefined();
   });
 
-  it('keeps Checking CI and merge requests… while the CI status is read', async () => {
+  it('keeps the CI line loading while the CI status is read', async () => {
     const shell = shellWith(GITLAB);
     vi.mocked(shell.forge.commitStatus).mockImplementation(() => new Promise(() => undefined));
     shell.forge.containing.set(hash(1), { kind: 'mergeRequest', number: 45, serverName: 'gitlab.indigital.gr' });
-    const wrapper = await expand(shell);
-    expect(detail(wrapper, 'status').text()).toBe('Checking CI and merge requests…');
+    await expand(shell);
+    expect(cardView(shell)).toMatchObject({ status: { status: 'loading' }, merged: { number: 45 } });
   });
 });
 

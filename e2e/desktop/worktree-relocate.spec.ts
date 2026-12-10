@@ -5,14 +5,16 @@ import { rootKey } from '../../src/desktop/preload/folder-root';
 import type { EditorOpenResult, FileRef, ShellProject } from '../../src/desktop/preload/shell-channels';
 import { mainLog, type DesktopApp } from './support/app';
 import { editorState, editorTab, openInEditor } from './support/editor';
+import { openTool } from './support/dock';
 import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { graphRow } from './support/forge-history';
 import { git } from './support/git';
 import type { HermeticHome } from './support/hermetic';
 import { agentRequests, type OpenAIStub } from './support/openai-stub';
+import { chooseMenuItem } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { answerToast, recordedToasts, recordToasts, shellPage, shellState } from './support/shell';
-import { cssString, listChats, readyShell } from './support/shell-ui';
+import { cssString, listChats, projectRow, readyShell } from './support/shell-ui';
 import { submenuItem } from './support/scm';
 import { addProject, answerDialogs, answerOpenDialog, askedDialogs, clickMenu, TRUST_PROMPT } from './support/ui';
 import { chatRow, edit, openRowWorktreeMenu, optIn, send, shownFolder, withStub } from './support/worktree-chat';
@@ -45,7 +47,9 @@ async function locate(app: ElectronApplication, key: string, to: string): Promis
   const shell = await readyShell(app);
   await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === key)?.presence, { timeout: 30_000 }).toBe('missing');
   await answerOpenDialog(app, to);
-  await locateNotice(shell, key).getByTestId('project-locate-button').click();
+  // the avatar's menu, since the notice shows only while its project is selected
+  await projectRow(shell, key).click({ button: 'right' });
+  await chooseMenuItem(app, 'locate');
 }
 
 const recordById = (home: HermeticHome, id: string): RegistryRecord | undefined => registryRecords(home).find((record) => record.id === id);
@@ -97,6 +101,7 @@ async function seedWorktreeChats(home: HermeticHome, launch: () => Promise<Deskt
   const key = (await projectAt(app, repo.project))!.key;
   const shell = await shellPage(app);
   // the Graph's first load repaints the sidebar, which ends the header hover optIn's New menu needs (seen in a trace)
+  await openTool(shell, 'graph');
   await expect(graphRow(shell, 'Initial commit')).toBeVisible({ timeout: 30_000 });
 
   const tabA = await optIn(app);
@@ -189,6 +194,8 @@ test('after Locate and trust, worktree chats live, shared and deleted follow the
       expect(await git(home, moved, 'status', '--porcelain')).toContain('a.ts');
       // the file lands before Apply ends: until core lets go of the worktree, the chat refuses a send
       await expect.poll(async () => (await recordedToasts(app)).map((toast) => toast.message), { timeout: 60_000 }).toContain('Applied 2 files to the project folder.');
+      // a clean Apply keeps the worktree shown (D31)
+      expect((await shownFolder(app))?.root.worktreeId).toBe(a.id);
       // the second file is the first step's untracked index.txt
       expect(fs.readFileSync(path.join(moved, 'index.txt'), 'utf8')).toBe(String(seeded.a.index));
       await expect(tab.getByTestId('composer-worktree-finishing')).toHaveCount(0);
@@ -328,6 +335,9 @@ test('a chat worktree open as a project whose folder was moved is never offered 
     await expect(reason).toHaveAttribute('data-code', 'chatWorktree');
     await expect(reason).toHaveText(`${seeded.a.workingFolder} is a chat worktree of ${seeded.a.projectPath!}, which Damocles keeps in place, so it can't be located. Move the folder back if you moved it, or remove this project.`);
     await expect(notice.getByTestId('project-locate-button')).toHaveCount(0);
+    // the card, in the chat list's place, still offers Remove project; the header says the folder is not found
+    await expect(notice.getByTestId('project-locate-remove')).toBeVisible();
+    await expect(shell.getByTestId('project-header-folder')).toHaveText('Folder not found');
 
     // Locate asked for anyway is refused by core's preflight before the trust question, which needs no trust: nothing is
     // journaled, moved, confirmed or asked

@@ -320,7 +320,7 @@ const statusText = computed(() => {
             data-testid="forge-protected-name"
             :aria-invalid="problem ? 'true' : undefined"
             :aria-describedby="ids.message"
-            class="min-w-0 flex-1 border-0 bg-transparent font-mono text-12.5 text-(--d-text) outline-none"
+            class="min-w-0 flex-1 border-0 bg-transparent font-mono text-12.5 text-(--d-text) focus-visible:outline-hidden"
             @input="onNameInput"
             @keydown.enter.prevent="submit"
           >

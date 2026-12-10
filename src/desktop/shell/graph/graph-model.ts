@@ -1,10 +1,8 @@
 import type { OverlayRefPickerRef } from '../../preload/overlay-channels';
-import type { ScmCommitDetails, ScmCommitFileChange, ScmHistoryCommit, ScmHistoryLoad } from '../../preload/scm-channels';
+import type { ScmCommitDetails, ScmHistoryCommit, ScmHistoryLoad } from '../../preload/scm-channels';
 import { MAX_GRAPH_CHOICE_REFS, type GraphRefChoice } from '../../preload/shell-channels';
-import { graphRows, rowGeometry, type GraphRow, type RowGeometry, type Swimlane } from '../../../core/scm/graph-lanes';
+import { graphRows, rowGeometry, type GraphRow, type RowGeometry } from '../../../core/scm/graph-lanes';
 import { visibleText } from '@shared/visible-text';
-import type { CommitStatusView } from '@shared/forge/ci';
-import type { ContainingChange } from '@shared/forge/history';
 
 // The Graph's model (plan slice 13, VS Code's scmHistoryViewPane.ts): the ref choice and its picker, the refresh rule and the
 // list of fixed-height rows the section virtualizes.
@@ -98,79 +96,25 @@ export function pickerRows(refs: readonly OverlayRefPickerRef[], filter: string,
  */
 export const refChangeAction = (background: boolean, atTop: boolean): 'reload' | 'outdated' => (!background || atTop ? 'reload' : 'outdated');
 
-// A commit's expansion as the section holds it: its details once read.
+// A commit's details as the section holds them for its flyout, once read.
 export type DetailsState = { readonly state: 'loading' } | { readonly state: 'failed' } | { readonly state: 'ready'; readonly details: ScmCommitDetails };
 
-// Lines the message block shows before it scrolls.
-export const MESSAGE_MAX_LINES = 6;
-
-// position: the row's 1-based place among the commit and changes rows (aria-posinset), which expanding never moves
+// position: the row's 1-based place among the commit and changes rows (aria-posinset)
 export type LaneListRow =
-  | { readonly kind: 'commit'; readonly key: string; readonly row: GraphRow<ScmHistoryCommit>; readonly geometry: RowGeometry; readonly expanded: boolean; readonly position: number }
+  | { readonly kind: 'commit'; readonly key: string; readonly row: GraphRow<ScmHistoryCommit>; readonly geometry: RowGeometry; readonly position: number }
   | { readonly kind: 'changes'; readonly key: string; readonly row: GraphRow<ScmHistoryCommit>; readonly geometry: RowGeometry; readonly direction: 'incoming' | 'outgoing'; readonly position: number };
 
 // more: the next page is being read, or its read failed and the row offers to try again
-export type GraphListRow = LaneListRow | DetailRow | { readonly kind: 'more'; readonly key: string; readonly state: 'loading' | 'failed' };
-
-// The rows an expanded commit flattens into; lanes are the commit's output lanes, which pass down beside them. position and
-// size: the row's place among its commit's detail rows and their count (aria-posinset, aria-setsize).
-export type DetailRow = { readonly key: string; readonly hash: string; readonly lanes: readonly Swimlane[]; readonly last: boolean; readonly position: number; readonly size: number } & (
-  | { readonly kind: 'meta'; readonly details: ScmCommitDetails | undefined; readonly commit: ScmHistoryCommit }
-  | { readonly kind: 'message'; readonly text: string; readonly lines: number; readonly truncated: boolean }
-  | { readonly kind: 'stat'; readonly stat: NonNullable<ScmCommitDetails['stat']> }
-  | { readonly kind: 'file'; readonly file: ScmCommitFileChange }
-  // the status row under the message: the CI check (loading, the pipeline, or why it could not be read; null: no pipeline
-  // or no account) and the merged MR/PR holding the commit (null: none known)
-  | { readonly kind: 'status'; readonly status: Exclude<CommitStatusView, { status: 'none' }> | null; readonly merged: ContainingChange | null }
-  // filesTruncated: the commit changed more files than main lists
-  | { readonly kind: 'note'; readonly state: 'loading' | 'failed' | 'filesTruncated' });
-
-export const isDetailRow = (row: GraphListRow): row is DetailRow =>
-  row.kind === 'meta' || row.kind === 'message' || row.kind === 'status' || row.kind === 'stat' || row.kind === 'file' || row.kind === 'note';
+export type GraphListRow = LaneListRow | { readonly kind: 'more'; readonly key: string; readonly state: 'loading' | 'failed' };
 
 export interface LaneSize {
   readonly rowHeight: number;
   readonly laneWidth: number;
 }
 
-export interface ComposeOptions {
-  readonly expanded: ReadonlySet<string>;
-  readonly details: ReadonlyMap<string, DetailsState>;
-  // each expanded commit's CI status; absent or null (no account for the server) or none: no status row
-  readonly statuses?: ReadonlyMap<string, CommitStatusView | null> | undefined;
-  // each expanded commit's merged MR/PR; absent or null: none known
-  readonly merged?: ReadonlyMap<string, ContainingChange | null> | undefined;
-  // the row ending the list while a next page is read, or after its read failed
-  readonly more?: 'loading' | 'failed' | undefined;
-  // the lines a message takes once wrapped beside the lanes of a row that has `lanes` of them; absent counts its line breaks
-  readonly messageLines?: (text: string, lanes: number) => number;
-}
-
-export type ListOptions = LaneSize & ComposeOptions;
-
-/** One expanded commit's detail rows: the meta row, then the message, the stat and the files once read. */
-function detailRows(row: GraphRow<ScmHistoryCommit>, state: DetailsState | undefined, status: CommitStatusView | null | undefined, merged: ContainingChange | null | undefined, measure: ComposeOptions['messageLines']): DetailRow[] {
-  const commit = row.commit!;
-  const base = { hash: commit.hash, lanes: row.output, last: false, position: 0, size: 0 };
-  const details = state?.state === 'ready' ? state.details : undefined;
-  const rows: DetailRow[] = [{ ...base, kind: 'meta', key: `${commit.hash}:meta`, details, commit }];
-  if (!details) {
-    rows.push({ ...base, kind: 'note', key: `${commit.hash}:note`, state: state?.state === 'failed' ? 'failed' : 'loading' });
-  } else {
-    const text = details.message.trimEnd();
-    rows.push({ ...base, kind: 'message', key: `${commit.hash}:message`, text, lines: Math.min(MESSAGE_MAX_LINES, Math.max(1, measure ? measure(text, row.output.length) : text.split('\n').length)), truncated: details.messageTruncated });
-    const ci = status && status.status !== 'none' ? status : null;
-    if (ci || merged) rows.push({ ...base, kind: 'status', key: `${commit.hash}:status`, status: ci, merged: merged ?? null });
-    if (details.stat && details.stat.files > 0) rows.push({ ...base, kind: 'stat', key: `${commit.hash}:stat`, stat: details.stat });
-    for (const file of details.files) rows.push({ ...base, kind: 'file', key: `${commit.hash}:file:${file.path}`, file });
-    if (details.filesTruncated) rows.push({ ...base, kind: 'note', key: `${commit.hash}:more-files`, state: 'filesTruncated' });
-  }
-  return rows.map((each, index) => ({ ...each, position: index + 1, size: rows.length, last: index === rows.length - 1 }));
-}
-
 /**
- * The lane rows of the loaded commits, with the incoming and outgoing changes rows the port inserts, every commit closed. One
- * pass over the commits: what expands, collapses or arrives later composes on top of it (composeListRows).
+ * The lane rows of the loaded commits, with the incoming and outgoing changes rows the port inserts. One pass over the
+ * commits: the row ending the list composes on top of it (composeListRows).
  */
 export function laneListRows(commits: readonly ScmHistoryCommit[], load: ScmHistoryLoad | undefined, size: LaneSize): LaneListRow[] {
   const { head, upstream, base } = load?.headRefs ?? {};
@@ -189,24 +133,13 @@ export function laneListRows(commits: readonly ScmHistoryCommit[], load: ScmHist
     if (row.kind === 'incoming-changes' || row.kind === 'outgoing-changes') {
       return { kind: 'changes', key: row.id, row, geometry, direction: row.kind === 'incoming-changes' ? 'incoming' : 'outgoing', position: index + 1 };
     }
-    return { kind: 'commit', key: row.id, row, geometry, expanded: false, position: index + 1 };
+    return { kind: 'commit', key: row.id, row, geometry, position: index + 1 };
   });
 }
 
-/**
- * The Graph's rows from its lane rows: each expanded commit followed by its detail rows, and the row ending the list while a
- * next page is read or failed. A closed commit keeps its lane row as it is.
- */
-export function composeListRows(lanes: readonly LaneListRow[], options: ComposeOptions): GraphListRow[] {
-  const rows: GraphListRow[] = [];
-  for (const lane of lanes) {
-    if (lane.kind === 'commit' && options.expanded.has(lane.key)) {
-      rows.push({ ...lane, expanded: true }, ...detailRows(lane.row, options.details.get(lane.key), options.statuses?.get(lane.key), options.merged?.get(lane.key), options.messageLines));
-    } else rows.push(lane);
-  }
-  if (options.more) rows.push({ kind: 'more', key: 'more', state: options.more });
-  return rows;
-}
+/** The Graph's rows: its lane rows, then the row ending the list while a next page is read or after its read failed. */
+export const composeListRows = (lanes: readonly LaneListRow[], more: 'loading' | 'failed' | undefined): GraphListRow[] =>
+  more ? [...lanes, { kind: 'more', key: 'more', state: more }] : [...lanes];
 
 /**
  * The picker's refs: every chosen ref the listing holds, and the others in the listing's order while they fit in max; omitted
@@ -219,18 +152,8 @@ export function pickerRefs(listed: readonly OverlayRefPickerRef[], chosen: Graph
   return { refs, omitted: listed.length - refs.length };
 }
 
-// rem of a row (the prototype's 26px), of a message line, of the message block's padding above and below together, and of
-// the card's bottom margin on its last row (CommitDetails.vue's mb-1).
+// rem of a row (the prototype's 26px)
 export const ROW_REM = 1.625;
-export const MESSAGE_LINE_REM = 1.125;
-export const MESSAGE_PAD_REM = 0.5;
-export const CARD_END_REM = 0.25;
-
-/**
- * A row's height in rem: one row, except the message block, which takes its lines (capped) plus its padding, and the card's end
- * when it is the card's last row (its 1px bottom border is added in px by the caller).
- */
-export const rowRem = (row: GraphListRow): number => (row.kind === 'message' ? MESSAGE_LINE_REM * row.lines + MESSAGE_PAD_REM + (row.last ? CARD_END_REM : 0) : ROW_REM);
 
 /**
  * The lanes a hovered commit's path runs through, as swimlane ids: the commit and its first parents down the loaded rows, and

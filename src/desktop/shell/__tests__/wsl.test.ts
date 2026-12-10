@@ -9,11 +9,12 @@ import OverlayApp from '../overlay/OverlayApp.vue';
 import StepTimeline from '../overlay/components/StepTimeline.vue';
 import WslConversion from '../overlay/components/WslConversion.vue';
 import ContextMenu from '../overlay/components/ContextMenu.vue';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import { RailWithNotices } from './rail-with-notices';
+import SidebarNotices from '../components/SidebarNotices.vue';
 import FilesSection from '../components/FilesSection.vue';
 import PortsSection from '../components/PortsSection.vue';
 import { portActions, portDotShape, portMenu } from '../components/ports-section';
-import { distroHint, offersReopenInWsl, wslNoticeDistro } from '../components/wsl-reopen';
+import { createWslReopens, distroHint, offersReopenInWsl, wslNoticeDistro } from '../components/wsl-reopen';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
 import { failureText } from '../overlay/connect-text';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
@@ -370,13 +371,13 @@ const UNC = project('app', { fsPath: '\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\
 const WINDOWS = project('site', { fsPath: 'C:\\work\\site' });
 const REMOTE = project('api', { fsPath: '/srv/api', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' } });
 
-describe('Reopen in WSL in Projects', () => {
+describe('Reopen in WSL from the project rail', () => {
   function mountSection(options: { projects?: readonly ShellProject[]; view?: 'flat' | 'grouped'; platform?: 'win32' | 'linux'; api?: FakeShellApi } = {}): { wrapper: VueWrapper; api: FakeShellApi } {
     const api = options.api ?? fakeShellApi();
     const projects = options.projects ?? [UNC, WINDOWS, REMOTE];
     const groups: ShellProjectGroups = { order: ['local', 'ssh+h1'], collapsed: [] };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects, selectedKey: 'app', hosts: [], view: options.view ?? 'flat', groups, platform: options.platform ?? 'win32', collapsed: false, bodySize: 300 },
+    const wrapper = track(mount(RailWithNotices, {
+      props: { api, projects, selectedKey: 'app', hosts: [], view: options.view ?? 'flat', groups, platform: options.platform ?? 'win32' },
       global: { provide: PAGE_PROVIDE, plugins: [shellI18n], stubs: { transition: false, 'transition-group': false } },
       attachTo: document.body,
     }));
@@ -387,127 +388,10 @@ describe('Reopen in WSL in Projects', () => {
     return request?.kind === 'menu' ? request.items.flatMap((item) => (item.kind === 'item' ? [item.id] : [])) : [];
   };
 
-  it('shows the notice under a WSL folder\'s row, outside its option, in both views', async () => {
-    for (const view of ['flat', 'grouped'] as const) {
-      const { wrapper } = mountSection({ view });
-      const notices = wrapper.findAll('[data-testid="wsl-notice"]');
-      expect(notices).toHaveLength(1);
-      const notice = notices[0]!;
-      expect(notice.attributes()).toMatchObject({ 'data-place': 'row', 'aria-hidden': 'true' });
-      expect(notice.text()).toContain('This folder is in WSL (Ubuntu-24.04). Reopen in WSL to run its tools in Linux at full speed.');
-      // the listbox may own only options and groups of options: the row's notice serves the pointer, and its text describes the
-      // option; the keyboard reopens from the project's menu and from Files
-      const option = wrapper.get('[role="option"][data-project-key="app"]');
-      expect(option.findAll('button')).toHaveLength(0);
-      expect(document.getElementById(option.attributes('aria-describedby')!)?.textContent?.trim()).toBe('This folder is in WSL (Ubuntu-24.04). Reopen in WSL to run its tools in Linux at full speed.');
-      expect(notice.findAll('button').map((button) => button.attributes('tabindex'))).toEqual(['-1', '-1']);
-      expect(wrapper.get('[role="option"][data-project-key="site"]').attributes('aria-describedby')).toBeUndefined();
-      const unit = notice.element.parentElement!;
-      expect(unit.getAttribute('role')).toBe('none');
-      expect(unit.contains(option.element)).toBe(true);
-      expect(unit.getAttribute('data-drag-id')).toBe('p:app');
-      expect(unit.getAttribute('data-flip')).toBe('p:app');
-      expect(option.attributes('data-flip')).toBeUndefined();
-      expect(option.attributes('id')).toBe(wrapper.get('[role="listbox"]').attributes('aria-activedescendant'));
-      // other rows stay plain options
-      expect(wrapper.get('[role="option"][data-project-key="site"]').attributes('data-drag-id')).toBe('p:site');
-      wrapper.unmount();
-    }
-  });
-
-  it('lifts the row and its notice as one unit above the rows it passes while dragged, the option not lifting on its own', async () => {
-    const { wrapper } = mountSection({ projects: [WINDOWS, UNC] });
-    const unit = wrapper.get('[data-drag-id="p:app"]').element;
-    const option = wrapper.get('[role="option"][data-project-key="app"]').element;
-    const plain = wrapper.get('[role="option"][data-project-key="site"]').element;
-    const boxes = new Map<Element, { top: number; height: number }>([[plain, { top: 0, height: 34 }], [unit, { top: 35, height: 80 }]]);
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      const box = boxes.get(this) ?? { top: 0, height: 0 };
-      return new DOMRect(0, box.top, 200, box.height);
-    });
-    vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => {});
-    const pointer = (type: string, clientY: number): PointerEvent => new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientY });
-
-    option.dispatchEvent(pointer('pointerdown', 50));
-    window.dispatchEvent(pointer('pointermove', 20));
-    await flushPromises();
-    const lift = ['data-dragging:relative', 'data-dragging:z-5', 'data-dragging:bg-(--d-card)', 'data-dragging:shadow-(--d-shadow)', 'data-dragging:ring-1', 'data-dragging:ring-(--d-accent-fill)'];
-    expect(unit.getAttribute('data-dragging')).toBe('true');
-    expect([...unit.classList]).toEqual(expect.arrayContaining(lift));
-    expect((unit as HTMLElement).style.transform).toContain('translateY(-30px)');
-    expect([...option.classList].filter((name) => lift.includes(name))).toEqual([]);
-    // a plain row lifts itself
-    expect([...plain.classList]).toEqual(expect.arrayContaining(lift));
-    window.dispatchEvent(pointer('pointercancel', 20));
-  });
-
-  it('shows no notice once dismissed or for a remote project', () => {
-    expect(mountSection({ projects: [{ ...UNC, wslNoticeDismissed: true }] }).wrapper.find('[data-testid="wsl-notice"]').exists()).toBe(false);
+  it('offers the notice for a local WSL folder until it is dismissed, never for a remote project', () => {
     expect(wslNoticeDistro(UNC)).toBe('Ubuntu-24.04');
+    expect(wslNoticeDistro({ ...UNC, wslNoticeDismissed: true })).toBeUndefined();
     expect(wslNoticeDistro({ ...UNC, authority: REMOTE.authority })).toBeUndefined();
-  });
-
-  it('reopens from the notice in its own distro and dismisses it per project, never selecting the row', async () => {
-    const { wrapper, api } = mountSection();
-    let finish!: (result: Awaited<ReturnType<FakeShellApi['reopenInWsl']>>) => void;
-    vi.mocked(api.reopenInWsl).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
-    expect(api.reopenInWsl).toHaveBeenCalledWith('app');
-    expect(api.selectProject).not.toHaveBeenCalled();
-    const button = wrapper.get<HTMLButtonElement>('[data-testid="wsl-notice-reopen"]');
-    expect(button.element.disabled).toBe(true);
-    await vi.waitFor(() => expect(button.text()).toBe('Reopening in Ubuntu-24.04…'));
-    // the alert was mounted empty, outside the listbox and the aria-hidden notice, before the failure filled it
-    const alert = document.querySelector<HTMLElement>('[data-testid="wsl-notice-failure-alert"][data-project-key="app"]')!;
-    expect(alert.getAttribute('role')).toBe('alert');
-    expect(alert.textContent?.trim()).toBe('');
-    expect(alert.closest('[role="listbox"], [aria-hidden="true"]')).toBeNull();
-    finish({ ok: false, code: 'unknownDistro' });
-    await flushPromises();
-    expect(wrapper.get('[data-testid="wsl-notice-failure"]').attributes()).toMatchObject({ 'data-code': 'unknownDistro' });
-    expect(wrapper.get('[data-testid="wsl-notice-failure"]').attributes('role')).toBeUndefined();
-    expect(wrapper.get('[data-testid="wsl-notice-failure"]').text()).toBe('wsl.exe no longer lists Ubuntu-24.04.');
-    expect(alert.textContent?.trim()).toBe('wsl.exe no longer lists Ubuntu-24.04.');
-    expect(document.querySelectorAll('[data-testid="wsl-notice-failure-alert"]')).toHaveLength(1);
-    expect(button.element.disabled).toBe(false);
-    const dismiss = wrapper.get('[data-testid="wsl-notice-dismiss"]');
-    expect(dismiss.attributes('aria-label')).toBe('Hide this notice for app');
-    await dismiss.trigger('click');
-    expect(api.dismissWslNotice).toHaveBeenCalledWith('app');
-    expect(api.selectProject).not.toHaveBeenCalled();
-  });
-
-  it('says in the notice, and to assistive technology, when main could not hide it', async () => {
-    const { wrapper, api } = mountSection();
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.mocked(api.dismissWslNotice).mockRejectedValueOnce(new Error('the hosts file refuses writes'));
-    await wrapper.get('[data-testid="wsl-notice-dismiss"]').trigger('click');
-    await flushPromises();
-    const failure = wrapper.get('[data-testid="wsl-notice-failure"]');
-    expect(failure.attributes('data-code')).toBe('dismissFailed');
-    expect(failure.text()).toBe('Damocles could not hide this notice. Try again.');
-    expect(document.querySelector('[data-testid="wsl-notice-failure-alert"]')?.textContent?.trim()).toBe('Damocles could not hide this notice. Try again.');
-    expect(logged).toHaveBeenCalledWith('[wsl] hiding the notice failed', expect.any(Error));
-    // a second try that succeeds clears the line
-    await wrapper.get('[data-testid="wsl-notice-dismiss"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.find('[data-testid="wsl-notice-failure"]').exists()).toBe(false);
-    shellI18n.global.locale.value = 'el';
-    vi.mocked(api.dismissWslNotice).mockRejectedValueOnce(new Error('again'));
-    await wrapper.get('[data-testid="wsl-notice-dismiss"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('[data-testid="wsl-notice-failure"]').text()).toBe('Δεν ήταν δυνατή η απόκρυψη αυτής της ειδοποίησης. Δοκιμάστε ξανά.');
-  });
-
-  it('ends the busy state when main rejects the reopen, whose toast already said why', async () => {
-    const { wrapper, api } = mountSection();
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.mocked(api.reopenInWsl).mockRejectedValueOnce(new Error('ipc'));
-    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.get<HTMLButtonElement>('[data-testid="wsl-notice-reopen"]').element.disabled).toBe(false);
-    expect(wrapper.find('[data-testid="wsl-notice-failure"]').exists()).toBe(false);
-    expect(logged).toHaveBeenCalledWith('[wsl] reopening the folder in WSL failed', expect.any(Error));
   });
 
   it('offers Reopen in WSL... only for a local folder on a Windows drive, on Windows', async () => {
@@ -557,18 +441,16 @@ describe('Reopen in WSL in Projects', () => {
       danger: false,
     });
     expect(api.reopenInWsl).toHaveBeenCalledWith('site', 'damocles-e2e-wsl1');
-    expect(wrapper.get('[data-testid="projects-reopening"]').text()).toBe('Reopening site in damocles-e2e-wsl1…');
-    // the visible line is the status's copy; the status itself was mounted, empty, before the reopen started
-    expect(wrapper.get('[data-testid="projects-reopening"]').attributes('aria-hidden')).toBe('true');
+    // the notices card shows it; the status, mounted empty before the reopen started, speaks it
+    expect(wrapper.get('[data-testid="notice-card"] [data-testid="projects-reopening"]').text()).toBe('Reopening site in damocles-e2e-wsl1…');
     expect(wrapper.get('[data-testid="projects-reopening-status"]').element).toBe(status);
     expect(status.textContent?.trim()).toBe('Reopening site in damocles-e2e-wsl1…');
     finish({ ok: false, code: 'wslpathFailed', message: 'wslpath: C:\\work\\site\u0007' });
     await flushPromises();
     expect(status.textContent?.trim()).toBe('');
-    // the line tucks away rather than vanishing
-    expect(wrapper.get('[data-testid="projects-reopening"]').classes()).toContain('t-tuck-leave-active');
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="projects-reopening"]').exists()).toBe(false));
-    const refusal = wrapper.get('[data-testid="projects-refusal"]');
+    expect(wrapper.find('[data-testid="projects-reopening"]').exists()).toBe(false);
+    const refusal = wrapper.get('[data-testid="notice-card"] [data-testid="projects-refusal"]');
+    expect(wrapper.get('[role="alert"][data-testid="notice-alert"]').text()).toBe(refusal.get('[data-notice-text]').text());
     expect(refusal.attributes('data-code')).toBe('wslpathFailed');
     expect(refusal.text()).toBe('damocles-e2e-wsl1 could not map site to a Linux path. wslpath: C:\\work\\site\\u{7}');
   });
@@ -594,27 +476,87 @@ describe('Reopen in WSL in Projects', () => {
   });
 });
 
-describe('Reopen in WSL at the top of Files', () => {
-  async function mountFiles(wslNotice?: { projectKey: string; projectName: string; distro: string }): Promise<{ wrapper: VueWrapper; api: FakeShellApi }> {
+describe("Reopen in WSL in the sidebar's notices card", () => {
+  async function mountCard(wslNotice?: { projectKey: string; projectName: string; distro: string }): Promise<{ wrapper: VueWrapper; api: FakeShellApi }> {
     const api = fakeShellApi();
-    const wrapper = track(mount(FilesSection, {
-      props: { api, projectKey: 'app', projectName: 'app', platform: 'win32', projectPlatform: 'win32', trash: true, collapsed: false, ...(wslNotice ? { wslNotice } : {}) },
-      global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm) } },
+    const wrapper = track(mount(SidebarNotices, {
+      props: { api, host: undefined, rail: { lookSaved: '' }, wsl: wslNotice, wslReopens: createWslReopens(api) },
+      global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));
     await flushPromises();
     return { wrapper, api };
   }
+  const APP = { projectKey: 'app', projectName: 'app', distro: 'Ubuntu-24.04' };
 
-  it('tops the tree with the notice, which reopens and dismisses through main', async () => {
-    const { wrapper, api } = await mountFiles({ projectKey: 'app', projectName: 'app', distro: 'Ubuntu-24.04' });
+  it('says the reopen under way on its button, then a refused one on its failure line, from a region mounted empty', async () => {
+    const { wrapper, api } = await mountCard(APP);
+    let finish!: (result: Awaited<ReturnType<FakeShellApi['reopenInWsl']>>) => void;
+    vi.mocked(api.reopenInWsl).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const failure = wrapper.get('[data-testid="wsl-notice-failure"]');
+    expect([failure.attributes('role'), failure.text()]).toEqual(['alert', '']);
+    const button = wrapper.get<HTMLButtonElement>('[data-testid="wsl-notice-reopen"]');
+    await button.trigger('click');
+    expect(button.attributes('aria-disabled')).toBe('true');
+    expect(button.attributes('aria-busy')).toBe('true');
+    await vi.waitFor(() => expect(button.text()).toBe('Reopening in Ubuntu-24.04…'));
+    finish({ ok: false, code: 'unknownDistro' });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="wsl-notice-failure"]').element).toBe(failure.element);
+    expect([failure.attributes('data-code'), failure.text()]).toEqual(['unknownDistro', 'wsl.exe no longer lists Ubuntu-24.04.']);
+    expect(button.attributes('aria-disabled')).toBeUndefined();
+  });
+
+  it('keeps keyboard focus on Reopen while its reopen runs, and ignores another press', async () => {
+    const { wrapper, api } = await mountCard(APP);
+    let finish!: (result: Awaited<ReturnType<FakeShellApi['reopenInWsl']>>) => void;
+    vi.mocked(api.reopenInWsl).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const button = wrapper.get<HTMLButtonElement>('[data-testid="wsl-notice-reopen"]');
+    button.element.focus();
+    await button.trigger('click');
+    expect(button.element.disabled).toBe(false);
+    expect(document.activeElement).toBe(button.element);
+    await button.trigger('click');
+    expect(api.reopenInWsl).toHaveBeenCalledOnce();
+    finish({ ok: false, code: 'connectFailed' });
+    await flushPromises();
+    expect(document.activeElement).toBe(button.element);
+  });
+
+  it('keeps a reopen under way and its failure while the card shows another notice, so the project reopens once at a time', async () => {
+    const { wrapper, api } = await mountCard(APP);
+    let finish!: (result: Awaited<ReturnType<FakeShellApi['reopenInWsl']>>) => void;
+    vi.mocked(api.reopenInWsl).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
+    // a saved look arrives and takes the card, which unmounts the WSL notice
+    await wrapper.setProps({ rail: { lookSaved: 'Saved.' } });
+    expect(wrapper.find('[data-testid="wsl-notice"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="notice-next"]').trigger('click');
+    const button = wrapper.get<HTMLButtonElement>('[data-testid="wsl-notice-reopen"]');
+    expect(button.attributes('aria-disabled')).toBe('true');
+    await button.trigger('click');
+    expect(api.reopenInWsl).toHaveBeenCalledOnce();
+    await wrapper.get('[data-testid="notice-next"]').trigger('click');
+    finish({ ok: false, code: 'connectFailed' });
+    await flushPromises();
+    await wrapper.get('[data-testid="notice-next"]').trigger('click');
+    expect(wrapper.get('[data-testid="wsl-notice-failure"]').attributes('data-code')).toBe('connectFailed');
+    expect(wrapper.get('[data-testid="wsl-notice-reopen"]').attributes('aria-disabled')).toBeUndefined();
+  });
+
+  it('shows the notice in the card, which reopens and dismisses through main, and Files no longer tops its tree with it', async () => {
+    const { wrapper, api } = await mountCard({ projectKey: 'app', projectName: 'app', distro: 'Ubuntu-24.04' });
+    expect(wrapper.get('[data-testid="notice-card"]').attributes()).toMatchObject({ 'data-notice': 'wsl', 'data-tone': 'info' });
     const notice = wrapper.get('[data-testid="wsl-notice"]');
-    expect(notice.attributes()).toMatchObject({ 'data-place': 'files', role: 'group', 'aria-label': 'Reopen app in WSL' });
+    expect(notice.attributes()).toMatchObject({ role: 'group', 'aria-label': 'Reopen app in WSL' });
     expect(notice.attributes('aria-hidden')).toBeUndefined();
     expect(notice.findAll('button').map((button) => button.attributes('tabindex'))).toEqual([undefined, undefined]);
-    expect(notice.element.compareDocumentPosition(wrapper.get('[data-testid="files-tree"]').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // in Files the notice is read as it is, its failure line the alert
-    expect(document.querySelector('[data-testid="wsl-notice-failure-alert"]')).toBeNull();
+    const files = track(mount(FilesSection, {
+      props: { api, projectKey: 'app', projectName: 'app', platform: 'win32', projectPlatform: 'win32', trash: true, collapsed: false },
+      global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm) } },
+    }));
+    await flushPromises();
+    expect(files.find('[data-testid="wsl-notice"]').exists()).toBe(false);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(api.dismissWslNotice).mockRejectedValueOnce(new Error('ipc'));
     await wrapper.get('[data-testid="wsl-notice-dismiss"]').trigger('click');
@@ -625,12 +567,23 @@ describe('Reopen in WSL at the top of Files', () => {
     expect(api.reopenInWsl).toHaveBeenCalledWith('app');
     await wrapper.get('[data-testid="wsl-notice-dismiss"]').trigger('click');
     expect(api.dismissWslNotice).toHaveBeenCalledWith('app');
-    await wrapper.setProps({ wslNotice: undefined });
+    await wrapper.setProps({ wsl: undefined });
     expect(wrapper.find('[data-testid="wsl-notice"]').exists()).toBe(false);
   });
 
+  it('ends the busy state when main rejects the reopen, whose toast already said why', async () => {
+    const { wrapper, api } = await mountCard({ projectKey: 'app', projectName: 'app', distro: 'Ubuntu-24.04' });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(api.reopenInWsl).mockRejectedValueOnce(new Error('ipc'));
+    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="wsl-notice-reopen"]').attributes('aria-disabled')).toBeUndefined();
+    expect(wrapper.get('[data-testid="wsl-notice-failure"]').text()).toBe('');
+    expect(logged).toHaveBeenCalledWith('[wsl] reopening the folder in WSL failed', expect.any(Error));
+  });
+
   it('shows no notice without one', async () => {
-    const { wrapper } = await mountFiles();
+    const { wrapper } = await mountCard();
     expect(wrapper.find('[data-testid="wsl-notice"]').exists()).toBe(false);
   });
 });

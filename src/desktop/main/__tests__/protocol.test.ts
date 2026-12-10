@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_DOCK_LAYOUT } from '../../preload/shell-channels';
 
 vi.mock('electron', () => ({ protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() } }));
 
@@ -284,7 +285,7 @@ describe('handleThemeRenderProtocol', () => {
       },
       close: async () => undefined,
     };
-    const appearance = { kind: 'dark', css: '', trustedCss: '', arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {} }, platform: 'linux' } as const;
+    const appearance = { kind: 'dark', css: '', trustedCss: '', arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {}, dock: DEFAULT_DOCK_LAYOUT }, platform: 'linux' } as const;
     const job: Extract<ThemeRenderJob, { kind: 'window' }> = { kind: 'window', view: 'window', appearance, width: 1280, height: 800 };
     expect(await statuses()).toEqual([404, 404, 404, 404, 404, 404, 404, 404]);
     await renderer.window(job, served);

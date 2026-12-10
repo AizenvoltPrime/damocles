@@ -4,14 +4,15 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { activeChat, expect, test } from './support/fixtures';
 import { chatRequests } from './support/openai-stub';
 import { git, initRepo, type GitHome } from './support/git';
-import { DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
-import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
+import { DEFAULT_GRID_LAYOUT, TOOL_IDS } from '../../src/desktop/preload/shell-channels';
+import { menuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
 import { activeTab } from './support/editor';
-import { answerInput, autofetchNow, bareRepo, gitLog, scmSection, setSection } from './support/scm';
+import { answerInput, autofetchNow, bareRepo, gitLog, scmSection } from './support/scm';
+import { dockLayout, foldTools, growDock, openTool, shownTabs, splitTool, toolPane, toolTab, unsplitButton } from './support/dock';
 import { openProjectChat, setFont, settled } from './support/screenshots';
-import { answerToast, recordedToasts, recordToasts, shellPage, shellState } from './support/shell';
-import { addProject, answerDialogs, askedDialogs, chatInput } from './support/ui';
-import { clickSectionAction } from './support/shell-ui';
+import { answerToast, pressKeys, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
+import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu } from './support/ui';
+import { clickSectionAction, projectRow } from './support/shell-ui';
 import { filesChip, optIn, send, shownFolder, withStub } from './support/worktree-chat';
 import { worktreeRepo } from './support/worktree-repo';
 
@@ -24,7 +25,9 @@ const tree = (shell: Page): Locator => graph(shell).getByTestId('graph-tree');
 const rows = (shell: Page): Locator => graph(shell).getByTestId('graph-row');
 const row = (shell: Page, subject: string): Locator => rows(shell).filter({ has: shell.getByTestId('graph-subject').getByText(subject, { exact: true }) });
 const badge = (target: Locator, ref: string): Locator => target.locator(`[data-testid="graph-badge"][data-ref="${ref}"]`);
-const detail = (shell: Page, kind: string): Locator => graph(shell).locator(`[data-testid="graph-detail"][data-kind="${kind}"]`);
+// A commit's details card, in the overlay view's panel mode, named by its subject.
+const card = (overlay: Page, subject: string): Locator => overlay.getByRole('dialog', { name: subject, exact: true });
+const cardFile = (target: Locator, path: string): Locator => target.locator(`[data-testid="commit-flyout-file"][data-path="${path}"]`);
 const chipText = (shell: Page): Locator => graph(shell).getByTestId('graph-ref-chip-text');
 const picker = (overlay: Page): Locator => overlay.getByTestId('graph-ref-picker');
 const option = (overlay: Page, item: string): Locator => picker(overlay).locator(`[data-testid="graph-ref-option"][data-item="${item}"]`);
@@ -75,12 +78,12 @@ async function pushUpstream(h: GitHome, bare: string, branch: string, messages: 
   await git(h, work, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
 }
 
-/** The project open with the Graph the section that fills the sidebar: the sections above it collapse. */
+/** The project open with the Graph the open tab in a dock grown until Chats above it is at its minimum. */
 async function openGraph(app: ElectronApplication, dir: string): Promise<Page> {
   await openProjectChat(app, dir);
   const shell = await shellPage(app);
-  for (const id of ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section']) await setSection(shell, id, false);
-  await setSection(shell, 'graph-section', true);
+  await growDock(shell);
+  await openTool(shell, 'graph');
   await expect(tree(shell)).toBeVisible({ timeout: 30_000 });
   return shell;
 }
@@ -124,20 +127,17 @@ async function pickRefs(app: ElectronApplication, shell: Page, items: readonly s
 const historyReads = async (app: ElectronApplication): Promise<string[]> => (await gitLog(app)).split('\n').filter((line) => line.startsWith('> git') && line.includes(' log ') && line.includes('--topo-order'));
 const nodeX = (target: Locator): Promise<number> => target.locator('[data-testid="graph-node"] circle').last().evaluate((circle) => Number(circle.getAttribute('cx')));
 
-test('the Graph sits after Source control on first run, open at 190px, draws two merged branches with a ringed merge, the HEAD node and every badge, and hover lights the hovered commit\'s path', async ({ foreground: _foreground, home, launch }) => {
+test('the Graph is the tab after Changes on first run, draws two merged branches with a ringed merge, the HEAD node and every badge, and hover lights the hovered commit\'s path', async ({ foreground: _foreground, home, launch }) => {
   await seedMerged(home, home.project);
   const { app } = await launch({ env: HOOKS });
   await openProjectChat(app, home.project);
   const shell = await shellPage(app);
-  const visualOrder = async (): Promise<string[]> => {
-    const tops = await shell.locator('section[data-section]').evaluateAll((nodes) => nodes.map((node) => [node.getAttribute('data-section')!, node.getBoundingClientRect().top] as const));
-    return [...tops].sort((a, b) => a[1] - b[1]).map(([name]) => name);
-  };
-  await expect.poll(visualOrder).toEqual(['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search']);
-  expect((await shellState(app)).layout.sections.graph).toEqual({ collapsed: false, size: 190 });
-  await expect(chipText(graph(shell).page())).toHaveText('Auto');
+  await expect.poll(() => shownTabs(shell)).toEqual(['files', 'scm', 'graph', 'repos', 'search']);
+  expect(await dockLayout(app)).toMatchObject({ order: [...TOOL_IDS], open: 'files', splits: [], folded: false });
+  await expect(toolPane(shell, 'graph')).toBeHidden();
 
   await openGraph(app, home.project);
+  await expect(chipText(shell)).toHaveText('Auto');
   const head = row(shell, 'Add request id to logger');
   await expect(head).toHaveAttribute('data-kind', 'head');
   await expect(head.getByTestId('graph-node')).toHaveAttribute('data-node', 'head');
@@ -172,12 +172,13 @@ test('at a 16px host font every row keeps its time inside the row, the author gi
   const shell = await openGraph(app, home.project);
   await setFont(app, 16);
   await expect(rows(shell).first()).toBeVisible();
-  // the sidebar at 320px, as the review captures have it: the rows are about 15rem at this font, above the 13rem where the time
-  // is shed, so every time shows, inside its row
+  // the sidebar's work column, right of the project rail, at 320px as the review captures have it: the rows are about 15rem at
+  // this font, above the 13rem where the time is shed, so every time shows, inside its row
+  const column = (await shell.getByTestId('work-column').boundingBox())!;
   const sash = (await shell.getByTestId('sidebar-sash').boundingBox())!;
   await shell.mouse.move(sash.x + sash.width / 2, sash.y + 40);
   await shell.mouse.down();
-  await shell.mouse.move(320, sash.y + 40, { steps: 6 });
+  await shell.mouse.move(column.x + 320, sash.y + 40, { steps: 6 });
   await shell.mouse.up();
   await settled(shell);
   const rem = await shell.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize));
@@ -195,7 +196,7 @@ test('at a 16px host font every row keeps its time inside the row, the author gi
   await expect(rows(shell).first().getByTestId('graph-author')).toBeHidden();
 });
 
-test('a 3.9.0 saved order keeps its arrangement with the Graph after Source control', async ({ home, launch }) => {
+test('a 3.9.0 saved order keeps its arrangement as tabs, with the Graph split after Source control', async ({ home, launch }) => {
   await initRepo(home, home.project);
   fs.mkdirSync(home.userData, { recursive: true });
   fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
@@ -212,11 +213,15 @@ test('a 3.9.0 saved order keeps its arrangement with the Graph after Source cont
     },
   }));
   const { app } = await launch();
-  await expect.poll(async () => (await shellState(app)).layout.sectionOrder).toEqual(['projects', 'scm', 'graph', 'chats', 'files', 'repos', 'search']);
-  expect((await shellState(app)).layout.sections.graph).toEqual({ collapsed: false, size: 190 });
+  // the expanded tools in their saved order: Source control opens, the Graph (absent from 3.9.0, open by default) and Files split below it
+  await expect.poll(async () => (await dockLayout(app)).order).toEqual(['scm', 'graph', 'files', 'repos', 'search', 'ports']);
+  expect(await dockLayout(app)).toMatchObject({ open: 'scm', folded: false, hidden: [], splits: [{ tool: 'graph', size: 190 }, { tool: 'files', size: 230 }] });
   const shell = await shellPage(app);
-  const tops = await shell.locator('section[data-section]').evaluateAll((nodes) => nodes.map((node) => [node.getAttribute('data-section')!, node.getBoundingClientRect().top] as const));
-  expect([...tops].sort((a, b) => a[1] - b[1]).map(([name]) => name)).toEqual(['projects', 'scm', 'graph', 'chats', 'files', 'repos', 'search']);
+  await expect.poll(() => shownTabs(shell)).toEqual(['scm', 'graph', 'files', 'repos', 'search']);
+  await expect(toolTab(shell, 'scm')).toHaveAttribute('aria-selected', 'true');
+  for (const tool of ['graph', 'files'] as const) await expect(unsplitButton(shell, tool)).toBeVisible();
+  const tops = await Promise.all((['scm', 'graph', 'files'] as const).map(async (tool) => (await toolPane(shell, tool).boundingBox())!.y));
+  expect(tops).toEqual([...tops].sort((a, b) => a - b));
 });
 
 test('Auto shows HEAD\'s branch, its upstream and the base from vscode-merge-base, else from the reflog; Compare with Remote and Compare with Merge Base open changes tabs', async ({ foreground: _foreground, home, launch }) => {
@@ -373,7 +378,7 @@ test('scrolling loads the next 50 commits, and Go to Current loads until HEAD\'s
   await expect(goToCurrent).toBeDisabled();
 });
 
-test('expanding a commit shows its message, stat and files; a file opens its diff, and a root commit\'s file diffs against the empty tree', async ({ home, launch }) => {
+test('a commit\'s details card shows its message, stat and files, one tab stop, beside the sidebar without focus; a file opens its diff, and a root commit\'s file diffs against the empty tree', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project, { 'a.ts': 'export const a = 1;\nexport const old = 0;\n', 'gone.ts': 'export const gone = 1;\n' });
   fs.writeFileSync(path.join(home.project, 'a.ts'), 'export const a = 2;\n');
   fs.writeFileSync(path.join(home.project, 'b.ts'), 'export const b = 1;\nexport const c = 1;\n');
@@ -382,41 +387,64 @@ test('expanding a commit shows its message, stat and files; a file opens its dif
   await git(home, home.project, 'commit', '--quiet', '-m', 'Rework the exports', '-m', 'Second paragraph of the body.');
   const { app } = await launch({ env: HOOKS });
   const shell = await openGraph(app, home.project);
+  const overlay = await readyOverlay(app);
 
   const commit = row(shell, 'Rework the exports');
   await commit.click();
-  await expect(commit).toHaveAttribute('aria-expanded', 'true');
-  await expect(detail(shell, 'message')).toContainText('Second paragraph of the body.');
-  // the card is too narrow here for git's words, which the stat's title keeps
-  await expect(detail(shell, 'stat').getByTestId('graph-stat')).toHaveAttribute('title', '3 files changed, +3 insertions, -3 deletions');
-  await expect(detail(shell, 'stat').getByTestId('graph-stat-short')).toHaveText('3 files · +3 · -3');
-  await expect(detail(shell, 'meta').getByTestId('graph-detail-date')).toHaveText(/\d{2}:\d{2}$/);
-  await expect(detail(shell, 'meta').getByTestId('graph-detail-date')).not.toHaveText(/AM|PM/);
-  await expect(detail(shell, 'file')).toHaveCount(3);
-  await expect(graph(shell).locator('[data-testid="graph-detail"][data-path="gone.ts"]').getByTestId('graph-file-status')).toHaveText('D');
-  await expect(graph(shell).locator('[data-testid="graph-detail"][data-path="b.ts"]').getByTestId('graph-file-status')).toHaveText('A');
-  await graph(shell).locator('[data-testid="graph-detail"][data-path="a.ts"]').click();
+  const details = card(overlay, 'Rework the exports');
+  await expect(details).toBeVisible();
+  await expect(details).not.toHaveAttribute('aria-modal', 'true');
+  await expect(commit).toHaveAttribute('data-open', 'true');
+  await expect(commit).toBeFocused();
+  // the panel mode: the overlay view is the card's rect beside the sidebar, and it took no focus
+  const view = await overlayViewState(app);
+  expect(view.visible).toBe(true);
+  expect(view.focused).toBe(false);
+  expect(view.bounds.x).toBeGreaterThanOrEqual(Math.round((await shell.getByTestId('sidebar').boundingBox())!.width));
+  expect(view.bounds.y + view.bounds.height).toBeLessThanOrEqual(view.content.height);
+  await expect(details.getByTestId('commit-flyout-message')).toContainText('Second paragraph of the body.');
+  await expect(details.getByTestId('commit-flyout-stat')).toHaveText('3 files changed, +3 insertions, -3 deletions');
+  await expect(details.getByTestId('commit-flyout-date')).toHaveText(/\d{2}:\d{2}$/);
+  await expect(details.getByTestId('commit-flyout-date')).not.toHaveText(/AM|PM/);
+  await expect(details.getByTestId('commit-flyout-file')).toHaveCount(3);
+  // the file list is one tab stop, which the arrows move along it
+  const fileAt = (index: number): Locator => details.locator(`[data-testid="commit-flyout-file"][data-file-index="${index}"]`);
+  await expect(details.locator('[data-testid="commit-flyout-file"][tabindex="0"]')).toHaveCount(1);
+  await fileAt(0).focus();
+  await overlay.keyboard.press('ArrowDown');
+  await expect(fileAt(1)).toBeFocused();
+  await expect(fileAt(1)).toHaveAttribute('tabindex', '0');
+  await expect(fileAt(0)).toHaveAttribute('tabindex', '-1');
+  await expect(cardFile(details, 'gone.ts')).toHaveAttribute('aria-label', 'gone.ts, deleted, -1 deletion');
+  await expect(cardFile(details, 'b.ts')).toHaveAttribute('aria-label', 'b.ts, added, +2 insertions');
+  await expect(cardFile(details, 'a.ts').getByTestId('commit-flyout-file-counts')).toHaveText('+1-2');
+  await cardFile(details, 'a.ts').click();
   await expect.poll(async () => (await activeTab(app))?.kind).toBe('diff');
   await expect(shell.getByTestId('editor-diff-stats')).toHaveText('+1−2');
 
-  // Open Changes on the meta row opens the whole commit
-  await detail(shell, 'meta').getByTestId('graph-open-changes').click();
+  // Open Changes opens the whole commit; a click on the row shows the card again if the diff took focus from it
+  await commit.click();
+  await details.getByTestId('commit-flyout-open-changes').click();
   await expect.poll(async () => (await activeTab(app))?.kind).toBe('changes');
 
+  // Escape closes the card and gives the row its focus back
   await commit.click();
-  await expect(commit).toHaveAttribute('aria-expanded', 'false');
-  await expect(detail(shell, 'file')).toHaveCount(0);
+  await details.getByTestId('commit-flyout-close').focus();
+  await overlay.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+  await expect(commit).toBeFocused();
+  await expect(commit).not.toHaveAttribute('data-open', 'true');
 
   const root = row(shell, 'Initial commit');
   await root.click();
-  await graph(shell).locator('[data-testid="graph-detail"][data-path="gone.ts"]').click();
+  await cardFile(card(overlay, 'Initial commit'), 'gone.ts').click();
   await expect.poll(async () => (await activeTab(app))?.kind).toBe('diff');
   // the empty tree's object name is the left side's commit, and the file is missing there
   await expect.poll(async () => (await activeTab(app))?.title ?? '').toMatch(/^gone\.ts \(4b825dc[0-9a-f]*\) ↔ gone\.ts \([0-9a-f]+\)$/);
   expect((await activeTab(app))?.diff?.sides).toMatchObject({ original: { kind: 'notDisplayed', reason: 'missing' }, modified: { kind: 'text' } });
 });
 
-test('at the narrowest sidebar an expanded commit sheds whole parts rather than cut them, its message keeps a tab, and the header\'s actions leave the title whole', async ({ foreground: _foreground, home, launch }) => {
+test('at the narrowest sidebar the details card stays inside the window, its message keeps a tab, and the header\'s actions show beside the title, which reads whole at rest', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project, { 'conflict.ts': 'export const a = 1;\n' });
   fs.writeFileSync(path.join(home.project, 'conflict.ts'), 'export const a = 2;\nexport const b = 2;\nexport const c = 2;\n');
   await git(home, home.project, 'commit', '--quiet', '-am', 'Merge branch \'conflict-merge\'', '-m', '# Conflicts:\n#\tconflict.ts');
@@ -431,30 +459,21 @@ test('at the narrowest sidebar an expanded commit sheds whole parts rather than 
   await settled(shell);
   expect(Math.round((await graph(shell).boundingBox())!.width)).toBeLessThanOrEqual(221);
 
+  const overlay = await readyOverlay(app);
   await row(shell, 'Merge branch \'conflict-merge\'').click();
-  await expect(detail(shell, 'message').getByTestId('graph-message')).toHaveText('Merge branch \'conflict-merge\'\n\n# Conflicts:\n#\tconflict.ts');
-  // every part the meta and stat rows show lies whole inside the card
-  const cut = (kind: string): Promise<string[]> => detail(shell, kind).evaluate((element) => {
-    const card = element.querySelector('.graph-card')!;
-    const inner = card.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(card).paddingRight);
-    return [...card.querySelectorAll<HTMLElement>('*')].flatMap((part) => {
-      const box = part.getBoundingClientRect();
-      const clipped = part.scrollWidth > part.clientWidth + 0.5 && getComputedStyle(part).overflow !== 'visible';
-      return box.width > 0 && (box.right > inner + 0.5 || clipped) ? [part.textContent ?? ''] : [];
-    });
-  });
-  await expect.poll(() => cut('meta')).toEqual([]);
-  await expect.poll(() => cut('stat')).toEqual([]);
-  await expect(detail(shell, 'stat').getByTestId('graph-stat-short')).toHaveText('1 file · +3 · -1');
+  const details = card(overlay, 'Merge branch \'conflict-merge\'');
+  await expect(details.getByTestId('commit-flyout-message')).toHaveText('Merge branch \'conflict-merge\'\n\n# Conflicts:\n#\tconflict.ts');
+  await expect(details.getByTestId('commit-flyout-stat')).toHaveText('1 file changed, +3 insertions, -1 deletion');
+  // beside the narrow sidebar, the whole card and its actions inside the window
+  const view = await overlayViewState(app);
+  expect(view.bounds.x + view.bounds.width).toBeLessThanOrEqual(view.content.width);
+  expect(view.bounds.y + view.bounds.height).toBeLessThanOrEqual(view.content.height);
+  await expect(details.getByTestId('commit-flyout-copy-message')).toBeInViewport();
+  await details.getByTestId('commit-flyout-close').click();
+  await expect(details).toBeHidden();
 
-  // hovered, the header's actions show beside the title, never over it, and the title reads whole
-  await graph(shell).getByTestId('sidebar-section-header').hover();
-  const actions = graph(shell).getByTestId('sidebar-section-actions');
-  await expect(actions).toBeVisible();
-  const title = graph(shell).getByTestId('sidebar-section-title');
-  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  // nothing the actions paint, their fading ground included, lies over the title's last letter
-  const covered = await title.evaluate((element) => {
+  // nothing the actions paint, their fading ground included, lies over the end of `target`
+  const covered = (target: Locator): Promise<boolean> => target.evaluate((element) => {
     const style = document.createElement('style');
     style.textContent = '[data-testid="sidebar-section-actions"], [data-testid="sidebar-section-actions"]::before, [data-testid="sidebar-section-actions"]::after { pointer-events: auto !important; }';
     document.head.append(style);
@@ -463,7 +482,114 @@ test('at the narrowest sidebar an expanded commit sheds whole parts rather than 
     style.remove();
     return top !== null && !element.contains(top);
   });
-  expect(covered).toBe(false);
+  // split below Files, where its header shows a heading: hovered, the actions show beside it, never over it
+  await openTool(shell, 'files');
+  await splitTool(app, shell, 'graph');
+  const header = graph(shell).getByTestId('sidebar-section-header');
+  const actions = graph(shell).getByTestId('sidebar-section-actions');
+  await header.hover();
+  await expect(actions).toBeVisible();
+  // below 12rem of header the title word is only the region's name, beside the icon
+  await expect(shell.getByTestId('sidebar').getByRole('region', { name: 'Graph', exact: true })).toBeVisible();
+  expect(await covered(graph(shell).getByTestId('tool-pane-heading'))).toBe(false);
+
+  // at the default width the actions show beside the title, which shortens for them as in VS Code's pane headers
+  const narrow = (await shell.getByTestId('sidebar-sash').boundingBox())!;
+  await shell.mouse.move(narrow.x + narrow.width / 2, narrow.y + 40);
+  await shell.mouse.down();
+  await shell.mouse.move(sash.x + sash.width / 2, narrow.y + 40, { steps: 6 });
+  await shell.mouse.up();
+  await settled(shell);
+  await header.hover();
+  await expect(actions).toBeVisible();
+  const title = graph(shell).getByTestId('sidebar-section-title');
+  await expect(title).toBeVisible();
+  expect(await covered(title)).toBe(false);
+  await expect(toolPane(shell, 'graph')).toHaveAccessibleName('Graph');
+  await expect(graph(shell).getByTestId('tool-pane-heading')).toHaveAccessibleName('Graph');
+  // at rest the title reads whole
+  await shell.mouse.move(1200, 600);
+  await shell.locator('body').evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(actions).toBeHidden();
+  await settled(shell);
+  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test('with less than 24rem beside the sidebar the details card sits over the sidebar above the tools dock, and its Add to Chat puts the commit in the composer', async ({ foreground: _foreground, home, launch }) => {
+  await initRepo(home, home.project);
+  const hash = await commitAt(home, home.project, 'a.ts', 'Tighten the layout', MINUTE);
+  const { app } = await launch({ env: HOOKS });
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  await openTool(shell, 'graph');
+  await expect(tree(shell)).toBeVisible({ timeout: 30_000 });
+  // the chat alone in the grid, whose one column's minimum is all the sidebar at its widest leaves beside it
+  await clickMenu(app, 'damocles.toggleEditor');
+  await expect(shell.getByTestId('grid-pane-editor')).toBeHidden();
+  const sash = shell.getByTestId('sidebar-sash');
+  await sash.press('End');
+  await expect.poll(async () => (await sash.getAttribute('aria-valuenow')) === (await sash.getAttribute('aria-valuemax'))).toBe(true);
+  await settled(shell);
+  const sidebar = (await shell.getByTestId('sidebar').boundingBox())!;
+  const { viewportWidth, rem } = await shell.evaluate(() => ({ viewportWidth: window.innerWidth, rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) }));
+  expect(viewportWidth - (sidebar.x + sidebar.width)).toBeLessThan(24 * rem);
+
+  const overlay = await readyOverlay(app);
+  await row(shell, 'Tighten the layout').click();
+  const details = card(overlay, 'Tighten the layout');
+  await expect(details).toBeVisible();
+  const dock = (await shell.getByTestId('tools-dock').boundingBox())!;
+  await expect.poll(async () => {
+    const { bounds } = await overlayViewState(app);
+    return { overSidebar: bounds.x >= sidebar.x && bounds.x + bounds.width <= sidebar.x + sidebar.width, aboveDock: bounds.y + bounds.height <= dock.y + 1 };
+  }).toEqual({ overSidebar: true, aboveDock: true });
+
+  await details.getByRole('button', { name: 'Add to Chat', exact: true }).click();
+  const chip = (await activeChat(app)).getByTestId('composer').locator(`[data-testid="commit-attachment-chip"][data-hash="${hash}"]`);
+  await expect(chip).toHaveCount(1);
+  await expect(chip.getByTestId('commit-attachment-subject')).toHaveText('Tighten the layout');
+});
+
+test('the details card closes on a click elsewhere in the shell, on leaving the Graph tab, folding the dock, hiding the sidebar and selecting another project', async ({ foreground: _foreground, home, launch }) => {
+  await initRepo(home, home.project);
+  await commitAt(home, home.project, 'a.ts', 'Close the card', MINUTE);
+  const other = path.join(home.root, 'other');
+  await initRepo(home, other);
+  const { app } = await launch({ env: HOOKS });
+  await openProjectChat(app, other);
+  const otherKey = await selectedProjectKey(app);
+  const shell = await openGraph(app, home.project);
+  const overlay = await readyOverlay(app);
+  const details = card(overlay, 'Close the card');
+  const open = async (): Promise<void> => {
+    await openTool(shell, 'graph');
+    await row(shell, 'Close the card').click();
+    await expect(details).toBeVisible();
+  };
+
+  await open();
+  await shell.getByTestId('project-header').getByRole('heading', { level: 2 }).click();
+  await expect(details).toBeHidden();
+
+  await open();
+  await toolTab(shell, 'files').click();
+  await expect(details).toBeHidden();
+
+  await open();
+  await foldTools(shell).click();
+  await expect(details).toBeHidden();
+
+  // the menu hides the sidebar without a press in the shell
+  await open();
+  await clickMenu(app, 'damocles.toggleSidebar');
+  await expect(details).toBeHidden();
+  await clickMenu(app, 'damocles.toggleSidebar');
+  await expect(shell.getByTestId('sidebar')).toBeVisible();
+
+  await open();
+  await projectRow(shell, otherKey).click();
+  await expect.poll(() => selectedProjectKey(app)).toBe(otherKey);
+  await expect(details).toBeHidden();
 });
 
 test('Checkout (Detached), Create Branch... and Create Tag... act on the commit; Compare with Remote and Compare with Merge Base are off without an upstream or a base', async ({ home, launch }) => {
@@ -519,7 +645,7 @@ test('Cherry Pick applies a commit; a conflicting one opens the banner and the m
   await rowMenu(app, row(shell, 'Change a on topic'), 'cherryPick');
   const warning = 'There were merge conflicts while cherry picking the changes. Resolve the conflicts before committing them.';
   await expect.poll(async () => (await recordedToasts(app)).find((toast) => toast.message === warning)?.actions).toEqual(['Show Changes']);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(scmSection(shell).getByTestId('scm-operation')).toHaveAttribute('data-operation', 'cherryPick');
   const toast = (await recordedToasts(app)).find((each) => each.message === warning)!;
   await answerToast(app, toast.id, 'Show Changes');
@@ -540,10 +666,17 @@ test('Copy Commit ID and Copy Commit Message copy main\'s values', async ({ clip
   await expect.poll(() => clipboard.readText(app)).toBe(amended);
   await rowMenu(app, row(shell, 'Subject line'), 'copyCommitMessage');
   await expect.poll(() => clipboard.readText(app)).toBe('Subject line\n\nBody line one.\nBody line two.');
+  // the details card's hash and Copy Commit Message copy the same, and the card stays open
+  const overlay = await readyOverlay(app);
   await clipboard.writeText(app, 'before');
   await row(shell, 'Subject line').click();
-  await detail(shell, 'meta').getByTestId('graph-copy-id').click();
+  const details = card(overlay, 'Subject line');
+  await details.getByRole('button', { name: `Copy Commit ID ${amended.slice(0, 8)}` }).click();
   await expect.poll(() => clipboard.readText(app)).toBe(amended);
+  await clipboard.writeText(app, 'before');
+  await details.getByRole('button', { name: 'Copy Commit Message' }).click();
+  await expect.poll(() => clipboard.readText(app)).toBe('Subject line\n\nBody line one.\nBody line two.');
+  await expect(details).toBeVisible();
 });
 
 // The text of the last user message one stub request carries.
@@ -642,7 +775,7 @@ test('an untrusted project shows the trust message and runs no git; an empty rep
   const { app } = await launch({ env: HOOKS });
   await addProject(app, home.project, false);
   const shell = await shellPage(app);
-  await setSection(shell, 'graph-section', true);
+  await openTool(shell, 'graph');
   await expect(graph(shell).getByTestId('scm-state')).toHaveAttribute('data-state', 'untrusted');
   await expect(graph(shell).getByTestId('scm-state')).toContainText('Trust this folder to see its history.');
   await expect(graph(shell).getByTestId('graph-ref-chip')).toHaveCount(0);
@@ -665,8 +798,9 @@ test('selecting a worktree chat shows the worktree\'s history, and Show project 
     const tab = await optIn(app);
     await send(tab, 'Graph the worktree');
     await expect(tab.getByText('Done')).toBeVisible({ timeout: 60_000 });
-    for (const id of ['sidebar-projects', 'sidebar-chats', 'scm-section']) await setSection(shell, id, false);
-    await setSection(shell, 'graph-section', true);
+    await growDock(shell);
+    // Files stays open for its worktree chip, with the Graph split below it
+    await splitTool(app, shell, 'graph');
     const shown = await shownFolder(app);
     expect(shown?.root.worktreeId).toBeDefined();
     const worktree = shown!.fsPath;
@@ -686,7 +820,7 @@ test('selecting a worktree chat shows the worktree\'s history, and Show project 
   });
 });
 
-test('the keyboard: a tree with a roving tabindex; Enter and Space expand, Shift+F10 and the context-menu key open the commit menu, and a focused badge opens the ref menu', async ({ foreground: _foreground, home, launch }) => {
+test('the keyboard: a tree with a roving tabindex; Enter opens the details card, the arrows move it along, Tab enters it and Escape closes it; Shift+F10 and the context-menu key open the commit menu, and a focused badge opens the ref menu', async ({ foreground: _foreground, home, launch }) => {
   await seedMerged(home, home.project);
   const { app } = await launch({ env: HOOKS });
   const shell = await openGraph(app, home.project);
@@ -700,12 +834,48 @@ test('the keyboard: a tree with a roving tabindex; Enter and Space expand, Shift
   const second = rows(shell).nth(1);
   await expect(second).toBeFocused();
   await expect(head).toHaveAttribute('tabindex', '-1');
-  await shell.keyboard.press('Enter');
-  await expect(second).toHaveAttribute('aria-expanded', 'true');
-  await shell.keyboard.press(' ');
-  await expect(second).toHaveAttribute('aria-expanded', 'false');
+  await expect(second).toHaveAttribute('aria-haspopup', 'dialog');
+  await expect(second).not.toHaveAttribute('aria-expanded', /.*/);
 
   const overlay = await readyOverlay(app);
+  const merge = card(overlay, 'Merge branch \'feat/docs\'');
+  await shell.keyboard.press('Enter');
+  await expect(merge).toBeVisible();
+  await expect(second).toBeFocused();
+  await shell.keyboard.press('ArrowDown');
+  const third = rows(shell).nth(2);
+  await expect(third).toBeFocused();
+  await expect(card(overlay, (await third.getByTestId('graph-subject').textContent())!)).toBeVisible();
+  await expect(merge).toHaveCount(0);
+  await shell.keyboard.press('ArrowUp');
+  await expect(merge).toBeVisible();
+  // the merge commit's row has no badges: Tab enters the card at its close button, Shift+Tab hands focus back to the row
+  await shell.keyboard.press('Tab');
+  await expect(merge.getByTestId('commit-flyout-close')).toBeFocused();
+  await overlay.keyboard.press('Shift+Tab');
+  await expect(second).toBeFocused();
+  await expect(merge).toBeVisible();
+  // Tab past the card's last control goes on as Tab from the history would, out of the Graph pane, which closes the card
+  await shell.keyboard.press('Tab');
+  await merge.getByTestId('commit-flyout-copy-message').focus();
+  await overlay.keyboard.press('Tab');
+  await expect.poll(() => shell.evaluate(() => document.hasFocus())).toBe(true);
+  await expect(graph(shell).locator(':focus')).toHaveCount(0);
+  await expect(merge).toBeHidden();
+  await second.focus();
+  await shell.keyboard.press('Enter');
+  await expect(merge).toBeVisible();
+  await shell.keyboard.press('Escape');
+  await expect(merge).toBeHidden();
+  await expect(second).toBeFocused();
+  // F6 to another part of the window closes the card too
+  await shell.keyboard.press('Enter');
+  await expect(merge).toBeVisible();
+  // F6 is a menu accelerator, which Playwright's key presses never reach
+  await pressKeys(app, '/shell/', 'F6');
+  await expect(merge).toBeHidden();
+  await second.focus();
+
   await shell.keyboard.press('Shift+F10');
   await expect(overlayMenu(overlay)).toBeVisible();
   await expect(menuItem(overlay, 'openCommit')).toBeVisible();
@@ -727,4 +897,24 @@ test('the keyboard: a tree with a roving tabindex; Enter and Space expand, Shift
   await expect(menuItem(overlay, 'checkoutRef')).toBeVisible();
   await overlay.keyboard.press('Escape');
   await expect(overlayMenu(overlay)).toHaveCount(0);
+
+  // Files split below the Graph is drawn under it though its pane comes first in the page (the dock's reading-flow order):
+  // Tab past the card goes on as Tab from the history would, down into Files, which closes the card
+  await splitTool(app, shell, 'files');
+  await second.focus();
+  await shell.keyboard.press('Enter');
+  await expect(merge).toBeVisible();
+  await shell.keyboard.press('Tab');
+  await expect(merge.getByTestId('commit-flyout-close')).toBeFocused();
+  await merge.getByTestId('commit-flyout-copy-message').focus();
+  await overlay.keyboard.press('Tab');
+  await expect(merge).toBeHidden();
+  await expect.poll(() => shell.evaluate(() => document.hasFocus())).toBe(true);
+  await expect.poll(() => shell.evaluate(() => {
+    const active = document.activeElement;
+    const graphPane = document.querySelector('[data-testid="graph-section"]')!.getBoundingClientRect();
+    const sidebar = document.querySelector('[data-testid="sidebar"]')!;
+    return active !== null && sidebar.contains(active) && active.closest('[data-testid="graph-section"]') === null
+      && active.getBoundingClientRect().top >= graphPane.bottom - 1;
+  })).toBe(true);
 });

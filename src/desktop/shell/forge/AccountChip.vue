@@ -1,26 +1,25 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ChevronDown, KeyRound, UserRound } from 'lucide-vue-next';
+import { KeyRound, RotateCw } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import ForgeAvatar from '@/components/settings/forge/ForgeAvatar.vue';
+import GithubMark from '@/components/icons/GithubMark.vue';
+import GitlabMark from '@/components/icons/GitlabMark.vue';
 import type { RepoAccountOption, RepoAccountsView, RepoServerAccounts } from '@shared/forge/bindings';
 import type { DamoclesShellApi } from '../../preload/shell-channels';
 import type { OverlayMenuItem, OverlayRect } from '../../preload/overlay-channels';
-import { SECTION_CHIP_ROOM } from '../components/sidebar-section';
-import { textIsCut } from '../editor/editor-place';
 
 /**
- * Source Control's account chip, drawn like FilesBranchChip: the push server's account, "+N" for the project's other
- * servers, and a menu that binds an account per server. Its accessible name and title name every server.
+ * Source Control's account button at the end of the branch row: the push server's account avatar with its host's glyph, then
+ * the login, "+N" for the project's other servers, and a menu that binds an account per server. Its words fold as the sidebar
+ * narrows (the `sb` container); its accessible name and title name every server and its repository whole.
  */
 const props = defineProps<{
   api: DamoclesShellApi;
   repoId: string;
   view: RepoAccountsView;
   servers: readonly RepoServerAccounts[];
-  // the worktree chip shows first, so this one shrinks to its avatar or icon
-  compact: boolean;
 }>();
 // polite: an account change; alert: a choice main did not save
 const emit = defineEmits<{ announce: [text: string, alert: boolean] }>();
@@ -35,39 +34,29 @@ const settled = (server: RepoServerAccounts): server is Extract<RepoServerAccoun
   server.state === 'auto' || server.state === 'chosen' || server.state === 'signInAgain';
 const firstAccount = computed(() => (settled(first.value) ? first.value.account : undefined));
 
+// each server's summary with its repository, as the title and accessible name read it
 function summary(server: RepoServerAccounts): string {
-  if (settled(server)) return t(`forge.summary.${server.state}`, { login: server.account.login, server: server.server });
-  return t(`forge.summary.${server.state}`, { server: server.server });
+  const said = settled(server)
+    ? t(`forge.summary.${server.state}`, { login: server.account.login, server: server.server })
+    : t(`forge.summary.${server.state}`, { server: server.server });
+  return t('forge.chip.withRepo', { summary: said, repo: server.repoPath });
 }
 
 const ariaLabel = computed(() => (signInOnly.value
-  ? t('forge.chip.signInAria', { server: first.value.server })
+  ? t('forge.chip.signInAria', { server: first.value.server, repo: first.value.repoPath })
   : t('forge.chip.aria', { summary: props.servers.map(summary).join('; ') })));
-const title = computed(() => (signInOnly.value ? t('forge.chip.signInTitle', { server: first.value.server }) : props.servers.map(summary).join('\n')));
+const title = computed(() => (signInOnly.value
+  ? `${t('forge.chip.signInTitle', { server: first.value.server })}\n${first.value.repoPath}`
+  : props.servers.map(summary).join('\n')));
 // keys the label's swap: a change of the shown account or its state replays t-swap-box
-const labelKey = computed(() => `${first.value.serverId}:${first.value.state}:${firstAccount.value?.id ?? ''}:${extra.value}:${props.compact}`);
-
-// A fixed label (Choose account, Sign in, Git's own credentials) is whole or absent, as TabPlaceChip's is: with no room for
-// it the chip folds to its icon, its words staying in the title and accessible name. A login is data and keeps its ellipsis.
-const fixedLabel = computed(() => {
-  if (firstAccount.value || props.compact) return undefined;
-  if (first.value.state === 'ownCredentials') return t('forge.chip.ownCredentials');
-  return first.value.state === 'choose' ? t('forge.chip.choose') : t('forge.chip.signIn');
+const labelKey = computed(() => `${first.value.serverId}:${first.value.state}:${firstAccount.value?.id ?? ''}:${extra.value}`);
+// An amber state keeps its first word longest: below 22rem of sidebar "Choose account" reads "Choose", and "Sign in again" a glyph
+// and "Sign in", which the glyph keeps apart from a server with no account.
+const warnWords = computed(() => {
+  if (first.value.state === 'choose') return { long: t('forge.chip.choose'), short: t('forge.chip.chooseShort') };
+  if (first.value.state === 'signInAgain') return { long: t('forge.chip.signInAgain'), short: t('forge.chip.signInAgainShort') };
+  return undefined;
 });
-const folded = ref(false);
-const fixedLabelElement = useTemplateRef<HTMLElement>('fixedLabelElement');
-const room = inject(SECTION_CHIP_ROOM, ref(0));
-// Shows the label whole for one render and folds before the next paint.
-async function refold(): Promise<void> {
-  folded.value = false;
-  await nextTick();
-  const label = fixedLabelElement.value;
-  folded.value = label !== null && textIsCut(label);
-}
-// Not `immediate`: its first run is in setup, and a chip mounted outside a render flush (ScmSection's out-in swap) gets its
-// template refs only in the flush that follows, after the measure.
-onMounted(() => void refold());
-watch([fixedLabel, room, extra], () => void refold(), { flush: 'post' });
 
 const menuOpen = ref(false);
 const root = ref<InstanceType<typeof Button> | null>(null);
@@ -197,7 +186,7 @@ defineExpose({ openMenu });
 
 const TONE = computed(() => {
   if (warn.value) return 'bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)] text-(--d-warning-text) hover:bg-[color-mix(in_srgb,var(--d-warning-fill)_22%,transparent)] hover:text-(--d-warning-text) aria-expanded:bg-[color-mix(in_srgb,var(--d-warning-fill)_22%,transparent)]';
-  return 'bg-(--d-hover) text-(--d-muted) hover:bg-(--d-border2) hover:text-(--d-text) aria-expanded:bg-(--d-border2)';
+  return 'bg-transparent text-(--d-text) hover:bg-(--d-hover) hover:text-(--d-text) aria-expanded:bg-(--d-hover)';
 });
 </script>
 
@@ -212,74 +201,82 @@ const TONE = computed(() => {
     :aria-expanded="menuOpen"
     :aria-label="ariaLabel"
     :title="title"
-    class="d-press ms-1 flex h-4.5 max-w-full min-w-0 shrink justify-start gap-1 overflow-hidden rounded-full ps-0.5 pe-0 text-10.5 font-normal whitespace-nowrap focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-0 [&_svg]:size-2.5"
+    class="d-press flex h-7 shrink-0 gap-1 rounded-7 ps-1.25 pe-1.5 py-0 text-11 font-normal whitespace-nowrap focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-(--d-accent-fill) focus-visible:ring-offset-0 [&_svg]:size-3"
     :class="TONE"
     @click.stop="openMenu"
     @keydown="onKeydown"
     @contextmenu.prevent.stop="openMenu"
   >
-    <!-- out-in mounts a new label only after the old one left, so it is measured as it enters; t-swap-box keeps the flex
-         line laid out meanwhile, which t-swap's inline-block would undo -->
+    <!-- t-swap-box keeps the flex line laid out while the label swaps, which t-swap's inline-block would undo -->
     <Transition
       name="t-swap-box"
       mode="out-in"
-      @enter="() => void refold()"
     >
       <span
         :key="labelKey"
         aria-hidden="true"
         data-testid="forge-account-chip-label"
-        class="flex min-w-0 items-center gap-1"
+        class="flex items-center gap-1"
       >
-        <template v-if="firstAccount">
+        <span
+          v-if="firstAccount"
+          class="relative inline-flex shrink-0"
+        >
           <ForgeAvatar
             :login="firstAccount.login"
             :avatar-key="firstAccount.avatarKey"
             size="chip"
           />
-          <template v-if="!compact">
-            <span
-              dir="ltr"
-              class="min-w-0 truncate font-mono"
-              :class="warn ? 'text-(--d-warning-text)' : 'text-(--d-text)'"
-            >{{ firstAccount.login }}</span>
-            <span
-              v-if="first.state === 'auto'"
-              class="shrink-0 text-(--d-faint-text)"
-            >{{ t('forge.chip.auto') }}</span>
-            <span
-              v-else-if="first.state === 'signInAgain'"
-              class="shrink-0"
-            >{{ t('forge.chip.signInAgain') }}</span>
-          </template>
-        </template>
-        <KeyRound
-          v-else-if="first.state === 'ownCredentials'"
-          class="ms-0.75 size-2.5 shrink-0"
-        />
-        <UserRound
+          <span
+            data-testid="forge-account-chip-host"
+            :data-host="first.kind"
+            class="absolute -end-0.75 -bottom-0.75 grid size-2.75 place-items-center rounded-full bg-(--d-pane-sidebar) text-(--d-muted) [&_svg]:size-2!"
+          >
+            <component :is="first.kind === 'github' ? GithubMark : GitlabMark" />
+          </span>
+        </span>
+        <span
           v-else
-          class="ms-0.75 size-2.5 shrink-0"
+          data-testid="forge-account-chip-host"
+          :data-host="first.kind"
+          class="inline-flex shrink-0"
+        >
+          <component :is="first.kind === 'github' ? GithubMark : GitlabMark" />
+        </span>
+        <KeyRound
+          v-if="first.state === 'ownCredentials'"
+          data-testid="forge-account-chip-key"
+          class="shrink-0"
         />
         <span
-          v-if="fixedLabel !== undefined && !folded"
-          ref="fixedLabelElement"
-          class="min-w-0 truncate"
-        >{{ fixedLabel }}</span>
+          v-if="firstAccount"
+          dir="ltr"
+          data-fold="wide"
+          class="max-w-28 min-w-0 truncate font-mono @max-[22rem]/sb:hidden"
+        >{{ firstAccount.login }}</span>
+        <template v-if="warnWords">
+          <span
+            data-fold="wide"
+            class="@max-[22rem]/sb:hidden"
+          >{{ warnWords.long }}</span>
+          <RotateCw
+            v-if="first.state === 'signInAgain'"
+            data-fold="short"
+            data-testid="forge-account-chip-again"
+            class="hidden shrink-0 @max-[22rem]/sb:inline"
+          />
+          <span
+            data-fold="short"
+            class="hidden @max-[22rem]/sb:inline"
+          >{{ warnWords.short }}</span>
+        </template>
+        <span v-else-if="first.state === 'signIn'">{{ t('forge.chip.signIn') }}</span>
         <span
-          v-if="extra > 0 && !compact"
-          class="shrink-0 font-mono text-(--d-faint-text)"
+          v-if="extra > 0"
+          data-fold="wide"
+          class="font-mono text-(--d-faint-text) @max-[22rem]/sb:hidden"
         >+{{ extra }}</span>
       </span>
     </Transition>
-    <span
-      aria-hidden="true"
-      class="flex w-4 shrink-0 justify-center"
-    >
-      <ChevronDown
-        class="transition-transform duration-200"
-        :class="menuOpen ? 'rotate-180' : ''"
-      />
-    </span>
   </Button>
 </template>

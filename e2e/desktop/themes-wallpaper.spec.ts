@@ -9,6 +9,7 @@ import { openProjectChat, settled } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { openInEditor, toggleTerminal } from './support/editor';
 import { answerOpenDialog, clickMenu } from './support/ui';
+import { splitTool, toolPane } from './support/dock';
 import { alpha, cssToken, HOOKS, openThemeEditor, pinNativeTheme, skipWithoutGpuCompositing, storeBlob, themeDir, windowShowsWallpapers, writeTheme } from './support/themes';
 import { png } from '../../src/shared/themes/testing/image-fixtures';
 import { contrastOverImage, PANE_TEXT, type ImageStats } from '../../src/shared/themes/wallpapers';
@@ -127,6 +128,13 @@ test('one image spans the title bar, sidebar, chat, editor and terminal, lined u
   // every pane lets the layer through
   for (const selector of ['[data-wallpaper-panel="titlebar"]', '[data-wallpaper-panel="sidebar"]', '[data-testid="grid-pane-chat"]', '[data-testid="editor-pane"]', '[data-testid="terminal-pane"]']) {
     await expect.poll(async () => alpha(await background(shell, selector)), { message: selector }).toBe(0);
+  }
+  // so does the tools dock: the open pane and a split one, and each one's sidebar scope root
+  await splitTool(app, shell, 'search');
+  for (const tool of ['files', 'search'] as const) {
+    for (const target of [toolPane(shell, tool), toolPane(shell, tool).locator('[data-theme-scope~="sidebar"]')]) {
+      await expect.poll(async () => alpha(await target.first().evaluate((element) => getComputedStyle(element).backgroundColor)), { message: tool }).toBe(0);
+    }
   }
   // and the window's own background, which the layer paints over, stays the theme's opaque color
   expect(await cssToken(shell, '--d-bg')).toBe(COLORS.background);

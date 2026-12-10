@@ -7,6 +7,7 @@ import { DESIGN_NAME, isDesignId } from '../../shared/design-paths';
 import { isArtifactId } from '../../shared/types/artifacts';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import { isImageBlock, type UserContentBlock } from '../../shared/types/content';
+import { isUuid } from '../../shared/uuid';
 
 const SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
@@ -15,6 +16,8 @@ export const PANEL_STATE_FILE = 'panels.json';
 // A chat's browser pages: their addresses in tab order and the one its tabs show first.
 export interface PersistedPages {
   readonly pages: readonly string[];
+  // each page's id (BrowserTabs), index-aligned with pages; absent in a file written before pages had one
+  readonly ids?: readonly string[];
   // index into pages
   readonly activePage?: number;
 }
@@ -23,6 +26,8 @@ export const NO_PAGES: PersistedPages = { pages: [] };
 
 // A design chat's preview tab (PD-33): a screen of its design, with the width, state and provenance the user chose.
 export interface PersistedDesignTab {
+  // the tab's own id (DesignPreviews), since two tabs may show one screen and a link moves a tab to another
+  readonly id?: string;
   readonly designId: string;
   readonly relPath: string;
   readonly width?: number;
@@ -81,13 +86,23 @@ function isKey(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 }
 
-function parsePages(rawPages: unknown, rawActive: unknown, panelId: string, log: Log): PersistedPages {
+// The page ids, unless they are not one distinct UUID per saved page, which drops them all.
+function parsePageIds(rawIds: unknown, rawPages: readonly unknown[], panelId: string, log: Log): readonly string[] | undefined {
+  if (rawIds === undefined) return undefined;
+  if (Array.isArray(rawIds) && rawIds.length === rawPages.length && (rawIds as unknown[]).every(isUuid) && new Set(rawIds).size === rawIds.length) return rawIds as string[];
+  log(`[panels] chat ${panelId}: dropping malformed page ids`);
+  return undefined;
+}
+
+function parsePages(rawPages: unknown, rawActive: unknown, rawIds: unknown, panelId: string, log: Log): PersistedPages {
   if (rawPages === undefined) return { pages: [] };
   if (!Array.isArray(rawPages)) {
     log(`[panels] chat ${panelId}: dropping malformed browser pages`);
     return { pages: [] };
   }
+  const savedIds = parsePageIds(rawIds, rawPages as unknown[], panelId, log);
   const pages: string[] = [];
+  const ids: string[] = [];
   let activePage: number | undefined;
   for (const [index, url] of (rawPages as unknown[]).entries()) {
     if (typeof url !== 'string' || url.length === 0 || url.length > MAX_BROWSER_URL_LENGTH) {
@@ -96,8 +111,9 @@ function parsePages(rawPages: unknown, rawActive: unknown, panelId: string, log:
     }
     if (index === rawActive) activePage = pages.length;
     pages.push(url);
+    if (savedIds) ids.push(savedIds[index]!);
   }
-  return { pages, ...(activePage !== undefined ? { activePage } : {}) };
+  return { pages, ...(savedIds ? { ids } : {}), ...(activePage !== undefined ? { activePage } : {}) };
 }
 
 function chatEntry(panelId: string, state: unknown, browser: PersistedPages, heldPrompt?: readonly UserContentBlock[], designTabs?: readonly PersistedDesignTab[], artifactTabs?: readonly PersistedArtifactTab[]): PersistedChat {
@@ -139,9 +155,11 @@ function parseDesignTab(raw: unknown): PersistedDesignTab | undefined {
   const width = typeof rawWidth === 'number' && Number.isInteger(rawWidth) && rawWidth >= MIN_DESIGN_WIDTH && rawWidth <= MAX_DESIGN_WIDTH ? rawWidth : undefined;
   const state = typeof rawState === 'string' && DESIGN_NAME.test(rawState) ? rawState : undefined;
   const provenance = field(raw, 'provenance') === true;
-  return { designId, relPath, ...(width !== undefined ? { width } : {}), ...(state !== undefined ? { state } : {}), ...(provenance ? { provenance } : {}) };
+  const id = field(raw, 'id');
+  return { ...(isUuid(id) ? { id } : {}), designId, relPath, ...(width !== undefined ? { width } : {}), ...(state !== undefined ? { state } : {}), ...(provenance ? { provenance } : {}) };
 }
 
+// A tab whose id is malformed or repeats an earlier tab's keeps its place without one.
 function parseDesignTabs(raw: unknown, panelId: string, log: Log): PersistedDesignTab[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
@@ -150,9 +168,15 @@ function parseDesignTabs(raw: unknown, panelId: string, log: Log): PersistedDesi
   }
   const tabs: PersistedDesignTab[] = [];
   for (const entry of (raw as unknown[]).slice(0, MAX_DESIGN_TABS)) {
-    const tab = parseDesignTab(entry);
-    if (tab) tabs.push(tab);
-    else log(`[panels] chat ${panelId}: dropping a malformed design tab`);
+    const parsed = parseDesignTab(entry);
+    if (!parsed) {
+      log(`[panels] chat ${panelId}: dropping a malformed design tab`);
+      continue;
+    }
+    const { id, ...tab } = parsed;
+    const keepsId = id !== undefined && !tabs.some((other) => other.id === id);
+    tabs.push(keepsId ? parsed : tab);
+    if (!keepsId && field(entry as Record<string, unknown>, 'id') !== undefined) log(`[panels] chat ${panelId}: dropping the malformed id of a design tab`);
   }
   return tabs;
 }
@@ -244,7 +268,7 @@ function parseV2(file: Record<string, unknown>, log: Log): ParsedPanels {
     }
     const panelId = parsePanelId(entry, log);
     if (panelId === undefined || chats.some((chat) => chat.panelId === panelId)) continue;
-    const pages = parsePages(field(entry, 'pages'), field(entry, 'activePage'), panelId, log);
+    const pages = parsePages(field(entry, 'pages'), field(entry, 'activePage'), field(entry, 'pageIds'), panelId, log);
     const rawHeld = field(entry, 'heldPrompt');
     const heldPrompt = parseHeldPrompt(rawHeld);
     if (rawHeld !== undefined && !heldPrompt) log(`[panels] chat ${panelId}: dropping a malformed held prompt`);
@@ -275,7 +299,7 @@ function parseV1(file: Record<string, unknown>, log: Log): ParsedPanels {
     const pane = field(entry, 'pane');
     const paneRecord = isRecord(pane) ? pane : {};
     if (pane !== undefined && !isRecord(pane)) log(`[panels] chat ${panelId}: dropping a malformed browser pane`);
-    const pages = parsePages(field(paneRecord, 'pages'), field(paneRecord, 'activePage'), panelId, log);
+    const pages = parsePages(field(paneRecord, 'pages'), field(paneRecord, 'activePage'), undefined, panelId, log);
     chats.push(chatEntry(panelId, parseState(field(entry, 'state'), panelId, log), pages));
   }
   const selectedId = field(file, 'selectedPanelId');
@@ -519,6 +543,7 @@ export class PanelStateStore {
         panelId: chat.panelId,
         state: chat.state,
         pages: chat.browser.pages,
+        ...(chat.browser.ids && chat.browser.ids.length > 0 ? { pageIds: chat.browser.ids } : {}),
         ...(chat.browser.activePage !== undefined ? { activePage: chat.browser.activePage } : {}),
         ...(chat.heldPrompt ? { heldPrompt: chat.heldPrompt } : {}),
         ...(chat.designTabs ? { designTabs: chat.designTabs } : {}),

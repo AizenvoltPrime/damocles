@@ -35,6 +35,8 @@ export interface ChatWorktreeRecord extends RecordBase {
   lastAppliedTree?: string;
   /** A conflicted Merge, Update or Rebase's base, which replaces baseCommit only once git finished that operation with it. */
   pendingBase?: PendingBase;
+  /** The worktree commit a finished Merge into took into the project folder, which also became baseCommit then. */
+  landedCommit?: string;
   /** When a chat first worked in it, or the user chose to keep it without one; a worktree with neither is a leftover. */
   usedAt?: number;
   /** The project path the worktree's folder was named for (worktreeFolderFor), once a relocation moved the project elsewhere. */
@@ -60,6 +62,7 @@ export type WorktreeRecord = ChatWorktreeRecord | AdoptedWorktreeRecord;
 export interface ChatRecordPatch {
   baseCommit?: string;
   branch?: string;
+  landedCommit?: string;
   lastAppliedTree?: string | undefined;
   pendingBase?: PendingBase | undefined;
 }
@@ -185,19 +188,20 @@ export class WorktreeRegistry implements Disposable {
       if (r.id !== id) return r;
       if (r.kind !== 'chat') throw new Error(`Worktree ${id} is not a chat worktree`);
       const { lastAppliedTree, pendingBase, ...rest } = r;
-      const next: ChatWorktreeRecord = { ...rest, ...(patch.baseCommit !== undefined ? { baseCommit: patch.baseCommit } : {}), ...(patch.branch !== undefined ? { branch: patch.branch } : {}) };
+      const next: ChatWorktreeRecord = { ...rest, ...(patch.baseCommit !== undefined ? { baseCommit: patch.baseCommit } : {}), ...(patch.branch !== undefined ? { branch: patch.branch } : {}), ...(patch.landedCommit !== undefined ? { landedCommit: patch.landedCommit } : {}) };
       const tree = 'lastAppliedTree' in patch ? patch.lastAppliedTree : lastAppliedTree;
       const pending = 'pendingBase' in patch ? patch.pendingBase : pendingBase;
       return { ...next, ...(tree !== undefined ? { lastAppliedTree: tree } : {}), ...(pending !== undefined ? { pendingBase: pending } : {}) };
     }));
   }
 
-  /** Ends the pending base `commit` if it is still the record's: taken in, it becomes baseCommit and lastAppliedTree clears. */
+  /** Ends the pending base `commit` if it is still the record's: taken in, it becomes baseCommit (and landedCommit for a Merge into) and lastAppliedTree clears. */
   async settlePendingBase(id: WorktreeId, commit: string, taken: boolean): Promise<void> {
     await this.mutate((records) => records.map((r) => {
       if (r.id !== id || r.kind !== 'chat' || r.pendingBase?.commit !== commit) return r;
-      const { pendingBase: _settled, lastAppliedTree, ...rest } = r;
-      return taken ? { ...rest, baseCommit: commit } : { ...rest, ...(lastAppliedTree !== undefined ? { lastAppliedTree } : {}) };
+      const { pendingBase: settled, lastAppliedTree, ...rest } = r;
+      if (!taken) return { ...rest, ...(lastAppliedTree !== undefined ? { lastAppliedTree } : {}) };
+      return { ...rest, baseCommit: commit, ...(settled.side === 'project' ? { landedCommit: commit } : {}) };
     }));
   }
 

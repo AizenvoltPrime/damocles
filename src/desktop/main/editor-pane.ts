@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import type { Disposable } from '../../platform/disposable';
 import type { ActiveEditorContext, DiffSide } from '../../platform/editor-service';
@@ -36,8 +36,9 @@ import {
   type ShellJobLogTab,
   type ShellTimelineTab,
 } from '../preload/shell-channels';
-import type { ScmChangesTab, ScmMergeInputsResult } from '../preload/scm-channels';
-import type { ChatReviewTab } from '../preload/review-channels';
+import type { ScmChangesTab, ScmCommitFile, ScmMergeInputsResult } from '../preload/scm-channels';
+import type { ChatReviewScope, ChatReviewTab } from '../preload/review-channels';
+import type { ChangeGroup } from '../../core/scm/repository';
 import { parseRootKey } from '../preload/folder-root';
 import { authorityKeyOfProject, pathFor } from '../../shared/project-location';
 import { linuxToWslUnc } from './remote/wsl/wsl-paths';
@@ -63,6 +64,7 @@ import { DEFAULT_SEARCH_EDITOR_CONFIG, resultLocation } from './search/search-ed
 import { projectOfPath, type Project } from '../local-services/confine';
 import { languageIdForName } from './platform/editor-document';
 import type { BrowserTabsEditor } from './browser-tabs';
+import { chatTabKey, parseChatTabKey } from './chat-tab-keys';
 import type { AskMessage } from './message-dialog';
 import type { AuthorityMentionTarget } from './mention-authority';
 import { isServablePreviewPath } from '../../core/served-pages/serve-policy';
@@ -86,6 +88,10 @@ export function revealPathOf(location: { readonly path: string; readonly project
 
 // Recent files Quick Open lists first, most recent first.
 export const MAX_RECENT_FILES = 50;
+// The saved tab arrangement's bounds (PersistedEditor.order): room for every tab the layout and the chats keep, and for a
+// chat tab key of two bounded ids.
+export const MAX_TAB_ORDER_KEYS = 1000;
+export const MAX_TAB_ORDER_KEY_LENGTH = 1024;
 // The log tab re-reads its file at most this often while it grows.
 const LOG_RELOAD_MS = 1000;
 // The shell must answer editor:flush within this; a dead or hung page leaves main with its last mirrored text.
@@ -121,6 +127,8 @@ export interface ScmDiffOrigin {
 function scmFlags(scm: ScmDiffOrigin | undefined): { readonly scmRepoId?: string; readonly scmGit?: Omit<ShellDiffGit, 'repoId'> } {
   return scm ? { scmRepoId: scm.repoId, ...(scm.git ? { scmGit: scm.git } : {}) } : {};
 }
+
+type DiffFlags = { readonly conflictCompare?: true; readonly replacePreview?: true; readonly scmRepoId?: string; readonly scmGit?: Omit<ShellDiffGit, 'repoId'> };
 
 // Two files' patch as the damocles command's --diff hands it over; a binary or too large pair shows only why.
 export interface PatchDiff {
@@ -182,6 +190,16 @@ interface Tab {
   artifactGallery?: { readonly projectKey: string };
   // a CI job's log, which main/forge/job-log-tabs.ts feeds and keeps current
   jobLog?: ShellJobLogTab;
+  // what the layout keeps of a tab its owner reopens (TabOpen.saved)
+  saved?: OwnedTab;
+}
+
+function diffTab(title: (fileName: string) => string, original: Document, modified: Document, subject: DiffSubject, flags: DiffFlags): Tab {
+  return { id: randomUUID(), kind: 'diff', diff: { originalId: original.id, modifiedId: modified.id, title, subject, ...flags } };
+}
+
+function isAwaiting(item: Tab | AwaitingRestore): item is AwaitingRestore {
+  return 'after' in item;
 }
 
 // What the active tab is to source control (MenuState.editorGit).
@@ -233,26 +251,90 @@ export type PersistedTab =
   | { readonly kind: 'untitled'; readonly backupId: string }
   // a saved Search Editor reopens from its .code-search file; an untitled one from its backup, else from its header alone
   | { readonly kind: 'searchEditor'; readonly file: FileRef; readonly backupId?: string }
-  | { readonly kind: 'searchEditor'; readonly projectKey?: string; readonly config: SearchEditorConfig; readonly backupId?: string };
+  | { readonly kind: 'searchEditor'; readonly projectKey?: string; readonly config: SearchEditorConfig; readonly backupId?: string }
+  | OwnedTab;
+
+// A source control repository as a saved tab names it across a relaunch, which gives every repository a new id: its root key
+// and its root relative to that root's folder, '/'-separated ('' for the folder itself, '..' leading to a parent repository).
+export interface SavedRepo {
+  readonly projectKey: string;
+  readonly root: string;
+}
+
+// A ref of a saved Compare: its commit and the name the tab's title shows for it.
+export interface SavedRef {
+  readonly hash: string;
+  readonly label: string;
+}
+
+// A saved source control diff (ScmHost's open paths): a change of a group, a file at two commits, or Compare with Workspace.
+export type SavedScmDiff =
+  | { readonly op: 'change'; readonly path: string; readonly group: ChangeGroup }
+  | { readonly op: 'commits'; readonly left: ScmCommitFile; readonly right: ScmCommitFile }
+  | { readonly op: 'workspace'; readonly path: string };
+
+// A saved multi-file diff: a group's changes, a commit's, two refs' or a stash's.
+export type SavedScmChanges =
+  | { readonly op: 'group'; readonly group: ChangeGroup }
+  | { readonly op: 'commit'; readonly commit: string }
+  | { readonly op: 'refs'; readonly left: SavedRef; readonly right: SavedRef }
+  | { readonly op: 'stash'; readonly hash: string };
+
+/**
+ * A tab its owner reopens through the open path that made it (EditorPaneDeps.reopen). It names identities only, never a
+ * tab's content, a log's text or a token; a tab of content a chat or a conflict showed saves none.
+ */
+export type OwnedTab =
+  | { readonly kind: 'diff'; readonly repo: SavedRepo; readonly diff: SavedScmDiff }
+  | { readonly kind: 'changes'; readonly repo: SavedRepo; readonly changes: SavedScmChanges }
+  | { readonly kind: 'timeline'; readonly repo: SavedRepo; readonly repoPath: string }
+  | { readonly kind: 'merge'; readonly repo: SavedRepo; readonly repoPath: string }
+  // host: the id of the forge server whose pipeline listed the job (its host, with a port or path prefix when it has one)
+  | { readonly kind: 'jobLog'; readonly repo: SavedRepo; readonly host: string; readonly jobId: number }
+  // chat: a chat of this computer, by its panel id
+  | { readonly kind: 'review'; readonly chat: string; readonly scope: ChatReviewScope };
+
+const OWNED_KINDS: ReadonlySet<unknown> = new Set<OwnedTab['kind']>(['diff', 'changes', 'timeline', 'merge', 'jobLog', 'review']);
+
+export function isOwnedKind(kind: unknown): kind is OwnedTab['kind'] {
+  return OWNED_KINDS.has(kind);
+}
+
+export function isOwnedTab(persisted: PersistedTab): persisted is OwnedTab {
+  return OWNED_KINDS.has(persisted.kind);
+}
+
+/**
+ * How an owner's open path shows its tab. A user's open activates it, and focuses it when focus. A restore (restore: the id
+ * EditorPaneDeps.reopen was given) puts it in its saved place without activating it, showing the pane or moving focus.
+ * saved: what the layout keeps of it; a tab without it is not reopened.
+ */
+export interface TabOpen {
+  readonly focus: boolean;
+  readonly restore?: string;
+  readonly saved?: OwnedTab;
+}
 
 // A worktree delete's Don't Save answers: document id to the unsaved text the user answered for.
 export type RootCloseAnswers = ReadonlyMap<string, string>;
 
-// A saved tab or backup of a chat worktree whose core's registry is not read yet, kept until it is; after: the ids of the
-// tabs and entries saved before it, the last of them still there placing it.
+// A saved tab or backup waiting in its saved place: one of a chat worktree whose core's registry is not read yet, or a tab
+// its owner reopens (reopenSaved). after: the ids of the tabs and entries saved before it, the last of them still there
+// placing it.
 interface AwaitingRestore {
   readonly id: string;
-  rootKey: string;
+  rootKey: string | undefined;
   persisted?: PersistedTab;
   backup?: BackupRecord;
   after: string[];
   restoring?: true;
 }
 
-// A saved tab under the root key `toKey` where it named `fromKey`.
-function rekeyedTab(persisted: PersistedTab, fromKey: string, toKey: string): PersistedTab {
+/** A saved tab under the root key `toKey` where it named `fromKey`; the store's relocation and the pane's both use it. */
+export function rekeyedTab<T extends PersistedTab>(persisted: T, fromKey: string, toKey: string): T {
   if ('file' in persisted) return persisted.file.projectKey === fromKey ? { ...persisted, file: { ...persisted.file, projectKey: toKey } } : persisted;
-  return persisted.kind === 'searchEditor' && persisted.projectKey === fromKey ? { ...persisted, projectKey: toKey } : persisted;
+  if ('repo' in persisted) return persisted.repo.projectKey === fromKey ? { ...persisted, repo: { ...persisted.repo, projectKey: toKey } } : persisted;
+  return (persisted.kind === 'searchEditor' || persisted.kind === 'artifactGallery') && persisted.projectKey === fromKey ? { ...persisted, projectKey: toKey } : persisted;
 }
 
 // A backup whose target names the root key `toKey` where it named `fromKey`.
@@ -266,16 +348,19 @@ function savedRootKey(persisted: PersistedTab | undefined, backup: BackupRecord 
   if (backup) return backup.target.kind === 'project' || backup.target.kind === 'searchEditor' ? backup.target.projectKey : undefined;
   if (!persisted) return undefined;
   if ('file' in persisted) return persisted.file.projectKey;
+  if ('repo' in persisted) return persisted.repo.projectKey;
   return persisted.kind === 'searchEditor' ? persisted.projectKey : undefined;
 }
 
 /**
  * The saved layout without the tabs and recent files of the authorities `gone` names, which no host serves any more; a tab's
- * backup is not touched, so its text still comes back. The layout itself when it names none of them.
+ * backup is not touched, so its text still comes back, and the arrangement drops a dropped tab's key once the restore finished.
+ * The layout itself when it names none of them.
  */
 export function withoutHosts(saved: PersistedEditor, gone: (authority: string) => boolean): PersistedEditor {
   const authorityOf = (tab: PersistedTab): string | undefined => {
     if ('file' in tab) return authorityKeyOfProject(tab.file.projectKey);
+    if ('repo' in tab) return authorityKeyOfProject(tab.repo.projectKey);
     if ('authority' in tab) return tab.authority;
     return tab.kind === 'searchEditor' && tab.projectKey !== undefined ? authorityKeyOfProject(tab.projectKey) : undefined;
   };
@@ -286,7 +371,88 @@ export function withoutHosts(saved: PersistedEditor, gone: (authority: string) =
   const recent = saved.recent.filter((file) => !gone(authorityKeyOfProject(file.projectKey)));
   if (kept.length === saved.tabs.length && recent.length === saved.recent.length) return saved;
   const active = kept.findIndex(({ index }) => index === saved.active);
-  return { tabs: kept.map(({ tab }) => tab), active: active < 0 ? null : active, recent };
+  return { tabs: kept.map(({ tab }) => tab), active: active < 0 ? null : active, recent, ...(saved.order ? { order: saved.order } : {}) };
+}
+
+/**
+ * The tab keys in the user's order: the keys `order` names in its order, and each other key after the nearest key before it
+ * in `natural` (file tabs, then page tabs, then terminal tabs), else first.
+ */
+export function arrangedIds(order: readonly string[], natural: readonly string[]): string[] {
+  if (order.length === 0) return [...natural];
+  const present = new Set(natural);
+  const arranged = order.filter((id) => present.has(id));
+  const placed = new Set(arranged);
+  natural.forEach((id, index) => {
+    if (placed.has(id)) return;
+    let at = 0;
+    for (let before = index - 1; before >= 0; before--) {
+      const found = arranged.indexOf(natural[before]!);
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    arranged.splice(at, 0, id);
+    placed.add(id);
+  });
+  return arranged;
+}
+
+/**
+ * The arrangement `order` with the shown key at `from` of `shown` (arrangedIds of it) moved to `to`: every shown key it did
+ * not name first goes in where it shows, then the moved key goes after its new shown neighbour before it, else before the
+ * one after it. Every key not shown keeps its place.
+ */
+export function movedOrder(order: readonly string[], shown: readonly string[], from: number, to: number): string[] {
+  const full = [...order];
+  shown.forEach((key, index) => {
+    if (full.includes(key)) return;
+    const firstShown = full.findIndex((candidate) => shown.includes(candidate));
+    full.splice(index > 0 ? full.indexOf(shown[index - 1]!) + 1 : firstShown < 0 ? full.length : firstShown, 0, key);
+  });
+  const key = shown[from]!;
+  const moved = shown.filter((candidate) => candidate !== key);
+  moved.splice(to, 0, key);
+  full.splice(full.indexOf(key), 1);
+  full.splice(to > 0 ? full.indexOf(moved[to - 1]!) + 1 : full.indexOf(moved[1]!), 0, key);
+  return full;
+}
+
+// JSON with each object's keys sorted, so equal values read the same whatever order built them.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value !== 'object' || value === null) return JSON.stringify(value);
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}
+
+// The arrangement within MAX_TAB_ORDER_KEYS, the earliest keys of tabs not present dropped first.
+function withinBound(order: readonly string[], present: ReadonlySet<string>): string[] {
+  let excess = order.length - MAX_TAB_ORDER_KEYS;
+  return order.filter((key) => present.has(key) || excess-- <= 0);
+}
+
+// The pane's own order keys: a saved tab's, and a tab's that is never saved (a diff of a chat's text), by its id of this run.
+const FILE_KEY_PREFIX = 'file:';
+const SESSION_KEY_PREFIX = 'tab:';
+
+/**
+ * A saved tab's order key, which the pane and the store's relocation both compute: what it saves, less a backup id that comes
+ * and goes with its unsaved text (an untitled tab is its backup), hashed so the key stays short whatever it names.
+ */
+export function savedTabKey(persisted: PersistedTab): string {
+  return savedKeyOfIdentity(savedTabIdentity(persisted));
+}
+
+// What a saved tab's order key hashes.
+function savedTabIdentity(persisted: PersistedTab): string {
+  const { backupId: _backup, ...named } = persisted as PersistedTab & { readonly backupId?: string };
+  return canonicalJson(persisted.kind === 'untitled' ? persisted : named);
+}
+
+function savedKeyOfIdentity(identity: string): string {
+  return `${FILE_KEY_PREFIX}${createHash('sha256').update(identity).digest('base64url')}`;
 }
 
 // Where a tab or entry saved after `after` goes in `order`: behind the last of them still there, else first.
@@ -303,6 +469,8 @@ export interface PersistedEditor {
   // index into tabs
   readonly active: number | null;
   readonly recent: readonly FileRef[];
+  // the user's tab arrangement as order keys, every chat's page tabs and the terminals among the tabs; absent until a tab moved
+  readonly order?: readonly string[];
 }
 
 interface UserOpenOptions {
@@ -314,7 +482,7 @@ interface UserOpenOptions {
 }
 
 // The selected chat's browser pages, design previews and artifact pages, which the pane shows as tabs after its file tabs
-// (D14, PD-33).
+// unless the user moved them (D14, PD-33).
 export interface BrowserTabSource {
   tabs(): readonly ShellEditorTab[];
   close(tabId: string): void;
@@ -326,16 +494,25 @@ export interface BrowserTabSource {
   mention(tabId: string): Promise<void>;
   // keyboard focus into the tab's page view; false while that view is not shown
   focusPage(tabId: string): boolean;
+  // a listed tab's order key, the same after a relaunch; never shown to the shell
+  orderKey(tabId: string): string | undefined;
+  // whether the key's owner knows its tab closed for good; false while it cannot tell (a chat restoring, a host away)
+  orderKeyGone(key: string): boolean;
 }
 
-// The window's editor-hosted terminals, which the pane shows as tabs after its file and page tabs; TerminalService owns them,
-// their order and their persistence, and announces each change through EditorPane.terminalTabsChanged.
+// The window's editor-hosted terminals, which the pane shows as tabs after its file and page tabs unless the user moved them;
+// TerminalService owns them, their order and their persistence, and announces each change through EditorPane.terminalTabsChanged.
 export interface TerminalTabSource {
   tabs(): readonly ShellEditorTab[];
   // a user's activation: the terminal becomes the command target and takes keyboard focus
   activate(tabId: string): void;
   // Kill: one confirmOnKill question for all of them, then each terminal still present is killed
   close(tabIds: readonly string[]): Promise<void>;
+  // the terminal tabs in this order, which names each of them once
+  reorder(tabIds: readonly string[]): void;
+  // as BrowserTabSource's
+  orderKey(tabId: string): string | undefined;
+  orderKeyGone(key: string): boolean;
 }
 
 // The HTML previews' views, by their tab: the pane owns the tabs, their order and their persistence; HtmlPreviews the views.
@@ -414,6 +591,14 @@ export interface EditorPaneDeps {
   // a design's screen on its own authority, whose core serves design.previewScreen (ShellEditorTab.designScreen), and its
   // Open preview, which that core opens in the screen's design chat
   readonly designScreens: { readonly is: (location: Location) => boolean; readonly preview: (location: Location) => Promise<void> };
+  // a saved tab's owner opens it again through the open path that made it, passing restore as TabOpen.restore; 'wait' while
+  // it cannot tell yet whether the tab's source is there (a host away, a discovery or a chat still loading). A tab the open
+  // path did not show is gone.
+  readonly reopen: (saved: OwnedTab, restore: string) => 'wait' | Promise<void>;
+  // why a job log tab's Add to Chat is off for its repository; read at each publish, and chatTargetChanged republishes
+  readonly addToChatRefusal: (repoId: string) => string | undefined;
+  // why a job log tab's Copy log and Add to Chat are off: it holds no log yet; read at each publish, and jobLogHeldChanged republishes
+  readonly noJobLog: (tabId: string) => string | undefined;
 }
 
 function readSetting<T>(settings: SettingsStore, key: string, fallback: T): T {
@@ -533,6 +718,16 @@ function isHtmlPath(relativePath: string): boolean {
 export class EditorPane implements Disposable, BrowserTabsEditor {
   private readonly deps: EditorPaneDeps;
   private tabs: Tab[] = [];
+  // the user's tab arrangement by order key (arrangedIds), keys of tabs not shown now included; empty until the user moves one
+  private order: string[] = [];
+  // each tab's and awaiting entry's order key as syncOrder last saw it, so a key that changes keeps its place
+  private tabKeys = new Map<string, string>();
+  // each tab's and awaiting entry's saved order key with what it hashes (savedKeyOf)
+  private readonly savedKeys = new WeakMap<Tab | AwaitingRestore, { readonly identity: string; readonly key: string }>();
+  // restore() runs: a saved file tab's key may name a tab still to come
+  private restoring = false;
+  // the window is ready, so a saved tab's owner may open it (ownersReady)
+  private ownersCanReopen = false;
   private activeId: string | null = null;
   // the last file tab activated, which takes over when the active page tab goes or hides
   private lastFileTabId: string | null = null;
@@ -547,8 +742,6 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   private readonly contextListeners = new Set<(context: ActiveEditorContext | undefined) => void>();
   private readonly flushes = new Map<string, () => void>();
   private readonly logReloads = new Map<string, NodeJS.Timeout>();
-  // each showDiff tab still open, settling its closed once the tab is gone
-  private readonly diffClosed = new Map<string, () => void>();
   // whenClosed's waiters by tab id
   private readonly closeWaiters = new Map<string, Array<() => void>>();
   private readonly subscriptions: Disposable[];
@@ -596,11 +789,18 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     this.deps.htmlPreviews.tabsChanged(this.tabs.flatMap((tab) => (tab.htmlPreview ? [{ tabId: tab.id, file: tab.htmlPreview }] : [])), this.activeId);
   }
 
-  // Every publish goes through here, so HtmlPreviews knows each preview tab before its state is read.
   state(): ShellEditorState {
+    return this.stateOf(this.browserTabs(), this.terminalTabs());
+  }
+
+  // Every publish goes through here, so HtmlPreviews knows each preview tab before its state is read. keys: orderKeys of
+  // these tabs, when the caller has them.
+  private stateOf(pageTabs: readonly ShellEditorTab[], terminalTabs: readonly ShellEditorTab[], keys?: ReadonlyMap<string, string>): ShellEditorState {
     this.previewTabsChanged();
+    const tabs = [...this.tabs.map((tab) => shownTitle(this.fileFlaggedTab(tab))), ...pageTabs, ...terminalTabs];
+    const byId = new Map(tabs.map((tab) => [tab.id, tab]));
     return {
-      tabs: [...this.tabs.map((tab) => shownTitle(this.fileFlaggedTab(tab))), ...this.browserTabs(), ...this.terminalTabs()],
+      tabs: this.arranged(pageTabs.map((tab) => tab.id), terminalTabs.map((tab) => tab.id), keys).map((id) => byId.get(id)!),
       activeTabId: this.activeId,
       settings: editorSettings(this.deps.settings),
       documents: this.shellDocuments(),
@@ -620,9 +820,33 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     this.activateFallback();
   }
 
-  // Page tabs carry nothing the layout file keeps, so they are only republished.
+  // Page tabs are only republished; the layout file is written when one closed for good drops its order key (syncOrder).
   browserTabsChanged(): void {
     this.stateChanged(false);
+  }
+
+  /**
+   * A chat's conversation reopened in another view (its core was replaced): its artifact tabs' order keys name that view, in
+   * place. Its pages and design previews do not come back, so their keys stay to be dropped.
+   */
+  rekeyChat(fromPanelId: string, toPanelId: string): void {
+    const order = this.order.map((key) => {
+      const parsed = parseChatTabKey(key);
+      return parsed?.kind === 'artifact' && parsed.chatPanelId === fromPanelId ? chatTabKey('artifact', toPanelId, parsed.item) : key;
+    });
+    if (order.every((key, index) => key === this.order[index])) return;
+    this.order = order;
+    this.stateChanged();
+  }
+
+  /** The chat Add to Chat reaches, or what its host can take, changed: the job log tabs' refusal is published again. */
+  chatTargetChanged(): void {
+    if (this.tabs.some((tab) => tab.jobLog)) this.stateChanged(false);
+  }
+
+  /** A job log tab came to hold its log or stopped holding one (JobLogTabs.held), which its noLog follows. */
+  jobLogHeldChanged(tabId: string): void {
+    if (this.tabs.some((tab) => tab.id === tabId && tab.jobLog)) this.stateChanged(false);
   }
 
   /** An HTML preview's state changed (HtmlPreviewSource.state); nothing the layout file keeps. */
@@ -658,6 +882,44 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   terminalTabsChanged(): void {
     if (this.activeId === null || !this.visibleIds().includes(this.activeId)) this.activateFallback();
     this.stateChanged(false);
+  }
+
+  /**
+   * Moves a shown tab to `toIndex` of the shown tabs, keeping the place of every tab not shown now (another chat's); false,
+   * moving nothing, for an unknown tab or an index out of range.
+   */
+  moveTab(tabId: string, toIndex: number): boolean {
+    const pageIds = this.browserTabs().map((tab) => tab.id);
+    const terminalIds = this.terminalTabs().map((tab) => tab.id);
+    const keys = this.orderKeys(pageIds, terminalIds);
+    this.syncOrder(keys);
+    const ids = this.arranged(pageIds, terminalIds, keys);
+    const from = ids.indexOf(tabId);
+    if (from < 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= ids.length) {
+      this.deps.log(`[editor] refusing to move ${from < 0 ? 'an unknown tab' : `a tab to ${toIndex} of ${ids.length}`}`);
+      return false;
+    }
+    if (from === toIndex) return true;
+    this.tabKeys = keys;
+    this.order = withinBound(movedOrder(this.order, ids.map((id) => keys.get(id)!), from, toIndex), new Set(keys.values()));
+    ids.splice(from, 1);
+    ids.splice(toIndex, 0, tabId);
+    // the file tabs are saved, and a new one opens after the active one, in the shown order
+    const position = new Map(ids.map((id, index) => [id, index]));
+    this.tabs = [...this.tabs].sort((a, b) => position.get(a.id)! - position.get(b.id)!);
+    const terminals = new Set(terminalIds);
+    if (terminals.has(tabId)) this.deps.terminals()?.reorder(ids.filter((id) => terminals.has(id)));
+    this.stateChanged();
+    return true;
+  }
+
+  /** Move Tab Left and Right: the active tab one place back (-1) or on (1); nothing at either end or for a tab not shown. */
+  moveActiveTab(delta: 1 | -1): void {
+    if (this.activeId === null) return;
+    const ids = this.visibleIds();
+    const from = ids.indexOf(this.activeId);
+    const to = from + delta;
+    if (from >= 0 && to >= 0 && to < ids.length) this.moveTab(this.activeId, to);
   }
 
   /** The terminal's tab activates and the pane shows; focus: its terminal takes keyboard focus, as a user's activation does. */
@@ -774,16 +1036,16 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * A multi-file diff: the tab already showing that repository's source (a group, a stash's commit, a commit pair), updated,
    * else a new one; a user action focuses it.
    */
-  showChanges(state: ChangesTabState, opts: { readonly focus: boolean }): string {
+  showChanges(state: ChangesTabState, opts: TabOpen): string | undefined {
     const key = (source: ScmChangesTab['source']): string => (source.kind === 'stash' ? `stash:${source.hash}` : source.kind === 'refs' ? `refs:${source.left}:${source.right}` : source.kind);
     const same = (tab: Tab): boolean => tab.changes?.changes.repoId === state.changes.repoId && key(tab.changes.changes.source) === key(state.changes.source);
     const existing = this.tabs.find(same);
     if (existing) existing.changes = state;
-    const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'changes', changes: state });
-    this.afterOpen(tab, opts);
+    const shown = this.showOwned(existing, () => ({ id: randomUUID(), kind: 'changes', changes: state }), opts);
+    if (shown?.saving) shown.tab.changes = state;
     // afterOpen pushes nothing for the tab already active
     this.stateChanged();
-    return tab.id;
+    return shown?.tab.id;
   }
 
   /**
@@ -842,13 +1104,14 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   }
 
   /** A chat's review tab: the one of that review updated, else a new one; a user action focuses it. */
-  showReview(review: ChatReviewTab, opts: { readonly focus: boolean }): string {
+  showReview(review: ChatReviewTab, opts: TabOpen): string | undefined {
     const existing = this.tabs.find((tab) => tab.review?.reviewId === review.reviewId);
     if (existing) existing.review = review;
-    const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'review', review });
-    this.afterOpen(tab, opts);
+    const shown = this.showOwned(existing, () => ({ id: randomUUID(), kind: 'review', review }), opts);
+    if (shown?.saving) shown.tab.review = review;
+    if (shown) this.reviewScopeChanged(shown.tab);
     this.stateChanged();
-    return tab.id;
+    return shown?.tab.id;
   }
 
   /** The open review tabs' states. */
@@ -860,7 +1123,13 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     const tab = this.tabs.find((candidate) => candidate.review?.reviewId === review.reviewId);
     if (!tab || JSON.stringify(tab.review) === JSON.stringify(review)) return;
     tab.review = review;
+    this.reviewScopeChanged(tab);
     this.stateChanged();
+  }
+
+  // A review tab saves the scope it shows.
+  private reviewScopeChanged(tab: Tab): void {
+    if (tab.saved?.kind === 'review' && tab.review && tab.saved.scope !== tab.review.scope) tab.saved = { ...tab.saved, scope: tab.review.scope };
   }
 
   async closeReview(reviewId: string): Promise<void> {
@@ -868,19 +1137,30 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   }
 
   /** A file's Timeline tab, reused for the same file; focused for a user action. */
-  showTimeline(timeline: ShellTimelineTab, title: string, opts: { readonly focus: boolean }): string {
+  showTimeline(timeline: ShellTimelineTab, title: string, opts: TabOpen): string | undefined {
     const existing = this.tabs.find((tab) => tab.timeline?.repoId === timeline.repoId && tab.timeline.path === timeline.path);
-    const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'timeline', timeline: { ...timeline, title } });
-    this.afterOpen(tab, opts);
-    return tab.id;
+    const shown = this.showOwned(existing, () => ({ id: randomUUID(), kind: 'timeline', timeline: { ...timeline, title } }), opts);
+    if (shown?.saving) {
+      shown.tab.timeline = { ...timeline, title };
+      this.stateChanged();
+    }
+    return shown?.tab.id;
   }
 
   /** A CI job's log tab, one per (repoId, jobId); focused for a user action. */
-  showJobLog(jobLog: ShellJobLogTab, opts: { readonly focus: boolean }): string {
+  showJobLog(jobLog: ShellJobLogTab, opts: TabOpen): string | undefined {
     const existing = this.tabs.find((tab) => tab.jobLog?.repoId === jobLog.repoId && tab.jobLog.jobId === jobLog.jobId);
-    const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'jobLog', jobLog });
-    this.afterOpen(tab, opts);
-    return tab.id;
+    const shown = this.showOwned(existing, () => ({ id: randomUUID(), kind: 'jobLog', jobLog }), opts);
+    if (shown?.saving) {
+      shown.tab.jobLog = jobLog;
+      this.stateChanged();
+    }
+    return shown?.tab.id;
+  }
+
+  /** Closes a job log tab with no question: it holds no edits. */
+  async closeJobLog(tabId: string): Promise<void> {
+    await this.closeTabs(this.tabs.filter((tab) => tab.id === tabId && tab.jobLog).map((tab) => tab.id), { ask: false });
   }
 
   /** The open job log tab of tabId, for its owner. */
@@ -893,15 +1173,24 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     const tab = this.tabs.find((candidate) => candidate.id === tabId);
     if (!tab?.jobLog || JSON.stringify(tab.jobLog) === JSON.stringify(jobLog)) return;
     tab.jobLog = jobLog;
-    this.stateChanged(false);
+    // a retry or a rerun moved the tab to another job, which a relaunch reopens instead
+    const moved = tab.saved?.kind === 'jobLog' && tab.saved.jobId !== jobLog.jobId;
+    if (tab.saved?.kind === 'jobLog' && moved) tab.saved = { ...tab.saved, jobId: jobLog.jobId };
+    this.stateChanged(moved);
   }
 
   /** A conflicted file's merge editor tab over its own document (the Result), reused for the same file. */
-  showMerge(merge: { readonly repoId: string; readonly path: string }, document: Document, title: string, opts: { readonly focus: boolean }): string {
+  showMerge(merge: { readonly repoId: string; readonly path: string }, document: Document, title: string, opts: TabOpen): string | undefined {
     const existing = this.tabs.find((tab) => tab.kind === 'merge' && tab.documentId === document.id);
-    const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'merge', documentId: document.id, merge: { ...merge, title } });
-    this.afterOpen(tab, opts);
-    return tab.id;
+    const shown = this.showOwned(existing, () => ({ id: randomUUID(), kind: 'merge', documentId: document.id, merge: { ...merge, title } }), opts);
+    const previous = shown?.saving && shown.tab.documentId !== undefined ? this.deps.documents.get(shown.tab.documentId) : undefined;
+    if (shown?.saving) {
+      shown.tab.documentId = document.id;
+      shown.tab.merge = { ...merge, title };
+      this.stateChanged();
+    }
+    this.releaseUnshown(previous ? [document, previous] : [document]);
+    return shown?.tab.id;
   }
 
   /**
@@ -1100,16 +1389,20 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     filePath: string,
     left: DiffSide | NotShownSide,
     right: DiffSide | NotShownSide,
-    opts: { readonly focus: boolean; readonly scm?: ScmDiffOrigin },
+    opts: TabOpen & { readonly scm?: ScmDiffOrigin },
   ): Promise<{ close(): void; readonly closed: Promise<void> }> {
     const [original, modified] = await Promise.all([this.sideDocument(left), this.sideDocument(right)]);
     const fileSide = 'path' in right ? modified : 'path' in left ? original : undefined;
     const subject: DiffSubject = fileSide ? { documentId: fileSide.id } : { place: await this.placeOfPath(filePath) };
-    const tab = this.openDiffTab(title, original, modified, subject, scmFlags(opts.scm));
-    this.afterOpen(tab, { focus: opts.focus });
-    const closed = new Promise<void>((resolve) => this.diffClosed.set(tab.id, resolve));
     // Edits the user made to the file in this tab are asked about, as VS Code's tabGroups.close asks before closing a dirty editor.
-    return { close: () => this.closeTabs([tab.id], { ask: true }), closed };
+    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), opts)?.tab, [original, modified]);
+  }
+
+  // A diff's close and closed for its caller; sides the tab does not show (a reused tab, or none taken) go again.
+  private diffView(tab: Tab | undefined, sides: readonly Document[]): { close(): void; readonly closed: Promise<void> } {
+    this.releaseUnshown(sides);
+    if (!tab) return { close: () => undefined, closed: Promise.resolve() };
+    return { close: () => this.closeTabs([tab.id], { ask: true }), closed: this.whenClosed(tab.id) };
   }
 
   /** A project file's disk text by FileRef, through its project's workspace; '' for a file not on disk yet. */
@@ -1129,7 +1422,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     file: RemoteDiffTarget,
     left: RemoteDiffSide,
     right: RemoteDiffSide,
-    opts: { readonly focus: boolean; readonly scm?: ScmDiffOrigin },
+    opts: TabOpen & { readonly scm?: ScmDiffOrigin },
   ): Promise<{ close(): void; readonly closed: Promise<void> }> {
     const side = async (diffSide: RemoteDiffSide): Promise<Document> => {
       if ('notDisplayed' in diffSide) return this.deps.documents.openPlaceholder(diffSide.name, diffSide.notDisplayed, diffSide.bytes);
@@ -1143,10 +1436,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     const [original, modified] = await Promise.all([side(left), side(right)]);
     const fileSide = 'file' in right ? modified : 'file' in left ? original : undefined;
     const subject: DiffSubject = fileSide ? { documentId: fileSide.id } : { place: 'projectKey' in file ? this.placeOfFile(file) : { path: file.path, host: file.authority } };
-    const tab = this.openDiffTab(title, original, modified, subject, scmFlags(opts.scm));
-    this.afterOpen(tab, { focus: opts.focus });
-    const closed = new Promise<void>((resolve) => this.diffClosed.set(tab.id, resolve));
-    return { close: () => this.closeTabs([tab.id], { ask: true }), closed };
+    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), opts)?.tab, [original, modified]);
   }
 
   /**
@@ -1520,6 +1810,8 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * in place, keeping their order, buffer and undo, and focus stays where it is (editorService.ts handleMovedFile).
    */
   async fileRenamed(projectKey: string, from: string, renameOnDisk: () => Promise<FilesMutationResult>): Promise<FilesMutationResult> {
+    // the keys as they are before the rename, so each place moves to its tab's new key
+    this.syncOrder();
     const result = await this.deps.documents.rename(projectKey, from, renameOnDisk);
     if (result.ok && result.relativePath !== from) this.filesMoved(projectKey, from, result.relativePath);
     return result;
@@ -1530,6 +1822,8 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * and recent files name the new key in place, so the saved layout does too. A second call changes nothing.
    */
   relocateRoot(fromKey: string, toKey: string): void {
+    // the keys as they are before the change, so each place moves to its tab's new key
+    this.syncOrder();
     let changed = false;
     for (const tab of this.tabs) {
       if (tab.htmlPreview?.projectKey === fromKey) {
@@ -1538,6 +1832,11 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       }
       if (tab.artifactGallery?.projectKey === fromKey) {
         tab.artifactGallery = { projectKey: toKey };
+        changed = true;
+      }
+      const saved = tab.saved ? rekeyedTab(tab.saved, fromKey, toKey) : undefined;
+      if (saved && saved !== tab.saved) {
+        tab.saved = saved;
         changed = true;
       }
       const place = tab.diff && 'place' in tab.diff.subject ? tab.diff.subject.place : undefined;
@@ -1632,7 +1931,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   /** Whether a file tab belongs to a project match accepts, without building the shell's whole state. */
   hasProjectTab(match: (projectKey: string) => boolean): boolean {
-    if (this.awaiting.some((entry) => match(entry.rootKey))) return true;
+    if (this.awaiting.some((entry) => entry.rootKey !== undefined && match(entry.rootKey))) return true;
     return this.tabs.some((tab) => {
       const projectKey = this.projectKeyOf(tab);
       return projectKey !== undefined && match(projectKey);
@@ -1740,61 +2039,178 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * Reopens the persisted tabs and every hot-exit backup. A tab without a backup whose file is gone or no longer confined is
    * dropped and logged, except one whose host's server cannot follow the link on its path, which waits for one that can
    * (OfflineDocument.updateServer); a backup's text always comes back (restoreBackup). One of a chat worktree whose core has not published
-   * its registry yet waits for it in its saved place (registriesChanged), since only that registry tells whether it is a root.
+   * its registry yet waits for it in its saved place (registriesChanged), since only that registry tells whether it is a root,
+   * and so does each tab its owner reopens (reopenSaved). A tab or backup whose restore throws is dropped and logged alone.
    */
   async restore(saved: PersistedEditor, backups: readonly BackupRecord[]): Promise<void> {
     this.toldUpdateServer = new Set();
+    // before the first publish, so each tab shows in its arranged place as it comes back
+    this.order = [...(saved.order ?? [])];
+    this.tabKeys = new Map();
     const byId = new Map(backups.map((record) => [record.backupId, record]));
     const restored: Array<Tab | AwaitingRestore | undefined> = [];
     const before = (): string[] => restored.flatMap((item) => (item ? [item.id] : []));
-    for (const persisted of saved.tabs) {
-      const backupId = 'backupId' in persisted ? persisted.backupId : undefined;
-      const backup = backupId === undefined ? undefined : byId.get(backupId);
-      if (backupId !== undefined) byId.delete(backupId);
-      const waiting = this.awaitRegistry(persisted, backup, before());
-      if (waiting) restored.push(waiting);
-      else if (backup) restored.push(await this.restoreBackup(backup, persisted.kind));
-      else restored.push(await this.restoreSavedTab(persisted));
-    }
-    for (const backup of byId.values()) {
-      const item = this.awaitRegistry(undefined, backup, before()) ?? (await this.restoreBackup(backup));
-      if (item) restored.push(item);
+    this.restoring = true;
+    try {
+      for (const persisted of saved.tabs) {
+        const backupId = 'backupId' in persisted ? persisted.backupId : undefined;
+        const backup = backupId === undefined ? undefined : byId.get(backupId);
+        if (backupId !== undefined) byId.delete(backupId);
+        if (isOwnedTab(persisted)) {
+          restored.push(this.awaitOwner(persisted, before()));
+          continue;
+        }
+        const waiting = this.awaitRegistry(persisted, backup, before());
+        if (waiting) {
+          restored.push(waiting);
+          continue;
+        }
+        const tab = backup ? await this.restoreBackupAlone(backup, persisted.kind) : await this.restoreSavedTab(persisted);
+        // under the key it was saved by, so syncOrder moves the place to the key of what it saves now
+        if (tab && !this.tabKeys.has(tab.id)) this.tabKeys.set(tab.id, savedTabKey(persisted));
+        restored.push(tab);
+      }
+      for (const backup of byId.values()) {
+        const item = this.awaitRegistry(undefined, backup, before()) ?? (await this.restoreBackupAlone(backup));
+        if (item) restored.push(item);
+      }
+    } finally {
+      this.restoring = false;
     }
     const active = saved.active === null ? undefined : restored[saved.active];
     this.recent = [...saved.recent];
-    if (active && !('rootKey' in active)) this.setActive(active.id);
+    if (active && !isAwaiting(active)) this.setActive(active.id);
     else this.activateFallback();
-    if (active && 'rootKey' in active) this.awaitingActive = { entryId: active.id, standIn: this.activeId };
+    if (active && isAwaiting(active)) this.awaitingActive = { entryId: active.id, standIn: this.activeId };
     this.stateChanged();
-    // a registry read while the restore ran
+    // a registry read while the restore ran; it ends by handing the owners' tabs to them (reopenSaved)
     await this.registriesChanged();
   }
 
   /**
    * A registry was read or the projects changed: each saved tab and backup waiting on a registry that is read now comes back
    * in its saved place by restore's own rules, so one of a worktree that is no longer a root goes as restore drops it, and the
-   * saved active tab takes over unless another tab was activated meanwhile.
+   * saved active tab takes over unless another tab was activated meanwhile. A tab its owner reopens goes on to its owner.
    */
   async registriesChanged(): Promise<void> {
-    const ready = this.awaiting.filter((entry) => !entry.restoring && !this.deps.awaitsRegistry(entry.rootKey));
+    const ready = this.awaiting.filter((entry) => !entry.restoring && !this.ownerReopens(entry) && (entry.rootKey === undefined || !this.deps.awaitsRegistry(entry.rootKey)));
     for (const entry of ready) {
       // a call while this one waits leaves it alone
       entry.restoring = true;
       const open = new Set(this.tabs);
-      const tab = await (entry.backup ? this.restoreBackup(entry.backup, entry.persisted?.kind) : this.restoreSavedTab(entry.persisted!));
-      // its tab was added in this same turn, so no layout write names it twice or not at all
-      this.awaiting = this.awaiting.filter((other) => other !== entry);
+      const tab = await (entry.backup ? this.restoreBackupAlone(entry.backup, entry.persisted?.kind) : this.restoreSavedTab(entry.persisted!));
       if (this.disposed) return;
-      if (tab && !open.has(tab)) {
-        this.tabs = this.tabs.filter((candidate) => candidate !== tab);
-        this.tabs.splice(slotAfter(entry.after, this.tabs), 0, tab);
-      }
-      for (const other of this.awaiting) other.after = other.after.map((id) => (id === entry.id && tab ? tab.id : id));
-      if (this.awaitingActive?.entryId === entry.id) {
-        if (tab && this.activeId === this.awaitingActive.standIn) this.setActive(tab.id);
-        this.awaitingActive = undefined;
-      }
+      // its tab was added in this same turn, so no layout write names it twice or not at all
+      this.settle(entry, tab, tab !== undefined && !open.has(tab));
       this.stateChanged();
+    }
+    await this.reopenSaved();
+  }
+
+  /** The window is ready: each saved tab its owner reopens goes to its owner from now on (reopenSaved). */
+  async ownersReady(): Promise<void> {
+    this.ownersCanReopen = true;
+    await this.reopenSaved();
+  }
+
+  /**
+   * Each saved tab its owner reopens and can tell about now (diffs, changes, timelines, merges, job logs, reviews) goes
+   * through the open path that made it into its saved place, as VS Code resolves a serialized editor input; one that open
+   * path did not show, or that threw, is dropped and logged, and its order key goes with it. Nothing reaches an owner before
+   * ownersReady.
+   */
+  async reopenSaved(): Promise<void> {
+    if (!this.ownersCanReopen || this.disposed) return;
+    const ready = this.awaiting.filter((entry) => !entry.restoring && this.ownerReopens(entry) && (entry.rootKey === undefined || !this.deps.awaitsRegistry(entry.rootKey)));
+    await Promise.all(ready.map((entry) => this.reopenEntry(entry)));
+  }
+
+  private async reopenEntry(entry: AwaitingRestore): Promise<void> {
+    const saved = entry.persisted as OwnedTab;
+    let reopening: 'wait' | Promise<void>;
+    try {
+      reopening = this.deps.reopen(saved, entry.id);
+    } catch (err) {
+      reopening = Promise.reject(err);
+    }
+    if (reopening === 'wait') return;
+    // a call while this one waits leaves it alone
+    entry.restoring = true;
+    const reason = await reopening.then(() => 'its source is gone', (err: unknown) => (err instanceof Error ? err.message : String(err)));
+    if (this.disposed || !this.awaiting.includes(entry)) return;
+    this.deps.log(`[editor] dropping a saved ${saved.kind} tab: ${reason}`);
+    this.settle(entry, undefined, false);
+    this.stateChanged();
+  }
+
+  private ownerReopens(entry: AwaitingRestore): boolean {
+    return entry.persisted !== undefined && isOwnedTab(entry.persisted);
+  }
+
+  // A saved tab its owner reopens, waiting in its saved place until its owner can tell.
+  private awaitOwner(persisted: OwnedTab, after: string[]): AwaitingRestore {
+    const entry: AwaitingRestore = { id: randomUUID(), rootKey: savedRootKey(persisted, undefined), persisted, after };
+    this.awaiting.push(entry);
+    return entry;
+  }
+
+  /**
+   * An owner's tab shown as opts asks. The tab already showing it (existing, else the one that saves the same request) is
+   * reused, as VS Code matches an editor input to the editor showing it. A user's open activates it, after the active tab
+   * when it is new. A restore's takes its awaiting entry's place, order key and, while the tab the restore activated still
+   * is, the active tab; a tab already open (the user opened it again meanwhile) stays where it is and the entry goes. The
+   * entry alone lets a restore show anything: once it went (settled, dropped, the pane replaced), the answer takes no tab.
+   * saving: the tab is one the owner's own match did not find, whose content the owner replaces with what it opened now.
+   */
+  private showOwned(existing: Tab | undefined, create: () => Tab, opts: TabOpen): { readonly tab: Tab; readonly saving: boolean } | undefined {
+    const saving = existing === undefined ? this.savingTab(opts.saved) : undefined;
+    const shown = existing ?? saving;
+    if (opts.restore === undefined) {
+      const tab = shown ?? this.addTab({ ...create(), ...(opts.saved ? { saved: opts.saved } : {}) });
+      if (shown && opts.saved) shown.saved = opts.saved;
+      this.afterOpen(tab, opts);
+      return { tab, saving: saving !== undefined };
+    }
+    const entry = this.awaiting.find((candidate) => candidate.id === opts.restore);
+    if (!entry) return undefined;
+    const tab = shown ?? this.addTab({ ...create(), ...(opts.saved ? { saved: opts.saved } : {}) }, false);
+    this.settle(entry, tab, shown === undefined);
+    this.stateChanged();
+    return { tab, saving: saving !== undefined };
+  }
+
+  // The open tab that saves the same request as saved.
+  private savingTab(saved: OwnedTab | undefined): Tab | undefined {
+    if (!saved) return undefined;
+    const key = savedTabKey(saved);
+    return this.tabs.find((tab) => tab.saved !== undefined && savedTabKey(tab.saved) === key);
+  }
+
+  // Documents an owner opened for a tab the pane did not take, or for one it reused, go again unless a tab shows them.
+  private releaseUnshown(documents: readonly Document[]): void {
+    for (const document of documents) {
+      const shown = this.tabs.some((tab) => tab.documentId === document.id || tab.diff?.originalId === document.id || tab.diff?.modifiedId === document.id);
+      if (!shown) this.deps.documents.release(document.id, false);
+    }
+  }
+
+  /**
+   * An awaiting entry's restore settled with tab, or with none. A new tab takes the entry's saved place and its order key, so
+   * syncOrder keeps that place under the key the tab names; the saved active tab takes over while the tab the restore
+   * activated still is active.
+   */
+  private settle(entry: AwaitingRestore, tab: Tab | undefined, place: boolean): void {
+    this.awaiting = this.awaiting.filter((other) => other !== entry);
+    if (tab && place) {
+      this.tabs = this.tabs.filter((candidate) => candidate !== tab);
+      this.tabs.splice(slotAfter(entry.after, this.tabs), 0, tab);
+      const key = this.tabKeys.get(entry.id);
+      if (key !== undefined && !this.tabKeys.has(tab.id)) this.tabKeys.set(tab.id, key);
+    }
+    for (const other of this.awaiting) other.after = other.after.map((id) => (id === entry.id && tab ? tab.id : id));
+    if (this.awaitingActive?.entryId === entry.id) {
+      if (tab && this.activeId === this.awaitingActive.standIn) this.setActive(tab.id);
+      this.awaitingActive = undefined;
     }
   }
 
@@ -1814,6 +2230,14 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     });
   }
 
+  // A backup whose restore throws (its untitled editor could not open either) is dropped and logged, and the rest come back.
+  private restoreBackupAlone(backup: BackupRecord, preferred?: PersistedTab['kind']): Promise<Tab | undefined> {
+    return this.restoreBackup(backup, preferred).catch((err: unknown) => {
+      this.deps.log(`[editor] dropping backup ${backup.backupId}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    });
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const subscription of this.subscriptions) subscription.dispose();
@@ -1823,7 +2247,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   // A saved tab that names no backup: the file as it is on disk, up to the hard maximum when the tab showed it as text.
   private async restoreTab(persisted: PersistedTab): Promise<Tab | undefined> {
-    if (persisted.kind === 'untitled') return undefined;
+    if (persisted.kind === 'untitled' || isOwnedTab(persisted)) return undefined;
     if (persisted.kind === 'htmlPreview') {
       if (this.liveProjectKey(persisted.file.projectKey) === undefined) throw new Error('its project is no longer open');
       return this.tabs.find((tab) => this.previews(tab, persisted.file)) ?? this.addTab({ id: randomUUID(), kind: 'htmlPreview', htmlPreview: persisted.file }, false);
@@ -1865,7 +2289,9 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       if (!document) throw new Error(`${persisted.path} on ${authority} no longer resolves to itself`);
     }
     if (!document) return undefined;
-    return this.addTab({ id: randomUUID(), kind: persisted.kind === 'settings' ? 'settings' : this.kindFor(document, persisted.kind), documentId: document.id }, false);
+    const kind = persisted.kind === 'settings' ? 'settings' : this.kindFor(document, persisted.kind);
+    // the user may have opened it while the restore read it
+    return this.tabs.find((tab) => tab.documentId === document.id && tab.kind === kind) ?? this.addTab({ id: randomUUID(), kind, documentId: document.id }, false);
   }
 
   private placeholderTab(placeholder: Document, preferred: PersistedTab['kind']): Tab {
@@ -1980,9 +2406,9 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     original: Document,
     modified: Document,
     subject: DiffSubject,
-    flags: { readonly conflictCompare?: true; readonly replacePreview?: true; readonly scmRepoId?: string; readonly scmGit?: Omit<ShellDiffGit, 'repoId'> } = {},
+    flags: DiffFlags = {},
   ): Tab {
-    return this.addTab({ id: randomUUID(), kind: 'diff', diff: { originalId: original.id, modifiedId: modified.id, title, subject, ...flags } });
+    return this.addTab(diffTab(title, original, modified, subject, flags));
   }
 
   // A file outside every project has a path only.
@@ -2148,9 +2574,81 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     return this.terminalTabs().some((tab) => tab.id === tabId);
   }
 
-  // File tabs, then the selected chat's page tabs, then the terminal tabs, as the shell shows them.
+  // The tabs as the shell shows them: file tabs, then the selected chat's page tabs, then the terminal tabs, in the user's order.
   private visibleIds(): string[] {
-    return [...this.tabs.map((tab) => tab.id), ...this.browserTabs().map((tab) => tab.id), ...this.terminalTabs().map((tab) => tab.id)];
+    return this.arranged(this.browserTabs().map((tab) => tab.id), this.terminalTabs().map((tab) => tab.id));
+  }
+
+  // The shown tab ids in the user's arrangement, which names them by order key (orderKeys of the same tabs).
+  private arranged(pageIds: readonly string[], terminalIds: readonly string[], keys?: ReadonlyMap<string, string>): string[] {
+    const natural = [...this.tabs.map((tab) => tab.id), ...pageIds, ...terminalIds];
+    if (this.order.length === 0) return natural;
+    const keyOf = keys ?? this.orderKeys(pageIds, terminalIds);
+    const idOf = new Map(natural.map((id) => [keyOf.get(id)!, id]));
+    return arrangedIds(this.order, natural.map((id) => keyOf.get(id)!)).map((key) => idOf.get(key)!);
+  }
+
+  // Each tab's order key, then each awaiting saved tab's; a tab with none, or whose key a tab before it holds, is keyed by
+  // its id of this run.
+  private orderKeys(pageIds: readonly string[], terminalIds: readonly string[]): Map<string, string> {
+    const keys = new Map<string, string>();
+    const used = new Set<string>();
+    const add = (id: string, key: string | undefined): void => {
+      const unique = key !== undefined && !used.has(key) ? key : `${SESSION_KEY_PREFIX}${id}`;
+      used.add(unique);
+      keys.set(id, unique);
+    };
+    for (const tab of this.tabs) {
+      const persisted = this.persistedTab(tab);
+      add(tab.id, persisted && this.savedKeyOf(tab, persisted));
+    }
+    for (const id of pageIds) add(id, this.deps.browser()?.orderKey(id));
+    for (const id of terminalIds) add(id, this.deps.terminals()?.orderKey(id));
+    for (const entry of this.awaiting) add(entry.id, entry.persisted && this.savedKeyOf(entry, entry.persisted));
+    return keys;
+  }
+
+  // savedTabKey, hashed again only when what the tab or entry saves changed.
+  private savedKeyOf(owner: Tab | AwaitingRestore, persisted: PersistedTab): string {
+    const identity = savedTabIdentity(persisted);
+    const cached = this.savedKeys.get(owner);
+    if (cached?.identity === identity) return cached.key;
+    const key = savedKeyOfIdentity(identity);
+    this.savedKeys.set(owner, { identity, key });
+    return key;
+  }
+
+  /**
+   * Keeps the arrangement current: a tab whose key changed (a rename, a moved root) keeps its place under the new key, and
+   * a key whose tab closed for good goes, while one only hidden (another chat's, a host away) stays. True when it changed.
+   * keys: orderKeys of the tabs shown now.
+   */
+  private syncOrder(keys?: Map<string, string>): boolean {
+    if (this.order.length === 0) return false;
+    keys ??= this.orderKeys(this.browserTabs().map((tab) => tab.id), this.terminalTabs().map((tab) => tab.id));
+    const order = [...this.order];
+    const present = new Set(keys.values());
+    let changed = false;
+    for (const [id, key] of keys) {
+      const before = this.tabKeys.get(id);
+      // a key another tab holds now (one the user opened again while its saved tab waited) keeps its place for that tab
+      const at = before === undefined || before === key || present.has(before) ? -1 : order.indexOf(before);
+      if (at < 0) continue;
+      if (order.includes(key)) order.splice(at, 1);
+      else order[at] = key;
+      changed = true;
+    }
+    this.tabKeys = keys;
+    const kept = order.filter((key) => present.has(key) || !this.orderKeyGone(key));
+    if (!changed && kept.length === order.length) return false;
+    this.order = kept;
+    return true;
+  }
+
+  // A key of none of the tabs: the pane's own once its restore finished, else as the terminal or page tab owner tells.
+  private orderKeyGone(key: string): boolean {
+    if (key.startsWith(FILE_KEY_PREFIX) || key.startsWith(SESSION_KEY_PREFIX)) return !this.restoring;
+    return this.deps.terminals()?.orderKeyGone(key) === true || this.deps.browser()?.orderKeyGone(key) === true;
   }
 
   private async closeAround(action: 'closeOthers' | 'closeRight' | 'closeAll', tabId: string): Promise<void> {
@@ -2239,11 +2737,6 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   // Every removal of a tab from this.tabs calls this, so a showDiff caller learns its tab is gone however it went.
   private tabsRemoved(): void {
-    for (const [tabId, closed] of this.diffClosed) {
-      if (this.tabs.some((tab) => tab.id === tabId)) continue;
-      this.diffClosed.delete(tabId);
-      closed();
-    }
     for (const [tabId, waiters] of this.closeWaiters) {
       if (this.tabs.some((tab) => tab.id === tabId)) continue;
       this.closeWaiters.delete(tabId);
@@ -2373,7 +2866,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     if (tab.jobLog) {
       const { jobName, pipelineNumber, workflow } = tab.jobLog;
       const displayPath = pipelineNumber !== undefined ? `${jobName} #${pipelineNumber}` : workflow !== undefined ? `${workflow} / ${jobName}` : jobName;
-      return { id: tab.id, kind: 'jobLog', title: jobName, displayPath, dirty: false, readOnly: true, conflict: false, jobLog: tab.jobLog };
+      const addToChatRefusal = this.deps.addToChatRefusal(tab.jobLog.repoId);
+      const noLog = this.deps.noJobLog(tab.id);
+      const jobLog = { ...tab.jobLog, ...(addToChatRefusal !== undefined ? { addToChatRefusal } : {}), ...(noLog !== undefined ? { noLog } : {}) };
+      return { id: tab.id, kind: 'jobLog', title: jobName, displayPath, dirty: false, readOnly: true, conflict: false, jobLog };
     }
     if (tab.timeline) {
       const { repoId, path: file, title } = tab.timeline;
@@ -2495,16 +2991,17 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     let active: number | null = null;
     for (const item of order) {
       // a backup no saved tab named comes back from the backups alone
-      const entry = 'rootKey' in item ? item.persisted : this.persistedTab(item);
+      const entry = isAwaiting(item) ? item.persisted : this.persistedTab(item);
       if (!entry) continue;
       if (item.id === activeId) active = tabs.length;
       tabs.push(entry);
     }
-    return { tabs, active, recent: this.recent };
+    return { tabs, active, recent: this.recent, ...(this.order.length > 0 ? { order: [...this.order] } : {}) };
   }
 
-  // Diff tabs are not kept: a dirty side's buffer comes back from its backup as its own tab.
+  // A tab its owner reopens keeps what its owner saved; a dirty side's buffer comes back from its backup as its own tab too.
   private persistedTab(tab: Tab): PersistedTab | undefined {
+    if (tab.saved) return tab.saved;
     if (tab.kind === 'htmlPreview') return { kind: 'htmlPreview', file: tab.htmlPreview! };
     if (tab.kind === 'artifactGallery') return { kind: 'artifactGallery', projectKey: tab.artifactGallery!.projectKey };
     if (tab.diff || tab.documentId === undefined) return undefined;
@@ -2522,8 +3019,8 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       return { kind: 'searchEditor', ...(projectKey !== undefined ? { projectKey } : {}), config: document.searchEditor.config, ...withBackup };
     }
     if (tab.kind === 'settings') return document.kind === 'text' && document.settingsScope !== undefined ? { kind: 'settings', scope: document.settingsScope, ...withBackup } : undefined;
-    // review, timeline and jobLog tabs name ids of this run, and a merge tab is never restored (AD8)
-    if (tab.kind === 'diff' || tab.kind === 'changes' || tab.kind === 'review' || tab.kind === 'timeline' || tab.kind === 'merge' || tab.kind === 'jobLog') return undefined;
+    // an owner's tab without its saved form (a diff of a chat's text, an upload merge) names what only this run holds
+    if (isOwnedKind(tab.kind)) return undefined;
     const file = fileRefOf(document);
     if (file) return { kind: tab.kind, file, ...withBackup };
     const location = document.location;
@@ -2533,6 +3030,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   }
 
   private persist(): void {
+    this.syncOrder();
     this.deps.persist(this.persisted());
   }
 
@@ -2543,13 +3041,18 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     setImmediate(() => {
       this.stateScheduled = false;
       if (this.disposed) return;
-      const state = this.state();
+      // the order keys once per publish: the sync, the shown order and the layout write all read them
+      const pageTabs = this.browserTabs();
+      const terminalTabs = this.terminalTabs();
+      const keys = this.order.length > 0 ? this.orderKeys(pageTabs.map((tab) => tab.id), terminalTabs.map((tab) => tab.id)) : undefined;
+      if (this.syncOrder(keys)) this.persistScheduled = true;
+      const state = this.stateOf(pageTabs, terminalTabs, keys);
       this.deps.sendState(state);
       if (this.publishedTabs && state.tabs.length === 0) this.deps.hidePane();
       this.publishedTabs = state.tabs.length > 0;
       if (!this.persistScheduled) return;
       this.persistScheduled = false;
-      this.persist();
+      this.deps.persist(this.persisted());
     });
   }
 

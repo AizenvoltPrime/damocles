@@ -30,6 +30,8 @@ import { createPanelRetention, type PanelRetention } from './panel-retention';
 import type { RunRegistry } from './run-registry';
 import { createViewKeys, joinView } from './views-join';
 import { SESSION_FILE_REFUSAL_FEATURE } from './workspace-host';
+import { chipsForOlderClient } from './ci-attachment-downgrade';
+import { CI_ATTACHMENT_FEATURE } from '../../shared/types/chat-attachment';
 
 /**
  * What a route answers from when no client is attached: the features attached clients list, and whether a present client
@@ -330,6 +332,7 @@ export const CORE_MIRROR_ROUTES: Readonly<Record<keyof CoreMirrorTopics, CoreMir
   forge: 'dropped',
   forgeAuthorAvatars: 'dropped',
   relocations: { to: 'materialized', needs: 'projects.relocate' },
+  worktreeMerge: { to: 'materialized', needs: 'worktrees.merged' },
 };
 
 const mirrorNeeds = (topic: keyof CoreMirrorTopics): string | undefined => {
@@ -375,6 +378,7 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'chats.restoreDraft': 'core',
   // the browser runs on the client's own core
   'chats.restorePages': 'refused',
+  'chats.reopenPages': 'refused',
   'chats.mention': 'core',
   'chats.addAttachment': 'core',
   'chats.handOff': 'core',
@@ -568,6 +572,7 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'forge.history.context': 'refused',
   'forge.history.avatars': 'refused',
   'forge.history.containing': 'refused',
+  'forge.branchChange': 'refused',
   'forge.branchProtection': 'refused',
   'forge.pushProtection': 'refused',
   'forge.servers': 'refused',
@@ -879,6 +884,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
   let worktrees: CoreMirrorTopics['worktrees'] | undefined;
   let heldMemory: CoreMirrorTopics['heldMemory'] | undefined;
   let relocations: CoreMirrorTopics['relocations'] | undefined;
+  let worktreeMerge: CoreMirrorTopics['worktreeMerge'] | undefined;
   const scmViews = new Map<string, ScmPatch>();
   const scmRepositories = new Map<string, ScmPatch>();
   const scmStates = new Map<string, ScmPatch>();
@@ -1459,6 +1465,11 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       relocations = patch;
       for (const session of sessions.values()) if (capable(session, mirrorNeeds('relocations'))) deliver(session, (endpoint) => endpoint.publish('relocations', patch));
     }),
+    // whole on every change, so the latest is the snapshot
+    core.onMirror('worktreeMerge', (patch) => {
+      worktreeMerge = patch;
+      for (const session of sessions.values()) if (capable(session, mirrorNeeds('worktreeMerge'))) deliver(session, (endpoint) => endpoint.publish('worktreeMerge', patch));
+    }),
     core.onMirror('scm', (patch) => {
       scmMaps(patch);
       for (const session of sessions.values()) deliver(session, (endpoint) => endpoint.publish('scm', patch));
@@ -1484,7 +1495,8 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       else if (except !== undefined) targets = targets.filter((viewer) => !except.some((key) => shown?.get(key) === viewer));
     }
     if (envelope.op === 'close') targets = targets.filter((viewer) => !unjoined.has(viewer));
-    for (const viewer of targets) deliver(viewer.session, (endpoint) => (endpoint.postPanel as (id: string, op: string, value: unknown) => void)(viewer.viewId, envelope.op, payload));
+    const sentTo = (session: Session): unknown => (envelope.op === 'post' && !capable(session, CI_ATTACHMENT_FEATURE) ? chipsForOlderClient(payload as CorePanelOps['post']) : payload);
+    for (const viewer of targets) deliver(viewer.session, (endpoint) => (endpoint.postPanel as (id: string, op: string, value: unknown) => void)(viewer.viewId, envelope.op, sentTo(viewer.session)));
     if (envelope.op === 'close') {
       for (const viewer of targets) unbindView(viewer.session, viewer.viewId);
       keys.forget(viewId);
@@ -1558,6 +1570,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
     if (worktrees) endpoint.publish('worktrees', worktrees);
     if (heldMemory) endpoint.publish('heldMemory', heldMemory);
     if (relocations && capable(session, mirrorNeeds('relocations'))) endpoint.publish('relocations', relocations);
+    if (worktreeMerge && capable(session, mirrorNeeds('worktreeMerge'))) endpoint.publish('worktreeMerge', worktreeMerge);
     for (const panelId of chats.keys()) publishChat(session, panelId);
     for (const payload of activities.values()) endpoint.emit('chat.activity', activityFor(session, payload));
     for (const map of [scmViews, scmRepositories, scmStates, scmDecorations]) for (const patch of map.values()) endpoint.publish('scm', patch);

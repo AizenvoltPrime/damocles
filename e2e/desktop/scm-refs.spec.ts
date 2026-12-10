@@ -89,6 +89,14 @@ test('Checkout to... lists local branches, remote branches and tags, creates a b
   await answerInput(app, 'topic');
   await expect.poll(() => currentBranch(home, home.project)).toBe('topic');
   await expect(branchButton(shell).getByTestId('scm-branch-label')).toHaveText('topic');
+  // the default sidebar leaves the branch row under 14rem, where "local" folds into the button's title and name
+  await expect(branchButton(shell).getByTestId('scm-branch-local')).toBeHidden();
+  await expect(branchButton(shell)).toHaveAttribute('title', /not published yet/);
+  await expect(branchButton(shell)).toHaveAccessibleName(/not published yet/);
+  const sash = shell.getByRole('separator', { name: 'Resize sidebar', exact: true });
+  await sash.press('End');
+  const rem = await shell.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize));
+  await expect.poll(async () => Number(await sash.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(18.5 * rem);
   await expect(branchButton(shell).getByTestId('scm-branch-local')).toBeVisible();
 
   await branchButton(shell).click();

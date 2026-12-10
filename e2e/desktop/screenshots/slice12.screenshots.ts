@@ -6,7 +6,8 @@ import { git, initRepo } from '../support/git';
 import { seedStubModel, writeUserSettings } from '../support/hermetic';
 import { startOpenAIStub, type StubReply } from '../support/openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from '../support/overlay';
-import { scmSection, setSection } from '../support/scm';
+import { scmSection } from '../support/scm';
+import { openTool } from '../support/dock';
 import { hideEditorPane, openProjectChat, setFont, setPageSize, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { openSettingsModal, closeSettingsModal, setContentSize, settingsRow } from '../support/settings';
 import { selectedProjectKey, shellPage, shellState } from '../support/shell';
@@ -79,8 +80,7 @@ test('slice 12 editor captures: gutter, peek, blame, diff glyphs and timeline', 
   await openProjectChat(app, home.project);
   await setContentSize(app, WIDTH, HEIGHT);
   const shell = await shellPage(app);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(scmSection(shell).getByTestId('scm-commit-message')).toBeVisible({ timeout: 30_000 });
   const pane = shell.getByTestId('editor-pane');
 
@@ -178,8 +178,7 @@ test('slice 12 merge captures: the merge editor open, mid-resolve and resolved, 
   await openProjectChat(app, home.project);
   await setContentSize(app, WIDTH, HEIGHT);
   const shell = await shellPage(app);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   const row = (file: string): Locator => scmSection(shell).locator(`[data-testid="scm-change"][data-group="merge"][data-path="${file}"]`);
   await expect(row('src/app.ts')).toBeVisible({ timeout: 30_000 });
   const pane = shell.getByTestId('editor-pane');
@@ -248,8 +247,7 @@ test('slice 12 review captures: the rebase pane order, long-marker lenses, the p
   await openProjectChat(app, home.project);
   await setContentSize(app, WIDTH, HEIGHT);
   const shell = await shellPage(app);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   const row = (file: string): Locator => scmSection(shell).locator(`[data-testid="scm-change"][data-group="merge"][data-path="${file}"]`);
   await expect(row('src/app.ts')).toBeVisible({ timeout: 30_000 });
   const pane = shell.getByTestId('editor-pane');

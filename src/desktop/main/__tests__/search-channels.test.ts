@@ -105,6 +105,8 @@ describe('search channels', () => {
       [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', preserveCase: false, matchIds: [] }],
       [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', preserveCase: false, matchIds: [-1] }],
       [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', preserveCase: false, matchIds: [5, 5] }],
+      // a structured clone keeps an array's holes
+      [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', preserveCase: false, matchIds: Object.assign(new Array<unknown>(2), [5]) }],
       [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', preserveCase: false, matchIds: Array.from({ length: 20_001 }, (_, i) => i) }],
       [SHELL_CHANNELS.searchReplace, { searchId: 1, replacement: 'x', matchIds: [0] }],
       [SHELL_CHANNELS.searchConfirmReplace, { occurrences: 0, files: 1, replacement: 'x' }],
@@ -126,6 +128,7 @@ describe('search channels', () => {
       [SHELL_CHANNELS.searchDismiss, { searchId: 1, matchIds: [], files: [{ kind: 'file', relativePath: '../x' }] }],
       [SHELL_CHANNELS.searchDismiss, { searchId: 1, matchIds: [], files: [{ kind: 'untitled', relativePath: 'Untitled-1' }] }],
       [SHELL_CHANNELS.searchDismiss, { searchId: 1, matchIds: [1, 1], files: [] }],
+      [SHELL_CHANNELS.searchDismiss, { searchId: 1, matchIds: Object.assign(new Array<unknown>(2), [1]), files: [] }],
       [SHELL_CHANNELS.searchCopy, { searchId: 1, target: { kind: 'files', files: [] } }],
       [SHELL_CHANNELS.searchCopy, { searchId: 1, target: { kind: 'paths', paths: ['/etc'] } }],
       [SHELL_CHANNELS.searchFindInFolder, { projectKey: 'p', relativePath: '../outside' }],

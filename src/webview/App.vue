@@ -1078,7 +1078,7 @@ provideSendPrompt(handleSuggestion);
         ref="messageContainerRef"
         data-overlay-return-focus
         tabindex="-1"
-        class="h-full overflow-y-auto message-container outline-none"
+        class="h-full overflow-y-auto message-container focus-visible:outline-hidden"
       >
         <EmptyState
           v-if="isEmptyConversation"

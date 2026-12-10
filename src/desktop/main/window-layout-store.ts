@@ -2,11 +2,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { jsonConfigWritesSettled, writeJsonConfig } from '../../core/config/json-config-write';
 import {
+  DEFAULT_DOCK_LAYOUT,
   DEFAULT_GRID_LAYOUT,
   MAX_SHELL_COORDINATE,
   MIN_SECTION_SIZE,
   MIN_SIDEBAR_WIDTH,
   SIDEBAR_SECTIONS,
+  type ShellDockLayout,
   type ShellGridLayout,
   type ShellGridSizes,
   type ShellLayout,
@@ -31,8 +33,14 @@ import {
   SCM_SORT_KEYS,
   SCM_VIEW_MODES,
   type ScmViewOptions,
+  boundChatView,
+  CHAT_GROUPINGS,
+  DEFAULT_CHAT_VIEW,
+  type ShellChatView,
 } from '../preload/shell-channels';
+import { arrangementOfDock, dockFromSections, SECTION_TOOLS, type SectionTool } from '../preload/sidebar-dock';
 import {
+  parseArrangementDock,
   parseGridLayout as parseArrangementGridLayout,
   parseGridSizes as parseArrangementGridSizes,
   parseSectionOrder as parseArrangementSectionOrder,
@@ -41,7 +49,22 @@ import { MAX_CONTEXT_LINES, MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX
 import { SEARCH_DEFAULT_VIEW_MODES } from '../local-services/desktop-configuration';
 import { isRelativeFilePath } from '../../shared/relative-path';
 import { authorityKeyOfProject, isAbsoluteFolderKey } from '../../shared/project-location';
-import { MAX_RECENT_FILES, type PersistedEditor, type PersistedTab } from './editor-pane';
+import { isUuid } from '../../shared/uuid';
+import {
+  MAX_RECENT_FILES,
+  MAX_TAB_ORDER_KEY_LENGTH,
+  MAX_TAB_ORDER_KEYS,
+  isOwnedKind,
+  rekeyedTab,
+  savedTabKey,
+  type OwnedTab,
+  type PersistedEditor,
+  type PersistedTab,
+  type SavedRef,
+  type SavedRepo,
+  type SavedScmChanges,
+  type SavedScmDiff,
+} from './editor-pane';
 import {
   clampListWidth,
   DEFAULT_PERSISTED_TERMINALS,
@@ -61,6 +84,8 @@ import { isFullRefName } from '../preload/scm-channels';
 // An absolute path saved for a tab outside every project.
 const MAX_PATH_LENGTH = MAX_RELATIVE_PATH_LENGTH;
 
+// A change a build that reads this version cannot read whole is added beside what it reads, never by a new version, which
+// would make it ignore the whole file (docs/invariants.md "Main applies the bounds of the shell's slots").
 const SCHEMA_VERSION = 2;
 export const WINDOW_LAYOUT_FILE = 'window-layout.json';
 
@@ -106,15 +131,14 @@ const BACKUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 export const DEFAULT_SHELL_LAYOUT: ShellLayout = {
   sidebarVisible: true,
   sidebarWidth: 264,
-  // Repositories starts collapsed (D58)
-  sections: { projects: { collapsed: false, size: 180 }, files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: false, size: 300 }, graph: { collapsed: false, size: 190 }, chats: { collapsed: false } },
-  sectionOrder: SIDEBAR_SECTIONS,
+  dock: DEFAULT_DOCK_LAYOUT,
   grid: DEFAULT_GRID_LAYOUT,
   search: {},
   // VS Code's scm.defaultViewMode and scm.defaultViewSortKey
   scm: { viewMode: 'list', sortKey: 'path' },
   repositories: {},
   graph: {},
+  chatView: DEFAULT_CHAT_VIEW,
 };
 
 // Projects whose selected repository the layout keeps.
@@ -152,10 +176,16 @@ function boundedString(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max;
 }
 
+// A copy of a list, or undefined: Array.from reads a structured clone's holes as undefined, which every would pass over.
+function listOf(raw: unknown): unknown[] | undefined {
+  return Array.isArray(raw) ? Array.from(raw as unknown[]) : undefined;
+}
+
 // One input's history: at most MAX_SEARCH_HISTORY strings of at most max characters each.
 function parseHistoryList(raw: unknown, max: number): string[] | undefined {
-  if (!Array.isArray(raw) || raw.length > MAX_SEARCH_HISTORY) return undefined;
-  return raw.every((entry) => boundedString(entry, max)) ? [...(raw as string[])] : undefined;
+  const list = listOf(raw);
+  if (!list || list.length > MAX_SEARCH_HISTORY) return undefined;
+  return list.every((entry) => boundedString(entry, max)) ? (list as string[]) : undefined;
 }
 
 /** The inputs' history, or undefined when a list is not an array of bounded strings or holds more than MAX_SEARCH_HISTORY. */
@@ -240,10 +270,15 @@ function parseScmViewOptions(raw: unknown): ScmViewOptions | undefined {
 }
 
 /**
- * The sidebar's section order, or undefined unless it names every section exactly once. An order 3.9.0 saved names every
- * section but the Graph, which goes right after Source control, as in the default order.
+ * The tools dock, or undefined unless it keeps every rule of ShellDockLayout (parseArrangementDock, which a theme's dock
+ * takes too). With fileLog (reading the file), a missing or malformed dock is logged and read as DEFAULT_DOCK_LAYOUT.
  */
-export const parseSectionOrder: (raw: unknown) => ShellLayout['sectionOrder'] | undefined = parseArrangementSectionOrder;
+export function parseDockLayout(raw: unknown, fileLog?: Log): ShellDockLayout | undefined {
+  const dock = parseArrangementDock(raw);
+  if (dock || !fileLog) return dock;
+  fileLog(raw === undefined ? '[layout] the file has no tools dock; using the default' : '[layout] dropping the malformed tools dock');
+  return DEFAULT_DOCK_LAYOUT;
+}
 
 // A repository root key: an absolute path in its host's rules (a remote host's may be either flavor) with no NUL, as ScmRepoSummary.root gives it.
 function isGraphRoot(key: string): boolean {
@@ -252,10 +287,10 @@ function isGraphRoot(key: string): boolean {
 
 function parseGraphChoice(raw: unknown): GraphRefChoice | undefined {
   if (raw === 'auto' || raw === 'all') return raw;
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_GRAPH_CHOICE_REFS) return undefined;
-  const refs = raw as unknown[];
+  const refs = listOf(raw);
+  if (!refs || refs.length === 0 || refs.length > MAX_GRAPH_CHOICE_REFS) return undefined;
   const valid = refs.every((ref) => typeof ref === 'string' && ref.length <= MAX_GRAPH_REF_LENGTH && isFullRefName(ref, ['refs/heads/', 'refs/remotes/', 'refs/tags/']));
-  return valid && new Set(refs).size === refs.length ? [...(refs as string[])] : undefined;
+  return valid && new Set(refs).size === refs.length ? (refs as string[]) : undefined;
 }
 
 /**
@@ -288,10 +323,11 @@ export function parseGraphChoices(raw: unknown, fileLog?: Log): Record<string, G
 export function parseRepositoryViewStates(raw: unknown, fileLog?: Log): Record<string, string[]> | undefined {
   if (!isRecord(raw)) return undefined;
   const entries: Array<[string, string[]]> = [];
-  for (const [key, rows] of Object.entries(raw)) {
-    const valid = key.length > 0 && key.length <= MAX_ID_LENGTH && Array.isArray(rows) && rows.length <= MAX_EXPANDED_REPOSITORY_ROWS
-      && (rows as unknown[]).every((id) => boundedString(id, MAX_REPOSITORY_ROW_ID_LENGTH) && id.length > 0);
-    if (valid) entries.push([key, [...(rows as string[])]]);
+  for (const [key, value] of Object.entries(raw)) {
+    const rows = listOf(value);
+    const valid = key.length > 0 && key.length <= MAX_ID_LENGTH && rows !== undefined && rows.length <= MAX_EXPANDED_REPOSITORY_ROWS
+      && rows.every((id) => boundedString(id, MAX_REPOSITORY_ROW_ID_LENGTH) && id.length > 0);
+    if (valid) entries.push([key, rows as string[]]);
     else if (fileLog) fileLog('[layout] dropping a project\'s malformed Repositories expanded rows');
     else return undefined;
   }
@@ -302,6 +338,35 @@ export function parseRepositoryViewStates(raw: unknown, fileLog?: Log): Record<s
   if (!fileLog) return undefined;
   fileLog('[layout] dropping the oldest Repositories expanded rows past the layout\'s bounds');
   return states;
+}
+
+/**
+ * The Chats list's grouping and folded groups, within boundChatView's bounds. A shell report is taken only whole, as the
+ * shell bounds it, so a malformed or out-of-bounds entry refuses it. With fileLog (reading the file), a malformed project is
+ * dropped and the oldest past the bounds go, each logged. Undefined unless raw is a record with a known grouping.
+ */
+export function parseChatView(raw: unknown, fileLog?: Log): ShellChatView | undefined {
+  if (!isRecord(raw)) return undefined;
+  const grouping = field(raw, 'grouping');
+  const folded = field(raw, 'folded');
+  if (!(CHAT_GROUPINGS as readonly unknown[]).includes(grouping) || !isRecord(folded)) return undefined;
+  const entries: Array<[string, string[]]> = [];
+  let malformed = 0;
+  for (const [key, value] of Object.entries(folded)) {
+    const groups = listOf(value);
+    if (groups?.every((group) => typeof group === 'string')) entries.push([key, groups as string[]]);
+    else if (fileLog) malformed++;
+    else return undefined;
+  }
+  // one line however many, so a corrupt file cannot flood the log
+  if (malformed > 0) fileLog?.(`[layout] dropping projects' malformed folded chat groups: ${malformed}`);
+  // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
+  const view: ShellChatView = { grouping: grouping as ShellChatView['grouping'], folded: Object.fromEntries(entries) };
+  const bounded = boundChatView(view);
+  if (JSON.stringify(bounded) === JSON.stringify(view)) return bounded;
+  if (!fileLog) return undefined;
+  fileLog('[layout] dropping folded chat groups past the layout\'s bounds');
+  return bounded;
 }
 
 /**
@@ -331,45 +396,29 @@ function newestSelections(entries: ReadonlyArray<readonly [string, string]>, log
 
 /**
  * The sidebar's part of a layout from the shell or the file, or undefined when any field is missing, of the wrong type or
- * out of range. A layout written before the Search or Repositories section, the expanded rows or the section order gets
- * their defaults. With fileLog (reading the file), a malformed field that has a default falls back to it alone and is
- * logged, so it never costs the rest of the sidebar.
+ * out of range: a shell report is taken only whole. With fileLog (reading the file), a malformed field that has a default
+ * falls back to it alone and is logged, so it never costs the rest of the sidebar.
  */
 export function parseSidebarLayout(raw: unknown, fileLog?: Log): ShellSidebarLayout | undefined {
   if (!isRecord(raw)) return undefined;
   const sidebarWidth = field(raw, 'sidebarWidth');
-  const sections = field(raw, 'sections');
-  if (!inRange(sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SHELL_COORDINATE) || !isRecord(sections)) return undefined;
+  if (!inRange(sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SHELL_COORDINATE)) return undefined;
   const orDefault = <T>(value: unknown, parse: (value: unknown) => T | undefined, fallback: T, name: string): T | undefined => {
-    if (value === undefined) return fallback;
     const parsed = parse(value);
     if (parsed !== undefined || !fileLog) return parsed;
-    fileLog(`[layout] dropping the malformed ${name}`);
+    fileLog(value === undefined ? `[layout] the file has no ${name}; using the default` : `[layout] dropping the malformed ${name}`);
     return fallback;
   };
-  const projects = parseSection(field(sections, 'projects'));
-  const files = parseSection(field(sections, 'files'));
-  const searchSection = orDefault(field(sections, 'search'), parseSection, DEFAULT_SHELL_LAYOUT.sections.search, 'Search section size');
-  const chats = field(sections, 'chats');
-  const chatsCollapsed = isRecord(chats) ? field(chats, 'collapsed') : undefined;
-  const scmSection = orDefault(field(sections, 'scm'), parseSection, DEFAULT_SHELL_LAYOUT.sections.scm, 'Source Control section size');
-  const reposSection = orDefault(field(sections, 'repos'), parseSection, DEFAULT_SHELL_LAYOUT.sections.repos, 'Repositories section size');
-  const graphSection = orDefault(field(sections, 'graph'), parseSection, DEFAULT_SHELL_LAYOUT.sections.graph, 'Graph section size');
+  const dock = parseDockLayout(field(raw, 'dock'), fileLog);
   const search = orDefault(field(raw, 'search'), parseSearchViewStates, {}, 'Search states');
   const scm = orDefault(field(raw, 'scm'), parseScmViewOptions, DEFAULT_SHELL_LAYOUT.scm, 'Source Control view options');
   const repositories = orDefault(field(raw, 'repositories'), (value) => parseRepositoryViewStates(value, fileLog), {}, 'Repositories expanded rows');
   const graph = orDefault(field(raw, 'graph'), (value) => parseGraphChoices(value, fileLog), {}, 'Graph ref choices');
-  const sectionOrder = orDefault(field(raw, 'sectionOrder'), parseSectionOrder, DEFAULT_SHELL_LAYOUT.sectionOrder, 'section order');
-  if (!projects || !files || !searchSection || !reposSection || !scmSection || !graphSection || typeof chatsCollapsed !== 'boolean' || !search || !scm || !repositories || !graph || !sectionOrder) return undefined;
-  return {
-    sidebarWidth,
-    sections: { projects, files, search: searchSection, repos: reposSection, scm: scmSection, graph: graphSection, chats: { collapsed: chatsCollapsed } },
-    sectionOrder,
-    search,
-    scm,
-    repositories,
-    graph,
-  };
+  // a file written before the Chats list's grouping has none
+  const rawChatView = field(raw, 'chatView');
+  const chatView = rawChatView === undefined && fileLog ? DEFAULT_CHAT_VIEW : orDefault(rawChatView, (value) => parseChatView(value, fileLog), DEFAULT_CHAT_VIEW, 'Chats list grouping');
+  if (!dock || !search || !scm || !repositories || !graph || !chatView) return undefined;
+  return { sidebarWidth, dock, search, scm, repositories, graph, chatView };
 }
 
 /** A shell layout from the file, or undefined when any field is missing, of the wrong type or out of range. */
@@ -382,13 +431,66 @@ export function parseShellLayout(raw: unknown, log?: Log): ShellLayout | undefin
   return { sidebarVisible, ...sidebar, grid };
 }
 
-// A version 1 file holds the sidebar without Files and the grid, which start at their defaults.
-function parseVersion1Sidebar(raw: unknown, log: Log): ShellLayout | undefined {
+// The tool sections a version 2 sidebar lacked, written before they existed, start as that version's defaults did; a section
+// written without a size, one the dock does not show, takes its default size.
+const VERSION_2_SECTIONS = { files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: false, size: 300 }, graph: { collapsed: false, size: 190 } } as const;
+const VERSION_2_SECTION_NAMES = { files: 'Files', search: 'Search', repos: 'Repositories', scm: 'Source Control', graph: 'Graph' } as const;
+// What a build before the dock requires of the rail's and the chat list's sections, which never fold now.
+const VERSION_2_FIXED_SECTIONS = { projects: { collapsed: false, size: 180 }, chats: { collapsed: false } } as const;
+
+/**
+ * A sidebar of the stacked sections (a build before the dock wrote it, or rewrote a later file) in the current form: its tool
+ * sections and section order become the dock (dockFromSections), and the fields its older releases lacked take their
+ * defaults. A missing tool section takes version 2's default; a malformed one or a malformed order falls back alone, logged.
+ */
+function version2Sidebar(raw: unknown, log: Log): Record<string, unknown> | undefined {
   if (!isRecord(raw)) return undefined;
   const sections = field(raw, 'sections');
   if (!isRecord(sections)) return undefined;
-  const defaults = DEFAULT_SHELL_LAYOUT;
-  return parseShellLayout({ ...raw, sections: { ...sections, files: defaults.sections.files }, grid: defaults.grid }, log);
+  const section = (id: SectionTool): ShellSectionLayout => {
+    const value = field(sections, id);
+    const parsed = value === undefined ? VERSION_2_SECTIONS[id] : parseSection(value);
+    if (parsed) return parsed;
+    log(`[layout] dropping the malformed ${VERSION_2_SECTION_NAMES[id]} section size`);
+    return VERSION_2_SECTIONS[id];
+  };
+  const rawOrder = field(raw, 'sectionOrder');
+  const order = rawOrder === undefined ? SIDEBAR_SECTIONS : parseArrangementSectionOrder(rawOrder);
+  if (!order) log('[layout] dropping the malformed section order');
+  const { sectionOrder: _order, ...rest } = raw;
+  return {
+    search: {},
+    scm: DEFAULT_SHELL_LAYOUT.scm,
+    repositories: {},
+    graph: {},
+    ...rest,
+    dock: dockFromSections(Object.fromEntries(SECTION_TOOLS.map((id) => [id, section(id)])), order ?? SIDEBAR_SECTIONS),
+  };
+}
+
+// A version 1 file holds the sidebar without Files and the grid, which start at their defaults.
+function version1Sidebar(raw: unknown, log: Log): Record<string, unknown> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const sections = field(raw, 'sections');
+  if (!isRecord(sections)) return undefined;
+  return version2Sidebar({ ...raw, sections: { ...sections, files: VERSION_2_SECTIONS.files }, grid: DEFAULT_GRID_LAYOUT }, log);
+}
+
+// Version 2 holds the dock beside the stacked sections it derives them from (sidebarWithSections); a sidebar without the dock
+// was written or rewritten by a build before it.
+function parseSidebarOfVersion(version: 1 | 2, raw: unknown, log: Log): ShellLayout | undefined {
+  if (version === 1) return parseShellLayout(version1Sidebar(raw, log), log);
+  return parseShellLayout(isRecord(raw) && field(raw, 'dock') !== undefined ? raw : version2Sidebar(raw, log), log);
+}
+
+/**
+ * The sidebar as the file holds it: the layout, and for a build before the dock, which reads version 2 too and ignores the
+ * fields it does not know, the dock as the stacked sections and order it reads (arrangementOfDock), each with a size.
+ */
+function sidebarWithSections(layout: ShellLayout): Record<string, unknown> {
+  const { sections, sectionOrder } = arrangementOfDock(layout.dock);
+  const tools = Object.fromEntries(SECTION_TOOLS.map((id) => [id, { collapsed: sections[id]?.collapsed ?? true, size: sections[id]?.size ?? VERSION_2_SECTIONS[id].size }]));
+  return { ...layout, sections: { ...VERSION_2_FIXED_SECTIONS, ...tools }, sectionOrder };
 }
 
 function parsePlacement(raw: unknown): WindowPlacement | undefined {
@@ -416,6 +518,112 @@ function parseBackupId(raw: unknown): { ok: boolean; backupId?: string } {
   return typeof raw === 'string' && BACKUP_ID.test(raw) ? { ok: true, backupId: raw } : { ok: false };
 }
 
+const COMMIT_HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// a ref's name as git allows it, which a Compare tab's title shows
+const MAX_REF_LABEL_LENGTH = 255;
+// a forge server's id: its host, with a port or a path prefix when it has one
+const MAX_FORGE_HOST_LENGTH = 1024;
+const PANEL_ID = /^[A-Za-z0-9-]+$/;
+const CHANGE_GROUPS: ReadonlySet<unknown> = new Set(['merge', 'index', 'workingTree', 'untracked']);
+
+const isKey = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
+const isCommit = (value: unknown): value is string => typeof value === 'string' && COMMIT_HASH.test(value);
+const isGroup = (value: unknown): value is Extract<SavedScmChanges, { op: 'group' }>['group'] => CHANGE_GROUPS.has(value);
+
+// A repository root relative to its project's folder, '/'-separated: '' for the folder itself, '..' parts for a parent
+// repository's. It is only ever compared with a repository's own, never opened.
+function isRepoRoot(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > MAX_PATH_LENGTH || value.includes('\0')) return false;
+  return value === '' || (!value.startsWith('/') && !/^[A-Za-z]:/.test(value) && value.split('/').every((segment) => segment !== '' && segment !== '.'));
+}
+
+function parseSavedRepo(raw: unknown): SavedRepo | undefined {
+  if (!isRecord(raw)) return undefined;
+  const projectKey = field(raw, 'projectKey');
+  const root = field(raw, 'root');
+  return isKey(projectKey) && isRepoRoot(root) ? { projectKey, root } : undefined;
+}
+
+function parseCommitFile(raw: unknown): { readonly commit: string; readonly path: string } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const commit = field(raw, 'commit');
+  const filePath = field(raw, 'path');
+  return isCommit(commit) && isRelativeFilePath(filePath) ? { commit, path: filePath } : undefined;
+}
+
+function parseSavedRef(raw: unknown): SavedRef | undefined {
+  if (!isRecord(raw)) return undefined;
+  const hash = field(raw, 'hash');
+  const label = field(raw, 'label');
+  return isCommit(hash) && typeof label === 'string' && label.length > 0 && label.length <= MAX_REF_LABEL_LENGTH && !/\p{Cc}/u.test(label) ? { hash, label } : undefined;
+}
+
+function parseSavedDiff(raw: unknown): SavedScmDiff | undefined {
+  if (!isRecord(raw)) return undefined;
+  const op = field(raw, 'op');
+  const filePath = field(raw, 'path');
+  if (op === 'change') {
+    const group = field(raw, 'group');
+    return isRelativeFilePath(filePath) && isGroup(group) ? { op, path: filePath, group } : undefined;
+  }
+  if (op === 'workspace') return isRelativeFilePath(filePath) ? { op, path: filePath } : undefined;
+  if (op !== 'commits') return undefined;
+  const left = parseCommitFile(field(raw, 'left'));
+  const right = parseCommitFile(field(raw, 'right'));
+  return left && right ? { op, left, right } : undefined;
+}
+
+function parseSavedChanges(raw: unknown): SavedScmChanges | undefined {
+  if (!isRecord(raw)) return undefined;
+  const op = field(raw, 'op');
+  if (op === 'group') {
+    const group = field(raw, 'group');
+    return isGroup(group) ? { op, group } : undefined;
+  }
+  if (op === 'commit') {
+    const commit = field(raw, 'commit');
+    return isCommit(commit) ? { op, commit } : undefined;
+  }
+  if (op === 'stash') {
+    const hash = field(raw, 'hash');
+    return isCommit(hash) ? { op, hash } : undefined;
+  }
+  if (op !== 'refs') return undefined;
+  const left = parseSavedRef(field(raw, 'left'));
+  const right = parseSavedRef(field(raw, 'right'));
+  return left && right ? { op, left, right } : undefined;
+}
+
+/**
+ * A tab its owner reopens, rebuilt field by field so it keeps identities only; undefined when malformed. A review names a chat
+ * of this computer, whose panel id carries no authority.
+ */
+function parseOwnedTab(kind: OwnedTab['kind'], raw: Record<string, unknown>): OwnedTab | undefined {
+  if (kind === 'review') {
+    const chat = field(raw, 'chat');
+    const scope = field(raw, 'scope');
+    return isKey(chat) && PANEL_ID.test(chat) && (scope === 'chat' || scope === 'turn') ? { kind, chat, scope } : undefined;
+  }
+  const repo = parseSavedRepo(field(raw, 'repo'));
+  if (!repo) return undefined;
+  if (kind === 'diff') {
+    const diff = parseSavedDiff(field(raw, 'diff'));
+    return diff ? { kind, repo, diff } : undefined;
+  }
+  if (kind === 'changes') {
+    const changes = parseSavedChanges(field(raw, 'changes'));
+    return changes ? { kind, repo, changes } : undefined;
+  }
+  if (kind === 'jobLog') {
+    const host = field(raw, 'host');
+    const jobId = field(raw, 'jobId');
+    const validHost = typeof host === 'string' && host.length > 0 && host.length <= MAX_FORGE_HOST_LENGTH && !/[\s\p{Cc}]/u.test(host);
+    return validHost && typeof jobId === 'number' && Number.isSafeInteger(jobId) && jobId > 0 ? { kind, repo, host, jobId } : undefined;
+  }
+  const repoPath = field(raw, 'repoPath');
+  return isRelativeFilePath(repoPath) ? { kind, repo, repoPath } : undefined;
+}
+
 /**
  * One saved tab, or undefined when any field is missing or malformed. An absolute path names a file outside every project,
  * which reopens through openResolvedPath only while it still resolves to itself.
@@ -425,6 +633,7 @@ export function parsePersistedTab(raw: unknown): PersistedTab | undefined {
   const kind = field(raw, 'kind');
   const backup = parseBackupId(field(raw, 'backupId'));
   if (!backup.ok) return undefined;
+  if (isOwnedKind(kind)) return backup.backupId === undefined ? parseOwnedTab(kind, raw) : undefined;
   const withBackup = backup.backupId !== undefined ? { backupId: backup.backupId } : {};
   if (kind === 'log') {
     const name = field(raw, 'name');
@@ -499,7 +708,28 @@ export function parsePersistedEditor(raw: unknown, log: Log): PersistedEditor {
     if (ref) recent.push(ref);
     else log('[layout] dropping a malformed recent file');
   }
-  return { tabs, active, recent };
+  const order = parseTabOrder(field(raw, 'order'), log);
+  return { tabs, active, recent, ...(order && order.length > 0 ? { order } : {}) };
+}
+
+// The saved tab arrangement's first MAX_TAB_ORDER_KEYS keys: a key that is no bounded non-empty string, or repeats one, is
+// dropped; undefined, logged, for anything but a list.
+function parseTabOrder(raw: unknown, log: Log): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    log('[layout] dropping a malformed editor tab order');
+    return undefined;
+  }
+  const keys = new Set<string>();
+  let dropped = 0;
+  const read = (raw as unknown[]).slice(0, MAX_TAB_ORDER_KEYS);
+  for (const key of read) {
+    if (typeof key === 'string' && key.length > 0 && key.length <= MAX_TAB_ORDER_KEY_LENGTH && !keys.has(key)) keys.add(key);
+    else dropped++;
+  }
+  if (dropped > 0) log(`[layout] dropping malformed editor tab order keys: ${dropped}`);
+  if (read.length < raw.length) log(`[layout] dropping editor tab order keys past the layout's bounds: ${raw.length - read.length}`);
+  return [...keys];
 }
 
 type LocalPane = Extract<PersistedPane, { kind: 'local' }>;
@@ -598,7 +828,8 @@ function parseVersion2Terminals(raw: Record<string, unknown>, listWidthRem: numb
 }
 
 // The editor's terminals, missing in a layout saved before they could move there; a malformed one and a remote one named
-// before are dropped and logged, and those past the layout's room are dropped unread with one log line.
+// before are dropped and logged, and those past the layout's room are dropped unread with one log line. A local one's tab
+// order key, which only an editor pane has, is dropped and logged when malformed or repeated, the terminal kept.
 function parseEditorTerminals(raw: unknown, room: number, remoteIds: Set<string>, log: Log): PersistedPane[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
@@ -614,8 +845,18 @@ function parseEditorTerminals(raw: unknown, room: number, remoteIds: Set<string>
       log('[layout] dropping a malformed terminal');
       continue;
     }
-    if (pane.kind === 'remote') remoteIds.add(pane.id);
-    panes.push(pane);
+    if (pane.kind === 'remote') {
+      remoteIds.add(pane.id);
+      panes.push(pane);
+      continue;
+    }
+    const key = field(rawPane as Record<string, unknown>, 'key');
+    if (key === undefined) panes.push(pane);
+    else if (isUuid(key) && !panes.some((kept) => kept.kind === 'local' && kept.key === key)) panes.push({ ...pane, key });
+    else {
+      log('[layout] dropping the malformed tab key of a terminal');
+      panes.push(pane);
+    }
   }
   return panes;
 }
@@ -709,7 +950,7 @@ export function parseWindowLayout(text: string, log: Log): WindowLayout {
   const placement = rawWindow === undefined ? undefined : parsePlacement(rawWindow);
   if (rawWindow !== undefined && !placement) log('[layout] dropping malformed window bounds');
   const rawSidebar = field(parsed, 'sidebar');
-  const sidebar = rawSidebar === undefined ? undefined : version === 1 ? parseVersion1Sidebar(rawSidebar, log) : parseShellLayout(rawSidebar, log);
+  const sidebar = rawSidebar === undefined ? undefined : parseSidebarOfVersion(version, rawSidebar, log);
   if (rawSidebar !== undefined && !sidebar) log('[layout] dropping a malformed sidebar layout');
   const rawEditor = field(parsed, 'editor');
   const editor = rawEditor === undefined ? EMPTY_EDITOR : parsePersistedEditor(rawEditor, log);
@@ -877,17 +1118,22 @@ export class WindowLayoutStore {
   }
 
   /**
-   * A relocated project: its saved editor tabs, recent files, terminal panes, Search state, expanded Repositories rows,
-   * selected repository and Graph choices name `to` instead of `from`. A key `to` holds already (a merge) keeps the target's.
-   * `flavor` is the path rules of the project's machine. A second call changes nothing.
+   * A relocated project: its saved editor tabs, their places in the tab arrangement, recent files, terminal panes, Search
+   * state, expanded Repositories rows, selected repository and Graph choices name `to` instead of `from`. A key `to` holds
+   * already (a merge) keeps the target's. `flavor` is the path rules of the project's machine. A second call changes nothing.
    */
   relocateProject(from: { readonly key: string; readonly fsPath: string }, to: { readonly key: string; readonly fsPath: string }, flavor: path.PlatformPath): void {
     if (this.sealed) return;
     const file = (ref: FileRef): FileRef => (ref.projectKey === from.key ? { ...ref, projectKey: to.key } : ref);
-    const tab = (saved: PersistedTab): PersistedTab => {
-      if ('file' in saved) return { ...saved, file: file(saved.file) };
-      return (saved.kind === 'searchEditor' || saved.kind === 'artifactGallery') && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved;
-    };
+    const tabs = this.editorLayout.tabs.map((saved) => rekeyedTab(saved, from.key, to.key));
+    // a saved tab's order key hashes what it saves, so its place moves to the key its re-keyed form hashes to
+    const movedKeys = new Map(this.editorLayout.tabs.map((saved, index) => [savedTabKey(saved), savedTabKey(tabs[index]!)]));
+    const savedOrder = this.editorLayout.order;
+    // a key the merge target holds already keeps the target's place
+    const order = savedOrder && [...new Set(savedOrder.flatMap((key) => {
+      const moved = movedKeys.get(key) ?? key;
+      return moved !== key && savedOrder.includes(moved) ? [] : [moved];
+    }))];
     const pane = (saved: PersistedPane): PersistedPane => (saved.kind === 'local' && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved);
     // a repository root under the old folder, as source control names it: the same place under the new one
     const root = (rootPath: string): string => {
@@ -906,7 +1152,7 @@ export class WindowLayoutStore {
       }));
     };
     const projectKey = (key: string): string => (key === from.key ? to.key : key);
-    const editor: PersistedEditor = { ...this.editorLayout, tabs: this.editorLayout.tabs.map(tab), recent: this.editorLayout.recent.map(file) };
+    const editor: PersistedEditor = { ...this.editorLayout, tabs, recent: this.editorLayout.recent.map(file), ...(order ? { order } : {}) };
     const { groups, editor: editorPanes } = this.terminalLayout;
     const terminals: PersistedTerminals = { ...this.terminalLayout, groups: groups.map((group) => ({ ...group, panes: group.panes.map(pane) })), editor: editorPanes.map(pane) };
     const sidebar: ShellLayout = {
@@ -914,6 +1160,7 @@ export class WindowLayoutStore {
       search: rekeyed(this.sidebarLayout.search, projectKey),
       repositories: rekeyed(this.sidebarLayout.repositories, projectKey),
       graph: rekeyed(this.sidebarLayout.graph, root),
+      chatView: { ...this.sidebarLayout.chatView, folded: rekeyed(this.sidebarLayout.chatView.folded, projectKey) },
     };
     const scmSelected = rekeyed(this.scmSelectedLayout, projectKey, root);
     const unchanged = JSON.stringify([editor, terminals, sidebar, scmSelected]) === JSON.stringify([this.editorLayout, this.terminalLayout, this.sidebarLayout, this.scmSelectedLayout]);
@@ -968,7 +1215,7 @@ export class WindowLayoutStore {
     const snapshot = {
       version: SCHEMA_VERSION,
       ...(placement ? { window: { ...placement.bounds, maximized: placement.maximized, fullScreen: placement.fullScreen } } : {}),
-      sidebar: this.sidebarLayout,
+      sidebar: sidebarWithSections(this.sidebarLayout),
       editor: this.editorLayout,
       terminals: this.terminalLayout,
       scmSelected: this.scmSelectedLayout,

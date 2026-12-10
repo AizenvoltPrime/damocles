@@ -85,6 +85,29 @@ describe('a remote core\'s worktree records as main reads them', () => {
     expect(lines).toHaveLength(1);
   });
 
+  // A host offline since launch has no core to publish, so its Chats list groups by the records saved when it was last online.
+  it('serves the records an earlier run saved until its core publishes, judged by the same rule and never making it known', () => {
+    const lines: string[] = [];
+    let listed: string[] = [];
+    const records = new WorktreeRecords(remoteChatRecord(() => listed, () => process.platform), (line) => lines.push(line));
+    let changes = 0;
+    records.onDidChange(() => changes++);
+    records.restore([remoteRecord('abcd1234'), remoteRecord('abcd1235', path.resolve('/work/gone'))]);
+    expect(records.known()).toBe(false);
+    expect(records.records()).toEqual([]);
+    listed = [PROJECT];
+    records.recheck();
+    expect(records.liveChatRecords(PROJECT).map((record) => record.id)).toEqual(['abcd1234']);
+    expect(records.known()).toBe(false);
+    expect(changes).toBe(1);
+
+    records.apply([remoteRecord('abcd1236')]);
+    expect(records.known()).toBe(true);
+    expect(records.liveChatRecords(PROJECT).map((record) => record.id)).toEqual(['abcd1236']);
+    records.restore([remoteRecord('abcd1234')]);
+    expect(records.liveChatRecords(PROJECT).map((record) => record.id)).toEqual(['abcd1236']);
+  });
+
   it('judges a host with no listed project without asking its OS, which a disconnected host may not know', () => {
     const lines: string[] = [];
     const records = new WorktreeRecords(remoteChatRecord(() => [], () => { throw new Error('the host is not connected'); }), (line) => lines.push(line));

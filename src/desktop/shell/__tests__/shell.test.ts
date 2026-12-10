@@ -1,19 +1,23 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { MAX_REPOSITORY_ROW_ID_LENGTH, MAX_REPOSITORY_VIEW_STATES, SIDEBAR_SECTIONS, type ContentBounds, type DamoclesShellApi, type DesignFreeze, type ShellChat, type ShellEditorTab, type ShellHost, type ShellProject, type ShellRelocation, type ShellState } from '../../preload/shell-channels';
+import { MAX_REPOSITORY_ROW_ID_LENGTH, MAX_REPOSITORY_VIEW_STATES, type ContentBounds, type DamoclesShellApi, type DesignFreeze, type ShellChat, type ShellEditorTab, type ShellHost, type ShellProject, type ShellRelocation, type ShellState, type ShellTagColors } from '../../preload/shell-channels';
 import type { OverlayRequest } from '../../preload/overlay-channels';
 import type { RelocationStepName } from '../../../core/project-relocation/types';
 import App from '../App.vue';
 import ChatsSection from '../components/ChatsSection.vue';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import { CHAT_LIST_STORE, createChatListStore } from '../chat-list-store';
+import ProjectRail from '../components/ProjectRail.vue';
+import { createWslReopens } from '../components/wsl-reopen';
+import FolderCard from '../components/FolderCard.vue';
 import Sidebar from '../components/Sidebar.vue';
 import RepositoriesSection from '../scm/RepositoriesSection.vue';
 import Sash from '../layout/Sash.vue';
 import { shellI18n } from '../i18n';
 import { OFFLINE_GRACE_MS } from '@shared/host-connection';
+import type { TagColor } from '@shared/tag-colors';
 import { LAYOUT_SETTLED_EVENT, watchContentBounds } from '../content-bounds';
-import { chatGroupOf, chatListRows, modelLabel, tagCounts } from '../chat-list';
+import { chatGroupOf, chatRowsByDate, modelLabel, tagCounts } from '../chat-list';
 import { avatarHue, avatarInitial } from '../project-avatar';
 import { providerLogoSvg } from '@/components/icons/provider-logos';
 import { DESIGN_STRIP } from '@/components/design/design-strip';
@@ -24,7 +28,7 @@ import { ensureTweaksSession, tweaksSession } from '../editor/tweaks-session';
 import { EDITOR_STATE, FakeResizeObserver, PAGE_PROVIDE, STATE, chat, fakePortsApi, fakeShellApi } from './fakes';
 
 // The sidebar's Files and Search sections read the editor store App provides.
-const sidebarGlobal = (api: DamoclesShellApi) => ({ plugins: [shellI18n], provide: { ...PAGE_PROVIDE, [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm) } });
+const sidebarGlobal = (api: DamoclesShellApi) => ({ plugins: [shellI18n], provide: { ...PAGE_PROVIDE, [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm), [CHAT_LIST_STORE as symbol]: createChatListStore(api) } });
 
 const mounted: Array<VueWrapper> = [];
 function track<T extends VueWrapper>(wrapper: T): T {
@@ -56,7 +60,7 @@ describe('chat list helpers', () => {
   });
 
   it('puts each group under one header, keeps the order inside a group and drops empty groups', () => {
-    const rows = chatListRows([
+    const rows = chatRowsByDate([
       chat({ id: 'old', timestamp: new Date(2026, 3, 1).getTime() }),
       chat({ id: 'a', timestamp: new Date(2026, 4, 12, 9).getTime() }),
       chat({ id: 'b', timestamp: new Date(2026, 4, 12, 8).getTime() }),
@@ -65,7 +69,7 @@ describe('chat list helpers', () => {
   });
 
   it('nests a design chat under its parent row whatever its date, and keeps one with no listed parent at top level', () => {
-    const rows = chatListRows([
+    const rows = chatRowsByDate([
       chat({ id: 'design', design: { parentId: 'parent' }, timestamp: new Date(2026, 4, 12, 9).getTime() }),
       chat({ id: 'other', timestamp: new Date(2026, 4, 12, 8).getTime() }),
       chat({ id: 'orphan', design: { parentId: 'deleted' }, timestamp: new Date(2026, 4, 12, 7).getTime() }),
@@ -75,7 +79,7 @@ describe('chat list helpers', () => {
   });
 
   it("runs a parent's tree line on past every design chat but its last, where it ends", () => {
-    const rows = chatListRows([
+    const rows = chatRowsByDate([
       chat({ id: 'first', design: { parentId: 'parent' }, timestamp: new Date(2026, 4, 12, 9).getTime() }),
       chat({ id: 'parent', timestamp: new Date(2026, 4, 12, 8).getTime() }),
       chat({ id: 'second', design: { parentId: 'parent' }, timestamp: new Date(2026, 4, 12, 7).getTime() }),
@@ -90,7 +94,7 @@ describe('chat list helpers', () => {
   });
 
   it('drops a date group whose only rows moved under a parent elsewhere', () => {
-    const rows = chatListRows([
+    const rows = chatRowsByDate([
       chat({ id: 'design', design: { parentId: 'parent' }, timestamp: new Date(2026, 4, 11, 9).getTime() }),
       chat({ id: 'parent', timestamp: new Date(2026, 4, 12, 9).getTime() }),
     ], now);
@@ -229,6 +233,8 @@ describe('a remote host that is not connected', () => {
     projects: [{ ...STATE.projects[0]!, key: 'ssh:h1|/srv/app', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux', connection: 'offline', trash: false }],
     selected: { projectKey: 'ssh:h1|/srv/app', chatId: 'c1' },
   };
+  // the chat's own banner names the host only while the sidebar's notices card is hidden with it
+  const HIDDEN_REMOTE: ShellState = { ...REMOTE, layout: { ...REMOTE.layout, sidebarVisible: false } };
   const TAB: ShellEditorTab = { id: 't1', kind: 'code', documentId: 'd1', title: 'a.ts', projectKey: 'ssh:h1|/srv/app', relativePath: 'a.ts', displayPath: '/srv/app/a.ts', dirty: false, readOnly: false, conflict: false };
 
   it('shows the offline placeholder in its file tab, whose Reconnect asks main', async () => {
@@ -274,8 +280,59 @@ describe('a remote host that is not connected', () => {
     expect(wrapper.find('[data-testid="editor-offline"]').exists()).toBe(false);
   });
 
+  it('moves focus from the last starred tab Delete unstarred to the Chats list\'s current row, once main published the unstar', async () => {
+    const STARRED: ShellState = { ...STATE, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1' }] } };
+    const api = fakeShellApi(CHATS, { getState: vi.fn(async () => STARRED) });
+    const wrapper = mountApp(api);
+    await flushPromises();
+    const tab = wrapper.get('[data-testid="starred-tab"]').element as HTMLElement;
+    tab.focus();
+    tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(api.setStarred).toHaveBeenCalledWith('c1', false);
+    expect(document.activeElement).toBe(tab);
+
+    api.push({ ...STARRED, revision: 2, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
+    await flushPromises();
+    const list = wrapper.get('[data-testid="chat-list"]');
+    expect(document.activeElement).toBe(list.element);
+    expect(list.attributes('aria-activedescendant')).toBe(wrapper.get('[role="option"][data-chat-id="c1"]').attributes('id'));
+  });
+
+  it('moves focus from the last starred tab Delete unstarred to the sidebar toggle while the sidebar is hidden', async () => {
+    const STARRED: ShellState = { ...STATE, layout: { ...STATE.layout, sidebarVisible: false }, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1' }] } };
+    const api = fakeShellApi(CHATS, { getState: vi.fn(async () => STARRED) });
+    const wrapper = mountApp(api);
+    await flushPromises();
+    const tab = wrapper.get('[data-testid="starred-tab"]').element as HTMLElement;
+    tab.focus();
+    tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    await flushPromises();
+    api.push({ ...STARRED, revision: 2, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="toggle-sidebar"]').element);
+  });
+
+  it("names the host only in the sidebar's notices card while the sidebar is shown, and only above the chat once it hides", async () => {
+    const SHOWN: ShellState = { ...REMOTE, selected: { projectKey: 'ssh:h1|/srv/app' }, chatViewShown: false };
+    const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
+    const wrapper = mountApp(api);
+    await flushPromises();
+    const banners = () => wrapper.findAll('[data-testid="connection-banner"], [data-testid="connection-banner-edge"]');
+    expect(banners().map((banner) => banner.element.closest('[data-testid="sidebar-notices"]') !== null)).toEqual([true]);
+    expect(wrapper.get('[data-testid="notice-card"]').attributes('data-notice')).toBe('host');
+    await wrapper.get('[data-testid="sidebar-notices"] [data-testid="connection-banner-action"]').trigger('click');
+    expect(api.reconnectHost).toHaveBeenCalledWith('h1');
+
+    api.push({ ...SHOWN, layout: { ...SHOWN.layout, sidebarVisible: false } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="notice-card"]').exists()).toBe(false);
+    expect(banners().map((banner) => banner.attributes('data-testid')).sort()).toEqual(['connection-banner', 'connection-banner-edge']);
+    expect(banners().every((banner) => banner.element.closest('[data-testid="sidebar-notices"]') === null)).toBe(true);
+  });
+
   it("shows the selected project's host banner under the placeholder's header while no chat view covers the slot, green for a moment once it connects", async () => {
-    const EMPTY: ShellState = { ...REMOTE, selected: { projectKey: 'ssh:h1|/srv/app' }, chatViewShown: false };
+    const EMPTY: ShellState = { ...HIDDEN_REMOTE, selected: { projectKey: 'ssh:h1|/srv/app' }, chatViewShown: false };
     const api = fakeShellApi([], { getState: vi.fn(async () => EMPTY) });
     const wrapper = mountApp(api);
     await flushPromises();
@@ -300,20 +357,20 @@ describe('a remote host that is not connected', () => {
   });
 
   it("leaves the banner to a selected chat's page, with the gutter's strip beside it", async () => {
-    const api = fakeShellApi([], { getState: vi.fn(async () => REMOTE) });
+    const api = fakeShellApi([], { getState: vi.fn(async () => HIDDEN_REMOTE) });
     const wrapper = mountApp(api);
     await flushPromises();
     expect(wrapper.find('[data-testid="connection-banner"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="chat-placeholder"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="grid-pane-chat"] [data-testid="connection-banner-edge"]').attributes('data-state')).toBe('offline');
-    api.push({ ...REMOTE, hosts: [{ ...HOST, connection: 'connected' }] });
+    api.push({ ...HIDDEN_REMOTE, hosts: [{ ...HOST, connection: 'connected' }] });
     await flushPromises();
     // the edge goes green with the page's banner, then both collapse
     expect(wrapper.get('[data-testid="connection-banner-edge"]').attributes('data-state')).toBe('reconnected');
   });
 
   it("stacks a design chat's header edge between the header's cell and the banner's strip, as the page stacks them", async () => {
-    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...REMOTE, selectedChat: { id: 'c1', status: 'idle' as const, design: { parentId: 'c0' } } })) });
+    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...HIDDEN_REMOTE, selectedChat: { id: 'c1', status: 'idle' as const, design: { parentId: 'c0' } } })) });
     const wrapper = mountApp(api);
     await flushPromises();
     const pane = wrapper.get('[data-testid="grid-pane-chat"]');
@@ -326,7 +383,7 @@ describe('a remote host that is not connected', () => {
   });
 
   it("shows neither banner nor strip over another project's chat kept on screen", async () => {
-    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...REMOTE, selected: { projectKey: 'ssh:h1|/srv/app' }, chatViewShown: true })) });
+    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...HIDDEN_REMOTE, selected: { projectKey: 'ssh:h1|/srv/app' }, chatViewShown: true })) });
     const wrapper = mountApp(api);
     await flushPromises();
     expect(wrapper.find('[data-testid="connection-banner"]').exists()).toBe(false);
@@ -348,27 +405,34 @@ describe('a remote host that is not connected', () => {
     expect(wrapper.get('[data-testid="chat-slot"]').text()).toContain('No chat selected');
   });
 
-  it("says the selected project's folder is not there, with its path and Remove project, in English and Greek", async () => {
+  it("says the selected project's folder is not there in one card in the chat list's place, the chat area keeping one quiet line, in English and Greek", async () => {
     const { selectedChat: _chat, ...rest } = STATE;
     const ABSENT: ShellState = { ...rest, projects: [{ ...STATE.projects[0]!, presence: 'missing' }, STATE.projects[1]!], selected: { projectKey: 'p1' }, chatViewShown: false };
     const api = fakeShellApi([], { getState: vi.fn(async () => ABSENT), removeProject: vi.fn(async () => ({ ok: false as const, reason: 'a terminal is running' })) });
     const wrapper = mountApp(api);
     await flushPromises();
     const absent = wrapper.get('[data-testid="chat-slot"] [data-testid="absent-project"]');
-    expect(absent.text()).toContain("Damocles can't find alpha");
-    expect(absent.text()).toContain('Its folder may have been moved, renamed or deleted.');
-    expect(absent.get('[data-testid="absent-project-path"]').text()).toBe('/w/alpha');
+    expect(absent.text()).toBe("alpha's chats open again once its folder is back.");
+    expect(absent.find('button').exists()).toBe(false);
     expect(wrapper.get('[data-testid="chat-slot"]').text()).not.toContain('No chat selected');
 
-    await absent.get('[data-testid="absent-project-remove"]').trigger('click');
+    const card = wrapper.get('[data-testid="sidebar-split"] [data-testid="project-locate"]');
+    expect(wrapper.find('[data-testid="chats-list-bar"]').exists()).toBe(false);
+    expect(card.get('[data-testid="project-locate-title"]').text()).toBe("Damocles can't find alpha");
+    expect(card.get('[data-testid="project-locate-why"]').text()).toContain('Its folder may have been moved, renamed or deleted.');
+    expect(card.get('[data-testid="project-locate-path"]').text()).toBe('/w/alpha');
+    expect(card.findAll('button').map((button) => button.attributes('data-testid'))).toEqual(['project-locate-button', 'project-locate-remove']);
+    await card.get('[data-testid="project-locate-remove"]').trigger('click');
     await flushPromises();
     expect(api.removeProject).toHaveBeenCalledWith('p1');
-    expect(absent.get('[role="alert"]').text()).toBe('Could not remove project alpha: a terminal is running');
+    expect(card.get('[data-testid="project-locate-remove-refusal"]').attributes('role')).toBe('alert');
+    expect(card.get('[data-testid="project-locate-remove-refusal"]').text()).toBe('Could not remove project alpha: a terminal is running');
 
     api.push({ ...ABSENT, locale: 'el', projects: [{ ...STATE.projects[0]!, presence: 'unavailable' }, STATE.projects[1]!] });
-    await vi.waitFor(() => expect(wrapper.get('[data-testid="absent-project"]').text()).toContain('Το Damocles δεν βρίσκει το alpha'));
-    expect(wrapper.get('[data-testid="absent-project"]').text()).toContain('δεν είναι συνδεδεμένη ή δεν απάντησε');
-    expect(wrapper.get('[data-testid="absent-project-remove"]').text()).toBe('Αφαίρεση έργου');
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-locate-title"]').text()).toBe('Το Damocles δεν βρίσκει το alpha'));
+    expect(wrapper.get('[data-testid="project-locate-why"]').text()).toContain('δεν είναι συνδεδεμένη ή δεν απάντησε');
+    expect(wrapper.get('[data-testid="project-locate-remove"]').text()).toBe('Αφαίρεση έργου');
+    expect(wrapper.get('[data-testid="absent-project"]').text()).toBe('Οι συνομιλίες του alpha ανοίγουν ξανά μόλις επιστρέψει ο φάκελός του.');
   });
 
   const absentWith = (relocation?: ShellRelocation): ShellState => {
@@ -376,12 +440,12 @@ describe('a remote host that is not connected', () => {
     return { ...rest, projects: [{ ...STATE.projects[0]!, presence: 'missing', ...(relocation ? { relocation } : {}) }, STATE.projects[1]!], selected: { projectKey: 'p1' }, chatViewShown: false };
   };
 
-  it("keeps the chat area's Locate… focused while it locates and while the move runs, which it does not start again", async () => {
+  it("keeps the folder card's Locate… focused while it locates, then hands focus to its title as the move runs, which the rail and the header say", async () => {
     let answer!: () => void;
     const api = fakeShellApi([], { getState: vi.fn(async () => absentWith()), locateProject: vi.fn(() => new Promise<void>((resolve) => { answer = resolve; })) });
     const wrapper = mountApp(api);
     await flushPromises();
-    const locate = wrapper.get('[data-testid="absent-project-locate"]');
+    const locate = wrapper.get('[data-testid="project-locate-button"]');
     (locate.element as HTMLElement).focus();
     await locate.trigger('click');
     expect(api.locateProject).toHaveBeenCalledWith('p1');
@@ -393,58 +457,55 @@ describe('a remote host that is not connected', () => {
     answer();
     await flushPromises();
     expect(locate.attributes('aria-disabled')).toBeUndefined();
+    expect(wrapper.get('[data-testid="project-header-folder"]').text()).toBe('Folder not found');
 
-    api.push(absentWith({ state: 'running', step: 'memory', done: 2, total: 2, reason: { code: 'memoryReadOnly', text: 'Memories move at a later start.' } }));
+    api.push(absentWith({ state: 'running', step: 'memory', done: 2, total: 2, reason: { code: 'memoryReadOnly', text: 'Memories move at a later start.' }, to: '/w/alpha-new' }));
     await flushPromises();
-    const running = wrapper.get('[data-testid="absent-project-locate"]');
-    expect(running.attributes('aria-disabled')).toBe('true');
-    expect(running.attributes('aria-busy')).toBe('true');
-    await running.trigger('click');
-    expect(api.locateProject).toHaveBeenCalledTimes(1);
-    // a running move's waiting reason is progress, not an error, and the row's notice speaks for the project
-    const reason = wrapper.get('[data-testid="absent-project-locate-reason"]');
+    const card = wrapper.get('[data-testid="project-locate"]');
+    expect(card.find('button').exists()).toBe(false);
+    expect(document.activeElement).toBe(card.get('[data-testid="project-locate-title"]').element);
+    expect(card.get('[data-testid="project-locate-title"]').text()).toBe("Moving alpha's chats");
+    // a running move's waiting reason is progress, not an error
+    const reason = card.get('[data-testid="project-locate-reason"]');
     expect(reason.attributes('role')).toBeUndefined();
     expect(reason.classes()).not.toContain('text-(--d-danger-text)');
+    expect(wrapper.get('[data-testid="project-header-folder"]').text()).toBe('Moving its chats');
+    expect(wrapper.get('[role="option"][data-project-key="p1"] [data-pip="folder"]').find('.d-spinning').exists()).toBe(true);
   });
 
-  it("offers Retry and Stop moving… for a paused move in the chat area, which says it waits, not that it works", async () => {
+  it("offers Retry and Stop moving… for a paused move in the folder card, which says it waits, not that it works", async () => {
     const kept = { state: 'paused', step: 'sessions', done: 1, total: 3, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/alpha-new' } as const;
     const paused: ShellRelocation = { ...kept, abandonable: true };
     const api = fakeShellApi([], { getState: vi.fn(async () => absentWith(paused)) });
     const wrapper = mountApp(api);
     await flushPromises();
-    const absent = wrapper.get('[data-testid="absent-project"]');
-    expect(absent.find('[data-testid="absent-project-locate"]').exists()).toBe(false);
-    expect(absent.find('[aria-busy]').exists()).toBe(false);
-    expect(absent.find('.d-spinning').exists()).toBe(false);
-    const reason = absent.get('[data-testid="absent-project-locate-reason"]');
+    const card = wrapper.get('[data-testid="project-locate"]');
+    expect(card.find('[data-testid="project-locate-button"]').exists()).toBe(false);
+    expect(card.find('[aria-busy]').exists()).toBe(false);
+    expect(card.find('.d-spinning').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="project-header-folder"]').text()).toBe('Move paused');
+    const reason = card.get('[data-testid="project-locate-reason"]');
     expect(reason.attributes('role')).toBeUndefined();
     expect(reason.classes()).toContain('text-(--d-danger-text)');
-    await absent.get('[data-testid="absent-project-retry"]').trigger('click');
+    await card.get('[data-testid="project-locate-retry"]').trigger('click');
     await flushPromises();
     expect(api.retryRelocation).toHaveBeenCalledWith('p1');
     api.answerNext({ kind: 'confirm', confirmed: true });
-    await absent.get('[data-testid="absent-project-abandon"]').trigger('click');
+    await card.get('[data-testid="project-locate-abandon"]').trigger('click');
     await flushPromises();
     expect(api.overlayRequests.at(-1)).toMatchObject({ kind: 'confirm', danger: true });
     expect(api.abandonRelocation).toHaveBeenCalledWith('p1');
 
     api.push(absentWith(kept));
     await flushPromises();
-    expect(wrapper.find('[data-testid="absent-project-abandon"]').exists()).toBe(false);
-
-    api.push(absentWith({ state: 'notLocatable', reason: { code: 'chatWorktree', text: 'A chat worktree.' } }));
-    await flushPromises();
-    const notLocatable = wrapper.get('[data-testid="absent-project-locate-reason"]');
-    expect(notLocatable.attributes('role')).toBeUndefined();
-    expect(notLocatable.classes()).not.toContain('text-(--d-danger-text)');
+    expect(wrapper.find('[data-testid="project-locate-abandon"]').exists()).toBe(false);
   });
 
-  it('moves focus to the Projects list once Remove project in the chat area removed the project, and leaves it after a cancelled removal', async () => {
+  it('moves focus to the Projects list once Remove project in the folder card removed the project, and leaves it after a cancelled removal', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => absentWith()) });
     const wrapper = mountApp(api);
     await flushPromises();
-    const remove = wrapper.get('[data-testid="absent-project-remove"]');
+    const remove = wrapper.get('[data-testid="project-locate-remove"]');
     (remove.element as HTMLElement).focus();
     vi.mocked(api.removeProject).mockImplementationOnce(async () => ({ ok: true, removed: false }));
     await remove.trigger('click');
@@ -461,6 +522,22 @@ describe('a remote host that is not connected', () => {
     await remove.trigger('click');
     await flushPromises();
     expect(document.activeElement).toBe(wrapper.get('[data-testid="projects-list"]').element);
+  });
+
+  it('moves focus to Add project once Remove project in the folder card removed the last project', async () => {
+    const { selectedChat: _chat, ...rest } = STATE;
+    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...rest, projects: [{ ...STATE.projects[0]!, presence: 'missing' as const }], selected: { projectKey: 'p1' }, chatViewShown: false })) });
+    const wrapper = mountApp(api);
+    await flushPromises();
+    const remove = wrapper.get('[data-testid="project-locate-remove"]');
+    (remove.element as HTMLElement).focus();
+    vi.mocked(api.removeProject).mockImplementationOnce(async () => {
+      api.push({ ...rest, projects: [], selected: {}, chatViewShown: false });
+      return { ok: true, removed: true };
+    });
+    await remove.trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="add-project"]').element);
   });
 });
 
@@ -772,48 +849,36 @@ describe('App and title bar', () => {
   });
 });
 
-function mountProjects(api: DamoclesShellApi, selectedKey = 'p1', hosts: readonly ShellHost[] = []) {
-  return track(mount(ProjectsSection, {
-    props: { api, projects: STATE.projects, selectedKey, hosts, view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
+function mountRail(api: DamoclesShellApi, selectedKey = 'p1', hosts: readonly ShellHost[] = [], projects: readonly ShellProject[] = STATE.projects) {
+  return track(mount(ProjectRail, {
+    props: { api, projects, selectedKey, hosts, view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, wslReopens: createWslReopens(api) },
     global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
     attachTo: document.body,
   }));
 }
 
-describe('projects section', () => {
-  it('is a listbox of projects with avatar, branch, Untrusted and activity badges', () => {
-    const wrapper = mountProjects(fakeShellApi());
+function mountLocate(api: DamoclesShellApi, project: ShellProject) {
+  return track(mount(FolderCard, { props: { api, project }, global: { plugins: [shellI18n] }, attachTo: document.body }));
+}
+
+describe('project rail', () => {
+  it('is a listbox of avatars with their pips, the selected one marked', () => {
+    const wrapper = mountRail(fakeShellApi());
     const options = wrapper.findAll('[role="option"]');
     expect(options.map((o) => o.attributes('data-project-key'))).toEqual(['p1', 'p2']);
     expect(options[0]!.attributes('aria-selected')).toBe('true');
-    // one background class per state, so the pointer never takes the selected row's tint
-    const grounds = (option: (typeof options)[number]): string[] => option.classes().filter((name) => name.startsWith('bg-(') || name.startsWith('hover:bg-('));
-    expect(grounds(options[0]!)).toEqual(['bg-(--d-accent-soft)']);
-    expect(grounds(options[1]!)).toEqual(['hover:bg-(--d-hover)']);
-    expect(options[0]!.find('[data-testid="untrusted-badge"]').exists()).toBe(false);
-    expect(options[0]!.get('[data-testid="activity-badge"]').text()).toBe('1 running');
-    expect(options[1]!.text()).toContain('main');
-    expect(options[1]!.get('[data-testid="untrusted-badge"]').text()).toBe('Untrusted');
-    expect(options[1]!.get('[data-testid="activity-badge"]').text()).toBe('1 waiting');
-    // D48: a badge whose tone is picked at runtime takes .d-tone-<tone>, its tint mixed from --tone.
-    const tone = (badge: ReturnType<typeof wrapper.get>): string[] => badge.classes().filter((name) => name.startsWith('d-tone-') || name.includes('-text)'));
-    expect(tone(options[0]!.get('[data-testid="activity-badge"]'))).toEqual(['d-tone-accent']);
-    expect(tone(options[1]!.get('[data-testid="activity-badge"]'))).toEqual(['d-tone-warning']);
-    expect(tone(options[1]!.get('[data-testid="untrusted-badge"]'))).toEqual(['d-tone-warning']);
+    expect(options[0]!.find('[data-testid="rail-selected-mark"]').exists()).toBe(true);
+    expect(options[1]!.find('[data-testid="rail-selected-mark"]').exists()).toBe(false);
+    expect(options[0]!.get('[data-testid="activity-pip"]').attributes('data-pip')).toBe('running');
+    expect(options[1]!.get('[data-testid="activity-pip"]').text()).toBe('1');
+    // the Untrusted badge is the project header's, never an avatar's
+    expect(wrapper.find('[data-testid="untrusted-badge"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="add-project"]').attributes('aria-label')).toBe('Open a project folder');
-  });
-
-  it('opens the trust prompt from the Untrusted badge without selecting the project', async () => {
-    const api = fakeShellApi();
-    const wrapper = mountProjects(api);
-    await wrapper.get('[data-project-key="p2"] [data-testid="untrusted-badge"]').trigger('click');
-    expect(api.grantTrust).toHaveBeenCalledWith('p2');
-    expect(api.selectProject).not.toHaveBeenCalled();
   });
 
   it('moves with the arrow keys and selects with Enter', async () => {
     const api = fakeShellApi();
-    const wrapper = mountProjects(api);
+    const wrapper = mountRail(api);
     const list = wrapper.get('[role="listbox"]');
     expect(list.attributes('aria-activedescendant')).toBe(wrapper.findAll('[role="option"]')[0]!.attributes('id'));
     await list.trigger('keydown', { key: 'ArrowDown' });
@@ -826,7 +891,7 @@ describe('projects section', () => {
   it('offers Trust and Remove project in the overlay menu and shows a refused remove', async () => {
     const api = fakeShellApi([], { removeProject: vi.fn(async () => ({ ok: false as const, reason: 'a chat is running' })) });
     api.answerNext({ kind: 'menu', itemId: 'remove' });
-    const wrapper = mountProjects(api);
+    const wrapper = mountRail(api);
     await wrapper.get('[data-project-key="p2"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
 
@@ -834,22 +899,25 @@ describe('projects section', () => {
     expect(request).toMatchObject({ kind: 'menu', label: 'Actions for beta', anchor: { x: 30, y: 40, width: 0, height: 0 } });
     expect(request?.kind === 'menu' && request.items.map((item) => (item.kind === 'item' ? item.label : '-'))).toEqual(['Trust project', '-', 'Move up', 'Move down', '-', 'Project look…', '-', 'Remove project']);
     expect(api.removeProject).toHaveBeenCalledWith('p2');
-    expect(wrapper.get('[role="alert"]').text()).toBe('Could not remove project beta: a chat is running');
+    // the work column's notices card shows it
+    expect(wrapper.emitted('notices')?.at(-1)?.[0]).toMatchObject({ refusal: { text: 'Could not remove project beta: a chat is running' } });
   });
 
-  it("opens Project look… from the row's menu, says what was saved under the list, and marks a project with its own look", async () => {
+  it('opens the project menu with Shift+F10 on the active avatar, anchored to it', async () => {
+    const api = fakeShellApi();
+    const wrapper = mountRail(api);
+    const list = wrapper.get('[role="listbox"]');
+    await list.trigger('keydown', { key: 'ArrowDown' });
+    await list.trigger('keydown', { key: 'F10', shiftKey: true });
+    await flushPromises();
+    expect(api.overlayRequests.at(-1)).toMatchObject({ kind: 'menu', label: 'Actions for beta' });
+  });
+
+  it("opens Project look… from the avatar's menu and says what was saved in the status line", async () => {
     const api = fakeShellApi([], { projectLook: vi.fn(async () => ({ kind: 'saved' as const, look: 'touches' as const })) });
     api.answerNext({ kind: 'menu', itemId: 'look' });
-    const projects = [{ ...STATE.projects[0]!, look: 'full' as const }, { ...STATE.projects[1]!, look: 'touches' as const }];
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects, selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
+    const wrapper = mountRail(api);
     const [alpha, beta] = wrapper.findAll('[role="option"]');
-    expect(alpha!.get('[data-testid="project-look-mark"]').attributes('aria-label')).toBe('Has its own theme');
-    expect(beta!.get('[data-testid="project-look-mark"]').attributes('aria-label')).toBe('Has touches on its theme');
-
     await beta!.trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
     expect(api.projectLook).toHaveBeenCalledWith('p2');
@@ -863,11 +931,7 @@ describe('projects section', () => {
 
   it('says a saved theme of its own is missing, with its name only while one is known, and never leaves a blank in the sentence', async () => {
     const api = fakeShellApi();
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: STATE.projects, selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
+    const wrapper = mountRail(api);
     const beta = wrapper.findAll('[role="option"]')[1]!;
     const saved = async (result: Awaited<ReturnType<typeof api.projectLook>>): Promise<string> => {
       vi.mocked(api.projectLook).mockResolvedValueOnce(result);
@@ -882,49 +946,32 @@ describe('projects section', () => {
     expect(await saved({ kind: 'saved', look: 'none' })).toBe('beta now uses the current theme.');
   });
 
-  it('marks a project whose folder is not there on its row, and offers only Locate, its order and Remove project', async () => {
+  it('offers only Locate, its order and Remove project for a project whose folder is not there', async () => {
     const api = fakeShellApi();
     api.answerNext({ kind: 'menu', itemId: 'remove' });
-    const projects = [{ ...STATE.projects[0]!, presence: 'missing' as const }, { ...STATE.projects[1]!, presence: 'unavailable' as const }];
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects, selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const [alpha, beta] = wrapper.findAll('[role="option"]');
-    expect(alpha!.get('[data-testid="presence-badge"]').text()).toBe('Folder not found');
-    expect(alpha!.attributes('title')).toBe('/w/alpha (folder not found)');
-    expect(beta!.get('[data-testid="presence-badge"]').text()).toBe('Not available');
-    expect(beta!.attributes('title')).toBe('/w/beta (not available)');
-    // the folder's trust can wait until it is back
-    expect(beta!.find('[data-testid="untrusted-badge"]').exists()).toBe(false);
-
-    await beta!.trigger('contextmenu', { clientX: 30, clientY: 40 });
+    const wrapper = mountRail(api, 'p1', [], [{ ...STATE.projects[0]!, presence: 'missing' }, { ...STATE.projects[1]!, presence: 'unavailable' }]);
+    await wrapper.findAll('[role="option"]')[1]!.trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
     const request = api.overlayRequests[0];
     expect(request?.kind === 'menu' && request.items.map((item) => (item.kind === 'item' ? item.label : '-'))).toEqual(['Locate…', '-', 'Move up', 'Move down', '-', 'Project look…', '-', 'Remove project']);
     expect(api.removeProject).toHaveBeenCalledWith('p2');
   });
 
-  it('shows a missing project\'s Locate notice under its row: Locate…, the move\'s progress, a pause with Retry, a refusal', async () => {
+  it('shows a missing project\'s folder card: Locate…, the move\'s progress, a pause with Retry, a refusal', async () => {
     const api = fakeShellApi();
     const base = { ...STATE.projects[0]!, presence: 'missing' as const };
-    const mountWith = (project: ShellProject) => track(mount(ProjectsSection, {
-      props: { api, projects: [project], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const absent = mountWith(base).get('[data-testid="project-locate"]');
+    const absent = mountLocate(api, base).get('[data-testid="project-locate"]');
     expect(absent.attributes('data-state')).toBe('absent');
+    expect(absent.attributes('aria-hidden')).toBeUndefined();
     await absent.get('[data-testid="project-locate-button"]').trigger('click');
     expect(api.locateProject).toHaveBeenCalledWith('p1');
 
-    const running = mountWith({ ...base, relocation: { state: 'running', step: 'sessions', done: 2, total: 5 } }).get('[data-testid="project-locate"]');
+    const running = mountLocate(api, { ...base, relocation: { state: 'running', step: 'sessions', done: 2, total: 5, to: '/w/alpha-new' } }).get('[data-testid="project-locate"]');
     expect(running.attributes('data-state')).toBe('running');
     expect(running.get('[data-testid="project-locate-progress"]').text()).toBe('Moving chats: 2 of 5 chats');
     expect(running.find('[data-testid="project-locate-button"]').exists()).toBe(false);
 
-    const paused = mountWith({ ...base, relocation: { state: 'paused', step: 'sessions', done: 2, total: 5, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/alpha-new' } }).get('[data-testid="project-locate"]');
+    const paused = mountLocate(api, { ...base, relocation: { state: 'paused', step: 'sessions', done: 2, total: 5, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/alpha-new' } }).get('[data-testid="project-locate"]');
     expect(paused.get('[data-testid="project-locate-progress"]').text()).toBe('Paused. Moving chats: 2 of 5 chats');
     expect(paused.find('[data-testid="project-locate-button"]').exists()).toBe(false);
     expect(paused.get('[data-testid="project-locate-reason"]').attributes('data-code')).toBe('conflict');
@@ -933,60 +980,43 @@ describe('projects section', () => {
     // its core cannot abandon a move
     expect(paused.find('[data-testid="project-locate-abandon"]').exists()).toBe(false);
 
-    const refused = mountWith({ ...base, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } }).get('[data-testid="project-locate"]');
+    const refused = mountLocate(api, { ...base, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } }).get('[data-testid="project-locate"]');
     expect(refused.get('[data-testid="project-locate-reason"]').text()).toBe('You picked the project\'s own folder.');
     expect(refused.find('[data-testid="project-locate-button"]').exists()).toBe(true);
   });
 
-  it('names every step of a move on its row, one chat in the singular, a step with no chats to count by its name, and a step a newer core adds as moving', () => {
+  it('names every step of a move, one chat in the singular, a step with no chats to count by its name, and a step a newer core adds as moving', () => {
     const api = fakeShellApi();
     const base = { ...STATE.projects[0]!, presence: 'missing' as const };
-    const progress = (relocation: ShellRelocation) => track(mount(ProjectsSection, {
-      props: { api, projects: [{ ...base, relocation }], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    })).get('[data-testid="project-locate-progress"]').text();
-    expect(progress({ state: 'running', step: 'worktrees', done: 3, total: 3 })).toBe('Updating chat worktrees: 3 of 3 chats');
-    expect(progress({ state: 'paused', step: 'repair', done: 3, total: 3, reason: { code: 'registryUnreadable', text: 'The registry is unreadable.' }, to: '/w/alpha-new' })).toBe('Paused. Re-linking chat worktrees: 3 of 3 chats');
-    expect(progress({ state: 'running', step: 'sessions', done: 0, total: 1 })).toBe('Moving chats: 0 of 1 chat');
-    expect(progress({ state: 'running', step: 'checkpoints', done: 0, total: 0 })).toBe('Moving checkpoints');
-    expect(progress({ state: 'running', step: 'future' as RelocationStepName, done: 1, total: 2 })).toBe('Moving: 1 of 2 chats');
+    const progress = (relocation: ShellRelocation) => mountLocate(api, { ...base, relocation }).get('[data-testid="project-locate-progress"]').text();
+    const to = '/w/alpha-new';
+    expect(progress({ state: 'running', step: 'worktrees', done: 3, total: 3, to })).toBe('Updating chat worktrees: 3 of 3 chats');
+    expect(progress({ state: 'paused', step: 'repair', done: 3, total: 3, reason: { code: 'registryUnreadable', text: 'The registry is unreadable.' }, to })).toBe('Paused. Re-linking chat worktrees: 3 of 3 chats');
+    expect(progress({ state: 'running', step: 'sessions', done: 0, total: 1, to })).toBe('Moving chats: 0 of 1 chat');
+    expect(progress({ state: 'running', step: 'artifacts', done: 1, total: 2, to })).toBe('Updating artifacts: 1 of 2 chats');
+    expect(progress({ state: 'running', step: 'checkpoints', done: 0, total: 0, to })).toBe('Moving checkpoints');
+    expect(progress({ state: 'running', step: 'future' as RelocationStepName, done: 1, total: 2, to })).toBe('Moving: 1 of 2 chats');
   });
 
-  it('describes a missing project\'s option by the notice\'s text alone, and speaks a refusal or pause of any row from outside the listbox', async () => {
+  it('speaks a refusal or pause of the folder card as an alert', async () => {
     const api = fakeShellApi();
     const base = { ...STATE.projects[1]!, presence: 'missing' as const };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [STATE.projects[0]!, base], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
+    const wrapper = mountLocate(api, base);
     const alert = () => document.querySelector('[role="alert"][data-testid="project-locate-alert"][data-project-key="p2"]');
-    const description = () => wrapper.get('[data-project-key="p2"][role="option"]').attributes('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent?.trim()).join(' ');
-    expect(description()).toBe('Moved or renamed? Locate its folder to keep its chats.');
     expect(alert()?.textContent?.trim()).toBe('');
-
-    await wrapper.setProps({ projects: [STATE.projects[0]!, { ...base, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } }] });
+    await wrapper.setProps({ project: { ...base, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } } });
     expect(alert()?.textContent?.trim()).toBe('You picked the project\'s own folder.');
-    expect(description()).not.toContain('Locate…');
-
-    await wrapper.setProps({ projects: [STATE.projects[0]!, { ...base, relocation: { state: 'paused', step: 'sessions', done: 1, total: 3, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/beta-new' } }] });
+    await wrapper.setProps({ project: { ...base, relocation: { state: 'paused', step: 'sessions', done: 1, total: 3, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/beta-new' } } });
     expect(alert()?.textContent?.trim()).toBe('The move paused.');
-    expect(description()).not.toContain('Retry');
-
-    await wrapper.setProps({ projects: [STATE.projects[0]!, { ...base, relocation: { state: 'running', step: 'sessions', done: 1, total: 3, reason: { code: 'memoryReadOnly', text: 'Memories wait.' } } }] });
+    await wrapper.setProps({ project: { ...base, relocation: { state: 'running', step: 'sessions', done: 1, total: 3, reason: { code: 'memoryReadOnly', text: 'Memories wait.' }, to: '/w/beta-new' } } });
     expect(alert()?.textContent?.trim()).toBe('');
   });
 
-  it('offers Retry for a paused move in the project menu, and Locate… for a missing folder, each doing what the row\'s link does', async () => {
+  it('offers Retry for a paused move in the project menu, and Locate… for a missing folder, each doing what the card\'s button does', async () => {
     const api = fakeShellApi();
     const paused: ShellProject = { ...STATE.projects[0]!, presence: 'missing', relocation: { state: 'paused', step: 'sessions', done: 1, total: 3, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/alpha-new' } };
     const missing: ShellProject = { ...STATE.projects[1]!, presence: 'missing' };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [paused, missing], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
+    const wrapper = mountRail(api, 'p1', [], [paused, missing]);
     const [alpha, beta] = wrapper.findAll('[role="option"]');
     api.answerNext({ kind: 'menu', itemId: 'retry' });
     await alpha!.trigger('contextmenu', { clientX: 30, clientY: 40 });
@@ -1001,44 +1031,29 @@ describe('projects section', () => {
     expect(api.locateProject).toHaveBeenCalledWith('p2');
   });
 
-  it('keeps a missing project\'s row and notice together until the notice has left, once the folder is back', async () => {
+  it('shows the selected missing project\'s folder card in the chat list\'s place, until another project is selected', async () => {
     const api = fakeShellApi();
     const missing: ShellProject = { ...STATE.projects[0]!, presence: 'missing' };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [missing], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n], stubs: { transition: false } },
+    const wrapper = track(mount(Sidebar, {
+      props: { api, state: { ...STATE, projects: [missing, STATE.projects[1]!] } },
+      global: { ...sidebarGlobal(api), stubs: { transition: false } },
       attachTo: document.body,
     }));
-    const unit = () => wrapper.find('[role="none"][data-flip="p:p1"]');
-    expect(unit().exists()).toBe(true);
-    await wrapper.setProps({ projects: [STATE.projects[0]!] });
-    expect(unit().find('[data-testid="project-locate"]').exists()).toBe(true);
-    await vi.waitFor(() => expect(unit().exists()).toBe(false));
-    expect(wrapper.find('[data-testid="project-locate"]').exists()).toBe(false);
-    expect(wrapper.find('[role="option"][data-project-key="p1"]').exists()).toBe(true);
+    await flushPromises();
+    const notice = () => wrapper.find('[data-testid="sidebar-split"] [data-testid="project-locate"]');
+    expect(notice().attributes('data-project-key')).toBe('p1');
+    expect(wrapper.find('[data-testid="chats-list-bar"]').exists()).toBe(false);
+    // the dock stays under it
+    expect(wrapper.find('[data-testid="sidebar-split"] [data-testid="files-section"]').exists()).toBe(true);
+    await wrapper.setProps({ state: { ...STATE, selected: { ...STATE.selected, projectKey: 'p2' }, projects: [missing, STATE.projects[1]!] } });
+    await vi.waitFor(() => expect(notice().exists()).toBe(false));
+    expect(wrapper.find('[data-testid="chats-list-bar"]').exists()).toBe(true);
   });
 
-  it('titles a missing remote project\'s row by its host, path and presence, and keeps its name room beside the host badge', () => {
-    const remote: ShellProject = { ...STATE.projects[0]!, key: 'ssh+h1|/srv/app', fsPath: '/srv/app', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux', connection: 'connected', trash: false, presence: 'missing' };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api: fakeShellApi(), projects: [remote], selectedKey: remote.key, hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const row = wrapper.get('[role="option"]');
-    expect(row.attributes('title')).toBe('prod-1: /srv/app (folder not found)');
-    expect(row.get('[data-testid="presence-badge"] span').classes()).toContain('@max-[14.5rem]/row:sr-only');
-  });
-
-  it('offers Stop moving… on a paused move\'s row and in the project menu, which abandons it only once the danger confirmation naming both folders is accepted', async () => {
+  it('offers Stop moving… on a paused move\'s notice and in the project menu, which abandons it only once the danger confirmation naming both folders is accepted', async () => {
     const api = fakeShellApi();
     const project: ShellProject = { ...STATE.projects[0]!, presence: 'missing', relocation: { state: 'paused', step: 'sessions', done: 1, total: 3, reason: { code: 'conflict', text: 'The move paused.' }, to: '/w/alpha-new', abandonable: true } };
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [project], selectedKey: 'p1', hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const stop = wrapper.get('[data-testid="project-locate-abandon"]');
+    const stop = mountLocate(api, project).get('[data-testid="project-locate-abandon"]');
     expect(stop.text()).toBe('Stop moving…');
 
     // cancelled: nothing is abandoned
@@ -1054,9 +1069,10 @@ describe('projects section', () => {
     await flushPromises();
     expect(api.abandonRelocation).toHaveBeenCalledWith('p1');
 
+    const rail = mountRail(api, 'p1', [], [project]);
     api.answerNext({ kind: 'menu', itemId: 'abandon' });
     api.answerNext({ kind: 'confirm', confirmed: true });
-    await wrapper.get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
+    await rail.get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
     const menu = api.overlayRequests.find((request) => request.kind === 'menu');
     expect(menu?.kind === 'menu' && menu.items.map((item) => (item.kind === 'item' ? item.label : '-'))).toEqual(['Retry', 'Stop moving…', '-', 'Move up', 'Move down', '-', 'Project look…', '-', 'Remove project']);
@@ -1064,22 +1080,17 @@ describe('projects section', () => {
     expect(api.abandonRelocation).toHaveBeenCalledTimes(2);
   });
 
-  it('never offers Locate… for a missing folder in a chat worktree: its row, its menu and the chat area say why, Remove still offered', async () => {
+  it('never offers Locate… for a missing folder in a chat worktree: its notice, its menu and the chat area say why, Remove still offered', async () => {
     const reason = { code: 'chatWorktree', text: 'C:\\wt is a chat worktree of C:\\acme.' };
     const project: ShellProject = { ...STATE.projects[0]!, presence: 'missing', relocation: { state: 'notLocatable', reason } };
     const api = fakeShellApi();
-    const wrapper = track(mount(ProjectsSection, {
-      props: { api, projects: [project], selectedKey: project.key, hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const notice = wrapper.get('[data-testid="project-locate"]');
+    const notice = mountLocate(api, project).get('[data-testid="project-locate"]');
     expect(notice.attributes('data-state')).toBe('notLocatable');
     expect(notice.get('[data-testid="project-locate-reason"]').attributes('data-code')).toBe('chatWorktree');
     expect(notice.get('[data-testid="project-locate-reason"]').text()).toBe(reason.text);
     expect(notice.find('[data-testid="project-locate-button"]').exists()).toBe(false);
     api.answerNext({ kind: 'menu', itemId: 'remove' });
-    await wrapper.get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
+    await mountRail(api, project.key, [], [project]).get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
     const request = api.overlayRequests.at(-1);
     const labels = request?.kind === 'menu' ? request.items.map((item) => (item.kind === 'item' ? item.label : '-')) : [];
@@ -1090,37 +1101,33 @@ describe('projects section', () => {
     const app = mountApp(fakeShellApi([], { getState: vi.fn(async () => ({ ...rest, projects: [project], selected: { projectKey: project.key }, chatViewShown: false })) }));
     await flushPromises();
     const absent = app.get('[data-testid="chat-slot"] [data-testid="absent-project"]');
-    expect(absent.find('[data-testid="absent-project-locate"]').exists()).toBe(false);
-    expect(absent.get('[data-testid="absent-project-locate-reason"]').text()).toBe(reason.text);
-    expect(absent.find('[data-testid="absent-project-remove"]').exists()).toBe(true);
+    expect(absent.find('button').exists()).toBe(false);
+    const card = app.get('[data-testid="sidebar-split"] [data-testid="project-locate"]');
+    expect(card.find('[data-testid="project-locate-button"]').exists()).toBe(false);
+    expect(card.get('[data-testid="project-locate-reason"]').text()).toBe(reason.text);
+    expect(card.find('[data-testid="project-locate-remove"]').exists()).toBe(true);
   });
 
   it('offers Locate… on a missing remote project, and turns it off naming the update on a host whose server cannot move folders, Remove still offered', async () => {
     const api = fakeShellApi();
     const remote: ShellProject = { ...STATE.projects[0]!, key: 'ssh+h1|/srv/app', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux', connection: 'connected', trash: false, presence: 'missing' };
-    const mountWith = (project: ShellProject) => track(mount(ProjectsSection, {
-      props: { api, projects: [project], selectedKey: project.key, hosts: [], view: 'flat' as const, groups: STATE.projectGroups, platform: 'win32' as const, collapsed: false, bodySize: 150 },
-      global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
-      attachTo: document.body,
-    }));
-    const supported = mountWith(remote).get('[data-testid="project-locate"]');
+    const supported = mountLocate(api, remote).get('[data-testid="project-locate"]');
     expect(supported.find('[data-testid="project-locate-unsupported"]').exists()).toBe(false);
     await supported.get('[data-testid="project-locate-button"]').trigger('click');
     expect(api.locateProject).toHaveBeenCalledWith('ssh+h1|/srv/app');
 
     vi.mocked(api.locateProject).mockClear();
-    const wrapper = mountWith({ ...remote, locateUnsupported: true });
-    const unsupported = wrapper.get('[data-testid="project-locate"]');
+    const unsupported = mountLocate(api, { ...remote, locateUnsupported: true }).get('[data-testid="project-locate"]');
     expect(unsupported.get('[data-testid="project-locate-unsupported"]').text()).toBe('Update Damocles on prod-1 to locate this folder.');
     expect(unsupported.get('[data-testid="project-locate-button"]').attributes('disabled')).toBeDefined();
     await unsupported.get('[data-testid="project-locate-button"]').trigger('click');
     expect(api.locateProject).not.toHaveBeenCalled();
     // a refusal from before the host's server was replaced still says why Locate… is off
-    const refused = mountWith({ ...remote, locateUnsupported: true, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } }).get('[data-testid="project-locate"]');
+    const refused = mountLocate(api, { ...remote, locateUnsupported: true, relocation: { state: 'refused', reason: { code: 'sameFolder', text: 'You picked the project\'s own folder.' } } }).get('[data-testid="project-locate"]');
     expect(refused.get('[data-testid="project-locate-unsupported"]').text()).toBe('Update Damocles on prod-1 to locate this folder.');
     expect(refused.get('[data-testid="project-locate-button"]').attributes('disabled')).toBeDefined();
     api.answerNext({ kind: 'menu', itemId: 'remove' });
-    await wrapper.get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
+    await mountRail(api, remote.key, [], [{ ...remote, locateUnsupported: true }]).get('[role="option"]').trigger('contextmenu', { clientX: 30, clientY: 40 });
     await flushPromises();
     const request = api.overlayRequests.at(-1);
     const labels = request?.kind === 'menu' ? request.items.map((item) => (item.kind === 'item' ? item.label : '-')) : [];
@@ -1129,24 +1136,24 @@ describe('projects section', () => {
     expect(api.removeProject).toHaveBeenCalledWith('ssh+h1|/srv/app');
   });
 
-  it('turns the chat area\'s Locate… off with the update it needs on a host whose server cannot move folders, in English and Greek', async () => {
+  it('turns the folder card\'s Locate… off with the update it needs on a host whose server cannot move folders, in English and Greek', async () => {
     const { selectedChat: _chat, ...rest } = STATE;
     const remote: ShellProject = { ...STATE.projects[0]!, key: 'ssh+h1|/srv/app', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux', connection: 'connected', trash: false, presence: 'missing', locateUnsupported: true };
     const ABSENT: ShellState = { ...rest, projects: [remote], selected: { projectKey: remote.key }, chatViewShown: false };
     const api = fakeShellApi([], { getState: vi.fn(async () => ABSENT) });
     const wrapper = mountApp(api);
     await flushPromises();
-    const absent = wrapper.get('[data-testid="chat-slot"] [data-testid="absent-project"]');
-    expect(absent.get('[data-testid="absent-project-locate"]').attributes('disabled')).toBeDefined();
-    expect(absent.get('[data-testid="absent-project-locate-unsupported"]').text()).toBe('Update Damocles on prod-1 to locate this folder.');
+    const card = wrapper.get('[data-testid="sidebar-split"] [data-testid="project-locate"]');
+    expect(card.get('[data-testid="project-locate-button"]').attributes('disabled')).toBeDefined();
+    expect(card.get('[data-testid="project-locate-unsupported"]').text()).toBe('Update Damocles on prod-1 to locate this folder.');
     api.push({ ...ABSENT, locale: 'el' });
-    await vi.waitFor(() => expect(wrapper.get('[data-testid="absent-project-locate-unsupported"]').text()).toBe('Ενημερώστε το Damocles στο prod-1 για να εντοπίσετε αυτόν τον φάκελο.'));
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-locate-unsupported"]').text()).toBe('Ενημερώστε το Damocles στο prod-1 για να εντοπίσετε αυτόν τον φάκελο.'));
   });
 
   const PROD: ShellHost = { hostId: 'h1', kind: 'ssh', authorityKey: 'ssh+h1', name: 'prod-1', connection: 'connected', signInNeeded: false };
   const STAGING: ShellHost = { hostId: 'h2', kind: 'ssh', authorityKey: 'ssh+h2', name: 'staging', connection: 'offline', signInNeeded: false };
   const addMenu = async (api: ReturnType<typeof fakeShellApi>): Promise<string[]> => {
-    const wrapper = mountProjects(api, 'p1', [PROD, STAGING]);
+    const wrapper = mountRail(api, 'p1', [PROD, STAGING]);
     await wrapper.get('[data-testid="add-project"]').trigger('click');
     await flushPromises();
     const request = api.overlayRequests.at(-1);
@@ -1164,7 +1171,7 @@ describe('projects section', () => {
 
   it('shows every remote entry point in every build: the add button opens its menu, with no gate', async () => {
     const api = fakeShellApi();
-    const wrapper = mountProjects(api, 'p1');
+    const wrapper = mountRail(api, 'p1');
     const button = wrapper.get('[data-testid="add-project"]');
     expect(button.attributes('aria-haspopup')).toBe('menu');
     expect(button.attributes('aria-expanded')).toBe('false');
@@ -1184,11 +1191,11 @@ describe('projects section', () => {
     expect(api.openConnect).not.toHaveBeenCalled();
   });
 
-  it('puts Connect to host after the view switch and before the add button, opening the Connect dialog on its host list', async () => {
+  it('puts Connect to host after the add button and before the view switch in the rail foot, opening the Connect dialog on its host list', async () => {
     const api = fakeShellApi();
-    const wrapper = mountProjects(api, 'p1', [PROD]);
-    const actions = wrapper.findAll('[data-testid="sidebar-section-actions"] button');
-    expect(actions.map((button) => button.attributes('data-testid'))).toEqual(['projects-view', 'connect-host', 'add-project']);
+    const wrapper = mountRail(api, 'p1', [PROD]);
+    const actions = wrapper.findAll('button');
+    expect(actions.map((button) => button.attributes('data-testid'))).toEqual(['add-project', 'connect-host', 'projects-view']);
     expect(actions[1]!.attributes()).toMatchObject({ 'aria-label': 'Connect to host', title: 'Connect to host' });
     await actions[1]!.trigger('click');
     expect(api.openConnect).toHaveBeenCalledWith();
@@ -1212,15 +1219,30 @@ const CHATS: ShellChat[] = [
   chat({ id: 'c3', title: 'Old idea', timestamp: LONG_AGO, model: { provider: 'my-gateway', id: 'custom-model' } }),
 ];
 
-function mountChats(api: DamoclesShellApi, selectedChatId: string | undefined = 'c1') {
+function mountChats(api: DamoclesShellApi, selectedChatId: string | undefined = 'c1', tagColors: ShellTagColors = {}) {
   return track(mount(ChatsSection, {
-    props: { api, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', collapsed: false },
+    props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors },
     global: { plugins: [shellI18n] },
     attachTo: document.body,
   }));
 }
 
 describe('chats section', () => {
+  // Only the Chats list refreshes the shared list, so the starred tabs never show a state it stopped following.
+  it('drops the shared list as it unmounts, and a list still in flight lands nowhere', async () => {
+    const api = fakeShellApi(CHATS);
+    const store = createChatListStore(api);
+    const props = { api, store, grouping: 'date' as const, folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'c1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} };
+    const wrapper = mount(ChatsSection, { props, global: { plugins: [shellI18n] }, attachTo: document.body });
+    await flushPromises();
+    expect(store.list.value?.chats.map((each) => each.id)).toEqual(['c1', 'c2', 'c3']);
+    void store.refresh('p1', 1, '');
+    wrapper.unmount();
+    expect(store.list.value).toBeNull();
+    await flushPromises();
+    expect(store.list.value).toBeNull();
+  });
+
   it('lists the project chats as a listbox grouped by day with status, model and tag', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
@@ -1314,19 +1336,47 @@ describe('chats section', () => {
     await wrapper.get('[data-chat-id="c1"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
     await flushPromises();
     expect(api.overlayRequests[0]).toMatchObject({ label: 'Actions for Fix login' });
-    expect(labels(0)).toEqual(['Open', '-', 'Rename chat', 'Change tag', 'Remove tag', '-', 'Delete chat']);
+    expect(labels(0)).toEqual(['Open', '-', 'Star chat', 'Rename chat', 'Change tag', 'Remove tag', '-', 'Delete chat']);
     expect(api.tagChat).toHaveBeenCalledWith('c1', null);
 
     api.answerNext({ kind: 'menu', itemId: 'open' });
     await wrapper.get('[data-chat-id="c3"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
     await flushPromises();
-    expect(labels(1)).toEqual(['Open', '-', 'Rename chat', 'Tag chat', '-', 'Delete chat']);
+    expect(labels(1)).toEqual(['Open', '-', 'Star chat', 'Rename chat', 'Tag chat', '-', 'Delete chat']);
     expect(api.selectChat).toHaveBeenCalledWith('c3');
 
     const list = wrapper.get('[role="listbox"]');
     await list.trigger('keydown', { key: 'F10', shiftKey: true });
     await flushPromises();
     expect(api.overlayRequests[2]?.kind).toBe('menu');
+  });
+
+  it('stars and unstars a chat from its menu and its Star button as the state names it, and marks a starred row', async () => {
+    const api = fakeShellApi(CHATS);
+    const wrapper = mountChats(api);
+    await wrapper.setProps({ starred: [{ id: 'c1' }] });
+    await flushPromises();
+    const item = (index: number) => {
+      const request = api.overlayRequests[index];
+      return request?.kind === 'menu' ? request.items.find((each) => each.kind === 'item' && each.id === 'star') : undefined;
+    };
+
+    api.answerNext({ kind: 'menu', itemId: 'star' });
+    await wrapper.get('[data-chat-id="c1"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
+    await flushPromises();
+    expect(item(0)).toMatchObject({ label: 'Unstar chat', icon: 'star-off' });
+    expect(api.setStarred).toHaveBeenLastCalledWith('c1', false);
+    expect(wrapper.find('[data-chat-id="c1"] [data-testid="chat-star-mark"]').exists()).toBe(true);
+
+    api.answerNext({ kind: 'menu', itemId: 'star' });
+    await wrapper.get('[data-chat-id="c3"]').trigger('contextmenu', { clientX: 10, clientY: 20 });
+    await flushPromises();
+    expect(item(1)).toMatchObject({ label: 'Star chat', icon: 'star' });
+    expect(api.setStarred).toHaveBeenLastCalledWith('c3', true);
+    expect(wrapper.find('[data-chat-id="c3"] [data-testid="chat-star-mark"]').exists()).toBe(false);
+
+    await wrapper.get('[data-chat-id="c3"] [data-testid="chat-action-star"]').trigger('click');
+    expect(api.setStarred).toHaveBeenLastCalledWith('c3', true);
   });
 
   it('offers only Open and Delete for a chat with no saved conversation, by menu, row buttons and F2', async () => {
@@ -1527,16 +1577,58 @@ describe('chats section', () => {
     expect(api.renameChat).toHaveBeenCalledTimes(1);
   });
 
-  it('tags through the overlay tag picker', async () => {
+  it('tags through the overlay tag picker and saves only a color the user picked', async () => {
     const api = fakeShellApi(CHATS);
     api.answerNext({ kind: 'tagPicker', tag: 'later' });
-    const wrapper = mountChats(api);
+    const wrapper = mountChats(api, 'c1', { docs: 'success', later: 'danger' });
     await flushPromises();
     await wrapper.get('[data-chat-id="c3"] [data-testid="chat-action-tag"]').trigger('click');
     await flushPromises();
-    expect(api.overlayRequests[0]).toMatchObject({ kind: 'tagPicker', tags: ['auth', 'docs'], placeholder: 'Enter tag…' });
+    expect(api.overlayRequests[0]).toMatchObject({ kind: 'tagPicker', tags: ['auth', 'docs'], placeholder: 'Enter tag…', colors: { docs: 'success' } });
     expect(api.overlayRequests[0]).not.toHaveProperty('current');
     expect(api.tagChat).toHaveBeenCalledWith('c3', 'later');
+    expect(api.setTagColor).not.toHaveBeenCalled();
+
+    api.answerNext({ kind: 'tagPicker', tag: 'auth', color: '#00809a99' as TagColor });
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-tag"]').trigger('click');
+    await flushPromises();
+    expect(api.setTagColor).toHaveBeenCalledWith('auth', '#00809a99');
+    expect(api.tagChat).toHaveBeenCalledTimes(1);
+    expect(api.overlayRequests[1]).not.toHaveProperty('colorsFull');
+
+    // main says every tag color is in use, which the picker shows before a pick
+    await wrapper.setProps({ tagColorsFull: true });
+    api.answerNext({ kind: 'dismissed' });
+    await wrapper.get('[data-chat-id="c1"] [data-testid="chat-action-tag"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[2]).toMatchObject({ kind: 'tagPicker', colorsFull: true });
+  });
+
+  it('marks tag chips and badges with a dot of the tag color and names each chip with its count', async () => {
+    const api = fakeShellApi([...CHATS, chat({ id: 'c4', title: 'More docs', timestamp: NOW - 2000, tag: 'docs' })]);
+    const wrapper = mountChats(api, 'c1', { docs: '#00809a99' as TagColor });
+    await flushPromises();
+    const docs = wrapper.get('[data-testid="tag-chip"][data-tag="docs"]');
+    expect(docs.attributes('aria-label')).toBe('docs, 2 chats');
+    expect(docs.get('[data-testid="tag-dot"]').attributes('data-tag-color')).toBe('#00809a99');
+    expect(wrapper.get('[data-testid="tag-chip"][data-tag="auth"]').attributes('aria-label')).toBe('auth, 1 chat');
+    expect(wrapper.get('[data-chat-id="c2"] [data-testid="chat-tag"] [data-testid="tag-dot"]').attributes('data-tag-color')).toBe('#00809a99');
+    shellI18n.global.locale.value = 'el';
+    await flushPromises();
+    expect(docs.attributes('aria-label')).toBe('docs, 2 συνομιλίες');
+    expect(wrapper.get('[data-testid="tag-chip"][data-tag="auth"]').attributes('aria-label')).toBe('auth, 1 συνομιλία');
+  });
+
+  // the dot, count and the active filter's X are fixed: a cap on the whole chip would take the name's room when it is selected
+  it('caps a tag chip\'s name, not the chip, so selecting it never truncates the name', async () => {
+    const wrapper = mountChats(fakeShellApi(CHATS));
+    await flushPromises();
+    const chip = wrapper.get('[data-testid="tag-chip"][data-tag="docs"]');
+    await chip.trigger('click');
+    expect(chip.attributes('aria-pressed')).toBe('true');
+    const name = chip.findAll('span').find((span) => span.text() === 'docs')!;
+    expect(name.classes()).toEqual(expect.arrayContaining(['min-w-0', 'truncate', 'max-w-20']));
+    expect(chip.classes().filter((each) => each.startsWith('max-w-'))).toEqual([]);
   });
 
   it('filters by tag chip, searches through main and shows the empty texts', async () => {
@@ -1557,6 +1649,14 @@ describe('chats section', () => {
     await flushPromises();
     expect(api.searchChats).toHaveBeenCalledWith('p1', 'nothing here', 1);
     expect(wrapper.get('[data-testid="chats-no-match"]').text()).toBe('No chats found');
+    // a search answer carries the counts over the whole list, so a query never reads the list again
+    expect(api.listChats).toHaveBeenCalledTimes(1);
+    await wrapper.get('[data-testid="chat-search"]').setValue('');
+    await vi.advanceTimersByTimeAsync(200);
+    await flushPromises();
+    expect(api.listChats).toHaveBeenCalledTimes(1);
+    expect(api.searchChats).toHaveBeenCalledTimes(1);
+    expect(wrapper.findAll('[role="option"]').length).toBeGreaterThan(0);
 
     const empty = mountChats(fakeShellApi([]), undefined);
     await flushPromises();
@@ -1594,14 +1694,10 @@ describe('chats section', () => {
     expect(wrapper.get('[data-testid="tag-chip"][data-tag="tag-119"]').attributes('aria-pressed')).toBe('true');
   });
 
-  it('starts a new chat in the shown project and refetches when main reports a change', async () => {
+  it('refetches when main reports a change to its project', async () => {
     const api = fakeShellApi(CHATS);
-    const wrapper = mountChats(api);
+    mountChats(api);
     await flushPromises();
-    const button = wrapper.get('[data-testid="new-chat"]');
-    expect(button.attributes('title')).toBe('New chat (Ctrl+N)');
-    await button.trigger('click');
-    expect(api.newChat).toHaveBeenCalledWith();
 
     api.chatsChanged('p2');
     api.chatsChanged('p1');
@@ -1748,181 +1844,144 @@ describe('sidebar layout', () => {
     expect(wrapper.get('[data-testid="files-copy-here"]').attributes('disabled')).toBeDefined();
   });
 
-  // reading-flow covers Tab and assistive technology, but the default layout keeps DOM order equal to visual order anyway
-  it("lists a remote project's docked Ports section last in the DOM, where it shows, after every ordered section", async () => {
+  // The panes keep TOOL_IDS' DOM order and show in the dock's through CSS `order`, so opening one never moves a node.
+  it("lays out the rail beside the work column: the project header, the notices, the chats, then a remote project's tool panes in the dock's order", async () => {
     const host: ShellHost = { hostId: 'h1', kind: 'ssh', authorityKey: 'ssh+h1', name: 'prod-1', connection: 'connected', signInNeeded: false };
     const project = { ...STATE.projects[0]!, key: 'ssh+h1|/srv/app', authority: { kind: 'ssh' as const, key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux' as const, connection: 'connected' as const, trash: false };
-    const remote: ShellState = { ...STATE, hosts: [host], projects: [project], selected: { projectKey: project.key, chatId: 'c1' } };
+    const dock = { ...STATE.layout.dock, open: 'ports' as const, splits: [{ tool: 'search' as const, size: 100 }, { tool: 'files' as const, size: 120 }] };
+    const remote: ShellState = { ...STATE, hosts: [host], projects: [project], selected: { projectKey: project.key, chatId: 'c1' }, layout: { ...STATE.layout, dock } };
     const api = fakeShellApi(CHATS, { ports: fakePortsApi(async () => ({ hostId: 'h1', autoForwardMode: 'all', autoForward: true, connected: true, rows: [] })) });
     const wrapper = track(mount(Sidebar, { props: { api, state: remote }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    const sections = wrapper.findAll('section[data-section]').map((found) => ({ name: found.attributes('data-section'), order: Number((found.element as HTMLElement).style.order) }));
-    expect(sections.map((found) => found.name)).toEqual([...SIDEBAR_SECTIONS, 'ports']);
-    expect(sections.map((found) => found.order)).toEqual([...sections.map((found) => found.order)].sort((a, b) => a - b));
+    const nav = wrapper.get('[data-testid="sidebar"]').element;
+    expect([...nav.children].map((child) => child.getAttribute('data-testid'))).toEqual(['sidebar-projects', 'work-column', 'sidebar-sash']);
+    const column = wrapper.get('[data-testid="work-column"]');
+    expect(column.findAll(':scope > *').map((part) => part.attributes('data-testid'))).toEqual(['project-header', 'sidebar-notices', 'sidebar-split']);
+    expect(column.get('[data-testid="sidebar-split"]').findAll(':scope > *').map((part) => part.attributes('data-testid'))).toEqual(['sidebar-chats', 'tools-dock']);
+    expect(wrapper.findAll('section[data-dock-tool]').map((found) => found.attributes('data-dock-tool'))).toEqual(['files', 'scm', 'graph', 'repos', 'search', 'ports']);
+    const order = (tool: string): string => (wrapper.get(`section[data-dock-tool="${tool}"]`).element as HTMLElement).style.order;
+    expect([order('ports'), order('search'), order('files')]).toEqual(['0', '1', '2']);
+    expect(wrapper.get('[data-testid="tools-dock-body"]').classes()).toContain('[reading-flow:flex-visual]');
   });
 
-  // jsdom has no DataTransfer; the one a header drag fills is the one each drop target reads.
-  function fakeTransfer(): DataTransfer {
-    const types: string[] = [];
-    return { types, effectAllowed: 'none', dropEffect: 'none', setData: (type: string) => types.push(type), setDragImage: () => {} } as unknown as DataTransfer;
-  }
-  const section = (wrapper: VueWrapper, name: string) => wrapper.get(`section[data-section="${name}"]`);
-  const cssOrder = (wrapper: VueWrapper, name: string): string => (section(wrapper, name).element as HTMLElement).style.order;
-  // The sidebar's measured height, which sizes the filler and so every sash's range.
-  async function setSidebarHeight(height: number): Promise<void> {
-    const sidebarSize = FakeResizeObserver.instances.find((observer) => observer.observed[0]?.getAttribute('data-testid') === 'sidebar')!;
-    (sidebarSize.callback as (entries: unknown[]) => void)([{ contentBoxSize: [{ inlineSize: 300, blockSize: height }] }]);
+  // The measured height the chat list and the dock share, which sizes the filler and so the dock sash's range.
+  async function setSplitHeight(height: number): Promise<void> {
+    const splitSize = FakeResizeObserver.instances.find((observer) => observer.observed[0]?.getAttribute('data-testid') === 'sidebar-split')!;
+    (splitSize.callback as (entries: unknown[]) => void)([{ contentBoxSize: [{ inlineSize: 300, blockSize: height }] }]);
     await flushPromises();
   }
-  const sashBetween = (wrapper: VueWrapper, above: string, below: string) => wrapper.get(`[data-testid="section-sash"][data-between="${above} ${below}"]`);
-  // A sized section's body in px, from its flex basis; the filler has none.
-  const bodyPx = (wrapper: VueWrapper, name: string): number => Number(/calc\(([\d.]+)px/.exec((section(wrapper, name).element as HTMLElement).style.flex)?.[1]);
+  const dockSash = (wrapper: VueWrapper) => wrapper.get('[data-testid="tools-dock-sash"]');
+  // The dock's pane bodies in px, from its body's height.
+  const dockPx = (wrapper: VueWrapper): number => Number(/calc\(([\d.]+)px/.exec((wrapper.get('[data-testid="tools-dock-body"]').element as HTMLElement).style.height)?.[1]);
 
-  it('reports a section collapse with the sidebar\'s own fields alone and keeps a section at 60px or more', async () => {
+  it('reports the sidebar\'s own fields alone, which cross the context bridge', async () => {
     const api = fakeShellApi(CHATS);
-    const state: ShellState = STATE;
-    const wrapper = track(mount(Sidebar, { props: { api, state }, global: sidebarGlobal(api), attachTo: document.body }));
+    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    await setSidebarHeight(800);
-
-    const sash = sashBetween(wrapper, 'projects', 'chats');
-    await sash.trigger('keydown', { key: 'Home' });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sections: expect.objectContaining({ projects: { collapsed: false, size: 60 } }) }));
-    await sash.trigger('keydown', { key: 'ArrowUp' });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sections: expect.objectContaining({ projects: { collapsed: false, size: 60 } }) }));
-
-    await wrapper.get('[data-testid="sidebar-projects"] button[aria-expanded]').trigger('click');
+    await setSplitHeight(800);
+    await dockSash(wrapper).trigger('keydown', { key: 'Home' });
     expect(api.reportSidebarLayout).toHaveBeenLastCalledWith({
       sidebarWidth: 300,
-      sections: { projects: { collapsed: true, size: 60 }, chats: { collapsed: false }, files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } },
-      sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'],
+      dock: { ...STATE.layout.dock, height: 64 },
       search: {},
       scm: { viewMode: 'list', sortKey: 'path' },
       repositories: {},
       graph: {},
+      chatView: { grouping: 'worktree', folded: {} },
     });
-    // Nothing above the first gap can give or take height now: its sash stays, disabled, as VS Code's does.
-    expect(sashBetween(wrapper, 'projects', 'chats').attributes()).toMatchObject({ 'data-disabled': 'true' });
-    expect(sashBetween(wrapper, 'projects', 'chats').attributes()).not.toHaveProperty('tabindex');
     // The report crosses the context bridge, which cannot clone a Vue proxy.
     expect(() => structuredClone(vi.mocked(api.reportSidebarLayout).mock.lastCall![0])).not.toThrow();
-    expect(wrapper.get('[data-testid="sidebar-projects"] button[aria-expanded]').attributes('aria-expanded')).toBe('false');
-    // A collapsed body stays in the DOM so its height can animate, but leaves the focus order and the accessibility tree.
-    const bodyId = wrapper.get('[data-testid="sidebar-projects"] button[aria-controls]').attributes('aria-controls')!;
-    expect(wrapper.get(`[id="${bodyId}"]`).attributes()).toHaveProperty('inert');
     expect((wrapper.get('[data-testid="sidebar"]').element as HTMLElement).style.transition).toContain('margin-left');
   });
 
-  it('keeps a Projects/Chats sash drag through state pushes, then adopts only a layout main replaced', async () => {
+  it('reports the chat grouping and each project\'s folded groups, and lists by the saved order of the selected project', async () => {
+    const worktree = (key: string, createdAt: number) => ({ key, worktreeId: key, branch: `ax/${key}`, status: 'live' as const, createdAt, counts: { needsYou: 0, running: 0 } });
+    const api = fakeShellApi(CHATS, {
+      listChats: vi.fn(async (projectKey: string) => ({ projectKey, chats: CHATS, tags: [], worktrees: [worktree('w1', 2), worktree('w2', 1)], projectFolder: { counts: { needsYou: 0, running: 0 } } })),
+    });
+    const state: ShellState = { ...STATE, layout: { ...STATE.layout, chatView: { grouping: 'worktree', folded: { p2: ['w9'] } } }, chatList: { projectKey: 'p1', worktreeOrder: ['w2', 'w1'], starred: [] } };
+    const wrapper = track(mount(Sidebar, { props: { api, state }, global: sidebarGlobal(api), attachTo: document.body }));
+    await flushPromises();
+    const groups = () => wrapper.findAll('[data-testid="chat-group"]').map((row) => row.attributes('data-group-key'));
+    expect(groups()).toEqual(['project', 'w2', 'w1']);
+    await wrapper.get('[data-group-key="w1"]').trigger('click');
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].chatView).toEqual({ grouping: 'worktree', folded: { p2: ['w9'], p1: ['w1'] } });
+    await wrapper.get('[data-testid="chat-grouping-option"][data-mode="date"]').trigger('click');
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].chatView).toEqual({ grouping: 'date', folded: { p2: ['w9'], p1: ['w1'] } });
+    expect(groups()).toEqual([]);
+    expect(() => structuredClone(vi.mocked(api.reportSidebarLayout).mock.lastCall![0])).not.toThrow();
+  });
+
+  it('keeps a dock sash drag through state pushes, then adopts only a layout main replaced', async () => {
     const api = fakeShellApi(CHATS);
     const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    await setSidebarHeight(800);
-    const sash = sashBetween(wrapper, 'projects', 'chats');
-    const projects = (): number => bodyPx(wrapper, 'projects');
-    const push = (projects: { collapsed: boolean; size: number }, layoutRevision = 0) =>
-      wrapper.setProps({ state: { ...STATE, layout: { ...STATE.layout, sections: { ...STATE.layout.sections, projects } }, layoutRevision } });
-    // The first sash's value is its position, the Projects body above it.
-    expect(sash.attributes('aria-valuenow')).toBe('150');
+    await setSplitHeight(800);
+    const sash = dockSash(wrapper);
+    const push = (height: number, layoutRevision = 0) =>
+      wrapper.setProps({ state: { ...STATE, layout: { ...STATE.layout, dock: { ...STATE.layout.dock, height } }, layoutRevision } });
+    expect(sash.attributes('aria-valuenow')).toBe('320');
 
-    await sash.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 200 });
-    await sash.trigger('pointermove', { pointerId: 1, clientY: 300 });
-    expect(projects()).toBe(250);
+    await sash.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 500 });
+    await sash.trigger('pointermove', { pointerId: 1, clientY: 400 });
+    expect(dockPx(wrapper)).toBe(420);
     // Main pushes a whole new state, unchanged and then changed, between the last move and the release.
-    await push({ collapsed: false, size: 150 });
-    expect(projects()).toBe(250);
-    await push({ collapsed: false, size: 120 });
-    expect(projects()).toBe(250);
-    await sash.trigger('pointerup', { pointerId: 1, clientY: 300 });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sections: { projects: { collapsed: false, size: 250 }, chats: { collapsed: false }, files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } } }));
+    await push(320);
+    expect(dockPx(wrapper)).toBe(420);
+    await push(200);
+    expect(dockPx(wrapper)).toBe(420);
+    await sash.trigger('pointerup', { pointerId: 1, clientY: 400 });
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].dock.height).toBe(420);
 
     // A push main made for another reason carries older sizes; only Restore default layout (a new revision) replaces them.
-    await push({ collapsed: false, size: 120 });
-    expect(projects()).toBe(250);
-    await push({ collapsed: false, size: 100 });
-    expect(projects()).toBe(250);
-    await push({ collapsed: false, size: 100 }, 1);
-    expect(projects()).toBe(100);
+    await push(200);
+    expect(dockPx(wrapper)).toBe(420);
+    await push(200, 1);
+    expect(dockPx(wrapper)).toBe(200);
   });
 
-  it('fits sections that overflow in proportion, and keeps a section the user expands at its size while the ones below give way first', async () => {
+  it('fits the dock in what the chat list\'s minimum leaves, and unfolds it at its stored height within that room', async () => {
     const api = fakeShellApi(CHATS);
-    const sections = { ...STATE.layout.sections, scm: { collapsed: false, size: 300 } };
-    const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, layout: { ...STATE.layout, sections } } }, global: sidebarGlobal(api), attachTo: document.body }));
-    await flushPromises();
-    await setSidebarHeight(800);
-    // The first sash may go down until the three open sections below it are at their 60px minimums.
-    const room = Number(sashBetween(wrapper, 'projects', 'chats').attributes('aria-valuemax')) + 2 * 60;
-    // 150 + 230 + 300 overflow an 800px sidebar, so all three shrink by the same factor.
-    const before = { projects: bodyPx(wrapper, 'projects'), files: bodyPx(wrapper, 'files'), scm: bodyPx(wrapper, 'scm') };
-    expect(before.projects + before.files + before.scm).toBeLessThanOrEqual(room);
-    expect(before.projects / 150).toBeCloseTo(before.scm / 300, 1);
-    expect(before.scm).toBeLessThan(300);
-
-    await wrapper.get('[data-testid="search-section"] button[aria-expanded]').trigger('click');
-
-    expect(bodyPx(wrapper, 'search')).toBe(260);
-    expect(bodyPx(wrapper, 'scm')).toBe(60);
-    expect(bodyPx(wrapper, 'projects')).toBe(before.projects);
-    expect(before.projects + bodyPx(wrapper, 'files') + 260 + 60).toBe(room);
-  });
-
-  // VS Code's SplitView: a sash in every gap, enabled while the sections on each side, past collapsed ones, can trade height.
-  it('puts a sash between every two sections, and one beside collapsed sections moves the height of the open ones past them', async () => {
-    const api = fakeShellApi(CHATS);
-    const sections = { ...STATE.layout.sections, scm: { collapsed: false, size: 300 } };
-    // Search and Repositories, collapsed, between Files and Source control, both open; Graph collapsed below
-    const sectionOrder = ['projects', 'chats', 'files', 'search', 'repos', 'scm', 'graph'] as const;
-    const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, layout: { ...STATE.layout, sections, sectionOrder } } }, global: sidebarGlobal(api), attachTo: document.body }));
-    await flushPromises();
-    await setSidebarHeight(1200);
-    const sashes = wrapper.findAll('[data-testid="section-sash"]');
-    expect(sashes.map((sash) => [sash.attributes('data-between'), sash.attributes('data-disabled') ?? null, (sash.element as HTMLElement).style.order])).toEqual([
-      ['projects chats', null, '2'],
-      ['chats files', null, '4'],
-      ['files search', null, '6'],
-      ['search repos', null, '8'],
-      ['repos scm', null, '10'],
-      ['scm graph', 'true', '12'],
-    ]);
-    expect(sashBetween(wrapper, 'search', 'repos').attributes('aria-label')).toBe('Resize the Search and Repositories sections');
-
-    // Between Search and Repositories, both collapsed: Files above grows and Source control below gives.
-    const sash = sashBetween(wrapper, 'search', 'repos');
-    await sash.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 500 });
-    await sash.trigger('pointermove', { pointerId: 1, clientY: 540 });
-    await sash.trigger('pointerup', { pointerId: 1, clientY: 540 });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sections: expect.objectContaining({ projects: { collapsed: false, size: 150 }, files: { collapsed: false, size: 270 }, scm: { collapsed: false, size: 260 } }) }));
-
-    // With Source control collapsed nothing below Files can take height, so the sashes under it are disabled.
-    await section(wrapper, 'scm').get('button[aria-expanded]').trigger('click');
-    expect(['files search', 'search repos', 'repos scm', 'scm graph'].map((between) => sashBetween(wrapper, ...(between.split(' ') as [string, string])).attributes('data-disabled'))).toEqual(['true', 'true', 'true', 'true']);
-    expect(sashBetween(wrapper, 'chats', 'files').attributes('data-disabled')).toBeUndefined();
-  });
-
-  it('moves the height of the two sections beside a sash after a reorder, wherever the filler sits', async () => {
-    const api = fakeShellApi(CHATS);
-    const layout = { ...STATE.layout, sectionOrder: ['scm', 'projects', 'chats', 'files', 'search', 'repos', 'graph'] as const, sections: { ...STATE.layout.sections, scm: { collapsed: false, size: 300 } } };
+    const layout = { ...STATE.layout, dock: { ...STATE.layout.dock, height: 700 } };
     const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, layout } }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    await setSidebarHeight(1200);
-    // Chats fills the height the others leave, two gaps below this sash
-    const sash = sashBetween(wrapper, 'scm', 'projects');
-    expect(sash.attributes('aria-valuenow')).toBe('300');
-    await sash.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 300 });
-    await sash.trigger('pointermove', { pointerId: 1, clientY: 340 });
-    await sash.trigger('pointerup', { pointerId: 1, clientY: 340 });
-    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].sections).toEqual({ ...layout.sections, scm: { collapsed: false, size: 340 }, projects: { collapsed: false, size: 110 } });
+    await setSplitHeight(600);
+    // 600px less the tab strip and one pane header (64px) and Chats' 60px
+    expect(dockPx(wrapper)).toBe(476);
+
+    await wrapper.get('[data-testid="tools-dock-fold"]').trigger('click');
+    await wrapper.get('[data-testid="tools-dock-fold"]').trigger('click');
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0]).toMatchObject({ dock: { folded: false, height: 476 } });
+    expect(dockPx(wrapper)).toBe(476);
   });
 
-  it('shows the title actions of an expanded section at rest once alwaysShowHeaderActions is on', async () => {
+  it('resizes the dock with its sash, Chats taking what it leaves, and drops the sash while the dock is folded', async () => {
     const api = fakeShellApi(CHATS);
     const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    const display = (): string => (section(wrapper, 'projects').get('[data-testid="sidebar-section-actions"]').element as HTMLElement).style.display;
-    expect(display()).toBe('none');
+    await setSplitHeight(800);
+    const sash = dockSash(wrapper);
+    expect(sash.attributes('aria-label')).toBe('Resize tools');
+    expect(sash.attributes('aria-valuenow')).toBe('320');
+    await sash.trigger('keydown', { key: 'ArrowUp' });
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].dock.height).toBe(330);
+    expect(dockPx(wrapper)).toBe(330);
+    await sash.trigger('keydown', { key: 'Home' });
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].dock.height).toBe(64);
+    await wrapper.get('[data-testid="tools-dock-fold"]').trigger('click');
+    expect(wrapper.find('[data-testid="tools-dock-sash"]').exists()).toBe(false);
+  });
+
+  it('shows a tool pane\'s title actions at rest once alwaysShowHeaderActions is on, and the rail foot always', async () => {
+    const api = fakeShellApi(CHATS);
+    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
+    await flushPromises();
+    const display = (root: string): string => (wrapper.get(`${root} [data-testid="sidebar-section-actions"]`).element as HTMLElement).style.display;
+    expect(display('[data-testid="files-section"]')).toBe('none');
+    expect(wrapper.get('[data-testid="add-project"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-testid="add-project"]').element.closest('[data-testid="sidebar-section-actions"]')).toBeNull();
     await wrapper.setProps({ state: { ...STATE, sidebar: { alwaysShowHeaderActions: true } } });
-    expect(display()).toBe('');
+    expect(display('[data-testid="files-section"]')).toBe('');
   });
 
   it('reports the expanded Repositories rows of the newest projects only, without an id main would refuse', async () => {
@@ -1937,98 +1996,27 @@ describe('sidebar layout', () => {
     expect(reported['p1']).toEqual(['["group","","branches"]']);
   });
 
-  it('moves a section dragged by its header onto the half of another section it is dropped on, without moving its DOM node', async () => {
+  it('has no Projects or Chats section to fold or resize, and the dock sash alone between the chats and the tools', async () => {
     const api = fakeShellApi(CHATS);
     const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    const filesNode = section(wrapper, 'files').element;
-    vi.spyOn(section(wrapper, 'chats').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 300, 200));
-
-    const dataTransfer = fakeTransfer();
-    await section(wrapper, 'files').get('[data-testid="sidebar-section-header"]').trigger('dragstart', { dataTransfer });
-    await section(wrapper, 'chats').trigger('dragover', { dataTransfer, clientY: 150 });
-    expect(section(wrapper, 'chats').get('[data-testid="sidebar-section-drop"]').attributes('data-edge')).toBe('before');
-    await section(wrapper, 'chats').trigger('dragover', { dataTransfer, clientY: 250 });
-    expect(section(wrapper, 'chats').get('[data-testid="sidebar-section-drop"]').attributes('data-edge')).toBe('after');
-    await section(wrapper, 'chats').trigger('dragover', { dataTransfer, clientY: 150 });
-    await section(wrapper, 'chats').trigger('drop', { dataTransfer, clientY: 150 });
-
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sectionOrder: ['projects', 'files', 'chats', 'scm', 'graph', 'repos', 'search'] }));
-    expect(() => structuredClone(vi.mocked(api.reportSidebarLayout).mock.lastCall![0])).not.toThrow();
-    expect(wrapper.find('[data-testid="sidebar-section-drop"]').exists()).toBe(false);
-    expect([cssOrder(wrapper, 'projects'), cssOrder(wrapper, 'files'), cssOrder(wrapper, 'chats')]).toEqual(['1', '3', '5']);
-    // The DOM keeps its order (and the section its node), so its lists keep their scroll and focus.
-    expect(section(wrapper, 'files').element).toBe(filesNode);
-    expect(wrapper.findAll('section[data-section]').map((node) => node.attributes('data-section'))).toEqual(['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search']);
-    // The sashes stay in the gaps, between the sections now on either side.
-    expect(wrapper.findAll('[data-testid="section-sash"]').map((sash) => sash.attributes('data-between'))).toEqual(['projects files', 'files chats', 'chats scm', 'scm graph', 'graph repos', 'repos search']);
-    expect(wrapper.get('[data-testid="sidebar-announcement"]').text()).toBe('Files moved to position 2 of 7');
-  });
-
-  it('ignores a file drag and a section dropped on itself', async () => {
-    const api = fakeShellApi(CHATS);
-    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
-    await flushPromises();
-    const file = fakeTransfer();
-    file.setData('application/x-damocles-file', '{}');
-    await section(wrapper, 'chats').trigger('dragover', { dataTransfer: file, clientY: 0 });
-    await section(wrapper, 'chats').trigger('drop', { dataTransfer: file, clientY: 0 });
-    const own = fakeTransfer();
-    await section(wrapper, 'chats').get('[data-testid="sidebar-section-header"]').trigger('dragstart', { dataTransfer: own });
-    await section(wrapper, 'chats').trigger('dragover', { dataTransfer: own, clientY: 0 });
-    expect(wrapper.find('[data-testid="sidebar-section-drop"]').exists()).toBe(false);
-    await section(wrapper, 'chats').trigger('drop', { dataTransfer: own, clientY: 0 });
-    // A drag cancelled with Escape ends without a drop; nothing is left marked as dragged.
-    await section(wrapper, 'chats').get('[data-testid="sidebar-section-header"]').trigger('dragend');
-    await section(wrapper, 'files').trigger('dragover', { dataTransfer: own, clientY: 0 });
-    expect(wrapper.find('[data-testid="sidebar-section-drop"]').exists()).toBe(false);
-    expect(api.reportSidebarLayout).not.toHaveBeenCalled();
-  });
-
-  it('moves a section from its header menu, by pointer or keyboard, and resets the order', async () => {
-    const api = fakeShellApi(CHATS);
-    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
-    await flushPromises();
-    const header = (name: string) => section(wrapper, name).get('[data-testid="sidebar-section-header"]');
-    const disabled = () => Object.fromEntries((api.overlayRequests.at(-1) as Extract<OverlayRequest, { kind: 'menu' }>).items.flatMap((item) => (item.kind === 'item' ? [[item.id, item.disabled]] : [])));
-
-    await header('projects').trigger('contextmenu', { clientX: 10, clientY: 20 });
-    await flushPromises();
-    expect(api.overlayRequests.at(-1)).toMatchObject({ kind: 'menu', label: 'Projects section', anchor: { x: 10, y: 20, width: 0, height: 0 } });
-    expect(disabled()).toEqual({ up: true, down: false, reset: true });
-
-    api.answerNext({ kind: 'menu', itemId: 'up' });
-    await section(wrapper, 'scm').get('button[aria-expanded]').trigger('keydown', { key: 'F10', shiftKey: true });
-    await flushPromises();
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sectionOrder: ['projects', 'chats', 'scm', 'files', 'graph', 'repos', 'search'] }));
-    expect(wrapper.get('[data-testid="sidebar-announcement"]').text()).toBe('Source control moved to position 3 of 7');
-
-    await header('search').trigger('contextmenu', { clientX: 0, clientY: 0 });
-    await flushPromises();
-    expect(disabled()).toEqual({ up: false, down: true, reset: false });
-
-    api.answerNext({ kind: 'menu', itemId: 'reset' });
-    await section(wrapper, 'files').get('button[aria-expanded]').trigger('keydown', { key: 'ContextMenu' });
-    await flushPromises();
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'] }));
-    expect(wrapper.get('[data-testid="sidebar-announcement"]').text()).toBe('Sections back in their default order');
-  });
-
-  it('drives the section sashes with the grid sash, the first valued at the Projects body above it', async () => {
-    const api = fakeShellApi(CHATS);
-    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
-    await flushPromises();
-    await setSidebarHeight(800);
+    await setSplitHeight(800);
+    expect(wrapper.find('section[data-section]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="sidebar-chats"] button[aria-expanded]:not([data-testid="chat-search-toggle"]):not([data-testid="chat-action-menu"])').exists()).toBe(false);
     const sashes = wrapper.findAllComponents(Sash);
-    expect(sashes).toHaveLength(6);
-    const projects = sashes[0]!;
-    expect(projects.attributes('aria-valuenow')).toBe('150');
-    expect(projects.classes()).toEqual(expect.arrayContaining(['grid-sash', 'z-3']));
-    expect(projects.classes()).not.toContain('z-2');
-    expect(projects.attributes('aria-label')).toBe('Resize the Projects and Chats sections');
-    await projects.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 200 });
-    expect(projects.attributes('data-active')).toBeDefined();
-    await projects.trigger('pointerup', { pointerId: 1, clientY: 200 });
+    expect(sashes.map((sash) => sash.attributes('data-testid'))).toEqual(['tools-dock-sash']);
+    expect(sashes[0]!.classes()).toEqual(expect.arrayContaining(['grid-sash', 'z-3']));
+    await sashes[0]!.trigger('pointerdown', { button: 0, pointerId: 1, clientY: 200 });
+    expect(sashes[0]!.attributes('data-active')).toBeDefined();
+    await sashes[0]!.trigger('pointerup', { pointerId: 1, clientY: 200 });
+  });
+
+  it('lands F6 on the chat list, else on the rail', async () => {
+    const api = fakeShellApi([]);
+    const wrapper = track(mount(Sidebar, { props: { api, state: STATE }, global: sidebarGlobal(api), attachTo: document.body }));
+    await flushPromises();
+    (wrapper.vm as unknown as { focusCurrentRow: () => void }).focusCurrentRow();
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="sidebar-projects"] [role="listbox"]').element);
   });
 
   it('resizes the sidebar from the keyboard within 220px and the space the grid\'s columns leave', async () => {

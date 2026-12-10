@@ -205,13 +205,13 @@ describe('host badge tone', () => {
     api.toast(toast('a1', { ...APPROVAL, chat: ON_PROD }));
     api.toast(toast('n1', { kind: 'notice', severity: 'info', message: 'Reconnected', actions: [], host: 'lab' }));
     await flushPromises();
-    expect(badge(wrapper.get('[data-toast-id="a1"]').element).classList.contains('d-tone-danger')).toBe(true);
+    expect(badge(wrapper.get('[data-toast-id="a1"]').element).classList.contains('d-hue-red')).toBe(true);
     expect(badge(wrapper.get('[data-toast-id="n1"]').element).classList.contains('d-tone-muted')).toBe(true);
     api.toast(toast('a1', { ...APPROVAL, chat: { ...ON_PROD, host: 'prod-eu', hostColor: 'info' } }));
     await flushPromises();
     expect(wrapper.findAll('[data-toast-id="a1"]')).toHaveLength(1);
     const recolored = badge(wrapper.get('[data-toast-id="a1"]').element);
-    expect(recolored.classList.contains('d-tone-info')).toBe(true);
+    expect(recolored.classList.contains('d-hue-indigo')).toBe(true);
     // the badge swaps the old name for the new one
     await vi.waitFor(() => expect(recolored.textContent).toContain('prod-eu'));
   });
@@ -223,10 +223,10 @@ describe('host badge tone', () => {
     await open(wrapper, 'c1', CENTER);
     await flushPromises();
     const row = (): Element => wrapper.get('[data-testid="notification-row"]').element;
-    expect(badge(row()).classList.contains('d-tone-danger')).toBe(true);
+    expect(badge(row()).classList.contains('d-hue-red')).toBe(true);
     api.pushNotifications({ entries: [entry('e1', { ...APPROVAL, chat: { ...ON_PROD, hostColor: 'success' } })], doNotDisturb: false, popupsOff: false });
     await flushPromises();
-    expect(badge(row()).classList.contains('d-tone-success')).toBe(true);
+    expect(badge(row()).classList.contains('d-hue-green')).toBe(true);
     api.pushNotifications({ entries: [entry('e1', { ...APPROVAL, chat: { ...CHAT, host: 'prod-1' } })], doNotDisturb: false, popupsOff: false });
     await flushPromises();
     expect(badge(row()).classList.contains('d-tone-muted')).toBe(true);
@@ -756,7 +756,7 @@ describe('a link request toast', () => {
     const wrapper = await show();
     const title = card(wrapper).get('[data-testid="link-title"]');
     expect(title.text()).toBe('prod-1 wants to open');
-    expect(title.get('[data-testid="host-name-badge"]').classes()).toContain('d-tone-danger');
+    expect(title.get('[data-testid="host-name-badge"]').classes()).toContain('d-hue-red');
     const url = card(wrapper).get('[data-testid="link-url"]');
     expect(url.text()).toBe(LINK.kind === 'link' ? LINK.url : '');
     expect(url.classes()).toContain('font-mono');

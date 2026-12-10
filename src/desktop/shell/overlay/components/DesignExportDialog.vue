@@ -111,7 +111,7 @@ function onChoose(index: number): void {
               v-model="version"
               :aria-describedby="`${ids}-carries`"
               data-testid="design-export-version"
-              class="col-start-1 row-start-1 h-8 w-full min-w-0 cursor-pointer appearance-none rounded-9 border border-(--d-border2) bg-(--d-input) ps-3 pe-8 text-12 text-(--d-text) outline-none hover:border-(--d-accent-fill) focus-visible:border-(--d-accent-fill)"
+              class="col-start-1 row-start-1 h-8 w-full min-w-0 cursor-pointer appearance-none rounded-9 border border-(--d-border2) bg-(--d-input) ps-3 pe-8 text-12 text-(--d-text) focus-visible:outline-hidden hover:border-(--d-accent-fill) focus-visible:border-(--d-accent-fill)"
             >
               <option
                 v-for="choice in [...request.versions].reverse()"

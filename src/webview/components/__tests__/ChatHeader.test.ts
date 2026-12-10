@@ -229,6 +229,83 @@ describe('ChatHeader folder and branch', () => {
   });
 });
 
+describe('ChatHeader star', () => {
+  // the desktop panel preload's star relay: main's state, heard at once, and the button's toggle
+  function stubStarBridge(initial: { starred: boolean } | null): { publish: (star: { starred: boolean } | null) => void; toggles: () => number } {
+    let listener: ((star: { starred: boolean } | null) => void) | undefined;
+    let toggles = 0;
+    vi.stubGlobal('damoclesBridge', {
+      getOffline: () => undefined,
+      onStar: (next: (star: { starred: boolean } | null) => void) => {
+        listener = next;
+        next(initial);
+        return () => {
+          listener = undefined;
+        };
+      },
+      toggleStar: () => {
+        toggles++;
+      },
+    });
+    return { publish: (star) => listener?.(star), toggles: () => toggles };
+  }
+
+  it('shows no star without the desktop bridge, as in VS Code', async () => {
+    await mountHeader(820);
+
+    expect(byTestId('chat-header-star')).toBeNull();
+  });
+
+  it('shows the star main publishes at the row end, pressed while starred, and asks main to toggle it', async () => {
+    useSettingsStore().setHostCapabilities(DESKTOP);
+    const bridge = stubStarBridge({ starred: false });
+    await mountHeader(820);
+
+    const star = byTestId('chat-header-star')!;
+    expect(star.getAttribute('aria-pressed')).toBe('false');
+    expect(star.getAttribute('aria-label')).toBe('Star chat');
+    expect(star.parentElement?.lastElementChild).toBe(star);
+    star.click();
+    expect(bridge.toggles()).toBe(1);
+    // main is the publisher: the click alone never presses it
+    await nextTick();
+    expect(star.getAttribute('aria-pressed')).toBe('false');
+
+    bridge.publish({ starred: true });
+    await nextTick();
+    expect(byTestId('chat-header-star')?.getAttribute('aria-pressed')).toBe('true');
+    // WAI-ARIA APG toggle button: the name stays while the pressed state changes; only the tooltip names the action
+    expect(byTestId('chat-header-star')?.getAttribute('aria-label')).toBe('Star chat');
+    expect(byTestId('chat-header-star')?.getAttribute('title')).toBe('Unstar chat');
+  });
+
+  it('hides the star for a chat main cannot star yet', async () => {
+    useSettingsStore().setHostCapabilities(DESKTOP);
+    const bridge = stubStarBridge(null);
+    await mountHeader(820);
+    expect(byTestId('chat-header-star')).toBeNull();
+
+    bridge.publish({ starred: false });
+    await nextTick();
+    expect(byTestId('chat-header-star')).not.toBeNull();
+  });
+});
+
+describe('ChatHeader branch line (D21)', () => {
+  it('shows a worktree chat\'s branch as a quiet line under the title, keeping its menu', async () => {
+    useSettingsStore().setHostCapabilities(DESKTOP);
+    useUIStore().worktree = { phase: 'ready', place: 'worktree', canHandOff: true, branch: 'damocles/fix-login', baseBranch: 'main', projectName: 'app' };
+    await mountHeader(820);
+
+    const line = byTestId('chat-header-worktree')!;
+    expect(byTestId('chat-header-place')?.contains(line)).toBe(true);
+    expect(byTestId('chat-header-worktree-label')?.textContent).toBe('fix-login');
+    expect(line.className).toContain('font-mono');
+    expect(line.className).not.toMatch(/\bbg-|rounded-full/);
+    expect(line.getAttribute('aria-haspopup')).toBe('menu');
+  });
+});
+
 describe('the chat review counter (D60)', () => {
   const changes = { added: 12, removed: 3, files: 2 };
 

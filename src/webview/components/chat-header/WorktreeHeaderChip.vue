@@ -9,8 +9,8 @@ import { visibleText } from '@shared/visible-text';
 import { MENU_CONTENT, MENU_ITEM } from './menuStyles';
 
 /**
- * The header's live worktree chip (D30): the branch's leaf, and a menu that starts another chat in the same worktree.
- * Narrow, the behind or rewritten note folds into the chip as an icon whose title carries the full text.
+ * The header's live worktree branch (D30), a quiet line under the title: the branch's leaf, and a menu that starts
+ * another chat in the same worktree. Narrow, the behind or rewritten note folds into it as an icon whose title carries the full text.
  */
 const props = defineProps<{ branch: string; note?: { text: string; warning: boolean } | undefined; narrow: boolean }>();
 const emit = defineEmits<{ newChatHere: [] }>();
@@ -27,14 +27,14 @@ const title = computed(() => (props.narrow && props.note ? `${branchTitle.value}
   <span class="flex min-w-0 shrink-0">
     <DropdownMenu>
       <DropdownMenuTrigger
-        class="flex h-4.5 max-w-44 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-(--d-accent-soft) px-1.5 font-mono text-10.5 text-(--d-accent-text) transition-colors outline-none hover:bg-[color-mix(in_srgb,var(--d-accent-fill)_22%,transparent)] focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) data-[state=open]:bg-[color-mix(in_srgb,var(--d-accent-fill)_22%,transparent)]"
+        class="flex h-4 max-w-44 shrink-0 cursor-pointer items-center gap-1 rounded-xs font-mono text-(--d-faint-text) transition-colors focus-visible:outline-hidden hover:text-(--d-text) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) data-[state=open]:text-(--d-text)"
         dir="ltr"
         :title="title"
         data-testid="chat-header-worktree"
         data-place="live"
       >
         <FolderTree
-          class="size-2.5 shrink-0"
+          class="size-2.75 shrink-0"
           aria-hidden="true"
         />
         <!-- The leaf tells worktrees apart; the full branch is in the title and the accessible name. -->

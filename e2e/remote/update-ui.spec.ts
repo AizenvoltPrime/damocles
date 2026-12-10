@@ -25,6 +25,7 @@ import { outsideRepository, REMOTE_SHOTS } from './support/review-shots';
 import { secondDevice } from './support/second-device';
 import type { SshClientHome, SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
+import { hideSidebar, showSidebar } from './support/banners';
 
 // The design "Remote server update states" (screens S1 to S5) replayed against the app: what each state of a pending server
 // switch shows and how assistive technology names it. What the daemons do in each state is app-update.spec.ts's and
@@ -371,7 +372,10 @@ async function screens(testInfo: TestInfo, page: Page, name: string, target?: ()
 const stripOf = (page: Page): Locator => page.getByTestId('host-update-banner');
 
 /** The shown chat page with the update strip; a reconnect may have replaced the page a test held. */
-const stripPage = (app: ElectronApplication): Promise<Page> => shownPage(app, (page) => stripOf(page).isVisible());
+const stripPage = async (app: ElectronApplication): Promise<Page> => {
+  await hideSidebar(app);
+  return shownPage(app, (page) => stripOf(page).isVisible());
+};
 
 interface StripState {
   readonly state: string;
@@ -383,6 +387,8 @@ interface StripState {
 
 /** The update strip reads `expected` in its status region and offers exactly its actions. */
 async function expectStrip(page: Page, expected: StripState, timeout = 60_000): Promise<Locator> {
+  // the chat page's strip shows while the sidebar, whose notices card names the host otherwise, is hidden
+  await hideSidebar(page);
   const strip = stripOf(page);
   await expect(strip.getByRole('status')).toHaveText(expected.text, { timeout });
   await expect(strip).toHaveAttribute('data-state', expected.state);
@@ -442,10 +448,11 @@ async function expectBadge(shell: Page, expected: BadgeState, timeout = 30_000):
   return chip;
 }
 
-/** The sidebar's group header of the host in the grouped Projects view. */
+/** The rail's cap of the host in the grouped view; its group is named by the host. */
 async function groupHeaderOf(shell: Page): Promise<Locator> {
+  await showSidebar(shell);
   await shell.evaluate(() => window.damoclesShell!.setProjectsView('grouped'));
-  const header = shell.getByTestId('project-group-header').filter({ hasText: HOST });
+  const header = shell.getByTestId('project-group').filter({ has: shell.getByText(HOST, { exact: true }) }).getByTestId('project-group-header');
   await expect(header).toHaveCount(1);
   return header;
 }
@@ -664,13 +671,15 @@ test('S1 S2 S3 S4 S5, the offer of a busy daemon of another protocol: the strip,
       await expect(chatInput(page)).toHaveCount(0);
       await screens(testInfo, page, 'S1-banner-offer');
 
-      // S5: the offer's pip on the chip, the project row's badge and the group header, in both themes
+      // S5: the offer's pip on the chip, the project header's badge and the rail's cap, in both themes
       const shell = await shellPage(app);
       const pending: BadgeState = { badge: 'pending', pip: 'circle', name: badgeName(c.pending) };
       await atJourneyWidths(shell, async () => void (await expectBadge(shell, pending)));
-      const rowBadge = shell.getByTestId('host-badge');
-      await expect(rowBadge.getByTestId('host-update-pip')).toHaveAttribute('data-pip', 'circle');
-      await expect(rowBadge.getByTestId('host-update-tag')).toHaveCount(0);
+      await showSidebar(shell);
+      const headerBadge = shell.getByTestId('project-header').getByTestId('host-badge');
+      await expect(headerBadge).toBeVisible();
+      await expect(headerBadge.getByTestId('host-update-pip')).toHaveAttribute('data-pip', 'circle');
+      await expect(headerBadge.getByTestId('host-update-tag')).toHaveCount(0);
       await setLook(app, 'light');
       await expect(shell.locator('body')).toHaveClass(/(^| )vscode-light( |$)/);
       await expectBadge(shell, pending);
@@ -679,7 +688,7 @@ test('S1 S2 S3 S4 S5, the offer of a busy daemon of another protocol: the strip,
       await expect(shell.locator('body')).toHaveClass(/(^| )vscode-dark( |$)/);
       await screens(testInfo, shell, 'S5-host-badge-offer', () => titleBar(shell));
       const header = await groupHeaderOf(shell);
-      await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.pending)}, expanded$`));
+      await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.pending)}, 1 project, expanded$`));
       await expect(header.getByRole('img', { name: pending.name })).toBeVisible();
       await expect(header.getByTestId('host-update-pip')).toHaveAttribute('data-pip', 'circle');
       await expect(header.getByTestId('host-update-tag')).toHaveCount(0);
@@ -827,7 +836,7 @@ test('S1 S2 S3 S4 S5, a waiting legacy daemon: the strip and the card say its te
     await expectStripAtWidths(page, waiting);
     await screens(testInfo, page, 'S1-banner-waiting-legacy');
     const header = await groupHeaderOf(shell);
-    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.pending)}, expanded$`));
+    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.pending)}, 1 project, expanded$`));
 
     // S2: the legacy rows, and the Running list's tag and Kill
     const section: UpdateSection = { state: 'waiting', tone: 'info', lead: c.leadWaiting(to), blockers: [c.agentsRunning(1), c.terminalClosesRow], actions: [c.now] };
@@ -1070,8 +1079,10 @@ test('S1 S2 S4 S5, a required update with hours left: the warning strip, the dea
     await setLook(app, 'dark');
     await expect(shell.locator('body')).toHaveClass(/(^| )vscode-dark( |$)/);
     const header = await groupHeaderOf(shell);
-    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${source(c.badgeRequired)}, expanded$`));
-    await expect(header.getByTestId('host-update-tag')).toHaveText(tagTime);
+    // the cap shows the deadline as an icon pip and names the title bar tag's time
+    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.badgeRequired.replace('{time}', tagTime))}, 1 project, expanded$`));
+    await expect(header.getByTestId('host-update-tag')).toHaveAttribute('data-state', 'required');
+    await expect(header.getByTestId('host-update-tag')).toHaveAttribute('data-pip', 'true');
     await screens(testInfo, shell, 'S5-host-badge-required-sidebar', () => header);
 
     // S2 at both widths
@@ -1352,7 +1363,7 @@ test('S1 S2 S5, an app older than the host: the strip, the composer card, the di
     await atJourneyWidths(shell, async () => void (await expectBadge(shell, { badge: 'appOutdated', pip: 'diamond', name: badgeName(c.badgeOutdated) })));
     await screens(testInfo, shell, 'S5-host-badge-app-outdated', () => titleBar(shell));
     const header = await groupHeaderOf(shell);
-    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.badgeOutdated)}, expanded$`));
+    await expect(header).toHaveAccessibleName(new RegExp(`^${rx(HOST)}, .*${rx(c.badgeOutdated)}, 1 project, expanded$`));
     // S5: the sidebar's dot opens the card
     await header.getByTestId('project-group-host-details').click();
     const popover = cardIn(await overlayPage(app));
@@ -1577,6 +1588,7 @@ test('S4\'s journey, a chosen switch that stopped nothing still shows "prod-1 no
     const { app } = await launchIn(launcher, 'en', { ...remoteEnv(ssh, mirror), DAMOCLES_E2E_SWITCH_DRAIN_MS: '1800000' });
     const { hostId, key } = await connect(app);
     const page = await newRemoteChat(app, key);
+    await hideSidebar(app);
     await stripOf(page).getByRole('button', { name: COPY.en.now, exact: true }).click();
     await (await overlayPage(app)).getByRole('alertdialog').getByRole('button', { name: COPY.en.now, exact: true }).click();
     await switched(app, hostId, fixture);

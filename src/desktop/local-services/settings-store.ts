@@ -244,7 +244,16 @@ export class DesktopSettingsStore implements SettingsStore, Disposable {
     return target === undefined ? undefined : projectFile(target, scope);
   }
 
-  async update(key: string, value: unknown, scope: SettingsScope, folder?: SettingsFolder): Promise<void> {
+  update(key: string, value: unknown, scope: SettingsScope, folder?: SettingsFolder): Promise<void> {
+    return this.updateWith(key, () => value, scope, folder);
+  }
+
+  /**
+   * Sets `key` in the scope's file to what `next` builds from that file's own value of it, inside the file's locked write, so
+   * no change landing meanwhile is lost (docs/invariants.md "Desktop stores change memory only after their file write lands").
+   * undefined removes the key; answering `current` itself leaves the file as it is.
+   */
+  async updateWith(key: string, next: (current: unknown) => unknown, scope: SettingsScope, folder?: SettingsFolder): Promise<void> {
     if (scope === 'user' && this.deps.remote !== undefined) this.checkMachineWrite(key);
     const filePath = scope === 'user' ? this.deps.userFile : this.writableProjectFile(key, scope, folder);
     this.written.add(filePath);
@@ -253,6 +262,9 @@ export class DesktopSettingsStore implements SettingsStore, Disposable {
     await writeJsonConfig(filePath, (current) => {
       // A file that does not parse is the user's to fix; overwriting it would lose every other setting in it.
       const settings = current === undefined ? {} : parseSettingsText(current, filePath);
+      const own = Object.hasOwn(settings, key) ? settings[key] : undefined;
+      const value = next(own);
+      if (current !== undefined && value === own) return current;
       if (value === undefined) delete settings[key];
       else settings[key] = value;
       return `${JSON.stringify(settings, null, 2)}\n`;

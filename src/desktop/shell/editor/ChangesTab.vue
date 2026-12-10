@@ -423,7 +423,7 @@ defineExpose({ scrollTo, addComment });
         tabindex="-1"
         data-testid="changes-list"
         :aria-label="t('changesTab.listLabel')"
-        class="w-55 shrink-0 overflow-x-hidden border-(--d-border) bg-(--d-pane-editor-header) p-1 outline-none @min-[30rem]/changes:border-r @max-[40rem]/changes:w-40 @max-[30rem]/changes:max-h-[min(8rem,40%)] @max-[30rem]/changes:w-full @max-[30rem]/changes:border-b"
+        class="w-55 shrink-0 overflow-x-hidden border-(--d-border) bg-(--d-pane-editor-header) p-1 focus-visible:outline-hidden @min-[30rem]/changes:border-r @max-[40rem]/changes:w-40 @max-[30rem]/changes:max-h-[min(8rem,40%)] @max-[30rem]/changes:w-full @max-[30rem]/changes:border-b"
         @keydown="onListKeydown"
       >
         <div
@@ -450,7 +450,7 @@ defineExpose({ scrollTo, addComment });
             :aria-setsize="entries.length"
             :tabindex="index === Math.max(0, selectedIndex) ? 0 : -1"
             :title="`${visibleText(entry.path)} • ${entry.status}${entry.note ? ` • ${entry.note}` : ''}`"
-            class="relative flex cursor-pointer items-center gap-1.75 rounded-6 px-2 text-xs outline-none select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+            class="relative flex cursor-pointer items-center gap-1.75 rounded-6 px-2 text-xs focus-visible:outline-hidden select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
             :class="index === selectedIndex ? '' : 'hover:bg-(--d-hover)'"
             :style="{ height: `${remPx(ENTRY_REM)}px` }"
             @click="select(index, false)"
@@ -640,7 +640,7 @@ defineExpose({ scrollTo, addComment });
                     :data-line="row.at?.line"
                     :tabindex="comments ? (index === tabStop ? 0 : -1) : undefined"
                     :aria-label="comments ? lineLabel(row) : undefined"
-                    class="flex items-center whitespace-pre outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+                    class="flex items-center whitespace-pre focus-visible:outline-hidden focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
                     :class="lineClass(row.line)"
                     :style="{ height: `${remPx(LINE_REM)}px` }"
                     @keydown="onLineKeydown($event, row, index)"

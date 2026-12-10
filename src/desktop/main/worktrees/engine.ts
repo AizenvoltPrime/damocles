@@ -44,6 +44,8 @@ export function worktreeEngine(call: Call): WorktreeEngine {
     upsertAdopted: as('upsertAdopted'),
     markAdoptedRemoved: as('markAdoptedRemoved'),
     adoptOpenWorktrees: as('adoptOpenWorktrees'),
+    squashMerged: as('squashMerged'),
+    forgeRepository: as('forgeRepository'),
   };
 }
 

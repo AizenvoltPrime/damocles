@@ -11,6 +11,7 @@ import { chatInput } from './support/ui';
 import { activeTab, bufferText, codeEditor, DOCUMENT_END, editorShows, editorTab, filesRow, filesTree, openInEditor, quickOpen, quickPick, saveWithKeyboard } from './support/editor';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME } from '../../src/shared/file-drag';
 import { clickSectionAction } from './support/shell-ui';
+import { dockLayout, foldTools, openTool, toolPane, toolTab } from './support/dock';
 import { writeUserSettings } from './support/hermetic';
 import { colouredPixelsPerFrame } from './support/frames';
 
@@ -583,7 +584,7 @@ test('a linked folder outside the project shows its link badge, expands, stays l
 });
 
 // VS Code's reveal opens the side bar: the tab menu's Reveal in Files shows a hidden sidebar and leaves the focus overlay.
-test('Reveal in Files from the editor tab menu shows a hidden sidebar, leaves the focus overlay and focuses the row of the file', async ({ home, launch }) => {
+test('Reveal in Files from the editor tab menu shows a hidden sidebar, opens the Files tab of a folded dock, leaves the focus overlay and focuses the row of the file', async ({ home, launch }) => {
   fs.mkdirSync(path.join(home.project, 'src', 'deep'), { recursive: true });
   fs.writeFileSync(path.join(home.project, 'src', 'deep', 'x.ts'), 'export const x = 1;\n');
   const { app } = await launch();
@@ -593,19 +594,29 @@ test('Reveal in Files from the editor tab menu shows a hidden sidebar, leaves th
   await editorShows(shell, 'export const x = 1;');
   const row = filesRow(shell, 'src/deep/x.ts');
 
+  // Search is the open tab, so Files is out of sight
+  await openTool(shell, 'search');
+  await expect(toolPane(shell, 'files')).toBeHidden();
   await shell.getByTestId('toggle-sidebar').click();
   await expect(shell.getByTestId('sidebar')).toHaveAttribute('inert', '');
   await editorTab(shell, 'x.ts').click({ button: 'right' });
   await chooseMenuItem(app, 'revealInFiles');
   await expect(shell.getByTestId('sidebar')).not.toHaveAttribute('inert');
   expect((await shellState(app)).layout.sidebarVisible).toBe(true);
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
   await expect(row).toBeFocused();
   await expect(row).toBeInViewport();
 
+  // a folded dock unfolds on Files
+  await foldTools(shell).click();
+  await expect(toolPane(shell, 'files')).toBeHidden();
+  await expect.poll(async () => (await dockLayout(app)).folded).toBe(true);
   await shell.getByTestId('editor-focus-toggle').click();
   await expect(shell.getByTestId('focus-overlay-scrim')).toBeVisible();
   await editorTab(shell, 'x.ts').click({ button: 'right' });
   await chooseMenuItem(app, 'revealInFiles');
   await expect(shell.getByTestId('focus-overlay-scrim')).toHaveCount(0);
+  await expect.poll(async () => (await dockLayout(app)).folded).toBe(false);
+  await expect(toolPane(shell, 'files')).toBeVisible();
   await expect(row).toBeFocused();
 });

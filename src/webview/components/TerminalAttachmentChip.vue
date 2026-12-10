@@ -114,7 +114,7 @@ const shownLines = computed(() => (props.attachment.preview === "" ? 0 : props.a
         <pre
           tabindex="0"
           :aria-label="t('terminalAttachment.previewRegion')"
-          class="max-h-60 overflow-auto px-3 py-2 font-mono text-11/normal whitespace-pre text-(--d-text) outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
+          class="max-h-60 overflow-auto px-3 py-2 font-mono text-11/normal whitespace-pre text-(--d-text) focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
           data-testid="terminal-attachment-preview-text"
         >{{ attachment.preview || t("terminalAttachment.empty") }}</pre>
       </PopoverContent>

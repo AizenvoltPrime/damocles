@@ -375,31 +375,67 @@
     --tone-on: color(from color-mix(in srgb, rgb(var(--host-rgb)) calc(var(--host-alpha) * 100%), var(--tone-surface, var(--d-panel))) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
     color: var(--d-text);
   }
-  /* A host's tone from hostColorLook: its stripe, chip, tints and their labels keep the built-in tone whatever the theme. */
-  .d-safety.d-tone-accent {
-    --tone: var(--d-safety-accent);
-    --tone-on: var(--d-safety-on-accent);
-    color: var(--d-safety-accent-text);
+  /* A named hue of a tag or host color (tagColorLook, hostColorLook), which keeps its hue in every theme; same variables as a tone. */
+  .d-hue-blue {
+    --tone: var(--d-hue-blue);
+    --tone-on: var(--d-on-hue-blue);
+    color: var(--d-hue-blue-text);
   }
-  .d-safety.d-tone-success {
-    --tone: var(--d-safety-success);
-    --tone-on: var(--d-safety-on-success);
-    color: var(--d-safety-success-text);
+  .d-hue-green {
+    --tone: var(--d-hue-green);
+    --tone-on: var(--d-on-hue-green);
+    color: var(--d-hue-green-text);
   }
-  .d-safety.d-tone-warning {
-    --tone: var(--d-safety-warning);
-    --tone-on: var(--d-safety-on-warning);
-    color: var(--d-safety-warning-text);
+  .d-hue-amber {
+    --tone: var(--d-hue-amber);
+    --tone-on: var(--d-on-hue-amber);
+    color: var(--d-hue-amber-text);
   }
-  .d-safety.d-tone-danger {
-    --tone: var(--d-safety-danger);
-    --tone-on: var(--d-safety-on-danger);
-    color: var(--d-safety-danger-text);
+  .d-hue-red {
+    --tone: var(--d-hue-red);
+    --tone-on: var(--d-on-hue-red);
+    color: var(--d-hue-red-text);
   }
-  .d-safety.d-tone-info {
-    --tone: var(--d-safety-info);
-    --tone-on: var(--d-safety-on-info);
-    color: var(--d-safety-info-text);
+  .d-hue-indigo {
+    --tone: var(--d-hue-indigo);
+    --tone-on: var(--d-on-hue-indigo);
+    color: var(--d-hue-indigo-text);
+  }
+  .d-hue-purple {
+    --tone: var(--d-hue-purple);
+    --tone-on: var(--d-on-hue-purple);
+    color: var(--d-hue-purple-text);
+  }
+  .d-hue-gray {
+    --tone: var(--d-hue-gray);
+    --tone-on: var(--d-on-hue-gray);
+    color: var(--d-hue-gray-text);
+  }
+  /* A host's hue from hostColorLook: its stripe, chip, tints and their labels keep the built-in hue whatever the theme. */
+  .d-safety.d-hue-blue {
+    --tone: var(--d-safety-blue);
+    --tone-on: var(--d-safety-on-blue);
+    color: var(--d-safety-blue-text);
+  }
+  .d-safety.d-hue-green {
+    --tone: var(--d-safety-green);
+    --tone-on: var(--d-safety-on-green);
+    color: var(--d-safety-green-text);
+  }
+  .d-safety.d-hue-amber {
+    --tone: var(--d-safety-amber);
+    --tone-on: var(--d-safety-on-amber);
+    color: var(--d-safety-amber-text);
+  }
+  .d-safety.d-hue-red {
+    --tone: var(--d-safety-red);
+    --tone-on: var(--d-safety-on-red);
+    color: var(--d-safety-red-text);
+  }
+  .d-safety.d-hue-indigo {
+    --tone: var(--d-safety-indigo);
+    --tone-on: var(--d-safety-on-indigo);
+    color: var(--d-safety-indigo-text);
   }
   .d-tone-design {
     --tone: var(--d-design-fill);
@@ -420,9 +456,6 @@
   * {
     @apply border-border;
   }
-  *:focus {
-    outline: none;
-  }
   *:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
@@ -432,6 +465,39 @@
     font-size: var(--d-font-size);
     /* The panel width for any element, portalled ones included, as @min-[…]/app: (a media query's rem ignores the root font). */
     container: app / inline-size;
+  }
+}
+
+/* Forced colors drop fills and box-shadow, so selection and virtual focus become system-color outlines; in the base layer,
+   any outline a component draws wins (docs/invariants.md "Design tokens"). */
+@layer base {
+  @media (forced-colors: active) {
+    :where([aria-selected="true"], [aria-current]:not([aria-current="false"]), [aria-pressed="true"], [role="radio"][aria-checked="true"], [role="switch"][aria-checked="true"]) {
+      outline: 2px solid CanvasText;
+      outline-offset: -2px;
+    }
+    :where([data-highlighted]) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+}
+
+/* Forced colors drop box-shadow rings, so focus is a system-color outline; the app layer ranks above every utility and every
+   normal vendor declaration. A full-width row's ring is inset, where no scroller clips it, and a menu row also takes focus on
+   pointer move, which :focus-visible misses (docs/invariants.md "Design tokens"). */
+@layer app {
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight;
+    }
+    :where([role="option"], [role="treeitem"], [role="row"], [role="tablist"][aria-orientation="vertical"] > [role="tab"]):focus-visible {
+      outline-offset: -2px;
+    }
+    :where([role^="menuitem"]:focus, [role^="menuitem"][aria-haspopup][aria-expanded="true"]) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 }
 

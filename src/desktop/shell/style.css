@@ -142,11 +142,6 @@
   animation: d-badge-pop 0.34s var(--ease-spring) both;
 }
 
-/* Reference section collapse (secTrans); off while a row sash drags so the section follows the pointer. */
-.sidebar-sections-animated .sidebar-section {
-  transition: flex 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
 /*
  * The update pill pops in beside the bell and shrinks out. Its fill tracks the download by transform and stays full as the
  * ready pill's tint; the switch to ready sweeps a shine across it and rings once.

@@ -21,12 +21,12 @@ const emit = defineEmits<{
   <SwitchRoot
     :model-value="checked"
     :disabled="disabled === true"
-    class="relative flex flex-none items-center rounded-full bg-(--d-faint) p-0.75 before:absolute before:inset-0 before:rounded-full before:bg-(--d-accent-fill) before:opacity-0 before:transition-opacity before:duration-200 data-[state=checked]:before:opacity-100 disabled:opacity-45"
+    class="relative flex flex-none items-center rounded-full bg-(--d-faint) p-0.75 before:absolute before:inset-0 before:rounded-full before:bg-(--d-accent-fill) before:opacity-0 before:transition-opacity before:duration-200 data-[state=checked]:before:opacity-100 disabled:opacity-45 forced-colors:outline-1 forced-colors:-outline-offset-1"
     :class="size === 'md' ? 'h-5.5 w-9.5' : 'h-5 w-8.5'"
     @update:model-value="(value: boolean) => emit('update:checked', value)"
   >
     <SwitchThumb
-      class="relative block rounded-full bg-(--d-on-accent) shadow-sm transition-transform duration-200 ease-(--ease-spring) data-[state=unchecked]:translate-x-0"
+      class="relative block rounded-full bg-(--d-on-accent) shadow-sm transition-transform duration-200 ease-(--ease-spring) data-[state=unchecked]:translate-x-0 forced-colors:bg-[CanvasText]"
       :class="size === 'md' ? 'size-4 data-[state=checked]:translate-x-4' : 'size-3.5 data-[state=checked]:translate-x-3.5'"
     />
   </SwitchRoot>

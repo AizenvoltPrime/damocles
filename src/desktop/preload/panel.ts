@@ -1,23 +1,24 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { applyHostTheme } from './apply-theme';
-import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelTheme } from './panel-channels';
+import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelStar, type PanelTheme } from './panel-channels';
 import type { DamoclesBridge, ModalLayers } from '../../shared/damocles-bridge';
 import type { HostActionResult } from '../../shared/connect-failure';
 
 // Hydrated on first use, not at preload start: main checks the sender frame's URL, which commits only after the preload has run.
 // Undefined while main refuses the frame (it answers null); the next call asks again, DOMContentLoaded's at the latest, and
 // a host it learns then reaches the onHost listeners of a page that read none before.
-type Hydrated = { state: unknown; theme: PanelTheme; host: PanelHostLabel | undefined; offline: PanelInit['offline']; connection: PanelConnection | undefined; hostNames: PanelHostNames | undefined };
+type Hydrated = { state: unknown; theme: PanelTheme; host: PanelHostLabel | undefined; offline: PanelInit['offline']; connection: PanelConnection | undefined; hostNames: PanelHostNames | undefined; star: PanelStar | null | undefined };
 let hydrated: Hydrated | undefined;
 function current(): Hydrated | undefined {
   if (!hydrated) {
     const init = ipcRenderer.sendSync(PANEL_CHANNELS.init) as PanelInit | null;
     if (init === null) return undefined;
-    hydrated = { state: init.state, theme: init.theme, host: init.host, offline: init.offline, connection: init.connection, hostNames: init.hostNames };
-    const { host, connection, hostNames } = init;
+    hydrated = { state: init.state, theme: init.theme, host: init.host, offline: init.offline, connection: init.connection, hostNames: init.hostNames, star: init.star };
+    const { host, connection, hostNames, star } = init;
     if (host) for (const listener of [...hostListeners]) listener(host);
     if (connection) for (const listener of [...connectionListeners]) listener(connection);
     if (hostNames) for (const listener of [...hostNamesListeners]) listener(hostNames);
+    if (star !== undefined) for (const listener of [...starListeners]) listener(star);
   }
   return hydrated;
 }
@@ -25,6 +26,7 @@ const listeners = new Set<(message: unknown) => void>();
 const hostListeners = new Set<(host: PanelHostLabel) => void>();
 const connectionListeners = new Set<(connection: PanelConnection) => void>();
 const hostNamesListeners = new Set<(hostNames: PanelHostNames) => void>();
+const starListeners = new Set<(star: PanelStar | null) => void>();
 
 function parsed(payload: string): { readonly message: unknown } | undefined {
   try {
@@ -108,6 +110,13 @@ ipcRenderer.on(PANEL_CHANNELS.hostNames, (_event, hostNames: PanelHostNames) => 
   for (const listener of [...hostNamesListeners]) listener(hostNames);
 });
 
+ipcRenderer.on(PANEL_CHANNELS.star, (_event, star: PanelStar | null) => {
+  const hydratedState = current();
+  if (!hydratedState) return;
+  hydratedState.star = star;
+  for (const listener of [...starListeners]) listener(star);
+});
+
 const bridge: DamoclesBridge = {
   postMessage: (message: unknown): void => {
     ipcRenderer.send(PANEL_CHANNELS.post, message);
@@ -168,6 +177,18 @@ const bridge: DamoclesBridge = {
   },
   exportDesign: (designId: string): void => {
     ipcRenderer.send(PANEL_CHANNELS.designExport, { designId: String(designId) });
+  },
+  onStar: (listener: (star: PanelStar | null) => void): (() => void) => {
+    // read before subscribing, so a hydration this read runs never calls the listener twice
+    const star = current()?.star;
+    starListeners.add(listener);
+    if (star !== undefined) listener(star);
+    return () => {
+      starListeners.delete(listener);
+    };
+  },
+  toggleStar: (): void => {
+    ipcRenderer.send(PANEL_CHANNELS.toggleStar);
   },
 };
 

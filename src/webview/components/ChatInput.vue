@@ -762,7 +762,7 @@ onUnmounted(() => {
         :aria-controls="autocompleteListId"
         :aria-activedescendant="activeOptionId"
         rows="2"
-        class="relative block max-h-50 min-h-[round(calc(2lh+var(--spacing)*4.5),0.0625rem)] w-full resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3.5 pb-1.5 pt-3 text-13.5/draft text-(--d-text) outline-none field-sizing-content placeholder:text-(--d-faint) focus-visible:outline-none"
+        class="relative block max-h-50 min-h-[round(calc(2lh+var(--spacing)*4.5),0.0625rem)] w-full resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3.5 pb-1.5 pt-3 text-13.5/draft text-(--d-text) field-sizing-content placeholder:text-(--d-faint) focus-visible:outline-hidden"
         @keydown="handleKeydown"
         @input="handleInput"
         @paste="handlePaste"
@@ -776,7 +776,7 @@ onUnmounted(() => {
             <button
               type="button"
               aria-disabled="true"
-              class="d-tone-design flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-full border border-(--tone)/35 bg-(--tone)/10 py-0 ps-0.75 pe-2.5 text-xs font-medium outline-none focus-visible:ring-1 focus-visible:ring-(--d-design-fill) @max-[28.75rem]:pe-0.75"
+              class="d-tone-design flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-full border border-(--tone)/35 bg-(--tone)/10 py-0 ps-0.75 pe-2.5 text-xs font-medium focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-design-fill) @max-[28.75rem]:pe-0.75"
               :aria-describedby="designModeHintId"
               data-testid="composer-mode"
               data-mode="design"

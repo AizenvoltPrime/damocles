@@ -123,7 +123,7 @@ function handleSendFeedback() {
           id="plan-feedback"
           v-model="feedbackText"
           rows="2"
-          class="max-h-30 resize-none rounded-10 border border-(--d-border2) bg-(--d-input) px-3 py-2.25 text-12.5 text-(--d-text) outline-none placeholder:text-(--d-faint) focus:border-(--d-accent-fill)"
+          class="max-h-30 resize-none rounded-10 border border-(--d-border2) bg-(--d-input) px-3 py-2.25 text-12.5 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint) focus:border-(--d-accent-fill)"
           :placeholder="t('planApproval.feedbackPlaceholder')"
           data-testid="plan-feedback"
           @keydown.enter.ctrl.prevent="handleSendFeedback"

@@ -1,39 +1,36 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, shallowRef, toRaw, triggerRef, useId, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRaw, triggerRef, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useDevicePixelRatio, useElementSize, useVirtualList } from '@vueuse/core';
-import { ArrowDownToLine, ArrowUpFromLine, CloudDownload, CloudUpload, Crosshair, GitBranch, GitCommitHorizontal, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-vue-next';
+import { useDevicePixelRatio, useResizeObserver, useVirtualList } from '@vueuse/core';
+import { ArrowDownToLine, ArrowUpFromLine, CloudDownload, CloudUpload, Crosshair, FolderX, GitBranch, GitCommitHorizontal, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
 import { ARRIVAL_MS } from '@/composables/useLiveArrivals';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
-import { visibleLines, visibleText } from '@shared/visible-text';
-import type { OverlayRefPickerRef } from '../../preload/overlay-channels';
+import { visibleText } from '@shared/visible-text';
+import type { CommitFlyoutAnchor, CommitFlyoutClosed, CommitFlyoutView, OverlayRect, OverlayRefPickerRef } from '../../preload/overlay-channels';
 import { MAX_REF_PICKER_REFS } from '../../preload/overlay-channels';
 import type { ScmArtifactsResult, ScmCommitDetailsResult, ScmHistoryCommit, ScmHistoryLoad, ScmHistoryRef, ScmHistoryResult, ScmRunRequest } from '../../preload/scm-channels';
-import type { DamoclesShellApi, GraphRefChoice } from '../../preload/shell-channels';
-import SidebarSection from '../components/SidebarSection.vue';
-import { TOOLBAR_BUTTON } from '../components/sidebar-section';
+import type { DamoclesShellApi, GraphRefChoice, ShellPlatform } from '../../preload/shell-channels';
+import ToolPane from '../components/ToolPane.vue';
+import { CHIP_LABEL_FOLD, TOOLBAR_BUTTON } from '../components/sidebar-section';
+import { TOOLS_DOCK } from '../components/tools-dock';
 import ScmStateCard from '../scm/ScmStateCard.vue';
-import type { ScmStateCard as StateCard } from '../scm/scm-state';
+import { scmStateCard, type ScmStateCard as StateCard } from '../scm/scm-state';
 import { SCM_STORE } from '../scm/scm-store';
 import { fromNow } from '../scm/scm-list';
 import { actionOf, graphCommitCall, graphCommitMenu, graphRefCall, graphRefMenu, isGraphCommitAction, isGraphRefAction, toOverlayMenu, type ScmMenuNode, type ScmRowCall } from '../scm/scm-menus';
 import GraphRow from './GraphRow.vue';
-import CommitDetails from './CommitDetails.vue';
 import {
   chipText,
   composeListRows,
   headInChoice,
-  isDetailRow,
   keptChoice,
   laneListRows,
   lanePath,
   pickerRefs,
   refChangeAction,
-  MESSAGE_LINE_REM,
   ROW_REM,
-  rowRem,
   sameChoice,
   shortFromNow,
   type DetailsState,
@@ -41,9 +38,7 @@ import {
 } from './graph-model';
 import type { CommitStatusView } from '@shared/forge/ci';
 import type { ContainingChange, HistoryForgeContext } from '@shared/forge/history';
-import type { ForgeReference } from '@shared/forge/references';
-import { createAvatarAsks, mergedReference, referenceRequest } from '../forge/history-view';
-import { ciPipelineName } from '../forge/ci-view';
+import { createAvatarAsks } from '../forge/history-view';
 import { laneMetrics } from './lanes';
 
 // The Graph section (plan slice 13, A.4; VS Code's SCM Graph view, scmHistoryViewPane.ts): the history of the repository Source
@@ -53,25 +48,26 @@ const props = defineProps<{
   api: DamoclesShellApi;
   // the shown folder's root key (D31)
   projectKey: string | undefined;
+  platform: ShellPlatform;
   // the ref choice per repository root, as the layout keeps it (AD8)
   choices: { readonly [root: string]: GraphRefChoice };
   collapsed: boolean;
-  bodySize?: number | undefined;
+  // false while the sidebar is hidden (it slides out with the pane still drawn): the details card closes
+  sidebarShown: boolean;
 }>();
-const emit = defineEmits<{ toggle: []; choice: [root: string, choice: GraphRefChoice] }>();
+const emit = defineEmits<{ choice: [root: string, choice: GraphRefChoice] }>();
 const { t, locale } = useI18n();
 const store = inject(SCM_STORE)!;
+const toolsDock = inject(TOOLS_DOCK, null);
 
 // ms between refreshes of the rows' relative times
 const AGE_TICK_MS = 60_000;
 // rows from the end of the loaded list at which the next page is read (VS Code's pageOnScroll)
 const PAGE_AHEAD_ROWS = 10;
-// ms the list keeps its leave and move transitions armed after a user's expand or collapse
-const ARMED_MS = 600;
 // skeleton rows while the first page loads
 const SKELETON_ROWS = 6;
 
-const section = ref<InstanceType<typeof SidebarSection> | null>(null);
+const section = ref<InstanceType<typeof ToolPane> | null>(null);
 const treeId = useId();
 const helpId = useId();
 
@@ -98,11 +94,13 @@ const loadingMore = ref(false);
 // the last page read failed: the list ends in a row to try again, and scrolling reads no page until it is used
 const moreFailed = ref(false);
 const outdated = ref(false);
-const expanded = shallowRef(new Set<string>());
+// the commit whose details card is open; each card shows a commit's details, read once
+const flyout = ref<string | null>(null);
+const DETAILS_LOADING: DetailsState = { state: 'loading' };
 const details = shallowRef(new Map<string, DetailsState>());
-// each expanded commit's CI status, read once per expansion; null: no account for the server, so no row
+// each shown commit's CI status, read once per opening; null: no account for the server, so no CI line
 const statuses = shallowRef(new Map<string, CommitStatusView | null>());
-// each expanded commit's merged MR/PR, asked on each expansion until one is known; one ask per commit at a time
+// each shown commit's merged MR/PR, asked on each opening until one is known; one ask per commit at a time
 const merged = shallowRef(new Map<string, ContainingChange | null>());
 let mergedAsking = new Set<string>();
 // history details: the repository's server (null: none registered, so no links, avatars, CI or MR) and the authors' avatar keys by
@@ -111,12 +109,6 @@ const forgeContext = shallowRef<HistoryForgeContext | null>(null);
 const avatars = shallowRef(new Map<string, string>());
 let avatarAsks = createAvatarAsks();
 let contextRead = 0;
-// after the pipeline opens in the browser, a polite line says where, for a while; both lines belong to the repository
-const opened = ref('');
-const openFailed = ref('');
-// ms the line stays on screen
-const OPENED_MS = 10_000;
-let openedTimer: ReturnType<typeof setTimeout> | undefined;
 // the hovered commit (its lane lights) and the row holding the roving tabindex
 const hovered = ref<string | null>(null);
 const focusedKey = ref<string | null>(null);
@@ -153,26 +145,7 @@ function skeletonLane(index: number): string {
   return `${above} ${below}`.trim();
 }
 
-// The message block's lines as they wrap in the card (CommitDetails.vue's 12.5px text beside the commit's lanes), so a long
-// one-line message gets the lines it needs before the block scrolls.
 const tree = ref<HTMLElement | null>(null);
-const { width: treeWidth } = useElementSize(tree);
-// rem around the message text in a detail row beside the tree's content box: the twistie column and its margin, two gaps, the
-// card's padding and the row's end padding (CommitDetails.vue)
-const MESSAGE_CHROME_REM = 0.875 + 0.75 + 1.25 + 0.375;
-// A hidden copy of the message block (CommitDetails.vue's text, line height, wrapping and scrollbar gutter) at the card's
-// width, rendered beside the tree rather than inside the virtual list's own children: its height in lines is what the block
-// needs.
-const probe = ref<HTMLElement | null>(null);
-function messageLines(text: string, lanes: number): number {
-  const element = probe.value;
-  // the card's two 1px borders
-  const width = treeWidth.value - remPx(MESSAGE_CHROME_REM) - lane.value.width * (Math.max(lanes, 1) + 1) - 2;
-  if (!element || width <= 0) return text.split('\n').length;
-  element.style.width = `${width}px`;
-  element.textContent = visibleLines(text);
-  return Math.max(1, Math.round(element.scrollHeight / remPx(MESSAGE_LINE_REM)));
-}
 
 // The px a subject takes on one line at the row's 12px text, measured with the tree's font, so its minimum share is no wider.
 let measurer: CanvasRenderingContext2D | null | undefined;
@@ -200,25 +173,13 @@ watch(() => remPx(1), () => {
   measurerFont = undefined;
 });
 
-// The lanes and their geometry depend on the commits and the lane metrics alone, so expanding, collapsing, a details answer,
-// a page read starting or the tree's width changing composes rows on top of them without running the port again.
+// The lanes and their geometry depend on the commits and the lane metrics alone, so a page read starting composes rows on
+// top of them without running the port again.
 const laneRows = computed(() => laneListRows(commits.value, load.value, { rowHeight: rowHeight.value, laneWidth: lane.value.width }));
-const rows = computed<GraphListRow[]>(() => composeListRows(laneRows.value, {
-  expanded: expanded.value,
-  details: details.value,
-  statuses: statuses.value,
-  merged: merged.value,
-  more: loadingMore.value ? 'loading' : moreFailed.value ? 'failed' : undefined,
-  messageLines,
-}));
+const rows = computed<GraphListRow[]>(() => composeListRows(laneRows.value, loadingMore.value ? 'loading' : moreFailed.value ? 'failed' : undefined));
 // aria-setsize of the commit rows: their count once the history ended, else unknown (-1) while pages remain
 const laneCount = computed(() => (cursor.value === undefined ? laneRows.value.length : -1));
-// The message block rounds up, so its last line never sits half a pixel under a scrollbar.
-const heightOf = (row: GraphListRow | undefined): number => {
-  if (!row) return rowHeight.value;
-  return row.kind === 'message' ? Math.ceil(remPx(rowRem(row))) + (row.last ? 1 : 0) : Math.round(remPx(rowRem(row)));
-};
-const { list: visibleRows, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: (index) => heightOf(rows.value[index]), overscan: 10 });
+const { list: visibleRows, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: () => rowHeight.value, overscan: 10 });
 watch(() => containerProps.ref.value, (element) => {
   tree.value = element;
 }, { immediate: true });
@@ -275,14 +236,11 @@ function reset(): void {
   loadingMore.value = false;
   moreFailed.value = false;
   outdated.value = false;
-  expanded.value = new Set();
+  closeFlyout();
   details.value = new Map();
   statuses.value = new Map();
   merged.value = new Map();
   mergedAsking = new Set();
-  clearTimeout(openedTimer);
-  opened.value = '';
-  openFailed.value = '';
   again = false;
   shownFor = undefined;
   halo.value = null;
@@ -346,8 +304,7 @@ async function reload(): Promise<void> {
     status.value = 'ready';
     askAvatars(page.commits);
     outdated.value = false;
-    const present = new Set(page.commits.map((commit) => commit.hash));
-    if ([...expanded.value].some((hash) => !present.has(hash))) expanded.value = new Set([...expanded.value].filter((hash) => present.has(hash)));
+    if (flyout.value !== null && !page.commits.some((commit) => commit.hash === flyout.value)) closeFlyout();
     // VS Code's refresh shows the top again.
     containerProps.ref.value?.scrollTo({ top: 0 });
     const kept = keptChoice(asked, next.resolvedRefs);
@@ -454,9 +411,10 @@ async function readContext(): Promise<void> {
     return;
   }
   askAvatars(commits.value);
-  for (const hash of expanded.value) {
-    if (!statuses.value.has(hash)) void readStatus(hash, false);
-    void readMerged(hash);
+  const shown = flyout.value;
+  if (shown !== null) {
+    if (!statuses.value.has(shown)) void readStatus(shown, false);
+    void readMerged(shown);
   }
 }
 
@@ -495,8 +453,13 @@ function retryMore(): void {
   if (moreFailed.value) void loadMore();
 }
 
+// Leaving the Graph (another tab, a folded dock) closes its details card.
 watch(() => props.collapsed, (collapsed) => {
-  if (!collapsed && stale) void reload();
+  if (collapsed) closeFlyout();
+  else if (stale) void reload();
+});
+watch(() => props.sidebarShown, (shown) => {
+  if (!shown) closeFlyout();
 });
 
 // HEAD's ref changed (a checkout): the Graph reloads, as VS Code's historyItemRef id change does. A change of repository
@@ -526,6 +489,7 @@ const stopArtifacts = store.onArtifactsChanged((changed) => {
 function onScroll(): void {
   const container = containerProps.ref.value;
   if (!container) return;
+  scheduleFlyoutUpdate();
   if (outdated.value && container.scrollTop <= 0) {
     void reload();
     return;
@@ -541,6 +505,8 @@ watch(visibleRows, () => {
 
 // The header chip (A.4) and the title actions.
 const chip = computed(() => chipText(choice.value, { auto: t('graph.auto'), all: t('graph.all'), refs: (n) => t('graph.refsCount', n, { named: { n } }) }));
+// Auto, All and "N refs" never truncate; one ref's name may run long, so it truncates.
+const chipNamesRef = computed(() => choice.value !== 'auto' && choice.value !== 'all' && choice.value.length === 1);
 const ready = computed(() => status.value === 'ready');
 const canGoToCurrent = computed(() => ready.value && load.value !== undefined && headInChoice(choice.value, load.value));
 const hasRemotes = computed(() => (snapshot.value?.remotes.length ?? 0) > 0);
@@ -584,9 +550,9 @@ async function goToCurrent(): Promise<void> {
       const row = rows.value[index]!;
       const container = containerProps.ref.value;
       if (container) {
-        const top = rows.value.slice(0, index).reduce((sum, each) => sum + heightOf(each), 0);
+        const top = index * rowHeight.value;
         // The CSS reduced-motion rule does not reach a script's smooth scroll.
-        container.scrollTo({ top: Math.max(0, top - (container.clientHeight - heightOf(row)) / 2), behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+        container.scrollTo({ top: Math.max(0, top - (container.clientHeight - rowHeight.value) / 2), behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       }
       focusedKey.value = row.key;
       flashRow(row.key);
@@ -633,25 +599,25 @@ async function openPicker(event: MouseEvent): Promise<void> {
   }
 }
 
-// Expanding a commit (the plan's flattened detail rows), its details read once.
+// A commit's details for its card, read once per repository: they never change for a hash, so a reload keeps the answer.
 async function readDetails(hash: string): Promise<void> {
   const id = repoId.value;
   if (id === undefined) return;
-  const read = generation;
-  details.value.set(hash, { state: 'loading' });
+  details.value.set(hash, DETAILS_LOADING);
   triggerRef(details);
   const result = await store.api.commitDetails({ repoId: id, hash }).catch((): ScmCommitDetailsResult => ({ ok: false, reason: 'failed' }));
-  if (read !== generation) return;
+  if (repoId.value !== id) return;
   details.value.set(hash, result.ok ? { state: 'ready', details: result.details } : { state: 'failed' });
   triggerRef(details);
 }
 
-// the commit details' CI row: only on a registered server, so no account means no row flashing in and out; readContext reads it once one shows.
+// the card's CI line: only on a registered server, so no account means no line flashing in and out; readContext reads it once one shows.
 async function readStatus(hash: string, retry: boolean): Promise<void> {
   const id = repoId.value;
   if (id === undefined || forgeContext.value === null) return;
   const read = generation;
-  statuses.value.set(hash, { status: 'loading' });
+  const loading: CommitStatusView = { status: 'loading' };
+  statuses.value.set(hash, loading);
   triggerRef(statuses);
   let status: CommitStatusView | null;
   try {
@@ -660,7 +626,14 @@ async function readStatus(hash: string, retry: boolean): Promise<void> {
     console.error('[ci] main refused the commit status', error);
     status = { status: 'error', message: t('graph.status.readFailed') };
   }
-  if (read !== generation || forgeContext.value === null) return;
+  if (read !== generation || forgeContext.value === null) {
+    // a CI status can change, so a reload drops the answer; the next opening, or the card still open on it, reads it again
+    if (statuses.value.get(hash) !== loading) return;
+    statuses.value.delete(hash);
+    triggerRef(statuses);
+    if (flyout.value === hash) void readStatus(hash, false);
+    return;
+  }
   statuses.value.set(hash, status);
   triggerRef(statuses);
 }
@@ -686,92 +659,192 @@ async function readMerged(hash: string): Promise<void> {
   triggerRef(merged);
 }
 
-function openReference(reference: ForgeReference): void {
-  const id = repoId.value;
-  if (id === undefined) return;
-  props.api.forge.link(referenceRequest(id, reference)).catch((error: unknown) => console.error('[forge] main refused to open the reference', error));
+// The commit details card (D32, D33): a non-modal card main shows in the overlay beside the sidebar without taking focus, so the
+// history keeps its keys. One at a time; another commit's card replaces it in place. The shell reads the commit's details, CI
+// and merged change and sends main each answer, and a fresh anchor as the list scrolls or the window resizes.
+// Each request's number: a close answer for an earlier one never closes the card shown now.
+let flyoutRequest = 0;
+// a polite line said once as a card opens from none, since focus stays in the history
+const flyoutAnnouncement = ref('');
+// The open card's content as main last had it, and its anchor, so the view goes again only when its content changed and a
+// frame that moved the card sends the anchor alone.
+let sentView: CommitFlyoutView | undefined;
+let sentAnchor = '';
+
+// Each part is the same object until its answer changes, so the view is sent again only when one did.
+function flyoutView(hash: string): CommitFlyoutView | undefined {
+  const commit = commits.value.find((each) => each.hash === hash);
+  if (!commit) return undefined;
+  const ci = statuses.value.get(hash);
+  const context = forgeContext.value;
+  return {
+    commit,
+    details: details.value.get(hash) ?? DETAILS_LOADING,
+    status: ci && ci.status !== 'none' ? ci : null,
+    merged: merged.value.get(hash) ?? null,
+    ...(context ? { forgeKind: context.kind } : {}),
+  };
 }
 
-async function openPipeline(row: Extract<GraphListRow, { kind: 'status' }>): Promise<void> {
+const sameView = (a: CommitFlyoutView, b: CommitFlyoutView | undefined): boolean =>
+  b !== undefined && a.commit === b.commit && a.details === b.details && a.status === b.status && a.merged === b.merged && a.forgeKind === b.forgeKind;
+
+const rectOf = (element: Element): OverlayRect => {
+  const rect = element.getBoundingClientRect();
+  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+};
+
+// Shell CSS px. The row's rect comes from its place in the list, kept inside the list's box, since the virtual list unmounts
+// a row scrolled away. The landmarks are found by their data-shell-region behaviour hooks, never by test ids.
+function flyoutAnchor(hash: string): CommitFlyoutAnchor | undefined {
+  const container = containerProps.ref.value;
+  const index = rows.value.findIndex((row) => row.key === hash);
+  const sidebar = container?.closest('[data-shell-region="sidebar"]');
+  const dock = container?.closest('[data-shell-region="tools-dock"]');
+  if (!container || index === -1 || !sidebar || !dock) return undefined;
+  const box = container.getBoundingClientRect();
+  const height = rowHeight.value;
+  const y = Math.min(Math.max(box.top + index * height - container.scrollTop, box.top), Math.max(box.top, box.bottom - height));
+  const title = document.querySelector('[data-shell-region="title-bar"]');
+  return {
+    sidebar: rectOf(sidebar),
+    row: { x: box.left, y, width: box.width, height },
+    dock: rectOf(dock),
+    top: title ? title.getBoundingClientRect().bottom : 0,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+  };
+}
+
+function announceFlyout(text: string): void {
+  flyoutAnnouncement.value = '';
+  // the region empties first, so the same sentence on a later opening is announced again
+  void nextTick(() => {
+    flyoutAnnouncement.value = text;
+  });
+}
+
+function openFlyout(hash: string): void {
   const id = repoId.value;
-  if (id === undefined || row.status?.status !== 'ready') return;
-  const { pipeline } = row.status;
-  clearTimeout(openedTimer);
-  opened.value = '';
-  openFailed.value = '';
-  let server: string | null;
-  try {
-    // GitHub's commit status is every check of the commit, which its checks page shows
-    server = await props.api.forge.openOnServer(id, pipeline.kind === 'github' ? { sha: row.hash } : { pipelineId: pipeline.id });
-  } catch (error) {
-    console.error('[ci] main refused to open the pipeline', error);
-    server = null;
-  }
-  if (server === null) {
-    openFailed.value = t('graph.status.openFailed');
+  if (id === undefined || flyout.value === hash) return;
+  const state = details.value.get(hash);
+  if (!state || state.state === 'failed') void readDetails(hash);
+  const ci = statuses.value.get(hash);
+  if (ci === undefined || ci?.status === 'error') void readStatus(hash, false);
+  void readMerged(hash);
+  const view = flyoutView(hash);
+  const anchor = flyoutAnchor(hash);
+  if (!view || !anchor) {
+    console.error('[graph] the commit details card has no commit or no place to open', hash);
     return;
   }
-  opened.value = t('forge.ci.opened', { thing: ciPipelineName(pipeline, (key, values) => (values ? t(key, values) : t(key))), server });
-  openedTimer = setTimeout(() => (opened.value = ''), OPENED_MS);
+  if (flyout.value === null) announceFlyout(t('graph.flyoutOpened'));
+  flyout.value = hash;
+  sentView = view;
+  sentAnchor = JSON.stringify(anchor);
+  const request = ++flyoutRequest;
+  props.api.commitFlyout({ repoId: id, hash, anchor, view }).then((closed) => flyoutClosed(request, hash, closed), (error: unknown) => {
+    console.error('[graph] main refused the commit details card', error);
+    if (request === flyoutRequest) flyout.value = null;
+  });
 }
 
-function openMerged(row: Extract<GraphListRow, { kind: 'status' }>): void {
-  if (row.merged) openReference(mergedReference(row.merged));
-}
-
-function retryStatus(hash: string): void {
-  void readStatus(hash, true);
-  void readMerged(hash);
-}
-
-// Enter on the row opens its first link, the pipeline, else the MR; on an error it tries again.
-function activateStatus(row: Extract<GraphListRow, { kind: 'status' }>): void {
-  if (row.status?.status === 'ready') void openPipeline(row);
-  else if (row.status?.status === 'error') retryStatus(row.hash);
-  else if (row.status === null) openMerged(row);
-}
-
-// Motion: detail rows tuck in one after another on a user's expand, and leave by the armed list's transition on collapse; a
-// scroll never plays either.
-const armed = ref(false);
-let armTimer: ReturnType<typeof setTimeout> | undefined;
-const revealing = reactive(new Map<string, number>());
-let revealFor: { hash: string; until: number } | undefined;
-
-function arm(): void {
-  armed.value = true;
-  clearTimeout(armTimer);
-  armTimer = setTimeout(() => {
-    armed.value = false;
-    revealing.clear();
-  }, ARMED_MS);
-}
-
-function setExpanded(hash: string, open: boolean): void {
-  if (expanded.value.has(hash) === open) return;
-  arm();
-  const next = new Set(expanded.value);
-  if (open) {
-    next.add(hash);
-    revealFor = { hash, until: Date.now() + ARMED_MS };
-    const state = details.value.get(hash);
-    if (!state || state.state === 'failed') void readDetails(hash);
-    const status = statuses.value.get(hash);
-    if (status === undefined || status?.status === 'error') void readStatus(hash, false);
-    void readMerged(hash);
-  } else {
-    next.delete(hash);
+function flyoutClosed(request: number, hash: string, closed: CommitFlyoutClosed): void {
+  if (request !== flyoutRequest || closed.reason === 'replaced') return;
+  flyout.value = null;
+  flyoutAnnouncement.value = '';
+  // Escape or × in the card: main hands focus back to the shell, where the commit's row takes it.
+  if (closed.reason === 'escape' || closed.reason === 'close') {
+    const index = rows.value.findIndex((row) => row.key === hash);
+    if (index !== -1) void focusRow(index);
   }
-  expanded.value = next;
 }
 
-watch(rows, (list, previous) => {
-  const pending = revealFor && revealFor.until > Date.now() ? revealFor : undefined;
-  if (!pending) return;
-  const before = new Set((previous ?? []).map((row) => row.key));
-  let index = revealing.size;
-  for (const row of list) if (isDetailRow(row) && row.hash === pending.hash && !before.has(row.key)) revealing.set(row.key, index++);
-  arm();
+function closeFlyout(): void {
+  if (flyout.value === null) return;
+  flyout.value = null;
+  sentView = undefined;
+  flyoutRequest++;
+  flyoutAnnouncement.value = '';
+  props.api.closeCommitFlyout();
+}
+
+function sendFlyoutUpdate(): void {
+  const hash = flyout.value;
+  const id = repoId.value;
+  if (hash === null || id === undefined) return;
+  const view = flyoutView(hash);
+  const anchor = flyoutAnchor(hash);
+  if (!view || !anchor) {
+    closeFlyout();
+    return;
+  }
+  const placed = JSON.stringify(anchor);
+  if (!sameView(view, sentView)) {
+    sentView = view;
+    sentAnchor = placed;
+    props.api.updateCommitFlyout({ repoId: id, hash, anchor, view });
+  } else if (placed !== sentAnchor) {
+    sentAnchor = placed;
+    props.api.moveCommitFlyout({ repoId: id, hash, anchor });
+  }
+}
+
+// A scroll, a resize or a change of the rows (a reload, the root text size) sends at most one update per frame.
+let flyoutFrame = 0;
+function scheduleFlyoutUpdate(): void {
+  if (flyout.value === null || flyoutFrame !== 0) return;
+  flyoutFrame = requestAnimationFrame(() => {
+    flyoutFrame = 0;
+    sendFlyoutUpdate();
+  });
+}
+
+watch([details, statuses, merged, forgeContext], sendFlyoutUpdate, { flush: 'post' });
+watch([rows, rowHeight], scheduleFlyoutUpdate, { flush: 'post' });
+useResizeObserver(tree, scheduleFlyoutUpdate);
+
+// Main relays the card's Try again for a CI line that could not be read.
+const stopFlyoutRetry = props.api.onCommitFlyoutRetry((asked) => {
+  if (asked.repoId !== repoId.value || asked.hash !== flyout.value) return;
+  void readStatus(asked.hash, true);
+  void readMerged(asked.hash);
+});
+
+// A press anywhere in the shell but a commit row closes the card; a commit row's click shows that commit's instead.
+function onShellPointerDown(event: PointerEvent): void {
+  if (flyout.value === null) return;
+  const container = containerProps.ref.value;
+  if (event.target instanceof Element && container?.contains(event.target) && event.target.closest('[data-hash]')) return;
+  closeFlyout();
+}
+
+// Focus leaving the history (F6, Shift+Tab into the Graph's own header, Tab on past the card) closes the card, which could
+// cover where it went. Focus in the card is another view's, which this page never sees.
+function onShellFocusIn(event: FocusEvent): void {
+  if (flyout.value === null) return;
+  if (event.target instanceof Node && containerProps.ref.value?.contains(event.target)) return;
+  closeFlyout();
+}
+
+// Main gave the shell focus back from the card: backward to the history's row; forward to the first stop past the Graph pane
+// in the dock's order on screen, as Tab from the history's last stop goes, which closes the card.
+const stopFlyoutLeft = props.api.onCommitFlyoutLeft((left) => {
+  if (left.repoId !== repoId.value || left.hash !== flyout.value) return;
+  if (left.direction === 'forward') {
+    toolsDock?.focusAfter('graph');
+    return;
+  }
+  const container = containerProps.ref.value;
+  const inHistory = container?.contains(document.activeElement) === true;
+  if (inHistory && document.activeElement !== container) return;
+  const index = rows.value.findIndex((row) => row.key === left.hash);
+  if (index !== -1) void focusRow(index);
+});
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onShellPointerDown, true);
+  document.addEventListener('focusin', onShellFocusIn);
+  window.addEventListener('resize', scheduleFlyoutUpdate);
 });
 
 // The hovered commit's lane path stays lit while the other lanes fade.
@@ -782,7 +855,7 @@ function onHover(row: GraphListRow, on: boolean): void {
   else if (hovered.value === row.key) hovered.value = null;
 }
 
-// The keyboard: a tree with a roving tabindex over the flattened rows.
+// The keyboard: a tree with a roving tabindex over the rows.
 const focusedIndex = computed(() => Math.max(0, rows.value.findIndex((row) => row.key === focusedKey.value)));
 const rowElement = (key: string): HTMLElement | null =>
   [...(containerProps.ref.value?.querySelectorAll<HTMLElement>('[data-row-key]') ?? [])].find((element) => element.dataset['rowKey'] === key) ?? null;
@@ -790,8 +863,8 @@ const rowElement = (key: string): HTMLElement | null =>
 function revealIndex(index: number): void {
   const container = containerProps.ref.value;
   if (!container || index < 0) return;
-  const top = rows.value.slice(0, index).reduce((sum, row) => sum + heightOf(row), 0);
-  const height = heightOf(rows.value[index]);
+  const height = rowHeight.value;
+  const top = index * height;
   if (top < container.scrollTop) container.scrollTop = top;
   else if (top + height > container.scrollTop + container.clientHeight) container.scrollTop = top + height - container.clientHeight;
 }
@@ -813,8 +886,6 @@ watch(visibleRows, (list) => {
   if (!container || key === null || !container.contains(document.activeElement) || document.activeElement === container) return;
   if (!list.some(({ data }) => data.key === key)) container.focus({ preventScroll: true });
 });
-
-const commitOf = (row: GraphListRow): string | undefined => (row.kind === 'commit' ? row.key : isDetailRow(row) ? row.hash : undefined);
 
 type Anchor = { left: number; top: number; width: number; height: number };
 // One menu at a time: the context-menu key's keydown opens it, and the contextmenu event Windows sends on the key's release
@@ -867,19 +938,27 @@ function openChanges(direction: 'incoming' | 'outgoing'): void {
 }
 
 function activate(row: GraphListRow): void {
-  const id = repoId.value;
-  if (id === undefined) return;
-  if (row.kind === 'commit') setExpanded(row.key, !row.expanded);
+  if (row.kind === 'commit') openFlyout(row.key);
   else if (row.kind === 'changes') openChanges(row.direction);
-  else if (row.kind === 'meta') void call(graphCommitCall('openCommit', id, row.hash));
-  else if (row.kind === 'file') void run({ op: 'openCommit', repoId: id, commit: row.hash, path: row.file.path });
-  else if (row.kind === 'status') activateStatus(row);
   else if (row.kind === 'more') retryMore();
 }
 
-function parentIndex(index: number): number {
-  for (let candidate = index - 1; candidate >= 0; candidate--) if (rows.value[candidate]!.kind === 'commit') return candidate;
-  return index;
+// A key that moves the focus while a card is open moves the card to the commit focused.
+function move(index: number): void {
+  void focusRow(index);
+  const row = rows.value[Math.min(Math.max(index, 0), rows.value.length - 1)];
+  if (flyout.value !== null && row?.kind === 'commit') openFlyout(row.key);
+}
+
+// The focused row's last tab stop: the row, or its last ref badge; undefined while the row is scrolled away.
+function lastRowStop(): HTMLElement | undefined {
+  const element = focusedKey.value === null ? null : rowElement(focusedKey.value);
+  return element ? [element, ...element.querySelectorAll<HTMLElement>('[tabindex="0"]')].at(-1) : undefined;
+}
+
+// Tab from the focused row's last stop enters the open card; Shift+Tab stays in the shell.
+function leavesRow(target: EventTarget | null): boolean {
+  return target === containerProps.ref.value || (target !== null && lastRowStop() === target);
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -888,21 +967,19 @@ function onKeydown(event: KeyboardEvent): void {
   if (!row || event.ctrlKey || event.metaKey || event.altKey) return;
   const page = Math.max(1, Math.floor((containerProps.ref.value?.clientHeight ?? 0) / rowHeight.value) - 1);
   switch (event.key) {
-    case 'ArrowDown': void focusRow(index + 1); break;
-    case 'ArrowUp': void focusRow(index - 1); break;
-    case 'PageDown': void focusRow(index + page); break;
-    case 'PageUp': void focusRow(index - page); break;
-    case 'Home': void focusRow(0); break;
-    case 'End': void focusRow(rows.value.length - 1); break;
-    case 'ArrowRight':
-      if (row.kind !== 'commit') return;
-      if (!row.expanded) setExpanded(row.key, true);
-      else void focusRow(index + 1);
+    case 'ArrowDown': move(index + 1); break;
+    case 'ArrowUp': move(index - 1); break;
+    case 'PageDown': move(index + page); break;
+    case 'PageUp': move(index - page); break;
+    case 'Home': move(0); break;
+    case 'End': move(rows.value.length - 1); break;
+    case 'Tab':
+      if (event.shiftKey || flyout.value === null || !leavesRow(event.target)) return;
+      props.api.focusCommitFlyout();
       break;
-    case 'ArrowLeft':
-      if (row.kind === 'commit' && row.expanded) setExpanded(row.key, false);
-      else if (isDetailRow(row)) void focusRow(parentIndex(index));
-      else return;
+    case 'Escape':
+      if (flyout.value === null) return;
+      closeFlyout();
       break;
     case 'Enter':
     case ' ':
@@ -911,8 +988,7 @@ function onKeydown(event: KeyboardEvent): void {
     case 'ContextMenu':
     case 'F10': {
       if (event.key === 'F10' && !event.shiftKey) return;
-      const hash = commitOf(row);
-      if (hash !== undefined) void openCommitMenu(hash, rowElement(row.key)?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 });
+      if (row.kind === 'commit') void openCommitMenu(row.key, rowElement(row.key)?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 });
       break;
     }
     default:
@@ -923,40 +999,49 @@ function onKeydown(event: KeyboardEvent): void {
 
 const pointAnchor = (event: MouseEvent): Anchor => ({ left: event.clientX, top: event.clientY, width: 0, height: 0 });
 
-// States (A.4): an untrusted project runs no git and says so with Source control's trust card; a repository with no commit says
-// "No commits yet."; outside git the section shows nothing.
-const trustCard = computed<StateCard | undefined>(() => {
+// The card of each view state the Graph cannot run in (A.4), as Source control's: untrusted and absent worded for the Graph.
+const stateCard = computed<StateCard | undefined>(() => {
   const key = props.projectKey;
-  if (status.value !== 'untrusted' || key === undefined) return undefined;
-  return { id: 'untrusted', icon: ShieldAlert, tone: 'warning', text: t('graph.state.untrusted'), primary: { label: t('scm.state.untrusted.trust'), run: () => props.api.grantTrust(key) } };
+  const current = view.value;
+  if (key === undefined) return undefined;
+  if (status.value === 'untrusted') {
+    return { id: 'untrusted', icon: ShieldAlert, tone: 'warning', text: t('graph.state.untrusted'), primary: { label: t('scm.state.untrusted.trust'), run: () => props.api.grantTrust(key) } };
+  }
+  if (current?.state === 'absent') {
+    return { id: 'absent', icon: FolderX, tone: 'warning', text: t(`graph.state.absent.${current.presence === 'unavailable' ? 'unavailable' : 'missing'}`) };
+  }
+  return current?.state === 'gitMissing' ? scmStateCard(current, key, props.platform, t, { grantTrust: (projectKey) => props.api.grantTrust(projectKey), run }) : undefined;
 });
 
 onBeforeUnmount(() => {
+  closeFlyout();
+  stopFlyoutRetry();
+  stopFlyoutLeft();
+  document.removeEventListener('pointerdown', onShellPointerDown, true);
+  document.removeEventListener('focusin', onShellFocusIn);
+  window.removeEventListener('resize', scheduleFlyoutUpdate);
+  cancelAnimationFrame(flyoutFrame);
   stopArtifacts();
   stopForge();
   clearInterval(ageTimer);
-  clearTimeout(armTimer);
   clearTimeout(haloTimer);
   clearTimeout(flashTimer);
-  clearTimeout(openedTimer);
   for (const timer of arrivalTimers) clearTimeout(timer);
 });
 
 const toolbarButton = `${TOOLBAR_BUTTON} disabled:opacity-40`;
-// Pull and Push give way first in a narrow header (Source control's sync does both), so the title beside them reads whole.
-const SYNC_ACTION = '@max-[15.5rem]/header:hidden';
+// Pull and Push give way first in a narrow pane header (Source control's sync does both).
+const SYNC_ACTION = '@max-[20rem]/ph:hidden';
 const raw = <T,>(value: T): T => toRaw(value);
 </script>
 
 <template>
-  <SidebarSection
+  <ToolPane
     ref="section"
-    section="graph"
+    tool="graph"
     :collapsed="collapsed"
-    :body-size="bodySize"
     data-testid="graph-section"
     :has-chip="!!repo && !untrusted"
-    @toggle="emit('toggle')"
   >
     <template
       v-if="repo && !untrusted"
@@ -967,7 +1052,7 @@ const raw = <T,>(value: T): T => toRaw(value);
           v-if="outdated"
           data-testid="graph-outdated"
           :title="t('graph.outdatedTitle')"
-          class="ml-1 flex h-4 shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)] px-1.5 text-10 font-medium tracking-normal text-(--d-warning-text) normal-case"
+          class="ms-1 flex h-4 shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)] px-1.5 text-10 font-medium tracking-normal text-(--d-warning-text) normal-case"
         >
           <span
             aria-hidden="true"
@@ -984,10 +1069,10 @@ const raw = <T,>(value: T): T => toRaw(value);
         type="button"
         data-testid="graph-ref-chip"
         :aria-label="t('graph.refChipAria', { choice: chip })"
-        :title="t('graph.refChip')"
+        :title="t('graph.refChipAria', { choice: chip })"
         aria-haspopup="dialog"
         :aria-expanded="pickerOpen"
-        class="flex h-5 max-w-full min-w-0 items-center gap-1 rounded-5 px-1.5 font-mono text-10.5 text-(--d-faint) hover:bg-(--d-border2) hover:text-(--d-text) focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-none"
+        class="flex h-5 max-w-full min-w-0 items-center gap-1 rounded-5 px-1.5 font-mono text-10.5 text-(--d-faint) hover:bg-(--d-border2) hover:text-(--d-text) focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-hidden"
         :class="pickerOpen ? 'bg-(--d-border2) text-(--d-text)' : ''"
         @click.stop="openPicker"
       >
@@ -995,7 +1080,11 @@ const raw = <T,>(value: T): T => toRaw(value);
           aria-hidden="true"
           class="size-2.5 shrink-0"
         />
-        <span class="inline-grid min-w-0">
+        <span
+          data-testid="graph-ref-chip-label"
+          class="inline-grid"
+          :class="[CHIP_LABEL_FOLD, chipNamesRef ? 'min-w-0' : 'shrink-0']"
+        >
           <Transition
             name="t-morph"
             @before-leave="retire"
@@ -1003,7 +1092,8 @@ const raw = <T,>(value: T): T => toRaw(value);
             <span
               :key="chip"
               data-testid="graph-ref-chip-text"
-              class="truncate [grid-area:1/1]"
+              class="[grid-area:1/1]"
+              :class="chipNamesRef ? 'truncate' : 'whitespace-nowrap'"
             >{{ chip }}</span>
           </Transition>
         </span>
@@ -1106,9 +1196,9 @@ const raw = <T,>(value: T): T => toRaw(value);
       mode="out-in"
     >
       <ScmStateCard
-        v-if="trustCard"
-        key="untrusted"
-        :card="trustCard"
+        v-if="stateCard"
+        :key="stateCard.id"
+        :card="stateCard"
       />
       <div
         v-else-if="repo && (status === 'empty' || status === 'failed')"
@@ -1183,12 +1273,7 @@ const raw = <T,>(value: T): T => toRaw(value);
         key="tree"
         class="relative flex min-h-0 flex-1 flex-col"
       >
-        <div
-          ref="probe"
-          aria-hidden="true"
-          class="pointer-events-none invisible absolute top-0 left-0 h-0 overflow-y-auto [scrollbar-gutter:stable] text-12.5/4.5 wrap-break-word whitespace-pre-wrap"
-        />
-        <!-- A virtualized tree (commits with their flattened details, roving tabindex); no shadcn part virtualizes a tree. -->
+        <!-- A virtualized tree (commits, roving tabindex); no shadcn part virtualizes a tree. -->
         <div
           v-bind="containerProps"
           :id="treeId"
@@ -1198,19 +1283,13 @@ const raw = <T,>(value: T): T => toRaw(value);
           :aria-label="t('graph.treeLabel')"
           :aria-describedby="helpId"
           :aria-busy="loading || loadingMore || undefined"
-          class="relative min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 outline-none"
+          class="relative min-h-0 flex-1 overflow-x-hidden px-1.5 pb-2 focus-visible:outline-hidden"
           @keydown="onKeydown"
           @scroll.passive="onScroll"
           @pointerleave="hovered = null"
         >
           <div v-bind="wrapperProps">
-            <!-- css off unless armed: a CSS-mode leave keeps a row a scroll unmounted in the DOM. -->
-            <TransitionGroup
-              :name="armed ? 't-row' : 't-row-off'"
-              :css="armed"
-              tag="div"
-              class="relative"
-            >
+            <div class="relative">
               <div
                 v-for="{ data: row, index } in visibleRows"
                 :key="row.key"
@@ -1222,10 +1301,11 @@ const raw = <T,>(value: T): T => toRaw(value);
                   :row="row"
                   :set-size="laneCount"
                   :current="index === focusedIndex"
-                  :height="heightOf(row)"
+                  :height="rowHeight"
                   :lane="lane"
                   :lit="lit"
                   :hovered="hovered === row.key"
+                  :open="flyout === row.key"
                   :time="row.kind === 'commit' ? shortTimeOf(row.row.commit!.authorDate) : ''"
                   :time-title="row.kind === 'commit' ? timeOf(row.row.commit!.authorDate) : ''"
                   :subject-width="row.kind === 'commit' ? subjectWidth(row.row.commit!.subject) : 0"
@@ -1236,34 +1316,12 @@ const raw = <T,>(value: T): T => toRaw(value);
                   :flash="flash === row.key"
                   v-bind="row.kind === 'commit' ? avatarOf(row.row.commit!) : {}"
                   @avatar-failed="row.kind === 'commit' && avatarFailed(row.row.commit!)"
-                  @toggle="focusedKey = row.key; row.kind === 'commit' && setExpanded(row.key, !row.expanded)"
+                  @details="focusedKey = row.key; openFlyout(row.key)"
                   @open="row.kind === 'changes' && openChanges(row.direction)"
                   @menu="openCommitMenu(row.key, pointAnchor($event))"
                   @ref-menu="(ref, rect) => openRefMenu(raw(ref), rect)"
                   @focus="focusedKey = row.key"
                   @hover="(on) => onHover(row, on)"
-                />
-                <CommitDetails
-                  v-else-if="row.kind !== 'more'"
-                  :id="`${treeId}-${index}`"
-                  :row="row"
-                  :current="index === focusedIndex"
-                  :height="heightOf(row)"
-                  :lane="lane"
-                  :lit="lit"
-                  :reveal="revealing.get(row.key)"
-                  :forge-kind="forgeContext?.kind"
-                  v-bind="row.kind === 'meta' ? avatarOf(row.commit) : {}"
-                  @avatar-failed="row.kind === 'meta' && avatarFailed(row.commit)"
-                  @copy-id="repoId && call(graphCommitCall('copyCommitId', repoId, row.hash))"
-                  @open-changes="repoId && call(graphCommitCall('openCommit', repoId, row.hash))"
-                  @open-file="(path) => repoId && run({ op: 'openCommit', repoId, commit: row.hash, path })"
-                  @open-pipeline="row.kind === 'status' && openPipeline(row)"
-                  @open-merged="row.kind === 'status' && openMerged(row)"
-                  @open-reference="openReference"
-                  @retry-status="retryStatus(row.hash)"
-                  @focus="focusedKey = row.key"
-                  @menu="openCommitMenu(row.hash, pointAnchor($event))"
                 />
                 <div
                   v-else-if="row.state === 'loading'"
@@ -1271,7 +1329,7 @@ const raw = <T,>(value: T): T => toRaw(value);
                   data-testid="graph-more"
                   data-state="loading"
                   class="flex items-center gap-1.5 px-6 text-11 text-(--d-faint)"
-                  :style="{ height: `${heightOf(row)}px` }"
+                  :style="{ height: `${rowHeight}px` }"
                 >
                   <RefreshCw
                     aria-hidden="true"
@@ -1288,8 +1346,8 @@ const raw = <T,>(value: T): T => toRaw(value);
                   data-state="failed"
                   :data-row-key="row.key"
                   :tabindex="index === focusedIndex ? 0 : -1"
-                  class="flex items-center gap-1.5 rounded-6 pr-1.5 pl-6 text-11 text-(--d-warning-text) outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
-                  :style="{ height: `${heightOf(row)}px` }"
+                  class="flex items-center gap-1.5 rounded-6 pr-1.5 pl-6 text-11 text-(--d-warning-text) focus-visible:outline-hidden focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+                  :style="{ height: `${rowHeight}px` }"
                   @focus="focusedKey = row.key"
                 >
                   <TriangleAlert
@@ -1310,7 +1368,7 @@ const raw = <T,>(value: T): T => toRaw(value);
                   </Button>
                 </div>
               </div>
-            </TransitionGroup>
+            </div>
           </div>
         </div>
         <p
@@ -1322,20 +1380,12 @@ const raw = <T,>(value: T): T => toRaw(value);
         <p
           role="status"
           aria-live="polite"
-          data-testid="graph-ci-opened"
-          :class="opened ? 'shrink-0 border-t border-(--d-border) px-3 py-1.5 text-11 text-(--d-muted)' : 'sr-only'"
+          data-testid="graph-flyout-announcement"
+          class="sr-only"
         >
-          {{ opened }}
-        </p>
-        <p
-          v-if="openFailed"
-          role="alert"
-          data-testid="graph-ci-open-failed"
-          class="shrink-0 border-t border-(--d-border) px-3 py-1.5 text-11 text-(--d-danger-text)"
-        >
-          {{ openFailed }}
+          {{ flyoutAnnouncement }}
         </p>
       </div>
     </Transition>
-  </SidebarSection>
+  </ToolPane>
 </template>

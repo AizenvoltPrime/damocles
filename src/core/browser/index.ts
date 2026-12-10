@@ -71,6 +71,14 @@ export { DOWNLOAD_MAX_BYTES, DOWNLOAD_LAUNCH_MAX_BYTES } from './downloads';
 export { PickCancelledError } from './element-picker';
 export { STREAM_JPEG_QUALITY, TOOL_JPEG_QUALITY, MAX_DEVICE_SCALE, FRAME_ACK_FALLBACK_MS } from './screencast';
 
+interface ChatPagesToReopen {
+  readonly chat: PanelHost;
+  readonly urls: string[];
+  active: number | undefined;
+  // index-aligned with urls
+  readonly ids: Array<string | undefined>;
+}
+
 /**
  * Per-page state. Each open browser tab is its own VS Code editor tab: the Playwright page, its
  * leak-free CDP session, the PageController facade, the element picker, and the dedicated BrowserPanel
@@ -449,6 +457,8 @@ export class BrowserService {
   // The owner an explicit opener claimed, read by a racing context.on('page') registration before it
   // resolves an owner itself, so the page's panel opens beside the right chat.
   private readonly explicitOwners = new WeakMap<Page, string>();
+  // The saved id a restore named for the page it opened, set before the page registers and carried by its panel.
+  private readonly restoreIds = new WeakMap<Page, string>();
   // In-flight page registrations keyed by Page. A single popup can surface via BOTH context.on('page')
   // and page.on('popup'), and an explicit openNewTab races context.on('page') for its own page; sharing
   // one registration promise per page keeps registerPage idempotent (one CDPSession, one listener set).
@@ -794,8 +804,9 @@ export class BrowserService {
    * `setScopeCurrentPage` result is the authoritative one. A tab claimed by nobody is closed rather than
    * left behind as an unowned editor tab.
    */
-  private async claimNewTabForScope(scopeId: string): Promise<Page> {
+  private async claimNewTabForScope(scopeId: string, restoreId?: string): Promise<Page> {
     const page = await this.context!.newPage();
+    if (restoreId !== undefined) this.restoreIds.set(page, restoreId);
     if (!this.scopes.has(scopeId)) {
       await page.close().catch(() => {});
       throw BrowserService.disposedScopeError(scopeId);
@@ -1016,16 +1027,19 @@ export class BrowserService {
    * then reveal the one at `activeIndex` and make it the scope's current tab. Refused entirely while
    * `damocles.browser.enabled` is off; an address that is not navigable is skipped. A saved `file:` address reopens only
    * at the address `servedTarget` resolves it to, asked as its turn comes, since a served URL is valid once and briefly.
+   * `ids`, index-aligned with `urls`: each page's saved id, which the panel of the page reopened for it carries. Resolves with
+   * the indexes of the pages it could not try because the browser was off or did not start.
    */
-  restoreChatPages(chat: PanelHost, urls: readonly string[], activeIndex: number | undefined, servedTarget?: (url: string) => Promise<{ readonly url: string } | { readonly refused: string }>): Promise<void> {
-    const run = (this.restoreChains.get(chat) ?? Promise.resolve()).then(() => this.restoreChatPagesNow(chat, urls, activeIndex, servedTarget));
+  restoreChatPages(chat: PanelHost, urls: readonly string[], activeIndex: number | undefined, servedTarget?: (url: string) => Promise<{ readonly url: string } | { readonly refused: string }>, ids?: ReadonlyArray<string | undefined>): Promise<number[]> {
+    const run = (this.restoreChains.get(chat) ?? Promise.resolve()).then(() => this.restoreChatPagesNow(chat, urls, activeIndex, servedTarget, ids));
     this.restoreChains.set(chat, run.then(() => {}, () => {}));
     return run;
   }
 
-  private async restoreChatPagesNow(chat: PanelHost, urls: readonly string[], activeIndex: number | undefined, servedTarget?: (url: string) => Promise<{ readonly url: string } | { readonly refused: string }>): Promise<void> {
-    if (!this.readEnabledSetting()) return;
+  private async restoreChatPagesNow(chat: PanelHost, urls: readonly string[], activeIndex: number | undefined, servedTarget?: (url: string) => Promise<{ readonly url: string } | { readonly refused: string }>, ids?: ReadonlyArray<string | undefined>): Promise<number[]> {
+    if (!this.readEnabledSetting()) return urls.map((_url, index) => index);
     const scopeId = this.humanScopeId(chat);
+    const deferred: number[] = [];
     let active: Page | null = null;
     for (const [index, saved] of urls.entries()) {
       try {
@@ -1042,8 +1056,16 @@ export class BrowserService {
         }
         // Only the blank tab this call's launch adopted for the scope is reused; a page the chat already has open is
         // never navigated away.
-        const launched = await this.ensureContext(scopeId);
-        if (!launched) await this.openTabForScope(scopeId, url);
+        const restoreId = ids?.[index];
+        let launched: boolean;
+        try {
+          launched = await this.ensureContext(scopeId, undefined, restoreId);
+        } catch (err) {
+          log(`[Browser] The browser did not start to restore a page — ${err instanceof Error ? err.message : String(err)}`);
+          deferred.push(index);
+          continue;
+        }
+        if (!launched) await this.openTabForScope(scopeId, url, undefined, restoreId);
         else if (url !== 'about:blank') await this.openForScope(scopeId, url);
       } catch (err) {
         // A page whose load failed keeps its tab, showing Chromium's error page when there is one, so it still counts as restored.
@@ -1055,32 +1077,34 @@ export class BrowserService {
       }
       if (index === activeIndex) active = this.scopes.get(scopeId)?.currentPage ?? null;
     }
-    if (!active || !this.pages.has(active)) return;
+    if (!active || !this.pages.has(active)) return deferred;
     this.setScopeCurrentPage(scopeId, active);
     this.pages.get(active)?.panel.reveal();
     this.setActivePage(active);
+    return deferred;
   }
 
   // Serializes context LAUNCH (double Enter, or Reload during a browser_open tool call) on openChain:
   // without it a second first-open would tear down the first launch's Chrome while the first launch's
   // catch disposes the panel the second is already using. Per-scope tab creation and every per-page CDP
   // action run OUTSIDE this chain, so concurrent scopes open tabs and drive their pages in parallel.
-  // Resolves true when this call launched the context, which adopted its first page for launchScopeId.
-  private async ensureContext(launchScopeId: string, signal?: AbortSignal): Promise<boolean> {
+  // Resolves true when this call launched the context, which adopted its first page for launchScopeId (with restoreId's
+  // saved id, for a restore).
+  private async ensureContext(launchScopeId: string, signal?: AbortSignal, restoreId?: string): Promise<boolean> {
     // the browser is the client's, so a daemon's core neither launches Chrome nor creates a browser profile on its host
     if (userScopeRemote()) throw new LocalizedError(browserUnavailableReason());
-    const run = this.openChain.then(() => this.ensureContextInternal(launchScopeId, signal));
+    const run = this.openChain.then(() => this.ensureContextInternal(launchScopeId, signal, restoreId));
     this.openChain = run.then(() => {}, () => {});
     return run;
   }
 
-  private async ensureContextInternal(launchScopeId: string, signal?: AbortSignal): Promise<boolean> {
+  private async ensureContextInternal(launchScopeId: string, signal?: AbortSignal, restoreId?: string): Promise<boolean> {
     if (this.state === 'connected' && this.context) return false; // idempotent: a concurrent first-open awaited
     try {
       if (this.disposed) throw new Error('The browser service was disposed');
       if (this.context) await this.close(); // lingering/failed context — tear it down before relaunch
       await this.ensureUserDataDir();
-      await this.launchAndAdopt(launchScopeId, signal);
+      await this.launchAndAdopt(launchScopeId, signal, restoreId);
     } catch (err) {
       // a remote context's launch error reaches the target, and Node's file errors name this computer's paths
       if (!this.network || err instanceof LocalizedError || signal?.aborted) throw err;
@@ -1135,9 +1159,9 @@ export class BrowserService {
    * assignment never cross-contaminates a sibling create (page identity disambiguates the
    * context.on('page') race). Do NOT serialize tab creation.
    */
-  private async openTabForScope(scopeId: string, url: string, signal?: AbortSignal): Promise<number | undefined> {
+  private async openTabForScope(scopeId: string, url: string, signal?: AbortSignal, restoreId?: string): Promise<number | undefined> {
     if (!this.context) throw new Error('Browser is not connected. Use BrowserOpen first.');
-    const page = await this.claimNewTabForScope(scopeId);
+    const page = await this.claimNewTabForScope(scopeId, restoreId);
     const entry = this.pages.get(page)!;
     // A new tab already is about:blank.
     return url === 'about:blank' ? undefined : this.navigateEntry(entry, url, signal);
@@ -1194,41 +1218,44 @@ export class BrowserService {
 
   /**
    * Chrome sends the certificate `filter` names to `origin` without asking for the rest of this app session. Chrome reads
-   * the rule only at launch, so a running browser closes and every chat's pages reopen; a served page's grant dies with the
-   * browser's cookies, so it reopens from its file: address through its chat's served files.
+   * the rule only at launch, so a running browser closes and every chat's pages reopen, each carrying the id `pageIdOf`
+   * names for its panel as a restore's page does; a served page's grant dies with the browser's cookies, so it reopens from
+   * its file: address through its chat's served files.
    */
-  async useClientCertificate(origin: string, filter: ClientCertificateFilter): Promise<void> {
+  async useClientCertificate(origin: string, filter: ClientCertificateFilter, pageIdOf?: (panel: PanelHost) => string | undefined): Promise<void> {
     if (!isClientCertificateOrigin(origin)) throw new Error('Not an https origin');
     if (!namesCertificate(filter)) throw new Error('The certificate filter names no field');
     this.clientCertificateRules.set(origin, filter);
     const run = this.openChain.then(async () => {
-      const reopen = this.chatPages();
+      const reopen = this.chatPages(pageIdOf);
       if (this.context) await this.teardown(true);
       // a profile prepared for a launch that failed is not prepared again
       else if (this.userDataDir) await writeLaunchPreferences(this.userDataDir, this.clientCertificateRules);
       return reopen;
     });
     this.openChain = run.then(() => {}, () => {});
-    for (const { chat, urls, active } of await run) {
+    for (const { chat, urls, active, ids } of await run) {
       const served = this.servedPages.get(chat);
-      await this.restoreChatPages(chat, urls, active, served ? (url) => served.restoreTarget(url) : undefined);
+      await this.restoreChatPages(chat, urls, active, served ? (url) => served.restoreTarget(url) : undefined, ids);
     }
   }
 
-  // Each chat's pages in tab order with the one its human scope shows, as restoreChatPages takes them.
-  private chatPages(): Array<{ readonly chat: PanelHost; readonly urls: string[]; active: number | undefined }> {
-    const byChat = new Map<PanelHost, { readonly chat: PanelHost; readonly urls: string[]; active: number | undefined }>();
+  // Each chat's pages in tab order with the one its human scope shows and each page's id, as restoreChatPages takes them.
+  private chatPages(pageIdOf: ((panel: PanelHost) => string | undefined) | undefined): ChatPagesToReopen[] {
+    const byChat = new Map<PanelHost, ChatPagesToReopen>();
     for (const entry of this.pages.values()) {
       if (entry.closing) continue;
       let pages = byChat.get(entry.chat);
       if (!pages) {
-        pages = { chat: entry.chat, urls: [], active: undefined };
+        pages = { chat: entry.chat, urls: [], active: undefined, ids: [] };
         byChat.set(entry.chat, pages);
       }
       const scopeId = this.chatScopeIds.get(entry.chat);
       if (scopeId !== undefined && this.scopes.get(scopeId)?.currentPage === entry.page) pages.active = pages.urls.length;
       const url = shownUrl(entry) ?? 'about:blank';
       pages.urls.push(this.servedPages.get(entry.chat)?.toFile(url) ?? url);
+      const panel = entry.panel.host;
+      pages.ids.push(panel && pageIdOf ? pageIdOf(panel) : undefined);
     }
     return [...byChat.values()];
   }
@@ -1277,7 +1304,7 @@ export class BrowserService {
     await this.downloadManager.prepareLaunchDir();
   }
 
-  private async launchAndAdopt(launchScopeId: string, signal?: AbortSignal): Promise<void> {
+  private async launchAndAdopt(launchScopeId: string, signal?: AbortSignal, restoreId?: string): Promise<void> {
     try {
       if (signal?.aborted) throw new Error('Browser open aborted');
       const headless = this.readHeadlessSetting();
@@ -1333,6 +1360,7 @@ export class BrowserService {
       // ensureContext section): no orphan blank tab, and by the time this resolves the launcher already
       // owns exactly one tab so no second concurrent caller can re-adopt the initial page.
       const initial = context.pages()[0] ?? await context.newPage();
+      if (restoreId !== undefined) this.restoreIds.set(initial, restoreId);
       const entry = await this.registerPage(initial, launchScopeId);
       if (!entry) throw new Error('Failed to initialise the first browser page');
       // The launching agent can settle while Chromium is still starting. The context is up and must keep
@@ -2080,7 +2108,7 @@ export class BrowserService {
   private presentPanel(entry: PageEntry): void {
     const panel = entry.panel;
     const url = entry.lastUrl ?? this.currentUrl ?? 'about:blank';
-    panel.show(url, this.browserColumn, entry.chat);
+    panel.show(url, this.browserColumn, entry.chat, this.restoreIds.get(entry.page));
     this.browserColumn = panel.viewColumn ?? this.browserColumn;
     this.applyTabIdentity(entry);
     if (panel.visible) {

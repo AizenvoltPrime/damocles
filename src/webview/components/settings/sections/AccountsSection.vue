@@ -795,7 +795,7 @@ const judgeWarning = computed(() => {
         <h3
           ref="hostHeading"
           tabindex="-1"
-          class="text-15 font-semibold tracking-[-.01em] wrap-anywhere outline-none"
+          class="text-15 font-semibold tracking-[-.01em] wrap-anywhere focus-visible:outline-hidden"
           data-testid="host-list-heading"
         >
           {{ t('settingsModal.models.hosts.title', { host: hostName }) }}

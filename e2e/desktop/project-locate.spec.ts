@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication, Page } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import * as lockfile from 'proper-lockfile';
 import type { ShellProject } from '../../src/desktop/preload/shell-channels';
 import { mainLog, readyCorePid, type DesktopApp } from './support/app';
@@ -8,15 +8,14 @@ import { activeChat, chatById, expect, nextChat, test } from './support/fixtures
 import { git, initRepo } from './support/git';
 import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
-import { answerConfirm, confirmDialog, readyOverlay } from './support/overlay';
-import { shownProjectOrder } from './support/projects';
+import { answerConfirm, chooseMenuItem, confirmDialog, readyOverlay } from './support/overlay';
+import { pauseRelocationAfter, shownProjectOrder } from './support/projects';
 import { recordedToasts, recordToasts, shellState } from './support/shell';
 import { clickChat, cssString, listChats, projectRow, readyShell } from './support/shell-ui';
 import { addProject, answerDialogs, answerOpenDialog, askedDialogs, chatInput, clickMenu, sendAndAwaitEcho, TRUST_PROMPT } from './support/ui';
 import { scmSection } from './support/scm';
-
-// piSessionDir's encoding of a folder (src/core/pi-session/session-store/session-dir.ts).
-const sessionDirName = (folder: string): string => `--${folder.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+import { openTool } from './support/dock';
+import { piSessionDirName } from '../../src/core/pi-session/session-store/session-dir';
 // main installs __damoclesE2e only with this set
 const E2E_HOOKS = { env: { DAMOCLES_E2E_HOOKS: '1' } };
 const CONFIRM_TITLE = '\'s chats to ';
@@ -46,16 +45,9 @@ const trustedFolders = (home: HermeticHome): string[] => {
 
 /** What is left in the old folder's session dir; null once it is gone. */
 const leftIn = (home: HermeticHome, folder: string): string[] | null => {
-  const dir = path.join(home.agentDir, 'sessions', sessionDirName(folder));
+  const dir = path.join(home.agentDir, 'sessions', piSessionDirName(folder));
   return fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String) : null;
 };
-
-/** Sets core's e2e.relocationPauseAfter once main's e2e hooks are installed, which happens after startup. */
-async function pauseAfter(app: ElectronApplication, sessions: number, mode: 'pause' | 'hang'): Promise<void> {
-  type Hooks = { __damoclesE2e?: { relocationPauseAfter(sessions: number | null, mode: 'pause' | 'hang'): Promise<void> } };
-  await expect.poll(() => app.evaluate(() => (globalThis as unknown as Hooks).__damoclesE2e !== undefined)).toBe(true);
-  await app.evaluate((_electron, args) => (globalThis as unknown as Hooks).__damoclesE2e!.relocationPauseAfter(args.sessions, args.mode), { sessions, mode });
-}
 
 /** Adds a saved new chat of the project to panels.json while the app is closed, as the project's last viewed chat. */
 function addLastSavedChat(home: HermeticHome, projectKey: string, chat: { readonly panelId: string } & Record<string, unknown>): void {
@@ -135,12 +127,31 @@ async function seedProject(home: HermeticHome, launch: () => Promise<DesktopApp>
 
 const locateNotice = (shell: Page, key: string) => shell.locator(`[data-testid="project-locate"][data-project-key=${cssString(key)}]`);
 
-/** Locate… on the row of the project main shows missing, picking `to`. */
+/** Locate… in the menu of the avatar of the project main shows missing, picking `to`; its folder card shows only while it is selected. */
 async function locate(app: ElectronApplication, key: string, to: string): Promise<void> {
   const shell = await readyShell(app);
   await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === key)?.presence).toBe('missing');
   await answerOpenDialog(app, to);
-  await locateNotice(shell, key).getByTestId('project-locate-button').click();
+  await projectRow(shell, key).click({ button: 'right' });
+  await chooseMenuItem(app, 'locate');
+}
+
+/**
+ * The paused move of a project that is not selected, as the notices card says it and alerts it; its Show project selects the
+ * project, whose folder card then shows the move. Returns that card.
+ */
+async function showPausedMove(app: ElectronApplication, shell: Page, key: string, name: string): Promise<Locator> {
+  const notices = shell.getByTestId('sidebar-notices');
+  const refusal = notices.getByTestId('projects-refusal');
+  await expect(refusal).toContainText(`Moving ${name}'s chats paused: `, { timeout: 60_000 });
+  await expect(refusal).toHaveAttribute('data-code', 'stopped');
+  await expect(notices.getByRole('alert')).toHaveText(await refusal.locator('[data-notice-text]').innerText());
+  await expect(locateNotice(shell, key)).toHaveCount(0);
+  await notices.getByRole('button', { name: 'Show project', exact: true }).click();
+  await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(key);
+  const card = locateNotice(shell, key);
+  await expect(card).toHaveAttribute('data-state', 'paused');
+  return card;
 }
 
 /** Each id has exactly one chat file, in the session dir of `folder`, holding at least the bytes it had before the move. */
@@ -148,7 +159,7 @@ function expectMovedOnce(home: HermeticHome, before: readonly ChatFile[], ids: r
   const files = chatFiles(home);
   for (const id of ids) {
     const copies = files.filter((file) => file.id === id);
-    expect(copies.map((file) => file.dir), id).toEqual([sessionDirName(folder)]);
+    expect(copies.map((file) => file.dir), id).toEqual([piSessionDirName(folder)]);
     expect(copies[0]!.bytes.startsWith(before.find((file) => file.id === id)!.bytes), `${id} lost bytes`).toBe(true);
   }
 }
@@ -161,7 +172,7 @@ test('Locate moves a renamed project\'s chats to the picked untrusted folder: tr
     const beta = path.join(path.dirname(home.project), 'beta');
     const seeded = await seedProject(home, launch, 3, beta);
     const before = chatFiles(home);
-    const oldDir = sessionDirName(home.project);
+    const oldDir = piSessionDirName(home.project);
     expect(before.filter((file) => seeded.ids.includes(file.id)).map((file) => file.dir)).toEqual([oldDir, oldDir, oldDir]);
     // agent data beside the first chat's file moves with it
     const subagent = path.join('subagents', '2026-01-01T10-00-00-000Z_5ub00000-0000-4000-8000-000000000001.jsonl');
@@ -199,7 +210,7 @@ test('Locate moves a renamed project\'s chats to the picked untrusted folder: tr
     expectMovedOnce(home, before, seeded.ids, moved);
     expectMovedOnce(home, before, [seeded.otherId], path.join(path.dirname(home.project), 'beta'));
     await expect.poll(() => leftIn(home, home.project), { timeout: 15_000 }).toBeNull();
-    expect(fs.readFileSync(path.join(home.agentDir, 'sessions', sessionDirName(moved), seeded.ids[0]!, subagent), 'utf8')).toBe(subagentBytes);
+    expect(fs.readFileSync(path.join(home.agentDir, 'sessions', piSessionDirName(moved), seeded.ids[0]!, subagent), 'utf8')).toBe(subagentBytes);
 
     await expect.poll(() => listedTitles(app, project.key, seeded.ids)).toEqual(seeded.titles);
     for (const [i, id] of seeded.ids.entries()) {
@@ -254,15 +265,15 @@ test('a relocation stopped after one session finishes at the next launch, with n
     let desktop = await launch(E2E_HOOKS);
     let app = desktop.app;
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', [CONFIRM_TITLE]: 'Move Chats' });
-    await pauseAfter(app, 1, 'pause');
+    await pauseRelocationAfter(app, 1, 'pause');
     await locate(app, seeded.key, moved);
     const shell = await readyShell(app);
-    await expect(locateNotice(shell, seeded.key)).toHaveAttribute('data-state', 'paused', { timeout: 60_000 });
-    await expect(locateNotice(shell, seeded.key).getByTestId('project-locate-reason')).toHaveAttribute('data-code', 'stopped');
-    await expect(locateNotice(shell, seeded.key).getByTestId('project-locate-retry')).toBeVisible();
+    const notice = await showPausedMove(app, shell, seeded.key, path.basename(home.project));
+    await expect(notice.getByTestId('project-locate-reason')).toHaveAttribute('data-code', 'stopped');
+    await expect(notice.getByTestId('project-locate-retry')).toBeVisible();
     const midway = chatFiles(home).filter((file) => seeded.ids.includes(file.id));
     expect(midway.map((file) => file.id).sort()).toEqual([...seeded.ids].sort());
-    expect(midway.filter((file) => file.dir === sessionDirName(moved))).toHaveLength(1);
+    expect(midway.filter((file) => file.dir === piSessionDirName(moved))).toHaveLength(1);
     await desktop.close();
 
     desktop = await launch();
@@ -290,15 +301,23 @@ test('Retry runs a paused move on in the same launch, which says why it paused f
     const { app } = await launch(E2E_HOOKS);
     await recordToasts(app);
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', [CONFIRM_TITLE]: 'Move Chats' });
-    await pauseAfter(app, 1, 'pause');
+    await pauseRelocationAfter(app, 1, 'pause');
     await locate(app, seeded.key, moved);
     const shell = await readyShell(app);
-    const notice = locateNotice(shell, seeded.key);
-    await expect(notice).toHaveAttribute('data-state', 'paused', { timeout: 60_000 });
+    const notice = await showPausedMove(app, shell, seeded.key, path.basename(home.project));
     const reason = await notice.getByTestId('project-locate-reason').textContent();
     await expect(shell.locator(`[role="alert"][data-testid="project-locate-alert"][data-project-key=${cssString(seeded.key)}]`)).toHaveText(reason!);
+    // the card, in the chat list's place, names both folders; the header and the rail say the move is paused
+    await expect(shell.getByTestId('sidebar-split').getByTestId('project-locate')).toHaveCount(1);
+    await expect(notice.getByTestId('project-locate-title')).toHaveText(`Moving ${path.basename(home.project)}'s chats`);
+    await expect(notice.getByTestId('project-locate-from')).toContainText(home.project);
+    await expect(notice.getByTestId('project-locate-to')).toContainText(moved);
+    await expect(notice.getByRole('progressbar')).toBeVisible();
+    await expect(shell.getByTestId('project-header-folder')).toHaveText('Move paused');
+    await expect(projectRow(shell, seeded.key)).toHaveAttribute('aria-label', /, Move paused$/);
+    await expect(projectRow(shell, seeded.key).locator('[data-pip="folder"] .d-spinning')).toHaveCount(0);
 
-    // pauseAfter fired once, so the retried move runs to the end
+    // pauseRelocationAfter fired once, so the retried move runs to the end
     await notice.getByTestId('project-locate-retry').click();
     await expect.poll(() => listedAndPresent(app, moved), { timeout: 60_000 }).toBe(true);
     await expect.poll(async () => (await recordedToasts(app)).map((toast) => toast.message)).toContain(`Moved 3 chats of ${path.basename(home.project)} to ${moved}.`);
@@ -324,11 +343,10 @@ test('Stop moving gives up a paused move: the moved chat stays in the new folder
     const { app } = await launch(E2E_HOOKS);
     await recordToasts(app);
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', [CONFIRM_TITLE]: 'Move Chats', [STOP_TITLE]: 'Stop Moving' });
-    await pauseAfter(app, 1, 'pause');
+    await pauseRelocationAfter(app, 1, 'pause');
     await locate(app, seeded.key, moved);
     const shell = await readyShell(app);
-    const notice = locateNotice(shell, seeded.key);
-    await expect(notice).toHaveAttribute('data-state', 'paused', { timeout: 60_000 });
+    const notice = await showPausedMove(app, shell, seeded.key, path.basename(home.project));
 
     await notice.getByTestId('project-locate-abandon').click();
     await expect(notice).toHaveAttribute('data-state', 'absent', { timeout: 30_000 });
@@ -341,8 +359,8 @@ test('Stop moving gives up a paused move: the moved chat stays in the new folder
     // nothing moved back: one chat in the new folder's dir, the rest in the old one's
     const split = chatFiles(home).filter((file) => seeded.ids.includes(file.id));
     expect(split.map((file) => file.id).sort()).toEqual([...seeded.ids].sort());
-    expect(split.filter((file) => file.dir === sessionDirName(moved))).toHaveLength(1);
-    expect(split.filter((file) => file.dir === sessionDirName(home.project))).toHaveLength(2);
+    expect(split.filter((file) => file.dir === piSessionDirName(moved))).toHaveLength(1);
+    expect(split.filter((file) => file.dir === piSessionDirName(home.project))).toHaveLength(2);
 
     await locate(app, seeded.key, moved);
     await expect.poll(() => listedAndPresent(app, moved), { timeout: 60_000 }).toBe(true);
@@ -375,10 +393,10 @@ test('a relocation whose core is killed mid-run finishes once the restarted core
     const { app } = desktop;
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', [CONFIRM_TITLE]: 'Move Chats' });
     const pid = await readyCorePid(app, home);
-    await pauseAfter(app, 1, 'hang');
+    await pauseRelocationAfter(app, 1, 'hang');
     await locate(app, seeded.key, moved);
     // the run hangs after its first commit, holding the relocation lock
-    await expect.poll(() => chatFiles(home).filter((file) => file.dir === sessionDirName(moved)).length, { timeout: 60_000 }).toBe(1);
+    await expect.poll(() => chatFiles(home).filter((file) => file.dir === piSessionDirName(moved)).length, { timeout: 60_000 }).toBe(1);
     await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === seeded.key)?.relocation?.state).toBe('running');
 
     // SIGKILL, a real crash, so the lock stays behind until it turns stale
@@ -431,12 +449,13 @@ test('a finished move whose host part did not run is applied once the engine res
   }
 });
 
-test('preflight refuses the same folder, a folder inside ~/.damocles, a chat another process holds, and an old folder that still exists, whose refusal ends once main finds the folder back', async ({ home, launch }) => {
+test('preflight refuses the same folder, a folder inside ~/.damocles, a chat another process holds, and an old folder that still exists, whose refusal ends once main finds the folder back; with another project selected the notices card says why and Show project selects it', async ({ home, launch }) => {
   test.setTimeout(300_000);
   const stub = await startOpenAIStub();
   try {
     seedStubModel(home, stub.baseUrl);
-    const seeded = await seedProject(home, launch, 1, path.join(path.dirname(home.project), 'beta'));
+    const beta = path.join(path.dirname(home.project), 'beta');
+    const seeded = await seedProject(home, launch, 1, beta);
     const before = chatFiles(home);
     const moved = `${home.project}-renamed`;
     fs.renameSync(home.project, moved);
@@ -446,12 +465,25 @@ test('preflight refuses the same folder, a folder inside ~/.damocles, a chat ano
     const { app } = await launch();
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', [CONFIRM_TITLE]: 'Move Chats' });
     const shell = await readyShell(app);
+    const reasonCode = (code: string) => expect(locateNotice(shell, seeded.key).getByTestId('project-locate-reason')).toHaveAttribute('data-code', code);
     const expectRefusal = async (to: string, code: string): Promise<void> => {
       await locate(app, seeded.key, to);
       await expect(locateNotice(shell, seeded.key)).toHaveAttribute('data-state', 'refused');
-      await expect(locateNotice(shell, seeded.key).getByTestId('project-locate-reason')).toHaveAttribute('data-code', code);
+      await reasonCode(code);
     };
-    await expectRefusal(home.project, 'sameFolder');
+
+    // while another project is selected the notices card says why, and its Show project selects the project, whose card says it
+    const betaKey = (await projectAt(app, beta))!.key;
+    await projectRow(shell, betaKey).click();
+    await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(betaKey);
+    await locate(app, seeded.key, home.project);
+    const notices = shell.getByTestId('sidebar-notices');
+    await expect(notices.getByTestId('projects-refusal')).toContainText(`${(await projectAt(app, home.project))!.name} was not located: `);
+    await notices.getByRole('button', { name: 'Show project', exact: true }).click();
+    await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(seeded.key);
+    await expect(locateNotice(shell, seeded.key)).toHaveAttribute('data-state', 'refused');
+    await reasonCode('sameFolder');
+    await expect(notices.getByTestId('projects-refusal')).toHaveCount(0);
     await expectRefusal(inside, 'insideDamocles');
 
     // another process's lease on the chat, as a VS Code window holding it has
@@ -550,8 +582,9 @@ test('a Cancel after trusting a listed untrusted project at Locate leaves its ro
     const { app } = await launch();
     const shell = await readyShell(app);
     const betaKey = (await projectAt(app, beta))!.key;
-    // the row's badge follows the state main pushes, which only a trust change listener sends
-    const badge = projectRow(shell, betaKey).getByTestId('untrusted-badge');
+    // the project header's badge follows the state main pushes, which only a trust change listener sends
+    await expect(shell.getByTestId('project-header')).toHaveAttribute('data-project-key', betaKey);
+    const badge = shell.getByTestId('project-header').getByTestId('untrusted-badge');
     await expect(badge).toHaveText('Untrusted');
     await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder' });
     await locate(app, seeded.key, beta);
@@ -565,6 +598,7 @@ test('a Cancel after trusting a listed untrusted project at Locate leaves its ro
     // core heard the revoke too: Source control shows the Trust card, not what the grant discovered
     await projectRow(shell, betaKey).click();
     await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(betaKey);
+    await openTool(shell, 'scm');
     await expect(scmSection(shell).getByTestId('scm-state')).toHaveAttribute('data-state', 'untrusted', { timeout: 30_000 });
   } finally {
     await stub.close();

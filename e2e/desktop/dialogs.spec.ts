@@ -10,7 +10,7 @@ import { overlayViewState, readyOverlay } from './support/overlay';
 import { killRenderer } from './support/renderer-kill';
 import { settingsRow, openSettingsModal, settingsModal } from './support/settings';
 import { OVERLAY_URL, shellState } from './support/shell';
-import { projectKeyOf, projectRow, readyShell } from './support/shell-ui';
+import { projectKeyOf, readyShell } from './support/shell-ui';
 import { addProject, answerMessageBoxes, answerOpenDialog, askedDialogs, chatInput, clickMenu, messageBoxes, sendAndAwaitEcho, setLook, TRUST_PROMPT } from './support/ui';
 
 const SWITCH_PROMPT = 'Switch this panel to beta?';
@@ -72,10 +72,11 @@ test('every question renders as the overlay dialog: the trust question and a fol
     // The overlay answers once the exit has played; main then takes it off the window, and only then can the sidebar be clicked.
     await expect.poll(() => overlayCoversWindow(app)).toBe(false);
 
-    // Asked again from the Untrusted badge; Trust Folder grants it.
+    // Asked again from the project header's Untrusted badge; Trust Folder grants it.
     const shell = await readyShell(app);
     const alphaKey = await projectKeyOf(app, 'alpha');
-    await projectRow(shell, alphaKey).getByTestId('untrusted-badge').click();
+    await expect(shell.getByTestId('project-header')).toHaveAttribute('data-project-key', alphaKey);
+    await shell.getByTestId('project-header').getByTestId('untrusted-badge').click();
     await expect(trust).toBeVisible();
     await trust.getByRole('button', { name: 'Trust Folder' }).click();
     await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === alphaKey)?.trusted).toBe(true);

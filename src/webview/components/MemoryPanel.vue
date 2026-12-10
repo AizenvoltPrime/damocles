@@ -663,7 +663,7 @@ onUnmounted(() => {
           <input
             v-model="searchInput"
             type="search"
-            class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) outline-none placeholder:text-(--d-faint)"
+            class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
             :placeholder="t('memoryPanel.searchPlaceholder')"
             data-overlay-initial-focus
             data-testid="memory-search"
@@ -803,7 +803,7 @@ onUnmounted(() => {
                       :id="`memory-profile-${section.key}`"
                       :value="section.model.value"
                       rows="3"
-                      class="resize-y rounded-lg border border-(--d-border) bg-(--d-input) px-2.5 py-2 text-xs text-(--d-text) outline-none placeholder:text-(--d-faint) focus:border-(--d-accent-fill) disabled:cursor-not-allowed disabled:opacity-(--d-opacity-disabled)"
+                      class="resize-y rounded-lg border border-(--d-border) bg-(--d-input) px-2.5 py-2 text-xs text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint) focus:border-(--d-accent-fill) disabled:cursor-not-allowed disabled:opacity-(--d-opacity-disabled)"
                       :placeholder="section.placeholder"
                       :disabled="section.unavailable"
                       :aria-describedby="section.unavailable ? `memory-profile-${section.key}-off` : undefined"
@@ -843,7 +843,7 @@ onUnmounted(() => {
           <article
             v-for="(memory, index) in store.filteredMemories"
             :key="memory.id"
-            class="flex gap-2.5 rounded-xl border px-3 py-2.5 outline-none transition-[opacity,border-color] duration-200 focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
+            class="flex gap-2.5 rounded-xl border px-3 py-2.5 focus-visible:outline-hidden transition-[opacity,border-color] duration-200 focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
             :class="[rowClass(memory), arriving && 'd-arrive']"
             :style="arriving ? { animationDelay: `${Math.min(index, 8) * 25}ms` } : undefined"
             :data-memory-id="memory.id"
@@ -969,7 +969,7 @@ onUnmounted(() => {
           <article
             v-for="memory in notes"
             :key="memory.id"
-            class="flex gap-2.5 rounded-xl border px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
+            class="flex gap-2.5 rounded-xl border px-3 py-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
             :class="rowClass(memory)"
             :data-memory-id="memory.id"
             :data-focused="highlightedId === memory.id || undefined"
@@ -1039,7 +1039,7 @@ onUnmounted(() => {
           <article
             v-for="memory in observations"
             :key="memory.id"
-            class="flex gap-2.5 rounded-xl border px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
+            class="flex gap-2.5 rounded-xl border px-3 py-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--d-accent-fill)"
             :class="rowClass(memory)"
             :data-memory-id="memory.id"
             :data-focused="highlightedId === memory.id || undefined"
@@ -1302,7 +1302,7 @@ onUnmounted(() => {
             id="memory-new"
             v-model="newMemoryContent"
             type="text"
-            class="min-w-0 flex-1 border-0 bg-transparent text-12.5 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+            class="min-w-0 flex-1 border-0 bg-transparent text-12.5 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
             :placeholder="addPlaceholder"
             data-testid="memory-new"
             @keydown="handleAddKeyDown"

@@ -8,7 +8,7 @@ import { FILE_DRAG_MIME, serializeFileDragPayload } from '@shared/file-drag';
 import { SCM_STATUS_LIMIT, type ScmChange, type ScmCommitVariant, type ScmGroup, type ScmRepoSnapshot, type ScmArtifactsResult, type ScmRunRequest, type ScmStashArtifact } from '../../preload/scm-channels';
 import type { DamoclesShellApi, ShellPlatform, ShownFolder } from '../../preload/shell-channels';
 import { parseRootKey } from '../../preload/folder-root';
-import SidebarSection from '../components/SidebarSection.vue';
+import ToolPane from '../components/ToolPane.vue';
 import { TOOLBAR_BUTTON } from '../components/sidebar-section';
 import FilesBranchChip from '../components/FilesBranchChip.vue';
 import ViewModeToggle from '../components/ViewModeToggle.vue';
@@ -44,12 +44,11 @@ const props = defineProps<{
   collapsed: boolean;
   // false while the sidebar is off screen: Source Control shows only while the sidebar is on and the section open
   sidebarShown?: boolean | undefined;
-  bodySize?: number | undefined;
   // the selected project's shown folder: the header names the place source control works on
   shown?: ShownFolder | undefined;
   newChatInWorktreeShortcut?: string | undefined;
 }>();
-const emit = defineEmits<{ toggle: []; expand: []; viewOptions: [patch: { viewMode?: ScmViewMode; sortKey?: ScmSortKey }] }>();
+const emit = defineEmits<{ expand: []; viewOptions: [patch: { viewMode?: ScmViewMode; sortKey?: ScmSortKey }] }>();
 const { t } = useI18n();
 const store = inject(SCM_STORE)!;
 const editor = inject(EDITOR_STORE)!;
@@ -64,7 +63,7 @@ const ARM_LIMIT = 20;
 // ms between refreshes of the stash rows' ages
 const AGE_TICK_MS = 60_000;
 
-const section = ref<InstanceType<typeof SidebarSection> | null>(null);
+const section = ref<InstanceType<typeof ToolPane> | null>(null);
 const treeId = useId();
 const helpId = useId();
 const commitBox = ref<InstanceType<typeof CommitBox> | null>(null);
@@ -156,6 +155,13 @@ const pipelineChip = ref<InstanceType<typeof PipelineChip> | null>(null);
 const ciStatus = computed(() => {
   const status = ci.status.value;
   return status === null || status.status === 'none' ? undefined : status;
+});
+// the CI's repository on its server, which the chip's title and accessible name keep
+const ciRepoPath = computed(() => {
+  const status = ciStatus.value;
+  const serverId = status?.status === 'ready' ? status.pipeline.serverId : undefined;
+  const servers = accounts.view.value?.servers ?? [];
+  return (servers.find((server) => server.serverId === serverId) ?? servers.find((server) => server.isPush))?.repoPath;
 });
 
 watch(repoId, () => {
@@ -579,7 +585,7 @@ watch(visibleRows, (list) => {
 // Focus a progress row's Cancel held as the row ended: the tree's current row, else the section's header.
 function reclaimFocus(): void {
   if (ready.value && rows.value.length > 0) void focusRow(focusedIndex.value);
-  else (section.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('h2 button')?.focus();
+  else section.value?.focusHeader();
 }
 
 function parentIndex(index: number): number {
@@ -679,14 +685,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <SidebarSection
+  <ToolPane
     ref="section"
-    section="scm"
+    tool="scm"
+    :count="total > 0 ? { value: total, label: t('dock.count.scm', total) } : undefined"
     :collapsed="collapsed"
-    :body-size="bodySize"
     data-testid="scm-section"
-    :has-chip="!!shown?.worktree || accountServers.length > 0 || accountsLoading"
-    @toggle="emit('toggle')"
+    :has-chip="!!shown?.worktree"
   >
     <template #chip>
       <span class="flex max-w-full min-w-0 items-center">
@@ -698,56 +703,7 @@ onBeforeUnmount(() => {
             :new-chat-shortcut="newChatInWorktreeShortcut"
           />
         </Transition>
-        <Transition
-          name="t-chip"
-          mode="out-in"
-        >
-          <span
-            v-if="accountsLoading"
-            role="status"
-            aria-busy="true"
-            :aria-label="t('forge.chip.loading')"
-            data-testid="forge-account-chip-loading"
-            class="ms-1 flex h-4.5 w-24 shrink items-center gap-1 rounded-full bg-(--d-hover) ps-0.5"
-          >
-            <span
-              aria-hidden="true"
-              class="relative block size-3.5 shrink-0 overflow-hidden rounded-full bg-(--d-border2) text-(--d-text)"
-            ><span class="d-sheen" /></span>
-            <span
-              aria-hidden="true"
-              class="relative block h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-(--d-border2) text-(--d-text)"
-            ><span class="d-sheen" /></span>
-          </span>
-          <AccountChip
-            v-else-if="accountServers.length > 0 && accounts.view.value && repoId !== undefined"
-            ref="accountChip"
-            :api="api"
-            :repo-id="repoId"
-            :view="accounts.view.value"
-            :servers="accountServers"
-            :compact="!!shown?.worktree"
-            @announce="announceAccount"
-          />
-        </Transition>
       </span>
-    </template>
-    <template #badge>
-      <Transition name="t-badge">
-        <span
-          v-if="total > 0"
-          data-testid="scm-count"
-          :aria-label="t('scm.countAria', total)"
-          class="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-(--d-accent-fill) px-1.25 font-mono text-10 font-semibold text-(--d-on-accent)"
-        >
-          <Transition
-            name="t-swap"
-            mode="out-in"
-          >
-            <span :key="total">{{ total }}</span>
-          </Transition>
-        </span>
-      </Transition>
     </template>
     <template
       v-if="ready"
@@ -843,7 +799,8 @@ onBeforeUnmount(() => {
               @select="select"
               @action="runAction"
             />
-            <!-- The prototype's branch row: the branch button (Checkout to...) takes the free space before the sync button. -->
+            <!-- The branch row measures itself: only the branch name shrinks; CI follows the branch, then sync or Publish,
+                 then the account after a separator, none of which shrinks. -->
             <div
               v-if="snapshot.head"
               data-testid="scm-branch-row"
@@ -859,12 +816,58 @@ onBeforeUnmount(() => {
                 :api="api"
                 :repo-id="repoId"
                 :status="ciStatus"
+                :repo-path="ciRepoPath"
+              />
+              <span
+                aria-hidden="true"
+                class="min-w-0 flex-1"
               />
               <SyncButton
                 v-if="snapshot.remotes.length > 0"
                 :snapshot="snapshot"
                 :committing="committing"
               />
+              <Transition
+                name="t-chip"
+                mode="out-in"
+              >
+                <span
+                  v-if="accountsLoading"
+                  role="status"
+                  aria-busy="true"
+                  :aria-label="t('forge.chip.loading')"
+                  data-testid="forge-account-chip-loading"
+                  class="flex h-7 shrink-0 items-center gap-1.5"
+                >
+                  <span
+                    aria-hidden="true"
+                    class="h-3.5 w-px shrink-0 bg-(--d-border2)"
+                  />
+                  <span
+                    aria-hidden="true"
+                    class="relative block size-3.5 shrink-0 overflow-hidden rounded-full bg-(--d-border2) text-(--d-text)"
+                  ><span class="d-sheen" /></span>
+                </span>
+                <span
+                  v-else-if="accountServers.length > 0 && accounts.view.value && repoId !== undefined"
+                  data-testid="forge-account"
+                  class="flex shrink-0 items-center gap-0.5"
+                >
+                  <span
+                    aria-hidden="true"
+                    data-testid="forge-account-separator"
+                    class="h-3.5 w-px shrink-0 bg-(--d-border2)"
+                  />
+                  <AccountChip
+                    ref="accountChip"
+                    :api="api"
+                    :repo-id="repoId"
+                    :view="accounts.view.value"
+                    :servers="accountServers"
+                    @announce="announceAccount"
+                  />
+                </span>
+              </Transition>
             </div>
             <p
               v-for="notice in notices"
@@ -878,7 +881,7 @@ onBeforeUnmount(() => {
               />
               <span class="min-w-0 flex-1">{{ notice.text }} <button
                 type="button"
-                class="cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                class="cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
                 @click="projectKey !== undefined && run({ op: notice.op, projectKey })"
               >{{ notice.label }}</button></span>
             </p>
@@ -887,17 +890,23 @@ onBeforeUnmount(() => {
               :key="`check:${server.serverId}`"
               role="status"
               data-testid="forge-check-failed"
-              class="flex items-start gap-1.5 text-11 text-(--d-warning-text)"
+              class="flex items-start gap-1.5 rounded-6 bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)] px-2 py-1 text-11 text-(--d-text)"
             >
               <TriangleAlert
                 aria-hidden="true"
-                class="mt-0.5 size-3 shrink-0"
+                class="mt-0.5 size-3 shrink-0 text-(--d-warning-text)"
               />
-              <span class="min-w-0 flex-1">{{ server.text }} <button
+              <span
+                data-testid="forge-check-failed-text"
+                class="min-w-0 flex-1 wrap-break-word"
+              >{{ server.text }}</span>
+              <button
                 type="button"
-                class="cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                class="shrink-0 cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
                 @click="accounts.retry()"
-              >{{ t('forge.notice.retry') }}</button></span>
+              >
+                {{ t('forge.notice.retry') }}
+              </button>
             </p>
             <p
               v-if="accounts.failed.value"
@@ -911,7 +920,7 @@ onBeforeUnmount(() => {
               />
               <span class="min-w-0 flex-1">{{ t('forge.notice.readFailed') }} <button
                 type="button"
-                class="cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                class="cursor-pointer text-(--d-accent-text) underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-hidden"
                 @click="accounts.reload()"
               >{{ t('forge.notice.retry') }}</button></span>
             </p>
@@ -960,7 +969,7 @@ onBeforeUnmount(() => {
             :aria-label="t('scm.treeLabel', { name: repo ? visibleText(repo.label) : projectName })"
             :aria-describedby="helpId"
             :aria-busy="busy || undefined"
-            class="shrink-0 grow overflow-x-clip px-1.5 pb-2 outline-none"
+            class="shrink-0 grow overflow-x-clip px-1.5 pb-2 focus-visible:outline-hidden"
             @keydown="onKeydown"
           >
             <div
@@ -1017,7 +1026,7 @@ onBeforeUnmount(() => {
                     data-testid="scm-stash-note"
                     :data-note="row.text"
                     :tabindex="index === focusedIndex ? 0 : -1"
-                    class="flex items-center px-1.5 text-xs outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+                    class="flex items-center px-1.5 text-xs focus-visible:outline-hidden focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
                     :class="[row.text === 'failed' ? 'text-(--d-danger-text)' : 'text-(--d-faint)', arriving.get(row.key) ?? '']"
                     :style="{ height: `${rowHeight(row)}px` }"
                     @focus="focusedKey = row.key"
@@ -1047,7 +1056,7 @@ onBeforeUnmount(() => {
                     :data-row-key="row.key"
                     data-testid="scm-empty"
                     :tabindex="index === focusedIndex ? 0 : -1"
-                    class="flex items-center px-1.5 text-xs text-(--d-faint) outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+                    class="flex items-center px-1.5 text-xs text-(--d-faint) focus-visible:outline-hidden focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
                     :style="{ height: `${rowHeight(row)}px` }"
                     @focus="focusedKey = row.key"
                   >
@@ -1083,5 +1092,5 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
     </ScmProgress>
-  </SidebarSection>
+  </ToolPane>
 </template>

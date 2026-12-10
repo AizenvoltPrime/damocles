@@ -1,5 +1,5 @@
 import type { RemoteEndpoint } from '../../shared/forge/bindings';
-import type { CiAction, CiStatusViewOf, CiTarget, CommitStatusViewOf, JobLogViewOf } from '../../shared/forge/ci';
+import type { CiAction, CiStatusViewOf, CiTarget, CommitStatusViewOf, JobLogFailure, JobLogViewOf } from '../../shared/forge/ci';
 import type { LocalizedText } from '../../shared/localized-text';
 import { l } from '../l10n';
 import { EtagCache, isActive, type CiAdapter, type CiContext, type CiJobDetail } from './ci-adapter';
@@ -140,6 +140,8 @@ interface LogWatch extends Watch, LogPosition {
   detail: CiJobDetail | undefined;
   // a read of the job has succeeded since the watch started or followed a rerun
   started: boolean;
+  // a read brought the job's log or steps; until one does, the watch reads at the backoff while hidden too
+  answered: boolean;
   finished: boolean;
   // the last ready view said live: false, after which the tab takes only a whole log (reset)
   ended: boolean;
@@ -185,6 +187,11 @@ const CI_OFF = (): LocalizedText => l('CI status is off in Settings.');
 
 /** A log the server lacks or refuses, or has removed (410): lasting when it keeps answering so for a finished job. */
 const isGone = (err: unknown): boolean => err instanceof ForgeHttpError && (err.kind === 'notFound' || err.kind === 'forbidden' || err.status === 410);
+
+/** A job the server lacks or has removed, which no later read brings back. */
+const isJobGone = (err: unknown): boolean => err instanceof ForgeHttpError && (err.kind === 'notFound' || err.status === 410);
+
+const awaitsAnswer = (watch: StatusWatch | LogWatch): boolean => watch.kind === 'log' && !watch.answered;
 
 const sameRepo = (a: CiRepo, b: CiRepo): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -261,7 +268,7 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
 
   function schedule(watch: StatusWatch | LogWatch): void {
     clearTimer(watch);
-    if (disposed || !watch.active || !deps.enabled() || watches.get(watch.id) !== watch) return;
+    if (disposed || !(watch.active || awaitsAnswer(watch)) || !deps.enabled() || watches.get(watch.id) !== watch) return;
     const every = cadence(watch);
     if (every === undefined) return;
     // a watch with no read for its current repository and resolution reads at once
@@ -347,16 +354,16 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
   }
 
   /** An error view of the log, or undefined when the last one said the same. */
-  function logError(watch: LogWatch, message: LocalizedText, serverName: string | undefined): CiLog | undefined {
-    const text = JSON.stringify(message);
+  function logError(watch: LogWatch, message: LocalizedText, serverName: string | undefined, failure: JobLogFailure): CiLog | undefined {
+    const text = JSON.stringify([message, failure]);
     if (text === watch.errorText) return undefined;
     watch.errorText = text;
-    return { status: 'error', message, ...(watch.detail ? { job: watch.detail.job } : {}), ...(serverName !== undefined ? { serverName } : {}) };
+    return { status: 'error', message, failure, ...(watch.detail ? { job: watch.detail.job } : {}), ...(serverName !== undefined ? { serverName } : {}) };
   }
 
   function offView(watch: LogWatch): CiLog | undefined {
     watch.off = true;
-    return logError(watch, CI_OFF(), undefined);
+    return logError(watch, CI_OFF(), undefined, 'unavailable');
   }
 
   /** The log's text from the last held characters on, masked, keeping back what may start a secret unless the job ended. */
@@ -392,8 +399,13 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
     const resolution = await resolveOf(watch);
     if (gen !== watch.gen) return undefined;
     if (resolution.kind !== 'target') {
-      watch.finished = true;
-      return logError(watch, resolution.kind === 'error' ? resolution.message : l('Damocles has no account that can read this log.'), undefined);
+      // no account waits for one (refresh); an access check the server could not answer goes again at the backoff
+      if (resolution.kind === 'none') watch.finished = true;
+      else {
+        watch.failures++;
+        watch.lastPoll = now();
+      }
+      return logError(watch, resolution.kind === 'error' ? resolution.message : l('Damocles has no account that can read this log.'), undefined, 'unavailable');
     }
     const { target } = resolution;
     const { adapter, serverName } = target;
@@ -426,6 +438,7 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
         watch.retryAt = undefined;
         watch.failures = 0;
         watch.errorText = undefined;
+        watch.answered = true;
       };
       if (!adapter.liveLogs && live) {
         succeeded();
@@ -461,11 +474,12 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
       watch.lastPoll = now();
       watch.failures++;
       deps.log(`[forge] reading job ${watch.jobId} on ${target.server.id} failed: ${err instanceof ForgeHttpError ? err.kind : err instanceof Error ? err.name : typeof err}`);
-      // a failed first read ends the watch, and so does a finished job's log the server keeps refusing or lacking; any other
+      // a job the server lacks ends the watch, and so does a finished job's log the server keeps refusing or lacking; any other
       // failure keeps the log and backs off
       const job = watch.detail?.job;
-      if (!watch.started || (job !== undefined && !isActive(job.state) && isGone(err) && watch.failures >= LOG_GONE_FAILURES)) watch.finished = true;
-      return logError(watch, ciErrorText(err, serverName), serverName);
+      const gone = (!watch.started && isJobGone(err)) || (job !== undefined && !isActive(job.state) && isGone(err) && watch.failures >= LOG_GONE_FAILURES);
+      if (gone) watch.finished = true;
+      return logError(watch, ciErrorText(err, serverName), serverName, gone ? 'gone' : 'unavailable');
     }
   }
 
@@ -526,7 +540,7 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
       }
       const wasActive = watch.active;
       watch.active = active;
-      if (!active) clearTimer(watch);
+      if (!active && !awaitsAnswer(watch)) clearTimer(watch);
       if (watch.kind === 'log') {
         if (active && !wasActive) schedule(watch);
         return null;
@@ -558,6 +572,7 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
         jobId,
         detail: undefined,
         started: false,
+        answered: false,
         finished: false,
         ended: false,
         failures: 0,
@@ -647,7 +662,7 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
             continue;
           }
           watch.finished = false;
-          if (watch.off) watch.lastPoll = undefined;
+          if (watch.off || !watch.answered) watch.lastPoll = undefined;
           if (!watch.running) schedule(watch);
           continue;
         }

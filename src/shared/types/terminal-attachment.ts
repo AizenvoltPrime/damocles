@@ -3,7 +3,7 @@
 
 export type TerminalAttachmentSource = 'selection' | 'command';
 
-/** What the desktop host hands core. The host has already capped and cleaned the text; core never re-caps it. */
+/** What the desktop host hands core. The host has already capped and cleaned the text; core redacts it within that length. */
 export interface TerminalAttachmentInput {
   readonly kind: 'terminal';
   readonly source: TerminalAttachmentSource;

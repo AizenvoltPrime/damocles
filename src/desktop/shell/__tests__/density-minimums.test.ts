@@ -6,19 +6,19 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { remPx, spacedRemPx } from '@/composables/useRemPx';
 import { COLUMN_MIN_PX, ROW_MIN_PX } from '../layout/layout-model';
 import { minimumScale } from '../../main/themes/arrangement';
-import { DEFAULT_GRID_LAYOUT, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, type DamoclesShellApi, type ShellState } from '../../preload/shell-channels';
-import { atRootScale, SECTION_HEADER_REM, storedMinimum } from '../layout';
-import SidebarSection from '../components/SidebarSection.vue';
+import { DEFAULT_GRID_LAYOUT, MIN_PANE_SIZE, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, type DamoclesShellApi, type ShellState } from '../../preload/shell-channels';
+import { atRootScale, paneBounds, storedMinimum } from '../layout';
 import LayoutGrid from '../layout/LayoutGrid.vue';
 import Sash from '../layout/Sash.vue';
 import Sidebar from '../components/Sidebar.vue';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
+import { CHAT_LIST_STORE, createChatListStore } from '../chat-list-store';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, fakeShellApi } from './fakes';
 
 // The layout minimums are px at the default font and density: the shell scales them by its root font and the theme's density
-// (the spacing probe), main by minimumScale, and neither goes below the sidebar and section minimums main's layout file keeps.
+// (the spacing probe), main by minimumScale, and neither goes below the sidebar and pane minimums main's layout file keeps.
 
 const WITH_TERMINAL: ShellState = { ...STATE, layout: { ...STATE.layout, grid: { ...DEFAULT_GRID_LAYOUT, visible: { editor: true, terminal: true } } } };
 
@@ -55,15 +55,16 @@ async function scale(textSize: number, density: number): Promise<void> {
 
 describe('the shell\'s layout minimums', () => {
   it.each([
-    { density: 0.85, column: 255, row: 102, sidebar: MIN_SIDEBAR_WIDTH, section: MIN_SECTION_SIZE },
-    { density: 1, column: 300, row: 120, sidebar: 220, section: 60 },
-    { density: 1.15, column: 345, row: 138, sidebar: 253, section: 69 },
-  ])('scale with density $density, the stored minimums never going below main\'s', async ({ density, column, row, sidebar, section }) => {
+    { density: 0.85, column: 255, row: 102, sidebar: MIN_SIDEBAR_WIDTH, section: MIN_SECTION_SIZE, pane: MIN_PANE_SIZE },
+    { density: 1, column: 300, row: 120, sidebar: 220, section: 60, pane: 64 },
+    { density: 1.15, column: 345, row: 138, sidebar: 253, section: 69, pane: 73.6 },
+  ])('scale with density $density, the stored minimums never going below main\'s', async ({ density, column, row, sidebar, section, pane }) => {
     await scale(13, density);
     expect(atRootScale(COLUMN_MIN_PX)).toBeCloseTo(column, 6);
     expect(atRootScale(ROW_MIN_PX)).toBeCloseTo(row, 6);
     expect(storedMinimum(MIN_SIDEBAR_WIDTH)).toBeCloseTo(sidebar, 6);
     expect(storedMinimum(MIN_SECTION_SIZE)).toBeCloseTo(section, 6);
+    expect(paneBounds().min).toBeCloseTo(pane, 6);
   });
 
   it('follow the text size and density together, as main\'s minimumScale does', async () => {
@@ -91,39 +92,36 @@ describe('the shell\'s layout minimums', () => {
   });
 
   it.each([
-    { density: 0.85, sidebar: MIN_SIDEBAR_WIDTH, section: MIN_SECTION_SIZE },
-    { density: 1.15, sidebar: 253, section: 69 },
-  ])('report a sidebar and sections at their minimums that main\'s layout file keeps, at density $density', async ({ density, sidebar, section }) => {
+    { density: 0.85, sidebar: MIN_SIDEBAR_WIDTH, section: MIN_SECTION_SIZE, dock: MIN_PANE_SIZE },
+    { density: 1.15, sidebar: 253, section: 69, dock: 74 },
+  ])('report a sidebar and a dock at their minimums that main\'s layout file keeps, and hold the chat list at its own, at density $density', async ({ density, sidebar, section, dock }) => {
     await scale(13, density);
     const api: DamoclesShellApi = fakeShellApi();
     const wrapper = mount(Sidebar, {
       props: { api, state: STATE },
-      global: { plugins: [shellI18n], provide: { ...PAGE_PROVIDE, [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm) } },
+      global: { plugins: [shellI18n], provide: { ...PAGE_PROVIDE, [EDITOR_STORE]: createEditorStore(api), [SCM_STORE]: createScmStore(api.scm), [CHAT_LIST_STORE as symbol]: createChatListStore(api) } },
       attachTo: document.body,
     });
     mounted.push(wrapper);
     await flushPromises();
-    const sidebarSize = FakeResizeObserver.instances.filter((observer) => observer.observed[0]?.getAttribute('data-testid') === 'sidebar').at(-1)!;
-    (sidebarSize.callback as (entries: unknown[]) => void)([{ contentBoxSize: [{ inlineSize: 300, blockSize: 800 }] }]);
+    const splitSize = FakeResizeObserver.instances.filter((observer) => observer.observed[0]?.getAttribute('data-testid') === 'sidebar-split').at(-1)!;
+    (splitSize.callback as (entries: unknown[]) => void)([{ contentBoxSize: [{ inlineSize: 300, blockSize: 800 }] }]);
     await flushPromises();
 
-    await wrapper.get('[data-testid="sidebar-sash"]').trigger('keydown', { key: 'Home' });
+    const sidebarSash = wrapper.get('[data-testid="sidebar-sash"]');
+    await wrapper.setProps({ state: { ...STATE, layout: { ...STATE.layout, sidebarWidth: 300.378 }, layoutRevision: 1 } });
+    expect(sidebarSash.attributes('aria-valuenow')).toBe('300');
+    await sidebarSash.trigger('keydown', { key: 'End' });
+    // whole px in one rounding, so End reads as the maximum
+    expect(sidebarSash.attributes('aria-valuenow')).toBe(sidebarSash.attributes('aria-valuemax'));
+    expect(Number.isInteger(Number(sidebarSash.attributes('aria-valuemax')))).toBe(true);
+    await sidebarSash.trigger('keydown', { key: 'Home' });
     expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].sidebarWidth).toBeCloseTo(sidebar, 6);
-    await wrapper.get('[data-testid="section-sash"][data-between="projects chats"]').trigger('keydown', { key: 'Home' });
-    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].sections.projects.size).toBeCloseTo(section, 6);
-  });
-
-  it.each([
-    { density: 0.85, section: MIN_SECTION_SIZE },
-    { density: 1.15, section: 69 },
-  ])('give a section that fills the rest the same body minimum at density $density', async ({ density, section }) => {
-    await scale(13, density);
-    const wrapper = mount(SidebarSection, { props: { section: 'chats', collapsed: false }, global: { plugins: [shellI18n] } });
-    mounted.push(wrapper);
-    await flushPromises();
-    const minHeight = (wrapper.get('.sidebar-section').element as HTMLElement).style.minHeight;
-    expect(minHeight).toBe(`calc(${storedMinimum(MIN_SECTION_SIZE)}px + ${SECTION_HEADER_REM}rem)`);
+    expect(wrapper.get<HTMLElement>('[data-testid="sidebar-chats"]').element.style.minHeight).toBe(`${storedMinimum(MIN_SECTION_SIZE)}px`);
     expect(storedMinimum(MIN_SECTION_SIZE)).toBeCloseTo(section, 6);
+    // the dock in whole px, never below the pane minimum at this scale
+    await wrapper.get('[data-testid="tools-dock-sash"]').trigger('keydown', { key: 'Home' });
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].dock.height).toBe(dock);
   });
 });
 

@@ -174,7 +174,7 @@ function canSetAll(view: GroupView, enabled: boolean): boolean {
         <input
           v-model="query"
           type="search"
-          class="min-w-0 flex-1 bg-transparent text-12.5 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+          class="min-w-0 flex-1 bg-transparent text-12.5 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
           :placeholder="t('overlays.tools.filter')"
           :aria-label="t('overlays.tools.filter')"
           data-overlay-initial-focus

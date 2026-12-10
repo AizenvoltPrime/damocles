@@ -89,7 +89,7 @@ function cancelAgent(): void {
         >{{ agent.name.charAt(0).toUpperCase() }}</span>
         <button
           type="button"
-          class="flex-none whitespace-nowrap font-semibold outline-none after:absolute after:inset-0 after:content-['']"
+          class="flex-none whitespace-nowrap font-semibold focus-visible:outline-hidden after:absolute after:inset-0 after:content-['']"
           :aria-label="t('cards.team.openAgent', { name: agent.name })"
           :title="t('cards.team.openAgent', { name: agent.name })"
           data-card-open

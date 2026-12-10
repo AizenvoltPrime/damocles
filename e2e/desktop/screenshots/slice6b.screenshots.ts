@@ -232,7 +232,7 @@ test('the shell, its title bar, sidebar states, update pill, menus, pickers, dia
     }
     await showTheme(app, shell, 'dark');
 
-    // The sidebar's search, tag filter, inline rename and a collapsed Projects section.
+    // The sidebar's search, tag filter, inline rename and a folded host group in the rail.
     await clickSectionAction(shell, 'chat-search-toggle');
     await expect(shell.getByTestId('chat-search')).toBeVisible();
     await shoot(shell, 'sidebar-search-open-dark', shell.getByTestId('sidebar'));
@@ -253,12 +253,13 @@ test('the shell, its title bar, sidebar states, update pill, menus, pickers, dia
     await shoot(shell, 'sidebar-rename-dark', shell.getByTestId('sidebar'));
     await shell.getByTestId('chat-rename').getByRole('textbox').press('Escape');
     await expect(shell.getByTestId('chat-rename')).toHaveCount(0);
-    const projectsHeader = shell.getByTestId('sidebar-projects').locator('h2 button');
-    await projectsHeader.click();
-    await expect(projectsHeader).toHaveAttribute('aria-expanded', 'false');
+    const cap = shell.getByTestId('project-group-header').first();
+    const group = shell.getByTestId('project-group').first();
+    await cap.click();
+    await expect(group).toHaveAttribute('data-collapsed', 'true');
     await shoot(shell, 'sidebar-projects-collapsed-dark', shell.getByTestId('sidebar'));
-    await projectsHeader.click();
-    await expect(projectsHeader).toHaveAttribute('aria-expanded', 'true');
+    await cap.click();
+    await expect(group).not.toHaveAttribute('data-collapsed', 'true');
 
     // Overlay popups: the chat context menu, the tag picker and the delete confirmation of a running chat.
     const overlay = await readyOverlay(app);
@@ -403,7 +404,7 @@ test('the tag chips and their overflow, the empty and failed chat lists, and the
   const sidebar = shell.getByTestId('sidebar');
   const park = (): Promise<void> => shell.mouse.move(900, 400);
 
-  await serveChatList(app, projectKey!, { chats: TAGGED_CHATS, tags: [...new Set(TAGGED_CHATS.map((chat) => chat.tag!))].sort() });
+  await serveChatList(app, projectKey!, { chats: TAGGED_CHATS, tags: [...new Set(TAGGED_CHATS.map((chat) => chat.tag!))].sort(), worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } });
   await expect(shell.getByTestId('all-tags')).toBeVisible();
   for (const theme of THEMES) {
     await showTheme(app, shell, theme);
@@ -434,7 +435,7 @@ test('the tag chips and their overflow, the empty and failed chat lists, and the
     await shoot(shell, `sidebar-chats-load-failed-hover-${theme}`, sidebar);
   }
 
-  await serveChatList(app, projectKey!, { chats: [], tags: [] });
+  await serveChatList(app, projectKey!, { chats: [], tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } });
   const empty = shell.getByTestId('chats-empty');
   await expect(empty).toBeVisible();
   await expect(failed).toHaveCount(0);

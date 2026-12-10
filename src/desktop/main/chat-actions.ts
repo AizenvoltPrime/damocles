@@ -2,11 +2,11 @@ import { NEW_CHAT_ID_PREFIX, type ShellChatAction } from '../preload/shell-chann
 
 /**
  * What a Chats row offers besides Open, and what main lets run on that chat. A chat of a host with no connection is its
- * mirrored transcript, which only opens; a chat with no session file yet cannot be renamed or tagged.
+ * mirrored transcript, which only opens; a chat with no session file yet cannot be starred, renamed or tagged.
  */
 export function chatActions(chatId: string, mirrored: boolean): readonly ShellChatAction[] {
   if (mirrored) return [];
-  return chatId.startsWith(NEW_CHAT_ID_PREFIX) ? ['delete'] : ['rename', 'tag', 'delete'];
+  return chatId.startsWith(NEW_CHAT_ID_PREFIX) ? ['delete'] : ['star', 'rename', 'tag', 'delete'];
 }
 
 export interface MirroredGuardDeps {

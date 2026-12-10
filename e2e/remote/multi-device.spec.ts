@@ -28,6 +28,7 @@ import { chatShowing, occurrences, stubOAuth, targetCoreLog, targetSessions } fr
 import { proxiedSecondDevice, secondDevice, type ProxiedDevice } from './support/second-device';
 import { TARGET_HOME, type SshdFixture } from './support/sshd';
 import { newRemoteChat, routeToStub, startTargetStub } from './support/target-agent';
+import { hideSidebar, showSidebar } from './support/banners';
 
 const APP = '/srv/app';
 // each device's stub ChatGPT sign-in: its first token, valid well past the test
@@ -358,17 +359,12 @@ test('an idle second computer delays the switch by the drain, then reconnects to
     expect(drainEndsAt).toBeGreaterThan(connected);
     expect(drainEndsAt).toBeLessThanOrEqual(Date.now() + DRAIN_MS);
     expect(await daemonVersions(fixture)).toEqual([OLD]);
-    // the strip and the card give the drain's end as a short time, and say the other computer reconnects then
+    // the sidebar's notices card and the host card give the drain's end as a short time, and say the other computer reconnects then
     const version = APP_VERSION.replace(/[.+]/g, '\\$&');
-    // the strip shows in the shell with no chat open, else in the chat's page
-    const stripText = async (): Promise<string> => {
-      for (const page of [await shellPage(first), ...first.windows().filter((candidate) => !candidate.isClosed() && candidate.url().includes('/panel/'))]) {
-        const status = page.locator('[data-testid="host-update-banner"][data-tone="info"]').getByRole('status');
-        if (await status.count() > 0) return ((await status.first().textContent()) ?? '').trim();
-      }
-      return '';
-    };
-    await expect.poll(stripText, { timeout: 10_000 }).toMatch(new RegExp(`^prod-1 switches to Damocles ${version} at \\d\\d:\\d\\d\\. 1 other device reconnects then\\.$`));
+    await showSidebar(first);
+    const notice = (await shellPage(first)).getByTestId('sidebar-notices').getByTestId('host-update-banner');
+    await expect(notice).toHaveAttribute('data-tone', 'info', { timeout: 10_000 });
+    await expect(notice.getByTestId('host-update-banner-text')).toHaveText(new RegExp(`^prod-1 switches to Damocles ${version} at \\d\\d:\\d\\d\\. 1 other device reconnects then\\.$`), { timeout: 10_000 });
     const overlay = await openConnect(first);
     await overlay.getByRole('button', { name: 'Details for prod-1' }).click();
     const card = overlay.getByTestId('host-card');
@@ -888,6 +884,7 @@ test('Remove Damocles server on one device names the other, which goes offline a
     // the other device is offline as removed, by the device that removed it, and its loop installs nothing
     await expect.poll(async () => (await shellState(second)).hosts.find((host) => host.hostId === secondHostId), { timeout: 60_000 }).toMatchObject({ connection: 'offline', removed: { by: 'alice-laptop' } });
     const chat = await activeChat(second);
+    await hideSidebar(second);
     await expect(chat.getByTestId('chat-connection-banner-text')).toHaveText('The Damocles server on prod-1 was removed from alice-laptop. Connect to install it again.', { timeout: 30_000 });
     await new Promise((resolve) => setTimeout(resolve, 15_000));
     expect(await versionFolders()).toEqual([]);

@@ -234,16 +234,16 @@ export function claimStoredSession(
   return undefined;
 }
 
-/** `writeUnderSessionLease`, telling the user when it is refused. False when refused. */
+/** `writeUnderSessionLease`, telling the user when it is refused unless quiet. False when refused. */
 export async function whileSessionLeased(
   notifications: NotificationService,
   sessionId: string,
   work: () => Promise<void>,
-  options: { readonly joinPanels?: boolean } = {},
+  options: { readonly joinPanels?: boolean; readonly quiet?: boolean } = {},
 ): Promise<boolean> {
   const refusal = await writeUnderSessionLease(sessionId, work, options);
   if (!refusal) return true;
   logHolder(sessionId, refusal);
-  announceLeaseRefusal(notifications, refusal);
+  if (!options.quiet) announceLeaseRefusal(notifications, refusal);
   return false;
 }

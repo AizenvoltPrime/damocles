@@ -108,7 +108,7 @@ describe('Settings, Remote hosts', () => {
     api.settingsScopeHost({ name: 'prod-eu', color: 'danger', connected: true });
     await flushPromises();
     expect(tab().textContent).toContain('prod-eu');
-    expect(tab().querySelector('.d-tone-danger')).not.toBeNull();
+    expect(tab().querySelector('.d-hue-red.d-safety')).not.toBeNull();
     api.settingsScopeHost({ name: 'prod-eu', color: canonicalHostColor('#00809a99')!, connected: true });
     await flushPromises();
     const dot = tab().querySelector<HTMLElement>('.d-tone-custom')!;
@@ -222,7 +222,8 @@ describe('Settings, Remote hosts', () => {
     expect(api.setHostSetting).toHaveBeenLastCalledWith('h1', { key: 'color', value: 'danger' });
     const red = block().querySelector<HTMLElement>('[data-tone="danger"]')!;
     expect(red.getAttribute('aria-checked')).toBe('true');
-    expect(red.classList.contains('d-tone-danger')).toBe(true);
+    expect(red.getAttribute('aria-label')).toBe('Red');
+    expect([...red.classList].filter((name) => /^d-(?:hue|tone|safety)/.test(name))).toEqual(['d-hue-red', 'd-safety']);
     red.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     await flushPromises();
     expect(api.setHostSetting).toHaveBeenLastCalledWith('h1', { key: 'color', value: 'info' });

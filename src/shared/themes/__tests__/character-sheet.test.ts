@@ -44,8 +44,8 @@ describe('characterSheetLayout', () => {
       { index: 4, states: [state('idle', 256, 1, 8), state('waiting', 8, 1, 256)] },
       character(5, 4, 60),
     ];
-    // 25.3: the sidebar avatar at the densest theme
-    for (const sidebarAvatar of [SIDEBAR_AVATAR_PX, 25.3]) {
+    // 32.2: the sidebar avatar at the densest theme
+    for (const sidebarAvatar of [SIDEBAR_AVATAR_PX, 32.2]) {
       for (const wallpaper of [true, false]) {
         const layout = layoutAt(views, { wallpaper, sidebarAvatar });
         expectBounded(layout);
@@ -172,12 +172,12 @@ describe('characterSheetLayout', () => {
       const [sheet] = layoutAt([character(0, 16)], { wallpaper: false, sidebarAvatar }).sheets;
       return { sheet: sheet!, line: sheet!.rows[0]!.lines[0]! };
     };
-    expect(lineOf(SIDEBAR_AVATAR_PX).sheet.sidebarAvatar).toBe(22);
-    expect(lineOf(SIDEBAR_AVATAR_PX).line.sidebar).toMatchObject({ width: 34, height: 34 });
-    // density 1.15: the avatar is 25.3 px, its cell the next whole px plus the padding
-    const dense = lineOf(25.3);
-    expect(dense.sheet.sidebarAvatar).toBe(25.3);
-    expect(dense.line.sidebar).toMatchObject({ width: 38, height: 38 });
+    expect(lineOf(SIDEBAR_AVATAR_PX).sheet.sidebarAvatar).toBe(28);
+    expect(lineOf(SIDEBAR_AVATAR_PX).line.sidebar).toMatchObject({ width: 40, height: 40 });
+    // density 1.15: the avatar is 32.2 px, its cell the next whole px plus the padding
+    const dense = lineOf(32.2);
+    expect(dense.sheet.sidebarAvatar).toBe(32.2);
+    expect(dense.line.sidebar).toMatchObject({ width: 45, height: 45 });
     expect(Number.isInteger(dense.line.frames.x)).toBe(true);
   });
 

@@ -6,7 +6,7 @@ import type { ConnectStepEvent, ContainerRebuildFailureCode, ContainerRebuildRun
 import type { ShellHost, ShellProject, ShellProjectGroups } from '../../preload/shell-channels';
 import OverlayApp from '../overlay/OverlayApp.vue';
 import StepTimeline from '../overlay/components/StepTimeline.vue';
-import ProjectsSection from '../components/ProjectsSection.vue';
+import { RailWithNotices } from './rail-with-notices';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
 import { failureText } from '../overlay/connect-text';
 import { shellI18n } from '../i18n';
@@ -763,8 +763,8 @@ describe('Containers in the project menu', () => {
 
   function mountSection(api: FakeShellApi): VueWrapper {
     const groups: ShellProjectGroups = { order: ['local'], collapsed: [] };
-    return track(mount(ProjectsSection, {
-      props: { api, projects: [WEB, PLAIN, IN_WSL, INSIDE, ATTACHED], selectedKey: 'web', hosts: HOSTS, view: 'flat', groups, platform: 'linux', collapsed: false, bodySize: 300 },
+    return track(mount(RailWithNotices, {
+      props: { api, projects: [WEB, PLAIN, IN_WSL, INSIDE, ATTACHED], selectedKey: 'web', hosts: HOSTS, view: 'flat', groups, platform: 'linux' },
       global: { provide: PAGE_PROVIDE, plugins: [shellI18n], stubs: { transition: false, 'transition-group': false } },
       attachTo: document.body,
     }));
@@ -816,7 +816,7 @@ describe('Containers in the project menu', () => {
     expect(menuItems(api).map(([id]) => id)).not.toContain('rebuildContainer');
   });
 
-  it('says a refused reopen under the list', async () => {
+  it('says a refused reopen in the work column\'s notices card', async () => {
     const api = fakeShellApi();
     vi.mocked(api.reopenInContainer).mockResolvedValueOnce({ ok: false, code: 'noDevcontainerConfig' });
     const wrapper = mountSection(api);

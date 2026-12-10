@@ -5,7 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noSessionFiles, testWorkspaces, unretainedSpellings } from './test-workspaces';
 import { folderKey } from '../../../core/workspace-folders/folder-key';
 
-const H = vi.hoisted(() => ({ trail: [] as string[], folderState: 'worktree' as 'worktree' | 'leftover' | 'unreachable' | 'gone', removeError: undefined as Error | undefined, applyOutcome: undefined as unknown, uncommitted: [] as Array<{ path: string; letter: string }>, unmerged: [] as Array<{ hash: string; subject: string }>, contained: false }));
+const H = vi.hoisted(() => ({ trail: [] as string[], folderState: 'worktree' as 'worktree' | 'leftover' | 'unreachable' | 'gone', removeError: undefined as Error | undefined, beforeRemoveError: undefined as (() => void) | undefined, removeOptions: undefined as unknown, removeOutcome: {} as unknown, engineStopped: false, applyOutcome: undefined as unknown, uncommitted: [] as Array<{ path: string; letter: string }>, unmerged: [] as Array<{ hash: string; subject: string }>, contained: false }));
 vi.mock('electron', () => ({ WebContentsView: vi.fn(), nativeTheme: { shouldUseDarkColors: true, on: vi.fn(), off: vi.fn() }, protocol: {}, dialog: { showMessageBox: vi.fn() } }));
 vi.mock('../../../core/worktrees/integrate', () => ({
   aheadBehind: vi.fn(async () => ({ behind: 0 })),
@@ -26,7 +26,10 @@ vi.mock('../../../core/worktrees/integrate', () => ({
   worktreeFolderState: vi.fn(async (folder: { worktreeRoot: string }) => ((await import('node:fs')).existsSync(folder.worktreeRoot) ? H.folderState : 'gone')),
   removeWorktree: vi.fn(async (_record: unknown, _git: unknown, _registry: unknown, options: { deleteBranch: boolean; force: boolean }) => {
     H.trail.push(`remove:${options.deleteBranch}:${options.force}`);
+    H.removeOptions = options;
+    H.beforeRemoveError?.();
     if (H.removeError) throw H.removeError;
+    return H.removeOutcome;
   }),
 }));
 
@@ -35,7 +38,7 @@ import type { GitRunner } from '../../../core/scm/git-runner';
 import { lineChangesSinceBase, mergeInto, targetBranch, updateFrom } from '../../../core/worktrees/integrate';
 import { rootKey } from '../../preload/folder-root';
 import { WorktreeRoots } from '../worktrees/roots';
-import { mostRecentlyUsed, WorktreeController, type WorktreeControllerDeps } from '../worktrees/worktree-controller';
+import { mostRecentlyUsed, WorktreeController, type WorktreeChat, type WorktreeControllerDeps } from '../worktrees/worktree-controller';
 import { finishHold, worktreeEngine } from '../worktrees/engine';
 import type { WorktreeRecordReader } from '../worktrees/records';
 import { createFinishHolds, worktreeCalls, type FinishHolds } from '../../core-host/worktrees';
@@ -66,13 +69,16 @@ let closeAnswer: boolean;
 // a chat of the worktree started working while the last question was open
 let busyAtHold: boolean;
 let tasks: Array<Parameters<WorktreeControllerDeps['runTask']>[0]>;
+// the chats the Chats list groups under the worktree, and their artifacts
+let worktreeChats: WorktreeChat[];
+let artifactCount: number;
 // what the worktree's `git submodule status` and porcelain v2 status print
 let gitOutput: Record<string, string>;
 const fakeGit = { git: { path: 'git', version: { major: 2, minor: 45, patch: 0 } }, run: async (call: { args: readonly string[] }) => ({ stdout: Buffer.from(gitOutput[call.args[0]!] ?? ''), stderr: '', exitCode: 0 }) } as unknown as GitRunner;
 
 // worktrees.call as core serves it over its own registry and finish holds
 function coreCalls(registry: WorktreeRegistry, holds: FinishHolds): (method: WorktreeCall, args: readonly unknown[]) => Promise<unknown> {
-  const calls = worktreeCalls({ registry, git: () => fakeGit, isTrusted: () => true, holds, log: () => undefined });
+  const calls = worktreeCalls({ registry, git: () => fakeGit, isTrusted: () => true, projectRepository: async (projectPath) => projectPath, holds, patchIds: new Map(), repository: async () => ({ ok: false, text: 'unused' }), log: () => undefined });
   return (method, args) => (calls[method] as (...callArgs: readonly unknown[]) => Promise<unknown>)(...args);
 }
 
@@ -83,12 +89,14 @@ const recordRegistry = (): WorktreeRegistry => ({
 } as unknown as WorktreeRegistry);
 
 // The registry as core holds it and main reads it; the git and registry work goes through core's worktree calls.
-function controller(overrides: Partial<WorktreeControllerDeps> & { readonly registry?: WorktreeRegistry } = {}): WorktreeController {
-  const { registry: overriddenRegistry, ...rest } = overrides;
+// tip: the branch tip deleteFacts reads, as a core that serves merged detection answers it
+function controller(overrides: Partial<WorktreeControllerDeps> & { readonly registry?: WorktreeRegistry; readonly tip?: string } = {}): WorktreeController {
+  const { registry: overriddenRegistry, tip, ...rest } = overrides;
   const registry = overriddenRegistry ?? recordRegistry();
   const holds = createFinishHolds();
   const call = coreCalls(registry, holds);
-  const engine = worktreeEngine(call);
+  const served = worktreeEngine(call);
+  const engine = tip === undefined ? served : { ...served, deleteFacts: async (id: string) => ({ ...(await served.deleteFacts(id)), branchSha: tip }) };
   roots = new WorktreeRoots({ projects: () => [{ key: KEY, fsPath: PROJECT, name: 'alpha' }], registry: () => registry as unknown as WorktreeRecordReader, osOf: () => process.platform });
   const askDialog = (async (dialog: unknown) => {
     dialogs.push(dialog);
@@ -135,11 +143,10 @@ function controller(overrides: Partial<WorktreeControllerDeps> & { readonly regi
       if (busyAtHold) return undefined;
       H.trail.push(`hold:${worktreeId}:${action}`);
       const hold = holds.add(worktreeId, { dispose: () => H.trail.push('release') });
-      return finishHold({ call, stopped: () => false, worktreeId, hold, release: async () => holds.release(hold) });
+      return finishHold({ call, stopped: () => H.engineStopped, worktreeId, hold, release: async () => holds.release(hold) });
     },
     showTask: () => true,
     stopTask: (key) => H.trail.push(`stopTask:${key}`),
-    projectRepositoryWhenReady: async () => PROJECT,
     worktreeChats: async () => new Map(),
     openConflicts: async (folder, files, branch) => {
       H.trail.push(`conflicts:${folder === PROJECT}:${files.join(',')}:${branch ?? ''}`);
@@ -149,6 +156,11 @@ function controller(overrides: Partial<WorktreeControllerDeps> & { readonly regi
     generateMessage: async () => 'generated',
     changed: () => undefined,
     reveal: async () => undefined,
+    chatsOf: async () => ({ chats: worktreeChats, artifactCount }),
+    deleteChats: async (chats, deleteArtifacts) => {
+      H.trail.push(`deleteChats:${chats.map((chat) => chat.id).join(',')}:${deleteArtifacts}`);
+    },
+    merged: () => undefined,
     ...rest,
   });
 }
@@ -158,6 +170,10 @@ beforeEach(() => {
   H.trail.length = 0;
   H.folderState = 'worktree';
   H.removeError = undefined;
+  H.beforeRemoveError = undefined;
+  H.removeOptions = undefined;
+  H.removeOutcome = {};
+  H.engineStopped = false;
   H.applyOutcome = { kind: 'ok', files: ['a.ts', 'b.ts'] };
   H.uncommitted = [{ path: 'a.ts', letter: 'M' }];
   H.unmerged = [{ hash: 'b'.repeat(40), subject: 'Fix' }];
@@ -171,13 +187,15 @@ beforeEach(() => {
   busyAtHold = false;
   tasks = [];
   gitOutput = {};
+  worktreeChats = [];
+  artifactCount = 0;
 });
 
 describe('WorktreeController', () => {
   it('deletes a chat worktree in rule 14\'s order: confirm, close what runs there, then remove, then show the project folder', async () => {
     dialogAnswers = [{ dialog: 'delete', choice: 'delete', deleteBranch: false }];
     await controller().finish(record.id, 'delete');
-    expect(dialogs[0]).toEqual({ dialog: 'delete', path: WT, branch: 'damocles/fix', uncommitted: [{ path: 'a.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: H.unmerged, deleteBranchDefault: false, deleteBranchLocked: false });
+    expect(dialogs[0]).toEqual({ dialog: 'delete', path: WT, branch: 'damocles/fix', uncommitted: [{ path: 'a.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: H.unmerged, deleteBranchDefault: false, deleteBranchLocked: false, chats: [], moreChats: 0, artifactCount: 0, busy: false });
     expect(H.trail).toEqual(['dialog:delete', 'close:abcd1234:true', 'root while asking:open', 'hold:abcd1234:delete', 'root once stopping:refused', 'remove:false:true', 'release', 'afterClose:true', 'showProjectFolder']);
   });
 
@@ -190,6 +208,22 @@ describe('WorktreeController', () => {
       await controller().finish(record.id, 'delete');
       expect((dialogs[0] as { deleteBranchDefault: boolean }).deleteBranchDefault).toBe(ticked);
     }
+  });
+
+  it('says how a branch merged by any tier landed instead of listing its commits as unmerged, and pre-ticks Also delete branch', async () => {
+    const merged = { into: 'main', via: 'pullRequest', change: { kind: 'pullRequest', number: 12 } } as const;
+    dialogAnswers = [{ dialog: 'delete', choice: 'cancel', deleteBranch: true, deleteChats: false, deleteArtifacts: false }];
+    await controller({ tip: 'a'.repeat(40), merged: (worktreeId, tip) => (worktreeId === record.id && tip === 'a'.repeat(40) ? merged : undefined) }).finish(record.id, 'delete');
+    expect(dialogs[0]).toMatchObject({ unmergedCommits: [], merged, deleteBranchDefault: true });
+  });
+
+  // a commit made after the merge, before core's next facts reached main, must not be hidden and its branch deleted
+  it('lists the commits and leaves the branch unticked when the merged state was read at another tip than Delete reads', async () => {
+    const merged = (_worktreeId: string, tip: string) => (tip === 'a'.repeat(40) ? ({ into: 'main', via: 'squash' } as const) : undefined);
+    dialogAnswers = [{ dialog: 'delete', choice: 'cancel', deleteBranch: false, deleteChats: false, deleteArtifacts: false }];
+    await controller({ tip: 'b'.repeat(40), merged }).finish(record.id, 'delete');
+    expect(dialogs[0]).toMatchObject({ unmergedCommits: H.unmerged, deleteBranchDefault: false });
+    expect(dialogs[0]).not.toHaveProperty('merged');
   });
 
   it('names submodules with uncommitted work, and forces the remove only for what the confirmation listed', async () => {
@@ -263,7 +297,7 @@ describe('WorktreeController', () => {
     const asked: unknown[] = [];
     const worktrees = controller({ ask: async (question) => { asked.push(question); return 0; } });
     await worktrees.finish(record.id, 'delete');
-    await worktrees.finish(record.id, 'delete', { deleteBranch: true });
+    await worktrees.finish(record.id, 'delete', { deleteBranch: true, chats: [], deleteArtifacts: false });
     expect(asked).toEqual([]);
     expect(dialogs).toEqual([]);
     expect(H.trail).toEqual([]);
@@ -371,10 +405,10 @@ describe('WorktreeController', () => {
     expect(await worktrees.generateForOpenDialog()).toBeNull();
   });
 
-  it('applies into the project folder and shows it, names refused files, and opens Apply\'s conflicts with the worktree branch', async () => {
+  it('applies into the project folder, names refused files, and shows the project folder for Apply\'s conflicts with the worktree branch', async () => {
     await controller().finish(record.id, 'apply');
-    expect(H.trail).toEqual(['hold:abcd1234:apply', 'apply', 'release', 'showProjectFolder']);
-    expect(notices.at(-1)?.message).toBe('Applied 2 files to the project folder.');
+    expect(H.trail).toEqual(['hold:abcd1234:apply', 'apply', 'release']);
+    expect(notices.at(-1)).toEqual({ severity: 'info', message: 'Applied 2 files to the project folder.', actions: ['Show project folder'] });
     H.trail.length = 0;
     H.applyOutcome = { kind: 'refused', files: [{ path: 'a.ts', letter: 'M' }] };
     dialogAnswers = [{ dialog: 'refusal', choice: 'ok' }];
@@ -385,6 +419,42 @@ describe('WorktreeController', () => {
     H.applyOutcome = { kind: 'conflicts', files: ['a.ts'] };
     await controller().finish(record.id, 'apply');
     expect(H.trail).toEqual(['hold:abcd1234:apply', 'apply', 'release', 'showProjectFolder', 'conflicts:true:a.ts:damocles/fix']);
+  });
+
+  // WCAG 3.2.5: the tools change context only on the user's request, and the action ends without waiting on the notice
+  it.each([
+    ['Merge', 'merge' as const, [{ dialog: 'mergeMessage', choice: 'commit', message: 'Fix' }], 'Merged damocles/fix into main.'],
+    ['Apply', 'apply' as const, [], 'Applied 2 files to the project folder.'],
+  ])('keeps the shown folder after a clean %s, whose notice\'s Show project folder shows the project folder', async (_name, action, answers, message) => {
+    dialogAnswers = [...answers, ...answers];
+    const picks: Array<(choice: string | undefined) => void> = [];
+    const worktrees = controller({
+      notify: {
+        info: (text, ...actions) => {
+          notices.push({ severity: 'info', message: text, actions });
+          return new Promise((resolve) => picks.push(resolve));
+        },
+        warn: async () => undefined,
+        error: async () => undefined,
+      },
+    });
+    await worktrees.finish(record.id, action);
+    expect(notices).toEqual([{ severity: 'info', message, actions: ['Show project folder'] }]);
+    picks[0]!(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(H.trail).not.toContain('showProjectFolder');
+    await worktrees.finish(record.id, action);
+    picks[1]!('Show project folder');
+    await vi.waitFor(() => expect(H.trail.at(-1)).toBe('showProjectFolder'));
+    expect(H.trail.filter((step) => step === 'showProjectFolder')).toHaveLength(1);
+  });
+
+  it('shows the project folder before opening a Merge\'s conflicts, which only the project folder has', async () => {
+    H.uncommitted = [];
+    vi.mocked(mergeInto).mockResolvedValueOnce({ kind: 'conflicts', files: ['a.ts'] });
+    await controller().finish(record.id, 'merge');
+    expect(H.trail).toEqual(['hold:abcd1234:merge', 'release', 'showProjectFolder', 'conflicts:true:a.ts:']);
+    expect(notices).toEqual([{ severity: 'warn', message: 'There are merge conflicts. Please resolve them before committing your changes.', actions: [] }]);
   });
 
   // the chat may be sent to once Apply says it applied, so core has let go of the worktree's chats by then
@@ -408,7 +478,7 @@ describe('WorktreeController', () => {
       beginFinish: (worktreeId, action) => client.beginWorktreeFinish(worktreeId, action, () => false),
       notify: { info: told('info'), warn: told('warn'), error: told('error') },
     }).finish(record.id, 'apply');
-    expect(H.trail).toEqual(['apply', 'release', 'showProjectFolder', 'info:Applied 2 files to the project folder.']);
+    expect(H.trail).toEqual(['apply', 'release', 'info:Applied 2 files to the project folder.']);
   });
 
   it.each([
@@ -452,10 +522,10 @@ describe('WorktreeController', () => {
     });
     await asking.finish(record.id, 'merge');
     expect(dialogs.at(-1)).toEqual({ dialog: 'mergeMessage', branch: 'damocles/fix', target: 'main', files: [{ path: 'a.ts', letter: 'M' }] });
-    expect(H.trail).toEqual(['hold:abcd1234:merge', 'release', 'showProjectFolder']);
+    expect(H.trail).toEqual(['hold:abcd1234:merge', 'release']);
     expect(generated).toEqual({ message: 'generated' });
     expect(await worktrees.generateForOpenDialog()).toBeNull();
-    expect(notices.at(-1)?.message).toBe('Merged damocles/fix into main.');
+    expect(notices.at(-1)).toEqual({ severity: 'info', message: 'Merged damocles/fix into main.', actions: ['Show project folder'] });
   });
 
   it('deletes a worktree removed outside Damocles without questions, keeping its branch, so Delete never fails on it', async () => {
@@ -557,8 +627,8 @@ describe('WorktreeController', () => {
     expect(notices).toEqual([{ severity: 'error', message: `Could not show ${leftover} in File Explorer: The drive Z:\\ did not answer within a second.`, actions: [] }]);
   });
 
-  it('offers no worktree without a repository source control opened for the project (D9, D30)', async () => {
-    expect(await controller({ projectRepositoryWhenReady: async () => undefined }).options({ fsPath: PROJECT, name: 'alpha' })).toEqual({ available: false, reason: 'notGit' });
+  it('offers worktrees in a project whose repository source control never opened, as core finds it with git (D30)', async () => {
+    expect(await controller().options({ fsPath: PROJECT, name: 'alpha' })).toMatchObject({ available: true, projectName: 'alpha' });
   });
 
   it('reports each setup command as it starts, from the Setup tab\'s command marks', async () => {
@@ -608,6 +678,170 @@ describe('WorktreeController', () => {
     expect(notices.at(-1)?.severity).toBe('error');
     expect(notices.at(-1)?.message).toContain('\\u{202E}');
     expect(notices.at(-1)?.message).not.toContain('\u202E');
+  });
+});
+
+describe('Delete with the worktree\'s chats', () => {
+  const remove = (deleteChats: boolean, deleteArtifacts = false): unknown => ({ dialog: 'delete', choice: 'delete', deleteBranch: false, deleteChats, deleteArtifacts });
+  const chats = (count: number): WorktreeChat[] => Array.from({ length: count }, (_, index) => ({ id: `s${index + 1}`, title: index === 1 ? '' : `Chat ${index + 1}`, busy: false }));
+  const deleted = (): string[] => H.trail.filter((step) => step.startsWith('deleteChats:'));
+
+  it('deletes no chat when the user cancels the confirmation', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [{ dialog: 'delete', choice: 'cancel', deleteBranch: false, deleteChats: false, deleteArtifacts: false }];
+    await controller().finish(record.id, 'delete');
+    expect(H.trail).toEqual(['dialog:delete']);
+  });
+
+  it('deletes no chat when git cannot remove the worktree', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true, true)];
+    H.removeError = new Error('Permission denied');
+    await controller().finish(record.id, 'delete');
+    expect(H.trail.filter((step) => step.startsWith('remove:'))).toHaveLength(1);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('deletes no chat when a file edited while it was held stops the delete', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true)];
+    await controller({ closeWorktree: async (_worktreeId, _key, stop) => ((await stop()) ? 'edited' : 'refused') }).finish(record.id, 'delete');
+    expect(deleted()).toEqual([]);
+  });
+
+  it('deletes no chat when the user cancels a question while closing, or a chat started working before the hold', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true)];
+    closeAnswer = false;
+    await controller().finish(record.id, 'delete');
+    closeAnswer = true;
+    busyAtHold = true;
+    dialogAnswers = [remove(true)];
+    await controller().finish(record.id, 'delete');
+    expect(deleted()).toEqual([]);
+  });
+
+  it('deletes the chats only after the worktree was removed, and passes the artifacts choice', async () => {
+    worktreeChats = chats(2);
+    artifactCount = 3;
+    dialogAnswers = [remove(true, true)];
+    await controller().finish(record.id, 'delete');
+    expect(H.trail).toEqual(['dialog:delete', 'close:abcd1234:true', 'root while asking:open', 'hold:abcd1234:delete', 'root once stopping:refused', 'remove:false:true', 'release', 'afterClose:true', 'showProjectFolder', 'deleteChats:s1,s2:true']);
+    H.trail.length = 0;
+    dialogAnswers = [remove(true, false)];
+    await controller().finish(record.id, 'delete');
+    expect(deleted()).toEqual(['deleteChats:s1,s2:false']);
+  });
+
+  it('keeps the chats when the user keeps them', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(false)];
+    await controller().finish(record.id, 'delete');
+    expect(H.trail).toContain('remove:false:true');
+    expect(deleted()).toEqual([]);
+  });
+
+  it('names at most five chats in the confirmation, counts the rest, their artifacts and whether one works', async () => {
+    worktreeChats = [...chats(6), { id: 's7', title: 'Running', busy: true }];
+    artifactCount = 4;
+    dialogAnswers = [{ dialog: 'delete', choice: 'cancel', deleteBranch: false, deleteChats: false, deleteArtifacts: false }];
+    await controller().finish(record.id, 'delete');
+    expect(dialogs[0]).toMatchObject({ chats: ['Chat 1', '', 'Chat 3', 'Chat 4', 'Chat 5'], moreChats: 2, artifactCount: 4, busy: true });
+  });
+
+  it('deletes exactly the chats the confirmation counted', async () => {
+    worktreeChats = chats(7);
+    dialogAnswers = [remove(true)];
+    await controller().finish(record.id, 'delete');
+    const asked = dialogs[0] as { chats: string[]; moreChats: number };
+    expect(asked.chats.length + asked.moreChats).toBe(7);
+    expect(deleted()).toEqual(['deleteChats:s1,s2,s3,s4,s5,s6,s7:false']);
+  });
+
+  it('carries the chats choice into a Retry, and deletes the chats the confirmation listed once the Retry removed the worktree', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true, true)];
+    H.removeError = new Error(`Could not remove the worktree ${WT}: Permission denied`);
+    let clickRetry: (choice: string) => void = () => undefined;
+    const worktrees = controller({
+      notify: {
+        info: async () => undefined,
+        warn: async () => undefined,
+        error: (message, ...actions) => {
+          notices.push({ severity: 'error', message, actions });
+          return new Promise((resolve) => { clickRetry = resolve; });
+        },
+      },
+    });
+    await worktrees.finish(record.id, 'delete');
+    expect(deleted()).toEqual([]);
+    // a chat that joined the worktree after the confirmation is not one the user chose to delete
+    worktreeChats = [...chats(2), { id: 's9', title: 'Later', busy: false }];
+    H.removeError = undefined;
+    H.folderState = 'leftover';
+    clickRetry('Retry');
+    await vi.waitFor(() => expect(deleted()).toEqual(['deleteChats:s1,s2:true']));
+    expect(H.trail.filter((step) => step === 'dialog:delete')).toHaveLength(1);
+  });
+
+  it.each([
+    ['git failed after core marked the record deleted', false],
+    ['the engine stopped after core marked the record deleted', true],
+  ])('deletes the chats when %s, since the worktree is removed', async (_name, stopped) => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true)];
+    H.removeError = new Error('Could not delete the Compass index');
+    H.engineStopped = stopped;
+    H.beforeRemoveError = () => {
+      record = { ...record, deletedAt: 5 };
+    };
+    await controller().finish(record.id, 'delete');
+    expect(H.trail).toContain('afterClose:true');
+    expect(deleted()).toEqual(['deleteChats:s1,s2:false']);
+  });
+
+  it('deletes the branch only at the tip the confirmation was built on, and says so when a later commit kept it', async () => {
+    H.removeOutcome = { branchKept: { message: 'The worktree was deleted, but its branch {0} got new commits after you confirmed, so the branch was kept.', args: ['damocles/fix'] } };
+    dialogAnswers = [{ dialog: 'delete', choice: 'delete', deleteBranch: true, deleteChats: false, deleteArtifacts: false }];
+    await controller({ tip: 'c'.repeat(40) }).finish(record.id, 'delete');
+    expect(H.removeOptions).toEqual({ deleteBranch: true, force: true, branchSha: 'c'.repeat(40) });
+    expect(notices).toEqual([{ severity: 'warn', message: 'The worktree was deleted, but its branch damocles/fix got new commits after you confirmed, so the branch was kept.', actions: [] }]);
+    expect(H.trail).toContain('showProjectFolder');
+  });
+
+  it('asks with no chats when listing them fails, logs it, and still deletes the worktree, keeping every chat', async () => {
+    const logs: string[] = [];
+    dialogAnswers = [remove(false)];
+    await controller({ chatsOf: async () => Promise.reject(new Error('list failed')), log: (line) => logs.push(line) }).finish(record.id, 'delete');
+    expect(dialogs[0]).toMatchObject({ chats: [], moreChats: 0, artifactCount: 0, busy: false });
+    expect(H.trail).toContain('remove:false:true');
+    expect(logs.join('\n')).toContain('list failed');
+    expect(notices).toEqual([]);
+  });
+
+  it('names the chats that stayed, not a failed delete, when deleting them throws after the worktree was removed', async () => {
+    worktreeChats = chats(2);
+    dialogAnswers = [remove(true)];
+    await controller({ deleteChats: async () => Promise.reject(new Error('no localization')) }).finish(record.id, 'delete');
+    expect(H.trail).toContain('afterClose:true');
+    expect(notices).toEqual([{ severity: 'error', message: '2 chats could not be deleted with their worktree: Chat 1, New chat', actions: [] }]);
+  });
+
+  it('deletes no chat when the user confirms the danger question of a folder git left behind', async () => {
+    worktreeChats = chats(2);
+    H.folderState = 'leftover';
+    await controller({ ask: async () => 0 }).finish(record.id, 'delete');
+    expect(H.trail).toContain('afterClose:true');
+    expect(dialogs).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('never deletes chats on a Delete that asks no confirmation, the worktree removed outside Damocles', async () => {
+    worktreeChats = chats(2);
+    record = { ...record, worktreeRoot: path.join(WT, 'gone'), workingFolder: path.join(WT, 'gone') };
+    await controller().finish(record.id, 'delete');
+    expect(H.trail).toContain('afterClose:true');
+    expect(deleted()).toEqual([]);
   });
 });
 
@@ -765,6 +999,9 @@ describe('Delete with a dirty editor tab of the worktree', () => {
       designScreens: { is: () => false, preview: async () => undefined },
       worktreeBranch: () => undefined,
       awaitsRegistry: () => false,
+      reopen: () => 'wait',
+      addToChatRefusal: () => undefined,
+      noJobLog: () => undefined,
     });
     try {
       worktrees = controller({

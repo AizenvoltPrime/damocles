@@ -5,7 +5,8 @@ import { expect, test } from '../support/fixtures';
 import { git, initRepo, type GitHome } from '../support/git';
 import { quickPick } from '../support/editor';
 import { menuItem, overlayMenu } from '../support/overlay';
-import { pickItem, scmSection, setSection, submenuItem, write } from '../support/scm';
+import { pickItem, scmSection, submenuItem, write } from '../support/scm';
+import { openTool, splitBelowButton } from '../support/dock';
 import { dismiss, openProjectChat, rest, setFont, setReducedMotion, shot, showShellTheme, THEMES, windowShot, type Theme } from '../support/screenshots';
 import { closeSettingsModal, openSettingsModal, setContentSize, settingsRow } from '../support/settings';
 import { overlayPage, shellPage } from '../support/shell';
@@ -78,8 +79,7 @@ test('slice 11b captures', async ({ foreground: _foreground, home, launch }, tes
   await setContentSize(app, WIDTH, HEIGHT);
   const shell = await shellPage(app);
   const overlay = await overlayPage(app);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(shell.getByTestId('scm-branch')).toBeVisible({ timeout: 30_000 });
   const sidebar = shell.getByTestId('sidebar');
 
@@ -96,8 +96,9 @@ test('slice 11b captures', async ({ foreground: _foreground, home, launch }, tes
     await expect(scmSection(shell).getByTestId('sidebar-section-actions')).toBeVisible();
     await shot(shell, testInfo, t('headers-hover'), sidebar);
     await rest(shell);
-    await shell.getByTestId('sidebar-chats').locator('h2 button').focus();
-    await shell.keyboard.press('Tab');
+    // focus on the open pane header's first stop, Split below…, shows its actions as a keyboard user reaches them
+    await splitBelowButton(shell, 'scm').focus();
+    await expect(scmSection(shell).getByTestId('sidebar-section-actions')).toBeVisible();
     await shot(shell, testInfo, t('headers-keyboard'), sidebar);
     await rest(shell);
 
@@ -215,7 +216,7 @@ test('slice 11b captures', async ({ foreground: _foreground, home, launch }, tes
     await shot(overlay, testInfo, t('worktree-path-picked'), overlay.getByTestId('quick-input'));
     await dismiss(app, overlay, overlay.getByTestId('quick-input'));
 
-    // Settings: Pull before checkout and Save files before stash in Source control, Always show section actions in Appearance.
+    // Settings: Pull before checkout and Save files before stash in Source control, Always show tool actions in Appearance.
     const settings = await openSettingsModal(app, 'sourceControl');
     await setFont(app, font);
     await settingsRow(settings, 'damocles.desktop.git.pullBeforeCheckout').scrollIntoViewIfNeeded();

@@ -56,9 +56,15 @@ interface AuthorityState {
   readonly coreEpoch: string | null;
   // the stored chat last viewed in each of the authority's projects, one entry per project; no session once it is gone (LastChats)
   readonly lastChats: readonly RemoteSelection[];
+  // the worktree records the authority's core published last, which its offline Chats list groups by (WorktreeRecords.restore)
+  readonly worktreeRecords?: readonly WorktreeRecordShape[] | undefined;
   readonly requiredSince?: RequiredSince | undefined;
   readonly pendingSince?: PendingSince | undefined;
 }
+
+// A record as core published it; the registry rule judges it each time it is served, so the file keeps only its shape.
+export type WorktreeRecordShape = Readonly<Record<string, unknown>>;
+const MAX_WORKTREE_RECORDS = 1000;
 
 // When this app first found the authority's daemon of serverVersion waiting to switch (epoch ms), which its reminders count from.
 export interface PendingSince {
@@ -116,7 +122,9 @@ interface StateFile {
 
 const EMPTY_AUTHORITY: AuthorityState = { terminals: [], pendingKills: [], chats: [], away: [], awayEpoch: null, coreEpoch: null, lastChats: [] };
 const isEmptyAuthority = (state: AuthorityState): boolean =>
-  state.terminals.length === 0 && state.pendingKills.length === 0 && state.chats.length === 0 && state.away.length === 0 && state.awayEpoch === null && state.coreEpoch === null && state.lastChats.length === 0 && state.requiredSince === undefined && state.pendingSince === undefined;
+  state.terminals.length === 0 && state.pendingKills.length === 0 && state.chats.length === 0 && state.away.length === 0 && state.awayEpoch === null && state.coreEpoch === null && state.lastChats.length === 0 && state.worktreeRecords === undefined && state.requiredSince === undefined && state.pendingSince === undefined;
+
+const isRecordShape = (value: unknown): value is WorktreeRecordShape => typeof value === 'object' && value !== null && !Array.isArray(value);
 // a chat title as the run registry clamps it (MAX_RUN_TITLE_CHARS)
 const MAX_AWAY_TITLE = 1024;
 
@@ -281,9 +289,12 @@ function parseStateFile(text: string): StateFile {
     if (!isText(key) || record === undefined) continue;
     const requiredSince = parseRequiredSince(own(record, 'requiredSince'));
     const pendingSince = parsePendingSince(own(record, 'pendingSince'));
+    const rawRecords = own(record, 'worktreeRecords');
+    const worktreeRecords = Array.isArray(rawRecords) ? rawRecords.filter(isRecordShape).slice(0, MAX_WORKTREE_RECORDS) : [];
     authorities.set(key, {
       ...(requiredSince !== undefined ? { requiredSince } : {}),
       ...(pendingSince !== undefined ? { pendingSince } : {}),
+      ...(worktreeRecords.length > 0 ? { worktreeRecords } : {}),
       terminals: Array.isArray(terminals) ? terminals.flatMap((entry) => parseTerminal(entry) ?? []) : [],
       pendingKills: Array.isArray(pendingKills) ? [...new Set(pendingKills.filter(isTerminalId))] : [],
       chats: Array.isArray(chats) ? chats.flatMap((entry) => parseChat(entry, key) ?? []) : [],
@@ -431,6 +442,16 @@ export class RemoteState {
     await this.change(authorityKey, { lastChats: lastChats.map(({ projectKey, sessionId }) => ({ projectKey, ...(sessionId !== undefined ? { sessionId } : {}) })) });
   }
 
+  /** The worktree records the authority's core published last, as an earlier run saved them. */
+  worktreeRecords(authorityKey: string): readonly WorktreeRecordShape[] {
+    return this.file.authorities.get(authorityKey)?.worktreeRecords ?? [];
+  }
+
+  /** Replaces them with the records its core published; within MAX_WORKTREE_RECORDS. */
+  setWorktreeRecords(authorityKey: string, records: readonly object[]): Promise<void> {
+    return this.change(authorityKey, { worktreeRecords: records.length > 0 ? (records as readonly WorktreeRecordShape[]).slice(0, MAX_WORKTREE_RECORDS) : undefined });
+  }
+
   seal(): void {
     this.selectionSealed = true;
   }
@@ -467,7 +488,7 @@ export class RemoteState {
     return this.change(authorityKey, { chats: [...chats], coreEpoch });
   }
 
-  /** Forget host: the authority's terminals, chats, away list and last chats, its pages' held messages, and a selection on it. */
+  /** Forget host: the authority's terminals, chats, away list, last chats and worktree records, its pages' held messages, and a selection on it. */
   forgetAuthority(authorityKey: string): Promise<void> {
     return this.write((file) => {
       const authorities = new Map(file.authorities);

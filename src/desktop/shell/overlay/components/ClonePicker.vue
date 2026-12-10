@@ -318,7 +318,7 @@ onMounted(() => {
         :placeholder="t('clonePicker.placeholder')"
         :readonly="starting"
         :maxlength="MAX_CLONE_PASTE_CHARS"
-        class="min-w-0 flex-1 border-0 bg-transparent text-13 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+        class="min-w-0 flex-1 border-0 bg-transparent text-13 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
         @keydown="onKeydown"
       >
       <LoaderCircle
@@ -344,7 +344,7 @@ onMounted(() => {
       role="listbox"
       :aria-label="t('clonePicker.listLabel')"
       data-testid="clone-picker-list"
-      class="quick-pick-list mt-1 max-h-80 overflow-x-hidden overflow-y-auto overscroll-contain outline-none"
+      class="quick-pick-list mt-1 max-h-80 overflow-x-hidden overflow-y-auto overscroll-contain focus-visible:outline-hidden"
     >
       <div
         v-if="pasteEntry"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ChevronRight, Cloud, GitBranch, GitMerge, Tag, Target } from 'lucide-vue-next';
+import { Cloud, GitBranch, GitMerge, Tag, Target } from 'lucide-vue-next';
 import type { Component } from 'vue';
 import ForgeAvatar from '@/components/settings/forge/ForgeAvatar.vue';
 import { visibleText } from '@shared/visible-text';
@@ -25,6 +25,8 @@ const props = defineProps<{
   lit: ReadonlySet<string> | null;
   // the hovered commit's row
   hovered: boolean;
+  // the commit whose details card is open
+  open?: boolean | undefined;
   // the compact age the row shows, and the full one its tooltip and accessible name read
   time: string;
   timeTitle: string;
@@ -44,7 +46,8 @@ const props = defineProps<{
   avatarKey?: string | undefined;
 }>();
 const emit = defineEmits<{
-  toggle: [];
+  // a commit row's click: show its details card
+  details: [];
   open: [];
   menu: [event: MouseEvent];
   refMenu: [ref: ScmHistoryRef, anchor: DOMRect];
@@ -142,7 +145,7 @@ function onBadgeMenu(event: MouseEvent, ref: ScmHistoryRef): void {
 
 function onClick(): void {
   if (changes.value) emit('open');
-  else emit('toggle');
+  else emit('details');
 }
 </script>
 
@@ -157,13 +160,14 @@ function onClick(): void {
     :aria-level="1"
     :aria-posinset="row.position"
     :aria-setsize="setSize"
-    :aria-expanded="row.kind === 'commit' ? row.expanded : undefined"
+    :aria-haspopup="row.kind === 'commit' ? 'dialog' : undefined"
+    :data-open="open || undefined"
     :aria-label="ariaLabel"
     :tabindex="current ? 0 : -1"
     :title="title"
-    class="group/row @container/row relative isolate flex cursor-pointer items-center gap-1.5 rounded-6 pr-1.5 outline-none select-none before:absolute before:inset-0 before:-z-1 before:rounded-6 before:bg-(--d-hover) before:opacity-0 before:transition-opacity before:duration-200 hover:before:opacity-100 focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+    class="group/row @container/row relative isolate flex cursor-pointer items-center gap-1.5 rounded-6 pr-1.5 focus-visible:outline-hidden select-none before:absolute before:inset-0 before:-z-1 before:rounded-6 before:bg-(--d-hover) before:opacity-0 before:transition-opacity before:duration-200 hover:before:opacity-100 focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
     :class="[
-      row.kind === 'commit' && row.expanded ? 'before:opacity-100' : '',
+      open ? 'before:opacity-100' : '',
       arrival !== undefined ? 'd-arrive' : '',
       flash ? 'after:pointer-events-none after:absolute after:inset-0 after:-z-1 after:rounded-6 after:bg-(--d-accent-soft) d-flash-under' : '',
     ]"
@@ -174,22 +178,15 @@ function onClick(): void {
     @pointerleave="emit('hover', false)"
     @contextmenu.prevent="row.kind === 'commit' && emit('menu', $event)"
   >
-    <!-- The expanded commit's accent bar eases in by transform; a transition, so a row a scroll mounts expanded never plays it. -->
+    <!-- The accent bar of the commit whose details card is open eases in by transform; a transition, so a row a scroll mounts
+         open never plays it. -->
     <span
       v-if="row.kind === 'commit'"
       aria-hidden="true"
       class="absolute inset-y-1 left-0 w-0.5 origin-top rounded-full bg-(--d-accent-fill) transition-[transform,opacity] duration-200 ease-out"
-      :class="row.expanded ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
-    />
-    <ChevronRight
-      v-if="row.kind === 'commit'"
-      aria-hidden="true"
-      data-testid="graph-twistie"
-      class="ml-0.5 size-3 shrink-0 text-(--d-faint) transition-transform duration-200 ease-out group-hover/row:text-(--d-muted)"
-      :class="row.expanded ? 'rotate-90' : ''"
+      :class="open ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
     />
     <span
-      v-else
       aria-hidden="true"
       class="ml-0.5 w-3 shrink-0"
     />
@@ -335,7 +332,7 @@ function onClick(): void {
         :aria-label="badge.label"
         :aria-haspopup="badge.ref.kind === 'head' ? undefined : 'menu'"
         :title="badge.ref.kind === 'head' ? badge.name : `${badge.name}\n${t('graph.badgeTitle')}`"
-        class="flex h-4 max-w-32 items-center gap-0.75 rounded-5 px-1.25 font-mono text-10 outline-none transition-colors duration-150 focus-visible:shadow-[inset_0_0_0_1px_currentColor]"
+        class="flex h-4 max-w-32 items-center gap-0.75 rounded-5 px-1.25 font-mono text-10 focus-visible:outline-hidden transition-colors duration-150 focus-visible:shadow-[inset_0_0_0_1px_currentColor]"
         :class="[badge.tone, index === 0 ? 'min-w-0 shrink' : 'shrink-0']"
         @click.stop
         @keydown="onBadgeKeydown($event, badge.ref)"

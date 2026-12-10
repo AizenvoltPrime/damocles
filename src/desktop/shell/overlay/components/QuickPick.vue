@@ -398,7 +398,7 @@ onMounted(() => {
           :aria-label="label"
           :placeholder="placeholder"
           :maxlength="maxLength"
-          class="min-w-0 flex-1 border-0 bg-transparent text-13 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+          class="min-w-0 flex-1 border-0 bg-transparent text-13 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
           @focus="onInputFocus"
           @keydown="onKeydown"
         >
@@ -451,7 +451,7 @@ onMounted(() => {
       :tabindex="pickMany ? -1 : undefined"
       :aria-label="label"
       data-testid="quick-pick-list"
-      class="quick-pick-list mt-1 max-h-80 overflow-x-hidden overscroll-contain outline-none"
+      class="quick-pick-list mt-1 max-h-80 overflow-x-hidden overscroll-contain focus-visible:outline-hidden"
       @scroll="onListScroll"
       @focus="focusedPart = 'list'"
       @keydown="onPickManyKeydown($event, 'list')"

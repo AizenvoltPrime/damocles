@@ -7,7 +7,7 @@ import { diffRefs } from './artifacts';
 import { gitAtLeast, GitQueueDisposedError, isSafeRevision, revision } from './git-runner';
 import { GitUntrustedError } from './errors';
 import { isRemoteName } from './remotes';
-import { MAX_MESSAGE_CHARS, MAX_SHOW_BYTES, type Repository } from './repository';
+import { DIFF, MAX_MESSAGE_CHARS, MAX_SHOW_BYTES, type Repository } from './repository';
 
 // VS Code's scm.graph.pageSize default (SCM_HISTORY_PAGE in scm-channels.ts must equal it).
 export const HISTORY_PAGE = 50;
@@ -343,6 +343,44 @@ export interface CommitFile {
   readonly path: string;
   readonly oldPath?: string;
   readonly status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
+  // lines added and removed; absent for a binary file
+  readonly insertions?: number;
+  readonly deletions?: number;
+}
+
+export interface CommitStat {
+  readonly files: number;
+  readonly insertions: number;
+  readonly deletions: number;
+}
+
+/**
+ * `diff --numstat -z`'s counts by the file's path at the right side: `<added>\t<deleted>\t<path>\0`, or for a rename or copy
+ * `<added>\t<deleted>\t\0<old path>\0<new path>\0`. A binary file prints '-' for both and gets no entry. The stat counts every
+ * record as a file, a binary one included, and sums the lines.
+ */
+export function parseNumStat(output: string): { readonly counts: Map<string, { readonly insertions: number; readonly deletions: number }>; readonly stat: CommitStat } {
+  const counts = new Map<string, { readonly insertions: number; readonly deletions: number }>();
+  const stat = { files: 0, insertions: 0, deletions: 0 };
+  const tokens = output.split('\0');
+  for (let at = 0; at < tokens.length; at++) {
+    const head = tokens[at]!;
+    if (head === '') continue;
+    const [added, deleted, ...rest] = head.split('\t');
+    const inline = rest.join('\t');
+    // a rename's or copy's record ends its head at the tab and names the old path, then the new one
+    const path = inline === '' ? tokens[at + 2] : inline;
+    if (inline === '') at += 2;
+    if (path === undefined || added === undefined || deleted === undefined) throw new Error('git diff --numstat printed a record that does not line up');
+    stat.files++;
+    if (!/^\d+$/.test(added) || !/^\d+$/.test(deleted)) continue;
+    const insertions = Number(added);
+    const deletions = Number(deleted);
+    counts.set(path, { insertions, deletions });
+    stat.insertions += insertions;
+    stat.deletions += deletions;
+  }
+  return { counts, stat };
 }
 
 export interface CommitDetails {
@@ -353,15 +391,9 @@ export interface CommitDetails {
   readonly author: string;
   readonly email: string;
   readonly authorDate: number;
-  readonly stat?: { readonly files: number; readonly insertions: number; readonly deletions: number };
+  readonly stat?: CommitStat;
   readonly files: readonly CommitFile[];
   readonly filesTruncated: boolean;
-}
-
-/** `--shortstat`'s line; an empty commit prints none, which is no change. */
-export function parseShortStat(output: string): { readonly files: number; readonly insertions: number; readonly deletions: number } {
-  const match = /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(output);
-  return match ? { files: Number(match[1]), insertions: Number(match[2] ?? 0), deletions: Number(match[3] ?? 0) } : { files: 0, insertions: 0, deletions: 0 };
 }
 
 export type CommitFields = Pick<CommitDetails, 'hash' | 'parents' | 'message' | 'messageTruncated' | 'author' | 'email' | 'authorDate'>;
@@ -383,26 +415,26 @@ export async function emptyTreeOf(repo: Repository): Promise<string> {
 }
 
 /**
- * An expanded commit: its message (cut at MAX_MESSAGE_CHARS), author and date, `--shortstat --diff-merges=first-parent` from
- * git 2.31 (a root commit against the empty tree), and its files against its first parent or the empty tree.
+ * A commit's details for its card: its message (cut at MAX_MESSAGE_CHARS), author and date, and its files against its first
+ * parent or, for a root commit, the empty tree, each with its numstat counts, which also give the stat line.
  */
 export async function readCommitDetails(repo: Repository, hash: string): Promise<CommitDetails> {
   const fields = await readCommitFields(repo, hash);
-  let stat: CommitDetails['stat'];
-  if (gitAtLeast(repo.gitVersion, 2, 31)) {
-    const shortStat = await repo.read(['log', '-1', '--format=', '--shortstat', '--root', '--diff-merges=first-parent', '--no-color', '--no-show-signature', ...repo.endOfOptions(), revision(hash), '--']);
-    stat = parseShortStat(shortStat.stdout.toString('utf8'));
-  }
   const left = fields.parents[0] ?? (await emptyTreeOf(repo));
-  const diff = await diffRefs(repo, left, hash);
+  const [diff, numStat] = await Promise.all([
+    diffRefs(repo, left, hash),
+    repo.read([...DIFF, '--numstat', '-z', '--find-renames', ...repo.endOfOptions(), left, hash, '--']),
+  ]);
+  const { counts, stat } = parseNumStat(numStat.stdout.toString('utf8'));
   const files = diff.entries.slice(0, MAX_DETAIL_FILES).map(({ change }) => ({
     path: change.path,
     ...(change.originalPath !== undefined ? { oldPath: change.originalPath } : {}),
     status: change.letter as CommitFile['status'],
+    ...counts.get(change.path),
   }));
   return {
     ...fields,
-    ...(stat ? { stat } : {}),
+    stat,
     files,
     filesTruncated: diff.entries.length > MAX_DETAIL_FILES,
   };

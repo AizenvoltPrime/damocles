@@ -3,7 +3,7 @@ import { formatHex, fromOklab, parseHex, quantize, toOklab } from '@shared/theme
 import { AA, backdropLabel, backdropTokens, contrast, contrastPairs, NON_TEXT, type ContrastIssue } from '@shared/themes/contrast';
 import type { LookColors } from '@shared/themes/schema';
 import {
-  ANSI_TOKENS, fillToken, FOLLOWING_TOKENS, HEADER_TOKENS, onToken, PANE_TOKENS, RUN_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken,
+  ANSI_TOKENS, fillToken, FOLLOWING_TOKENS, HEADER_TOKENS, HUES, hueToken, onToken, PANE_TOKENS, RUN_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken,
   type FollowingToken, type LookKind, type TokenName,
 } from '@shared/themes/tokens';
 
@@ -115,7 +115,7 @@ export function paletteFailures(issues: readonly ContrastIssue[], overrides: Rea
 /** The id of a token's override field in the Advanced table. */
 export const tokenFieldId = (token: TokenName): string => `theme-token-${token.slice(2)}`;
 
-export type TokenGroup = 'surfaces' | 'panes' | 'headers' | 'text' | 'tones' | 'status' | 'run' | 'thinking' | 'tints' | 'syntax' | 'ansi';
+export type TokenGroup = 'surfaces' | 'panes' | 'headers' | 'text' | 'tones' | 'hues' | 'status' | 'run' | 'thinking' | 'tints' | 'syntax' | 'ansi';
 
 /** Every overridable token of a look, in the Advanced table's groups. */
 export const TOKEN_GROUPS: ReadonlyArray<readonly [TokenGroup, readonly TokenName[]]> = [
@@ -124,6 +124,7 @@ export const TOKEN_GROUPS: ReadonlyArray<readonly [TokenGroup, readonly TokenNam
   ['headers', Object.values(HEADER_TOKENS)],
   ['text', ['--d-text', '--d-muted', '--d-faint', '--d-faint-text']],
   ['tones', TONES.flatMap((tone) => [fillToken(tone), toneToken(tone), onToken(tone), toneTextToken(tone)])],
+  ['hues', HUES.map(hueToken)],
   ['status', Object.keys(STATUS_TOKENS) as TokenName[]],
   ['run', Object.keys(RUN_TOKENS) as TokenName[]],
   ['thinking', Object.keys(THINKING_TOKENS) as TokenName[]],

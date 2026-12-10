@@ -342,7 +342,7 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
           :title="rowTitle(terminal)"
           :draggable="store.renaming.value?.id !== terminal.id"
           :data-dragging="draggedTerminal === terminal.id ? 'true' : undefined"
-          class="terminal-row group/row relative flex h-6.5 items-center gap-1.75 rounded-md pr-1 pl-3 outline-none select-none"
+          class="terminal-row group/row relative flex h-6.5 items-center gap-1.75 rounded-md pr-1 pl-3 focus-visible:outline-hidden select-none"
           :class="terminal.id === activeId ? 'text-(--d-text)' : 'text-(--d-muted) hover:bg-[color-mix(in_srgb,var(--d-hover)_55%,transparent)] hover:text-(--d-text)'"
           @click="emit('select', terminal.id)"
           @keydown="onKeydown($event, index, terminal)"

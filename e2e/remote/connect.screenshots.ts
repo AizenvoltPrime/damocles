@@ -7,6 +7,7 @@ import { activeChat } from '../desktop/support/fixtures';
 import { overlayPage, shellPage } from '../desktop/support/shell';
 import { browseTo, changedKey, connectDialog, connectDialogClosed, firstConnection, folderBrowser, hostCard, openConnect, timeline, trustQuestion } from './support/connect-ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
+import { hideSidebar } from './support/banners';
 import { dropConnection, expect, hostNamed, remoteEnv, remoteProjectKey, test } from './support/remote';
 
 // Review captures of the Connect UI in both themes, not tests: only the screenshots project matches them.
@@ -52,10 +53,11 @@ test('Connect dialog, timeline, host-key dialogs, folder browser and offline ban
   const host = await hostNamed(app, 'prod-1');
   const key = await remoteProjectKey(app, host, '/srv/app');
 
-  // a dropped connection puts the offline banner under the selected chat's header
+  // a dropped connection puts the offline banner under the selected chat's header while the sidebar is hidden
   const shell = await shellPage(app);
   await shell.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
   const chat = await activeChat(app);
+  await hideSidebar(app);
   await shutdownHostDaemon(app, host.hostId, fixture);
   await dropConnection(app, host.hostId);
   await expect(chat.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 60_000 });

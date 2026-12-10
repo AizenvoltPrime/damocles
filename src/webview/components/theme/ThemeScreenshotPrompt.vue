@@ -167,7 +167,7 @@ useDockPromptDigits(cardRef, (digit) => {
         />
 
         <div
-          class="flex max-h-[30rem] min-h-0 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
+          class="flex max-h-[30rem] min-h-0 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2.5 pb-2 text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset"
           role="region"
           :aria-label="t('themeAgent.shot.details')"
           tabindex="0"
@@ -241,7 +241,7 @@ useDockPromptDigits(cardRef, (digit) => {
           <ListboxRoot
             :key="allowable ? 'answers' : 'deny'"
             v-model="selected"
-            class="flex flex-col transition-opacity outline-none"
+            class="flex flex-col transition-opacity focus-visible:outline-hidden"
             :class="{ 'opacity-(--d-opacity-disabled)': sent !== null }"
             orientation="vertical"
             :disabled="explain || sent !== null"
@@ -255,7 +255,7 @@ useDockPromptDigits(cardRef, (digit) => {
                 v-for="(option, index) in choices"
                 :key="option.value"
                 :value="option.value"
-                class="group flex items-start gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors outline-none data-highlighted:bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)]"
+                class="group flex items-start gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors focus-visible:outline-hidden data-highlighted:bg-[color-mix(in_srgb,var(--d-warning-fill)_14%,transparent)]"
                 :data-testid="`theme-screenshot-option-${option.value}`"
                 @select="answer(option.promptId, option.value)"
               >

@@ -98,10 +98,11 @@ async function pendingOutcome(record: ChatWorktreeRecord, pending: PendingBase, 
 }
 
 /** The record's bases as they stand once a finished operation's pending base is counted; reads only. */
-async function currentBases(record: ChatWorktreeRecord, git: ProjectGit): Promise<{ baseCommit: string; lastAppliedTree?: string }> {
+export async function currentBases(record: ChatWorktreeRecord, git: ProjectGit): Promise<{ baseCommit: string; lastAppliedTree?: string; landedCommit?: string }> {
   const pending = record.pendingBase;
-  if (pending !== undefined && (await pendingOutcome(record, pending, git)) === 'taken') return { baseCommit: pending.commit };
-  return { baseCommit: record.baseCommit, ...(record.lastAppliedTree !== undefined ? { lastAppliedTree: record.lastAppliedTree } : {}) };
+  const landed = record.landedCommit !== undefined ? { landedCommit: record.landedCommit } : {};
+  if (pending !== undefined && (await pendingOutcome(record, pending, git)) === 'taken') return { baseCommit: pending.commit, ...(pending.side === 'project' ? { landedCommit: pending.commit } : landed) };
+  return { baseCommit: record.baseCommit, ...(record.lastAppliedTree !== undefined ? { lastAppliedTree: record.lastAppliedTree } : {}), ...landed };
 }
 
 /**
@@ -417,9 +418,10 @@ async function finishOperation(
   git: ProjectGit,
   result: { exitCode: number; stderr: string; stdout: Buffer },
   base: PendingBase,
+  landed = false,
 ): Promise<{ kind: 'ok' } | { kind: 'conflicts'; files: string[] } | { kind: 'refused'; message: LocalizedText }> {
   if (result.exitCode === 0) {
-    await registry.update(record.id, { baseCommit: base.commit, lastAppliedTree: undefined, pendingBase: undefined });
+    await registry.update(record.id, { baseCommit: base.commit, lastAppliedTree: undefined, pendingBase: undefined, ...(landed ? { landedCommit: base.commit } : {}) });
     return { kind: 'ok' };
   }
   const cwd = base.side === 'project' ? record.projectPath : record.worktreeRoot;
@@ -449,8 +451,10 @@ export async function mergeInto(record: ChatWorktreeRecord, runner: GitRunner, r
   }
   if (await isRewritten(settled, runner, target)) return { kind: 'rewritten', branch: target };
   const merged = await headOf(git, settled.worktreeRoot, 'HEAD');
+  // only commits of the worktree's own land; a merge of nothing new leaves landedCommit alone
+  const own = Number(await git.text(settled.worktreeRoot, ['rev-list', '--count', `${revision(settled.baseCommit)}..${revision(merged)}`])) > 0;
   const result = await git.run(settled.projectPath, ['merge', '--no-edit', revision(merged)], { kind: 'mutation', allowFailure: true });
-  return finishOperation(settled, registry, git, result, { commit: merged, side: 'project' });
+  return finishOperation(settled, registry, git, result, { commit: merged, side: 'project' }, own);
 }
 
 /** D33 Update from `<branch>`: `git merge <branch>` in the worktree; the chat's commits never change. */
@@ -491,12 +495,103 @@ export class WorktreeRemoveError extends Error {
  * D33 Delete, after the host closed everything that runs there (rule 14): `git worktree remove`, then the worktree's Compass
  * index and checkpoint data, then the branch when asked. A failure keeps the record live and names the path.
  */
+export interface RemoveOptions {
+  readonly deleteBranch: boolean;
+  readonly force: boolean;
+  // the branch tip the Delete question was asked at: the branch goes only while it is still there; absent from an older app
+  readonly branchSha?: string;
+}
+
+export interface RemoveOutcome {
+  // the branch got commits after the question, so it and its config were kept
+  readonly branchKept?: LocalizedText;
+}
+
+// The worktree path that has ref checked out, from `git worktree list --porcelain`.
+function checkedOutAt(listing: string, ref: string): string | undefined {
+  let worktree: string | undefined;
+  for (const line of listing.split('\n')) {
+    if (line.startsWith('worktree ')) worktree = line.slice('worktree '.length);
+    else if (line === `branch ${ref}`) return worktree ?? '';
+  }
+  return undefined;
+}
+
+// What a worktree's git dir says about branch, as git's is_worktree_being_rebased and is_worktree_being_bisected read it.
+async function operationOn(gitDir: string, ref: string, branch: string): Promise<'rebased' | 'bisected' | undefined> {
+  const [merge, apply, bisect] = await Promise.all(['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START'].map((file) => readBounded(path.join(gitDir, file), GIT_FILE_READ_LIMIT)));
+  if ([merge, apply].some((head) => head?.trimEnd() === ref)) return 'rebased';
+  // BISECT_START holds the branch bisect started from, as git branch writes it or as a full refname
+  const start = bisect?.trimEnd();
+  return start === branch || start === ref ? 'bisected' : undefined;
+}
+
+// Names the worktree that is rebasing or bisecting ref, whose detached HEAD `git worktree list` does not show.
+async function branchOperationRefusal(cwd: string, git: ProjectGit, listing: string, ref: string, branch: string): Promise<string | undefined> {
+  const commonDir = path.resolve(cwd, await git.text(cwd, ['rev-parse', '--git-common-dir']));
+  const names = await fs.readdir(path.join(commonDir, 'worktrees')).catch(() => [] as string[]);
+  const linked = names.map(async (name) => {
+    const gitDir = path.join(commonDir, 'worktrees', name);
+    const dotGit = (await readBounded(path.join(gitDir, 'gitdir'), GIT_FILE_READ_LIMIT))?.trim();
+    return { gitDir, worktree: dotGit ? path.dirname(dotGit) : gitDir };
+  });
+  const main = { gitDir: commonDir, worktree: /^worktree (.*)$/m.exec(listing)?.[1] ?? commonDir };
+  for (const { gitDir, worktree } of [main, ...(await Promise.all(linked))]) {
+    const operation = await operationOn(gitDir, ref, branch);
+    if (operation !== undefined) return `it is being ${operation} at ${worktree}`;
+  }
+  return undefined;
+}
+
+// git branch -D's removal of the branch's config section; a section that is not there is no failure, and any other failure
+// leaves the branch deleted, as git branch -D only warns of it.
+async function removeBranchConfig(record: ChatWorktreeRecord, git: ProjectGit): Promise<void> {
+  const section = `branch.${record.branch}`;
+  const removed = await git.run(record.projectPath, ['config', '--local', '--remove-section', section], { kind: 'mutation', allowFailure: true });
+  if (removed.exitCode === 0) return;
+  const left = await git.run(record.projectPath, ['config', '--local', '--get-regexp', `^${section.replace(/[.^$*+?()[\]{}|\\]/g, '\\$&')}\\.`], { allowFailure: true });
+  // 1: no key of the section is set
+  if (left.exitCode === 1) return;
+  log(`[worktrees] Could not remove the config of the deleted branch ${record.branch}: ${removed.stderr.trim()}`);
+}
+
+/**
+ * Deletes the record's branch as git branch -D does, but only while its tip is expected (compare and swap); true when the
+ * tip moved and the branch was kept. Without expected, as an older app asks, it deletes whatever the tip.
+ */
+async function deleteBranchAt(record: ChatWorktreeRecord, git: ProjectGit, expected: string | undefined): Promise<boolean> {
+  const cwd = record.projectPath;
+  if (expected === undefined) {
+    await git.run(cwd, ['branch', '-D', ...git.eoo(), revision(record.branch)], { kind: 'mutation' });
+    return false;
+  }
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expected)) throw new Error(`${expected} is not a commit id`);
+  const ref = `refs/heads/${revision(record.branch)}`;
+  // update-ref deletes a branch another worktree has checked out, is rebasing or is bisecting, which git branch -D refuses
+  const listing = await git.text(cwd, ['worktree', 'list', '--porcelain']);
+  const holder = checkedOutAt(listing, ref);
+  if (holder !== undefined) throw new Error(`it is checked out at ${holder}`);
+  const refusal = await branchOperationRefusal(cwd, git, listing, ref, revision(record.branch));
+  if (refusal !== undefined) throw new Error(refusal);
+  const deleted = await git.run(cwd, ['update-ref', '--no-deref', '-d', ref, expected], { kind: 'mutation', allowFailure: true });
+  if (deleted.exitCode !== 0) {
+    const tip = await git.run(cwd, ['rev-parse', '--verify', '--quiet', ref], { allowFailure: true });
+    // a branch already gone counts as deleted
+    if (tip.exitCode === 0) {
+      if (tip.stdout.toString('utf8').trim() !== expected) return true;
+      throw new Error(deleted.stderr.trim() || `git update-ref exited with ${deleted.exitCode}`);
+    }
+  }
+  await removeBranchConfig(record, git);
+  return false;
+}
+
 export async function removeWorktree(
   record: ChatWorktreeRecord,
   runner: GitRunner,
   registry: WorktreeRegistry,
-  options: { deleteBranch: boolean; force: boolean },
-): Promise<void> {
+  options: RemoveOptions,
+): Promise<RemoveOutcome> {
   const live = registry.get(record.id);
   if (live?.kind !== 'chat' || live.deletedAt !== undefined) throw new Error(`Worktree ${record.id} is not a live chat worktree`);
   const git = gitOf(live, runner);
@@ -522,11 +617,11 @@ export async function removeWorktree(
   await fs.rm(path.dirname(compassIndexPath(live.workingFolder)), { recursive: true, force: true });
   // its own folder repo only: a recursive remove never follows a relocation binding, which no working folder gets
   await fs.rm(getFolderRepoDir(folderIdFor(live.workingFolder)), { recursive: true, force: true });
-  if (options.deleteBranch) {
-    await git.run(live.projectPath, ['branch', '-D', ...git.eoo(), revision(live.branch)], { kind: 'mutation' }).catch((err: unknown) => {
-      throw new Error(`The worktree was removed, but its branch ${live.branch} was not deleted: ${gitMessage(err)}`);
-    });
-  }
+  if (!options.deleteBranch) return {};
+  const kept = await deleteBranchAt(live, git, options.branchSha).catch((err: unknown) => {
+    throw new Error(`The worktree was removed, but its branch ${live.branch} was not deleted: ${gitMessage(err)}`);
+  });
+  return kept ? { branchKept: l('The worktree was deleted, but its branch {0} got new commits after you confirmed, so the branch was kept.', live.branch) } : {};
 }
 
 export type WorktreeFolderState = 'worktree' | 'leftover' | 'unreachable' | 'gone';

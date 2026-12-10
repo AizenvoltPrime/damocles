@@ -693,7 +693,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
       :aria-describedby="undefined"
       :scrim="!popover"
       :style="popover"
-      class="connect-dialog flex outline-none max-w-none flex-col gap-0 overflow-hidden rounded-2xl p-0 @container"
+      class="connect-dialog flex focus-visible:outline-hidden max-w-none flex-col gap-0 overflow-hidden rounded-2xl p-0 @container"
       :class="popover ? 'h-auto w-[min(26rem,calc(100%-1rem))]' : ['max-h-[86vh] w-[min(47rem,calc(100%-2rem))]', view === 'name' ? 'h-auto' : 'h-[min(40rem,86vh)]']"
       @open-auto-focus="onOpenFocus"
       @escape-key-down="onEscape"
@@ -807,7 +807,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                   type="button"
                   data-connect-card
                   data-testid="new-host-card"
-                  class="host-card host-card-new flex min-w-0 items-center gap-3 rounded-xl border border-dashed border-(--d-accent-fill) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:bg-(--d-hover) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                  class="host-card host-card-new flex min-w-0 items-center gap-3 rounded-xl border border-dashed border-(--d-accent-fill) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:bg-(--d-hover) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                   @click="openNameStep({ kind: 'input', input: parsed!.input, destination: newHost.destinationLabel }, newHost.prefillName, newHost.nameCheck.ok ? undefined : newHost.nameCheck)"
                   @keydown="onCardKeydown($event)"
                 >
@@ -862,7 +862,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                       type="button"
                       data-connect-card
                       data-testid="host-card-button"
-                      class="d-press flex min-w-0 flex-1 items-center gap-3 rounded-l-xl px-3 py-2.5 text-left focus-visible:outline-none"
+                      class="d-press flex min-w-0 flex-1 items-center gap-3 rounded-l-xl px-3 py-2.5 text-left focus-visible:outline-hidden"
                       @click="connectSaved(saved)"
                       @keydown="onCardKeydown($event, saved.hostId)"
                     >
@@ -932,7 +932,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                     data-connect-card
                     data-testid="ssh-alias-card"
                     :aria-label="t('remote.connect.aliasCard', { alias })"
-                    class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                    class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                     :style="staggered(shownHosts.length + index)"
                     @click="start({ alias, name: alias }, { name: alias, destination: alias, kind: 'ssh' })"
                     @keydown="onCardKeydown($event)"
@@ -974,7 +974,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                       data-testid="distro-card"
                       :data-distro="card.info.distro"
                       :data-host-id="card.host?.hostId"
-                      class="d-press flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left focus-visible:outline-none"
+                      class="d-press flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left focus-visible:outline-hidden"
                       :class="card.host ? 'rounded-l-xl' : 'rounded-xl'"
                       @click="pickDistro(card)"
                       @keydown="onCardKeydown($event, card.host?.hostId)"
@@ -1076,7 +1076,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                       type="button"
                       data-connect-card
                       data-testid="devcontainer-folder-card"
-                      class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                      class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                       :style="staggered(cardsBefore)"
                       @click="openContainerFlow('devcontainer')"
                       @keydown="onCardKeydown($event)"
@@ -1096,7 +1096,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                       type="button"
                       data-connect-card
                       data-testid="attach-container-card"
-                      class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                      class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                       :style="staggered(cardsBefore + 1)"
                       @click="openContainerFlow('attach')"
                       @keydown="onCardKeydown($event)"
@@ -1125,7 +1125,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                       data-testid="container-card"
                       :data-host-id="saved.hostId"
                       :data-origin="saved.container?.origin"
-                      class="d-press flex min-w-0 flex-1 items-center gap-3 rounded-l-xl px-3 py-2.5 text-left focus-visible:outline-none"
+                      class="d-press flex min-w-0 flex-1 items-center gap-3 rounded-l-xl px-3 py-2.5 text-left focus-visible:outline-hidden"
                       @click="connectSaved(saved)"
                       @keydown="onCardKeydown($event, saved.hostId)"
                     >
@@ -1361,7 +1361,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                   data-connect-card
                   data-testid="container-where-local"
                   :data-view-focus="containerFlow.via === undefined || undefined"
-                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                   :style="staggered(0)"
                   @click="chooseWhere()"
                   @keydown="onCardKeydown($event)"
@@ -1390,7 +1390,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                   data-testid="container-where-host"
                   :data-host-id="saved.hostId"
                   :data-view-focus="containerFlow.via === saved.hostId || undefined"
-                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                   :style="staggered(index + 1)"
                   @click="chooseWhere(saved)"
                   @keydown="onCardKeydown($event)"
@@ -1519,7 +1519,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                   data-connect-card
                   data-testid="running-container"
                   :data-container-id="container.id"
-                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-none"
+                  class="host-card d-press flex min-w-0 items-center gap-3 rounded-xl border border-(--d-border) bg-(--d-panel) px-3 py-2.5 text-left transition-colors hover:border-(--d-border2) hover:bg-(--d-hover) focus-visible:border-(--d-accent-fill) focus-visible:shadow-[0_0_0_3px_var(--d-accent-soft)] focus-visible:outline-hidden"
                   :style="staggered(index)"
                   @click="attachTo(container)"
                   @keydown="onCardKeydown($event)"

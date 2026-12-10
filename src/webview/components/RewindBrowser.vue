@@ -161,7 +161,7 @@ function truncateContent(content: string, maxLength: number = 60): string {
           :aria-activedescendant="selectedPrompt ? `${listId}-${selectedIndex}` : undefined"
           :aria-label="t('rewindBrowser.searchPlaceholder')"
           :placeholder="t('rewindBrowser.searchPlaceholder')"
-          class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) outline-none placeholder:text-(--d-faint)"
+          class="min-w-0 flex-1 border-0 bg-transparent text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
           data-testid="rewind-search"
           @keydown="onSearchKeydown"
         >

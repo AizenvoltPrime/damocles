@@ -12,6 +12,7 @@ const arrangement = (visible: { editor: boolean; terminal: boolean }, sidebarWid
   sidebarWidth,
   sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'],
   sections: { projects: { collapsed: false, size: 180 }, chats: { collapsed: false }, files: { collapsed: true, size: 200 }, scm: { collapsed: true, size: 200 }, graph: { collapsed: true, size: 200 }, repos: { collapsed: true, size: 200 }, search: { collapsed: true, size: 200 } },
+  dock: { order: ['files', 'scm', 'graph', 'repos', 'search', 'ports'], open: 'files', folded: true, splits: [], hidden: [], height: 200 },
 });
 const EDITOR_SHOWN = arrangement({ editor: true, terminal: false });
 const EDITOR_HIDDEN = arrangement({ editor: false, terminal: false });
@@ -77,10 +78,10 @@ describe("the sheet's wallpaper crop", () => {
 
   it("centres the cell on the first avatar, and keeps it inside the sidebar's region", () => {
     const window = (cell: { width: number; height: number }, sidebarWidth = 280) => wallpaperCrop(wallpaper(), arrangement({ editor: true, terminal: false }, sidebarWidth), cell, SIDEBAR_AVATAR_PX).window;
-    // the avatar's centre: 25 px in, 89 px down
-    expect(window({ width: 30, height: 30 })).toEqual({ left: '-10px', top: '-74px', width: '1280px', height: '800px' });
-    // a cell wider and taller than the room around the avatar stops at the region's left and top edges
-    expect(window(CELL)).toMatchObject({ left: '0px', top: '-40px' });
+    // the avatar's centre: 24 px in, 102 px down
+    expect(window({ width: 30, height: 30 })).toEqual({ left: '-9px', top: '-87px', width: '1280px', height: '800px' });
+    // a cell wider than the room around the avatar stops at the region's left edge
+    expect(window(CELL)).toMatchObject({ left: '0px', top: '-48px' });
     // and at its right edge in a sidebar narrower than the avatar's row
     expect(window({ width: 20, height: 20 }, 30)).toMatchObject({ left: '-10px' });
   });
@@ -88,7 +89,7 @@ describe("the sheet's wallpaper crop", () => {
   it("scales the title bar and the avatar's place by the theme's density", () => {
     const crop = wallpaperCrop(wallpaper(), EDITOR_SHOWN, { width: 30, height: 30 }, SIDEBAR_AVATAR_PX * 2);
     expect(crop.region).toEqual({ left: '0px', top: '80px', width: '280px', height: '720px' });
-    // 28 + 22 px in; 80 + 30 + 38 px down
-    expect(crop.window).toMatchObject({ left: '-35px', top: '-133px' });
+    // 20 + 28 px in; 80 + 124 px down
+    expect(crop.window).toMatchObject({ left: '-33px', top: '-189px' });
   });
 });

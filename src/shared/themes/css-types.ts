@@ -5,7 +5,7 @@ import type { CssRegion } from './schema';
 export const CSS_DROP_REASONS = [
   'regionTooLarge', 'totalTooLarge', 'tooManyRules', 'selectorTooLong', 'nestedRule', 'parseError',
   'atRule', 'mediaFeature', 'selector', 'pseudoElement',
-  'property', 'valueOutOfRange', 'function', 'url', 'colorAlpha', 'fontFamily',
+  'property', 'valueOutOfRange', 'function', 'url', 'colorAlpha', 'fontFamily', 'hidesFocus',
 ] as const;
 export type CssDropReason = (typeof CSS_DROP_REASONS)[number];
 
@@ -15,7 +15,7 @@ export const CSS_TOTAL_LIMIT_BYTES: number = 64 * 1024;
 export const CSS_MAX_RULES = 400;
 export const CSS_MAX_SELECTOR_CHARS = 512;
 export const CSS_MAX_DATA_URL_CHARS: number = 16 * 1024;
-// The least opacity a text color may have unless it is a token.
+// The least opacity a text color may have unless it is a token, and that a focus indicator's color needs to count as shown.
 export const CSS_MIN_TEXT_ALPHA = 0.4;
 
 export interface CssDroppedPart {
@@ -48,6 +48,7 @@ export function cssDropReasonArgs(reason: CssDropReason, locale: string): CssDro
     case 'url':
       return { named: { limit: number(CSS_MAX_DATA_URL_CHARS / 1024) } };
     case 'colorAlpha':
+    case 'hidesFocus':
       return { named: { percent: new Intl.NumberFormat(locale, { style: 'percent' }).format(CSS_MIN_TEXT_ALPHA) } };
     default:
       return { named: {} };

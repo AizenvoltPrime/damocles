@@ -296,7 +296,9 @@ describe('the Graph\'s requests', () => {
     expect(parseScmHistory({ repoId: 'repo-1', refs: 'all', cursor })).toEqual({ repoId: 'repo-1', refs: 'all', cursor });
     const fifty = Array.from({ length: 50 }, (_, i) => `refs/heads/b${i}`);
     expect(parseScmHistory({ repoId: 'repo-1', refs: fifty })).toBeDefined();
-    for (const refs of [[], [...fifty, 'refs/heads/b50'], ['main'], ['HEAD'], ['refs/heads/a', 'refs/heads/a'], ['refs/stash'], 'some', ['refs/heads/-x/..'], [1]]) {
+    // a structured clone keeps an array's holes
+    const holed = Object.assign(new Array<unknown>(2), ['refs/heads/a']);
+    for (const refs of [[], [...fifty, 'refs/heads/b50'], ['main'], ['HEAD'], ['refs/heads/a', 'refs/heads/a'], ['refs/stash'], 'some', ['refs/heads/-x/..'], [1], holed]) {
       expect(parseScmHistory({ repoId: 'repo-1', refs }), JSON.stringify(refs)).toBeUndefined();
     }
     expect(parseScmHistory({ repoId: 'repo-1', refs: 'auto', extra: 1 })).toBeUndefined();

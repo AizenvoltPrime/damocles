@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { TerminalAttachmentInput } from '../../../../shared/types/terminal-attachment';
 import { formatIdeContextBlock } from '../../../../shared/ide-context';
-import { formatTerminalAttachmentBlock } from '../../../terminal-attachment';
+import type { CiAttachmentInput } from '../../../../shared/types/chat-attachment';
+import { formatAttachmentBlock, formatTerminalAttachmentBlock } from '../../../terminal-attachment';
+import { TerminalAttachmentManager } from '../../../chat-panel/terminal-attachment-manager';
 import { reconstructMessages } from '../history-loader';
 import { extractFirstUserMessage, newestUniquePrompts } from '../metadata';
 import { extractTerminalAttachmentCounts } from '../terminal-attachments';
@@ -32,6 +34,21 @@ describe('terminal attachments in history', () => {
     expect(message.terminalAttachments).toEqual([
       { id: 'u1:0', kind: 'terminal', source: 'command', commandLine: 'npm test', exitCode: 1, terminalTitle: 'pwsh', lineCount: 1, omittedLines: 0, preview: 'FAIL a.test.ts' },
     ]);
+  });
+
+  it('reloads a CI chip as it was sent, from the block the composer formatted, by the sidecar\'s count', () => {
+    const ci: CiAttachmentInput = { kind: 'ci', provider: 'gitlab', serverName: 'gitlab.com', pipelineNumber: 4312, job: 'unit', state: 'failed', ref: 'main', url: 'https://gitlab.com/g/p/-/jobs/9', text: 'npm test\nFAIL a.test.ts', omittedLines: 1200, omittedAtLeast: true };
+    const composer = new TerminalAttachmentManager(() => {});
+    composer.add(ci);
+    composer.add(output);
+    const [pending] = composer.displayInfo();
+    const sent = composer.take(composer.displayInfo().map((info) => info.id));
+    const stored = `${sent.map(({ attachment }) => formatAttachmentBlock(attachment as Parameters<typeof formatAttachmentBlock>[0])).join('\n')}\nwhy did it fail?`;
+    const message = replayedUser([user('u1', stored), sidecar('u1', 2)]);
+    expect(message.content).toBe('why did it fail?');
+    expect(message.terminalAttachments).toEqual([{ ...pending, id: 'u1:0' }, expect.objectContaining({ id: 'u1:1', kind: 'terminal' })]);
+    // with a count of one, the CI block alone is a chip and the terminal block stays text
+    expect(replayedUser([user('u1', stored), sidecar('u1', 1)]).terminalAttachments).toEqual([{ ...pending, id: 'u1:0' }]);
   });
 
   it('keeps typed text that imitates the wrapper as text, with no chip, when no sidecar names the entry', () => {

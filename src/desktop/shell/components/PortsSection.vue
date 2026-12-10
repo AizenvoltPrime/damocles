@@ -5,7 +5,7 @@ import { ArrowLeftRight, Check, Ellipsis, ExternalLink, Globe, Plus, X } from 'l
 import { Button } from '@/components/ui/button';
 import type { DamoclesShellApi } from '../../preload/shell-channels';
 import type { OnDetect, PortRow, PortsView } from '../../preload/ports-channels';
-import SidebarSection from './SidebarSection.vue';
+import ToolPane from './ToolPane.vue';
 import { TOOLBAR_BUTTON } from './sidebar-section';
 import PortDot from './PortDot.vue';
 import { menuChoice, portActions, portDotShape, portMenu, primaryAction, remoteText, type PortAction } from './ports-section';
@@ -17,13 +17,15 @@ const props = defineProps<{
   hostName: string;
   collapsed: boolean;
 }>();
-const emit = defineEmits<{ toggle: [] }>();
+// offered: main forwards ports for this host (a read that answers null hides the tool)
+const emit = defineEmits<{ offered: [offered: boolean] }>();
 const { t } = useI18n();
 
-const section = ref<InstanceType<typeof SidebarSection> | null>(null);
+const section = ref<InstanceType<typeof ToolPane> | null>(null);
 // undefined while loading; null when main forwards no ports for this host
 const view = ref<PortsView | null | undefined>(undefined);
 const rows = computed(() => view.value?.rows ?? []);
+watch(() => view.value !== null, (offered) => emit('offered', offered), { immediate: true });
 const connected = computed(() => view.value?.connected === true);
 // The inline line under the rows: only the latest failed action shows, and any later action clears it.
 const failure = ref<string | undefined>();
@@ -231,15 +233,13 @@ const ROW_BUTTON = 'd-press size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-b
 </script>
 
 <template>
-  <SidebarSection
+  <ToolPane
     v-if="view !== null"
     ref="section"
-    section="ports"
+    tool="ports"
     data-testid="ports-section"
-    class="border-t border-(--d-border)"
-    :count="view ? rows.length : undefined"
+    :count="view ? { value: rows.length, label: t('dock.count.ports', rows.length) } : undefined"
     :collapsed="collapsed"
-    @toggle="emit('toggle')"
   >
     <template #actions>
       <Button
@@ -261,7 +261,7 @@ const ROW_BUTTON = 'd-press size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-b
       v-if="view"
       data-testid="ports-body"
       :data-away="!connected || undefined"
-      class="d-dim-transition max-h-40 min-h-0 overflow-y-auto px-1.5 pb-1.5"
+      class="d-dim-transition min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5"
       :class="{ 'opacity-(--d-opacity-disabled)': !connected }"
     >
       <!-- The host forwards only ports seen in terminal output after too many automatic forwards; Undo returns it. -->
@@ -341,7 +341,7 @@ const ROW_BUTTON = 'd-press size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-b
             :data-copied="copiedKey === row.key || undefined"
             :tabindex="index === activeIndex ? 0 : -1"
             :title="rowTitle(row)"
-            class="group/port relative flex h-8 shrink-0 items-center gap-2 rounded-lg pr-1 pl-2 outline-none focus-within:bg-(--d-hover) hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset data-copied:bg-(--d-hover) data-menu-open:bg-(--d-hover)"
+            class="group/port relative flex h-8 shrink-0 items-center gap-2 rounded-lg pr-1 pl-2 focus-visible:outline-hidden focus-within:bg-(--d-hover) hover:bg-(--d-hover) focus-visible:ring-1 focus-visible:ring-(--d-accent-fill) focus-visible:ring-inset data-copied:bg-(--d-hover) data-menu-open:bg-(--d-hover)"
             :class="arrived.has(row.key) ? 'd-row-arrive' : ''"
             @animationend.self="settled(row.key)"
             @focusin="active = index"
@@ -520,5 +520,5 @@ const ROW_BUTTON = 'd-press size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-b
         {{ announcement }}
       </p>
     </div>
-  </SidebarSection>
+  </ToolPane>
 </template>

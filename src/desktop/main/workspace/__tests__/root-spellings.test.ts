@@ -79,6 +79,23 @@ describe('RootSpellings', () => {
     expect(spellings.contains(LOCAL, [wsl], '\\\\wsl$\\Ubuntu\\home\\me')).toBe(true);
   });
 
+  it('names the root\'s own folder in any spelling, never a folder below it, and only by its open path on a remote authority', async () => {
+    const short = root('C:\\Users\\ASTEFA~1\\Temp\\alpha');
+    const long = 'C:\\Users\\astefanopoulos\\Temp\\alpha';
+    const { spellings, asked } = spellingsOver(new Map([[short.fsPath, long]]));
+    await spellings.retain([short]);
+    for (const named of [long, `${long}\\`, 'c:\\users\\ASTEFANOPOULOS\\temp\\alpha', short.fsPath]) {
+      expect(spellings.names(LOCAL, short, named), named).toBe(true);
+    }
+    for (const other of [`${long}\\src`, `${long}\\src\\..`, `${long}\\.`, 'C:\\Users\\astefanopoulos\\Temp', 'Temp\\alpha']) {
+      expect(spellings.names(LOCAL, short, other), other).toBe(false);
+    }
+    const host = { authority: 'ssh+h1', os: 'win32' } as const;
+    expect(spellings.names(host, short, long)).toBe(false);
+    expect(spellings.names(host, short, short.fsPath)).toBe(true);
+    expect(asked).toEqual([short.fsPath]);
+  });
+
   it('drops the spellings of a root that left, takes each realpath once, and retries one that failed at most every RETRY_AFTER_MS', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const other = root('Y:\\other');

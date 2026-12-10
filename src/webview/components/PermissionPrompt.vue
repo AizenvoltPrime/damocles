@@ -603,7 +603,7 @@ watch(() => props.toolUseId, resetState);
               v-for="option in options"
               :key="option.value"
               :value="option.value"
-              class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors outline-none data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text) data-[state=checked]:bg-(--d-accent-soft) data-[state=checked]:text-(--d-accent-text) group-hover/list:data-[state=checked]:not-data-highlighted:bg-transparent group-hover/list:data-[state=checked]:not-data-highlighted:text-(--d-text)"
+              class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors focus-visible:outline-hidden data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text) data-[state=checked]:bg-(--d-accent-soft) data-[state=checked]:text-(--d-accent-text) group-hover/list:data-[state=checked]:not-data-highlighted:bg-transparent group-hover/list:data-[state=checked]:not-data-highlighted:text-(--d-text)"
               :aria-keyshortcuts="option.shortcuts"
               :data-testid="`permission-option-${option.value}`"
               @select="handleSelect(option.value)"
@@ -632,7 +632,7 @@ watch(() => props.toolUseId, resetState);
           <input
             v-model="customMessage"
             type="text"
-            class="min-w-0 flex-1 border-0 bg-transparent text-12.5 text-(--d-text) outline-none placeholder:text-(--d-faint)"
+            class="min-w-0 flex-1 border-0 bg-transparent text-12.5 text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
             :placeholder="t('prompts.permission.feedbackPlaceholder')"
             :maxlength="MAX_PROMPT_ANSWER_CHARS"
             data-testid="permission-feedback"

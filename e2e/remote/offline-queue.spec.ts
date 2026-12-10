@@ -11,36 +11,14 @@ import { daemonPids, shutdownHostDaemon } from './support/daemon-teardown';
 import { expect, test } from './support/flaky';
 import { addHost, openRemoteFolder, remoteEnv, remoteHosts, remoteProjectKey, SSH_TAG } from './support/remote';
 import { chatShowing } from './support/remote-runs';
-import { TARGET_HOME, TARGET_USER, type SshdFixture } from './support/sshd';
+import { TARGET_HOME } from './support/sshd';
 import { namedConversation, newRemoteChat, startTargetStub } from './support/target-agent';
+import { hideSidebar } from './support/banners';
+import { targetRegistry, targetRepo, type TargetWorktreeRecord } from './support/worktree-target';
 
 const APP = '/srv/app';
 const REPO = `${TARGET_HOME}/acme`;
 
-interface WorktreeRecord {
-  readonly id: string;
-  readonly kind: 'chat' | 'adopted';
-  readonly projectPath?: string;
-  readonly workingFolder: string;
-  readonly deletedAt?: number;
-}
-
-/** A git repository at `folder` on the target, with one commit, so its chats can opt into a worktree. */
-async function targetRepo(fixture: Pick<SshdFixture, 'sh'>, folder: string): Promise<void> {
-  await fixture.sh([
-    "git config --global user.name 'E2E Dev'",
-    'git config --global user.email dev@prod-1.invalid',
-    `git init -q -b main '${folder}'`,
-    `cd '${folder}'`,
-    'mkdir src && echo one > src/a.txt && git add -A && git commit -q -m init',
-  ].join(' && '), TARGET_USER);
-}
-
-/** The target's worktree registry records (core's registry.json). */
-async function targetRegistry(fixture: Pick<SshdFixture, 'sh'>): Promise<WorktreeRecord[]> {
-  const text = await fixture.sh(`f=${TARGET_HOME}/.damocles/worktrees/registry.json; [ -f "$f" ] && cat "$f" || true`, TARGET_USER);
-  return text.trim() === '' ? [] : (JSON.parse(text) as { records?: WorktreeRecord[] }).records ?? [];
-}
 const QUEUED = 'Queued · sends when prod-1 reconnects';
 const NOT_SENT = 'Not sent: this chat moved to another conversation';
 // a conversation id no chat shows: what a page names after its chat moved on elsewhere
@@ -81,6 +59,7 @@ test('messages typed while the host is away queue as chips, Cancel removes one, 
     const { app } = await launch({ env: remoteEnv(ssh, mirror) });
     const { hostId, tab } = await chatWithOneTurn(app, stub);
 
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     for (const text of ['Queued one', 'Queued two', 'Queued three']) await sendPrompt(tab, text);
@@ -121,6 +100,7 @@ test('messages a new chat held while the host was away send to it in order after
     // what it holds names the new chat's session, which ends with the daemon
     const typedIn = await namedConversation(tab);
 
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     for (const text of ['New chat one', 'New chat two']) await sendPrompt(tab, text);
@@ -159,7 +139,7 @@ test('a message a new chat in a worktree held while the host was away sends to i
     await sendPrompt(optedIn, 'Make the worktree');
     await expect(optedIn.getByText('Echo: Make the worktree', { exact: true })).toBeVisible({ timeout: 60_000 });
     await awaitTurnEnd(optedIn);
-    let worktree: WorktreeRecord | undefined;
+    let worktree: TargetWorktreeRecord | undefined;
     await expect.poll(async () => (worktree = (await targetRegistry(target.fixture)).find((record) => record.kind === 'chat' && record.projectPath === REPO && record.deletedAt === undefined)), { timeout: 30_000 }).toBeDefined();
     const known = [await activeChat(app), ...app.windows()];
     await (await shellPage(app)).evaluate((request) => window.damoclesShell!.newChatInWorktree(request), { projectKey: key, worktreeId: worktree!.id });
@@ -168,6 +148,7 @@ test('a message a new chat in a worktree held while the host was away sends to i
     // what it holds names the new chat's session, which ends with the daemon
     const typedIn = await namedConversation(tab);
 
+    await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     await sendPrompt(tab, 'Refactor the auth module');
@@ -202,6 +183,7 @@ test('a queued message whose chat moved to another conversation shows the not-se
     const env = { env: remoteEnv(ssh, mirror) };
     const first = await launch(env);
     const { tab } = await chatWithOneTurn(first.app, stub);
+    await hideSidebar(first.app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
     await sendPrompt(tab, 'Meant for the old conversation');

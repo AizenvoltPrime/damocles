@@ -124,7 +124,7 @@ function browse(): void {
           :aria-checked="index === selected"
           :tabindex="index === selected ? 0 : -1"
           :title="file.relativePath"
-          class="d-arrive flex items-center gap-2.5 rounded-11 border border-(--d-border) bg-(--d-card) px-3 py-2.5 transition-colors outline-none hover:border-(--d-accent-fill) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+          class="d-arrive flex items-center gap-2.5 rounded-11 border border-(--d-border) bg-(--d-card) px-3 py-2.5 transition-colors hover:border-(--d-accent-fill) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
           :style="{ animationDelay: `${index * 30}ms` }"
           data-testid="bind-plan-file"
           @click="selected = index"

@@ -8,7 +8,7 @@ import type { ChatWorktreeRecord } from '../../../core/worktrees/registry';
 import { DEFAULT_BRANCH_PREFIX } from '../../../core/worktrees/slug';
 import { rootKey } from '../../preload/folder-root';
 import type { HostWorktreeUi } from '../core-services/host-services';
-import type { ChatsContinueWorktree, ChatsWorktreeOptions, WorktreeFinishAction, WorktreeFinishState } from '../../preload/shell-channels';
+import type { ChatsContinueWorktree, ChatsWorktreeOptions, WorktreeFinishAction, WorktreeFinishState, WorktreeMerged } from '../../preload/shell-channels';
 import type { AskMessage } from '../message-dialog';
 import type { TerminalTaskRequest } from '../terminal/terminal-service';
 import { EngineStoppedError, type FinishHold, type WorktreeEngine } from './engine';
@@ -18,6 +18,8 @@ import type { WorktreeRoots } from './roots';
 import { setupArgs, type SetupShell } from './setup-terminal';
 import type { AskWorktreeDialog, WorktreeDialogOf } from './worktree-dialogs';
 import { boundWorktreeDialog } from '../overlay';
+import { MAX_WORKTREE_DIALOG_CHATS } from '../../preload/overlay-channels';
+import { keptChatsMessage } from '../chat-delete';
 import { visibleLines, visibleText } from '../../../shared/visible-text';
 import type { LocalizedText } from '../../../shared/localized-text';
 
@@ -26,6 +28,25 @@ export interface WorktreeChatUse {
   readonly panelId: string;
   // running, waiting on the user, or with subagents or a team working; browser pages never count (D33)
   readonly busy: boolean;
+}
+
+// A chat the Chats list groups under a worktree, loaded or not.
+export interface WorktreeChat {
+  readonly id: string;
+  // '' is untitled
+  readonly title: string;
+  // running or waiting on the user, as its row shows it
+  readonly busy: boolean;
+}
+
+// What a confirmed Delete removes besides the worktree; a Retry carries it.
+export interface DeleteChoice {
+  readonly deleteBranch: boolean;
+  // the branch tip the confirmation showed, which the branch is deleted only at; absent from a core without 'worktrees.merged'
+  readonly branchSha?: string;
+  // the chats the confirmation listed, deleted once the worktree is removed; empty: they stay as read-only history
+  readonly chats: readonly WorktreeChat[];
+  readonly deleteArtifacts: boolean;
 }
 
 export interface WorktreeControllerDeps {
@@ -78,9 +99,6 @@ export interface WorktreeControllerDeps {
   readonly showTask: (key: string) => boolean;
   // the terminal tab running the task named key, if any, is killed and closed
   readonly stopTask: (key: string) => void;
-  // the root of the repository source control opened for the project folder, its own or a parent (D9), once source control
-  // finished discovering the project's repositories; undefined: none
-  readonly projectRepositoryWhenReady: (projectPath: string) => Promise<string | undefined>;
   // the project's chats by the worktree their latest worktree entry names, loaded or listed
   readonly worktreeChats: (projectPath: string) => Promise<ReadonlyMap<string, { readonly count: number; readonly lastActivity: number }>>;
   // the merge editor for the conflicted files of the repository holding folder (slice 12)
@@ -95,6 +113,13 @@ export interface WorktreeControllerDeps {
   readonly changed: () => void;
   // Reveal in File Explorer
   readonly reveal: (absolutePath: string) => Promise<void>;
+  // the chats the Chats list groups under the worktree, in its order, and how many artifacts they have
+  readonly chatsOf: (worktreeId: string) => Promise<{ readonly chats: readonly WorktreeChat[]; readonly artifactCount: number }>;
+  // deletes each chat as Delete Chat does, after its worktree is removed; tells the user which it could not delete
+  readonly deleteChats: (chats: readonly WorktreeChat[], deleteArtifacts: boolean) => Promise<void>;
+  // how the worktree's branch landed in its project folder's branch while its tip is branchSha (merged-state.ts); undefined: not
+  // merged, not known, or known only for another tip
+  readonly merged: (worktreeId: string, branchSha: string) => WorktreeMerged | undefined;
 }
 
 type Told = 'done' | 'cancelled' | 'refused';
@@ -129,7 +154,8 @@ export class WorktreeController {
   /** The New menu's worktree options (D30, D63) for an open project. */
   async options(project: { readonly fsPath: string; readonly name: string }): Promise<ChatsWorktreeOptions> {
     if (!this.deps.isTrusted(project.fsPath)) return { available: false, reason: 'untrusted' };
-    if (!this.deps.gitFound || (await this.deps.projectRepositoryWhenReady(project.fsPath)) === undefined) return { available: false, reason: 'notGit' };
+    if (!this.deps.gitFound) return { available: false, reason: 'notGit' };
+    // core answers only for the repository source control opened, so a parent waits on D9's answer
     const options = await this.deps.engine.options(project.fsPath);
     if (!options.available) return options;
     const prefix = this.deps.branchPrefix();
@@ -179,9 +205,11 @@ export class WorktreeController {
     return message === undefined ? null : { message };
   }
 
-  /** A finish action from a command, the Files chip or a chat row; it tells the user every outcome itself. */
-  /** retried: a Delete's Retry, which finishes the remove the user confirmed, branch choice included. */
-  async finish(worktreeId: string, action: WorktreeFinishAction, retried?: { readonly deleteBranch: boolean }): Promise<void> {
+  /**
+   * A finish action from a command, the Files chip or a chat row; it tells the user every outcome itself. retried: a Delete's
+   * Retry, which finishes the remove the user confirmed, branch and chats choices included.
+   */
+  async finish(worktreeId: string, action: WorktreeFinishAction, retried?: DeleteChoice): Promise<void> {
     const t = this.deps.t;
     const record = this.liveChat(worktreeId);
     if (!record) {
@@ -211,7 +239,7 @@ export class WorktreeController {
     }
   }
 
-  private async runFinish(record: ChatWorktreeRecord, action: WorktreeFinishAction, retried?: { readonly deleteBranch: boolean }): Promise<void> {
+  private async runFinish(record: ChatWorktreeRecord, action: WorktreeFinishAction, retried?: DeleteChoice): Promise<void> {
     if (!this.requireGit()) return;
     try {
       switch (action) {
@@ -266,13 +294,23 @@ export class WorktreeController {
       await this.deps.askDialog({ dialog: 'refusal', action: 'apply', files: outcome.files });
       return 'refused';
     }
-    this.deps.showProjectFolder(this.projectKeyOf(record));
     if (outcome.kind === 'conflicts') {
+      this.deps.showProjectFolder(this.projectKeyOf(record));
       await this.applyConflicts(record, outcome.files);
       return 'done';
     }
-    void this.deps.notify.info(outcome.files.length === 1 ? t('Applied 1 file to the project folder.') : t('Applied {0} files to the project folder.', outcome.files.length));
+    this.offerProjectFolder(record, outcome.files.length === 1 ? t('Applied 1 file to the project folder.') : t('Applied {0} files to the project folder.', outcome.files.length));
     return 'done';
+  }
+
+  // D31: a clean Merge or Apply keeps the shown folder; the project folder shows only on the notice's action, answered after the action ends.
+  private offerProjectFolder(record: ChatWorktreeRecord, message: string): void {
+    const show = this.deps.t('Show project folder');
+    void this.deps.notify.info(message, show)
+      .then((picked) => {
+        if (picked === show) this.deps.showProjectFolder(this.projectKeyOf(record));
+      })
+      .catch((err: unknown) => this.deps.log(`[worktrees] showing the project folder of ${record.projectPath} failed: ${errorText(err)}`));
   }
 
   // D33: an Apply that left files in conflict opens them in the merge editor.
@@ -317,8 +355,7 @@ export class WorktreeController {
     }
     switch (outcome.kind) {
       case 'ok':
-        this.deps.showProjectFolder(this.projectKeyOf(record));
-        void this.deps.notify.info(t('Merged {0} into {1}.', visibleText(record.branch), visibleText(target)));
+        this.offerProjectFolder(record, t('Merged {0} into {1}.', visibleText(record.branch), visibleText(target)));
         return;
       case 'needsMessage':
         void this.deps.notify.warn(t('The worktree changed while Damocles was asking, so nothing was merged. Try again.'));
@@ -330,6 +367,7 @@ export class WorktreeController {
         void this.deps.notify.warn(t('{0} was rewritten after this worktree started', visibleText(outcome.branch)));
         return;
       case 'conflicts':
+        // the conflicted files are only in the project folder
         this.deps.showProjectFolder(this.projectKeyOf(record));
         void this.deps.notify.warn(t('There are merge conflicts. Please resolve them before committing your changes.'));
         await this.deps.openConflicts(record.projectPath, outcome.files);
@@ -413,9 +451,10 @@ export class WorktreeController {
   /**
    * D33 Delete on a chat worktree: refused while a chat using it works or another process holds one of its chats; the
    * confirmation names what would be lost; then rule 14: close first, remove second. A failure keeps the worktree
-   * registered, names the path, and offers Retry.
+   * registered, names the path, and offers Retry. The chats the user chose to delete go only once the worktree is removed,
+   * and only a confirmed Delete deletes chats.
    */
-  async deleteChatWorktree(record: ChatWorktreeRecord, retried?: { readonly deleteBranch: boolean }): Promise<void> {
+  async deleteChatWorktree(record: ChatWorktreeRecord, retried?: DeleteChoice): Promise<void> {
     const t = this.deps.t;
     const sessions = await this.deps.sessionsUsing(record.id);
     if ((await Promise.all(sessions.map((sessionId) => this.deps.leasedElsewhere(sessionId)))).some(Boolean)) {
@@ -431,8 +470,9 @@ export class WorktreeController {
       void this.deps.notify.warn(t('The repository {0} of this worktree is not available, so the worktree was not deleted. Reconnect its drive or locate the project first.', visibleText(record.repositoryRoot)));
       return;
     }
+    const keepChats: DeleteChoice = { deleteBranch: false, chats: [], deleteArtifacts: false };
     if (state === 'gone' || (state === 'leftover' && retried)) {
-      await this.closeAndRemove(record, retried?.deleteBranch ?? false, false);
+      await this.removeThenDeleteChats(record, retried ?? keepChats, false);
       return;
     }
     if (state === 'leftover') {
@@ -443,30 +483,65 @@ export class WorktreeController {
         actions: [t('Delete worktree')],
         cancelLabel: t('Cancel'),
       });
-      if (choice === 0) await this.closeAndRemove(record, false, false);
+      if (choice === 0) await this.closeAndRemove(record, keepChats, false);
       return;
     }
-    const { uncommitted, unmerged, contained, submodules } = await this.deps.engine.deleteFacts(record.id);
+    const [{ uncommitted, unmerged, contained, submodules, branchSha }, { chats, artifactCount }] = await Promise.all([this.deps.engine.deleteFacts(record.id), this.chatsOf(record)]);
+    // a squash, rebase or server-side merge leaves the branch's own commits out of the target, though their changes landed;
+    // a merged state read at another tip would hide a commit made after the merge
+    const merged = branchSha !== undefined ? this.deps.merged(record.id, branchSha) : undefined;
     const answer = await this.deps.askDialog({
       dialog: 'delete',
       path: record.worktreeRoot,
       branch: record.branch,
       uncommitted,
       submoduleChanges: submodules.changed.map((path) => ({ path, letter: 'S' as const })),
-      unmergedCommits: unmerged,
-      deleteBranchDefault: unmerged.length === 0 && contained,
+      unmergedCommits: merged ? [] : unmerged,
+      ...(merged ? { merged } : {}),
+      deleteBranchDefault: merged !== undefined || (unmerged.length === 0 && contained),
       deleteBranchLocked: false,
+      chats: chats.slice(0, MAX_WORKTREE_DIALOG_CHATS).map((chat) => chat.title),
+      moreChats: Math.max(0, chats.length - MAX_WORKTREE_DIALOG_CHATS),
+      artifactCount,
+      busy: chats.some((chat) => chat.busy),
     });
     if (answer.choice !== 'delete') return;
+    const branch = { deleteBranch: answer.deleteBranch, ...(branchSha !== undefined ? { branchSha } : {}) };
+    const choice: DeleteChoice = answer.deleteChats ? { ...branch, chats, deleteArtifacts: answer.deleteArtifacts } : { ...keepChats, ...branch };
     // --force only for what the user was shown: work that appears after the question makes git refuse, which keeps it
-    await this.closeAndRemove(record, answer.deleteBranch, uncommitted.length > 0 || submodules.initialized);
+    await this.removeThenDeleteChats(record, choice, uncommitted.length > 0 || submodules.initialized);
   }
 
-  private async closeAndRemove(record: ChatWorktreeRecord, deleteBranch: boolean, force: boolean): Promise<void> {
+  // The chats the confirmation lists; one that cannot be listed leaves the choice out, so Delete keeps every chat.
+  private async chatsOf(record: ChatWorktreeRecord): Promise<{ readonly chats: readonly WorktreeChat[]; readonly artifactCount: number }> {
+    try {
+      return await this.deps.chatsOf(record.id);
+    } catch (err) {
+      this.deps.log(`[worktrees] listing the chats of ${record.worktreeRoot} for its Delete failed: ${errorText(err)}`);
+      return { chats: [], artifactCount: 0 };
+    }
+  }
+
+  private async removeThenDeleteChats(record: ChatWorktreeRecord, choice: DeleteChoice, force: boolean): Promise<void> {
+    const removed = await this.closeAndRemove(record, choice, force);
+    if (!removed || choice.chats.length === 0) return;
+    try {
+      await this.deps.deleteChats(choice.chats, choice.deleteArtifacts);
+    } catch (err) {
+      // the worktree is gone; only the chats' delete did not finish
+      this.deps.log(`[worktrees] deleting the chats of ${record.worktreeRoot} failed: ${errorText(err)}`);
+      void this.deps.notify.error(keptChatsMessage(this.deps.t, choice.chats));
+    }
+  }
+
+  // true once the worktree is removed: core marked its record deleted, whatever failed after that
+  private async closeAndRemove(record: ChatWorktreeRecord, choice: DeleteChoice, force: boolean): Promise<boolean> {
+    const { deleteBranch, branchSha } = choice;
     const t = this.deps.t;
     let removed = false;
     let closed: CloseOutcome | undefined;
     let failed: string | undefined;
+    let branchKept: LocalizedText | undefined;
     let held: FinishHold | undefined;
     let closing: { dispose(): void } | undefined;
     try {
@@ -479,7 +554,7 @@ export class WorktreeController {
       closed = await this.deps.closeWorktree(record.id, this.rootKeyOf(record), stop);
       if (closed === 'closed') {
         try {
-          await held!.removeWorktree({ deleteBranch, force });
+          branchKept = (await held!.removeWorktree({ deleteBranch, force, ...(branchSha !== undefined ? { branchSha } : {}) }))?.branchKept;
           removed = true;
         } catch (err) {
           // core published the registry's change before its answer (the ordering rule)
@@ -497,28 +572,15 @@ export class WorktreeController {
       await released;
     }
     if (closed === 'edited') void this.deps.notify.warn(t('A file of the worktree was edited while Damocles was deleting it, so the worktree was not deleted. Try again.'));
+    if (branchKept !== undefined) void this.deps.notify.warn(visibleLines(this.deps.render(branchKept)));
     if (failed !== undefined) {
       const retry = t('Retry');
       void this.deps.notify.error(failed, ...(removed ? [] : [retry]))
-        .then((choice) => (choice === retry ? this.finish(record.id, 'delete', { deleteBranch }) : undefined))
+        .then((picked) => (picked === retry ? this.finish(record.id, 'delete', choice) : undefined))
         .catch((retryErr: unknown) => this.deps.log(`[worktrees] retrying the delete of ${record.worktreeRoot} failed: ${errorText(retryErr)}`));
     }
     if (removed) this.deps.showProjectFolder(this.projectKeyOf(record));
-  }
-
-  /** A chat was deleted: when it was the last chat using its live worktree, offer to delete the worktree too (D33). */
-  async afterChatDeleted(worktreeId: string): Promise<void> {
-    const record = this.liveChat(worktreeId);
-    if (!record || (await this.deps.sessionsUsing(worktreeId)).length > 0 || this.deps.chatsUsing(worktreeId).length > 0) return;
-    const t = this.deps.t;
-    const choice = await this.deps.ask({
-      severity: 'warning',
-      message: t('No chat uses the worktree "{0}" now. Delete it too?', visibleText(record.worktreeRoot)),
-      detail: t('The branch {0} stays unless you choose to delete it.', visibleText(record.branch)),
-      actions: [t('Delete worktree')],
-      cancelLabel: t('Keep worktree'),
-    });
-    if (choice === 0) await this.finish(worktreeId, 'delete');
+    return removed;
   }
 
   /**

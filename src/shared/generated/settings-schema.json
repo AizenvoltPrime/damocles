@@ -1886,7 +1886,7 @@
       "damocles.desktop.sidebar.alwaysShowHeaderActions": {
         "type": "boolean",
         "default": false,
-        "description": "Controls the visibility of sidebar section actions. Section actions may either be always visible, or only visible when that section is focused or hovered over."
+        "description": "Controls the visibility of tool actions. A tool's actions may either be always visible, or only visible when its pane is focused or hovered over."
       },
       "damocles.desktop.projects.view": {
         "type": "string",
@@ -1896,10 +1896,46 @@
         ],
         "enumDescriptions": [
           "Local and remote projects in one list.",
-          "One collapsible group per host, This computer for local projects."
+          "One foldable group per host, This computer for local projects."
         ],
-        "default": "flat",
-        "description": "Controls how the Projects section lists projects: in one list, or grouped by host."
+        "default": "grouped",
+        "description": "Controls how the project rail lists projects: in one list, or grouped by host."
+      },
+      "damocles.desktop.chats.tagColors": {
+        "type": "object",
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "accent",
+                "success",
+                "warning",
+                "danger",
+                "info",
+                "design",
+                "muted"
+              ],
+              "enumDescriptions": [
+                "Blue.",
+                "Green.",
+                "Amber.",
+                "Red.",
+                "Indigo.",
+                "Purple.",
+                "Gray."
+              ],
+              "description": "A palette color, which keeps its hue in every theme."
+            },
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}(?:0[1-9a-f]|[1-9a-f][0-9a-f])$",
+              "description": "A custom color as #rrggbbaa in lowercase, above zero opacity."
+            }
+          ]
+        },
+        "default": {},
+        "description": "The color of each chat tag, by tag name, as the tag picker saves it. A tag without a valid entry gets a color from its name."
       },
       "permissions": {
         "type": "object",
@@ -3361,13 +3397,19 @@
         "not": {},
         "errorMessage": "damocles.desktop.sidebar.alwaysShowHeaderActions applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.desktop.sidebar.alwaysShowHeaderActions applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nControls the visibility of sidebar section actions. Section actions may either be always visible, or only visible when that section is focused or hovered over."
+        "description": "damocles.desktop.sidebar.alwaysShowHeaderActions applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nControls the visibility of tool actions. A tool's actions may either be always visible, or only visible when its pane is focused or hovered over."
       },
       "damocles.desktop.projects.view": {
         "not": {},
         "errorMessage": "damocles.desktop.projects.view applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
         "doNotSuggest": true,
-        "description": "damocles.desktop.projects.view applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nControls how the Projects section lists projects: in one list, or grouped by host."
+        "description": "damocles.desktop.projects.view applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nControls how the project rail lists projects: in one list, or grouped by host."
+      },
+      "damocles.desktop.chats.tagColors": {
+        "not": {},
+        "errorMessage": "damocles.desktop.chats.tagColors applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
+        "doNotSuggest": true,
+        "description": "damocles.desktop.chats.tagColors applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nThe color of each chat tag, by tag name, as the tag picker saves it. A tag without a valid entry gets a color from its name."
       },
       "permissions": {
         "type": "object",

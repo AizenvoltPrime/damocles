@@ -1,7 +1,6 @@
-// The one bound on terminal text attached to a chat: the shell applies it before sending and main again on receipt.
+import { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_LINES } from '../../shared/types/chat-attachment';
 
-export const MAX_TERMINAL_ATTACHMENT_LINES = 2000;
-export const MAX_TERMINAL_ATTACHMENT_CHARS = 64_000;
+export { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_LINES };
 // The omittedLines the shell may report.
 export const MAX_TERMINAL_ATTACHMENT_OMITTED_LINES = 1_000_000_000;
 

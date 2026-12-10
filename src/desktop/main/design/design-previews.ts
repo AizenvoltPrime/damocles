@@ -23,6 +23,7 @@ import {
   type ShellEditorTab,
 } from '../../preload/shell-channels';
 import type { BrowserTabsEditor } from '../browser-tabs';
+import { chatTabKey, parseChatTabKey } from '../chat-tab-keys';
 import type { PartStep } from '../page-focus';
 import type { PersistedDesignTab } from '../panel-state-store';
 import { DESIGN_SCHEME } from '../protocol';
@@ -114,6 +115,8 @@ interface SavedHistory {
 
 interface DesignTab {
   readonly id: string;
+  // saved with the tab (PersistedDesignTab.id), so its tab order key is the same after a relaunch
+  readonly savedId: string;
   readonly chat: DesignChat;
   readonly designId: string;
   // the document the view shows: a link the page follows moves the tab to it, as an address bar follows its page
@@ -539,6 +542,19 @@ export class DesignPreviews {
     return this.visibleTab(tabId) !== undefined;
   }
 
+  /** The tab order key of a design tab of the selected chat; undefined for any other tab. */
+  orderKey(tabId: string): string | undefined {
+    const tab = this.visibleTab(tabId);
+    return tab && chatTabKey('design', tab.chat.panelId, tab.savedId);
+  }
+
+  holdsTabKey(key: string): boolean | undefined {
+    const parsed = parseChatTabKey(key);
+    if (parsed?.kind !== 'design') return undefined;
+    for (const [chat, entry] of this.chats) if (chat.panelId === parsed.chatPanelId) return entry.tabs.some((tab) => tab.savedId === parsed.item);
+    return undefined;
+  }
+
   focused(): boolean {
     return this.activeTab()?.live?.view.webContents.isFocused() ?? false;
   }
@@ -592,13 +608,14 @@ export class DesignPreviews {
   }
 
   // undefined for a design id the core protocol cannot carry, whose every design.info would fail
-  private newTab(chat: DesignChat, designId: string, relPath: string, saved: Partial<Pick<PersistedDesignTab, 'width' | 'state' | 'provenance'>>): DesignTab | undefined {
+  private newTab(chat: DesignChat, designId: string, relPath: string, saved: Partial<Pick<PersistedDesignTab, 'id' | 'width' | 'state' | 'provenance'>>): DesignTab | undefined {
     if (!isDesignId(designId)) {
       this.deps.log(`[design] refused a preview of a design whose id of ${designId.length} characters is not a design id`);
       return undefined;
     }
     const tab: DesignTab = {
       id: `design-${randomUUID()}`,
+      savedId: saved.id ?? randomUUID(),
       chat,
       designId,
       relPath,
@@ -1218,6 +1235,7 @@ export class DesignPreviews {
       const relPath = replay?.started ? replay.startRelPath : tab.relPath;
       const state = (relPath === tab.relPath ? tab.state : tab.screenStates.get(relPath)) ?? DEFAULT_STATE;
       return {
+        id: tab.savedId,
         designId: tab.designId,
         relPath,
         ...(tab.widthChosen ? { width: tab.width } : {}),

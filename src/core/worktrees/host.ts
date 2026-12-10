@@ -71,7 +71,10 @@ export interface WorktreeHostServices {
   newChatInWorktree(projectPath: string, worktreeId: WorktreeId): void;
   /** Fires with the path of a listed project whose repository's refs changed, spelled as listed (the refs watcher). */
   onDidChangeRefs(listener: (projectPath: string) => void): Disposable;
-  /** The repository root source control has open for the project, its own or a parent's (D9); undefined offers no worktrees. */
+  /**
+   * The repository root of the project: only the one source control opened, its own or a parent's after D9's answer;
+   * undefined offers no worktrees.
+   */
   projectRepository(projectPath: string): string | undefined;
   /** Fires with a project's path whenever `projectRepository` may answer differently for it (discovery settled, a repository opened or closed). */
   onDidChangeProjectRepository(listener: (projectPath: string) => void): Disposable;

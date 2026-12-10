@@ -30,8 +30,11 @@ export interface ForgeRepository {
   readonly branch?: string;
 }
 
-/** A chat's repository, or why the tools cannot read it; projectKey: the project's key in the reading core's source control. */
-export type ChatRepository = { readonly ok: true; readonly repository: ForgeRepository; readonly projectKey?: string } | { readonly ok: false; readonly text: string };
+/**
+ * A chat's repository, or why the tools cannot read it; projectKey: the project's key in the reading core's source control;
+ * pending: its projects still load, so a later read may succeed.
+ */
+export type ChatRepository = { readonly ok: true; readonly repository: ForgeRepository; readonly projectKey?: string } | { readonly ok: false; readonly text: string; readonly pending?: true };
 
 /**
  * What the gate decided a call acts on: the server, the repository, the account, an opened merge request's branches and

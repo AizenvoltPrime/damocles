@@ -42,7 +42,6 @@
   background: var(--d-bg);
   box-shadow: var(--d-shadow);
   overflow: hidden;
-  outline: none;
   animation: d-zoom 0.26s var(--ease-out);
 }
 
@@ -126,7 +125,6 @@
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: 0;
   background: transparent;
   color: var(--d-text);
   font: inherit;
@@ -514,9 +512,12 @@ mark.sm-mark {
   outline-offset: 2px;
 }
 
-/* A field inside a bordered box shows focus on the box (`:focus-within`), so the field itself draws no ring. */
-.sm-root :is(.sm-search, .sm-input) input:focus-visible {
-  outline: none;
+/* A field inside a bordered box shows focus on the box (`:focus-within`), so the field's own ring is transparent, which forced
+   colors paint, since they ignore the box's border color. Keep both selectors: the .sm-root one outranks the ring rule above,
+   the bare one reaches these fields where no .sm-root holds them. */
+.sm-root :is(.sm-search, .sm-input) input:focus-visible,
+:is(.sm-search, .sm-input) input:focus-visible {
+  outline-color: transparent;
 }
 
 /* Select */
@@ -596,7 +597,6 @@ mark.sm-mark {
   padding: 0.25rem 0.5rem;
   border-radius: var(--radius-7);
   cursor: pointer;
-  outline: none;
 }
 
 .sm-option[data-highlighted] {
@@ -727,7 +727,6 @@ mark.sm-mark {
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: 0;
   background: transparent;
   color: var(--d-text);
   font: inherit;

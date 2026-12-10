@@ -62,7 +62,7 @@ describe('McpStatusPanel on a remote chat', () => {
     const wrapper = mountPanel(SERVERS);
     expect(chips(wrapper)).toEqual([['client', 'Your computer'], ['host', 'prod-1'], ['project', 'Project']]);
     const host = wrapper.get('[data-placement="host"]');
-    expect(host.classes()).toContain('d-tone-danger');
+    expect(host.classes()).toContain('d-hue-red');
     expect(host.attributes('title')).toBe('Runs on prod-1');
   });
 
@@ -73,7 +73,7 @@ describe('McpStatusPanel on a remote chat', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const host = wrapper.get('[data-placement="host"]');
     expect(host.text()).toBe('staging');
-    expect(host.classes()).toContain('d-tone-info');
+    expect(host.classes()).toContain('d-hue-indigo');
   });
 
   it('shows a relayed server read-only, with where to change it', () => {

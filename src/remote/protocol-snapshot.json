@@ -99,7 +99,10 @@
   "user.forge.page",
   "artifacts.stateSnapshot",
   "user.endpoint.google",
-  "user.endpoint.images"
+  "user.endpoint.images",
+  "worktrees.merged",
+  "attachments.ci",
+  "chats.reopenPages"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -4509,6 +4512,90 @@
            "optional": false,
            "type": {
             "object": {
+             "dock": {
+              "optional": true,
+              "type": {
+               "object": {
+                "folded": {
+                 "optional": false,
+                 "type": "boolean"
+                },
+                "height": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "hidden": {
+                 "optional": false,
+                 "type": {
+                  "array": {
+                   "union": [
+                    "\"files\"",
+                    "\"graph\"",
+                    "\"ports\"",
+                    "\"repos\"",
+                    "\"scm\"",
+                    "\"search\""
+                   ]
+                  }
+                 }
+                },
+                "open": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"files\"",
+                   "\"graph\"",
+                   "\"ports\"",
+                   "\"repos\"",
+                   "\"scm\"",
+                   "\"search\""
+                  ]
+                 }
+                },
+                "order": {
+                 "optional": false,
+                 "type": {
+                  "array": {
+                   "union": [
+                    "\"files\"",
+                    "\"graph\"",
+                    "\"ports\"",
+                    "\"repos\"",
+                    "\"scm\"",
+                    "\"search\""
+                   ]
+                  }
+                 }
+                },
+                "splits": {
+                 "optional": false,
+                 "type": {
+                  "array": {
+                   "object": {
+                    "size": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"files\"",
+                       "\"graph\"",
+                       "\"ports\"",
+                       "\"repos\"",
+                       "\"scm\"",
+                       "\"search\""
+                      ]
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             },
              "grid": {
               "optional": true,
               "type": {
@@ -9170,6 +9257,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -9596,6 +9684,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -10788,6 +10960,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -11214,6 +11387,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -12831,6 +13088,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -14684,6 +15025,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -14975,6 +15317,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -16691,6 +17117,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -17605,6 +18032,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -19948,6 +20459,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -20862,6 +21374,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -24123,6 +24719,18 @@
           "origin": {
            "optional": false,
            "type": "string"
+          },
+          "pageIds": {
+           "optional": true,
+           "type": {
+            "object": {},
+            "index": [
+             {
+              "key": "string",
+              "value": "string"
+             }
+            ]
+           }
           }
          }
         }
@@ -24581,6 +25189,10 @@
         "type": {
          "object": {
           "deleteArtifacts": {
+           "optional": true,
+           "type": "true"
+          },
+          "quiet": {
            "optional": true,
            "type": "true"
           },
@@ -25336,6 +25948,53 @@
       }
      }
     },
+    "chats.reopenPages": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "activePage": {
+           "optional": true,
+           "type": "number"
+          },
+          "ids": {
+           "optional": true,
+           "type": {
+            "array": "string"
+           }
+          },
+          "urls": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          },
+          "viewId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "deferred": {
+           "optional": false,
+           "type": {
+            "array": "number"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
     "chats.restore": {
      "optional": false,
      "type": {
@@ -25422,6 +26081,12 @@
           "activePage": {
            "optional": true,
            "type": "number"
+          },
+          "ids": {
+           "optional": true,
+           "type": {
+            "array": "string"
+           }
           },
           "urls": {
            "optional": false,
@@ -26950,6 +27615,21 @@
              "number"
             ]
            }
+          },
+          "step": {
+           "optional": true,
+           "type": {
+            "union": [
+             "\"artifacts\"",
+             "\"checkpoints\"",
+             "\"compass\"",
+             "\"hostState\"",
+             "\"memory\"",
+             "\"repair\"",
+             "\"sessions\"",
+             "\"worktrees\""
+            ]
+           }
           }
          }
         }
@@ -28054,6 +28734,178 @@
       }
      }
     },
+    "forge.branchChange": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "base": {
+           "optional": false,
+           "type": "string"
+          },
+          "branch": {
+           "optional": false,
+           "type": "string"
+          },
+          "branchSha": {
+           "optional": false,
+           "type": "string"
+          },
+          "repo": {
+           "optional": false,
+           "type": {
+            "object": {
+             "authorityKey": {
+              "optional": false,
+              "type": "string"
+             },
+             "branch": {
+              "optional": true,
+              "type": "string"
+             },
+             "endpoints": {
+              "optional": false,
+              "type": {
+               "array": {
+                "object": {
+                 "fetch": {
+                  "optional": true,
+                  "type": {
+                   "object": {
+                    "aliasResolved": {
+                     "optional": false,
+                     "type": "boolean"
+                    },
+                    "host": {
+                     "optional": false,
+                     "type": "string"
+                    },
+                    "path": {
+                     "optional": false,
+                     "type": "string"
+                    },
+                    "port": {
+                     "optional": true,
+                     "type": "number"
+                    },
+                    "protocol": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"https\"",
+                       "\"ssh\""
+                      ]
+                     }
+                    },
+                    "usernameHint": {
+                     "optional": true,
+                     "type": "string"
+                    }
+                   }
+                  }
+                 },
+                 "push": {
+                  "optional": true,
+                  "type": {
+                   "object": {
+                    "aliasResolved": {
+                     "optional": false,
+                     "type": "boolean"
+                    },
+                    "host": {
+                     "optional": false,
+                     "type": "string"
+                    },
+                    "path": {
+                     "optional": false,
+                     "type": "string"
+                    },
+                    "port": {
+                     "optional": true,
+                     "type": "number"
+                    },
+                    "protocol": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"https\"",
+                       "\"ssh\""
+                      ]
+                     }
+                    },
+                    "usernameHint": {
+                     "optional": true,
+                     "type": "string"
+                    }
+                   }
+                  }
+                 },
+                 "remote": {
+                  "optional": false,
+                  "type": "string"
+                 }
+                }
+               }
+              }
+             },
+             "project": {
+              "optional": false,
+              "type": "string"
+             },
+             "projectKey": {
+              "optional": true,
+              "type": "string"
+             },
+             "pushRemote": {
+              "optional": true,
+              "type": "string"
+             },
+             "sha": {
+              "optional": true,
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "\"noAccount\"",
+          "null",
+          {
+           "object": {
+            "kind": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"mergeRequest\"",
+               "\"pullRequest\""
+              ]
+             }
+            },
+            "number": {
+             "optional": false,
+             "type": "number"
+            },
+            "serverName": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
     "forge.branchProtection": {
      "optional": false,
      "type": {
@@ -28817,6 +29669,15 @@
          "of": {
           "\"error\"": {
            "object": {
+            "failure": {
+             "optional": true,
+             "type": {
+              "union": [
+               "\"gone\"",
+               "\"unavailable\""
+              ]
+             }
+            },
             "job": {
              "optional": true,
              "type": {
@@ -37191,6 +38052,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -37617,6 +38479,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -38841,6 +39787,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -39267,6 +40214,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -41993,6 +43024,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -42419,6 +43451,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -43607,6 +44723,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -44033,6 +45150,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -46235,6 +47436,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -46526,6 +47728,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -48242,6 +49528,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -49156,6 +50443,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -51499,6 +52870,7 @@
                       "\"colorAlpha\"",
                       "\"fontFamily\"",
                       "\"function\"",
+                      "\"hidesFocus\"",
                       "\"mediaFeature\"",
                       "\"nestedRule\"",
                       "\"parseError\"",
@@ -52413,6 +53785,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -54956,6 +56412,7 @@
                           "\"colorAlpha\"",
                           "\"fontFamily\"",
                           "\"function\"",
+                          "\"hidesFocus\"",
                           "\"mediaFeature\"",
                           "\"nestedRule\"",
                           "\"parseError\"",
@@ -55382,6 +56839,90 @@
                    "optional": true,
                    "type": {
                     "object": {
+                     "dock": {
+                      "optional": true,
+                      "type": {
+                       "object": {
+                        "folded": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "height": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "hidden": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "open": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        },
+                        "order": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "union": [
+                            "\"files\"",
+                            "\"graph\"",
+                            "\"ports\"",
+                            "\"repos\"",
+                            "\"scm\"",
+                            "\"search\""
+                           ]
+                          }
+                         }
+                        },
+                        "splits": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "size": {
+                             "optional": false,
+                             "type": "number"
+                            },
+                            "tool": {
+                             "optional": false,
+                             "type": {
+                              "union": [
+                               "\"files\"",
+                               "\"graph\"",
+                               "\"ports\"",
+                               "\"repos\"",
+                               "\"scm\"",
+                               "\"search\""
+                              ]
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     },
                      "grid": {
                       "optional": true,
                       "type": {
@@ -60935,6 +62476,7 @@
                         "\"colorAlpha\"",
                         "\"fontFamily\"",
                         "\"function\"",
+                        "\"hidesFocus\"",
                         "\"mediaFeature\"",
                         "\"nestedRule\"",
                         "\"parseError\"",
@@ -61397,6 +62939,90 @@
                  "optional": true,
                  "type": {
                   "object": {
+                   "dock": {
+                    "optional": true,
+                    "type": {
+                     "object": {
+                      "folded": {
+                       "optional": false,
+                       "type": "boolean"
+                      },
+                      "height": {
+                       "optional": false,
+                       "type": "number"
+                      },
+                      "hidden": {
+                       "optional": false,
+                       "type": {
+                        "array": {
+                         "union": [
+                          "\"files\"",
+                          "\"graph\"",
+                          "\"ports\"",
+                          "\"repos\"",
+                          "\"scm\"",
+                          "\"search\""
+                         ]
+                        }
+                       }
+                      },
+                      "open": {
+                       "optional": false,
+                       "type": {
+                        "union": [
+                         "\"files\"",
+                         "\"graph\"",
+                         "\"ports\"",
+                         "\"repos\"",
+                         "\"scm\"",
+                         "\"search\""
+                        ]
+                       }
+                      },
+                      "order": {
+                       "optional": false,
+                       "type": {
+                        "array": {
+                         "union": [
+                          "\"files\"",
+                          "\"graph\"",
+                          "\"ports\"",
+                          "\"repos\"",
+                          "\"scm\"",
+                          "\"search\""
+                         ]
+                        }
+                       }
+                      },
+                      "splits": {
+                       "optional": false,
+                       "type": {
+                        "array": {
+                         "object": {
+                          "size": {
+                           "optional": false,
+                           "type": "number"
+                          },
+                          "tool": {
+                           "optional": false,
+                           "type": {
+                            "union": [
+                             "\"files\"",
+                             "\"graph\"",
+                             "\"ports\"",
+                             "\"repos\"",
+                             "\"scm\"",
+                             "\"search\""
+                            ]
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   },
                    "grid": {
                     "optional": true,
                     "type": {
@@ -62947,6 +64573,7 @@
              "\"continueRows\"",
              "\"deleteFacts\"",
              "\"folderState\"",
+             "\"forgeRepository\"",
              "\"isRewritten\"",
              "\"markAdoptedRemoved\"",
              "\"markUsed\"",
@@ -62956,6 +64583,7 @@
              "\"rebaseOnto\"",
              "\"removeWorktree\"",
              "\"scanLeftovers\"",
+             "\"squashMerged\"",
              "\"targetBranch\"",
              "\"uncommittedFiles\"",
              "\"updateFrom\"",
@@ -63978,6 +65606,15 @@
            "of": {
             "\"error\"": {
              "object": {
+              "failure": {
+               "optional": true,
+               "type": {
+                "union": [
+                 "\"gone\"",
+                 "\"unavailable\""
+                ]
+               }
+              },
               "job": {
                "optional": true,
                "type": {
@@ -65048,6 +66685,7 @@
                      "\"colorAlpha\"",
                      "\"fontFamily\"",
                      "\"function\"",
+                     "\"hidesFocus\"",
                      "\"mediaFeature\"",
                      "\"nestedRule\"",
                      "\"parseError\"",
@@ -65573,6 +67211,90 @@
               "optional": true,
               "type": {
                "object": {
+                "dock": {
+                 "optional": true,
+                 "type": {
+                  "object": {
+                   "folded": {
+                    "optional": false,
+                    "type": "boolean"
+                   },
+                   "height": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "hidden": {
+                    "optional": false,
+                    "type": {
+                     "array": {
+                      "union": [
+                       "\"files\"",
+                       "\"graph\"",
+                       "\"ports\"",
+                       "\"repos\"",
+                       "\"scm\"",
+                       "\"search\""
+                      ]
+                     }
+                    }
+                   },
+                   "open": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   },
+                   "order": {
+                    "optional": false,
+                    "type": {
+                     "array": {
+                      "union": [
+                       "\"files\"",
+                       "\"graph\"",
+                       "\"ports\"",
+                       "\"repos\"",
+                       "\"scm\"",
+                       "\"search\""
+                      ]
+                     }
+                    }
+                   },
+                   "splits": {
+                    "optional": false,
+                    "type": {
+                     "array": {
+                      "object": {
+                       "size": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "tool": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"files\"",
+                          "\"graph\"",
+                          "\"ports\"",
+                          "\"repos\"",
+                          "\"scm\"",
+                          "\"search\""
+                         ]
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                },
                 "grid": {
                  "optional": true,
                  "type": {
@@ -68014,6 +69736,54 @@
       }
      }
     },
+    "worktreeMerge": {
+     "optional": false,
+     "type": {
+      "object": {
+       "facts": {
+        "optional": false,
+        "type": {
+         "array": {
+          "object": {
+           "ahead": {
+            "optional": false,
+            "type": "boolean"
+           },
+           "branchSha": {
+            "optional": false,
+            "type": "string"
+           },
+           "contained": {
+            "optional": false,
+            "type": "boolean"
+           },
+           "target": {
+            "optional": false,
+            "type": "string"
+           },
+           "targetSha": {
+            "optional": false,
+            "type": "string"
+           },
+           "upstreamBranch": {
+            "optional": true,
+            "type": "string"
+           },
+           "upstreamSha": {
+            "optional": true,
+            "type": "string"
+           },
+           "worktreeId": {
+            "optional": false,
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
     "worktrees": {
      "optional": false,
      "type": {
@@ -69499,6 +71269,10 @@
         "type": "string"
        },
        "parent": {
+        "optional": true,
+        "type": "string"
+       },
+       "restoreId": {
         "optional": true,
         "type": "string"
        },
@@ -98566,6 +100340,7 @@
              "\"colorAlpha\"",
              "\"fontFamily\"",
              "\"function\"",
+             "\"hidesFocus\"",
              "\"mediaFeature\"",
              "\"nestedRule\"",
              "\"parseError\"",
@@ -99051,6 +100826,90 @@
           "optional": true,
           "type": {
            "object": {
+            "dock": {
+             "optional": true,
+             "type": {
+              "object": {
+               "folded": {
+                "optional": false,
+                "type": "boolean"
+               },
+               "height": {
+                "optional": false,
+                "type": "number"
+               },
+               "hidden": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "union": [
+                   "\"files\"",
+                   "\"graph\"",
+                   "\"ports\"",
+                   "\"repos\"",
+                   "\"scm\"",
+                   "\"search\""
+                  ]
+                 }
+                }
+               },
+               "open": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"files\"",
+                  "\"graph\"",
+                  "\"ports\"",
+                  "\"repos\"",
+                  "\"scm\"",
+                  "\"search\""
+                 ]
+                }
+               },
+               "order": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "union": [
+                   "\"files\"",
+                   "\"graph\"",
+                   "\"ports\"",
+                   "\"repos\"",
+                   "\"scm\"",
+                   "\"search\""
+                  ]
+                 }
+                }
+               },
+               "splits": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "size": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "tool": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            },
             "grid": {
              "optional": true,
              "type": {
@@ -100459,6 +102318,7 @@
                     "\"colorAlpha\"",
                     "\"fontFamily\"",
                     "\"function\"",
+                    "\"hidesFocus\"",
                     "\"mediaFeature\"",
                     "\"nestedRule\"",
                     "\"parseError\"",
@@ -100984,6 +102844,90 @@
              "optional": true,
              "type": {
               "object": {
+               "dock": {
+                "optional": true,
+                "type": {
+                 "object": {
+                  "folded": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "height": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "hidden": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   }
+                  },
+                  "open": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"files\"",
+                     "\"graph\"",
+                     "\"ports\"",
+                     "\"repos\"",
+                     "\"scm\"",
+                     "\"search\""
+                    ]
+                   }
+                  },
+                  "order": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   }
+                  },
+                  "splits": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "object": {
+                      "size": {
+                       "optional": false,
+                       "type": "number"
+                      },
+                      "tool": {
+                       "optional": false,
+                       "type": {
+                        "union": [
+                         "\"files\"",
+                         "\"graph\"",
+                         "\"ports\"",
+                         "\"repos\"",
+                         "\"scm\"",
+                         "\"search\""
+                        ]
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               },
                "grid": {
                 "optional": true,
                 "type": {
@@ -102648,6 +104592,90 @@
                "optional": true,
                "type": {
                 "object": {
+                 "dock": {
+                  "optional": true,
+                  "type": {
+                   "object": {
+                    "folded": {
+                     "optional": false,
+                     "type": "boolean"
+                    },
+                    "height": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "hidden": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "union": [
+                        "\"files\"",
+                        "\"graph\"",
+                        "\"ports\"",
+                        "\"repos\"",
+                        "\"scm\"",
+                        "\"search\""
+                       ]
+                      }
+                     }
+                    },
+                    "open": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"files\"",
+                       "\"graph\"",
+                       "\"ports\"",
+                       "\"repos\"",
+                       "\"scm\"",
+                       "\"search\""
+                      ]
+                     }
+                    },
+                    "order": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "union": [
+                        "\"files\"",
+                        "\"graph\"",
+                        "\"ports\"",
+                        "\"repos\"",
+                        "\"scm\"",
+                        "\"search\""
+                       ]
+                      }
+                     }
+                    },
+                    "splits": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "size": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "tool": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"files\"",
+                           "\"graph\"",
+                           "\"ports\"",
+                           "\"repos\"",
+                           "\"scm\"",
+                           "\"search\""
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 },
                  "grid": {
                   "optional": true,
                   "type": {
@@ -109616,6 +111644,75 @@
             }
            }
           },
+          "\"ci\"": {
+           "object": {
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "job": {
+             "optional": true,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"ci\""
+            },
+            "lineCount": {
+             "optional": false,
+             "type": "number"
+            },
+            "omittedAtLeast": {
+             "optional": true,
+             "type": "true"
+            },
+            "omittedLines": {
+             "optional": false,
+             "type": "number"
+            },
+            "pipelineNumber": {
+             "optional": false,
+             "type": "number"
+            },
+            "preview": {
+             "optional": false,
+             "type": "string"
+            },
+            "provider": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"github\"",
+               "\"gitlab\""
+              ]
+             }
+            },
+            "ref": {
+             "optional": true,
+             "type": "string"
+            },
+            "serverName": {
+             "optional": false,
+             "type": "string"
+            },
+            "state": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"canceled\"",
+               "\"created\"",
+               "\"failed\"",
+               "\"manual\"",
+               "\"passed\"",
+               "\"pending\"",
+               "\"running\"",
+               "\"scheduled\"",
+               "\"skipped\""
+              ]
+             }
+            }
+           }
+          },
           "\"commit\"": {
            "object": {
             "author": {
@@ -110029,6 +112126,7 @@
                     "\"colorAlpha\"",
                     "\"fontFamily\"",
                     "\"function\"",
+                    "\"hidesFocus\"",
                     "\"mediaFeature\"",
                     "\"nestedRule\"",
                     "\"parseError\"",
@@ -110554,6 +112652,90 @@
              "optional": true,
              "type": {
               "object": {
+               "dock": {
+                "optional": true,
+                "type": {
+                 "object": {
+                  "folded": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "height": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "hidden": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   }
+                  },
+                  "open": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"files\"",
+                     "\"graph\"",
+                     "\"ports\"",
+                     "\"repos\"",
+                     "\"scm\"",
+                     "\"search\""
+                    ]
+                   }
+                  },
+                  "order": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "union": [
+                      "\"files\"",
+                      "\"graph\"",
+                      "\"ports\"",
+                      "\"repos\"",
+                      "\"scm\"",
+                      "\"search\""
+                     ]
+                    }
+                   }
+                  },
+                  "splits": {
+                   "optional": false,
+                   "type": {
+                    "array": {
+                     "object": {
+                      "size": {
+                       "optional": false,
+                       "type": "number"
+                      },
+                      "tool": {
+                       "optional": false,
+                       "type": {
+                        "union": [
+                         "\"files\"",
+                         "\"graph\"",
+                         "\"ports\"",
+                         "\"repos\"",
+                         "\"scm\"",
+                         "\"search\""
+                        ]
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               },
                "grid": {
                 "optional": true,
                 "type": {
@@ -114520,6 +116702,75 @@
             }
            }
           },
+          "\"ci\"": {
+           "object": {
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "job": {
+             "optional": true,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"ci\""
+            },
+            "lineCount": {
+             "optional": false,
+             "type": "number"
+            },
+            "omittedAtLeast": {
+             "optional": true,
+             "type": "true"
+            },
+            "omittedLines": {
+             "optional": false,
+             "type": "number"
+            },
+            "pipelineNumber": {
+             "optional": false,
+             "type": "number"
+            },
+            "preview": {
+             "optional": false,
+             "type": "string"
+            },
+            "provider": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"github\"",
+               "\"gitlab\""
+              ]
+             }
+            },
+            "ref": {
+             "optional": true,
+             "type": "string"
+            },
+            "serverName": {
+             "optional": false,
+             "type": "string"
+            },
+            "state": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"canceled\"",
+               "\"created\"",
+               "\"failed\"",
+               "\"manual\"",
+               "\"passed\"",
+               "\"pending\"",
+               "\"running\"",
+               "\"scheduled\"",
+               "\"skipped\""
+              ]
+             }
+            }
+           }
+          },
           "\"commit\"": {
            "object": {
             "author": {
@@ -117988,6 +120239,75 @@
             "version": {
              "optional": true,
              "type": "number"
+            }
+           }
+          },
+          "\"ci\"": {
+           "object": {
+            "id": {
+             "optional": false,
+             "type": "string"
+            },
+            "job": {
+             "optional": true,
+             "type": "string"
+            },
+            "kind": {
+             "optional": false,
+             "type": "\"ci\""
+            },
+            "lineCount": {
+             "optional": false,
+             "type": "number"
+            },
+            "omittedAtLeast": {
+             "optional": true,
+             "type": "true"
+            },
+            "omittedLines": {
+             "optional": false,
+             "type": "number"
+            },
+            "pipelineNumber": {
+             "optional": false,
+             "type": "number"
+            },
+            "preview": {
+             "optional": false,
+             "type": "string"
+            },
+            "provider": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"github\"",
+               "\"gitlab\""
+              ]
+             }
+            },
+            "ref": {
+             "optional": true,
+             "type": "string"
+            },
+            "serverName": {
+             "optional": false,
+             "type": "string"
+            },
+            "state": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"canceled\"",
+               "\"created\"",
+               "\"failed\"",
+               "\"manual\"",
+               "\"passed\"",
+               "\"pending\"",
+               "\"running\"",
+               "\"scheduled\"",
+               "\"skipped\""
+              ]
+             }
             }
            }
           },

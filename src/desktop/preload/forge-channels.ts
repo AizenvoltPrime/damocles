@@ -35,6 +35,12 @@ export const FORGE_CHANNELS = {
   jobAction: 'damocles:forge:ci:job-action',
   // { repoId, target: CiTarget } → string | null: main opens the address it built and answers the server's name
   openOnServer: 'damocles:forge:ci:open-on-server',
+  // the job list only: { repoId, target: CiTarget } → string | null: main copies the address it built and answers the server's name
+  copyLink: 'damocles:forge:ci:copy-link',
+  // the job list only: { repoId } → boolean: the shown pipeline goes to the chat as a pending attachment (false: none to add)
+  pipelineToChat: 'damocles:forge:ci:pipeline-to-chat',
+  // { tabId, action: 'copy' | 'addToChat' } → boolean: a job log tab's Copy log or Add to Chat (false: no log read yet)
+  jobLogAction: 'damocles:forge:ci:job-log-action',
   // { repoId, sha, retry? } → CommitStatusView | null (null: no account for the server, so the row is absent)
   commitStatus: 'damocles:forge:ci:commit-status',
   // history details: { repoId } → HistoryForgeContext | null (null: no remote on a server with an account)
@@ -141,9 +147,14 @@ export interface DamoclesForgeShellApi {
   jobLogRead(tabId: string): Promise<void>;
   onJobLog(listener: (update: JobLogUpdate) => void): () => void;
   jobLogVisible(tabId: string, visible: boolean): void;
+  // a job log tab's menu: its Copy log and Add to Chat
+  jobLogAction(tabId: string, action: JobLogAction): Promise<boolean>;
   // a user's click or command: main opens or copies the link and shows the outcome; no address comes back
   link(request: ForgeLinkRequest): Promise<void>;
 }
+
+export const JOB_LOG_ACTIONS = ['copy', 'addToChat'] as const;
+export type JobLogAction = (typeof JOB_LOG_ACTIONS)[number];
 
 export type { CiAction, CiStatusView, CiTarget, CommitStatusView, JobLogView };
 export type { AuthorAvatars, ContainingChange, ForgeReference, HistoryAuthor, HistoryForgeContext };

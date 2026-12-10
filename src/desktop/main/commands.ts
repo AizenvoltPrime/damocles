@@ -55,6 +55,8 @@ export const MENU_IDS = {
   closeEditor: 'damocles.editor.close',
   nextEditor: 'damocles.editor.next',
   previousEditor: 'damocles.editor.previous',
+  moveEditorLeft: 'damocles.editor.moveLeft',
+  moveEditorRight: 'damocles.editor.moveRight',
   toggleEditor: 'damocles.toggleEditor',
   toggleTerminal: 'damocles.toggleTerminal',
   newTerminal: 'damocles.terminal.new',
@@ -276,6 +278,9 @@ export const NEXT_WALLPAPER_ACCELERATOR = 'CmdOrCtrl+Alt+Shift+.';
 export const OPEN_SETTINGS_ACCELERATOR = 'CmdOrCtrl+,';
 export const QUICK_OPEN_ACCELERATOR = 'CmdOrCtrl+P';
 export const CLOSE_EDITOR_ACCELERATOR = 'CmdOrCtrl+W';
+// VS Code's Move Editor Left and Right, Ctrl on every platform, macOS included.
+export const MOVE_TAB_LEFT_ACCELERATOR = 'Ctrl+Shift+PageUp';
+export const MOVE_TAB_RIGHT_ACCELERATOR = 'Ctrl+Shift+PageDown';
 // VS Code's Toggle Terminal is Ctrl+` on every platform, macOS included.
 export const TOGGLE_TERMINAL_ACCELERATOR = 'Ctrl+`';
 export const NEW_TERMINAL_ACCELERATOR = 'Ctrl+Shift+`';
@@ -859,6 +864,9 @@ export function desktopCommands(projects: readonly OpenFolder[], actions: MenuAc
     { id: MENU_IDS.previousChat, title: t('Previous Chat'), category: view, accelerator: mac ? 'Cmd+Shift+[' : 'Ctrl+Shift+Tab', run: relative(-1) },
     { id: MENU_IDS.nextEditor, title: t('Next Editor'), category: view, accelerator: 'Ctrl+Tab', registerAccelerator: false, enabled: (context) => context.editor, run: () => actions.cycleEditor(1) },
     { id: MENU_IDS.previousEditor, title: t('Previous Editor'), category: view, accelerator: 'Ctrl+Shift+Tab', registerAccelerator: false, enabled: (context) => context.editor, run: () => actions.cycleEditor(-1) },
+    // A focused tab moves itself with these keys, so they reach here from the editor's content.
+    { id: MENU_IDS.moveEditorLeft, title: t('Move Tab Left'), category: view, accelerator: MOVE_TAB_LEFT_ACCELERATOR, enabled: hasEditor, keyWhen: editorFocus, run: () => actions.moveEditorTab(-1) },
+    { id: MENU_IDS.moveEditorRight, title: t('Move Tab Right'), category: view, accelerator: MOVE_TAB_RIGHT_ACCELERATOR, enabled: hasEditor, keyWhen: editorFocus, run: () => actions.moveEditorTab(1) },
     { id: MENU_IDS.focusNextPart, title: t('Focus Next Part'), category: view, accelerator: FOCUS_NEXT_PART_ACCELERATOR, inTerminal: true, run: () => actions.focusPart(1) },
     { id: MENU_IDS.focusPreviousPart, title: t('Focus Previous Part'), category: view, accelerator: FOCUS_PREVIOUS_PART_ACCELERATOR, inTerminal: true, run: () => actions.focusPart(-1) },
     { id: MENU_IDS.newTerminal, title: t('New Terminal'), category: terminal, accelerator: NEW_TERMINAL_ACCELERATOR, enabled: (context) => context.terminalCreate, run: () => actions.newTerminal() },

@@ -15,6 +15,9 @@ import { endTerminalDrag, startTerminalDrag, TERMINAL_DRAG_MIME } from '../termi
 import type { TerminalInfo } from '../../preload/terminal-channels';
 import { shellI18n } from '../i18n';
 import { EDITOR_STATE, FakeResizeObserver, fakeShellApi, STATE, TERMINAL_STATE } from './fakes';
+import { FILE_DRAG_MIME } from '@shared/file-drag';
+
+const EDITOR_TAB_DRAG_MIME = 'application/x-damocles-editor-tab';
 
 const mounted: VueWrapper[] = [];
 
@@ -289,7 +292,7 @@ describe('a design preview tab', () => {
     return { wrapper, api };
   }
 
-  it('shows the monitor icon in the design hue and the screen title, and drags no file', async () => {
+  it('shows the monitor icon in the design hue and the screen title, and drags only to reorder', async () => {
     const { wrapper } = await mountDesignTab();
     const tab = wrapper.get('[data-testid="editor-tab"]');
     expect(tab.attributes('data-kind')).toBe('designPreview');
@@ -297,7 +300,7 @@ describe('a design preview tab', () => {
     const icon = tab.get('svg');
     expect(icon.classes().join(' ')).toContain('monitor');
     expect(icon.attributes('style')).toContain('var(--d-design)');
-    expect(tab.attributes('draggable')).toBe('false');
+    expect(tab.attributes('draggable')).toBe('true');
   });
 
   it('offers Open in browser, Expand, Mention and Copy path in its menu, and sends Open in browser as the user\'s click', async () => {
@@ -307,7 +310,7 @@ describe('a design preview tab', () => {
 
     const request = vi.mocked(api.requestOverlay).mock.calls[0]![0];
     if (request.kind !== 'menu') throw new Error('not a menu');
-    expect(request.items.filter((item) => item.kind === 'item').map((item) => ('id' in item ? item.id : undefined))).toEqual(['close', 'closeOthers', 'closeRight', 'closeAll', 'openInBrowser', 'focusOverlay', 'mention', 'copyPath']);
+    expect(request.items.filter((item) => item.kind === 'item').map((item) => ('id' in item ? item.id : undefined))).toEqual(['moveLeft', 'moveRight', 'close', 'closeOthers', 'closeRight', 'closeAll', 'openInBrowser', 'focusOverlay', 'mention', 'copyPath']);
     expect(api.designPreviewAction).toHaveBeenCalledWith({ tabId: 'dp1', action: 'openInBrowser' });
   });
 
@@ -348,8 +351,8 @@ describe('HTML previews', () => {
   it('gives an HTML code tab of a project Open preview, which opens its preview tab', async () => {
     for (const title of ['index.html', 'PAGE.HTM']) {
       const { ids, labels, api } = await menuFor(codeTab(title, title), 'openPreview');
-      expect(ids.slice(4, 5), title).toEqual(['openPreview']);
-      expect(labels[4]).toBe('Open preview');
+      expect(ids.slice(6, 7), title).toEqual(['openPreview']);
+      expect(labels[6]).toBe('Open preview');
       expect(api.editorTab).toHaveBeenCalledWith({ action: 'openPreview', tabId: title });
     }
     expect((await menuFor(codeTab('a.ts', 'a.ts'))).ids).not.toContain('openPreview');
@@ -382,7 +385,7 @@ describe('HTML previews', () => {
 
   it('offers Reload, Open in browser, Open source, Expand, Mention, Copy path, Reveal in Files and Reveal in File Explorer on the preview tab', async () => {
     const { ids } = await menuFor({ ...previewTab, revealable: true });
-    expect(ids).toEqual(['close', 'closeOthers', 'closeRight', 'closeAll', 'reloadPreview', 'openInBrowser', 'openSource', 'focusOverlay', 'mention', 'copyPath', 'revealInFiles', 'revealInExplorer']);
+    expect(ids).toEqual(['moveLeft', 'moveRight', 'close', 'closeOthers', 'closeRight', 'closeAll', 'reloadPreview', 'openInBrowser', 'openSource', 'focusOverlay', 'mention', 'copyPath', 'revealInFiles', 'revealInExplorer']);
     // main publishes no revealable for a preview it cannot reveal
     expect((await menuFor(previewTab)).ids).not.toContain('revealInExplorer');
   });
@@ -475,7 +478,7 @@ describe('a terminal tab', () => {
     expect(icon.attributes('style')).toContain('var(--d-info)');
     expect(tab.attributes('title')).toBe('dev server · alpha\nRunning');
     expect(tab.findAll('.sr-only').map((hint) => hint.text())).toEqual(['Running']);
-    expect(tab.attributes('aria-keyshortcuts')).toBe('F2 Shift+F10');
+    expect(tab.attributes('aria-keyshortcuts')).toBe('F2 Shift+F10 Control+Shift+PageUp Control+Shift+PageDown');
 
     api.terminal.pushState({ ...(await api.terminal.getState()), terminals: [...terminals().slice(0, 2), terminalInfo('e1', { title: 'api', status: 'reconnecting', color: 'cyan', customIcon: 'server' })] });
     await flushPromises();
@@ -501,7 +504,7 @@ describe('a terminal tab', () => {
     expect(tab.findAll('.sr-only').map((hint) => hint.text())).toEqual(['Δεν αποκρίνεται']);
   });
 
-  it('drags as its terminal, with the id alone, dimmed until the drag ends', async () => {
+  it('drags as its terminal, with the id alone, and as its tab, dimmed until the drag ends', async () => {
     const { wrapper } = await mountTerminalTabs();
     const tab = tabOf(wrapper);
     expect(tab.attributes('draggable')).toBe('true');
@@ -510,7 +513,7 @@ describe('a terminal tab', () => {
     (start.dataTransfer as unknown as { setData: (format: string, value: string) => void }).setData = (format, value) => void (payload[format] = value);
     tab.element.dispatchEvent(start);
     await flushPromises();
-    expect(payload).toEqual({ [TERMINAL_DRAG_MIME]: 'e1' });
+    expect(payload).toEqual({ [TERMINAL_DRAG_MIME]: 'e1', [EDITOR_TAB_DRAG_MIME]: 'terminal:e1' });
     expect(tab.attributes('data-dragging')).toBe('true');
     tab.element.dispatchEvent(dragEvent('dragend', {}));
     await flushPromises();
@@ -577,7 +580,7 @@ describe('a terminal tab', () => {
     await flushPromises();
     const request = vi.mocked(api.requestOverlay).mock.calls[0]![0];
     if (request.kind !== 'menu') throw new Error('not a menu');
-    expect(request.items.filter((item) => item.kind === 'item').map((item) => ('id' in item ? item.id : undefined))).toEqual(['close', 'closeOthers', 'closeRight', 'closeAll', 'moveToPanel', 'rename', 'changeIcon', 'changeColor', 'kill']);
+    expect(request.items.filter((item) => item.kind === 'item').map((item) => ('id' in item ? item.id : undefined))).toEqual(['moveLeft', 'moveRight', 'close', 'closeOthers', 'closeRight', 'closeAll', 'moveToPanel', 'rename', 'changeIcon', 'changeColor', 'kill']);
     expect(api.terminal.move).toHaveBeenCalledWith({ kind: 'detach', id: 'e1' });
     expect(api.editorTab).not.toHaveBeenCalled();
   });
@@ -715,5 +718,244 @@ describe('a job log tab', () => {
     expect(gitlab!.get('[data-testid="editor-tab-pipeline"]').text()).toBe('#4312');
     expect(github!.get('[data-testid="editor-tab-pipeline"]').text()).toBe('CI');
     expect(unknown!.find('[data-testid="editor-tab-pipeline"]').exists()).toBe(false);
+  });
+
+  // refusal: why the chat Add to Chat reaches cannot take CI, as main publishes it with the tab
+  async function jobMenu(itemId: string | undefined, refusal?: string, noLog?: string) {
+    const tab = jobTab('gl', { repoId: 'r1', jobId: 1, jobName: 'unit', pipelineNumber: 4312, state: 'failed', ...(refusal !== undefined ? { addToChatRefusal: refusal } : {}), ...(noLog !== undefined ? { noLog } : {}) });
+    const api = fakeShellApi([], {
+      getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [tab], activeTabId: tab.id })),
+      requestOverlay: vi.fn(async () => (itemId ? { kind: 'menu' as const, itemId } : { kind: 'dismissed' as const })),
+    });
+    const store = createEditorStore(api);
+    await store.start();
+    const scm = createScmStore(api.scm);
+    await scm.start();
+    const wrapper = mount(EditorTabs, { props: { api, closeShortcut: 'Ctrl+W', projects: [], hosts: [] }, global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: store, [SCM_STORE]: scm, [TERMINAL_STORE as symbol]: createTerminalStore(api) } }, attachTo: document.body });
+    mounted.push(wrapper);
+    await flushPromises();
+    await wrapper.get('[data-testid="editor-tab"]').trigger('contextmenu', { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const request = vi.mocked(api.requestOverlay).mock.calls[0]![0];
+    if (request.kind !== 'menu') throw new Error('not a menu');
+    return { api, items: request.items.flatMap((item) => (item.kind === 'item' ? [item] : [])) };
+  }
+
+  it('offers Copy log and Add to Chat after the close entries, and runs each through main on its tab', async () => {
+    const copy = await jobMenu('copyLog');
+    expect(copy.items.map((item) => item.id)).toEqual(['moveLeft', 'moveRight', 'close', 'closeOthers', 'closeRight', 'closeAll', 'copyLog', 'addLogToChat']);
+    expect(copy.items.slice(-2).map((item) => item.label)).toEqual(['Copy log', 'Add to Chat']);
+    expect(copy.items.find((item) => item.id === 'addLogToChat')!.disabled).toBeUndefined();
+    expect(copy.api.forge.jobLogAction).toHaveBeenCalledWith('gl', 'copy');
+    const add = await jobMenu('addLogToChat');
+    expect(add.api.forge.jobLogAction).toHaveBeenCalledWith('gl', 'addToChat');
+  });
+
+  it('turns Add to Chat off with main\'s reason when the chat cannot take CI', async () => {
+    const reason = 'prod-1 runs an older Damocles that cannot take CI in a chat. Update Damocles there to add CI to its chats.';
+    const { items } = await jobMenu(undefined, reason);
+    const add = items.find((item) => item.id === 'addLogToChat')!;
+    expect(add.disabled).toBe(true);
+    expect(add.hint).toBe(reason);
+    expect(items.find((item) => item.id === 'copyLog')!.disabled).toBeUndefined();
+  });
+
+  it('turns Copy log and Add to Chat off with main\'s reason while the tab holds no log, ahead of a chat refusal', async () => {
+    const noLog = 'Damocles has not read this job\'s log yet.';
+    const { items } = await jobMenu(undefined, 'prod-1 runs an older Damocles that cannot take CI in a chat.', noLog);
+    for (const id of ['copyLog', 'addLogToChat']) {
+      const item = items.find((each) => each.id === id)!;
+      expect(item.disabled).toBe(true);
+      expect(item.hint).toBe(noLog);
+    }
+  });
+});
+
+describe('reordering tabs', () => {
+  const logTab: ShellEditorTab = { id: 'l', kind: 'log', title: 'main.log', displayPath: 'C:\\logs\\main.log', dirty: false, readOnly: true, conflict: false };
+  const threeTabs = (): ShellEditorTab[] => [codeTab('a', 'a.ts'), codeTab('b', 'b.ts'), logTab];
+
+  async function mountReorder(answer?: string) {
+    const api = fakeShellApi([], {
+      getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: threeTabs(), activeTabId: 'a' })),
+      requestOverlay: vi.fn(async () => (answer ? { kind: 'menu' as const, itemId: answer } : { kind: 'dismissed' as const })),
+    });
+    const store = createEditorStore(api);
+    await store.start();
+    const scm = createScmStore(api.scm);
+    await scm.start();
+    const wrapper = mount(EditorTabs, {
+      props: { api, closeShortcut: 'Ctrl+W', moveShortcuts: { left: 'Ctrl+Shift+PageUp', right: 'Ctrl+Shift+PageDown' }, projects: [], hosts: [] },
+      global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: store, [SCM_STORE]: scm, [TERMINAL_STORE as symbol]: createTerminalStore(api) } },
+      attachTo: document.body,
+    });
+    mounted.push(wrapper);
+    await flushPromises();
+    return { wrapper, api };
+  }
+
+  const ids = (wrapper: VueWrapper): Array<string | undefined> => wrapper.findAll('[data-editor-tab]').map((tab) => tab.attributes('data-tab-id'));
+
+  // The tabs side by side, 100px each from x 0, in a 1000px strip, as Chromium lays them out.
+  function layOut(wrapper: VueWrapper): void {
+    const rect = (left: number, width: number): DOMRect => ({ left, right: left + width, top: 0, bottom: 30, width, height: 30, x: left, y: 0, toJSON: () => ({}) });
+    wrapper.get('[data-testid="editor-tabs"]').element.getBoundingClientRect = () => rect(0, 1000);
+    wrapper.findAll('[data-editor-tab]').forEach((tab, index) => {
+      const element = tab.element as HTMLElement;
+      element.getBoundingClientRect = () => rect(index * 100, 100);
+      Object.defineProperty(element, 'offsetLeft', { configurable: true, value: index * 100 });
+      Object.defineProperty(element, 'offsetWidth', { configurable: true, value: 100 });
+    });
+  }
+
+  // A drag event at clientX whose transfer holds `data`; a dragover may read only its types, as in Chromium.
+  function dragEvent(type: string, data: Record<string, string>, clientX = 0): DragEvent {
+    const entries = new Map(Object.entries(data));
+    const event = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+    const transfer = {
+      get types() { return [...entries.keys()]; },
+      getData: (format: string) => (type === 'drop' ? entries.get(format) ?? '' : ''),
+      setData: (format: string, value: string) => void entries.set(format, value),
+      dropEffect: 'none',
+      effectAllowed: 'uninitialized',
+    };
+    Object.defineProperty(event, 'dataTransfer', { value: transfer });
+    Object.defineProperty(event, 'clientX', { value: clientX });
+    Object.defineProperty(event, 'clientY', { value: 10 });
+    return event;
+  }
+
+  it('moves a focused tab one place with Ctrl+Shift+PageUp and PageDown, and takes the keys at either end without a move', async () => {
+    const { wrapper, api } = await mountReorder();
+    const tab = (id: string) => wrapper.get(`[data-tab-id="${id}"]`);
+    expect(tab('a').attributes('aria-keyshortcuts')).toBe('Control+Shift+PageUp Control+Shift+PageDown');
+    await tab('b').trigger('keydown', { key: 'PageDown', ctrlKey: true, shiftKey: true });
+    expect(api.moveEditorTab).toHaveBeenLastCalledWith({ tabId: 'b', toIndex: 2 });
+    await tab('b').trigger('keydown', { key: 'PageUp', ctrlKey: true, shiftKey: true });
+    expect(api.moveEditorTab).toHaveBeenLastCalledWith({ tabId: 'b', toIndex: 0 });
+    const atStart = new KeyboardEvent('keydown', { key: 'PageUp', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    tab('a').element.dispatchEvent(atStart);
+    expect(atStart.defaultPrevented).toBe(true);
+    await tab('b').trigger('keydown', { key: 'PageDown', ctrlKey: true, shiftKey: true, altKey: true });
+    expect(api.moveEditorTab).toHaveBeenCalledTimes(2);
+    expect(ids(wrapper)).toEqual(['a', 'b', 'l']);
+  });
+
+  it('moves nothing until main publishes the order, then keeps focus on the moved tab and announces where it went', async () => {
+    const { wrapper, api } = await mountReorder();
+    const a = wrapper.get('[data-tab-id="a"]').element as HTMLElement;
+    a.focus();
+    await wrapper.get('[data-tab-id="a"]').trigger('keydown', { key: 'PageDown', ctrlKey: true, shiftKey: true });
+    await flushPromises();
+    expect(ids(wrapper)).toEqual(['a', 'b', 'l']);
+    const [codeA, codeB] = threeTabs();
+    api.pushEditorState({ ...EDITOR_STATE, tabs: [codeB!, codeA!, logTab], activeTabId: 'a' });
+    await flushPromises();
+    expect(ids(wrapper)).toEqual(['b', 'a', 'l']);
+    expect(document.activeElement).toBe(a);
+    const announcement = wrapper.get('[data-testid="editor-tab-announcement"]');
+    expect(announcement.attributes('aria-live')).toBe('polite');
+    expect(announcement.text()).toBe('a.ts moved to position 2 of 3');
+    shellI18n.global.locale.value = 'el';
+    api.pushEditorState({ ...EDITOR_STATE, tabs: [codeB!, logTab, codeA!], activeTabId: 'a' });
+    await flushPromises();
+    expect(announcement.text()).toBe('Το a.ts μετακινήθηκε στη θέση 3 από 3');
+  });
+
+  it('offers Move left and Move right above Close with their keys, each off at its end, and moves the tab on a pick', async () => {
+    const { wrapper, api } = await mountReorder('moveRight');
+    await wrapper.get('[data-tab-id="a"]').trigger('contextmenu', { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const request = vi.mocked(api.requestOverlay).mock.calls[0]![0];
+    if (request.kind !== 'menu') throw new Error('not a menu');
+    expect(request.items.slice(0, 4)).toEqual([
+      { kind: 'item', id: 'moveLeft', label: 'Move left', disabled: true, shortcut: 'Ctrl+Shift+PageUp' },
+      { kind: 'item', id: 'moveRight', label: 'Move right', disabled: false, shortcut: 'Ctrl+Shift+PageDown' },
+      { kind: 'separator' },
+      expect.objectContaining({ id: 'close' }),
+    ]);
+    expect(api.moveEditorTab).toHaveBeenCalledWith({ tabId: 'a', toIndex: 1 });
+    expect(api.editorTab).not.toHaveBeenCalled();
+  });
+
+  it('turns Move right off on the last tab', async () => {
+    const { wrapper, api } = await mountReorder();
+    await wrapper.get('[data-tab-id="l"]').trigger('contextmenu', { clientX: 10, clientY: 10 });
+    await flushPromises();
+    const request = vi.mocked(api.requestOverlay).mock.calls[0]![0];
+    if (request.kind !== 'menu') throw new Error('not a menu');
+    expect(request.items.slice(0, 2).map((item) => (item.kind === 'item' ? [item.id, item.disabled] : []))).toEqual([['moveLeft', false], ['moveRight', true]]);
+  });
+
+  it('drags a file tab as its file and its tab, draws the line where it lands, and asks main for the move on the drop', async () => {
+    const { wrapper, api } = await mountReorder();
+    layOut(wrapper);
+    const strip = wrapper.get('[data-testid="editor-tabs"]').element;
+    const start = dragEvent('dragstart', {});
+    wrapper.get('[data-tab-id="a"]').element.dispatchEvent(start);
+    expect(start.dataTransfer!.types).toEqual([EDITOR_TAB_DRAG_MIME, FILE_DRAG_MIME]);
+    expect(start.dataTransfer!.effectAllowed).toBe('copyMove');
+
+    // over its own place and the next tab's first half a drop moves nothing: no line, and the drag is not taken
+    const near = dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 140);
+    strip.dispatchEvent(near);
+    await nextTick();
+    expect(near.defaultPrevented).toBe(false);
+    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+
+    const over = dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 260);
+    strip.dispatchEvent(over);
+    await nextTick();
+    expect(over.defaultPrevented).toBe(true);
+    expect(over.dataTransfer!.dropEffect).toBe('move');
+    expect(wrapper.get('[data-testid="editor-tab-drop-line"]').attributes('style')).toContain('left: 300px');
+    strip.dispatchEvent(Object.defineProperty(dragEvent('dragleave', { [EDITOR_TAB_DRAG_MIME]: '' }), 'relatedTarget', { value: document.body }));
+    await nextTick();
+    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+
+    strip.dispatchEvent(dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 160));
+    await nextTick();
+    expect(wrapper.get('[data-testid="editor-tab-drop-line"]').attributes('style')).toContain('left: 200px');
+    const drop = dragEvent('drop', { [EDITOR_TAB_DRAG_MIME]: 'a', [FILE_DRAG_MIME]: '{}' }, 160);
+    strip.dispatchEvent(drop);
+    await nextTick();
+    expect(drop.defaultPrevented).toBe(true);
+    expect(api.moveEditorTab).toHaveBeenCalledWith({ tabId: 'a', toIndex: 1 });
+    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(ids(wrapper)).toEqual(['a', 'b', 'l']);
+  });
+
+  it('holds the strip\'s overflow hidden while a tab drag is near its edge, so Chromium\'s own drag scroll does not add to the strip\'s', async () => {
+    const { wrapper } = await mountReorder();
+    layOut(wrapper);
+    const strip = wrapper.get('[data-testid="editor-tabs"]');
+    Object.defineProperty(strip.element, 'scrollWidth', { configurable: true, value: 2000 });
+    Object.defineProperty(strip.element, 'clientWidth', { configurable: true, value: 1000 });
+    wrapper.get('[data-tab-id="a"]').element.dispatchEvent(dragEvent('dragstart', {}));
+    strip.element.dispatchEvent(dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 995));
+    await nextTick();
+    expect(strip.classes()).toContain('overflow-x-hidden!');
+    strip.element.dispatchEvent(dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 500));
+    await nextTick();
+    expect(strip.classes()).not.toContain('overflow-x-hidden!');
+  });
+
+  it('drags a tab with no file as its tab alone, and leaves a drag that carries no tab to the strip\'s other targets', async () => {
+    const { wrapper, api } = await mountReorder();
+    layOut(wrapper);
+    const tab = wrapper.get('[data-tab-id="l"]');
+    expect(tab.attributes('draggable')).toBe('true');
+    const start = dragEvent('dragstart', {});
+    tab.element.dispatchEvent(start);
+    expect(start.dataTransfer!.types).toEqual([EDITOR_TAB_DRAG_MIME]);
+    expect(start.dataTransfer!.effectAllowed).toBe('move');
+    tab.element.dispatchEvent(dragEvent('dragend', {}));
+    const strip = wrapper.get('[data-testid="editor-tabs"]').element;
+    const files = dragEvent('dragover', { Files: '' }, 20);
+    strip.dispatchEvent(files);
+    await nextTick();
+    expect(files.defaultPrevented).toBe(false);
+    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(api.moveEditorTab).not.toHaveBeenCalled();
   });
 });

@@ -108,7 +108,7 @@ describe('shownAppearance', () => {
     const { appearance } = await renderAppearance(THEME, 'dark', DEFAULT_SHELL_LAYOUT);
     expect(appearance.wallpapers).toHaveLength(2);
     expect(appearance.arrangement.sidebarWidth).toBe(Math.round(DEFAULT_SHELL_LAYOUT.sidebarWidth));
-    expect(Object.keys(appearance.arrangement).sort()).toEqual(['grid', 'sectionOrder', 'sections', 'sidebarWidth']);
+    expect(Object.keys(appearance.arrangement).sort()).toEqual(['dock', 'grid', 'sectionOrder', 'sections', 'sidebarWidth']);
     const own = await renderAppearance({ ...THEME, layout: { sidebarWidth: 400 } }, 'dark', DEFAULT_SHELL_LAYOUT);
     expect(own.appearance.arrangement.sidebarWidth).toBe(400);
     // the sample window always draws the sidebar, so a hidden one still takes its width from the side pane's room

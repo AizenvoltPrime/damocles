@@ -54,6 +54,9 @@ export function fakeOverlayElectron(webPreferences: unknown[] = []): Record<stri
     readonly setVisible = vi.fn((visible: boolean) => {
       this.visible = visible;
     });
+    getVisible(): boolean {
+      return this.visible;
+    }
     constructor(options: { webPreferences: unknown }) {
       webPreferences.push(options.webPreferences);
     }
@@ -68,6 +71,7 @@ export function fakeOverlayWindow() {
     focused: true,
     contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
     contentView: {
+      children,
       addChildView: vi.fn((view: unknown) => {
         const at = children.indexOf(view);
         if (at >= 0) children.splice(at, 1);
@@ -84,6 +88,7 @@ export function fakeOverlayWindow() {
 
 export type FakeOverlayView = {
   visible: boolean;
+  setVisible: ReturnType<typeof vi.fn<(visible: boolean) => void>>;
   bounds: { x: number; y: number; width: number; height: number };
   webContents: EventEmitter & {
     ipc: EventEmitter & { handlers: Map<string, (event: unknown, ...args: unknown[]) => unknown> };

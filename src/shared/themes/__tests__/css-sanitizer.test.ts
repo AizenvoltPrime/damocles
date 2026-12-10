@@ -26,7 +26,7 @@ function checked(result: SanitizedThemeCss, families: readonly string[] = FAMILI
   expect(again.scoped).toEqual(result.scoped);
   for (const css of Object.values(result.scoped)) {
     expect(css).not.toContain('</');
-    expect(css).toMatch(/^@layer damocles-user \{ @scope \(\[data-theme-scope~="[a-zA-Z]+"\]\) to \(\[data-trusted\], \[data-trusted-mark\], \.monaco-editor, \.xterm\) \{ /);
+    expect(css).toMatch(/^@layer damocles-user \{ @scope \(\[data-theme-scope~="[a-zA-Z]+"\](:not\(\[data-theme-scope-paint\]\))?\) to \(\[data-trusted\], \[data-trusted-mark\], \.monaco-editor, \.xterm\) \{ /);
   }
   return result;
 }
@@ -103,15 +103,18 @@ describe('sanitizeThemeCss: harmless CSS survives unchanged', () => {
 
   it('wraps each region in the user layer and a scope that stops at trusted UI, Monaco and xterm', () => {
     const result = checked(sanitizeThemeCss(Object.fromEntries(CSS_REGIONS.map((region) => [region, 'a { color: red }'])), { families: [] }));
+    const limit = 'to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { :where(:scope) a{color:red} }';
     for (const region of CSS_REGIONS) {
-      expect(result.scoped[region]).toBe(`@layer damocles-user { @scope ([data-theme-scope~="${region}"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { :where(:scope) a{color:red} } }`);
+      expect(result.scoped[region]).toBe(region === 'sidebar'
+        ? `@layer damocles-user { @scope ([data-theme-scope~="sidebar"]:not([data-theme-scope-paint])) ${limit} @scope ([data-theme-scope~="sidebar"][data-theme-scope-paint]) ${limit} }`
+        : `@layer damocles-user { @scope ([data-theme-scope~="${region}"]) ${limit} }`);
       expect(result.kept[region]).toBe('a { color: red }');
     }
   });
 
   it('matches only strict descendants of a scope root: every selector, nested ones too, takes :where(:scope) and a space', () => {
-    const result = checked(sanitizeThemeCss({ sidebar: 'a, b:hover > i { color: red } @media (hover: hover) { @supports (color: red) { ::selection, li::marker { color: red } } }' }, { families: [] }));
-    expect(result.scoped.sidebar).toBe('@layer damocles-user { @scope ([data-theme-scope~="sidebar"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { '
+    const result = checked(sanitizeThemeCss({ transcript: 'a, b:hover > i { color: red } @media (hover: hover) { @supports (color: red) { ::selection, li::marker { color: red } } }' }, { families: [] }));
+    expect(result.scoped.transcript).toBe('@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { '
       + ':where(:scope) a,:where(:scope) b:hover>i{color:red}@media (hover:hover){@supports (color:red){:where(:scope) ::selection,:where(:scope) li::marker{color:red}}} } }');
   });
 
@@ -371,6 +374,7 @@ describe('sanitizeThemeCss: selectors', () => {
     ['[*|data-trusted]', 'selector'],
     ['[data-theme-scope~=transcript] p', 'selector'],
     ['[data-theme-scope]', 'selector'],
+    ['[data-theme-scope-paint] p', 'selector'],
     ['p:not([data-trusted])', 'selector'],
     ['.monaco-editor', 'selector'],
     ['.MONACO-editor .view-lines', 'selector'],
@@ -601,7 +605,9 @@ describe('sanitizeThemeCss: properties', () => {
     ['outline: var(--d-chat-column) solid red', 'function'], ['border-left: var(--d-chat-column) solid', 'function'], ['box-shadow: 0 0 0 var(--d-chat-column) red', 'function'],
     ['text-shadow: var(--d-chat-column) 0 red', 'function'], ['text-decoration: underline var(--d-chat-column)', 'function'], ['color: var(--d-chat-column)', 'function'],
     ['border-color: var(--d-font-size)', 'function'], ['background: var(--d-shadow)', 'function'], ['background: var(--d-surface-alpha)', 'function'],
-    ['border: 1px solid var(--d-border)', undefined], ['box-shadow: 0 0 4px var(--d-accent)', undefined], ['outline-color: var(--d-safety-danger)', undefined],
+    ['border: 1px solid var(--d-border)', undefined], ['box-shadow: 0 0 4px var(--d-accent)', undefined], ['outline-color: var(--d-safety-red)', undefined],
+    ['color: var(--d-hue-purple-text)', undefined], ['border-color: var(--d-hue-blue)', undefined], ['background: var(--d-on-hue-gray)', undefined],
+    ['outline-color: var(--d-safety-danger)', 'function'],
     ['box-shadow: inset 0 0 0 1px red, 0 0 2px blue', undefined], ['box-shadow: banana 0 0 red', undefined],
     [`box-shadow: ${Array.from({ length: CSS_MAX_LAYERS }, () => '0 0 9px red').join(',')}`, undefined],
     [`box-shadow: ${Array.from({ length: CSS_MAX_LAYERS + 1 }, () => '0 0 9px red').join(',')}`, 'valueOutOfRange'],
@@ -646,6 +652,143 @@ describe('sanitizeThemeCss: properties', () => {
     const result = sanitizeThemeCss({ transcript: 'p { background: a\\</b }', sidebar: 'p { color: red }' }, { families: [] });
     expect(result.dropped).toEqual([{ region: 'transcript', reason: 'parseError', text: 'p { background: a\\</b }' }]);
     expect(Object.keys(result.scoped)).toEqual(['sidebar']);
+  });
+});
+
+// The theme layer outranks the app's focus rings, so a focus rule that hides the indicator would leave keyboard users lost.
+describe('sanitizeThemeCss: a focus rule keeps its indicator', () => {
+  const focusVerdict = (declaration: string, selector = 'button:focus-visible'): CssDropReason | undefined => {
+    const { drops, inner } = clean(`${selector} { ${declaration} }`);
+    if (drops.length === 0) return undefined;
+    expect(drops).toHaveLength(1);
+    expect(inner).toMatch(/\{\}$/);
+    return drops[0]![0];
+  };
+
+  it.each([
+    'outline: none', 'OUTLINE: NONE', 'outline: n\\6f ne', 'outline: 0', 'outline: hidden', 'outline: 0px solid red', 'outline: 0rem dashed',
+    'outline: 2px hidden red', 'outline: 2px none', 'outline: 2px red', 'outline: thin', 'outline: 2px solid transparent', 'outline: solid #ff000000',
+    'outline: solid rgb(0 0 0 / 0)', 'outline: initial', 'outline: unset', 'outline: inherit',
+    'outline-style: none', 'outline-style: hidden', 'outline-style: initial', 'outline-style: unset', 'outline-style: inherit',
+    'outline-width: 0', 'outline-width: 0px', 'outline-width: 0em', 'outline-width: 0.0rem',
+    'outline-color: transparent', 'outline-color: TRANSPARENT', 'outline-color: #0000', 'outline-color: #ff000000', 'outline-color: rgb(255 0 0 / 0)',
+    'outline-color: rgba(0, 0, 0, 0)', 'outline-color: hsl(0 0% 0% / 0%)', 'outline-color: hsla(0, 0%, 0%, 0)', 'outline-color: color-mix(in srgb, transparent, transparent)',
+    // a pane token is see-through while a wallpaper shows
+    'outline-color: var(--d-pane-chat)', 'outline: 2px solid var(--d-pane-sidebar)',
+    'box-shadow: none', 'box-shadow: NONE', 'box-shadow: initial', 'box-shadow: unset', 'box-shadow: inherit',
+    // revert gives the UA's none, inherit a parent's width, which computes to 0 under its style none: no CSS-wide keyword proves a ring
+    'outline: revert', 'outline: revert-layer', 'outline-style: revert', 'outline-style: revert-layer',
+    'outline-width: inherit', 'outline-width: initial', 'outline-width: unset', 'outline-width: revert', 'outline-width: revert-layer',
+    'outline-color: inherit', 'outline-color: initial', 'outline-color: unset', 'outline-color: revert', 'outline-color: revert-layer',
+    'box-shadow: revert', 'box-shadow: REVERT-LAYER',
+    // below CSS_MIN_TEXT_ALPHA
+    'outline-color: #ff000003', 'outline-color: #ff000065', 'outline-color: rgb(255 0 0 / 39%)', 'outline: 2px solid rgb(0 0 0 / 0.1)',
+    // shadows that paint nothing: no layer reaches past its box, or every layer is see-through
+    'box-shadow: 0 0 0 0 red', 'box-shadow: 0 0 transparent', 'box-shadow: 0 0 red', 'box-shadow: 0px 0em 0rem red', 'box-shadow: inset 0 0 0 0 red',
+    'box-shadow: inset 0 0 red', 'box-shadow: 0 0 0 -2px red', 'box-shadow: 0 0 4px -4px red', 'box-shadow: 0 0 0 2px transparent',
+    'box-shadow: 0 0 0 2px #ff000003', 'box-shadow: 0 0 0 2px rgb(255 0 0 / 0.39)', 'box-shadow: 0 0 0 2px var(--d-pane-chat)',
+    'box-shadow: 0 0 0 0 red, 0 0 0 2px transparent, inset 0 0 #000',
+  ])('refuses %s', (declaration) => {
+    expect(focusVerdict(declaration)).toBe('hidesFocus');
+  });
+
+  it.each([
+    ':focus', ':focus-visible', ':focus-within', ':FOCUS', ':f\\6f cus-visible', 'a:is(:hover, :focus)', 'a:where(.x :focus-within)', 'a:not(:not(:focus))',
+    // the app draws a text field's ring on its container (focus-within:shadow-*), and :focus-within matches the focused element too
+    'label:focus-within:not(:focus-visible)', 'div:focus-within:not(:focus)',
+    // a focused list draws its ring on the active row (ChatRow.vue's group-focus-visible:outline)
+    '[role="listbox"]:focus-visible [data-chat-row]', 'a:is(:focus .b):not(:focus-visible)', 'a:focus:not(.x:focus-visible)', 'a:focus:not(:focus-visible .x)',
+    // an alternative of :is() rules nothing out for the others
+    'a:is(:focus, .x:not(:focus-visible))', 'a:where(:focus, :hover:not(:focus))',
+  ])('reads %s as a focus selector', (selector) => {
+    expect(focusVerdict('outline: none', selector)).toBe('hidesFocus');
+  });
+
+  it.each([
+    ':focus:not(:focus-visible)', 'button:FOCUS:not(:FOCUS-VISIBLE)', 'a:focus:not(.x, :focus-visible)', 'a:is(:focus, :hover):not(:focus-visible)',
+    'a:not(:focus)', 'a:not(:focus-visible)', 'a:not(:focus-within)', 'a:not(:is(:focus, .x))', 'li:not(:focus-within) a', ':focus:not(:focus-visible) .x',
+  ])('lets %s, whose focus state is negated or never visible, remove a ring', (selector) => {
+    for (const declaration of ['outline: none', 'box-shadow: none', 'outline-width: inherit']) expect(focusVerdict(declaration, selector)).toBeUndefined();
+  });
+
+  it.each([
+    // the forced colors pattern of docs/invariants.md "Design tokens": a transparent outline beside a ring
+    'outline: 2px solid transparent; box-shadow: 0 0 0 2px var(--d-accent-fill)',
+    'outline: none; box-shadow: 0 0 0 2px red', 'outline: 0; box-shadow: inset 0 0 0 2px #fff', 'box-shadow: none; outline: 2px solid red',
+    'outline: revert; box-shadow: 0 0 0 0 red, 0 0 0 2px red',
+    'outline-color: transparent; outline: 2px solid red; box-shadow: none',
+    'outline-style: solid; outline-width: 2px; outline-color: currentcolor; box-shadow: none',
+    'outline: none !important; box-shadow: 0 0 0 2px red !important',
+  ])('keeps a rule that paints its own indicator: %s', (declarations) => {
+    const { drops, inner } = clean(`a:focus-visible { ${declarations} }`);
+    expect(drops).toEqual([]);
+    expect(inner).not.toBe('a:focus-visible{}');
+  });
+
+  it.each([
+    ['outline: 2px solid red; outline-color: transparent; box-shadow: none', ['outline-color: transparent', 'box-shadow: none']],
+    // an important declaration wins over every normal one of another rule, so only an important ring outweighs it
+    ['outline: none !important; box-shadow: 0 0 0 2px red', ['outline: none !important']],
+    ['outline: none; box-shadow: 0 0 0 2px rgb(0 0 0 / 10%)', ['outline: none', 'box-shadow: 0 0 0 2px rgb(0 0 0 / 10%)']],
+    // the app may leave an outline color transparent, so longhands prove an outline only with all three
+    ['outline-style: solid; outline-width: 2px; box-shadow: none', ['box-shadow: none']],
+    // a color the sanitizer cannot prove Chromium reads keeps the ring it restyles, but proves no ring of its own
+    ['outline: 2px solid rgb(from red r g b); box-shadow: none', ['box-shadow: none']],
+    ['outline: 2px solid foo; outline-color: red; box-shadow: none', ['box-shadow: none']],
+  ])('drops what hides the indicator from %s', (declarations, dropped) => {
+    const { drops } = clean(`a:focus-visible { ${declarations} }`);
+    expect(drops).toEqual(dropped.map((text) => ['hidesFocus', text]));
+  });
+
+  it('sanitizes the kept rules of every new case to themselves', () => {
+    const css = [
+      ':focus:not(:focus-visible) { outline: none }',
+      'a:focus-within { box-shadow: revert; color: red }',
+      'a:focus-visible { outline: 2px solid transparent; box-shadow: 0 0 0 2px var(--d-accent-fill) }',
+      'b:focus-visible { outline: 2px solid red; outline-color: #ff000003; box-shadow: 0 0 transparent }',
+      'c:focus { outline: none !important; box-shadow: 0 0 0 2px red; outline-width: inherit }',
+    ].join('\n');
+    const first = sanitizeThemeCss({ transcript: css }, { families: [] });
+    expect(first.dropped.map((part) => part.text)).toEqual([
+      'box-shadow: revert', 'outline-color: #ff000003', 'box-shadow: 0 0 transparent', 'outline: none !important', 'outline-width: inherit',
+    ]);
+    expect(first.dropped.every((part) => part.reason === 'hidesFocus')).toBe(true);
+    const again = sanitizeThemeCss(first.kept, { families: [] });
+    expect(again.dropped).toEqual([]);
+    expect(again.kept).toEqual(first.kept);
+    expect(again.scoped).toEqual(first.scoped);
+  });
+
+  it('refuses the declaration when any selector of the list targets focus, and keeps the rule\'s other declarations', () => {
+    const { kept, inner, drops } = clean('a, b:focus-visible { outline: none; color: red; box-shadow: none }');
+    expect(drops).toEqual([['hidesFocus', 'outline: none'], ['hidesFocus', 'box-shadow: none']]);
+    expect(kept).toBe('a, b:focus-visible { color: red; }');
+    expect(inner).toBe('a,b:focus-visible{color:red}');
+  });
+
+  it('refuses in a rule nested in an at-rule and in the paint-only region', () => {
+    expect(reasons('@media (hover: hover) { @supports (color: red) { a:focus { outline-style: none } } }')).toEqual(['hidesFocus']);
+    expect(sanitizeThemeCss({ chatChrome: 'a:focus-visible { outline-width: 0 }' }, { families: [] }).dropped).toEqual([
+      { region: 'chatChrome', reason: 'hidesFocus', text: 'outline-width: 0', line: 1 },
+    ]);
+  });
+
+  it.each([
+    'outline: 2px solid var(--d-accent-fill)', 'outline: 3px dashed red', 'outline: auto', 'outline: solid', 'outline: double 4px #ff8800',
+    'outline: thin dotted currentcolor', 'outline-style: dotted', 'outline-style: auto', 'outline-width: 3px',
+    'outline-width: thin', 'outline-color: var(--d-accent)', 'outline-color: rgb(255 0 0 / 50%)', 'outline-color: #ff000080', 'outline-color: #ff000066',
+    'outline-color: currentcolor', 'outline-color: Highlight', 'outline-color: color(srgb 1 0 0)', 'outline-offset: -2px', 'outline-offset: 0',
+    'box-shadow: 0 0 0 2px var(--d-accent-fill)', 'box-shadow: inset 0 0 0 1px red', 'box-shadow: 0 0 2px red', 'box-shadow: 2px 0 red',
+    'box-shadow: 0 0 0 2px #ff000066', 'box-shadow: inset 4px 0 0 -2px red', 'box-shadow: 0 0 8px rgb(0 0 0 / 50%)', 'box-shadow: 0 0 0 2px Highlight',
+    'border-color: transparent', 'background: none',
+  ])('keeps %s, a restyled ring', (declaration) => {
+    expect(focusVerdict(declaration)).toBeUndefined();
+  });
+
+  it('leaves a rule that targets no focus state free to remove an outline', () => {
+    for (const declaration of ['outline: none', 'outline-width: 0', 'outline-color: transparent', 'box-shadow: none']) {
+      expect(focusVerdict(declaration, 'a:hover')).toBeUndefined();
+    }
   });
 });
 
@@ -699,6 +842,33 @@ describe('sanitizeThemeCss: chatChrome takes paint properties only', () => {
     const result = checked(sanitizeThemeCss({ chatChrome: css, composerStatus: css }, { families: [] }));
     expect(result.kept.composerStatus).toBe(css);
     expect(result.dropped.map((part) => part.region)).toEqual(['chatChrome', 'chatChrome']);
+  });
+});
+
+// The project rail's list is a sidebar root of the rail's fixed width that holds the host caps' safety marks, so a themed size
+// there would push a mark out of the rail's clip.
+describe('sanitizeThemeCss: a paint-only sidebar root paints only the region\'s paint declarations', () => {
+  const LIMIT = 'to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm)';
+  const FULL = `@scope ([data-theme-scope~="sidebar"]:not([data-theme-scope-paint])) ${LIMIT}`;
+  const PAINT = `@scope ([data-theme-scope~="sidebar"][data-theme-scope-paint]) ${LIMIT}`;
+
+  it('keeps and lists the geometry as the region allows it, and paints it on every sidebar root but a paint-only one', () => {
+    const css = '* { margin: 4rem !important; padding: 4rem !important; color: rgb(255, 0, 255) !important; }';
+    const result = checked(sanitizeThemeCss({ sidebar: css }, { families: [] }));
+    expect([result.kept.sidebar, result.dropped]).toEqual([css, []]);
+    expect(result.scoped.sidebar).toBe(`@layer damocles-user { ${FULL} { :where(:scope) *{margin:4rem!important;padding:4rem!important;color:rgb(255,0,255)!important} } `
+      + `${PAINT} { :where(:scope) *{color:rgb(255,0,255)!important} } }`);
+  });
+
+  it('paints no geometry on a paint-only root, inside at-rules too', () => {
+    const result = checked(sanitizeThemeCss({ sidebar: 'a { padding: 1rem; gap: 1rem } @media (hover: hover) { b { line-height: 2 } }' }, { families: [] }));
+    expect(result.scoped.sidebar).toBe(`@layer damocles-user { ${FULL} { :where(:scope) a{padding:1rem;gap:1rem}@media (hover:hover){:where(:scope) b{line-height:2}} } `
+      + `${PAINT} { :where(:scope) a{}@media (hover:hover){:where(:scope) b{}} } }`);
+  });
+
+  it('keeps a focus rule that paints its own ring whole on a paint-only root', () => {
+    const result = checked(sanitizeThemeCss({ sidebar: 'a:focus-visible { outline: none; box-shadow: 0 0 0 2px red; padding: 1px }' }, { families: [] }));
+    expect(result.scoped.sidebar).toContain(`${PAINT} { :where(:scope) a:focus-visible{outline:none;box-shadow:0 0 0 2px red} }`);
   });
 });
 

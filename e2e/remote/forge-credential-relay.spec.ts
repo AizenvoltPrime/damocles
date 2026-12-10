@@ -7,7 +7,8 @@ import { startForgeStub, type ForgeStub } from '../desktop/support/forge-stub';
 import { writeUserSettings, type HermeticHome } from '../desktop/support/hermetic';
 import { agentBash } from '../desktop/support/agent-bash';
 import { recordingCredentialHelper, type RecordingCredentialHelper } from '../desktop/support/recording-credential-helper';
-import { commitMessage, scmSection, setSection } from '../desktop/support/scm';
+import { commitMessage, scmSection } from '../desktop/support/scm';
+import { openTool } from '../desktop/support/dock';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
 import { overlayPage, shellPage } from '../desktop/support/shell';
 import { openTerminal, runInTerminal } from '../desktop/support/terminal';
@@ -135,18 +136,21 @@ async function tokenSignIn(app: ElectronApplication, logins: readonly (keyof typ
   await closeSettingsModal(overlay);
 }
 
+/** Connects to /srv/app and opens Changes, whose branch row holds the account button. */
 async function connect(run: RelayRun): Promise<{ hostId: string; key: string; shell: Page; chip: Locator }> {
   const hostId = await addHost(run.app, { alias: 'prod-1', name: 'prod-1' });
   const key = await openRemoteFolder(run.app, hostId, APP);
   await remoteProjectKey(run.app, { authorityKey: `ssh+${hostId}` }, APP);
   const shell = await shellPage(run.app);
-  return { hostId, key, shell, chip: scmSection(shell).getByTestId('forge-account-chip') };
+  await openTool(shell, 'scm');
+  await expect(commitMessage(shell)).toBeVisible(CHECKED);
+  return { hostId, key, shell, chip: scmSection(shell).getByTestId('scm-branch-row').getByTestId('forge-account-chip') };
 }
 
 /** Push from the menu once Source Control shows the commit the target made as outgoing, which enables the command. */
 async function push(run: RelayRun): Promise<void> {
   const shell = await shellPage(run.app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible(CHECKED);
   await expect(scmSection(shell).getByRole('button', { name: /^Push \d+ commits? to origin\/main$/ }).first()).toBeVisible(CHECKED);
   await clickMenu(run.app, 'damocles.git.push');
@@ -179,9 +183,9 @@ test('an explicitly bound account answers Source Control and terminal pushes on 
   await targetRepo(run);
   await tokenSignIn(run.app, ['alexios-s', 'work-alexios']);
   const { hostId, key, chip } = await connect(run);
-  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, no account chosen, ${REPO}`, CHECKED);
   await pickInChip(run, chip, 'alexios-s');
-  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen by you`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen by you, ${REPO}`, CHECKED);
 
   const head = (await run.fixture.sh(`git -C ${APP} rev-parse HEAD`, 'dev')).trim();
   await push(run);
@@ -217,7 +221,7 @@ test('an account chosen automatically asks consent naming it, once; a project on
   const head = await targetRepo(run);
   await tokenSignIn(run.app, ['alexios-s']);
   const { hostId, chip } = await connect(run);
-  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: alexios-s on ${GITLAB}, chosen automatically, ${REPO}`, CHECKED);
 
   await push(run);
   const overlay = await overlayPage(run.app);
@@ -232,7 +236,7 @@ test('an account chosen automatically asks consent naming it, once; a project on
 
   // "Use Git's own credentials": the target's git asks this computer through today's relay, whose consent names no account
   await pickInChip(run, chip, "Use Git's own credentials");
-  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials`, CHECKED);
+  await expect(chip).toHaveAccessibleName(`Accounts: ${GITLAB}, Git's own credentials, ${REPO}`, CHECKED);
   const next = await commitOnTarget(run, 'delegated.txt');
   await push(run);
   await expect(consent).toBeVisible(CHECKED);

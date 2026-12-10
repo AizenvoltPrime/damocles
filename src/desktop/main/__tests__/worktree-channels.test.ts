@@ -61,10 +61,11 @@ describe('worktree channels', () => {
   });
 
   it('accepts each worktree dialog\'s own answers only, for the dialog main issued', () => {
-    const remove = dialog({ dialog: 'delete', path: '/w', branch: 'damocles/x', uncommitted: [{ path: 'a.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: true });
-    expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true }, remove)).toEqual({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true });
+    const remove = dialog({ dialog: 'delete', path: '/w', branch: 'damocles/x', uncommitted: [{ path: 'a.ts', letter: 'M' }], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: true, chats: [], moreChats: 0, artifactCount: 0, busy: false });
+    expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true, deleteChats: false, deleteArtifacts: false }, remove)).toEqual({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true, deleteChats: false, deleteArtifacts: false });
     // a locked checkbox cannot change, and another dialog's answer is refused
-    expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: false }, remove)).toBeUndefined();
+    expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: false, deleteChats: false, deleteArtifacts: false }, remove)).toBeUndefined();
+    expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: true }, remove)).toBeUndefined();
     expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'setupReview', choice: 'run' }, remove)).toBeUndefined();
     const merge = dialog({ dialog: 'mergeMessage', branch: 'damocles/x', target: 'main', files: [{ path: 'a.ts', letter: 'A' }] });
     expect(merge).toMatchObject({ files: [{ path: 'a.ts', letter: 'A' }] });
@@ -88,6 +89,31 @@ describe('worktree channels', () => {
     expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'leftovers', choice: 'delete', path: '/a' }, unused)).toBeUndefined();
     expect(parseOverlayAnswer({ kind: 'worktreeDialog', dialog: 'leftovers', choice: 'reveal', path: '/n' }, unused)).toBeUndefined();
     expect(parseOverlayAnswer({ kind: 'dismissed' }, leftovers)).toEqual({ kind: 'dismissed' });
+  });
+
+  it('takes Delete\'s chat choices only as the dialog offered them: chats only when it listed one, artifacts only with the chats', () => {
+    const base = { dialog: 'delete', path: '/w', branch: 'damocles/x', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: false, deleteBranchLocked: false } as const;
+    const answer = (deleteChats: unknown, deleteArtifacts: unknown): Record<string, unknown> => ({ kind: 'worktreeDialog', dialog: 'delete', choice: 'delete', deleteBranch: false, deleteChats, deleteArtifacts });
+    const withChats = dialog({ ...base, chats: ['Fix login', ''], moreChats: 0, artifactCount: 3, busy: true });
+    expect(parseOverlayAnswer(answer(true, true), withChats)).toEqual(answer(true, true));
+    expect(parseOverlayAnswer(answer(true, false), withChats)).toEqual(answer(true, false));
+    expect(parseOverlayAnswer(answer(false, false), withChats)).toEqual(answer(false, false));
+    expect(parseOverlayAnswer(answer(false, true), withChats)).toBeUndefined();
+    expect(parseOverlayAnswer(answer('yes', false), withChats)).toBeUndefined();
+    expect(parseOverlayAnswer({ ...answer(false, false), extra: 1 }, withChats)).toBeUndefined();
+    const noArtifacts = dialog({ ...base, chats: ['Fix login'], moreChats: 0, artifactCount: 0, busy: false });
+    expect(parseOverlayAnswer(answer(true, true), noArtifacts)).toBeUndefined();
+    const noChats = dialog({ ...base, chats: [], moreChats: 0, artifactCount: 0, busy: false });
+    expect(parseOverlayAnswer(answer(true, false), noChats)).toBeUndefined();
+    expect(parseOverlayAnswer(answer(false, false), noChats)).toEqual(answer(false, false));
+  });
+
+  it('lists at most five chat titles, made visible, and counts the rest as more', () => {
+    const titles = ['a\u202Eb', 'two', 'three', 'four', 'five', 'six', 'seven'];
+    const shown = dialog({ dialog: 'delete', path: '/w', branch: 'b', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: false, deleteBranchLocked: false, chats: titles, moreChats: 4, artifactCount: 2, busy: false });
+    expect(shown.dialog === 'delete' && shown.chats).toHaveLength(5);
+    expect(shown.dialog === 'delete' && shown.chats[0]).not.toContain('\u202E');
+    expect(shown).toMatchObject({ moreChats: 6, artifactCount: 2, busy: false });
   });
 
   it('shows git and disk text with its control and bidi characters visible, keeps each file\'s status letter, and cuts the lists to bounds', () => {
@@ -120,7 +146,10 @@ describe('worktree channels', () => {
     expect(warnings).toEqual(['The merge needs its commit message dialog, which could not be shown, so nothing was merged.']);
     const dismissed = createWorktreeDialogAsker({ overlay: () => ({ request: async () => ({ kind: 'dismissed' }) }), focused: () => undefined, ask: async () => 0, warn: () => undefined, t: (message) => message, log: () => undefined });
     expect(await dismissed({ dialog: 'setupReview', projectName: 'p', commands: ['npm ci'] })).toEqual({ dialog: 'setupReview', choice: 'skip' });
-    expect(cancelAnswer({ dialog: 'delete', path: '/w', branch: 'b', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false })).toEqual({ dialog: 'delete', choice: 'cancel', deleteBranch: true });
+    const remove: WorktreeDialog = { dialog: 'delete', path: '/w', branch: 'b', uncommitted: [], submoduleChanges: [], unmergedCommits: [], deleteBranchDefault: true, deleteBranchLocked: false, chats: ['Fix login'], moreChats: 0, artifactCount: 1, busy: false };
+    expect(cancelAnswer(remove)).toEqual({ dialog: 'delete', choice: 'cancel', deleteBranch: true, deleteChats: false, deleteArtifacts: false });
+    // the message box offers no choice about the chats, so its Delete keeps them
+    expect(await ask(remove)).toEqual({ dialog: 'delete', choice: 'delete', deleteBranch: true, deleteChats: false, deleteArtifacts: false });
   });
 });
 

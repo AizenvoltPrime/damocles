@@ -222,7 +222,7 @@ const reasonId = (level: 'menu' | 'submenu', index: number): string => `${menuId
 // A disabled item dims its icon, label and check, never its reason.
 const dimmed = (item: MenuEntry): string => (item.disabled ? 'opacity-50' : '');
 
-const rowClass = 'group/item flex cursor-pointer items-center gap-2.25 rounded-7 px-2.25 py-1.5 text-12.5 outline-none hover:bg-(--d-hover) focus:bg-(--d-hover)';
+const rowClass = 'group/item flex cursor-pointer items-center gap-2.25 rounded-7 px-2.25 py-1.5 text-12.5 focus-visible:outline-hidden hover:bg-(--d-hover) focus:bg-(--d-hover)';
 // faint and faint-text both reach AA on the card and on a hovered or focused row (palette-contrast.test.ts)
 const reasonClass = 'shrink-0 whitespace-nowrap text-11 text-(--d-faint) group-hover/item:text-(--d-faint-text) group-focus/item:text-(--d-faint-text)';
 </script>
@@ -250,7 +250,7 @@ const reasonClass = 'shrink-0 whitespace-nowrap text-11 text-(--d-faint) group-h
         data-testid="overlay-menu-filter"
         :aria-label="request.filterPlaceholder"
         :placeholder="request.filterPlaceholder"
-        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) outline-none placeholder:text-(--d-faint)"
+        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-(--d-text) focus-visible:outline-hidden placeholder:text-(--d-faint)"
         @keydown="onFilterKeydown"
       >
     </label>

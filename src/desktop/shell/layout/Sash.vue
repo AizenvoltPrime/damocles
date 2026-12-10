@@ -36,8 +36,11 @@ const vertical = computed(() => props.orientation === 'vertical');
 // 1: the pane `value` sizes grows as the sash moves right or down; -1: it shrinks.
 const growth = computed(() => (props.pane === 'before' ? 1 : -1));
 
-const upper = (): number => Math.max(props.min, props.max);
-const clamp = (size: number): number => Math.round(Math.min(Math.max(size, props.min), upper()));
+// Value and bounds are whole pixels inside the caller's range, so End's value equals aria-valuemax.
+const lower = (): number => Math.ceil(props.min);
+const upper = (): number => Math.max(lower(), Math.floor(props.max));
+const clamp = (size: number): number => Math.min(Math.max(Math.round(size), lower()), upper());
+const now = computed(() => clamp(props.value));
 const coordinate = (event: PointerEvent): number => (vertical.value ? event.clientX : event.clientY);
 
 function onPointerDown(event: PointerEvent): void {
@@ -77,7 +80,7 @@ function onKeydown(event: KeyboardEvent): void {
   const keys: Record<string, number> = vertical.value
     ? { ArrowLeft: props.value - step, ArrowRight: props.value + step }
     : { ArrowUp: props.value - step, ArrowDown: props.value + step };
-  const next = { ...keys, Home: props.min, End: upper() }[event.key];
+  const next = { ...keys, Home: lower(), End: upper() }[event.key];
   if (next === undefined) return;
   event.preventDefault();
   emit('resize', clamp(next));
@@ -91,13 +94,13 @@ function onKeydown(event: KeyboardEvent): void {
     :tabindex="disabled ? undefined : 0"
     :aria-orientation="orientation"
     :aria-label="label"
-    :aria-valuenow="disabled ? undefined : value"
-    :aria-valuemin="disabled ? undefined : min"
+    :aria-valuenow="disabled ? undefined : now"
+    :aria-valuemin="disabled ? undefined : lower()"
     :aria-valuemax="disabled ? undefined : upper()"
-    :aria-valuetext="disabled ? undefined : (valueText ?? t('sidebar.sizeValue', { size: value }))"
+    :aria-valuetext="disabled ? undefined : (valueText ?? t('sidebar.sizeValue', { size: now }))"
     :data-active="drag !== null || undefined"
     :data-disabled="disabled || undefined"
-    class="grid-sash group/sash flex touch-none outline-none"
+    class="grid-sash group/sash flex touch-none focus-visible:outline-hidden"
     :class="[vertical ? 'cursor-col-resize justify-center' : 'cursor-row-resize items-center', disabled ? 'pointer-events-none' : '']"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"

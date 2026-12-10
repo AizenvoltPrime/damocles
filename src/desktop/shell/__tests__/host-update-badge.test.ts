@@ -10,8 +10,8 @@ import { formatClock, formatResetTime } from '@/utils/clock';
 import { PROJECT_CONNECTIONS, type ProjectConnection, type ShellHost, type ShellProject } from '../../preload/shell-channels';
 import HostStatusDot from '../components/HostStatusDot.vue';
 import HostUpdateTag from '../components/HostUpdateTag.vue';
-import ProjectGroup from '../components/ProjectGroup.vue';
-import ProjectRow from '../components/ProjectRow.vue';
+import RailCap from '../components/RailCap.vue';
+import ProjectHeader from '../components/ProjectHeader.vue';
 import TitleBar from '../components/TitleBar.vue';
 import { hostStateLabel, hostStateTitle } from '../host-label';
 import { shellI18n } from '../i18n';
@@ -66,12 +66,12 @@ const chip = (update: HostUpdate | undefined): VueWrapper => track(mount(TitleBa
   props: { api: fakeShellApi(), state: { ...STATE, projects: [...STATE.projects, PROJECT], hosts: [host(update)], selected: { projectKey: PROJECT.key } } },
   global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
 }));
-const group = (update: HostUpdate | undefined, connection: ProjectConnection = 'connected'): VueWrapper => track(mount(ProjectGroup, {
-  props: { groupKey: 'ssh+h1', name: 'prod-1', connection, host: host(update, connection), collapsed: false, headerId: 'g1', active: false, busy: { count: 0, waiting: false }, renaming: false },
+const group = (update: HostUpdate | undefined, connection: ProjectConnection = 'connected'): VueWrapper => track(mount(RailCap, {
+  props: { groupKey: 'ssh+h1', kind: 'ssh', name: 'prod-1', connection, host: host(update, connection), collapsed: false, capId: 'g1', active: false, open: false, count: 1, busy: { absent: 0, waiting: 0, running: 0 } },
   global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
 }));
-const row = (update: HostUpdate | undefined): VueWrapper => track(mount(ProjectRow, {
-  props: { project: PROJECT, selected: false, active: false, grouped: false, host: host(update) },
+const row = (update: HostUpdate | undefined): VueWrapper => track(mount(ProjectHeader, {
+  props: { api: fakeShellApi(), project: PROJECT, host: host(update), projectKey: PROJECT.key, newChatShortcut: 'Ctrl+N' },
   global: { provide: PAGE_PROVIDE, plugins: [shellI18n] },
 }));
 const tag = (wrapper: VueWrapper) => wrapper.find('[data-testid="host-update-tag"]');
@@ -230,7 +230,7 @@ describe('the host update badge', () => {
 });
 
 describe('the tag beside the host\'s name', () => {
-  it.each([['title bar chip', chip], ['sidebar group header', group]] as const)('shows the deadline, then the minutes left, on the %s, hidden from a screen reader', async (_surface, surface) => {
+  it.each([['title bar chip', chip]] as const)('shows the deadline, then the minutes left, on the %s, hidden from a screen reader', async (_surface, surface) => {
     const required = tag(surface(REQUIRED));
     expect(required.text()).toBe('16:30');
     expect(required.attributes()).toMatchObject({ 'aria-hidden': 'true', 'data-state': 'required' });
@@ -261,15 +261,15 @@ describe('the tag beside the host\'s name', () => {
     shellI18n.global.locale.value = 'el';
     expect(tag(chip(COUNTDOWN)).text()).toBe('13 λεπ.');
     vi.setSystemTime(at(13, 42));
-    expect(tag(group(COUNTDOWN)).text()).toBe('1 λεπ.');
+    expect(tag(chip(COUNTDOWN)).text()).toBe('1 λεπ.');
     vi.setSystemTime(at(13, 42, 41));
-    expect(tag(group(COUNTDOWN)).text()).toBe('< 1 λεπ.');
+    expect(tag(chip(COUNTDOWN)).text()).toBe('< 1 λεπ.');
   });
 
   it('adds a short weekday to a deadline on another day', () => {
     const saturday: HostUpdate = { ...UPDATE, required: { deadline: new Date(2026, 0, 17, 9, 0).getTime(), countdown: false } };
     expect(tag(chip(saturday)).text()).toBe('Sat 09:00');
-    expect(tag(group({ ...saturday, required: { deadline: new Date(2026, 0, 22, 9, 0).getTime(), countdown: false } })).text()).toBe('Jan 22 09:00');
+    expect(tag(chip({ ...saturday, required: { deadline: new Date(2026, 0, 22, 9, 0).getTime(), countdown: false } })).text()).toBe('Jan 22 09:00');
     shellI18n.global.setLocaleMessage('el', el);
     shellI18n.global.locale.value = 'el';
     expect(tag(chip(saturday)).text()).toBe('Σάβ 09:00');
@@ -287,12 +287,24 @@ describe('the tag beside the host\'s name', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('names the group\'s option with the same phrase', () => {
+  it('shows a rail cap\'s deadline as an icon pip, its words in the cap\'s name and tooltip', () => {
+    const required = tag(group(REQUIRED));
+    expect([required.text(), required.attributes('data-pip'), required.attributes('data-state'), required.attributes('aria-hidden')]).toEqual(['', 'true', 'required', 'true']);
+    expect(required.classes()).toContain('bg-(--d-warning-fill)');
+    expect(required.find('.lucide-clock-icon').exists()).toBe(true);
+    const countdown = tag(group(COUNTDOWN));
+    expect([countdown.text(), countdown.attributes('data-state')]).toEqual(['', 'countdown']);
+    expect(countdown.classes()).toContain('bg-(--d-danger-fill)');
+    expect(countdown.find('.lucide-timer-icon').exists()).toBe(true);
+    for (const update of [undefined, UPDATE, OUTDATED] as const) expect(tag(group(update)).exists()).toBe(false);
+  });
+
+  it('names the cap\'s option with the same phrase', () => {
     expect(group(REQUIRED).get('[role="option"]').attributes('aria-label')).toContain('prod-1, Connected, update required by 16:30');
     expect(group(COUNTDOWN).get('[role="option"]').attributes('aria-label')).toContain('prod-1, Connected, switches in 13 minutes');
   });
 
-  it('never joins a project row\'s host badge, whose dot still carries the pip and the name', () => {
+  it('never joins the project header\'s host badge, whose dot still carries the pip and the name', () => {
     for (const update of [REQUIRED, COUNTDOWN]) {
       const wrapper = row(update);
       expect(tag(wrapper).exists()).toBe(false);

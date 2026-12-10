@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import { Brain, Folder, FolderX, GitBranch, Globe, MessageCircleQuestion, Settings, SquareTerminal } from 'lucide-vue-next';
+import { Brain, Folder, FolderX, GitBranch, Globe, MessageCircleQuestion, Settings, SquareTerminal, Star } from 'lucide-vue-next';
+import type { BridgeStar } from '@shared/damocles-bridge';
 import { Toggle } from '@/components/ui/toggle';
 import WorkspaceFolderChip from '@/components/WorkspaceFolderChip.vue';
 import PromptNavigatorChip from '@/components/PromptNavigatorChip.vue';
@@ -125,6 +126,19 @@ const artifactsOpen = ref(false);
 watch(() => artifactList.value === null, (gone) => {
   if (gone) artifactsOpen.value = false;
 });
+// The desktop host's star for a stored chat, as main publishes it; VS Code's bridge has none, so it shows no star.
+const desktopBridge = typeof window === 'undefined' ? undefined : window.damoclesBridge;
+const star = shallowRef<BridgeStar | null>(null);
+let stopStar: (() => void) | undefined;
+onMounted(() => {
+  stopStar = desktopBridge?.onStar?.((next) => {
+    star.value = next;
+  });
+});
+onBeforeUnmount(() => stopStar?.());
+const starShown = computed(() => desktopBridge?.toggleStar !== undefined && star.value !== null);
+// WAI-ARIA APG toggle button: aria-pressed carries the state, so the name stays "Star chat"; only the tooltip names the action.
+const starTitle = computed(() => (star.value?.starred ? t('chatHeader.unstar') : t('chatHeader.star')));
 const moreMenu = useTemplateRef('moreMenu');
 const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHeader.toggleTerminalShortcut', { shortcut: toggleTerminalShortcut.value }) : t('chatHeader.toggleTerminal')));
 </script>
@@ -209,13 +223,13 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
             <span
               v-if="worktreeChip?.gone"
               key="gone"
-              class="flex h-4.5 min-w-0 items-center gap-1 rounded-full bg-(--d-hover) px-1.5 text-10.5 text-(--d-faint-text)"
+              class="flex h-4 min-w-0 items-center gap-1 text-(--d-faint-text)"
               :title="t('worktree.deleted')"
               data-testid="chat-header-worktree"
               data-state="deleted"
             >
               <FolderX
-                class="size-2.5 shrink-0"
+                class="size-2.75 shrink-0"
                 aria-hidden="true"
               />
               <span class="truncate">{{ t('worktree.deletedChip') }}</span>
@@ -413,6 +427,24 @@ const terminalTitle = computed(() => (toggleTerminalShortcut.value ? t('chatHead
               />
             </button>
           </template>
+          <button
+            v-if="starShown"
+            type="button"
+            class="d-tool-btn w-7.5 px-0"
+            :class="star?.starred ? 'text-(--d-warning-text) hover:text-(--d-warning-text)' : ''"
+            :title="starTitle"
+            :aria-label="t('chatHeader.star')"
+            :aria-pressed="star?.starred === true"
+            data-testid="chat-header-star"
+            data-part="action"
+            @click="desktopBridge?.toggleStar?.()"
+          >
+            <Star
+              class="size-3.75"
+              :class="star?.starred ? 'fill-current' : ''"
+              aria-hidden="true"
+            />
+          </button>
         </div>
       </div>
     </div>

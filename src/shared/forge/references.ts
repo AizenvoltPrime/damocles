@@ -90,9 +90,10 @@ function matchAt(text: string, start: number, kind: ReferenceKind): { readonly s
 
 /**
  * Splits text into plain and reference segments, at most MAX_LINKED_REFERENCES references; '!' links only for 'gitlab' and
- * `GH-123` only for 'github'. Concatenating every segment.text gives text back.
+ * `GH-123` only for 'github'. Concatenating every segment.text gives text back. With `cut`, the text was cut at its end, so a
+ * reference reaching it may be the start of a longer one (#12 of #1234) and stays plain text.
  */
-export function scanReferences(text: string, kind: ReferenceKind): readonly ReferenceSegment[] {
+export function scanReferences(text: string, kind: ReferenceKind, options: { readonly cut?: boolean } = {}): readonly ReferenceSegment[] {
   const segments: ReferenceSegment[] = [];
   let plainFrom = 0;
   let at = 0;
@@ -103,7 +104,7 @@ export function scanReferences(text: string, kind: ReferenceKind): readonly Refe
       continue;
     }
     const match = matchAt(text, at, kind);
-    if (match.reference) {
+    if (match.reference && !(options.cut === true && match.stop >= text.length)) {
       if (at > plainFrom) segments.push({ text: text.slice(plainFrom, at) });
       segments.push({ text: text.slice(at, match.stop), reference: match.reference });
       plainFrom = match.stop;

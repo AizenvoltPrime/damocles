@@ -13,6 +13,7 @@ import { connectDialogClosed, hostCard, openConnect, openInBrowser } from './sup
 import { newPassword, usePasswords } from './support/credentials';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { holdFor } from './support/flaky';
+import { hideSidebar } from './support/banners';
 import { connectAnswering, secretPrompt } from './support/host-settings-ui';
 import { addHost, dropConnection, exitControlMaster, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { chatShowing, closeRemoteDialog, exited, requestQuit, stubOAuth, targetCoreLog, targetSessions } from './support/remote-runs';
@@ -255,6 +256,7 @@ test('a host that asks its password again after a drop shows Sign in on the chat
     const tab = await newRemoteChat(app, key);
 
     // without its master connection the reconnect's ssh asks the password again, and only the user can answer it
+    await hideSidebar(app);
     await exitControlMaster(app, hostId);
     await dropConnection(app, hostId);
     const banner = tab.getByTestId('chat-connection-banner');

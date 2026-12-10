@@ -9,6 +9,7 @@ import { ForgeHost, parseForgeLinkRequest, parseHistoryAuthors, type ForgeHostDe
 import type { CiChangedEvent, CiCommitStatus, CiStatus } from '../../../../core/forge/ci-watch';
 import type { CiChanged } from '../../../preload/forge-channels';
 import type { RemoteBranchProtection } from '../../../../shared/forge/branch-protection';
+import type { CiAttachmentInput } from '../../../../shared/types/chat-attachment';
 
 const HEAD = '4e1a9c2b7d0f5e6a8c9b1d2e3f4a5b6c7d8e9f00';
 const LOCAL_REPO = { repo: { authority: 'local', lastStatus: { upstream: { remote: 'upstream', branch: 'main' }, head: { type: 'branch', name: 'local-main' }, commit: { hash: HEAD, subject: 's' } } }, projectKey: 'c:/src/damocles', projectPath: 'c:/src/damocles', kind: 'repository' } as unknown as ScmRepositoryRef;
@@ -32,6 +33,7 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
     forgeHistoryContext: vi.fn(async () => ({ kind: 'gitlab' as const, serverName: 'gitlab.com', showAvatars: true })),
     forgeHistoryAvatars: vi.fn(async (): Promise<Record<string, string>> => ({ 'a.stefanopoulos@indigital.gr': 'f'.repeat(64) })),
     forgeHistoryContaining: vi.fn(async () => ({ kind: 'mergeRequest' as const, number: 45, serverName: 'gitlab.com' })),
+    forgeBranchChange: vi.fn(async (): Promise<{ kind: 'pullRequest' | 'mergeRequest'; number: number; serverName: string } | 'noAccount' | null> => null),
     onForgeCiChanged: vi.fn((listener: (event: CiChangedEvent) => void) => {
       ciEvents.push(listener);
       return { dispose: () => undefined };
@@ -74,6 +76,7 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
   const logs: string[] = [];
   const copied: string[] = [];
   const clones: unknown[] = [];
+  const chats: { projectKey: string; attachment: CiAttachmentInput }[] = [];
   const deps: ForgeHostDeps = {
     core: (_label, work) => work(client as unknown as CoreClient),
     scm: scm as unknown as ForgeHostDeps['scm'],
@@ -88,6 +91,8 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
     accountServers: () => mirror.webUrls?.map((webUrl) => ({ id: new URL(webUrl).host, kind: 'gitlab' as const, webUrl, record: { gitHosts: [new URL(webUrl).host] } })),
     showPipelinePopover: async (repoId, anchor) => void popovers.push({ repoId, anchor }),
     openJobLog: vi.fn(async () => undefined),
+    addToChat: vi.fn(async (projectKey: string, attachment: CiAttachmentInput) => void chats.push({ projectKey, attachment })),
+    chatRefusal: (projectKey) => (projectKey.startsWith('ssh+') ? 'prod-1 runs an older Damocles that cannot take CI in a chat.' : undefined),
     writeClipboard: (text) => void copied.push(text),
     showClonePicker: vi.fn(async () => ({ kind: 'dismissed' as const })),
     startClone: (clone) => void clones.push(clone),
@@ -95,7 +100,7 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
     notify: { info: vi.fn(), warn: vi.fn(async () => false), error: vi.fn() },
     log: (line) => logs.push(line),
   };
-  return { host: new ForgeHost(deps), deps, client, scm, asker, opened, logs, opens, copied, clones, searches, popovers, ciEvents, forgeChanged, mirror, fire: (event: ScmEvent) => listeners.forEach((listener) => listener(event)) };
+  return { host: new ForgeHost(deps), deps, client, scm, asker, opened, logs, opens, copied, clones, chats, searches, popovers, ciEvents, forgeChanged, mirror, fire: (event: ScmEvent) => listeners.forEach((listener) => listener(event)) };
 }
 
 describe('forge host', () => {
@@ -266,11 +271,12 @@ describe('forge host CI', () => {
     w.ciEvents.forEach((listener) => listener({ id: 'status:local-repo', status: { status: 'ready', pipeline } }));
     expect(changes).toEqual([{ repoId: 'local-repo', status: { status: 'ready', pipeline } }]);
     expect(w.host.pipelineShown('local-repo')).toBe(true);
-    expect(w.host.ciJob('local-repo', 9101)).toEqual({ name: 'unit', pipelineNumber: 4312, state: 'running' });
+    // the server a saved job log tab names
+    expect(w.host.ciJob('local-repo', 9101)).toEqual({ name: 'unit', pipelineNumber: 4312, state: 'running', serverName: 'gitlab.com' });
     // a GitHub commit's checks have no number: the job is named by its workflow
     const checks = { ...pipeline, kind: 'github', id: 0, number: 0, jobs: [{ ...pipeline.jobs[0], stage: 'CI' }] } as const;
     w.ciEvents.forEach((listener) => listener({ id: 'status:local-repo', status: { status: 'ready', pipeline: checks } }));
-    expect(w.host.ciJob('local-repo', 9101)).toEqual({ name: 'unit', workflow: 'CI', state: 'running' });
+    expect(w.host.ciJob('local-repo', 9101)).toEqual({ name: 'unit', workflow: 'CI', state: 'running', serverName: 'gitlab.com' });
   });
 
   it('defines every watch again on the core that attaches after a restart', async () => {
@@ -293,6 +299,55 @@ describe('forge host CI', () => {
     expect(await w.host.openOnServer('local-repo', { pipelineId: 4312 })).toBeNull();
     expect(w.opens).toHaveLength(1);
     await expect(w.host.openOnServerFromShell({ repoId: 'local-repo', target: { url: 'https://gitlab.com' } })).rejects.toThrow('Malformed');
+  });
+
+  it('copies a CI page\'s link from main, only on its server\'s web origin', async () => {
+    const w = world();
+    expect(await w.host.copyLink('local-repo', { pipelineId: 4312 })).toBe('gitlab.com');
+    expect(w.copied).toEqual(['https://gitlab.com/grp/proj/-/pipelines/4312']);
+    w.client.forgeCiWebUrl.mockResolvedValueOnce({ url: 'https://evil.test/grp/proj/-/pipelines/4312', serverName: 'gitlab.com' });
+    expect(await w.host.copyLink('local-repo', { pipelineId: 4312 })).toBeNull();
+    expect(await w.host.copyLink('gone-repo', { pipelineId: 4312 })).toBeNull();
+    expect(w.copied).toHaveLength(1);
+  });
+
+  it('adds the shown pipeline to its project\'s chat with its jobs\' states and its page, and says why a chat cannot take it', async () => {
+    const w = world();
+    w.host.attach(w.client as unknown as CoreClient);
+    expect(await w.host.pipelineToChat('local-repo')).toBe(false);
+    await w.host.ciStatus('local-repo');
+    const pipeline = { serverId: 'gitlab.com', serverName: 'gitlab.com', kind: 'gitlab', id: 4312, number: 4312, ref: 'main', state: 'failed', jobsDone: 2, jobsTotal: 2, failedCount: 1, canRetry: true, canCancel: false, jobs: [
+      { id: 9101, name: 'unit', stage: 'test', state: 'failed', kind: 'job', canRetry: true, canCancel: false, hasLog: true },
+      { id: 9102, name: 'lint\u202e', stage: 'test', state: 'failed', kind: 'job', allowedFailure: true, canRetry: true, canCancel: false, hasLog: true },
+    ] } as const;
+    w.ciEvents.forEach((listener) => listener({ id: 'status:local-repo', status: { status: 'ready', pipeline } }));
+    expect(await w.host.pipelineToChat('local-repo')).toBe(true);
+    expect(w.client.forgeCiWebUrl).toHaveBeenLastCalledWith(expect.objectContaining({ target: { pipelineId: 4312 } }));
+    expect(w.chats).toEqual([{ projectKey: 'c:/src/damocles', attachment: {
+      kind: 'ci', provider: 'gitlab', serverName: 'gitlab.com', pipelineNumber: 4312, state: 'failed', ref: 'main', url: 'https://gitlab.com/grp/proj/-/pipelines/4312',
+      text: 'test / unit: failed\ntest / lint\\u{202E}: failed (allowed to fail)', omittedLines: 0,
+    } }]);
+    expect(w.host.chatRefusal('local-repo')).toBeUndefined();
+    expect(w.host.chatRefusal('remote-repo')).toBe('prod-1 runs an older Damocles that cannot take CI in a chat.');
+  });
+
+  it('adds a job log tab\'s job with the end of its log and the job\'s page, and copies its log as plain text', async () => {
+    const w = world();
+    w.client.forgeCiWebUrl.mockResolvedValue({ url: 'https://gitlab.com/grp/proj/-/jobs/9101', serverName: 'gitlab.com' });
+    const view = {
+      status: 'ready', job: { id: 9101, name: 'unit', stage: 'test', state: 'failed', kind: 'job', canRetry: true, canCancel: false, hasLog: true },
+      pipeline: { id: 4312, number: 4312, ref: 'main' }, serverName: 'gitlab.com', kind: 'gitlab', reset: true,
+      text: '\u001b[31mFAIL\u001b[0m src/a.test.ts\nprogress 10%\rprogress 100%\n', truncated: false, live: false,
+    } as const;
+    expect(await w.host.jobLogToChat({ repoId: 'local-repo', view })).toBe(true);
+    expect(w.client.forgeCiWebUrl).toHaveBeenLastCalledWith(expect.objectContaining({ target: { jobId: 9101 } }));
+    expect(w.chats[0]!.attachment).toEqual({
+      kind: 'ci', provider: 'gitlab', serverName: 'gitlab.com', pipelineNumber: 4312, job: 'unit', state: 'failed', ref: 'main',
+      url: 'https://gitlab.com/grp/proj/-/jobs/9101', text: 'FAIL src/a.test.ts\nprogress 100%', omittedLines: 0,
+    });
+    await w.host.copyJobLog({ view });
+    expect(w.copied).toEqual(['FAIL src/a.test.ts\nprogress 100%']);
+    expect(await w.host.jobLogToChat({ repoId: 'gone-repo', view })).toBe(false);
   });
 
   it('tells the job log tab of a retried job about its new id', async () => {
@@ -400,6 +455,24 @@ describe('links', () => {
       { action: 'openFile', repoId: 'r', path: 'a.ts', url: 'https://evil.example' },
       { action: 'openUrl', repoId: 'r' },
     ]) expect(() => parseForgeLinkRequest(raw)).toThrow();
+  });
+});
+
+describe('a chat worktree branch\'s merged change', () => {
+  const repo = { authorityKey: 'local', projectKey: 'c:/src/damocles', project: 'damocles', endpoints: ENDPOINTS };
+  const request = { branch: 'damocles/fix', base: 'main', branchSha: 'c'.repeat(40) };
+
+  // the core's own resolution decides, so a project bound to Git's own credentials or a repository no account reads is told apart from no change
+  it('answers what core answers, telling no account serving the repository from no merged change', async () => {
+    const w = world();
+    w.client.forgeBranchChange.mockResolvedValueOnce('noAccount');
+    expect(await w.host.branchChange(repo, request)).toEqual({ kind: 'noAccount' });
+    w.client.forgeBranchChange.mockResolvedValueOnce(null);
+    expect(await w.host.branchChange(repo, request)).toEqual({ kind: 'change', change: null });
+    w.client.forgeBranchChange.mockResolvedValueOnce({ kind: 'pullRequest', number: 3, serverName: 'gitlab.com' });
+    expect(await w.host.branchChange(repo, request)).toEqual({ kind: 'change', change: { kind: 'pullRequest', number: 3, serverName: 'gitlab.com' } });
+    expect(w.client.forgeBranchChange).toHaveBeenCalledWith({ repo, ...request });
+    expect(w.client.forgeHistoryContext).not.toHaveBeenCalled();
   });
 });
 

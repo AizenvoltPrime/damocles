@@ -890,7 +890,7 @@ function onPreset(next: EndpointPreset): void {
         v-if="formErrors.unplaced.value.length > 0"
         ref="footerErrors"
         :key="formErrors.seq.value"
-        class="d-rise mt-4 flex flex-col gap-1 rounded-9 border border-[color-mix(in_srgb,var(--d-danger-fill)_38%,transparent)] bg-[color-mix(in_srgb,var(--d-danger-fill)_9%,transparent)] px-3 py-2.5 text-12 text-(--d-danger-text) outline-none"
+        class="d-rise mt-4 flex flex-col gap-1 rounded-9 border border-[color-mix(in_srgb,var(--d-danger-fill)_38%,transparent)] bg-[color-mix(in_srgb,var(--d-danger-fill)_9%,transparent)] px-3 py-2.5 text-12 text-(--d-danger-text) focus-visible:outline-hidden"
         role="alert"
         tabindex="-1"
         data-testid="endpoint-form-errors"

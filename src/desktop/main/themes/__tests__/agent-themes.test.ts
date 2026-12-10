@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_DOCK_LAYOUT } from '../../../preload/shell-channels';
 import { BUILTIN_THEME } from '../../../../shared/themes/builtin';
 import { KEEP_CHANGES_MS } from '../../../../shared/themes/agent';
 import { AgentThemes, CaptureStopped, DRAFT_CAPTURE_GAP_MS, LAUNCH_HOLD_WAIT_MS, SCREENSHOT_NOTICE_MS, WINDOW_CAPTURE_TIMEOUT_MS, type AgentThemesDeps, type CaptureAsk } from '../agent-themes';
@@ -19,7 +20,7 @@ const PROPOSAL = { schemaVersion: 1, id: '0f8fad5b-d9cb-469f-a165-70867728950e',
 const EDITOR: TransientPreview = { themeId: 'editing', kind: 'dark', look: BUILTIN_THEME.looks.dark! };
 const APPEARANCE: RenderAppearance = {
   kind: 'dark', css: '', trustedCss: '', platform: 'linux',
-  arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {} },
+  arrangement: { grid: { slots: { main: 'chat', side: 'editor', bottom: 'terminal' }, visible: { editor: false, terminal: false }, sideWidth: 400, bottomHeight: 200 }, sidebarWidth: 280, sectionOrder: [], sections: {}, dock: DEFAULT_DOCK_LAYOUT },
 };
 
 let root: string;

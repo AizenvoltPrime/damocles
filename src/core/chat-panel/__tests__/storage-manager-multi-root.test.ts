@@ -576,6 +576,16 @@ describe('StorageManager: rows the index parses after the list loaded', () => {
     expect((await manager.getPromptHistory(0)).history).toEqual(['newest prompt']);
   });
 
+  // a complete list is what unstars chats, so a key with no open folder is unknown, never a folder with no chats
+  it('a complete list for a key not open rejects, while an open folder with no chats answers empty', async () => {
+    H.store.set(A.fsPath, [session('a-1', 100)]);
+    const { manager } = harness([A, B]);
+
+    await expect(manager.completeSessionsOf('/work/gamma')).rejects.toThrow(/not open/);
+    await expect(manager.completeSessionsOf(B.key)).resolves.toEqual([]);
+    expect((await manager.completeSessionsOf(A.key)).map((s) => s.id)).toEqual(['a-1']);
+  });
+
   it('are all applied before a complete list or the prompt history answers', async () => {
     H.store.set(A.fsPath, [session('a-1', 100)]);
     const parsed = captureParsed();

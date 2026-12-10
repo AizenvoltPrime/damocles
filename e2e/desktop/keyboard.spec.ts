@@ -24,7 +24,10 @@ import {
   viewFocused,
 } from './support/shell';
 import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, TRUST_PROMPT } from './support/ui';
-import { chatList, chatRow, clickSectionAction, listChats, projectKeyOf, readyShell } from './support/shell-ui';
+import { chatList, chatRow, clickSectionAction, listChats, projectKeyOf, projectRow, projectsList, readyShell } from './support/shell-ui';
+import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
+import { storedSidebar } from './support/projects';
+import { toolPane, toolTab } from './support/dock';
 import { outsideActivation, outsideRestore } from './support/window-activation';
 
 const selectedChat = async (app: ElectronApplication): Promise<string | undefined> => (await shellState(app)).selected.chatId;
@@ -150,7 +153,7 @@ async function switchAwayAndBack(app: ElectronApplication): Promise<void> {
   await switchBack(app);
 }
 
-/** Waits for the sidebar to list the selected chat; until it does, F6 lands on the project row (Sidebar.vue focusCurrentRow). */
+/** Waits for the sidebar to list the selected chat; until it does, F6 lands on the rail (Sidebar.vue focusCurrentRow). */
 async function selectedChatListed(shell: Page): Promise<void> {
   await expect(chatList(shell).getByRole('option', { selected: true })).toBeVisible();
 }
@@ -484,10 +487,11 @@ test('Find in Files, Replace in Files and Show All Commands work from the chat v
   const shell = await readyShell(app);
   const query = shell.getByTestId('search-query');
 
-  // From the chat view: the sidebar's Search section opens with its query focused.
+  // From the chat view: the dock's Search tab opens with its query focused.
   await pressKeys(app, urlOf(chat), 'F', [PRIMARY, 'shift']);
   await expect(query).toBeFocused();
-  await expect(shell.getByTestId('search-section').locator('button[aria-expanded]').first()).toHaveAttribute('aria-expanded', 'true');
+  await expect(toolTab(shell, 'search')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'search')).toBeVisible();
   await expect(shell.getByTestId('search-replace')).toHaveCount(0);
   await pressKeys(app, urlOf(chat), 'H', [PRIMARY, 'shift']);
   await expect(shell.getByTestId('search-replace')).toBeVisible();
@@ -508,4 +512,119 @@ test('Find in Files, Replace in Files and Show All Commands work from the chat v
   await expect(overlay.getByTestId('quick-pick-input')).toHaveValue('>');
   await overlay.getByTestId('quick-pick-input').press('Escape');
   await expect(overlay.getByTestId('quick-pick')).toHaveCount(0);
+});
+
+test('the project rail works by keyboard alone: arrows, Home and End move, Enter selects, Alt+Up and Alt+Down move the project, Shift+F10 opens its menu', async ({ foreground: _foreground, home, launch }) => {
+  const parent = path.dirname(home.project);
+  const folders = ['alpha', 'beta'].map((name) => path.join(parent, name));
+  for (const folder of folders) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: folders }));
+  const { app } = await launch();
+  const shell = await readyShell(app);
+  const overlay = await readyOverlay(app);
+  const list = projectsList(shell);
+  await expect(list.locator('[role="option"][data-project-key]')).toHaveCount(2);
+  const alpha = await projectKeyOf(app, 'alpha');
+  const beta = await projectKeyOf(app, 'beta');
+  const activeIs = async (row: ReturnType<typeof projectRow>): Promise<void> => expect(list).toHaveAttribute('aria-activedescendant', (await row.getAttribute('id'))!);
+
+  await list.focus();
+  // by host by default: the cap of This computer, then its projects
+  await shell.keyboard.press('Home');
+  await activeIs(shell.locator('[data-testid="project-group-header"][data-group="local"]'));
+  await shell.keyboard.press('ArrowDown');
+  await activeIs(projectRow(shell, alpha));
+  // the tooltip follows the keyboard; the cap's may still be playing its exit
+  await expect(shell.getByTestId('rail-tooltip').filter({ hasText: 'alpha' }).filter({ visible: true })).toBeVisible();
+  await shell.keyboard.press('End');
+  await activeIs(projectRow(shell, beta));
+  await shell.keyboard.press('Enter');
+  await expect.poll(() => selectedProjectKey(app)).toBe(beta);
+  await expect(shell.getByTestId('project-header-name')).toHaveText('beta');
+  await shell.keyboard.press('Alt+ArrowUp');
+  await expect.poll(() => storedSidebar(home.userData).order).toEqual([beta, alpha]);
+  await expect(shell.getByTestId('projects-announcement')).toHaveText('Moved beta up');
+  await shell.keyboard.press('Alt+ArrowDown');
+  await expect.poll(() => storedSidebar(home.userData).order).toEqual([alpha, beta]);
+  await expect(shell.getByTestId('projects-announcement')).toHaveText('Moved beta down');
+  await shell.keyboard.press('Alt+ArrowUp');
+  await expect.poll(() => storedSidebar(home.userData).order).toEqual([beta, alpha]);
+  await shell.keyboard.press('Shift+F10');
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await expect(menuItem(overlay, 'moveUp')).toHaveAttribute('aria-disabled', 'true');
+  await overlay.keyboard.press('Escape');
+  await expect(overlayMenu(overlay)).toHaveCount(0);
+});
+
+test('the Starred tabs work by keyboard alone: Left, Right, Home and End move, Ctrl+Shift+PageUp moves the tab and never an editor tab, Shift+F10 opens its menu, Enter opens and Delete unstars', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    for (const name of ['one.ts', 'two.ts']) fs.writeFileSync(path.join(home.project, name), `export const n = '${name}';\n`);
+    const { app } = await launch();
+    const first = await openProjectChat(app, home.project);
+    await sendAndAwaitEcho(first, 'first chat');
+    await expect.poll(async () => (await selectedChat(app))?.startsWith('new:')).toBe(false);
+    const firstId = (await selectedChat(app))!;
+    await pressKeys(app, urlOf(first), 'N', [PRIMARY]);
+    const second = await nextSelected(app, firstId);
+    await sendAndAwaitEcho(second.page, 'second chat');
+    await expect.poll(async () => (await selectedChat(app))?.startsWith('new:')).toBe(false);
+    const secondId = (await selectedChat(app))!;
+    const shell = await readyShell(app);
+    const projectKey = await selectedProjectKey(app);
+    for (const name of ['one.ts', 'two.ts']) expect(await openInEditor(app, { projectKey, relativePath: name })).toMatchObject({ ok: true });
+    const editorTitles = async (): Promise<string[]> => shell.getByTestId('editor-tab-title').allTextContents();
+    await expect.poll(editorTitles).toEqual(['one.ts', 'two.ts']);
+    for (const id of [firstId, secondId]) await shell.evaluate((chatId) => window.damoclesShell!.setStarred(chatId, true), id);
+    const starred = async (): Promise<string[]> => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id);
+    await expect.poll(starred).toEqual([firstId, secondId]);
+
+    const tab = (id: string) => shell.locator(`[data-testid="starred-tab"][data-chat-id="${id}"]`);
+    // the open chat's tab is the strip's tab stop
+    await expect(tab(secondId)).toHaveAttribute('tabindex', '0');
+    await tab(secondId).focus();
+    await shell.keyboard.press('ArrowLeft');
+    await expect(tab(firstId)).toBeFocused();
+    await shell.keyboard.press('ArrowRight');
+    await expect(tab(secondId)).toBeFocused();
+    await shell.keyboard.press('Control+Shift+PageUp');
+    await expect.poll(starred).toEqual([secondId, firstId]);
+    await expect(shell.getByTestId('starred-tab-announcement')).toContainText('moved to position 1 of 2');
+    expect(await editorTitles()).toEqual(['one.ts', 'two.ts']);
+    // the first tab takes the key at the strip's end too, so the menu's Move Tab Left never runs; Right's focus move shows
+    // the key was handled
+    await shell.keyboard.press('Control+Shift+PageUp');
+    await shell.keyboard.press('ArrowRight');
+    await expect(tab(firstId)).toBeFocused();
+    expect(await starred()).toEqual([secondId, firstId]);
+    expect(await editorTitles()).toEqual(['one.ts', 'two.ts']);
+    // Home and End reach the strip's ends
+    await shell.keyboard.press('Home');
+    await expect(tab(secondId)).toBeFocused();
+    await shell.keyboard.press('End');
+    await expect(tab(firstId)).toBeFocused();
+    await shell.keyboard.press('Home');
+    await expect(tab(secondId)).toBeFocused();
+
+    const overlay = await readyOverlay(app);
+    await shell.keyboard.press('Shift+F10');
+    await expect(overlayMenu(overlay)).toBeVisible();
+    await expect(menuItem(overlay, 'moveLeft')).toHaveAttribute('aria-disabled', 'true');
+    await overlay.keyboard.press('Escape');
+    await expect(overlayMenu(overlay)).toHaveCount(0);
+
+    await tab(firstId).focus();
+    await shell.keyboard.press('Enter');
+    await expect.poll(() => selectedChat(app)).toBe(firstId);
+    // main has answered since the keys, so a Move Tab it ran would show by now
+    expect(await editorTitles()).toEqual(['one.ts', 'two.ts']);
+    await tab(firstId).focus();
+    await shell.keyboard.press('Delete');
+    await expect.poll(starred).toEqual([secondId]);
+    await expect(tab(secondId)).toBeFocused();
+  } finally {
+    await stub.close();
+  }
 });

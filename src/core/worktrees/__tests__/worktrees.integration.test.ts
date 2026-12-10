@@ -349,6 +349,82 @@ describe.skipIf(!HAS_GIT)('worktree chats against real git', { timeout: 120_000 
     expect((await create(project, registry, run)).index).toBe(1);
   });
 
+  it('deletes the branch and its config section only while its tip is the commit the question was asked at', async () => {
+    const { project, registry, run } = setup('remove-at-tip');
+    const record = await create(project, registry, run);
+    write(path.join(record.worktreeRoot, 'b.txt'), 'chat\n');
+    commitAll(record.worktreeRoot, 'chat work');
+    const asked = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    git(['config', `branch.${record.branch}.description`, 'chat branch'], project);
+    expect(await removeWorktree(record, run, registry, { deleteBranch: true, force: false, branchSha: asked })).toEqual({});
+    expect(git(['branch', '--list', record.branch], project).trim()).toBe('');
+    expect(git(['config', '--local', '--list'], project)).not.toContain(`branch.${record.branch}.`);
+  });
+
+  it('keeps a branch that got a commit after the question, with its config, and says so', async () => {
+    const { project, registry, run } = setup('remove-moved');
+    const record = await create(project, registry, run);
+    write(path.join(record.worktreeRoot, 'b.txt'), 'chat\n');
+    commitAll(record.worktreeRoot, 'chat work');
+    const asked = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    git(['config', `branch.${record.branch}.description`, 'chat branch'], project);
+    // a run, a terminal or an editor commits while the Delete dialog is open
+    write(path.join(record.worktreeRoot, 'c.txt'), 'late\n');
+    commitAll(record.worktreeRoot, 'late work');
+    const late = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    const outcome = await removeWorktree(record, run, registry, { deleteBranch: true, force: false, branchSha: asked });
+    expect(outcome.branchKept).toEqual({ message: expect.stringContaining('{0}'), args: [record.branch] });
+    expect(fs.existsSync(record.worktreeRoot)).toBe(false);
+    expect(registry.get(record.id)?.deletedAt).toBeTypeOf('number');
+    expect(git(['rev-parse', `refs/heads/${record.branch}`], project).trim()).toBe(late);
+    expect(git(['config', `branch.${record.branch}.description`], project).trim()).toBe('chat branch');
+  });
+
+  it('refuses to delete a branch checked out in another worktree, as git branch -D does', async () => {
+    const { project, registry, run } = setup('remove-checked-out');
+    const record = await create(project, registry, run);
+    const asked = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    git(['worktree', 'remove', record.worktreeRoot], project);
+    const elsewhere = path.join(folder('remove-checked-out-other'), 'wt');
+    git(['worktree', 'add', '--quiet', elsewhere, record.branch], project);
+    await expect(removeWorktree(record, run, registry, { deleteBranch: true, force: false, branchSha: asked })).rejects.toThrow(/its branch .* was not deleted/);
+    expect(git(['rev-parse', `refs/heads/${record.branch}`], project).trim()).toBe(asked);
+  });
+
+  it.each(['--merge', '--apply'])('refuses to delete a branch another worktree is rebasing (%s), whose HEAD is detached, as git branch -D does', async (backend) => {
+    const { project, registry, run } = setup(`remove-rebasing${backend}`);
+    const record = await create(project, registry, run);
+    write(path.join(record.worktreeRoot, 'a.txt'), 'chat\n');
+    commitAll(record.worktreeRoot, 'chat work');
+    const asked = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    write(path.join(project, 'a.txt'), 'main\n');
+    commitAll(project, 'main work');
+    git(['worktree', 'remove', record.worktreeRoot], project);
+    const elsewhere = path.join(folder('remove-rebasing-other'), 'wt');
+    git(['worktree', 'add', '--quiet', elsewhere, record.branch], project);
+    expect(() => git(['rebase', backend, 'main'], elsewhere)).toThrow();
+    expect(git(['worktree', 'list', '--porcelain'], project)).not.toContain(`branch refs/heads/${record.branch}`);
+    await expect(removeWorktree(record, run, registry, { deleteBranch: true, force: false, branchSha: asked })).rejects.toThrow(new RegExp(`its branch .* was not deleted: .*${path.basename(path.dirname(elsewhere))}`));
+    expect(git(['rev-parse', `refs/heads/${record.branch}`], project).trim()).toBe(asked);
+  });
+
+  it('refuses to delete a branch another worktree is bisecting from, whose HEAD is detached, as git branch -D does', async () => {
+    const { project, registry, run } = setup('remove-bisecting');
+    const record = await create(project, registry, run);
+    write(path.join(record.worktreeRoot, 'b.txt'), 'one\n');
+    commitAll(record.worktreeRoot, 'chat one');
+    write(path.join(record.worktreeRoot, 'b.txt'), 'two\n');
+    commitAll(record.worktreeRoot, 'chat two');
+    const asked = git(['rev-parse', 'HEAD'], record.worktreeRoot).trim();
+    git(['worktree', 'remove', record.worktreeRoot], project);
+    const elsewhere = path.join(folder('remove-bisecting-other'), 'wt');
+    git(['worktree', 'add', '--quiet', elsewhere, record.branch], project);
+    git(['bisect', 'start', asked, 'main'], elsewhere);
+    expect(git(['worktree', 'list', '--porcelain'], project)).not.toContain(`branch refs/heads/${record.branch}`);
+    await expect(removeWorktree(record, run, registry, { deleteBranch: true, force: false, branchSha: asked })).rejects.toThrow(new RegExp(`its branch .* was not deleted: .*${path.basename(path.dirname(elsewhere))}`));
+    expect(git(['rev-parse', `refs/heads/${record.branch}`], project).trim()).toBe(asked);
+  });
+
   it('removes the project\'s folder under the worktrees folder with its last worktree, and keeps it while another is left', async () => {
     const { project, registry, run } = setup('remove-last');
     const first = await create(project, registry, run);

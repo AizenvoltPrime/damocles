@@ -114,6 +114,7 @@ export function validRecord(raw: unknown, rootDir: string, os?: NodeJS.Platform)
     if (!isAbsolute(r['projectPath']) || !isString(r['branch']) || !isObjectId(r['baseCommit'])) return undefined;
     if (typeof r['index'] !== 'number' || !Number.isInteger(r['index']) || r['index'] < 1) return undefined;
     if (r['lastAppliedTree'] !== undefined && !isObjectId(r['lastAppliedTree'])) return undefined;
+    if (r['landedCommit'] !== undefined && !isObjectId(r['landedCommit'])) return undefined;
     const pendingBase = r['pendingBase'] === undefined ? undefined : validPendingBase(r['pendingBase']);
     if (r['pendingBase'] !== undefined && pendingBase === undefined) return undefined;
     if (r['usedAt'] !== undefined && !isTime(r['usedAt'])) return undefined;
@@ -134,6 +135,7 @@ export function validRecord(raw: unknown, rootDir: string, os?: NodeJS.Platform)
       baseCommit: r['baseCommit'],
       ...(r['lastAppliedTree'] !== undefined ? { lastAppliedTree: r['lastAppliedTree'] as string } : {}),
       ...(pendingBase !== undefined ? { pendingBase } : {}),
+      ...(r['landedCommit'] !== undefined ? { landedCommit: r['landedCommit'] as string } : {}),
       ...(r['usedAt'] !== undefined ? { usedAt: r['usedAt'] as number } : {}),
       ...(namedFor !== undefined ? { namedFor } : {}),
     };

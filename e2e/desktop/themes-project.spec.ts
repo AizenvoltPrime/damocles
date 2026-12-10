@@ -68,10 +68,11 @@ for (const width of WIDTHS) {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page.getByRole('dialog', { name: 'Look for website', exact: true })).toBeHidden();
       const shell = await shellPage(app);
-      await expect(shell.getByText('Saved the touches for website. It shows whenever website is open.', { exact: true })).toBeVisible();
+      await expect(shell.getByTestId('notice-look-saved')).toBeVisible();
+      await expect(shell.getByTestId('notice-look-saved')).toHaveText('Saved the touches for website. It shows whenever website is open.');
 
       expect(looksOf(home)).toEqual({ [key]: { mode: 'touches', accent: '#3a86ff' } });
-      await expect(projectRow(shell, key).getByRole('img', { name: 'Has touches on its theme', exact: true })).toBeVisible();
+      await expect(shell.getByTestId('project-header').getByRole('img', { name: 'Has touches on its theme', exact: true })).toBeVisible();
       await expect.poll(() => shown(app)).toMatchObject({ themeId: 'damocles', decidedBy: 'mode', touches: ['accent'] });
       await expect.poll(() => cssToken(shell, '--d-accent-fill')).toBe('#3a86ff');
       // the text color is derived from it, readable on the dark background
@@ -162,8 +163,9 @@ test("a project's own theme beats the schedule while it is selected, its look pi
   await page.getByRole('radio', { name: 'Light', exact: true }).click();
   await expect(page.getByTestId('project-look-caption')).toHaveText('Night, light.');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(shell.getByText('website now has its own theme: Night. It shows whenever website is open.', { exact: true })).toBeVisible();
-  await expect(projectRow(shell, key).getByRole('img', { name: 'Has its own theme', exact: true })).toBeVisible();
+  await expect(shell.getByTestId('notice-look-saved')).toBeVisible();
+  await expect(shell.getByTestId('notice-look-saved')).toHaveText('website now has its own theme: Night. It shows whenever website is open.');
+  await expect(shell.getByTestId('project-header').getByRole('img', { name: 'Has its own theme', exact: true })).toBeVisible();
   await expect.poll(() => shown(app)).toMatchObject({ themeId: NIGHT, kind: 'light', decidedBy: 'project' });
   await expect.poll(() => cssToken(shell, '--d-bg')).toBe(LIGHT.background);
 
@@ -218,7 +220,7 @@ test('the look follows the project through Locate, and Remove Project drops its 
   await expect.poll(() => looksOf(home)).toEqual({ [newKey]: { mode: 'touches', accent: '#3a86ff' } });
   const pins = (JSON.parse(fs.readFileSync(projectsFile(home), 'utf8')) as { pins: Record<string, unknown> }).pins;
   expect(pins).toEqual({ [newKey]: { byTheme: { 'damocles-arcade': 'Pip' } } });
-  await expect(projectRow(shell, newKey).getByRole('img', { name: 'Has touches on its theme', exact: true })).toBeVisible();
+  await expect(shell.getByTestId('project-header').getByRole('img', { name: 'Has touches on its theme', exact: true })).toBeVisible();
 
   await projectRow(shell, newKey).click({ button: 'right' });
   await chooseMenuItem(app, 'remove');

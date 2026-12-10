@@ -106,7 +106,7 @@ const textMask = computed(() => (props.inlineActions && props.row.kind === 'matc
     :aria-label="label"
     :tabindex="current ? 0 : -1"
     :title="row.kind === 'match' ? undefined : visibleText(path)"
-    class="search-row group relative flex cursor-pointer items-center gap-1.25 pr-2 outline-none select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+    class="search-row group relative flex cursor-pointer items-center gap-1.25 pr-2 focus-visible:outline-hidden select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
     :class="[selected ? 'bg-(--d-accent-soft)' : 'hover:bg-(--d-hover)', strip]"
     :style="{ height: `${height}px`, paddingLeft: indent }"
     @click="emit('activate', $event)"

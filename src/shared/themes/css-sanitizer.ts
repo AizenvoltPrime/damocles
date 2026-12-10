@@ -9,6 +9,7 @@ import type { Atrule, AttributeSelector, CssNode, Declaration, FunctionNode, Med
 import { isStillDataImage } from './data-image';
 import { bundledFamily } from './fonts';
 import { CSS_REGIONS, type CssRegion, type ThemeFile } from './schema';
+import { CSS_NAMED_COLORS } from './schemes/css-colors';
 import { isColorToken, TRANSLUCENT_TOKENS } from './tokens';
 import {
   CSS_DROPPED_TEXT_CHARS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
@@ -74,10 +75,21 @@ export function sanitizeThemeCss(css: Partial<Record<CssRegion, string | null>>,
     rules -= result.rules;
     total += utf8Bytes(result.kept);
     kept[region] = result.kept;
-    if (result.css !== '') scoped[region] = `@layer damocles-user { @scope ([data-theme-scope~="${region}"]) to (${SCOPE_LIMIT}) { ${result.css} } }`;
+    if (result.css === '') continue;
+    const root = `[data-theme-scope~="${region}"]`;
+    if (!PAINT_ROOT_REGIONS.has(region)) {
+      scoped[region] = `@layer damocles-user { ${scopeBlock(root, result.css)} }`;
+      continue;
+    }
+    // what a paint-only root paints is checked as a region of its own from the kept text, so it reads back as checked too
+    const paint = sanitizeRegion(result.kept, { families, properties: PAINT_ALLOWLIST }, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+    const paintBlock = paint.kept !== undefined && paint.css !== '' ? ` ${scopeBlock(`${root}${PAINT_ROOT}`, paint.css)}` : '';
+    scoped[region] = `@layer damocles-user { ${scopeBlock(`${root}:not(${PAINT_ROOT})`, result.css)}${paintBlock} }`;
   }
   return { kept, scoped, dropped, droppedMore };
 }
+
+const scopeBlock = (root: string, css: string): string => `@scope (${root}) to (${SCOPE_LIMIT}) { ${css} }`;
 
 interface Drop { readonly reason: CssDropReason; readonly text: string; readonly line?: number }
 interface Edit { readonly start: number; readonly end: number; readonly text: string }
@@ -210,19 +222,21 @@ function rule(ctx: Ctx, node: Rule): Painted | undefined {
     return undefined;
   }
   const items = node.prelude.children.toArray();
-  const keptItems: Array<Canonical & { readonly source: string }> = [];
+  const keptItems: Array<Canonical & { readonly source: string; readonly focus: boolean }> = [];
   for (const item of items) {
     if (item.type !== 'Selector') {
       drop(ctx, item, 'parseError');
       continue;
     }
     const reason = selectorReason(item);
+    const focus = reason === undefined && showsFocus(item);
     const written = reason === undefined ? canonical(item) : undefined;
     if (reason !== undefined) drop(ctx, item, reason);
     else if (written === undefined) drop(ctx, item, 'parseError');
     else if (written.text.length > CSS_MAX_SELECTOR_CHARS) drop(ctx, item, 'selectorTooLong');
-    else keptItems.push({ ...written, source: ctx.source.slice(span(item).start, span(item).end) });
+    else keptItems.push({ ...written, source: ctx.source.slice(span(item).start, span(item).end), focus });
   }
+  const focus = keptItems.some((item) => item.focus);
   if (keptItems.length === 0) return undefined;
   if (ctx.rulesLeft <= 0) {
     drop(ctx, node, 'tooManyRules', ctx.source.slice(span(node).start, span(node.block).start));
@@ -233,19 +247,23 @@ function rule(ctx: Ctx, node: Rule): Painted | undefined {
   // joined without a space, so the kept source is never longer than what it was cut from
   if (keptItems.length < items.length) ctx.edits.push({ ...span(node.prelude), text: keptItems.map((item) => item.source).join(',') });
   const children = node.block.children.toArray();
-  const declarations: Canonical[] = [];
-  children.forEach((child, i) => {
+  const parts = children.flatMap((child, i) => {
     const next = children[i + 1];
     // an empty declaration (`;;`) is nothing to Chromium either
-    if (child.type === 'Comment' || (child.type === 'Raw' && /^[\s;]*$/.test(child.value))) return;
-    const out = child.type === 'Declaration' ? declaration(ctx, child) : undefined;
-    if (out !== undefined) {
-      declarations.push(out);
-      return;
-    }
-    if (child.type !== 'Declaration') drop(ctx, child, child.type === 'Raw' && !child.value.includes('{') ? 'parseError' : 'nestedRule');
-    cut(ctx, child, next ? span(next).start : blockEnd(ctx, node.block));
+    if (child.type === 'Comment' || (child.type === 'Raw' && /^[\s;]*$/.test(child.value))) return [];
+    return [{ child, to: next ? span(next).start : blockEnd(ctx, node.block), checked: child.type === 'Declaration' ? declaration(ctx, child) : undefined }];
   });
+  const hiding = focus ? focusHiders(parts.flatMap(({ checked }) => (checked !== undefined && 'kept' in checked ? [checked] : []))) : new Set<Checked>();
+  const declarations: Canonical[] = [];
+  for (const { child, to, checked } of parts) {
+    if (checked !== undefined && 'kept' in checked && !hiding.has(checked)) {
+      declarations.push(checked.kept);
+      continue;
+    }
+    if (checked === undefined) drop(ctx, child, child.type === 'Raw' && !child.value.includes('{') ? 'parseError' : 'nestedRule');
+    else drop(ctx, child, 'kept' in checked ? 'hidesFocus' : checked.reason);
+    cut(ctx, child, to);
+  }
   const body = `{${declarations.map((item) => item.text).join(';')}}`;
   return {
     plain: `${keptItems.map((item) => item.text).join(',')}${body}`,
@@ -447,7 +465,69 @@ function attributeBanned(node: AttributeSelector): boolean {
 
 const ATTRIBUTE_FLAGS: ReadonlySet<string> = new Set(['i', 's']);
 
-function declaration(ctx: Ctx, node: Declaration): Canonical | undefined {
+const FOCUS_PSEUDO_CLASSES: ReadonlySet<string> = new Set(['focus', 'focus-visible', 'focus-within']);
+
+// What a compound asks of focus: the states its own element must be in, the ones a `:not()` rules out for it, and whether
+// another element must be in one (an ancestor or sibling named in a selector nested in it).
+interface FocusDemand { readonly own: Set<string>; readonly excluded: Set<string>; elsewhere: boolean }
+
+const pseudoName = (node: PseudoClassSelector): string => asciiLower(decodeCssEscapes(node.name));
+
+function compoundsOf(selector: Selector): CssNode[][] {
+  const compounds: CssNode[][] = [[]];
+  selector.children.forEach((child) => {
+    if (child.type === 'Combinator') compounds.push([]);
+    else compounds[compounds.length - 1]!.push(child);
+  });
+  return compounds;
+}
+
+function nestedSelectors(node: PseudoClassSelector): Selector[] {
+  const argument = node.children?.first;
+  const list = argument?.type === 'Nth' ? argument.selector : argument;
+  return list?.type === 'SelectorList' ? list.children.toArray().filter((item): item is Selector => item.type === 'Selector') : [];
+}
+
+// Reads every positive mention as a demand, however the pseudo-classes around it combine, and as an exclusion only a
+// `:not()` item of the compound itself that is the focus pseudo-class alone (`:is(:focus, .x:not(:focus-visible))` still
+// matches a visibly focused element): an unread case makes the rule a focus rule, never the other way.
+function readCompound(compound: readonly CssNode[], positive: boolean, own: boolean, top: boolean, demand: FocusDemand): void {
+  for (const node of compound) {
+    if (node.type !== 'PseudoClassSelector') continue;
+    const name = pseudoName(node);
+    if (FOCUS_PSEUDO_CLASSES.has(name)) {
+      if (positive && own) demand.own.add(name);
+      else if (positive) demand.elsewhere = true;
+      continue;
+    }
+    const negates = name === 'not';
+    for (const item of nestedSelectors(node)) {
+      const parts = compoundsOf(item);
+      const only = parts.length === 1 && parts[0]!.length === 1 ? parts[0]![0] : undefined;
+      if (negates && top && only?.type === 'PseudoClassSelector' && FOCUS_PSEUDO_CLASSES.has(pseudoName(only))) demand.excluded.add(pseudoName(only));
+      parts.forEach((part, at) => readCompound(part, negates ? !positive : positive, own && at === parts.length - 1, false, demand));
+    }
+  }
+}
+
+/**
+ * Whether a rule with this selector can reach a focus indicator the browser shows. `:focus` alone may be ruled out by a
+ * negated focus state (`:focus:not(:focus-visible)`, focus the browser shows no ring for). `:focus-within` never is: it
+ * matches the focused element itself, and the app draws a text field's ring on its container. A focus state of another
+ * element never is: a focused list draws its ring on the active row.
+ */
+function showsFocus(selector: Selector): boolean {
+  return compoundsOf(selector).some((compound) => {
+    const demand: FocusDemand = { own: new Set(), excluded: new Set(), elsewhere: false };
+    readCompound(compound, true, true, true, demand);
+    if (demand.elsewhere || demand.own.has('focus-visible') || demand.own.has('focus-within')) return true;
+    return demand.own.has('focus') && demand.excluded.size === 0;
+  });
+}
+
+type Checked = { readonly reason: CssDropReason } | { readonly kept: Canonical; readonly important: boolean; readonly focus: FocusEffects | undefined };
+
+function declaration(ctx: Ctx, node: Declaration): Checked {
   const property = asciiLower(decodeCssEscapes(node.property));
   const check = ctx.properties.get(property);
   // css-tree keeps any other spelling of `!important` as the word itself; Chromium folds its case and drops anything else
@@ -458,13 +538,13 @@ function declaration(ctx: Ctx, node: Declaration): Canonical | undefined {
   // Chromium discards a declaration with no value
   else if (nodes.length === 0 || (typeof node.important === 'string' && !important)) reason = 'parseError';
   else reason = check(nodes, ctx.families);
+  // read before canonical() rewrites the names
+  const focus = reason === undefined ? focusEffects(property, nodes) : undefined;
   const written = reason === undefined ? canonical(node.value) : undefined;
-  if (written === undefined) {
-    drop(ctx, node, reason ?? 'parseError');
-    return undefined;
-  }
+  if (written === undefined) return { reason: reason ?? 'parseError' };
   // !important is kept: a theme rule needs it against inline styles, and it still loses to an earlier layer's `!important`, the protected layer's first
-  return { text: `${property}:${written.text}${important ? '!important' : ''}`, signature: ['declaration', property, important, written.signature] };
+  const kept = { text: `${property}:${written.text}${important ? '!important' : ''}`, signature: ['declaration', property, important, written.signature] };
+  return { kept, important, focus };
 }
 
 interface Canonical { readonly text: string; readonly signature: unknown }
@@ -807,6 +887,146 @@ const shadow = grammar({ lengths: { min: -24, max: 24 }, colors: true, operators
 const background = grammar({ anyDimension: true, idents: 'any', colors: true, images: true, operators: ',/', layers: CSS_MAX_LAYERS });
 const outlineOffset = grammar({ lengths: { min: -BORDER_PX, max: BORDER_PX } });
 
+// The theme layer outranks the app's focus rings, so a focus rule is judged on what its declarations leave the focused element
+// (docs/invariants.md "Theme CSS and trusted regions"). Each declaration sets each longhand it covers to a value that:
+// - paints: Chromium reads it and it shows, at an alpha of at least CSS_MIN_TEXT_ALPHA;
+// - restyles: shows if Chromium reads it, and leaves the app's value if it does not (a color this file cannot prove valid);
+// - hides: may paint nothing (none, zero size, a see-through color, a CSS-wide keyword, whose value is not this rule's to prove).
+type FocusEffect = 'paints' | 'restyles' | 'hides';
+type FocusLonghand = 'outline-style' | 'outline-width' | 'outline-color' | 'box-shadow';
+type FocusEffects = ReadonlyMap<FocusLonghand, FocusEffect>;
+const OUTLINE_LONGHANDS: readonly FocusLonghand[] = ['outline-style', 'outline-width', 'outline-color'];
+const EFFECT_ORDER: readonly FocusEffect[] = ['paints', 'restyles', 'hides'];
+const weakest = (effects: readonly FocusEffect[]): FocusEffect => EFFECT_ORDER[Math.max(0, ...effects.map((effect) => EFFECT_ORDER.indexOf(effect)))]!;
+
+const OUTLINE_STYLES: ReadonlySet<string> = new Set(['auto', 'none', 'hidden', 'dotted', 'dashed', 'solid', 'double', 'groove', 'ridge', 'inset', 'outset']);
+const PAINTED_OUTLINE_STYLES: ReadonlySet<string> = new Set([...OUTLINE_STYLES].filter((style) => style !== 'none' && style !== 'hidden'));
+const OUTLINE_WIDTHS: ReadonlySet<string> = new Set(['thin', 'medium', 'thick']);
+const PLAIN_COLOR_FUNCTIONS: ReadonlySet<string> = new Set(['rgb', 'rgba', 'hsl', 'hsla']);
+
+const isOperator = (node: CssNode, value: string): boolean => node.type === 'Operator' && node.value === value;
+const isAlphaValue = (node: CssNode | undefined): boolean => node?.type === 'Number' || node?.type === 'Percentage';
+const isHue = (node: CssNode): boolean => node.type === 'Number' || (node.type === 'Dimension' && ANGLE_DEG[asciiLower(decodeCssEscapes(node.unit))] !== undefined);
+const sameKind = (nodes: readonly CssNode[]): boolean => nodes.every((node) => node.type === 'Number') || nodes.every((node) => node.type === 'Percentage');
+
+// rgb() and hsl() as every Chromium reads them: three channels of one kind (hsl: a hue and two percentages) and an optional
+// alpha, space-separated with `/` or comma-separated. `none`, relative colors and mixed kinds are left unproven.
+function plainColorFunction(node: FunctionNode): boolean {
+  const name = fnName(node);
+  const args = node.children.toArray().filter((child) => child.type !== 'WhiteSpace');
+  const slash = args.findIndex((child) => isOperator(child, '/'));
+  const legacy = args.some((child) => isOperator(child, ','));
+  if (legacy && slash >= 0) return false;
+  const groups = legacy ? splitCommas(args) : [...(slash < 0 ? args : args.slice(0, slash)).map((child) => [child]), ...(slash < 0 ? [] : [args.slice(slash + 1)])];
+  if (groups.length !== 3 && groups.length !== 4) return false;
+  if (groups.some((group) => group.length !== 1) || (!legacy && slash >= 0 && groups.length !== 4)) return false;
+  const [a, b, c, alpha] = groups.map((group) => group[0]!);
+  if (alpha !== undefined && !isAlphaValue(alpha)) return false;
+  return name.startsWith('hsl') ? isHue(a!) && b!.type === 'Percentage' && c!.type === 'Percentage' : sameKind([a!, b!, c!]);
+}
+
+/** Whether Chromium reads the node as a color: a hex, a named color, currentcolor, a color token or a plain rgb() or hsl(). */
+function provenColor(node: CssNode): boolean {
+  if (node.type === 'Hash') return HEX_COLOR.test(node.value);
+  const name = ident(node);
+  if (name !== undefined) return name === 'currentcolor' || CSS_NAMED_COLORS.has(name);
+  if (node.type !== 'Function') return false;
+  if (fnName(node) === 'var') return tokenVar(node);
+  return PLAIN_COLOR_FUNCTIONS.has(fnName(node)) && plainColorFunction(node);
+}
+
+function colorEffect(node: CssNode): FocusEffect {
+  const alpha = alphaOf(node);
+  if (alpha === undefined || alpha < CSS_MIN_TEXT_ALPHA) return 'hides';
+  return provenColor(node) ? 'paints' : 'restyles';
+}
+
+const widthPaints = (node: CssNode): boolean => {
+  const px = lengthPx(node);
+  return px === undefined ? OUTLINE_WIDTHS.has(ident(node) ?? '') : px > 0;
+};
+
+function outlineEffects(nodes: readonly CssNode[]): FocusEffects {
+  const styles = nodes.filter((node) => OUTLINE_STYLES.has(ident(node) ?? ''));
+  const widths = nodes.filter((node) => lengthPx(node) !== undefined || OUTLINE_WIDTHS.has(ident(node) ?? ''));
+  const colors = nodes.filter((node) => !styles.includes(node) && !widths.includes(node));
+  // the shorthand sets a style it omits to none, a width to medium and a color to currentcolor
+  const effects: Array<[FocusLonghand, FocusEffect]> = [
+    ['outline-style', styles.length === 1 && PAINTED_OUTLINE_STYLES.has(ident(styles[0])!) ? 'paints' : 'hides'],
+    ['outline-width', widths.every(widthPaints) ? 'paints' : 'hides'],
+    ['outline-color', weakest(colors.map(colorEffect))],
+  ];
+  // a shorthand Chromium may not read proves none of its longhands: it would leave all three as they were
+  const read = styles.length <= 1 && widths.length <= 1 && colors.length <= 1 && colors.every(provenColor);
+  return new Map(read ? effects : effects.map(([longhand, effect]) => [longhand, effect === 'paints' ? 'restyles' : effect]));
+}
+
+// A layer paints when its color shows and its shadow reaches past the box that clips it (CSS Backgrounds 3, box-shadow): an
+// outer one outside the border box, where a negative spread may shrink the shadow to nothing on a small box; an inset one
+// inside the padding box, where a negative spread grows the hole past the box unless the offset outreaches it.
+function shadowLayer(layer: readonly CssNode[]): { readonly paints: boolean; readonly read: boolean; readonly color: FocusEffect } {
+  const lengths = layer.flatMap((node, at) => (lengthPx(node) === undefined ? [] : [{ px: lengthPx(node)!, at }]));
+  const insets = layer.filter((node) => ident(node) === 'inset');
+  const colors = layer.filter((node) => lengthPx(node) === undefined && ident(node) !== 'inset');
+  const [x = 0, y = 0, blur = 0, spread = 0] = lengths.map((length) => length.px);
+  const offset = Math.max(Math.abs(x), Math.abs(y));
+  const reaches = blur >= 0 && ((spread >= 0 && offset + blur + spread > 0) || (insets.length > 0 && offset + spread > 0));
+  const contiguous = lengths.every((length, i) => i === 0 || length.at === lengths[i - 1]!.at + 1);
+  const read = lengths.length >= 2 && lengths.length <= 4 && contiguous && insets.length <= 1 && colors.length <= 1 && colors.every(provenColor);
+  const color = weakest(colors.map(colorEffect));
+  return { paints: reaches && color !== 'hides', read, color };
+}
+
+function shadowEffect(nodes: readonly CssNode[]): FocusEffect {
+  if (ident(nodes[0]) === 'none') return 'hides';
+  const layers = splitCommas(nodes).map(shadowLayer);
+  if (!layers.some((layer) => layer.paints)) return 'hides';
+  // Chromium reads every layer of the value or none
+  return layers.every((layer) => layer.read) && layers.some((layer) => layer.paints && layer.color === 'paints') ? 'paints' : 'restyles';
+}
+
+/** What a declaration of a focus property sets each longhand it covers to; undefined for any other property. */
+function focusEffects(property: string, nodes: readonly CssNode[]): FocusEffects | undefined {
+  const all = (longhands: readonly FocusLonghand[], effect: FocusEffect): FocusEffects => new Map(longhands.map((longhand) => [longhand, effect]));
+  const one = nodes.length === 1 ? nodes[0]! : undefined;
+  switch (property) {
+    case 'outline':
+      return wide(nodes) ? all(OUTLINE_LONGHANDS, 'hides') : outlineEffects(nodes);
+    case 'outline-style':
+      return all([property], one !== undefined && PAINTED_OUTLINE_STYLES.has(ident(one) ?? '') ? 'paints' : 'hides');
+    case 'outline-width':
+      return all([property], one !== undefined && !wide(nodes) && widthPaints(one) ? 'paints' : 'hides');
+    case 'outline-color':
+      return all([property], one !== undefined && !wide(nodes) ? colorEffect(one) : 'hides');
+    case 'box-shadow':
+      return all([property], wide(nodes) ? 'hides' : shadowEffect(nodes));
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The declarations a focus rule loses: none when, resolved as the cascade resolves them within the rule, they hide neither
+ * the outline nor the shadow, or paint one of the two whole (all three outline longhands, or the shadow) at no lower an
+ * importance than what they hide; else every declaration that hides. Why one rule at a time suffices: docs/invariants.md
+ * "Theme CSS and trusted regions".
+ */
+function focusHiders<T extends { readonly important: boolean; readonly focus: FocusEffects | undefined }>(declarations: readonly T[]): ReadonlySet<T> {
+  const winners = new Map<FocusLonghand, { readonly effect: FocusEffect; readonly important: boolean }>();
+  for (const { important, focus } of declarations) {
+    for (const [longhand, effect] of focus ?? []) if (important || !winners.get(longhand)?.important) winners.set(longhand, { effect, important });
+  }
+  const hidden = [...winners.values()].filter((winner) => winner.effect === 'hides');
+  if (hidden.length === 0) return new Set();
+  const importantHidden = hidden.some((winner) => winner.important);
+  const proves = (longhands: readonly FocusLonghand[]): boolean => longhands.every((longhand) => {
+    const winner = winners.get(longhand);
+    return winner?.effect === 'paints' && (winner.important || !importantHidden);
+  });
+  if (proves(OUTLINE_LONGHANDS) || proves(['box-shadow'])) return new Set();
+  return new Set(declarations.filter(({ focus }) => [...(focus?.values() ?? [])].includes('hides')));
+}
+
 const lineHeight: ValueCheck = (nodes) => {
   if (wide(nodes) || (nodes.length === 1 && ident(nodes[0]) === 'normal')) return undefined;
   const value = nodes.length === 1 ? nodes[0] : undefined;
@@ -973,6 +1193,11 @@ export const PAINT_CSS_PROPERTIES: readonly string[] = [...PAINT_ALLOWLIST.keys(
 // Regions whose themed content shares room with trusted UI, so no themed size there may decide a trusted element's room
 // (docs/themes.md "Custom CSS").
 const PAINT_ONLY_REGIONS: ReadonlySet<CssRegion> = new Set(['chatChrome']);
+// A scope root that holds a safety mark in a box its own layout sizes (the project rail's list) paints only the paint
+// declarations of its region's kept CSS; the attribute starts with a banned prefix, so no theme selector names it.
+const PAINT_ROOT = '[data-theme-scope-paint]';
+// Must list every region a root carrying PAINT_ROOT belongs to (src/desktop/shell/__tests__/trusted-regions.test.ts).
+const PAINT_ROOT_REGIONS: ReadonlySet<CssRegion> = new Set(['sidebar']);
 const allowlistOf = (region: CssRegion): ReadonlyMap<string, ValueCheck> => (PAINT_ONLY_REGIONS.has(region) ? PAINT_ALLOWLIST : PROPERTIES);
 
 /** A CSS name or string with its escapes decoded as CSS Syntax 3 consumes them (4.3.7), so `\64 isplay` reads as display. */

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import PortsSection from '../components/PortsSection.vue';
 import { menuChoice, portDotShape, portMenu, remoteText } from '../components/ports-section';
+import { TOOLS_DOCK, type ToolsDockPanes } from '../components/tools-dock';
 import { shellI18n } from '../i18n';
 import type { OverlayMenuItem, OverlayRequest } from '../../preload/overlay-channels';
 import type { PortRow, PortsView } from '../../preload/ports-channels';
@@ -25,12 +26,12 @@ const HTTP: PortRow = { key: 'localhost:8000', remoteHost: 'localhost', remotePo
 const DB: PortRow = { key: 'db:5432', remoteHost: 'db', remotePort: 5432, state: 'detected', liveConnections: 0, origin: 'auto', onDetect: 'notify' };
 const view = (rows: readonly PortRow[], patch: Partial<PortsView> = {}): PortsView => ({ hostId: 'h1', autoForwardMode: 'all', autoForward: true, connected: true, rows, ...patch });
 
-async function mountPorts(first: PortsView | null, hostId = 'h1'): Promise<{ wrapper: VueWrapper<InstanceType<typeof PortsSection>>; api: FakeShellApi; ports: ReturnType<typeof fakePortsApi> }> {
+async function mountPorts(first: PortsView | null, hostId = 'h1', dock?: ToolsDockPanes): Promise<{ wrapper: VueWrapper<InstanceType<typeof PortsSection>>; api: FakeShellApi; ports: ReturnType<typeof fakePortsApi> }> {
   const ports = fakePortsApi(async () => first);
   const api = fakeShellApi([], { ports });
   const wrapper = mount(PortsSection, {
     props: { api, projectKey: 'ssh+h1/srv/app', hostId, hostName: 'prod-1', collapsed: false },
-    global: { plugins: [shellI18n] },
+    global: { plugins: [shellI18n], provide: dock ? { [TOOLS_DOCK as symbol]: dock } : {} },
     attachTo: document.body,
   });
   mounted.push(wrapper);
@@ -206,8 +207,22 @@ describe('Ports keyboard and actions', () => {
     expect(rowOf(wrapper, 5432).attributes('tabindex')).toBe('0');
   });
 
-  it('gives focus to the row above when the stopped row was last, and to the section header when none is left', async () => {
-    const { wrapper, ports } = await mountPorts(view([VITE, HTTP]));
+  it('gives focus to the row above when the stopped row was last, and to its tab in the tools dock when none is left', async () => {
+    const dock: ToolsDockPanes = {
+      placement: () => ({ kind: 'open', order: 0 }),
+      paneId: (tool) => `pane-${tool}`,
+      tabId: (tool) => `tab-${tool}`,
+      setCount: vi.fn(),
+      openSplitMenu: vi.fn(async () => {}),
+      openMenu: vi.fn(async () => undefined),
+      unsplit: vi.fn(),
+      focusTab: vi.fn(),
+      focusAfter: vi.fn(),
+      startPaneResize: vi.fn(),
+      resizePane: vi.fn(),
+      commitPaneResize: vi.fn(),
+    };
+    const { wrapper, ports } = await mountPorts(view([VITE, HTTP]), 'h1', dock);
     const stop = rowOf(wrapper, 8000).get('[data-testid="port-stop"]');
     (stop.element as HTMLElement).focus();
     await stop.trigger('click');
@@ -217,7 +232,7 @@ describe('Ports keyboard and actions', () => {
     await rowOf(wrapper, 5173).trigger('keydown', { key: 'Delete' });
     ports.push(view([]));
     await flushPromises();
-    expect(document.activeElement).toBe(wrapper.get('[data-testid="sidebar-section-header"] button').element);
+    expect(dock.focusTab).toHaveBeenCalledWith('ports');
   });
 
   it('leaves focus where the user moved it before the stopped row left', async () => {

@@ -57,7 +57,7 @@ onBeforeUnmount(() => {
       <div class="relative min-w-0 flex-[1_1_12rem]">
         <!-- The text scrolls inside its own bounded box, so the strip always fits the page whole. -->
         <div
-          class="-mx-1 max-h-18 overflow-y-auto rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
+          class="-mx-1 max-h-18 overflow-y-auto rounded-md px-1 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--d-accent-fill)"
           role="region"
           :aria-label="t('themeAgent.grant.details')"
           tabindex="0"

@@ -10,7 +10,7 @@ import { codeEditor, diffEditor, DOCUMENT_END, editorShows, editorState, editorT
 import { writeUserSettings } from './support/hermetic';
 import { selectedProjectKey } from './support/shell';
 import { clickSectionAction, sectionAction } from './support/shell-ui';
-import { setSection } from './support/scm';
+import { dockLayout, growDock, openTool, splitTool, toolPane, toolTab, unsplitButton } from './support/dock';
 import { cssToken, glyphButtons, menuItemHeight, useCompactTheme } from './support/themes';
 
 const searchQuery = (shell: Page): Locator => shell.getByTestId('search-query');
@@ -20,15 +20,14 @@ const resultFiles = (shell: Page): Locator => shell.locator('[data-testid="searc
 // The primary modifier as Playwright names it in the page: Control, or Meta on macOS.
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 
-// Search fills the sidebar, so its results have room whatever the screen size and however many sections open by default.
-const OTHER_SECTIONS = ['sidebar-projects', 'sidebar-chats', 'files-section', 'scm-section', 'graph-section', 'repositories-section'] as const;
-
 /** Find in Files (Replace in Files with `replace`) from the shell, as the accelerator does; resolves once the query has focus. */
 async function openSearch(app: ElectronApplication, replace = false): Promise<Page> {
   const shell = await shellPage(app);
-  for (const id of OTHER_SECTIONS) await setSection(shell, id, false);
+  // the dock takes the height the chat list can spare, so the results have room whatever the screen size
+  await growDock(shell);
   await pressKeys(app, '/shell/', replace ? 'H' : 'F', [PRIMARY, 'shift']);
   await expect(searchQuery(shell)).toBeFocused();
+  await expect(toolTab(shell, 'search')).toHaveAttribute('aria-selected', 'true');
   return shell;
 }
 
@@ -297,7 +296,7 @@ test('a regex with a lookbehind and $1 replaces in a closed file, and replace mo
   await expect.poll(() => fs.readFileSync(file, 'utf8')).toBe('let my_alpha = 1;\nconst beta = 2;\n');
 });
 
-test('a result\'s context menu opens, mentions, copies its paths and dismisses it; Dismiss on hover moves nothing', async ({ clipboard, home, launch }) => {
+test('a result\'s context menu opens, mentions, copies its paths and dismisses it; Dismiss on hover moves nothing; Reveal in Files opens Files at the file\'s row', async ({ clipboard, home, launch }) => {
   write(home.project, 'src/a.ts', 'needle one\nneedle two\n');
   const { app } = await launch();
   await openProjectChat(app, home.project);
@@ -320,6 +319,14 @@ test('a result\'s context menu opens, mentions, copies its paths and dismisses i
   await dismiss.click();
   await expect(matchRows(shell, 'src/a.ts')).toHaveCount(1);
   await expect(shell.getByTestId('search-summary')).toHaveText('1 result in 1 file - Open in editor');
+
+  // Reveal in Files opens the Files tab in Search's place and focuses the file's row
+  await matchRows(shell, 'src/a.ts').first().click({ button: 'right' });
+  await expect(overlayMenu(overlay)).toBeVisible();
+  await menuItem(overlay, 'revealInFiles').click();
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'search')).toBeHidden();
+  await expect(filesRow(shell, 'src/a.ts')).toBeFocused();
 });
 
 test('Search works in an untrusted project, and the query and toggles come back after a relaunch without running', async ({ foreground: _foreground, home, launch }) => {
@@ -459,14 +466,14 @@ test('Enter adds a query to its history; Up and Down walk it inside the input wi
   await search(shell, 'alpha');
   await search(shell, 'beta');
   await expect(searchQuery(shell)).toHaveAttribute('placeholder', 'Search (⇅ for history)');
-  // Positions within the Search section, which the sections above it may move as they load.
+  // Positions within the Search pane, which the parts above it may move as they load.
   const section = shell.getByTestId('search-section');
   const tree = shell.getByTestId('search-tree');
   const within = async (target: Locator): Promise<{ y: number; height: number }> => {
     const [box, top] = [await target.boundingBox(), await section.boundingBox()];
     return { y: box!.y - top!.y, height: box!.height };
   };
-  // The sections' folding transition and the last search's layout finish first; only the history steps are measured.
+  // The dock's resize and the last search's layout finish first; only the history steps are measured.
   await settled(shell);
   const before = { query: await within(searchQuery(shell)), tree: await within(tree) };
 
@@ -640,7 +647,7 @@ test('F4 and Shift+F4 walk the matches and show each in the editor, without movi
   await expect(codeEditor(shell).locator('textarea')).not.toBeFocused();
 });
 
-test('Find in Folder... on a Files folder opens Search with that folder as files to include', async ({ home, launch }) => {
+test('Find in Folder... on a Files folder opens the Search tab with that folder as files to include, and leaves a split Search in its split', async ({ home, launch }) => {
   write(home.project, 'src/a.ts', 'needle\n');
   write(home.project, 'other.ts', 'needle\n');
   const { app } = await launch();
@@ -652,17 +659,25 @@ test('Find in Folder... on a Files folder opens Search with that folder as files
   await expect(overlayMenu(overlay)).toBeVisible();
   await expect(menuItem(overlay, 'findInFolder')).toContainText('Find in Folder...');
   await menuItem(overlay, 'findInFolder').click();
+  await expect(toolTab(shell, 'search')).toHaveAttribute('aria-selected', 'true');
+  await expect(toolPane(shell, 'files')).toBeHidden();
   await expect(shell.getByTestId('search-include')).toHaveValue('./src');
   await expect(searchQuery(shell)).toBeFocused();
   await search(shell, 'needle');
   await expect(resultFiles(shell)).toHaveCount(1);
   await expect(fileRow(shell, 'src/a.ts')).toBeVisible();
 
-  // Shift+Alt+F on a focused folder row does the same.
+  // Shift+Alt+F on a focused folder row does the same; Search split below Files stays there, and Files stays open.
   await shell.getByTestId('search-include').fill('');
+  await openTool(shell, 'files');
+  await splitTool(app, shell, 'search');
   await filesRow(shell, 'src').focus();
   await shell.keyboard.press('Shift+Alt+F');
   await expect(shell.getByTestId('search-include')).toHaveValue('./src');
+  await expect(searchQuery(shell)).toBeFocused();
+  await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
+  await expect(unsplitButton(shell, 'search')).toBeVisible();
+  expect((await dockLayout(app)).splits.map((split) => split.tool)).toEqual(['search']);
 });
 
 test('in a compact theme a result\'s replace and dismiss buttons keep their size inside its row, and the row\'s menu offers both at full size', async ({ foreground: _foreground, home, launch }) => {

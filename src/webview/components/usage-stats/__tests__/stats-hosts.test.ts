@@ -98,7 +98,7 @@ function rowOf(wrapper: ReturnType<typeof mountBreakdown>, sectionId: string, ro
 
 const hostChip = (el: { find: (selector: string) => { exists: () => boolean; text: () => string; classes: () => string[] } }) => {
   const chip = el.find('[data-stats-host]');
-  return chip.exists() ? { name: chip.text(), tone: chip.classes().find((c) => c.startsWith('d-tone-')) } : null;
+  return chip.exists() ? { name: chip.text(), tone: chip.classes().find((c) => /^d-(?:tone|hue)-/.test(c)) } : null;
 };
 
 // the badge swaps an old name out through its leave transition
@@ -110,7 +110,7 @@ const settle = async (): Promise<void> => {
 describe('/stats on this computer\'s core, with remote spend', () => {
   it('labels each remote project with its host as this computer names it, and a forgotten host as removed', () => {
     const wrapper = mountBreakdown();
-    expect(hostChip(rowOf(wrapper, 'project', `project:${PROD}`))).toEqual({ name: 'prod-1', tone: 'd-tone-danger' });
+    expect(hostChip(rowOf(wrapper, 'project', `project:${PROD}`))).toEqual({ name: 'prod-1', tone: 'd-hue-red' });
     expect(rowOf(wrapper, 'project', `project:${PROD}`).find('button').text()).toBe('api');
     expect(hostChip(rowOf(wrapper, 'project', `project:${LOCAL}`))).toBeNull();
     expect(hostChip(rowOf(wrapper, 'project', `project:${GONE}`))).toEqual({ name: 'Removed host', tone: 'd-tone-muted' });
@@ -132,7 +132,7 @@ describe('/stats on this computer\'s core, with remote spend', () => {
     const wrapper = mountBreakdown();
     page.listener?.({ h1: { name: 'api-prod', color: 'info' }, h2: { name: 'lab-02' } });
     await settle();
-    expect(hostChip(rowOf(wrapper, 'project', `project:${PROD}`))).toEqual({ name: 'api-prod', tone: 'd-tone-info' });
+    expect(hostChip(rowOf(wrapper, 'project', `project:${PROD}`))).toEqual({ name: 'api-prod', tone: 'd-hue-indigo' });
     expect(rowOf(wrapper, 'credential', 'credential:host:h1').text()).toContain('api-prod\'s environment');
   });
 
@@ -170,7 +170,7 @@ describe('/stats on this computer\'s core, with remote spend', () => {
       attachTo: document.body,
     });
     const [remote, local] = wrapper.findAll('tbody tr');
-    expect(hostChip(remote!)).toEqual({ name: 'prod-1', tone: 'd-tone-danger' });
+    expect(hostChip(remote!)).toEqual({ name: 'prod-1', tone: 'd-hue-red' });
     expect(remote!.attributes('title')).toBe('This conversation ran on prod-1. Open it from that host\'s project.');
     expect(hostChip(local!)).toBeNull();
   });

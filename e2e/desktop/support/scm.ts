@@ -7,6 +7,7 @@ import { menuItem, overlayMenu, readyOverlay } from './overlay';
 import { openProjectChat } from './screenshots';
 import { overlayPage, shellPage } from './shell';
 import { clickSectionAction } from './shell-ui';
+import { openTool } from './dock';
 
 // main's source control hooks (DAMOCLES_E2E_HOOKS=1, unpackaged only)
 type ScmHooks = { __damoclesE2e: { scm: { gitLog(): Promise<string>; autofetchNow(): void; ledgerPath(): string } } };
@@ -17,7 +18,7 @@ export const autofetchNow = (app: ElectronApplication): Promise<void> => app.eva
 export const ledgerPath = (app: ElectronApplication): Promise<string> => app.evaluate(() => (globalThis as unknown as ScmHooks).__damoclesE2e.scm.ledgerPath());
 
 export const scmSection = (shell: Page): Locator => shell.getByTestId('scm-section');
-/** Clicks the account chip at its head, which the section's title actions never cover (SidebarSection's CHIP_CELL). */
+/** Clicks the account button at the end of Source control's branch row, on its avatar or host glyph. */
 export const clickAccountChip = (chip: Locator): Promise<void> => chip.click({ position: { x: 8, y: 9 } });
 export const commitMessage = (shell: Page): Locator => scmSection(shell).getByTestId('scm-commit-message');
 export const quickInput = (scope: Page | Locator): Locator => scope.getByTestId('quick-input');
@@ -49,18 +50,11 @@ export async function bareRepo(h: GitHome, root: string, name: string, files: Re
   return bareClone(h, seed, root, name);
 }
 
-/** Expands or collapses the sidebar section `testId` through its header. */
-export async function setSection(shell: Page, testId: string, open: boolean): Promise<void> {
-  const toggle = shell.getByTestId(testId).locator('h2 button');
-  if ((await toggle.getAttribute('aria-expanded')) !== String(open)) await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', String(open));
-}
-
-/** Adds `dir` as a trusted project, expands Source control and waits until it shows the repository. */
+/** Adds `dir` as a trusted project, opens the Changes tab and waits until Source control shows the repository. */
 export async function openScmProject(app: ElectronApplication, dir: string): Promise<Page> {
   await openProjectChat(app, dir);
   const shell = await shellPage(app);
-  await setSection(shell, 'scm-section', true);
+  await openTool(shell, 'scm');
   await expect(commitMessage(shell)).toBeVisible({ timeout: 30_000 });
   return shell;
 }

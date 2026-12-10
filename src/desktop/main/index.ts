@@ -68,9 +68,12 @@ import {
   type ShellProject,
   type ShellRelocation,
   type ShellRelocationReason,
+  type ShellStarredChat,
   type ShellState,
   type ShellWindowState,
+  TOOL_IDS,
 } from '../preload/shell-channels';
+import { shownDock } from '../preload/sidebar-dock';
 import type { QuickOpenMode, QuickOpenScope } from '../preload/overlay-channels';
 import type { ChatCommand, ChatReviewScope, ExtensionToWebviewMessage, SettingsFileScope } from '../../shared/types/messages';
 import { ChatReviewHost } from './chat-review-host';
@@ -81,7 +84,7 @@ import { startDesktopCore, type CoreConnectionDeps, type DesktopCore } from './b
 import { CORE_READY_TIMEOUT_MS } from './core-process';
 import { restartDecision, RESTART_LIMIT } from '../local-services/restart-policy';
 import type { CoreClient } from './core-client';
-import { BrowserTabs } from './browser-tabs';
+import { BrowserTabs, chatTabGone } from './browser-tabs';
 import { createDesignSession, serveDesignRequest, type DesignViewTarget } from './design/design-session';
 import { DesignPreviews, markupPngForModel, type DesignSupport } from './design/design-previews';
 import { createArtifactSession, serveArtifactRequest, type ArtifactPagePolicyDeps, type ArtifactViewTarget } from './artifacts/artifact-session';
@@ -144,6 +147,7 @@ import {
   UPDATE_CHECK_AUTOMATICALLY_SETTING,
   RESTORE_LAYOUT_SETTING,
   PROJECTS_VIEW_SETTING,
+  CHATS_TAG_COLORS_SETTING,
   SIDEBAR_ALWAYS_SHOW_HEADER_ACTIONS_SETTING,
   TERMINAL_DEFAULT_PROFILE_SETTING,
   TERMINAL_PROFILES_SETTING,
@@ -236,6 +240,8 @@ import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { LastChats, openProjectChat } from './last-chats';
 import { recordProjectSelection, recordSelection } from './selection-record';
 import { chatMutationResult } from './chat-mutation-result';
+import { chatsGroupedUnder, deleteRemovedWorktreeChats, deleteStoredChat, type DeleteToast } from './chat-delete';
+import { StarService } from './star-service';
 import { createDesktopPlatform, type DesktopPlatform } from './platform';
 import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath, type DesktopLayout } from './platform/app-paths';
 import type { ChatTabMessenger } from './platform/editor-service';
@@ -262,6 +268,8 @@ import { restrictPermissions, hardenWebContents } from './security';
 import { chooseClientCertificate, openProbeContents, probeClientCertificates, refuseClientCertificates } from './client-certificates';
 import { clientCertificateOriginOf } from '../../shared/client-certificate';
 import { reportFailure, ShellHost, shellHtml, type ShellActions } from './shell';
+import { MAX_TAG_COLORS, parseTagColors, saveTagColor, tagColorsFull } from './tag-colors';
+import type { TagColor } from '../../shared/tag-colors';
 import { mergeLoginShellEnv, probeGit, type GitProbe } from '../local-services/shell-env';
 import { NO_SCM_MENU_STATE, ScmHost, type ScmWorktreeDeps } from './scm/scm-host';
 import type { ScmWorktreeChat } from '../preload/scm-channels';
@@ -334,11 +342,14 @@ import { HeldPrompts } from './held-prompts';
 import { KeptPermissions } from './kept-permissions';
 import { releaseRemoteTerminals, removeProject, type WaitingChat } from './remove-project';
 import { InterruptedLocates, locateOnce, locateProject, locateShown, preparedMove, relocationText, type LocateConfirm, type LocateOutcome, type LocatePrepared, type LocateProjectDeps } from './locate-project';
+import { RelocationNotices } from './relocation-notice';
 import { presentFiles, RelocatedProjects, RelocationMirrors, type RelocationRequester } from './relocate-project-state';
 import { addProjectAt, askToMove, type MissingProject } from './project-readd';
-import type { Coded, RelocationView } from '../../core/project-relocation/types';
+import type { Coded, RelocationStepName, RelocationView } from '../../core/project-relocation/types';
 import { ShownFolderState } from './worktrees/shown-folder';
-import { setupTaskKey, WorktreeController, type WorktreeControllerDeps } from './worktrees/worktree-controller';
+import { setupTaskKey, WorktreeController, type WorktreeChat, type WorktreeControllerDeps } from './worktrees/worktree-controller';
+import { groupKeyOf, worktreeGroups, type WorktreeGroupActions } from './worktrees/chat-groups';
+import { MergedState } from './worktrees/merged-state';
 import { createWorktreeDialogAsker, type AskWorktreeDialog } from './worktrees/worktree-dialogs';
 import type { OverlayQuickPickItem, WorktreeDialog } from '../preload/overlay-channels';
 import { remoteSetupShell, setupShell } from './worktrees/setup-terminal';
@@ -393,6 +404,8 @@ import type { ChatConnection, HostReconnect, HostRemoved } from '../../shared/ho
 import { appOutdatedOf, type AppOutdated } from '../../shared/host-update';
 import { registerConnectChannels } from './remote/connect-channels';
 import { ForgeHost, parseForgeLinkRequest } from './forge/forge-host';
+import { attachmentRefusal, ciMenuRefusal, type CiChatGateDeps } from './forge/ci-chat-gate';
+import { addAttachmentOnCore } from './chat-attachment-add';
 import { runForgeLink } from './forge-link-commands';
 import type { ForgeLinkRequest } from '../../shared/forge/links';
 import { JobLogTabs } from './forge/job-log-tabs';
@@ -430,7 +443,8 @@ import { runDevcontainerTrustGate, type DevcontainerTrustVerdict } from './remot
 import { devcontainersCliPath } from './platform/app-paths';
 import type { ContainerHostRecord } from './remote/host-store';
 import type { EditorOpenLink, ProjectLookResult, ReopenInContainerResult } from '../preload/shell-channels';
-import type { ProjectLookImageResult } from '../preload/overlay-channels';
+import type { CommitFlyoutClosed, CommitFlyoutRequest, ProjectLookImageResult } from '../preload/overlay-channels';
+import { focusClosesCommitFlyout, registerCommitFlyoutChannels } from './commit-flyout-channels';
 import { FILES_CONFIRM_DRAG_AND_DROP_SETTING, FILES_CONFIRM_PASTE_NATIVE_SETTING, REMOTE_CONTAINER_ENGINE_SETTING, REMOTE_SSH_PATH_SETTING } from '../local-services/desktop-configuration';
 import { openAsProject, openFolderAsProject, type OpenAsProjectDeps } from './open-as-project';
 import { waitForRemoteFolderConnection } from './e2e-open-folder';
@@ -481,6 +495,7 @@ import {
   type AppliedBounds,
   type Rect,
 } from './window-layout-store';
+import { ChatListsStore } from './chat-lists-store';
 
 // electron-builder.yml appId: the Windows AppUserModelID, the macOS bundle id and the update identity. The unpackaged app's own
 // ID keeps its taskbar button group, and any Start Menu shortcut or pin carrying that ID, apart from an installed copy's.
@@ -554,6 +569,7 @@ const BROWSER_ENABLED_KEY = 'damocles.browser.enabled';
 // What a shell call answers once main has reported its failure to the user.
 const CHAT_CHANGE_FAILED: ChatMutationResult = { ok: false, reason: 'failed' };
 const OVERLAY_DISMISSED: OverlayAnswer = { kind: 'dismissed' };
+const COMMIT_FLYOUT_CLEARED: CommitFlyoutClosed = { reason: 'cleared' };
 
 // What an install on a target needs from this app, read on the first connect.
 interface ServerInstall {
@@ -712,6 +728,7 @@ class DesktopApp {
   private readonly logSink = this.logSinks.create(MAIN_LOG_NAME);
   private readonly states: PanelStateStore;
   private readonly windowLayout: WindowLayoutStore;
+  private readonly chatLists: ChatListsStore;
   private readonly projects: ProjectList;
   private readonly state: DesktopKeyValueState;
   private readonly trust: TrustStore;
@@ -810,6 +827,7 @@ class DesktopApp {
   private readonly hostNoticeListeners = new Set<(hostId: string) => void>();
   // by authority, the connection state each remote chat page last heard
   private readonly sentChatConnection = new Map<string, string>();
+  private readonly stars: StarService<DesktopPanel>;
   private authorities: Authorities | undefined;
   private remoteConnections: RemoteConnections | undefined;
   // when a dropped or failed authority with open views is attempted again, and its connection quality
@@ -894,7 +912,7 @@ class DesktopApp {
       const saved = this.remoteState?.selected();
       this.remoteState?.select({ projectKey: key, ...(saved?.projectKey === key && saved.sessionId !== undefined ? { sessionId: saved.sessionId } : {}) }).catch(this.report('Saving the remote selection'));
       this.search?.stopAll();
-      this.scm?.selectedProjectChanged();
+      this.shownRepositoryChanged();
       this.terminals?.publish();
       this.shownFolders.refresh();
       this.chatsChanged(key);
@@ -1446,6 +1464,8 @@ class DesktopApp {
       const panel = this.panelOfCore(panelId);
       return panel ? this.readTitleOf(panel) : '';
     },
+    savesReview: (key) => parseChatKey(key).authority === 'local',
+    chatSaved: (key) => this.views?.panel(key) !== undefined || this.states.get(key) !== undefined,
     editorPane: () => this.requireEditorPane(),
     warn: (message) => void this.notifications.warn(message),
     t: (message, ...args) => this.requirePlatform().localization.t(message, ...args),
@@ -1492,6 +1512,8 @@ class DesktopApp {
   // each remote host's registry and controller: its worktrees live in its core's registry and git, kept across a reattach
   private readonly remoteWorktreeRecords = new Map<string, WorktreeRecords>();
   private readonly remoteWorktrees = new Map<string, WorktreeController>();
+  // each authority's merged results, from its core's worktreeMerge facts
+  private readonly mergedStates = new Map<string, MergedState>();
   private askWorktreeDialog: AskWorktreeDialog | undefined;
   // core's last worktree state by core panel id
   private readonly worktreeStates = new Map<string, WorktreeEvent>();
@@ -1517,9 +1539,11 @@ class DesktopApp {
   private readonly closingForWorktree = new WeakSet<DesktopPanel>();
   // local projects a Remove Project is removing: a chat it closes selects nothing until the removal settles the selection
   private readonly removingProjects = new Set<string>();
-  // Locate: by relocation id, what this run prepared for the moves it started; by project key, the last refusal its row shows
+  // Locate: by relocation id, what this run prepared for the moves it started; by project key, the last refusal its folder card
+  // shows
   private readonly locatePrepared = new Map<string, LocatePrepared>();
   private readonly locateRefusals = new Map<string, Coded>();
+  private readonly relocationNotices = new RelocationNotices();
   // by project key, the new folder a Locate's relocate request names until that Locate ends
   private readonly locateTargets = new Map<string, string>();
   // by authority: its core's relocations mirror, this run's Locate targets, what it prepared or trustPending changed
@@ -1554,6 +1578,7 @@ class DesktopApp {
       }
       this.lastChats.relocate(from.key, to.key);
       this.windowLayout.relocateProject(from, to, path);
+      await this.chatLists.relocateProject(from.key, to.key);
     },
     relocateWorktreeStores: (worktree, fromKey, toKey) => {
       const from = { key: rootKey({ projectKey: fromKey, worktreeId: worktree.worktreeId }), fsPath: worktree.from };
@@ -1672,6 +1697,40 @@ class DesktopApp {
     logUncaughtErrors(process, 'main', (line) => log(line));
     this.states = new PanelStateStore(this.userDataDir, (line) => log(line));
     this.windowLayout = new WindowLayoutStore(this.userDataDir, (line) => log(line));
+    this.chatLists = new ChatListsStore(this.userDataDir, (line) => log(line), {
+      setAside: (backupPath) => {
+        const warn = (): Promise<unknown> => this.notifications.warn(this.requireLocalization().t('Damocles couldn\'t read your starred chats and worktree group order, so they start empty. The unreadable file was kept as {0}.', backupPath));
+        this.windowReady.then(warn).catch(this.report('Telling the user chat-lists.json was set aside'));
+      },
+      recovered: () => {
+        this.stars?.publish();
+        this.shell?.stateChanged();
+      },
+    });
+    // a shell state sent before the read lists no group order
+    void this.chatLists.ready().then(() => this.shell?.stateChanged());
+    this.stars = new StarService<DesktopPanel>({
+      lists: this.chatLists,
+      chatAuthority: (chatId) => this.chatAuthority(chatId),
+      refusesMirrored: (authority) => this.refusesMirrored(authority),
+      loadedChat: (chatId) => this.loadedChat(chatId),
+      projectOf: (panel) => this.projectOf(panel),
+      selectedProjectKey: () => this.selectedProjectKey,
+      connected: (authority) => authority === 'local' || this.clientFor(authority) !== undefined,
+      storedProjectKey: async (authority, chatId) => (await this.chatHost(authority).read('Star Chat', (core) => this.storedChat(core, chatId)))?.projectKey,
+      unwrittenChat: () => void this.unwrittenChat(),
+      missingChat: () => void this.missingChat(),
+      notConnected: (authority) => void this.notifications.error(this.requireLocalization().t('{0} is not connected.', this.hostName(authority))),
+      info: (message) => void this.notifications.info(message),
+      t: (message, ...args) => this.requireLocalization().t(message, ...args),
+      stateChanged: () => this.shellStateChanged(),
+      log,
+      report: (label) => this.report(label),
+      chatPages: () => this.views?.chats() ?? [],
+      starless: (panel) => panel.kind !== 'chat' || panel.offline !== undefined || this.mirrorListed(panel.authority),
+      sessionIdOf: (panel) => this.sessionIdOf(panel),
+      sendStar: (panel, star) => panel.sendStar(star),
+    });
     this.projects = new ProjectList(this.userDataDir, (line) => log(line));
     this.state = createDesktopKeyValueState(this.userDataDir, (line) => log(line));
     this.trust = new TrustStore(this.userDataDir, this.ask, (message, ...args) => this.requireLocalization().t(message, ...args), (line) => log(line));
@@ -1735,6 +1794,10 @@ class DesktopApp {
         if (!this.notifier.owns(contents)) this.toastFocusOrigin = undefined;
         this.views?.focused(contents);
         if (contents === this.window?.webContents || this.windowView(contents)) this.activationFocus.focused(contents);
+        const overlay = this.overlay;
+        if (overlay && focusClosesCommitFlyout(contents, { shell: this.window?.webContents, overlay: overlay.view.webContents, isWindowView: (focused) => this.windowView(focused) !== undefined })) {
+          overlay.closeCommitFlyout('focusLost');
+        }
         this.partFocused(this.focusedPart());
         this.refreshMenuState();
       });
@@ -2179,7 +2242,7 @@ class DesktopApp {
         // a running search and the selected repository follow the folder shown, never its worktree's chats working
         if (rootChanged && shown.projectKey === this.selectedProjectKey) {
           this.search?.stopAll();
-          this.scm?.selectedProjectChanged();
+          this.shownRepositoryChanged();
         }
         this.refreshScmRoots();
         this.refreshMenuState();
@@ -2199,7 +2262,7 @@ class DesktopApp {
           this.quickOpenIndex?.invalidate();
         }
         if (change.affects(SEARCH_EXCLUDE_SETTING)) this.quickOpenIndex?.invalidate();
-        if (change.affects('damocles.desktop.search') || change.affects('damocles.desktop.searchEditor') || change.affects('damocles.desktop.sidebar') || change.affects(PROJECTS_VIEW_SETTING)) this.shellStateChanged();
+        if (change.affects('damocles.desktop.search') || change.affects('damocles.desktop.searchEditor') || change.affects('damocles.desktop.sidebar') || change.affects(PROJECTS_VIEW_SETTING) || change.affects(CHATS_TAG_COLORS_SETTING)) this.shellStateChanged();
         if (change.affects('damocles.desktop.terminal')) this.terminals?.settingsChanged();
         if (change.affects(TERMINAL_PROFILES_SETTING)) this.terminalProfiles?.refresh().catch((err: unknown) => log(`[terminal] validating the user's profiles failed: ${errorText(err)}`));
       }),
@@ -2272,7 +2335,7 @@ class DesktopApp {
     const launchAuthorities = authoritiesToConnectAtLaunch({
       remoteProjectKeys: this.remoteProjects().map((project) => project.key),
       editorAuthorities: [
-        ...savedEditor.tabs.flatMap((tab) => ('file' in tab ? [authorityKeyOfProject(tab.file.projectKey)] : [])),
+        ...savedEditor.tabs.flatMap((tab) => ('file' in tab ? [authorityKeyOfProject(tab.file.projectKey)] : 'repo' in tab ? [authorityKeyOfProject(tab.repo.projectKey)] : [])),
         ...backups.flatMap(({ target }) => (target.kind === 'project' ? [authorityKeyOfProject(target.projectKey)] : [])),
         ...hostFileAuthorities,
       ],
@@ -2321,6 +2384,8 @@ class DesktopApp {
       }
     }
     this.markWindowReady();
+    // saved diffs, changes, timelines, merges, job logs and reviews reach their owners only once the window shows
+    this.editorPane?.ownersReady().catch(this.report('Reopening saved editor tabs'));
     // A quit past its last question tears down the core and the updater, and a version announced now would lose its notice.
     if (this.lifecycle.phase === 'disposing' || this.lifecycle.phase === 'done') return;
     await this.adoptOpenWorktrees().catch(this.report('Recording adopted worktrees'));
@@ -2539,6 +2604,12 @@ class DesktopApp {
       env: (projectKey) => workspaces.forProject(projectKey).terminals.environment(app.getLocale()),
       gitCredentials: (projectKey, inherited) => this.terminalGitCredentials(projectKey, inherited),
       osOf: (projectKey) => this.filesTarget(projectKey).os,
+      isProjectFolder: (projectKey, folder) => {
+        const root = this.roots.resolve(projectKey);
+        const authority = authorityKeyOfProject(projectKey);
+        const os = this.knownAuthorityOs(authority);
+        return root !== undefined && os !== undefined && this.rootSpellings.names({ authority, os }, root, folder);
+      },
       persistRemote: (terminals) => this.persistRemoteTerminals(terminals),
       killOnReattach: (authorityKey, id) => this.remoteState?.killOnReattach(authorityKey, id).catch(this.report('Keeping a terminal kill for its host')),
       passKeys: (target) => installedTerminalPassKeys(target),
@@ -2630,6 +2701,7 @@ class DesktopApp {
     // a finished move whose host part an earlier core's end cut short; the launch's core is asked before its chats reopen
     if (restarted) void core.ready.then(() => this.localRelocationsReached(hosted), () => undefined).catch(this.report('Looking for moved projects'));
     for (const key of [...this.catalogRows.keys()]) if (authorityKeyOfProject(key) === 'local') this.catalogRows.delete(key);
+    this.stars.catalogChanged('local', undefined);
     const subscriptions = [
       // a staged install's update reaches the remote core that asked for it, else the Settings install card
       client.onThemesInstallUpdated((preview) => {
@@ -2647,14 +2719,19 @@ class DesktopApp {
       }),
       client.onThemesStoreUpdated((view, listRead) => this.themeSharing.storeUpdated(view, listRead)),
       client.onWorktreeState((event) => this.onWorktreeState(event)),
-      client.onFoldersChanged(() => {
+      client.onFoldersChanged((branchMoved) => {
+        // a complete list refused for a folder not open yet may answer now
+        this.stars.catalogChanged('local', undefined);
         this.followSelectedChat();
         this.shellStateChanged();
+        for (const projectKey of branchMoved) this.chatsChanged(projectKey);
       }),
       client.onAllChatsClosed(() => log('[chats] the last loaded chat closed')),
       // remote hosts' takeover follows this computer's managed servers (clientForges)
       client.onForgeChanged(() => {
         this.userRelays?.forgesChanged().catch(this.report('Reading the Git hosting servers for remote hosts'));
+        // a merged check waits for the accounts to know which tier answers
+        for (const state of this.mergedStates.values()) state.recheck();
       }),
       client.onActivity((panelId, activity) => this.onChatActivity(panelId, activity)),
       client.onChatChanges((panelId, totals, generation) => this.chatReviews.chatChanged(panelId, totals, generation)),
@@ -2668,6 +2745,7 @@ class DesktopApp {
       client.onCatalogChanged((projectKey) => {
         if (projectKey === undefined) this.catalogRows.clear();
         else this.catalogRows.delete(projectKey);
+        this.stars.catalogChanged('local', projectKey);
         this.chatsChanged(projectKey);
         this.refreshSelectedCatalog();
       }),
@@ -2722,6 +2800,9 @@ class DesktopApp {
         this.userRelays?.modelsChanged().catch(this.report('Reading the model definitions for remote chats'));
       }),
       client.onForeignPost((viewId, message) => this.foreignViews.foreignPost(viewId, message)),
+      client.onWorktreeMergeFactsChanged(() => this.mergedStateOf('local').setFacts(client.worktreeMergeFacts())),
+      // an ended core's facts end with it; the next core publishes its own
+      { dispose: () => this.mergedStateOf('local').setFacts([]) },
       this.requireScmClient().attach(client),
       this.requireForgeHost().attach(client),
     ];
@@ -2916,6 +2997,14 @@ class DesktopApp {
     registerConnectChannels(overlay, this.requireRemoteHosts());
     // the change pushes live as long as this window's overlay; macOS opens a new window after a close
     const unregisterForgeOverlay = registerForgeOverlayChannels(overlay, this.requireForgeHost());
+    registerCommitFlyoutChannels(overlay, {
+      run: (request) => this.requireScm().run(request),
+      copy: (request) => this.requireScm().copy(request),
+      openOnServer: (repoId, target) => this.requireForgeHost().openOnServer(repoId, target),
+      openReference: (repoId, reference) => this.runForgeLink({ action: 'openReference', repoId, reference }),
+      retryStatus: (target) => this.shell?.commitFlyoutRetry(target),
+      left: (left) => this.shell?.commitFlyoutLeft(left),
+    });
     registerArtifactHistoryChannels(overlay, {
       historyOf: (tabId) => this.requireArtifactTabs().historyOf(tabId),
       restoreVersion: (tabId, version) => this.requireArtifactTabs().restoreVersion(tabId, version),
@@ -2959,6 +3048,13 @@ class DesktopApp {
         if (chat.authority !== 'local') await this.foreignViews.attachView(chat.panelId, chat.authority);
         return this.core.run('New Browser Page', (core) => core.client.newBrowserPage(chat.panelId));
       },
+      restorePages: async (chat, { pages, activePage, ids }) => {
+        const core = this.core.current();
+        if (!core) throw new Error('The engine is not running');
+        if (this.e2ePageRestores) this.e2ePageRestores.count += 1;
+        return (await core.client.reopenPages(chat.panelId, pages, activePage, ids)).deferred;
+      },
+      restoreFailed: this.report('Restoring browser pages'),
       remoteAddress: (chat, url) => this.remotePageAddress(chat, url),
       forwardedFrom: (chat, url) => this.forwardedFrom(chat, url),
       servedMappings: (chat) => this.servedRoots.mappings('local', chat.panelId),
@@ -2988,6 +3084,9 @@ class DesktopApp {
       copyPath: (tabId) => (designPreviews.holds(tabId) ? designPreviews.copyPath(tabId) : artifactTabs.holds(tabId) ? artifactTabs.action({ tabId, action: 'copyPath' }) : Promise.resolve()),
       mention: (tabId) => (designPreviews.holds(tabId) ? designPreviews.mention(tabId) : Promise.resolve()),
       focusPage: (tabId) => (designPreviews.holds(tabId) ? designPreviews.focusPage(tabId) : artifactTabs.holds(tabId) ? artifactTabs.focusPage(tabId) : browserTabs.focusPage(tabId)),
+      orderKey: (tabId) => browserTabs.orderKey(tabId) ?? designPreviews.orderKey(tabId) ?? artifactTabs.orderKey(tabId),
+      // a chat closed for good leaves no owner holding it, and panels.json keeps it no more
+      orderKeyGone: (key) => chatTabGone(key, [browserTabs, designPreviews, artifactTabs], (chatPanelId) => views.panel(chatPanelId) !== undefined || this.states.get(chatPanelId) !== undefined),
     };
     const views: PanelViews = new PanelViews(
       {
@@ -3020,6 +3119,8 @@ class DesktopApp {
         },
         onArtifactExport: (panel, artifactId) => this.artifactBundles.exportArtifact(panel, artifactId, {}).catch(this.report('Exporting an artifact')),
         onDesignExport: (panel, designId) => this.designBundles.exportDesign(panel, designId).catch(this.report('Exporting a design')),
+        star: (panel) => this.stars.initialStar(panel),
+        onToggleStar: (panel) => this.stars.toggle(panel),
         takeCoreMessage: (panel, type, json) => {
           this.heldDelivery.flushes.coreMessage(panel, type, json);
           return this.takeHeldVerdict(panel, type, json) ? undefined : this.relayedConsents.card(panel, type, json);
@@ -3603,7 +3704,7 @@ class DesktopApp {
     // Tracked under its project, never its working folder: until core binds it, projectOf reads this key.
     this.trackChat(host, this.savedProjectOf(core, saved));
     // A chat whose saved pages are on their way back is active, so retention keeps it until they arrive.
-    if (saved.browser.pages.length > 0) this.browserTabs?.setRestoring(host, true);
+    this.browserTabs?.restoreSaved(host, saved.browser);
     if (saved.heldPrompt) this.heldPrompts.restoring(saved.panelId);
     this.lastViewed.set(host, ++this.viewCount);
     return host;
@@ -3611,7 +3712,8 @@ class DesktopApp {
 
   private async restoreSavedChat(core: DesktopCore, host: DesktopPanel, saved: PersistedChat, permissions?: ChatPermissions): Promise<void> {
     await this.restoreInCore(core, host, host.savedFolderKey, permissions);
-    this.restorePages(core, host, saved.browser.pages, saved.browser.activePage);
+    // the remaining chats and the updater do not wait for the browser's relaunch
+    void this.browserTabs?.restorePages(host);
     if (saved.designTabs) this.designPreviews?.restore(host, saved.designTabs);
     if (saved.artifactTabs && this.artifactsEnabled()) this.artifactTabs?.restore(host, saved.artifactTabs);
     this.restoreHeldPrompt(core, host, saved.heldPrompt);
@@ -3707,18 +3809,6 @@ class DesktopApp {
       () => this.heldPrompts.restored(chat.panelId),
       this.report('Putting a held prompt back in its composer'),
     );
-  }
-
-  // Reopens a chat's saved pages as its tabs once the browser relaunches, which the remaining chats and the updater do not
-  // wait for; the active editor tab stays as restored meanwhile and no page takes focus.
-  private restorePages(core: DesktopCore, chat: DesktopPanel, urls: readonly string[], activePage: number | undefined): void {
-    // A chat the quit closed while core restored it has no tabs left to restore into.
-    if (urls.length === 0 || chat.isDisposed) return;
-    const browserTabs = this.browserTabs;
-    if (this.e2ePageRestores) this.e2ePageRestores.count += 1;
-    core.client.restorePages(chat.panelId, urls, activePage)
-      .catch(this.report('Restoring browser pages'))
-      .finally(() => browserTabs?.setRestoring(chat, false));
   }
 
   // Every chat main or core creates passes through here once, before it is shown.
@@ -4091,6 +4181,12 @@ class DesktopApp {
     else if (projectKey !== undefined) this.selectProject(projectKey, false).catch(this.report('Selecting the project of a chat core unloaded'));
   }
 
+  // Another project, or the shown folder's root, is selected: autofetch follows it, and the commit card of the last one closes.
+  private shownRepositoryChanged(): void {
+    this.scm?.selectedProjectChanged();
+    this.overlay?.closeCommitFlyout('cleared');
+  }
+
   // Records the selected chat's project, its place in the project memory and panels.json.
   private selectionChanged(panel: DesktopPanel): void {
     const projectKey = this.projectOf(panel);
@@ -4100,7 +4196,7 @@ class DesktopApp {
     this.selectedProjectKey = projectKey;
     if (projectChanged) {
       this.search?.stopAll();
-      this.scm?.selectedProjectChanged();
+      this.shownRepositoryChanged();
       // the New Terminal dropdown lists the selected project's host's shells
       this.terminals?.publish();
     }
@@ -4156,8 +4252,9 @@ class DesktopApp {
 
   // A remote project's chats while its host is connecting or offline: the session mirror's, read by this computer's core.
   private async mirroredChats(projectKey: string, query: string, withNewChats: boolean): Promise<ShellChatList | undefined> {
-    const rows = await this.mirroredRows(projectKey, query);
-    return rows === undefined ? undefined : this.chatList(projectKey, rows, withNewChats);
+    // a search's groups count every chat of the project, so the whole list is read beside it
+    const [rows, all] = await Promise.all([this.mirroredRows(projectKey, query), query === '' ? undefined : this.mirroredRows(projectKey, '')]);
+    return rows === undefined ? undefined : this.chatList(projectKey, rows, withNewChats, all);
   }
 
   private async mirroredRows(projectKey: string, query: string): Promise<readonly StoredSession[] | undefined> {
@@ -4385,7 +4482,7 @@ class DesktopApp {
     if (key !== this.selectedProjectKey) {
       this.selectedProjectKey = key;
       this.search?.stopAll();
-      this.scm?.selectedProjectChanged();
+      this.shownRepositoryChanged();
       this.terminals?.publish();
     }
     recordProjectSelection({ states: this.states, remoteState: this.remoteState, report: this.report('Saving the remote selection') }, key);
@@ -4475,7 +4572,9 @@ class DesktopApp {
 
   private async listChatsIn(core: ChatCore, projectKey: string): Promise<ShellChatList> {
     if (!this.isKnownProject(projectKey, core)) throw new Error('Unknown project');
-    return this.chatList(projectKey, await this.catalogList(core, projectKey), true);
+    const rows = await this.catalogList(core, projectKey);
+    this.stars.prune(projectKey, rows, () => core.client.listSessions(projectKey, true));
+    return this.chatList(projectKey, rows, true);
   }
 
   private searchChats(projectKey: string, query: string): Promise<ShellChatList | undefined> {
@@ -4486,13 +4585,41 @@ class DesktopApp {
     const found = this.chatHost(authority).read('Search Chats', async (core) => {
       if (!this.isKnownProject(projectKey, core)) return undefined;
       if (query.trim() === '') return this.listChatsIn(core, projectKey);
-      return this.chatList(projectKey, await core.client.searchSessions(projectKey, query), false);
+      // a search's groups count every chat of the project, so the whole list is read beside it
+      const [matches, all] = await Promise.all([core.client.searchSessions(projectKey, query), this.catalogList(core, projectKey)]);
+      return this.chatList(projectKey, matches, false, all);
     });
     return authority === 'local' ? found : found.catch((err: unknown) => this.whileRemoteGone(authority, err, unloaded));
   }
 
-  // Loaded chats the catalog does not list lead the list (last viewed first), then the stored sessions as the catalog orders them.
-  private chatList(projectKey: string, rows: readonly StoredSession[], withNewChats: boolean): ShellChatList {
+  // The list answer with the project's worktree groups; all: every stored chat of the project when rows are a search's, whose
+  // groups and counts cover them.
+  private chatList(projectKey: string, rows: readonly StoredSession[], withNewChats: boolean, all?: readonly StoredSession[]): ShellChatList {
+    const authority = authorityKeyOfProject(projectKey);
+    const mirrored = this.mirrorListed(authority);
+    const registry = this.worktreeRegistry(authority) ?? this.remoteRecordsOf(authority);
+    const project = authority === 'local' ? this.listedFolder(projectKey) : this.remoteProject(projectKey);
+    const records = project ? registry.liveChatRecords(project.fsPath) : [];
+    const ids = new Set(records.map((record) => record.id));
+    const grouped = (chats: readonly ShellChat[]): ShellChat[] => chats.map((chat) => {
+      const groupKey = groupKeyOf(chat, ids);
+      return groupKey === undefined ? chat : { ...chat, groupKey };
+    });
+    const listed = grouped(this.chatRows(projectKey, rows, withNewChats));
+    const tags = new Set(listed.flatMap((chat) => (chat.tag !== undefined ? [chat.tag] : [])));
+    const groups = worktreeGroups(
+      all ? grouped(this.chatRows(projectKey, all, true)) : listed,
+      records,
+      (record) => this.worktreeActions(record, mirrored),
+      { key: projectKey, folders: this.clientFor(authority) },
+      (record) => (mirrored ? undefined : this.mergedStateOf(authority).merged(record.id)),
+    );
+    return { projectKey, chats: listed, tags: [...tags].sort((a, b) => a.localeCompare(b)).slice(0, MAX_OVERLAY_TAGS), ...groups };
+  }
+
+  // Loaded chats the catalog does not list lead the list (last viewed first) when withNewChats, then the stored sessions as the
+  // catalog orders them.
+  private chatRows(projectKey: string, rows: readonly StoredSession[], withNewChats: boolean): ShellChat[] {
     const mirrored = this.mirrorListed(authorityKeyOfProject(projectKey));
     const loaded = this.views?.chats().filter((chat) => this.projectOf(chat) === projectKey) ?? [];
     const bySession = new Map<string, DesktopPanel>();
@@ -4515,13 +4642,11 @@ class DesktopApp {
         actions: chatActions(this.chatIdOf(chat), mirrored),
       }))
       : [];
-    const tags = new Set<string>();
     for (const row of rows) {
       const chat = bySession.get(row.id);
       const design = shellDesignOf(row);
       // A tag stored before tags were bounded never reaches the shell, which hands tags back in overlay requests.
       const tag = isShellTag(row.tag) ? row.tag : undefined;
-      if (tag !== undefined) tags.add(tag);
       chats.push({
         id: row.id,
         title: storedTitle(row),
@@ -4536,7 +4661,7 @@ class DesktopApp {
         actions: chatActions(row.id, mirrored),
       });
     }
-    return { projectKey, chats, tags: [...tags].sort((a, b) => a.localeCompare(b)).slice(0, MAX_OVERLAY_TAGS) };
+    return chats;
   }
 
   // A Chats row's worktree badge and read-only state (AD12 Listing).
@@ -4550,15 +4675,30 @@ class DesktopApp {
         ...(event ? { live: { ...(event.worktreeId !== undefined ? { worktreeId: event.worktreeId } : {}), state: event.state } } : {}),
         ...(row ? { stored: { ...(row.worktree ? { worktree: row.worktree } : {}), ...(row.listedFrom !== undefined ? { listedFrom: row.listedFrom } : {}) } } : {}),
       },
-      { registry, finish: (record) => this.finishStateOf(record), baseBranch: (record) => this.scm?.rootRepository(this.worktreeProjectKey(authority, record.projectPath))?.branch },
+      { registry, finish: (record) => this.finishStateOf(record), baseBranch: (record) => this.worktreeBaseBranch(authority, record) },
     );
     if (!found.worktree) return { readOnly: found.readOnly };
-    if (mirrored) {
-      const { finish: _finish, ...shown } = found.worktree;
-      return { worktree: shown, readOnly: found.readOnly };
-    }
-    const newChatIn = found.worktree.status === 'live' ? this.newChatInTarget(found.worktree.worktreeId === undefined ? undefined : registry.get(found.worktree.worktreeId)) : undefined;
-    return { worktree: { ...found.worktree, ...(newChatIn ? { newChatIn } : {}) }, readOnly: found.readOnly };
+    const { finish, ...shown } = found.worktree;
+    const record = finish && shown.worktreeId !== undefined ? registry.get(shown.worktreeId) : undefined;
+    if (record?.kind !== 'chat') return { worktree: shown, readOnly: found.readOnly };
+    const actions = this.worktreeActions(record, mirrored);
+    const newChatIn = shown.status === 'live' ? actions.newChatIn : undefined;
+    return { worktree: { ...shown, ...(actions.finish ? { finish: actions.finish } : {}), ...(newChatIn ? { newChatIn } : {}) }, readOnly: found.readOnly };
+  }
+
+  // The branch checked out in the project folder of a chat worktree; undefined while detached or before source control knows.
+  private worktreeBaseBranch(authority: string, record: ChatWorktreeRecord): string | undefined {
+    return this.scm?.rootRepository(this.worktreeProjectKey(authority, record.projectPath))?.branch;
+  }
+
+  // A live chat worktree's finish actions and New chat here, which its group and its chats' rows share.
+  // mirrored: the host has no connection, so nothing offers worktree work
+  private worktreeActions(record: ChatWorktreeRecord, mirrored: boolean): WorktreeGroupActions {
+    const authority = this.authorityOfWorktree(record.id) ?? 'local';
+    const baseBranch = this.worktreeBaseBranch(authority, record);
+    if (mirrored) return baseBranch !== undefined ? { baseBranch } : {};
+    const newChatIn = this.newChatInTarget(record);
+    return { ...(baseBranch !== undefined ? { baseBranch } : {}), finish: this.finishStateOf(record), ...(newChatIn ? { newChatIn } : {}) };
   }
 
   // Catalog results become the shell's; every refusal reaches the user as exactly one toast (core shows the lease one).
@@ -4609,44 +4749,106 @@ class DesktopApp {
   private async deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult> {
     const mirrored = this.mirroredChat(chatId);
     if (mirrored) return mirrored;
-    if (chatId.startsWith(NEW_CHAT_ID_PREFIX)) {
-      const chat = this.loadedChat(chatId);
-      if (!chat) return this.missingChat();
-      this.forgetHeldMessages(chat);
-      this.lastChats.forgetChat(chatId);
-      chat.close();
-      return { ok: true };
-    }
+    if (chatId.startsWith(NEW_CHAT_ID_PREFIX)) return this.closeNewChat(chatId) ? { ok: true } : this.missingChat();
     // the chat's authority before the delete closes the chat that names it
-    const authority = this.chatAuthority(chatId);
-    const deleted = await this.chatHost(authority).run('Delete Chat', (core) => this.chatWork.run(chatId, async () => {
-      const holder = this.loadedChat(chatId);
-      // listing the stored chats is slow, so it runs only when the worktree or the toast's title needs it
-      let stored: Promise<{ readonly session: StoredSession } | undefined> | undefined;
-      const storedOnce = (): Promise<{ readonly session: StoredSession } | undefined> => (stored ??= this.storedChat(core, chatId));
-      const worktreeId = (holder ? this.worktreeEventOf(holder)?.worktreeId : undefined) ?? (await storedOnce())?.session.worktree?.worktreeId;
-      const served = this.galleryServed(core.authority);
-      // asked before the delete for the toast alone; core deletes what artifacts exist whatever it answered
-      const artifacts = served ? (await this.chatArtifactSummary(core.client, chatId))?.count : undefined;
-      let toast: { readonly count: number; readonly title: string } | undefined;
-      if (artifacts !== undefined && artifacts > 0) {
-        const named = await storedOnce();
-        toast = { count: artifacts, title: named ? storedTitle(named.session) : panelTitle(holder?.title ?? '') };
-      }
-      const result = this.mutationResult(await core.client.deleteSession(chatId, served ? deleteArtifacts : undefined), 'delete');
-      if (result.ok) this.lastChats.forgetChat(chatId);
-      if (result.ok && holder && !holder.isDisposed) {
+    const deleted = await this.deleteChatIn(this.chatAuthority(chatId), chatId, deleteArtifacts, (result) => this.mutationResult(result, 'delete'), true);
+    if (deleted.result.ok && deleted.toast) await this.toastDeletedArtifacts(deleted.client, chatId, deleted.toast, deleteArtifacts);
+    return deleted.result;
+  }
+
+  // The project's starred chats, titled as the last catalog read or an earlier one named them.
+  private starredChats(projectKey: string): ShellStarredChat[] {
+    const starred = this.chatLists.lists(projectKey).starred;
+    if (starred.length === 0) return [];
+    const rows = this.catalogRows.get(projectKey);
+    const known = this.knownTitles.get(authorityKeyOfProject(projectKey)) ?? new Map<string, string>();
+    return starred.map((id) => {
+      const title = chatTitle(rows, known, id);
+      return title === undefined ? { id } : { id, title };
+    });
+  }
+
+  // A new chat with no session file goes by closing it; false: it is not loaded.
+  private closeNewChat(chatId: string): boolean {
+    const chat = this.loadedChat(chatId);
+    if (!chat) return false;
+    this.forgetHeldMessages(chat);
+    this.lastChats.forgetChat(chatId);
+    chat.close();
+    return true;
+  }
+
+  // One stored chat's delete on its core, in the chat's work queue; withToast: its artifacts are counted for the toast first;
+  // quiet: core announces no refused lease.
+  private async deleteChatIn(
+    authority: string,
+    chatId: string,
+    deleteArtifacts: true | undefined,
+    outcome: (result: CatalogResult) => ChatMutationResult,
+    withToast: boolean,
+    quiet?: true,
+  ): Promise<{ readonly result: ChatMutationResult; readonly toast?: DeleteToast; readonly client: CoreClient }> {
+    const { result, toast, core } = await deleteStoredChat<ChatCore, DesktopPanel>({
+      onCore: (key, work) => this.chatHost(key).run('Delete Chat', work),
+      inChatQueue: (id, work) => this.chatWork.run(id, work),
+      galleryServed: (key) => this.galleryServed(key),
+      loadedChat: (id) => this.loadedChat(id),
+      // core deletes what artifacts exist whatever this answered
+      toastOf: async (core, id, holder) => {
+        const count = (await this.chatArtifactSummary(core.client, id))?.count;
+        if (count === undefined || count === 0) return undefined;
+        const named = await this.storedChat(core, id);
+        return { count, title: named ? storedTitle(named.session) : panelTitle(holder?.title ?? '') };
+      },
+      deleted: (id, holder) => {
+        this.lastChats.forgetChat(id);
+        void this.chatLists.forgetChat(id).then((unstarred) => {
+          if (unstarred) this.shellStateChanged();
+        }, this.report('Unstarring a deleted chat'));
+        if (!holder || holder.isDisposed) return;
         const key = this.chatKeyOf(holder);
         if (key !== undefined) this.worktreeStates.delete(key);
         this.forgetHeldMessages(holder);
         holder.close();
-      }
-      return { result, worktreeId, toast, client: core.client };
-    }));
-    // D33: deleting the last chat that uses a worktree asks whether to delete the worktree too
-    if (deleted.result.ok && deleted.worktreeId !== undefined) this.worktreesOf(authority).afterChatDeleted(deleted.worktreeId).catch(this.report('Offering the worktree delete'));
-    if (deleted.result.ok && deleted.toast) await this.toastDeletedArtifacts(deleted.client, chatId, deleted.toast, deleteArtifacts);
-    return deleted.result;
+      },
+    }, authority, chatId, deleteArtifacts, outcome, withToast, quiet);
+    return { result, ...(toast ? { toast } : {}), client: core.client };
+  }
+
+  // The chats the Chats list groups under a worktree, for its Delete's confirmation, and their artifacts.
+  private async worktreeChatsOf(authority: string, worktreeId: string): Promise<{ readonly chats: readonly WorktreeChat[]; readonly artifactCount: number }> {
+    const record = this.worktreeRegistry(authority)?.get(worktreeId);
+    if (record?.kind !== 'chat') return { chats: [], artifactCount: 0 };
+    const projectKey = this.worktreeProjectKey(authority, record.projectPath);
+    // the complete list, since a row a cold index has not read yet would be a chat the delete silently leaves
+    const list = await this.chatHost(authority).read('List Chats', async (core) => {
+      if (!this.isKnownProject(projectKey, core)) throw new Error('Unknown project');
+      return this.chatList(projectKey, await core.client.listSessions(projectKey, true), true);
+    });
+    const chats = chatsGroupedUnder(list.chats, worktreeId);
+    const client = this.clientFor(authority);
+    if (!client || !this.galleryServed(authority)) return { chats, artifactCount: 0 };
+    const summaries = await Promise.all(chats.filter((chat) => !chat.id.startsWith(NEW_CHAT_ID_PREFIX)).map((chat) => this.chatArtifactSummary(client, chat.id)));
+    return { chats, artifactCount: summaries.reduce((sum, summary) => sum + (summary?.count ?? 0), 0) };
+  }
+
+  // A deleted worktree's chats the user chose to delete with it, one after another; one notice names each that stays.
+  private async deleteWorktreeChats(authority: string, chats: readonly WorktreeChat[], deleteArtifacts: boolean): Promise<void> {
+    const quiet = (result: CatalogResult): ChatMutationResult => chatMutationResult(result, 'delete', {
+      log,
+      t: (message, ...args) => this.requireLocalization().t(message, ...args),
+      render: (text) => this.requireLocalization().render(text),
+      error: () => undefined,
+      missing: () => ({ ok: false, reason: 'missing' }),
+    });
+    await deleteRemovedWorktreeChats({
+      mirrorListed: this.mirrorListed(authority),
+      closeNewChat: (chatId) => this.closeNewChat(chatId),
+      deleteChat: async (chatId, artifacts) => (await this.deleteChatIn(authority, chatId, artifacts, quiet, false, true)).result,
+      t: (message, ...args) => this.requireLocalization().t(message, ...args),
+      log,
+      error: (message) => void this.notifications.error(message),
+    }, chats, deleteArtifacts);
   }
 
   // The chat's own artifacts, for the delete's checkbox and toast only, so a failed count is logged and answers undefined.
@@ -4738,6 +4940,7 @@ class DesktopApp {
     }
     if (panel.authority !== 'local') this.saveRemoteChats(panel.authority);
     this.chatsChanged(projectKey);
+    this.stars.publish();
     this.scheduleRetention();
   }
 
@@ -4823,7 +5026,10 @@ class DesktopApp {
         if (!overlay) throw new Error('The window has no overlay to ask in');
         return overlay.request(request, webContents.getFocusedWebContents() ?? undefined);
       },
-      use: (origin, filter) => this.core.run('Choose Client Certificate', (core) => core.client.useClientCertificate(origin, filter)),
+      use: (origin, filter) => this.core.run('Choose Client Certificate', (core) => {
+        const restart = (pageIds: Readonly<Record<string, string>>): Promise<void> => core.client.useClientCertificate(origin, filter, pageIds);
+        return this.browserTabs ? this.browserTabs.restart(restart) : restart({});
+      }),
       tell: (severity, message) => void (severity === 'info' ? this.notifications.info(message) : this.notifications.error(message)),
       t: (message, ...args) => localization.t(message, ...args),
     });
@@ -4846,7 +5052,7 @@ class DesktopApp {
     return result;
   }
 
-  // A refusal or failure comes back as the reason the project list shows under the project. Removing the project kills its
+  // A refusal or failure comes back as the reason the notices card or the project's folder card shows. Removing the project kills its
   // terminals and its worktrees' (AD6), so running ones are asked about first (G22).
   private async removeProject(key: string): Promise<RemoveProjectResult> {
     try {
@@ -4874,13 +5080,16 @@ class DesktopApp {
         forgetAccounts: (projectKey) => this.requireForgeHost().forgetProject(projectKey).catch(this.report('Forgetting the project\'s Git hosting accounts')),
         forgetLook: (projectKey) => this.core.run('Remove Project', (core) => core.client.themesForgetProject(projectKey)).catch(this.report('Forgetting the project\'s look and characters')),
         remove: async () => {
+          const forgetLists = (): void => void this.chatLists.forgetProjects((projectKey) => projectKey === key).catch(this.report('Forgetting the project\'s chat lists'));
           if (remote) {
             this.releaseRemoteTerminals(remote, hostTerminals!);
             await this.hostStore?.removeProject(remote.authorityKey, remote.folderKey, remote.key);
+            forgetLists();
             return;
           }
           this.unloadWorktreeChats(key);
           await this.projects.remove(project.fsPath);
+          forgetLists();
           // before the list change's shell state goes out (setImmediate), which would name a project main no longer lists
           const shown = this.views?.selected();
           if (this.selectedProjectKey === key && !shown) this.selectedProjectKey = undefined;
@@ -4898,14 +5107,16 @@ class DesktopApp {
     }
   }
 
-  // Locate… on a project whose folder is missing or unavailable (docs/desktop-app.md "Locate"); a refusal or failure shows on
-  // the project's row. `offered`: the folder Add Project's offer moves the chats to.
+  // Locate… on a project whose folder is missing or unavailable (docs/desktop-app.md "Locate"); a refusal shows in the
+  // project's folder card, or in the notices card while another project is selected, and a failure is a toast. `offered`: the
+  // folder Add Project's offer moves the chats to.
   private locateProject(key: string, offered?: string): Promise<LocateOutcome> {
     return locateOnce(this.locating, key, () => this.locateProjectOnce(key, offered));
   }
 
   private async locateProjectOnce(key: string, offered: string | undefined): Promise<LocateOutcome> {
     this.locateRefusals.delete(key);
+    this.relocationNotices.started(key, 'locate');
     this.shellStateChanged();
     try {
       const platform = this.requirePlatform();
@@ -5152,10 +5363,12 @@ class DesktopApp {
 
   private async retryRelocation(key: string): Promise<void> {
     const view = this.pausedRelocationOf(key);
-    if (view) await this.chatHost(authorityKeyOfProject(key)).run('Locate Project', (core) => core.client.relocationRetry(view.id));
+    if (!view) return;
+    this.relocationNotices.started(key, 'retry');
+    await this.chatHost(authorityKeyOfProject(key)).run('Locate Project', (core) => core.client.relocationRetry(view.id));
   }
 
-  // Stop moving, after the shell's confirmation: core abandons the paused move, which leaves its mirror, so the row offers
+  // Stop moving, after the shell's confirmation: core abandons the paused move, which leaves its mirror, so the project offers
   // Locate… again; a refusal (the move ran on meanwhile) is a notice.
   private async abandonRelocation(key: string): Promise<void> {
     const view = this.pausedRelocationOf(key);
@@ -5169,7 +5382,7 @@ class DesktopApp {
     void this.notificationCenter.notice('warning', text, []).catch(this.report('Showing why the move was not stopped'));
   }
 
-  // A core's relocations mirror changed: rows follow, and a move that reached coreDone is applied here or offered with Open.
+  // A core's relocations mirror changed: the rail and the folder card follow, and a move that reached coreDone is applied here or offered with Open.
   // What this run kept for a relocation that left the mirror (a new core, Stop moving) is forgotten. client: the core whose
   // mirror changed, which publishes it before its attach is ready, when clientFor still answers undefined.
   private relocationsChanged(authority: string, client: CoreClient | undefined = this.clientFor(authority)): void {
@@ -5249,6 +5462,7 @@ class DesktopApp {
         this.movedProjects.set(to.key, from.key);
         this.lastChats.relocate(from.key, to.key);
         this.windowLayout.relocateProject(from, to, flavor);
+        await this.chatLists.relocateProject(from.key, to.key);
         for (const [panelToken, skipped] of [...this.skippedRemoteChats]) if (skipped.projectKey === from.key) this.skippedRemoteChats.set(panelToken, { ...skipped, projectKey: to.key });
         this.saveRemoteChats(authority);
         const selected = this.remoteState?.selected();
@@ -5304,7 +5518,7 @@ class DesktopApp {
     for (const view of await this.localRelocationsFrom(core)) this.relocationReached('local', view);
   }
 
-  // A project's Locate as its row shows it (locateShown).
+  // A project's Locate as its avatar and folder card show it (locateShown).
   private relocationOf(key: string): ShellRelocation | undefined {
     const authority = authorityKeyOfProject(key);
     const view = this.clientFor(authority)?.relocations().find((candidate) => this.relocationKey(authority, candidate.from) === key && candidate.state !== 'coreDone');
@@ -5318,7 +5532,7 @@ class DesktopApp {
     const { view: move } = shown;
     const { step, progress: { done, total } } = move;
     if (move.state === 'paused') return { state: 'paused', step, done, total, reason: reason(move.failure ?? { code: 'stopped' }), to: move.to, ...(this.clientFor(authority)?.abandons ? { abandonable: true as const } : {}) };
-    return { state: 'running', step, done, total, ...(move.failure ? { reason: reason(move.failure) } : {}) };
+    return { state: 'running', step, done, total, ...(move.failure ? { reason: reason(move.failure) } : {}), to: move.to };
   }
 
   // Locate Project Folder…'s target: a project whose folder is not there, on this computer or a daemon that moves folders,
@@ -5918,7 +6132,30 @@ class DesktopApp {
       worktreeFinish: reportFailure((request: WorktreeFinishRequest) => this.worktreeFinish(request), this.shellFailure('Worktree Action', 'The worktree action failed: {0}')),
       renameChat: reportFailure((id: string, name: string) => this.renameChat(id, name), this.shellFailure('Rename Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
       tagChat: reportFailure((id: string, tag: string | null) => this.tagChat(id, tag), this.shellFailure('Tag Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
+      setTagColor: reportFailure(async (tag: string, color: TagColor) => {
+        if (await saveTagColor(this.requirePlatform().settings, tag, color)) return;
+        const t = (message: string, ...args: Array<string | number>): string => this.requireLocalization().t(message, ...args);
+        void this.notifications.info(t('Damocles keeps colors for at most {0} tags. To color this tag, choose Default color for another tag.', MAX_TAG_COLORS));
+      }, this.shellFailure('Tag Color', 'Damocles could not change the tag color: {0}')),
       deleteChat: reportFailure((id: string, deleteArtifacts?: true) => this.deleteChat(id, deleteArtifacts), this.shellFailure('Delete Chat', 'Damocles could not change the chat: {0}'), CHAT_CHANGE_FAILED),
+      // published either way, after the answer: a refused or failed write keeps the saved order, which the state then shows again
+      setWorktreeOrder: async (projectKey, order) => {
+        try {
+          if (!this.projectListed(projectKey)) {
+            log('[shell] ignoring a worktree group order for a project that is not listed');
+            return false;
+          }
+          await this.chatLists.setWorktreeOrder(projectKey, order);
+          return true;
+        } catch (err) {
+          this.report('Saving the worktree group order')(err);
+          return false;
+        } finally {
+          this.shellStateChanged();
+        }
+      },
+      setStarred: reportFailure((id: string, starred: boolean) => this.stars.setStarred(id, starred), this.shellFailure('Star Chat', 'Damocles could not change the chat: {0}')),
+      moveStarred: reportFailure((id: string, toIndex: number) => this.stars.moveStarred(id, toIndex), this.shellFailure('Move Starred Chat', 'Damocles could not change the chat: {0}'), false),
       chatArtifacts: (id) => this.chatArtifacts(id),
       exportDesign: (id) => this.exportDesignOfChat(id),
       // A popup the overlay could not show (no page loaded or loading, no acknowledgement, a crash or reload) answers as dismissed.
@@ -5927,6 +6164,20 @@ class DesktopApp {
         this.shellFailure('Show Popup', 'Damocles could not open the menu or dialog: {0}'),
         OVERLAY_DISMISSED,
       ),
+      // A card the overlay could not show, or that a crash or reload closed, answers cleared.
+      commitFlyout: reportFailure(
+        async (request: CommitFlyoutRequest, returnFocus: WebContents): Promise<CommitFlyoutClosed> => {
+          const answer = await overlay.request({ kind: 'commitFlyout', ...request }, returnFocus);
+          // dismissed: a later request took the place it waited in, or a popup that keeps its edits did not let it open
+          return { reason: answer.kind === 'commitFlyout' ? answer.reason : 'superseded' };
+        },
+        this.shellFailure('Show Popup', 'Damocles could not open the menu or dialog: {0}'),
+        COMMIT_FLYOUT_CLEARED,
+      ),
+      updateCommitFlyout: (update) => overlay.updateCommitFlyout(update),
+      moveCommitFlyout: (move) => overlay.moveCommitFlyout(move),
+      closeCommitFlyout: () => overlay.closeCommitFlyout('cleared'),
+      focusCommitFlyout: () => overlay.focusCommitFlyout(),
       openAppMenu: (anchor) => popupApplicationMenu(window, anchor),
       toggleTheme: () => { this.themeCommands.toggle().catch(this.themeCommands.failed('Toggle Theme')); },
       renameHost: reportFailure(
@@ -5939,10 +6190,10 @@ class DesktopApp {
       showHostCard: reportFailure(async (hostId: string, anchor: OverlayRect) => { await this.requireRemoteHosts().openConnect(hostId, { card: 'show', anchor }); }, this.shellFailure('Host Details', 'Damocles could not open the Connect dialog: {0}')),
       openConnect: reportFailure(async () => this.openConnect(undefined), this.shellFailure('Connect to Host', 'Damocles could not open the Connect dialog: {0}')),
       openHostFolder: reportFailure(async (hostId: string) => this.openConnect(hostId), this.shellFailure('Open Folder on Host', 'Damocles could not open the Connect dialog: {0}')),
-      setProjectsView: reportFailure((view: ProjectsView) => this.requirePlatform().settings.update(PROJECTS_VIEW_SETTING, view, 'user'), this.shellFailure('Projects View', 'Damocles could not change the Projects section: {0}')),
+      setProjectsView: reportFailure((view: ProjectsView) => this.requirePlatform().settings.update(PROJECTS_VIEW_SETTING, view, 'user'), this.shellFailure('Projects View', 'Damocles could not change the project rail: {0}')),
       setProjectGroupCollapsed: reportFailure(
         (group: string, collapsed: boolean) => this.requireHostStore().setGroupCollapsed(group, collapsed, () => this.shownGroups()),
-        this.shellFailure('Collapse Project Group', 'Damocles could not change the Projects section: {0}'),
+        this.shellFailure('Collapse Project Group', 'Damocles could not change the project rail: {0}'),
       ),
       reorderProjects: reportFailure(
         (order: readonly string[]) => this.requireHostStore().setOrder(order, () => this.listedProjectKeys()),
@@ -6097,6 +6348,7 @@ class DesktopApp {
         jobLog: (tabId) => this.requireJobLogTabs().jobLog(tabId),
         jobLogRead: (tabId) => this.requireJobLogTabs().readNow(tabId),
         jobLogVisible: (tabId, visible) => this.requireJobLogTabs().setVisible(tabId, visible),
+        jobLogAction: (tabId, action) => (action === 'copy' ? this.copyJobLog(tabId) : this.jobLogToChat(tabId)),
       },
       review: {
         fileDiff: (raw) => this.chatReviews.fileDiff(raw),
@@ -6122,6 +6374,7 @@ class DesktopApp {
           ...(request.toSide !== undefined ? { toSide: request.toSide } : {}),
         }),
         tab: (request) => this.requireEditorPane().tabAction(request.action, request.tabId),
+        moveTab: (request) => this.requireEditorPane().moveTab(request.tabId, request.toIndex),
         edit: (documentId, edit) => this.requireEditorPane().edit(documentId, edit),
         save: (request, as) => this.requireEditorPane().save(request.documentId, request.version, request.text, as),
         conflict: (request) => this.requireEditorPane().conflict(request.documentId, request.action),
@@ -6454,6 +6707,13 @@ class DesktopApp {
         is: (location) => this.designScreenAuthority(location) !== undefined,
         preview: (location) => this.previewDesignScreen(location),
       },
+      reopen: (saved, restore) => {
+        if (saved.kind === 'review') return this.chatReviews.reopen(saved.chat, saved.scope, restore);
+        if (saved.kind === 'jobLog') return this.jobLogTabs?.reopen(saved, restore) ?? 'wait';
+        return this.scm?.reopen(saved, restore) ?? 'wait';
+      },
+      addToChatRefusal: (repoId) => this.forgeHost?.chatRefusal(repoId),
+      noJobLog: (tabId) => (this.jobLogTabs?.held(tabId) ? undefined : this.noJobLogText()),
     });
     // D29's errors and timeouts; Show Output opens it as a log tab (D36).
     const formatLog = this.logSinks.create('Format');
@@ -6554,10 +6814,13 @@ class DesktopApp {
       showPipelinePopover: async (repoId, anchor) => {
         const overlay = this.overlay;
         if (!overlay) throw new Error('The job list has no window to show in');
+        const refusal = forgeHost.chatRefusal(repoId);
         // the shell keeps focus on the chip, which gets it back when the popover closes
-        await overlay.request({ kind: 'pipeline', repoId, anchor }, this.window?.webContents);
+        await overlay.request({ kind: 'pipeline', repoId, anchor, ...(refusal !== undefined ? { addToChatRefusal: refusal } : {}) }, this.window?.webContents);
       },
       openJobLog: (repoId, jobId) => this.requireJobLogTabs().open(repoId, jobId, { focus: true }),
+      addToChat: (projectKey, attachment) => this.addAttachmentToChat(projectKey, attachment, t('The chat could not be loaded, so the CI was not added to it.')),
+      chatRefusal: (projectKey) => ciMenuRefusal(this.ciChatGate(), this.views?.selected()?.authority, projectKey),
       writeClipboard: (text) => platform.clipboard.writeText(text),
       showClonePicker: async (request) => {
         const overlay = this.overlay;
@@ -6596,6 +6859,7 @@ class DesktopApp {
       core: (label, work) => this.core.run(label, (core) => work(core.client)),
       coreRunning: () => this.core.current() !== undefined,
       forge: forgeHost,
+      repos: { saved: (repoId) => this.scm?.savedRepo(repoId), find: (saved) => this.scm?.savedRepoId(saved) ?? 'wait', open: (repoId) => scmClient.repository(repoId) !== undefined },
       pane: editorPane,
       render: (text) => localization.render(text),
       t,
@@ -6605,7 +6869,10 @@ class DesktopApp {
     this.jobLogTabs = jobLogTabs;
     const stopCiLogs = forgeHost.onCiLog((id, view) => jobLogTabs.coreLog(id, view));
     const stopRetargets = forgeHost.onJobRetargeted((repoId, jobId, newJobId) => jobLogTabs.retarget(repoId, jobId, newJobId));
-    this.disposables.push(forgeHost, jobLogTabs, { dispose: stopCiLogs }, { dispose: stopRetargets });
+    const repositoryChanges = scmClient.onDidChange((event) => {
+      if (event.kind === 'repository') jobLogTabs.repositoryChanged(event.repoId);
+    });
+    this.disposables.push(forgeHost, jobLogTabs, { dispose: stopCiLogs }, { dispose: stopRetargets }, repositoryChanges);
     const scm = new ScmHost({
       forge: forgeHost,
       service: scmClient,
@@ -6928,8 +7195,9 @@ class DesktopApp {
           },
         },
         reloadCore: () => this.core.reload(),
-        // core's sessions step pauses (or hangs, holding its lock) after this many chats moved; null clears it
-        relocationPauseAfter: (sessions: number | null, mode: 'pause' | 'hang') => this.core.run('E2E relocation', (core) => core.client.e2eRelocationPauseAfter(sessions, mode)),
+        // core's sessions step pauses (or hangs, holding its lock) after this many chats moved, or as `step` starts once they
+        // have; null clears it
+        relocationPauseAfter: (sessions: number | null, mode: 'pause' | 'hang', step?: RelocationStepName) => this.core.run('E2E relocation', (core) => core.client.e2eRelocationPauseAfter(sessions, mode, step)),
         // the folder chats open in when none is named, as main's mirror of core's folder targets holds it now
         defaultProjectKey: () => this.client()?.defaultTarget()?.key,
         // every theme blob answer since launch: a media element reads a video in byte ranges
@@ -8270,10 +8538,13 @@ class DesktopApp {
         const page = this.views?.chats().find((chat) => chat.panelId === viewId && chat.authority === authority);
         if (page) this.relayedConsents.pageSession(page, sessionId);
       }),
-      client.onFoldersChanged(() => {
+      client.onFoldersChanged((branchMoved) => {
+        // a complete list refused for a folder not open yet may answer now
+        this.stars.catalogChanged(authority, undefined);
         this.followSelectedChat();
         this.refreshScmRoots();
         this.shellStateChanged();
+        for (const projectKey of branchMoved) this.chatsChanged(projectKey);
       }),
       client.onActivity((panelId, activity, sessionId) => {
         this.onChatActivity(key(panelId), activity);
@@ -8290,6 +8561,7 @@ class DesktopApp {
       }),
       client.onCatalogChanged((projectKey) => {
         for (const rowKey of [...this.catalogRows.keys()]) if (projectKey === undefined ? authorityKeyOfProject(rowKey) === authority : rowKey === projectKey) this.catalogRows.delete(rowKey);
+        this.stars.catalogChanged(authority, projectKey);
         this.chatsChanged(projectKey);
         this.refreshSelectedCatalog();
       }),
@@ -8316,9 +8588,12 @@ class DesktopApp {
       }),
       client.onUsageThreshold((crossing) => this.notificationCenter.usageThreshold(crossing)),
       client.onRelocationsChanged(() => this.relocationsChanged(authority, client)),
+      // a daemon without worktrees.merged never publishes the facts
+      client.onWorktreeMergeFactsChanged(() => this.mergedStateOf(authority).setFacts(client.worktreeMergeFacts())),
       this.requireScmClient().attach(client),
       {
         dispose: () => {
+          this.mergedStateOf(authority).setFacts([]);
           this.forgetChatsOf(authority);
           for (const sessionKey of [...this.sessionActivity.keys()]) if (sessionKey.startsWith(`${authority}\n`)) this.sessionActivity.delete(sessionKey);
           this.overlaySettings?.coreEnded(client);
@@ -9135,6 +9410,7 @@ class DesktopApp {
       forgetChats: () => {
         this.offlineQueue?.forgetAuthority(authority);
         this.lastChats.forgetAuthority(authority);
+        void this.chatLists.forgetProjects((key) => authorityKeyOfProject(key) === authority).catch(this.report('Forgetting the host\'s chat lists'));
         this.forgetRelayedThemes(authority);
         this.artifactTabs?.forgetKept(authority);
       },
@@ -9201,6 +9477,8 @@ class DesktopApp {
     }
     this.overlaySettings?.authorityChanged(authority);
     this.shellStateChanged();
+    // a connection brings the features that decide whether its chats take CI
+    this.editorPane?.chatTargetChanged();
     // the relay's connected state follows the loop's phase past its grace, never a raw suspect
     this.endpointRelay?.reconnectChanged();
   }
@@ -10196,7 +10474,14 @@ class DesktopApp {
     const canAllowYolo = this.savedHostRecord(authority) !== undefined;
     const canCheckForUpdates = this.canCheckForUpdates();
     const removed = host?.removed;
-    return { hostId: this.hostIdOf(authority), name: this.hostName(authority), ...(color !== undefined ? { color } : {}), computer: os.hostname(), ...(attention !== undefined ? { attention } : {}), ...(removed !== undefined ? { removed } : {}), ...(update !== undefined ? { update } : {}), ...(canCheckForUpdates ? { canCheckForUpdates } : {}), ...(canAllowYolo ? { canAllowYolo } : {}) };
+    const noticesInSidebar = host !== undefined && this.noticesInSidebar(authority);
+    return { hostId: this.hostIdOf(authority), name: this.hostName(authority), ...(color !== undefined ? { color } : {}), computer: os.hostname(), ...(attention !== undefined ? { attention } : {}), ...(removed !== undefined ? { removed } : {}), ...(update !== undefined ? { update } : {}), ...(canCheckForUpdates ? { canCheckForUpdates } : {}), ...(canAllowYolo ? { canAllowYolo } : {}), ...(noticesInSidebar ? { noticesInSidebar } : {}) };
+  }
+
+  // The shown sidebar's notices card names the selected project's saved host's connection and update (docs/desktop-app.md
+  // "Sidebar notices"), so that host's chat pages and the shell's banners show neither meanwhile.
+  private noticesInSidebar(authority: string): boolean {
+    return this.windowLayout.sidebar().sidebarVisible && this.selectedProjectKey !== undefined && authorityKeyOfProject(this.selectedProjectKey) === authority;
   }
 
   private shellHostOf(authority: string): SavedShellHost | undefined {
@@ -10237,7 +10522,7 @@ class DesktopApp {
     const views = this.views;
     if (!views || !this.remoteHosts) return;
     for (const host of this.remoteHosts.shellHosts()) {
-      const attention = JSON.stringify([hostAttention(host) ?? null, host.removed ?? null, this.pendingSwitches.get(host.authorityKey)?.update() ?? null]);
+      const attention = JSON.stringify([hostAttention(host) ?? null, host.removed ?? null, this.pendingSwitches.get(host.authorityKey)?.update() ?? null, this.noticesInSidebar(host.authorityKey)]);
       if (this.sentHostAttention.get(host.hostId) === attention) continue;
       this.sentHostAttention.set(host.hostId, attention);
       views.broadcastHost(host.authorityKey, this.panelHostLabel(host.authorityKey));
@@ -10464,6 +10749,7 @@ class DesktopApp {
     this.pendingSwitches.stateChanged(authorityKey, this.authorities?.state(authorityKey) ?? 'offline');
     if (this.authorities?.state(authorityKey) === 'connected' && connection) {
       for (const key of [...this.catalogRows.keys()]) if (authorityKeyOfProject(key) === authorityKey) this.catalogRows.delete(key);
+      this.stars.catalogChanged(authorityKey, undefined);
       const reselect = this.transcripts.hostConnected(authorityKey);
       if (reselect !== undefined) this.reselectRemote.set(authorityKey, reselect);
       this.detectHostTerminals(authorityKey);
@@ -11125,6 +11411,8 @@ class DesktopApp {
       leasedElsewhere: (sessionId) => run('Lease Check', (client) => client.leaseRefused(sessionId, false)),
       closeWorktree: (worktreeId, key, stop) => this.closeWorktreeRoot(authority, worktreeId, key, stop),
       afterClose: (worktreeId, removed) => this.worktreeClosed(authority, worktreeId, removed),
+      chatsOf: (worktreeId) => this.worktreeChatsOf(authority, worktreeId),
+      deleteChats: (chats, deleteArtifacts) => this.deleteWorktreeChats(authority, chats, deleteArtifacts),
       showProjectFolder: (projectKey) => {
         this.shownFolders.show(projectKey, 'project');
       },
@@ -11143,7 +11431,6 @@ class DesktopApp {
         const id = terminals?.taskTerminal(key);
         if (terminals && id !== undefined) terminals.kill(id);
       },
-      projectRepositoryWhenReady: async (projectPath) => this.scm?.projectRepositoryWhenReady(keyOf(projectPath)),
       worktreeChats: (projectPath) => this.worktreeChats(keyOf(projectPath)),
       openConflicts: (folder, files, applyBranch) => this.openWorktreeConflicts(authority, folder, files, applyBranch),
       publish: (key) => this.withScmRoot(key, async (repoId) => {
@@ -11155,6 +11442,7 @@ class DesktopApp {
         return generated.ok ? generated.message : undefined;
       }),
       changed: () => this.worktreesChanged(),
+      merged: (worktreeId, branchSha) => this.mergedStateOf(authority).mergedAt(worktreeId, branchSha),
       reveal: (absolutePath) => (local ? this.requirePlatform().shell.revealPath(absolutePath) : Promise.reject(new Error(`${absolutePath} is not on this computer`))),
     };
   }
@@ -11306,6 +11594,32 @@ class DesktopApp {
     return controller;
   }
 
+  // The merged results of the authority's live chat worktrees; the Git hosting tier runs on this computer's core for local and
+  // remote repositories alike, the squash check on the authority's core.
+  private mergedStateOf(authority: string): MergedState {
+    const known = this.mergedStates.get(authority);
+    if (known) return known;
+    const keyOf = (projectPath: string): string => this.worktreeProjectKey(authority, projectPath);
+    const engine = authority === 'local' ? this.worktreeEngine : worktreeEngine((method, args) => this.chatHost(authority).run(`Worktree ${method}`, (core) => core.client.worktreeCall(method, args)));
+    const state = new MergedState({
+      authority,
+      record: (worktreeId) => {
+        const record = (this.worktreeRegistry(authority) ?? this.remoteRecordsOf(authority)).get(worktreeId);
+        return record?.kind === 'chat' && record.deletedAt === undefined ? record : undefined;
+      },
+      projectKey: (record) => keyOf(record.projectPath),
+      accounts: () => this.forgeHost?.mirroredAccount(),
+      repository: (worktreeId) => engine.forgeRepository(worktreeId),
+      branchChange: (repo, request) => this.requireForgeHost().branchChange(repo, request),
+      servesMergeCalls: () => this.clientFor(authority)?.mergesWorktrees === true,
+      squashMerged: (worktreeId) => engine.squashMerged(worktreeId),
+      changed: (record) => this.chatsChanged(keyOf(record.projectPath)),
+      log: (line) => log(line),
+    });
+    this.mergedStates.set(authority, state);
+    return state;
+  }
+
   private worktreeRegistry(authority: string): WorktreeRecords | undefined {
     return authority === 'local' ? this.worktreeRecords : this.remoteWorktreeRecords.get(authority);
   }
@@ -11329,7 +11643,20 @@ class DesktopApp {
     const projectPaths = (): string[] => this.remoteProjects().filter((project) => project.authorityKey === authority).map((project) => project.fsPath);
     const records = new WorktreeRecords(remoteChatRecord(projectPaths, os), (line) => log(line), os);
     this.remoteWorktreeRecords.set(authority, records);
-    this.disposables.push(records, records.onDidChange(() => this.worktreesChanged()));
+    // a host offline since launch groups its chats by the records its core published last; before the listener, as its
+    // caller reads them now
+    const saved = this.remoteState?.worktreeRecords(authority) ?? [];
+    if (saved.length > 0) {
+      try {
+        records.restore(saved);
+      } catch (err) {
+        this.report('Reading the host\'s saved worktree records')(err);
+      }
+    }
+    this.disposables.push(records, records.onDidChange(() => {
+      if (records.known()) this.remoteState?.setWorktreeRecords(authority, records.records()).catch(this.report('Saving the host\'s worktree records'));
+      this.worktreesChanged();
+    }));
     return records;
   }
 
@@ -11920,30 +12247,59 @@ class DesktopApp {
     return t('This chat runs on {0}, so it cannot take what is on {1}.', name(chatAuthority), name(from));
   }
 
-  // Add to Chat from a terminal or the Graph: a pending attachment of the current chat (the selected one, else a new chat in
+  private noJobLogText(): string {
+    return this.requireLocalization().t('Damocles has not read this job\'s log yet.');
+  }
+
+  // A job log tab's Copy log and Add to Chat: off in its menu while it holds no log, refused here with a notice too; a failure
+  // is told, never only logged.
+  private readonly copyJobLog = reportFailure(async (tabId: string): Promise<boolean> => {
+    const held = this.requireJobLogTabs().held(tabId);
+    if (!held) {
+      void this.notifications.warn(this.noJobLogText());
+      return false;
+    }
+    await this.requireForgeHost().copyJobLog(held);
+    return true;
+  }, this.shellFailure('Copy log', 'Damocles could not copy the log: {0}'), false);
+
+  private readonly jobLogToChat = reportFailure(async (tabId: string): Promise<boolean> => {
+    const held = this.requireJobLogTabs().held(tabId);
+    if (!held) {
+      void this.notifications.warn(this.noJobLogText());
+      return false;
+    }
+    if (await this.requireForgeHost().jobLogToChat(held)) return true;
+    void this.notifications.warn(this.requireLocalization().t('The repository of this job is no longer open.'));
+    return false;
+  }, this.shellFailure('Add to Chat', 'Damocles could not add the log to the chat: {0}'), false);
+
+  private ciChatGate(): CiChatGateDeps {
+    return {
+      features: (authority) => this.authorities?.connection(authority)?.features,
+      hostName: (authority) => this.hostName(authority),
+      t: (message, ...args) => this.requireLocalization().t(message, ...args),
+    };
+  }
+
+  // Add to Chat from a terminal, the Graph or CI: a pending attachment of the current chat (the selected one, else a new chat in
   // the project of root, a project key or a chat worktree's root key, or the default target for none); prompt, when given, joins
   // the composer's draft. The composer takes focus, as the user asked. notLoaded: the warning when the chat could not be loaded.
-  // The attachment is text main or core already read, so a chat on any host takes it, as it takes a pasted image.
+  // Terminal output and a commit go to a chat on any host, as a pasted image does; CI only to a core that lists attachments.ci.
   private async addAttachmentToChat(root: string | null, attachment: ChatAttachmentInput, notLoaded: string, prompt?: string): Promise<void> {
     const projectKey = root === null ? undefined : parseRootKey(root)?.projectKey;
     const authority = this.views?.selected()?.authority ?? authorityKeyOfProject(projectKey ?? '');
-    await this.chatHost(authority).run('Add to Chat', async (core) => {
-      if (!this.views?.selected()) await this.newChatIn(core, projectKey !== undefined && this.isKnownProject(projectKey, core) ? projectKey : undefined);
-      const panel = this.views?.selected();
-      // A chat still restoring is the chat the attachment goes to, once core registered it.
-      const restored = panel ? await this.restoredCorePanel(panel) : undefined;
-      const corePanelId = restored?.corePanelId;
-      if (restored?.failed) {
-        void this.notifications.warn(notLoaded);
-        return;
-      }
-      if (!panel || corePanelId === undefined || !(await this.entryActionDeps.whenReady(panel)) || this.views?.selected() !== panel) {
-        log(`[${attachment.kind}] Add to Chat: the chat closed before it was ready`);
-        return;
-      }
-      if (!(await core.client.addAttachment(corePanelId, attachment, prompt))) return;
-      this.views?.focusChat();
-    });
+    await this.chatHost(authority).run('Add to Chat', (core) => addAttachmentOnCore({
+      selected: () => this.views?.selected(),
+      newChat: () => this.newChatIn(core, projectKey !== undefined && this.isKnownProject(projectKey, core) ? projectKey : undefined),
+      restored: (panel) => this.restoredCorePanel(panel),
+      whenReady: (panel) => this.entryActionDeps.whenReady(panel),
+      refusal: (added, taker) => attachmentRefusal(this.ciChatGate(), added, taker),
+      selectionMoved: () => this.requireLocalization().t('Not added: the selected chat changed while Damocles reached its host. Try Add to Chat again.'),
+      warn: (message) => void this.notifications.warn(message),
+      log,
+      focusChat: () => this.views?.focusChat(),
+    }, core, attachment, notLoaded, prompt));
   }
 
   // Edit › Paste and Cmd+V: a terminal whose xterm has keyboard focus pastes through main; anything else (a terminal's Find box
@@ -12230,6 +12586,7 @@ class DesktopApp {
     const selectedTitle = selected ? this.titleOf(selected) : undefined;
     const selectedDesign = selected ? this.designOf(selected) : undefined;
     const projectKey = this.selectedProjectKey ?? defaultKey;
+    const relocationNotice = this.relocationNotices.notice(projects, projectKey);
     const safeStart = safeStartReason();
     const kept = this.agentThemes.keepState();
     const keepChanges = kept && shownKeepChanges(kept, this.requireLocalization());
@@ -12266,8 +12623,12 @@ class DesktopApp {
       search: shellSearchSettings(this.requirePlatform().settings),
       shownFolders: this.shownFolders.all(),
       sidebar: { alwaysShowHeaderActions: this.requirePlatform().settings.get<unknown>(SIDEBAR_ALWAYS_SHOW_HEADER_ACTIONS_SETTING) === true },
-      projectsView: this.requirePlatform().settings.get<unknown>(PROJECTS_VIEW_SETTING) === 'grouped' ? 'grouped' : 'flat',
+      tagColors: parseTagColors(this.requirePlatform().settings.get<unknown>(CHATS_TAG_COLORS_SETTING)),
+      ...(tagColorsFull(this.requirePlatform().settings.get<unknown>(CHATS_TAG_COLORS_SETTING)) ? { tagColorsFull: true as const } : {}),
+      projectsView: this.requirePlatform().settings.get<unknown>(PROJECTS_VIEW_SETTING) === 'flat' ? 'flat' : 'grouped',
       projectGroups: this.projectGroups(projects.map((project) => project.key)),
+      ...(relocationNotice ? { relocationNotice } : {}),
+      ...(projectKey !== undefined ? { chatList: { projectKey, worktreeOrder: this.chatLists.lists(projectKey).worktreeOrder, starred: this.starredChats(projectKey) } } : {}),
     };
   }
 
@@ -12337,6 +12698,7 @@ class DesktopApp {
     this.updateWindowTitle();
     this.publishHostAttention();
     this.publishChatConnections();
+    this.stars.publish();
     this.publishVisibleAuthorities();
   }
 
@@ -12474,7 +12836,13 @@ class DesktopApp {
   // Search's enablement context, from main's search service, editor pane and layout.
   private searchMenuState(): MenuState['search'] {
     const layout = this.windowLayout.sidebar();
-    const viewVisible = layout.sidebarVisible && !layout.sections.search.collapsed;
+    const key = this.selectedProjectKey;
+    const sshHost = key === undefined ? undefined : hostIdOfAuthority(authorityKeyOfProject(key));
+    // Ports is a tab only where main answers a Ports view (PortsController's get), as the shell's dock shows it
+    const portsOffered = sshHost !== undefined && this.hostStore?.host(sshHost) !== undefined;
+    const available = new Set(TOOL_IDS.filter((tool) => tool !== 'ports' || portsOffered));
+    const shown = shownDock(layout.dock, available);
+    const viewVisible = layout.sidebarVisible && !shown.folded && (shown.open === 'search' || shown.splits.some((split) => split.tool === 'search'));
     return this.search?.menuState(viewVisible) ?? { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible };
   }
 
@@ -12688,6 +13056,7 @@ class DesktopApp {
       formatDocument: () => this.editorPane?.command('formatDocument'),
       closeEditor: () => this.editorPane?.command('close'),
       cycleEditor: (delta) => this.editorPane?.cycle(delta),
+      moveEditorTab: (delta) => this.editorPane?.moveActiveTab(delta),
       relativeByKeyboard: (delta) => {
         if (this.focusedPart() === 'editor' && this.editorPane?.hasTabs()) this.editorPane.cycle(delta);
         else this.selectRelativeChat(delta).catch(report('Select Chat'));
@@ -13015,6 +13384,7 @@ class DesktopApp {
     await Promise.all([
       this.states.flush(),
       this.windowLayout.flush(),
+      this.chatLists.flush(),
       this.projects.flush(),
       this.trust.flush(),
       this.hostStore?.flush(),

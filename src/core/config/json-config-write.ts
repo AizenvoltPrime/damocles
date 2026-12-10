@@ -6,9 +6,9 @@ import { settlePending } from '../../shared/settle-pending';
 import { log } from '../logger';
 import { folderKey } from '../workspace-folders/folder-key';
 import { checkConfigPath, ConfigWriteRefused } from './local-config-path';
-import { renameWithRetry } from './rename-retry';
+import { renameWithRetry, withRetry } from './rename-retry';
 
-export { renameWithRetry };
+export { renameWithRetry, withRetry };
 
 // A lock whose heartbeat stopped this long ago belongs to a dead process and is taken over. The takeover is not
 // exclusive: two waiters can both remove a stale lock, and a holder stalled past this threshold is superseded; the

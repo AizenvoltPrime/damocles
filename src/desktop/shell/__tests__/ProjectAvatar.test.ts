@@ -5,7 +5,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import type { CharacterFrameView, ShownCharacterMotion, ShownCharacters } from '@shared/themes/characters';
 import type { CharacterSelection } from '@shared/themes/schema';
 import ProjectAvatar from '../components/ProjectAvatar.vue';
-import ProjectRow from '../components/ProjectRow.vue';
+import RailAvatar from '../components/RailAvatar.vue';
 import { STATE } from './fakes';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
 import { shellI18n } from '../i18n';
@@ -168,19 +168,19 @@ describe('ProjectAvatar', () => {
 
   // The stylesheet rings [data-selected] letters around their box and outlines [data-selected][data-selection="outline"]
   // characters along their pixels; a ring class on a character drew a box around a clear sprite.
-  it('gives the selected project row\'s character the outline hooks and no box ring, and its letter the ring hook', () => {
+  it('gives the selected rail avatar\'s character the outline hooks and no box ring, and its letter the ring hook', () => {
     page.set({ shown: shown('always') });
-    const row = (selected: boolean) => {
-      const wrapper = mount(ProjectRow, { props: { project: STATE.projects[0]!, selected, active: false, grouped: false }, global });
+    const railAvatar = (selected: boolean) => {
+      const wrapper = mount(RailAvatar, { props: { project: STATE.projects[0]!, selected, active: false, open: false, grouped: false }, global });
       mounted.push(wrapper);
       return wrapper;
     };
-    const sprite = row(true).get('[data-avatar="character"]');
+    const sprite = railAvatar(true).get('[data-avatar="character"]');
     expect(sprite.attributes('data-selected')).toBe('');
     expect(sprite.attributes('data-selection')).toBe('outline');
-    expect(row(false).get('[data-avatar="character"]').attributes('data-selected')).toBeUndefined();
+    expect(railAvatar(false).get('[data-avatar="character"]').attributes('data-selected')).toBeUndefined();
     page.set(undefined);
-    const letter = row(true).get('[data-avatar="letter"]');
+    const letter = railAvatar(true).get('[data-avatar="letter"]');
     expect(letter.attributes('data-selected')).toBe('');
   });
 });

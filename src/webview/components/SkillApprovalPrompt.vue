@@ -141,7 +141,7 @@ useDockPromptDigits(cardRef, (digit) => {
       >
         <ListboxRoot
           v-model="selectedValue"
-          class="flex flex-col outline-none"
+          class="flex flex-col focus-visible:outline-hidden"
           orientation="vertical"
         >
           <DockPromptOptions
@@ -152,7 +152,7 @@ useDockPromptDigits(cardRef, (digit) => {
               v-for="(option, index) in choices"
               :key="option.value"
               :value="option.value"
-              class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors outline-none data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
+              class="group flex items-center gap-2.5 rounded-9 px-2.5 py-1.25 transition-colors focus-visible:outline-hidden data-highlighted:bg-(--d-accent-soft) data-highlighted:text-(--d-accent-text)"
               @select="handleSelect(option.value)"
             >
               <span
@@ -163,7 +163,7 @@ useDockPromptDigits(cardRef, (digit) => {
             </ListboxItem>
             <ListboxItem
               value="custom"
-              class="mx-1 mt-0.75 flex h-7.5 items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 text-12.5 text-(--d-faint) transition-colors outline-none data-highlighted:border-(--d-accent-fill)"
+              class="mx-1 mt-0.75 flex h-7.5 items-center gap-2 rounded-9 border border-(--d-border) bg-(--d-input) px-2.5 text-12.5 text-(--d-faint) transition-colors focus-visible:outline-hidden data-highlighted:border-(--d-accent-fill)"
               @select="handleSelect('custom')"
             >
               <MessageSquare

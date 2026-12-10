@@ -8,6 +8,7 @@ import type { DamoclesShellApi, ShownFolder } from '../../preload/shell-channels
 import type { OverlayRect } from '../../preload/overlay-channels';
 import { finishActionOf, finishMenuItems } from '../worktree-menu';
 import { branchLeaf } from '@/utils/branch-leaf';
+import { CHIP_LABEL_FOLD } from './sidebar-section';
 
 /**
  * The Files header's branch chip (D31): the worktree's branch in accent while the views show the selected chat's worktree,
@@ -161,18 +162,20 @@ const TONE = computed(() => (worktreeShown.value
         <span
           :key="worktreeShown ? `w:${worktree?.branch}` : 'p'"
           class="min-w-0 truncate"
+          :class="CHIP_LABEL_FOLD"
           :dir="worktreeShown ? 'ltr' : undefined"
           aria-hidden="true"
           data-testid="files-branch-chip-label"
         >{{ label }}</span>
       </Transition>
       <Transition name="t-fade">
+        <!-- a faint state goes below 24rem of pane header, before the branch, which keeps that room; a warning stays with the label -->
         <span
           v-if="stateText"
           data-testid="files-branch-chip-state"
           aria-hidden="true"
           class="min-w-0 shrink-4 truncate font-sans"
-          :class="stateText.tone === 'warning' ? 'text-(--d-warning-text)' : 'text-(--d-faint-text)'"
+          :class="[CHIP_LABEL_FOLD, stateText.tone === 'warning' ? 'text-(--d-warning-text)' : '@max-[24rem]/ph:hidden text-(--d-faint-text)']"
         >· {{ stateText.text }}</span>
       </Transition>
     </Button>

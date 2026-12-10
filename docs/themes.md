@@ -84,7 +84,8 @@ the schema cannot state are listed after it.
 | `license` | Optional SPDX id, or `LicenseRef-...`. |
 | `looks` | A `dark` look, a `light` look, or both; at least one. |
 | `looks.<kind>.colors` | The 8 main colors, each an opaque `#rrggbb`: `background`, `panel`, `text`, `accent`, `success`, `warning`, `danger`, `info`. |
-| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales, the host safety tokens and `--d-danger-press` (the pressed close button, "How the colors are used") cannot be overridden. Some tokens follow another until overridden; the next two rows list them. |
+| `looks.<kind>.tokens` | Optional overrides of single design tokens (`--d-*`, `--s-*`, `--d-ansi-0` to `--d-ansi-15`), each `#rrggbb` or `#rrggbbaa` (`--d-shadow` takes two to four lengths, each `0` or a px value, and then a hex color, as in `0 18px 48px #00000080`; no `inset`). Fonts, sizes, the style scales, the host safety tokens, a hue's text and label (`--d-hue-<hue>-text`, `--d-on-hue-<hue>`) and `--d-danger-press` (the pressed close button, "How the colors are used") cannot be overridden. The tag hues are tuned, and some tokens follow another until overridden; the next three rows list them. |
+| `looks.<kind>.tokens` (tag hues) | `--d-hue-blue`, `--d-hue-green`, `--d-hue-amber`, `--d-hue-red`, `--d-hue-indigo`, `--d-hue-purple` and `--d-hue-gray` paint the chat tag colors of the same name. Unlike every other override, each is a starting point the derivation tunes ("How the colors are used"): its alpha is ignored, its hue and chroma are moved into the hue's range when outside it, and its lightness moves until it reads at 3:1 as a dot and its text shade at 4.5:1 on its tint. Blue stays blue whatever the look's accent. Left unset, each starts from the Damocles color of the role that has that hue (accent, success, warning, danger, info, design and muted text). |
 | `looks.<kind>.tokens` (chat text) | The status strip above the message box has its own text tokens, `--d-status-text` (context, tokens, turns and the log button), `--d-status-value` (cost) and `--d-status-cache` (cache rate), which follow `--d-muted`, `--d-text` and `--d-info` until overridden and must read at 4.5:1 on `--d-bg`, and `--d-status-text` also on `--d-hover`, which the strip's Compass and background-task pills paint; over a chat wallpaper the first two count as plain text ("Wallpapers"). The run status row above the strip has `--d-run-label` (what the run is doing), `--d-run-hint` (Esc to interrupt and a running hook) and `--d-run-time` (its time), which follow `--d-muted`, `--d-faint` and `--d-faint`. A thinking block has `--d-thinking-label` (Thinking or Thought), `--d-thinking-time` (its seconds) and `--d-thinking-text` (the thought), which follow `--d-muted`, `--d-faint` and `--d-muted`. All six must read at 4.5:1 on `--d-bg`, and the thinking label and time also on `--d-hover`, which the block's button paints on hover; over a chat wallpaper the run label and the thinking label and text count as plain text. |
 | `looks.<kind>.tokens` (panel backgrounds) | Each window panel's background has its own token: `--d-pane-titlebar` and `--d-pane-sidebar` follow `--d-panel`, and `--d-pane-chat`, `--d-pane-editor` and `--d-pane-terminal` follow `--d-bg`. The headers and toolbars of the chat, the editor and the terminal have `--d-pane-chat-header`, `--d-pane-editor-header` and `--d-pane-terminal-header`, which follow `--d-panel`. Custom CSS cannot color a panel's own background; these tokens can. Every ground, toolbar and status line inside a panel takes its color or its header's (an artifact's toolbar, page area and status line, the artifact gallery, a quick diff or conflict peek, the notice over a file that failed to load), while cards, inputs and icon boxes keep their own. Each must be an opaque `#rrggbb`; a translucent one is a format error, listed with the contrast errors. What a panel draws on its color must read at 4.5:1 there: `--d-text`, `--d-muted`, `--d-faint`, `--d-faint-text`, the tone colors and their text shades on a tint, and text on a selected, added or deleted row; also the syntax colors on the editor's, the terminal's ANSI colors on the editor's and the terminal's, the status strip, run status row, thinking block and design strip colors on the chat's, and on the title bar's `--d-warning-text`, where the host chip shows an update, and `--d-text` on `--d-border2`, a pressed minimize or maximize button. A panel left at its usual color is checked as that color, so every look, with overrides or without, must also meet the pairs only panels draw: `--d-faint-text` on `--d-bg` and `--d-panel`, `--d-warning-text` on `--d-panel`, and `--d-text` on `--d-border2` over `--d-panel`. The title bar's host chip and window controls paint `--d-pane-titlebar` too, in the Damocles colors while the look fails a text rule. While a panel shows a wallpaper, the image still shows through and its dim takes the panel's color (Wallpapers). |
 | `looks.<kind>.wallpapers`, `looks.<kind>.cycle`, `looks.<kind>.surfaceOpacity` | Optional; see Wallpapers below. |
@@ -97,10 +98,23 @@ A theme never sets the size of text: any key holding `size` in its name, at the 
 is refused. Text size is the user's own setting (`damocles.desktop.textSize`, Settings › Appearance › Text size, 11 to 20 px).
 
 Keys the format does not know are ignored, and kept in the file when Damocles saves it. `layout` is the window arrangement
-(the grid's `slots`, `visible` panes and sizes, `sidebarWidth`, `sectionOrder` and `sections`). `sectionOrder` names every
-sidebar section once (`projects`, `chats`, `files`, `scm`, `graph`, `repos`, `search`); an order of the other six without
-`graph`, as Damocles 3.9.0 saved it, is read with the Graph after Source control, and any other order is refused. The
-arrangement applies only when you pick
+(the grid's `slots`, `visible` panes and sizes, `sidebarWidth`, `dock`, `sectionOrder` and `sections`). `dock` is the
+sidebar's tools dock: `order` names every tool once (`files`, `scm`, `graph`, `repos`, `search`, `ports`), `open` is the
+open tab, `folded` whether the dock is folded, `splits` the tools split below the open one, top to bottom, each with its
+`size` (64 to 384 px), `hidden` the hidden tabs and `height` the dock's height (at least 64 px). The open tab is never
+hidden or split, a split tool is never hidden, and at least one tool other than `ports` stays unhidden.
+
+`sectionOrder` and `sections` are the stacked sections earlier versions read, which Damocles saves beside `dock` from the
+same dock. `sectionOrder` names every sidebar section once (`projects`, `chats`, `files`, `scm`, `graph`, `repos`,
+`search`); an order of the other six without `graph`, as Damocles 3.9.0 saved it, is read with the Graph after Source
+control, and any other order is refused. `dock` applies when the theme has one and its tools' order and the tool sections
+it names are the ones Damocles would save beside that dock; an earlier version keeps `dock` when it saves the theme, and
+when it saved a new order or sections beside it, those apply instead. Without a `dock`, the order and the tool sections
+change only what they name: the order is the tab order (Ports stays before the tab it preceded), an expanded tool shows,
+below the open tab unless the theme names that tab, and a collapsed one leaves the dock; a tool the theme leaves out keeps
+what the dock shows, and Ports stays open unless the theme expands a tool. Expanding a tool unfolds the dock, and leaving
+none shown folds it. The `projects` and `chats` sections, and where they sit in the order, are ignored, since the rail and
+the chat list keep fixed places. The arrangement applies only when you pick
 the theme yourself in Settings, clamped to the window, never on a schedule or a project switch, and the theme editor saves
 one only while Save a window arrangement with this theme is on: the one the theme had, or the window's once you choose
 Capture the current window arrangement. The schema also describes `origin`, which only Damocles writes;
@@ -284,7 +298,7 @@ a check. An animated image or an SVG also gets its first frame drawn as `still.p
 
 The selected project's character in the sidebar gets an outline in the project's color that follows its opaque pixels, so
 a sprite on a clear background shows no box around it; under a Windows contrast theme the outline takes the system's
-highlight color. With `selection` `none` it gets no outline, and its row's highlight still shows which project is selected.
+highlight color. With `selection` `none` it gets no outline, and the rail's selected-project bar still shows which project is selected.
 A project shown by its letter keeps a ring around the letter's box. Theme CSS cannot change the outline, since it cannot set
 `filter`; `selection` is the way to turn it off.
 
@@ -302,7 +316,7 @@ character of an installed theme (the one named, else the one whose set the proje
 reverses. A draft's characters can be pinned once the draft is applied, since a pin names an installed theme.
 
 Characters move as Settings › Appearance › Character motion says (`damocles.desktop.themes.characterMotion`): Always (the
-default), On hover (only while the pointer is over the character or its row) or Selected project. Reduce motion, the
+default), On hover (only while the pointer is over the character or its rail avatar) or Selected project. Reduce motion, the
 operating system's reduced motion and a Windows contrast theme hold every character on its first frame. In safe start no
 character shows.
 
@@ -335,12 +349,20 @@ switch's faint off track: when faint text cannot both reach 4.5:1 and stay 3:1 f
 label, and the accent fill moves the same way when that label is below 4.5:1 on it. The pressed window close button paints
 `--d-danger-press`: the danger fill at 80% over the opaque title bar color, moved in lightness until `--d-on-danger` reaches
 4.5:1 on it. It is worked out after the token overrides, from the fill, label and title bar the look shows. The theme editor shows "Shown as #... in text" or "Shown as #... in fills"
-beside a color the derivation moved. Token overrides apply last and are not adjusted.
+beside a color the derivation moved. Token overrides apply last and are not adjusted, except the tag hues.
+
+The tag hues are worked out after the overrides too, against the surfaces and panels the look shows. Each keeps its name in
+every look: its OKLCH hue stays in its range (red 10° to 40°, amber 55° to 95°, green 130° to 175°, blue 220° to 258°,
+indigo 260° to 290°, purple 292° to 325°) at a chroma of at least 0.06, and gray at a chroma of at most 0.04. Its dot moves in
+lightness until it reaches 3:1 on `--d-bg`, `--d-panel`, `--d-card` and every panel background, with white or a near-black
+at 4.5:1 on it as its label (`--d-on-hue-<hue>`), and its text shade (`--d-hue-<hue>-text`) moves from the dot until it
+reaches 4.5:1 on a tint of the hue up to 22% over each of them; a dot that no lightness can hold at 3:1 on every surface is
+a warning. Theme CSS may read the hue tokens with `var()`.
 
 The color editor lists every contrast rule a look fails, such as "Text on Panel 3.8:1, needs 4.5:1". While a text rule
 fails, menus, dialogs, Settings and the chat's approval cards keep the Damocles colors of the look's kind, so they stay
 readable; the rest of the window shows your colors. A remote host's color stripe, chip and badges always use Damocles' own
-colors.
+colors: the Damocles value of the hue its color is named after, whatever the look's tag hues.
 
 ## The System colors theme
 
@@ -441,7 +463,7 @@ theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm)
 | Region | What it reaches |
 | --- | --- |
 | `transcript` | Each block of the chat transcript on its own: a message bubble, a block of the reply, each tool card, the notices, the empty chat's welcome. The plan card is trusted UI and takes none, and neither do the agent, team agent and tool dialogs, which show an agent's messages and tool cards outside the transcript. |
-| `sidebar` | The body of each sidebar section (Projects, Chats, Files, Search, Repositories, Source Control, Graph), not the section headers. |
+| `sidebar` | The project rail's avatars and caps (not its foot), the chat list below its search bar, and the body of each tool in the tools dock (Files, Search, Repositories, Source Control, Graph and the rest), not the tool's header. The project rail takes only the paint properties of the region's CSS (see Allowed properties): its host caps' icons are safety marks in the rail's fixed width, so nothing in the rail changes size or moves. |
 | `editorChrome` | The editor's tab strip and its breadcrumbs. |
 | `terminalChrome` | The terminal pane's header (its heading and the terminal's tab with its close button and rename field, or the active terminal's name while there are several), not the pane actions (New, Split, Maximize, Hide), and the terminal list beside the terminals. The header keeps its height whatever a theme does inside it. |
 | `titlebar` | The title bar's Damocles button and its project and chat breadcrumb. Its host chip and window controls are trusted UI. |
@@ -449,12 +471,13 @@ theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm)
 | `chatChrome` | The chat header (the chat's title and status dot and the toolbar's buttons), whose menus open outside it, and in the message box the mention and attach buttons, each on its own. It takes paint properties only (see Allowed properties), so nothing in it changes size or moves: the header's content shares its room with the project folder and branch line, a safety mark, and the message box buttons sit beside the run controls. The header and each button's box keep their size. The folder and branch line with the worktree chip, and the message box's text field, attachments, permission mode, YOLO, IDE context, model, microphone and send or stop controls take no theme CSS; their colors come from the tokens. |
 
 Each region's CSS applies to what is inside each element of that region, on its own (`@scope`), never to the element itself.
-It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a host group's icon and color dot,
+It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a rail cap's host icon and color dot,
 the chat header's folder, branch and worktree line), which always paint above the content around them, and it cannot reach
 outside the element: the element clips what it paints, so nothing a theme draws can cover another part of the window. The
 status strip, the run status row, the terminal header, the chat header and the message box's mention and attach buttons sit
 in a box of their own size, which keeps that size whatever a theme does inside it; what a theme enlarges or moves there is
-clipped to the box. `chatChrome` takes paint properties only, so nothing in it changes size or moves at all. A tool card and
+clipped to the box. `chatChrome` takes paint properties only, and the project rail only the paint properties of the
+`sidebar` CSS, so nothing in them changes size or moves at all. A tool card and
 a message bubble are inside their region's element, so a theme styles their own background, border and corners. Rules sit in
 the last CSS layer, so they win over every Damocles rule without `!important`. `!important` is kept, for a value an element's
 inline style sets, and it still loses to the rules that keep trusted UI and safety marks intact. A few Damocles rules inside
@@ -496,11 +519,11 @@ below as the only ones. "Present or absent" marks an attribute with no value of 
 
 | Selector | Values | Meaning |
 | --- | --- | --- |
-| `[data-project-row]` | Present or absent | On each project row of the Projects section. |
-| `[data-project-state]` | `idle`, `running`, `waiting` | On a project row: `waiting` while one of its chats waits on you, else `running` while one runs, else `idle`. |
+| `[data-project-row]` | Present or absent | On each project avatar of the project rail. |
+| `[data-project-state]` | `idle`, `running`, `waiting` | On a project avatar: `waiting` while one of its chats waits on you, else `running` while one runs, else `idle`. |
 | `[data-chat-row]` | Present or absent | On each chat row of the Chats section. |
 | `[data-chat-state]` | `idle`, `running`, `waiting` | On a chat row: `waiting` while the chat waits on you, `running` while it runs, else `idle`. |
-| `[data-selected]` | Present or absent | On the selected project row and its avatar, and on the selected chat row. |
+| `[data-selected]` | Present or absent | On the selected project avatar and its character or letter, and on the selected chat row. |
 | `[data-avatar]` | `letter`, `character` | On a project's avatar: `letter` for the project's initial on its color, `character` for the theme's character. |
 | `[data-character]` | A name | On a character avatar: the character's name. |
 | `[data-character-state]` | `idle`, `running`, `waiting` | On a character avatar: the state it shows. |
@@ -597,6 +620,24 @@ form would not read back as what was checked is removed whole.
   `font-family`. A text `color` needs at least 40% opacity, or an opaque color token. Lengths count 1em and 1rem as 16px;
   viewport and container units and percentages are removed, except in a corner radius and in backgrounds, gradients and
   color functions. A shadow or a background takes at most 8 comma-separated layers.
+- Focus rings: a rule that can reach a focus ring the browser shows may restyle the ring but not hide it. That is a rule
+  with a selector (any of its list, also inside `:is()`, `:where()` and `:nth-child(... of ...)`) that names
+  `:focus-visible` or `:focus-within`, a focus state of another element (`.list:focus-visible .row`, since a focused list
+  draws its ring on the active row), or `:focus` without a `:not()` beside it holding `:focus-visible`, `:focus` or
+  `:focus-within` alone. `:focus-within` counts because it also matches the focused element, and a text field draws its ring on its
+  container. A negated focus state (`a:not(:focus)`) and the usual `:focus:not(:focus-visible) { outline: none }` hide
+  nothing the browser shows, so they are kept. The rule is judged whole, as the cascade resolves its own declarations: it
+  is kept when it hides neither the outline nor the shadow, or when it paints a ring of its own, an outline whose style,
+  width and color it all sets, or a shadow, at least as `!important` as what it hides; so `outline: 2px solid
+  transparent; box-shadow: 0 0 0 2px var(--d-accent-fill)` is kept. Otherwise each declaration that hides is removed:
+  `outline` with `none`, `hidden`, a zero width, no style (the shorthand then sets the style to `none`) or a hiding
+  color; an `outline-style` other than a drawn style; `outline-width` 0 in any unit; an `outline-color` under 40%
+  opacity or a see-through pane token; a `box-shadow` none of whose shadows paints (`none`, no offset, blur or spread, a
+  negative spread on an outer shadow or one an inset shadow's offset does not outreach, or a color under 40% opacity);
+  and `inherit`, `initial`, `unset`, `revert` or `revert-layer` on any of the five, whose value the rule cannot vouch
+  for. A ring proves itself only in a color Damocles reads for certain: a hex, a named color, `currentcolor`, an opaque
+  `--d-*` or `--s-*` color token, or `rgb()` or `hsl()` with plain channels. Another color, width, style, offset or shadow is
+  kept.
 
 ### Allowed properties
 
@@ -606,7 +647,7 @@ form would not read back as what was checked is removed whole.
 | `background` and its longhands (`-color`, `-image`, `-position`, `-size`, `-repeat`, `-origin`, `-clip`, `-attachment`, `-blend-mode`) | Colors, gradients, still `data:` images; at most 8 layers. |
 | `border`, `border-<side>`, their `-width`, `-style` and `-color`, `border-collapse`, `border-spacing` | Widths up to 4px. |
 | `border-radius` and its corners | Up to 2rem or 50%. |
-| `outline`, `outline-width`, `-style`, `-color`, `-offset` | Widths and offsets up to 4px. |
+| `outline`, `outline-width`, `-style`, `-color`, `-offset` | Widths and offsets up to 4px. A focus rule keeps a visible ring (Focus rings, above). |
 | `box-shadow`, `text-shadow` | Offsets and blur up to 1.5rem; at most 8 shadows. |
 | `padding`, `margin` and their sides | 0 to 4rem; margins may be `auto`. |
 | `gap`, `row-gap`, `column-gap` | 0 to 4rem. |
@@ -631,6 +672,11 @@ Every other property is removed: among them `display`, `visibility`, `position`,
 `border-spacing`, fonts, `letter-spacing`, `line-height`, `text-transform`, `list-style-type` and `scrollbar-width` are
 removed: the chat header's content shares its room with the folder and branch line, a safety mark, and the message box's
 buttons sit beside the run controls, so no size a theme sets there may decide how much room a trusted element gets.
+
+The project rail paints the same paint properties of the `sidebar` CSS and nothing else of it: a host cap's icon and color
+dot are safety marks in the rail's fixed width, and a margin or padding on the rail's list, a host's group or its cap would
+push them out of the rail. The `sidebar` CSS keeps those declarations and lists none of them as removed, since the chat
+list and the tools take them.
 
 ### What may change between versions
 
@@ -758,7 +804,8 @@ The colors map back the way Damocles reads VS Code's colors when it runs inside 
 
 `editorWidget.background`, `list.hoverBackground`, `panel.border`, `widget.border`, `editorWidget.border`, `descriptionForeground`,
 `editorLineNumber.foreground`, `charts.purple`, `textCodeBlock.background`, `input.background` and the diff editor's inserted and
-removed backgrounds become the look's token overrides, as tokens.css pairs them; `terminal.ansi*` become `--d-ansi-0` to
+removed backgrounds become the look's token overrides, as tokens.css pairs them, and `charts.blue`, `charts.green`,
+`charts.yellow`, `charts.red` and `charts.purple` the tag hues blue, green, amber, red and purple; `terminal.ansi*` become `--d-ansi-0` to
 `--d-ansi-15`. The six syntax tokens read `semanticTokenColors` first, then `tokenColors`, by the scopes Damocles' own code theme
 paints each with (`--s-kw` keywords, `--s-str` strings, `--s-num` numbers and constants, `--s-com` comments, `--s-fn`
 functions, `--s-type` types); the most specific selector wins. A color the theme leaves out comes from VS Code's default for

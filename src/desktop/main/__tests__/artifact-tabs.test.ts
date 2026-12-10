@@ -9,6 +9,7 @@ import { MAX_ARTIFACT_TABS } from '../../preload/shell-channels';
 import { installArtifactBridge } from '../artifacts/artifact-bridge';
 import { ArtifactTabs, ClosingArtifactViews, thumbnailJpeg, type ArtifactChat, type ArtifactSupport, type ArtifactTabsDeps } from '../artifacts/artifact-tabs';
 import { MAX_LIVE_PAGE_VIEWS } from '../page-views';
+import { chatTabKey } from '../chat-tab-keys';
 import { fakeWindow, type FakeContents, type FakeView } from './fake-views-electron';
 
 const flush = async (): Promise<void> => {
@@ -37,13 +38,15 @@ interface Harness {
   actionsSupported: boolean;
   grants: Array<{ readonly kind: 'model' }>;
   readonly dismissed: Set<string>;
+  // each chat whose tab order keys the editor moved to another chat panel id, from and to
+  readonly rekeyed: Array<[string, string]>;
   clock: number;
 }
 
 function setUp(): Harness {
   webPreferences.length = 0;
   const window = fakeWindow(1600);
-  const h = { active: null, support: 'yes', stateSupported: true, stateBytes: 42, versionsSupported: false, latest: 7, missing: new Set<string>(), leases: [], saved: [], thumbnails: [], actionsSupported: true, grants: [], dismissed: new Set<string>(), clock: 1_000 } as unknown as Harness;
+  const h = { active: null, support: 'yes', stateSupported: true, stateBytes: 42, versionsSupported: false, latest: 7, missing: new Set<string>(), leases: [], saved: [], thumbnails: [], actionsSupported: true, grants: [], dismissed: new Set<string>(), rekeyed: [], clock: 1_000 } as unknown as Harness;
   const deps: ArtifactTabsDeps = {
     editor: {
       activeTabId: () => h.active,
@@ -56,6 +59,9 @@ function setUp(): Harness {
         h.tabs.activeChanged(null);
       },
       browserTabsChanged: () => undefined,
+      rekeyChat: (from, to) => {
+        h.rekeyed.push([from, to]);
+      },
     },
     window: window as unknown as ArtifactTabsDeps['window'],
     onRestack: vi.fn(),
@@ -193,6 +199,22 @@ describe('artifact views', () => {
     h.tabs.chatSelected(local);
     expect(h.tabs.tabs()).toHaveLength(1);
   });
+
+  it('keys each tab by its chat and artifact, which a restore keeps, and tells a closed tab from one of a chat it does not know', async () => {
+    const key = chatTabKey('artifact', local.panelId, ARTIFACT);
+    expect(h.tabs.holdsTabKey(key)).toBeUndefined();
+    h.tabs.open(local, ARTIFACT);
+    const tabId = h.tabs.tabs()[0]!.id;
+    expect(h.tabs.orderKey(tabId)).toBe(key);
+    expect(h.tabs.orderKey('unknown')).toBeUndefined();
+    expect(h.tabs.holdsTabKey(key)).toBe(true);
+    h.tabs.close(tabId);
+    expect(h.tabs.holdsTabKey(key)).toBe(false);
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', 'other-chat', ARTIFACT))).toBeUndefined();
+    expect(h.tabs.holdsTabKey(chatTabKey('page', local.panelId, ARTIFACT))).toBeUndefined();
+    h.tabs.restore(local, [{ artifactId: ARTIFACT }]);
+    expect(h.tabs.orderKey(h.tabs.tabs()[0]!.id)).toBe(key);
+  });
 });
 
 describe('watch leases', () => {
@@ -220,11 +242,17 @@ describe('watch leases', () => {
     h.tabs.chatClosed(remote, 'ssh:box\ntoken-1');
     expect(h.tabs.tabs()).toEqual([]);
     expect(views(h)).toHaveLength(0);
+    // the closed view's tab is held until the conversation reopens, so the editor keeps its place
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', remote.panelId, ARTIFACT))).toBe(true);
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', remote.panelId, 'other.artifact'))).toBe(false);
     const reopened: ArtifactChat = { panelId: 'chat-3', authority: 'ssh:box' };
     h.tabs.chatSelected(reopened);
     h.tabs.connectionChanged('ssh:box', true);
     h.leases.length = 0;
     h.tabs.reopened(reopened, 'ssh:box\ntoken-1');
+    expect(h.rekeyed).toEqual([[remote.panelId, reopened.panelId]]);
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', remote.panelId, ARTIFACT))).toBeUndefined();
+    expect(h.tabs.orderKey(h.tabs.tabs()[0]!.id)).toBe(chatTabKey('artifact', reopened.panelId, ARTIFACT));
     expect(h.tabs.tabs()).toHaveLength(1);
     expect(h.leases).toEqual([[ARTIFACT, true]]);
     await flush();
@@ -258,6 +286,8 @@ describe('watch leases', () => {
     await keep('chat-3', 'token-2');
     h.tabs.forgetKept('ssh:box', 'ssh:box\ntoken-1');
     h.tabs.forgetKept('other:host');
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', 'chat-2', ARTIFACT))).toBeUndefined();
+    expect(h.tabs.holdsTabKey(chatTabKey('artifact', 'chat-3', ARTIFACT))).toBe(true);
     expect([reopens('chat-4', 'token-1'), reopens('chat-5', 'token-2')]).toEqual([false, true]);
     await keep('chat-6', 'token-3');
     await keep('chat-7', 'token-4');

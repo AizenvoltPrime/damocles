@@ -12,6 +12,7 @@ import {
   EMPTY_EDITOR,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
+  parseDockLayout,
   parseGridLayout,
   parseGridSizes,
   parsePersistedEditor,
@@ -25,10 +26,13 @@ import {
   WINDOW_LAYOUT_FILE,
   WindowLayoutStore,
 } from '../window-layout-store';
-import { DEFAULT_GRID_LAYOUT, MAX_GRAPH_CHOICE_REFS, MAX_GRAPH_CHOICES, MAX_REPOSITORY_ROW_ID_LENGTH, MAX_REPOSITORY_VIEW_CHARS, moveGridPane, toggleGridMaximize, toggleGridPane, type GraphRefChoice } from '../../preload/shell-channels';
+import { DEFAULT_CHAT_VIEW, MAX_CHAT_VIEW_PROJECTS, MAX_FOLDED_GROUPS, MAX_ID_LENGTH, MAX_SHELL_COORDINATE, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, SIDEBAR_SECTIONS, type ShellChatView } from '../../preload/shell-channels';
+import { parseSectionOrder } from '../../../shared/themes/arrangement';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MAX_GRAPH_CHOICE_REFS, MAX_GRAPH_CHOICES, MAX_REPOSITORY_ROW_ID_LENGTH, MAX_REPOSITORY_VIEW_CHARS, moveGridPane, toggleGridMaximize, toggleGridPane, type GraphRefChoice, type ShellDockLayout, type ShellSidebarLayout } from '../../preload/shell-channels';
 import { MAX_SCM_HISTORY_REFS } from '../../preload/scm-channels';
 import { MAX_TERMINAL_GROUP_PANES, TERMINAL_LIST_DEFAULT_REM, TERMINAL_LIST_MAX_REM, TERMINAL_LIST_MIN_REM } from '../../preload/terminal-channels';
 import { DEFAULT_PERSISTED_TERMINALS, type PersistedPane, type PersistedTerminalGroup, type PersistedTerminals } from '../terminal/terminal-service';
+import { MAX_TAB_ORDER_KEY_LENGTH, MAX_TAB_ORDER_KEYS, savedTabKey, type OwnedTab, type PersistedEditor, type PersistedTab } from '../editor-pane';
 import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
 
 let dir: string;
@@ -50,6 +54,21 @@ const log = (line: string): void => {
 function writeFile(content: unknown): void {
   fs.writeFileSync(path.join(dir, WINDOW_LAYOUT_FILE), JSON.stringify(content));
 }
+
+// The default sidebar as a version 2 file held it: every tool a stacked section, in sectionOrder.
+const V2_SIDEBAR = {
+  sidebarVisible: true,
+  sidebarWidth: 264,
+  sections: { projects: { collapsed: false, size: 180 }, files: { collapsed: false, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: false, size: 300 }, graph: { collapsed: false, size: 190 }, chats: { collapsed: false } },
+  sectionOrder: ['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search'],
+  grid: DEFAULT_GRID_LAYOUT,
+  search: {},
+  scm: { viewMode: 'list', sortKey: 'path' },
+  repositories: {},
+  graph: {},
+};
+// What the default version 2 sidebar's tools become.
+const V2_DOCK: ShellDockLayout = { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'scm', size: 300 }, { tool: 'graph', size: 190 }], height: 720 };
 
 const PRIMARY = { x: 0, y: 0, width: 1920, height: 1040 };
 const RIGHT = { x: 1920, y: 0, width: 2560, height: 1400 };
@@ -119,16 +138,14 @@ describe('parseShellLayout', () => {
     expect(parseShellLayout(DEFAULT_SHELL_LAYOUT)).toEqual(DEFAULT_SHELL_LAYOUT);
   });
 
-  it('drops the Chats size an earlier version wrote', () => {
-    const older = { ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, chats: { collapsed: true, size: 400 } } };
-    expect(parseShellLayout(older)).toEqual({ ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, chats: { collapsed: true } } });
+  it('ignores the Projects and Chats sections an earlier build wrote, well-formed or not', () => {
+    for (const sections of [{ projects: { collapsed: true, size: 120 }, chats: { collapsed: false } }, { projects: { collapsed: false, size: 1 } }, 'none']) {
+      expect(parseShellLayout({ ...DEFAULT_SHELL_LAYOUT, sections })).toEqual(DEFAULT_SHELL_LAYOUT);
+    }
   });
 
   it.each([
     ['a narrow sidebar', { ...DEFAULT_SHELL_LAYOUT, sidebarWidth: 219 }],
-    ['a small section', { ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, projects: { collapsed: false, size: 59 } } }],
-    ['a Chats section without its flag', { ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, chats: {} } }],
-    ['a missing section', { ...DEFAULT_SHELL_LAYOUT, sections: { projects: DEFAULT_SHELL_LAYOUT.sections.projects } }],
     ['a string flag', { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: 'yes' }],
     ['an infinite width', { ...DEFAULT_SHELL_LAYOUT, sidebarWidth: Number.POSITIVE_INFINITY }],
     ['an array', []],
@@ -139,57 +156,77 @@ describe('parseShellLayout', () => {
 
 // Each shell part reports only its own fields, so neither report can carry a stale copy of the other's.
 describe('shell reports', () => {
-  it('reads the sidebar\'s fields alone from a report', () => {
-    const { sidebarWidth, sections, sectionOrder, search, scm, repositories, graph } = DEFAULT_SHELL_LAYOUT;
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false })).toEqual({ sidebarWidth, sections, sectionOrder, search, scm, repositories, graph });
-    expect(parseSidebarLayout({ sidebarWidth: 100, sections, search })).toBeUndefined();
+  it('reads the sidebar\'s fields alone from a report, and refuses a report that lacks any of them', () => {
+    const { sidebarWidth, dock, search, scm, repositories, graph, chatView } = DEFAULT_SHELL_LAYOUT;
+    const report: ShellSidebarLayout = { sidebarWidth, dock, search, scm, repositories, graph, chatView };
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false })).toEqual(report);
+    expect(parseSidebarLayout({ sidebarWidth: 100, search })).toBeUndefined();
+    const keys: ReadonlyArray<keyof ShellSidebarLayout> = ['sidebarWidth', 'dock', 'search', 'scm', 'repositories', 'graph', 'chatView'];
+    for (const key of keys) {
+      const { [key]: _left, ...partial } = report;
+      expect(parseSidebarLayout(partial), key).toBeUndefined();
+    }
   });
 
-  it('keeps the section order the user chose across a relaunch, and refuses one that does not name every section once', async () => {
-    const moved = ['scm', 'graph', 'projects', 'files', 'chats', 'search', 'repos'] as const;
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: moved })?.sectionOrder).toEqual(moved);
-    for (const malformed of [['scm', 'scm', 'files', 'chats', 'search', 'repos', 'graph'], ['scm', 'projects', 'files', 'chats', 'search'], [...moved, 'terminal'], ['scm', 'projects', 'files', 'chats', 'search', 'other'], ['graph', 'projects', 'files', 'chats', 'search', 'repos'], 'scm']) {
-      expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: malformed })).toBeUndefined();
-      expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: malformed }, log)?.sectionOrder).toEqual(DEFAULT_SHELL_LAYOUT.sectionOrder);
-    }
-    expect(lines).toContain('[layout] dropping the malformed section order');
-    // a layout written before sections could move keeps the default order
-    const { sectionOrder: _order, ...older } = DEFAULT_SHELL_LAYOUT;
-    expect(parseSidebarLayout(older)?.sectionOrder).toEqual(['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search']);
-
-    lines = [];
+  it('keeps the dock the user arranged across a relaunch, and Restore default layout opens Files with no splits', async () => {
+    const arranged: ShellDockLayout = { order: ['search', 'files', 'ports', 'scm', 'graph', 'repos'], open: 'scm', folded: true, splits: [{ tool: 'files', size: 120 }, { tool: 'ports', size: 384 }], hidden: ['graph', 'repos'], height: 600.5 };
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, dock: arranged })?.dock).toEqual(arranged);
     const store = new WindowLayoutStore(dir, log);
-    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: moved });
+    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, dock: arranged });
     await store.flush();
-    expect(new WindowLayoutStore(dir, log).sidebar().sectionOrder).toEqual(moved);
-    // Restore default layout puts the sections back
+    expect(new WindowLayoutStore(dir, log).sidebar().dock).toEqual(arranged);
     store.reset();
     await store.flush();
-    expect(new WindowLayoutStore(dir, log).sidebar().sectionOrder).toEqual(DEFAULT_SHELL_LAYOUT.sectionOrder);
+    expect(new WindowLayoutStore(dir, log).sidebar().dock).toEqual({ order: ['files', 'scm', 'graph', 'repos', 'search', 'ports'], open: 'files', folded: false, splits: [], hidden: [], height: 320 });
     expect(lines).toEqual([]);
   });
 
-  it('puts the Graph right after Source control in an order 3.9.0 saved, keeping the rest of the arrangement, with no log line', async () => {
-    const saved = ['search', 'scm', 'chats', 'projects', 'repos', 'files'];
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: saved }, log)?.sectionOrder).toEqual(['search', 'scm', 'graph', 'chats', 'projects', 'repos', 'files']);
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sectionOrder: ['projects', 'chats', 'files', 'repos', 'search', 'scm'] }, log)?.sectionOrder).toEqual(['projects', 'chats', 'files', 'repos', 'search', 'scm', 'graph']);
-    // a 3.9.0 file: six ids and no Graph size, read through the store
-    const { graph: _size, ...sections } = DEFAULT_SHELL_LAYOUT.sections;
-    const { graph: _choices, ...older } = DEFAULT_SHELL_LAYOUT;
-    writeFile({ version: 2, sidebar: { ...older, sections, sectionOrder: saved } });
-    const read = new WindowLayoutStore(dir, log).sidebar();
-    expect(read.sectionOrder).toEqual(['search', 'scm', 'graph', 'chats', 'projects', 'repos', 'files']);
-    expect(read.sections.graph).toEqual({ collapsed: false, size: 190 });
-    expect(read.graph).toEqual({});
-    expect(lines).toEqual([]);
+  const BROKEN_DOCKS: Array<[string, unknown]> = [
+    ['an order that leaves a tool out', { ...DEFAULT_DOCK_LAYOUT, order: ['files', 'scm', 'graph', 'repos', 'search'] }],
+    ['an order that names a tool twice', { ...DEFAULT_DOCK_LAYOUT, order: ['files', 'files', 'graph', 'repos', 'search', 'ports'] }],
+    ['an order with an unknown tool', { ...DEFAULT_DOCK_LAYOUT, order: ['files', 'scm', 'graph', 'repos', 'search', 'terminal'] }],
+    ['an unknown open tool', { ...DEFAULT_DOCK_LAYOUT, open: 'projects' }],
+    ['a hidden open tool', { ...DEFAULT_DOCK_LAYOUT, hidden: ['files'] }],
+    ['every tool but Ports hidden', { ...DEFAULT_DOCK_LAYOUT, open: 'ports', hidden: ['files', 'scm', 'graph', 'repos', 'search'] }],
+    ['a tool hidden twice', { ...DEFAULT_DOCK_LAYOUT, hidden: ['scm', 'scm'] }],
+    ['a string fold', { ...DEFAULT_DOCK_LAYOUT, folded: 'no' }],
+    ['a split of the open tool', { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'files', size: 100 }] }],
+    ['a tool split twice', { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'scm', size: 100 }, { tool: 'scm', size: 100 }] }],
+    ['a hidden split', { ...DEFAULT_DOCK_LAYOUT, hidden: ['scm'], splits: [{ tool: 'scm', size: 100 }] }],
+    ['a split below a pane\'s minimum', { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'scm', size: 63 }] }],
+    ['a split above a pane\'s maximum', { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'scm', size: 385 }] }],
+    ['a split without a size', { ...DEFAULT_DOCK_LAYOUT, splits: [{ tool: 'scm' }] }],
+    ['a height below a pane\'s minimum', { ...DEFAULT_DOCK_LAYOUT, height: 63 }],
+    ['an infinite height', { ...DEFAULT_DOCK_LAYOUT, height: Number.POSITIVE_INFINITY }],
+    ['splits that are not a list', { ...DEFAULT_DOCK_LAYOUT, splits: {} }],
+    // a structured clone keeps an array's holes
+    ['an order with a hole for a tool', { ...DEFAULT_DOCK_LAYOUT, order: Object.assign(new Array<unknown>(6), ['files', 'scm', 'graph', 'repos', 'search']) }],
+    ['a hole in the hidden tabs', { ...DEFAULT_DOCK_LAYOUT, hidden: new Array<unknown>(1) }],
+    ['a list', []],
+  ];
+
+  it.each(BROKEN_DOCKS)('refuses a shell report whole for %s, and reads such a file\'s dock as the default with a log line', (_name, dock) => {
+    expect(parseDockLayout(dock)).toBeUndefined();
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, dock })).toBeUndefined();
+    const sidebar = { ...DEFAULT_SHELL_LAYOUT, sidebarWidth: 333, dock };
+    expect(parseSidebarLayout(sidebar, log)).toEqual(parseSidebarLayout({ ...sidebar, dock: DEFAULT_DOCK_LAYOUT }));
+    expect(lines).toEqual(['[layout] dropping the malformed tools dock']);
   });
 
-  it('starts the Graph open at 190 px right after Source control, and keeps a missing Graph size at its default', () => {
-    expect(DEFAULT_SHELL_LAYOUT.sectionOrder).toEqual(['projects', 'chats', 'files', 'scm', 'graph', 'repos', 'search']);
-    expect(DEFAULT_SHELL_LAYOUT.sections.graph).toEqual({ collapsed: false, size: 190 });
-    const { graph: _graph, ...sections } = DEFAULT_SHELL_LAYOUT.sections;
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sections })?.sections.graph).toEqual({ collapsed: false, size: 190 });
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sections: { ...sections, graph: { collapsed: true, size: 10 } } })).toBeUndefined();
+  it('refuses a shell report with a hole in any of its lists', () => {
+    // a structured clone keeps an array's holes
+    const holed = (value: string): unknown[] => Object.assign(new Array<unknown>(2), [value]);
+    expect(parseSearchHistory({ query: holed('a'), replace: [], include: [], exclude: [] })).toBeUndefined();
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, graph: { [path.resolve(dir, 'repo')]: holed('refs/heads/main') } })).toBeUndefined();
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, repositories: { p: holed('row') } })).toBeUndefined();
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, chatView: { ...DEFAULT_CHAT_VIEW, folded: { p: holed('group') } } })).toBeUndefined();
+  });
+
+  it('refuses a shell report without a dock or Search states, and logs a file\'s missing field apart from a malformed one', () => {
+    const { dock: _dock, search: _search, ...sidebar } = { ...DEFAULT_SHELL_LAYOUT, sidebarWidth: 333 };
+    expect(parseSidebarLayout(sidebar)).toBeUndefined();
+    expect(parseSidebarLayout(sidebar, log)).toEqual(parseSidebarLayout({ ...sidebar, dock: DEFAULT_DOCK_LAYOUT, search: {} }));
+    expect(lines).toEqual(['[layout] the file has no tools dock; using the default', '[layout] the file has no Search states; using the default']);
   });
 
   it('keeps the Graph\'s ref choice per repository root, bounded, refusing a malformed shell report whole and dropping a malformed file entry alone', async () => {
@@ -231,9 +268,6 @@ describe('shell reports', () => {
     expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, repositories: [] })).toBeUndefined();
     expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, repositories: [] }, log)?.repositories).toEqual({});
     expect(lines).toContain('[layout] dropping the malformed Repositories expanded rows');
-    // a layout written before the section existed opens it collapsed
-    const { repos: _repos, ...older } = DEFAULT_SHELL_LAYOUT.sections;
-    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, sections: older })?.sections.repos).toEqual({ collapsed: true, size: 220 });
   });
 
   it('takes the shell\'s expanded rows only whole within their bounds, and trims a file to the newest projects', () => {
@@ -268,6 +302,61 @@ describe('shell reports', () => {
     expect(Object.keys(layout?.search ?? {})).toEqual(['__proto__']);
   });
 
+  it('keeps the Chats grouping and folded groups across a relaunch and a project move, and Restore default layout resets them', async () => {
+    const chatView: ShellChatView = { grouping: 'date', folded: { p1: ['project', 'abcd1234'], p2: ['pending:c1'] } };
+    expect(parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, chatView })?.chatView).toEqual(chatView);
+    const store = new WindowLayoutStore(dir, log);
+    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, chatView });
+    await store.flush();
+    expect(new WindowLayoutStore(dir, log).sidebar().chatView).toEqual(chatView);
+    store.relocateProject({ key: 'p1', fsPath: path.resolve(dir, 'a') }, { key: 'p3', fsPath: path.resolve(dir, 'b') }, path);
+    expect(store.sidebar().chatView).toEqual({ grouping: 'date', folded: { p3: ['project', 'abcd1234'], p2: ['pending:c1'] } });
+    store.reset();
+    expect(store.sidebar().chatView).toEqual(DEFAULT_CHAT_VIEW);
+    await store.flush();
+    expect(lines).toEqual([]);
+  });
+
+  it('reads a layout written before the Chats grouping with the worktree grouping and nothing folded', () => {
+    const { chatView: _absent, ...older } = DEFAULT_SHELL_LAYOUT;
+    expect(parseSidebarLayout({ ...older, sidebarWidth: 300 }, log)?.chatView).toEqual({ grouping: 'worktree', folded: {} });
+    expect(lines).toEqual([]);
+    // the shell always reports it
+    expect(parseSidebarLayout({ ...older, sidebarWidth: 300 })).toBeUndefined();
+  });
+
+  it('takes the shell\'s folded groups only whole within their bounds, and trims a file to the newest, dropping a malformed entry alone', () => {
+    const projects = (count: number, groups: readonly string[] = ['project']) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}`, groups]));
+    const report = (chatView: unknown) => parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, chatView });
+    expect(report({ grouping: 'worktree', folded: projects(MAX_CHAT_VIEW_PROJECTS) })?.chatView.folded).toEqual(projects(MAX_CHAT_VIEW_PROJECTS));
+    for (const bad of [
+      { grouping: 'tags', folded: {} },
+      { grouping: 'worktree', folded: [] },
+      { grouping: 'worktree' },
+      { grouping: 'worktree', folded: { p1: 'project' } },
+      { grouping: 'worktree', folded: { p1: [1] } },
+      { grouping: 'worktree', folded: { p1: [''] } },
+      { grouping: 'worktree', folded: { p1: ['a', 'a'] } },
+      { grouping: 'worktree', folded: { p1: [] } },
+      { grouping: 'worktree', folded: { p1: ['x'.repeat(MAX_ID_LENGTH + 1)] } },
+      { grouping: 'worktree', folded: projects(MAX_CHAT_VIEW_PROJECTS + 1) },
+      { grouping: 'worktree', folded: { p1: Array.from({ length: MAX_FOLDED_GROUPS + 1 }, (_, index) => `w${index}`) } },
+    ]) expect(report(bad), JSON.stringify(bad).slice(0, 80)).toBeUndefined();
+    const file = (chatView: unknown) => parseSidebarLayout({ ...DEFAULT_SHELL_LAYOUT, chatView }, log)?.chatView;
+    expect(Object.keys(file({ grouping: 'date', folded: projects(MAX_CHAT_VIEW_PROJECTS + 1) })?.folded ?? {})).toEqual(Object.keys(projects(MAX_CHAT_VIEW_PROJECTS + 1)).slice(1));
+    expect(file({ grouping: 'date', folded: { p1: ['a', 'a', ''], p2: 'x', p3: ['b'] } })).toEqual({ grouping: 'date', folded: { p1: ['a'], p3: ['b'] } });
+    expect(file({ grouping: 'tags', folded: {} })).toEqual(DEFAULT_CHAT_VIEW);
+    // a corrupt file's malformed projects are counted in one line
+    expect(file({ grouping: 'date', folded: Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`p${index}`, index])) })).toEqual({ grouping: 'date', folded: {} });
+    expect(lines).toEqual([
+      '[layout] dropping folded chat groups past the layout\'s bounds',
+      '[layout] dropping projects\' malformed folded chat groups: 1',
+      '[layout] dropping folded chat groups past the layout\'s bounds',
+      '[layout] dropping the malformed Chats list grouping',
+      '[layout] dropping projects\' malformed folded chat groups: 50',
+    ]);
+  });
+
   it('reads the grid\'s sash sizes alone from a report and rejects one out of range', () => {
     expect(parseGridSizes({ ...DEFAULT_GRID_LAYOUT, sideWidth: 640, bottomHeight: 300 })).toEqual({ sideWidth: 640, bottomHeight: 300 });
     expect(parseGridSizes({ sideWidth: -1, bottomHeight: 300 })).toBeUndefined();
@@ -299,18 +388,19 @@ describe('grid layout', () => {
     expect(parseGridLayout(raw)).toBeUndefined();
   });
 
-  it('reads a version 1 file with the Files section and the grid at their defaults', () => {
+  it('reads a version 1 file with the Files section and the grid at their defaults, its tools as version 2 started them', () => {
     const v1Sidebar = { sidebarVisible: false, sidebarWidth: 300, sections: { projects: { collapsed: true, size: 120 }, chats: { collapsed: false } } };
     writeFile({ version: 1, sidebar: v1Sidebar });
+    const { sections: _sections, ...kept } = v1Sidebar;
     expect(new WindowLayoutStore(dir, log).sidebar()).toEqual({
-      ...v1Sidebar,
-      sections: { ...v1Sidebar.sections, files: DEFAULT_SHELL_LAYOUT.sections.files, search: DEFAULT_SHELL_LAYOUT.sections.search, repos: DEFAULT_SHELL_LAYOUT.sections.repos, scm: DEFAULT_SHELL_LAYOUT.sections.scm, graph: DEFAULT_SHELL_LAYOUT.sections.graph },
-      sectionOrder: DEFAULT_SHELL_LAYOUT.sectionOrder,
+      ...kept,
+      dock: V2_DOCK,
       grid: DEFAULT_GRID_LAYOUT,
       search: {},
       scm: DEFAULT_SHELL_LAYOUT.scm,
       repositories: {},
       graph: {},
+      chatView: DEFAULT_CHAT_VIEW,
     });
     expect(lines).toEqual([]);
   });
@@ -376,11 +466,11 @@ describe('Search view state', () => {
 
   it('restores each project\'s query, toggles, replace row and globs after a relaunch', async () => {
     const store = new WindowLayoutStore(dir, log);
-    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, search: { collapsed: false, size: 300 } }, search: { p1: VIEW, p2: { ...VIEW, pattern: 'other' } } });
+    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, dock: { ...DEFAULT_DOCK_LAYOUT, open: 'search' }, search: { p1: VIEW, p2: { ...VIEW, pattern: 'other' } } });
     await store.flush();
     const sidebar = new WindowLayoutStore(dir, log).sidebar();
     expect(sidebar.search).toEqual({ p1: VIEW, p2: { ...VIEW, pattern: 'other' } });
-    expect(sidebar.sections.search).toEqual({ collapsed: false, size: 300 });
+    expect(sidebar.dock.open).toBe('search');
     expect(lines).toEqual([]);
   });
 
@@ -416,13 +506,6 @@ describe('Search view state', () => {
     expect(new WindowLayoutStore(dir, log).sidebar().search['p1']?.history).toEqual(empty);
   });
 
-  it('reads a layout written before Search with the section collapsed and no saved queries', () => {
-    const { search: _search, ...older } = DEFAULT_SHELL_LAYOUT;
-    const { search: _section, ...sections } = older.sections;
-    expect(parseShellLayout({ ...older, sections })).toEqual(DEFAULT_SHELL_LAYOUT);
-    expect(DEFAULT_SHELL_LAYOUT.sections.search.collapsed).toBe(true);
-  });
-
   it('drops a malformed or oversized project entry and keeps the rest', () => {
     const parsed = parseShellLayout({
       ...DEFAULT_SHELL_LAYOUT,
@@ -430,7 +513,6 @@ describe('Search view state', () => {
     });
     expect(parsed?.search).toEqual({ good: VIEW });
     expect(parseShellLayout({ ...DEFAULT_SHELL_LAYOUT, search: [] })).toBeUndefined();
-    expect(parseShellLayout({ ...DEFAULT_SHELL_LAYOUT, sections: { ...DEFAULT_SHELL_LAYOUT.sections, search: { collapsed: 'no', size: 100 } } })).toBeUndefined();
   });
 
   it('keeps the saved queries through Restore default layout and drops them when layouts are not restored', async () => {
@@ -559,6 +641,113 @@ describe('saved editors', () => {
     await store.flush();
     expect(new WindowLayoutStore(dir, log).editor()).toEqual(editor);
   });
+
+  it('round-trips the tab arrangement', async () => {
+    const store = new WindowLayoutStore(dir, log);
+    const editor = {
+      tabs: [{ kind: 'code' as const, file: { projectKey: 'p', relativePath: 'a.ts' } }],
+      active: 0,
+      recent: [],
+      order: ['artifact:chat-1:chat-1.page', 'file:abc', 'terminal:term-1'],
+    };
+    store.setEditor(editor);
+    await store.flush();
+    expect(new WindowLayoutStore(dir, log).editor()).toEqual(editor);
+  });
+
+  it('reads the arrangement within its bounds: a malformed or repeated key is dropped, keys past the cap unread, and a list that is no list logged and ignored', () => {
+    const tab = { kind: 'code', file: { projectKey: 'p', relativePath: 'a.ts' } };
+    const read = (order: unknown): PersistedEditor => parsePersistedEditor({ tabs: [tab], active: 0, recent: [], order }, log);
+    expect(read(['b', '', 7, 'x'.repeat(MAX_TAB_ORDER_KEY_LENGTH + 1), 'a', 'b', null, 'x'.repeat(MAX_TAB_ORDER_KEY_LENGTH)]).order).toEqual(['b', 'a', 'x'.repeat(MAX_TAB_ORDER_KEY_LENGTH)]);
+    expect(lines).toEqual(['[layout] dropping malformed editor tab order keys: 5']);
+    lines = [];
+    const many = Array.from({ length: MAX_TAB_ORDER_KEYS + 5 }, (_, index) => `k${index}`);
+    expect(read(many).order).toEqual(many.slice(0, MAX_TAB_ORDER_KEYS));
+    expect(lines).toEqual(['[layout] dropping editor tab order keys past the layout\'s bounds: 5']);
+    for (const order of ['k', 3, { 0: 'k' }, null]) {
+      lines = [];
+      expect(read(order), JSON.stringify(order)).toEqual({ tabs: [tab], active: 0, recent: [] });
+      expect(lines).toEqual(['[layout] dropping a malformed editor tab order']);
+    }
+    lines = [];
+    expect(read(undefined)).not.toHaveProperty('order');
+    expect(read([])).not.toHaveProperty('order');
+    expect(lines).toEqual([]);
+  });
+
+  describe('a tab its owner reopens', () => {
+    const HASH = 'a'.repeat(40);
+    const SHA256 = 'b'.repeat(64);
+    const repo = { projectKey: 'p', root: '' };
+    const valid: OwnedTab[] = [
+      { kind: 'diff', repo, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } },
+      { kind: 'diff', repo: { projectKey: 'p', root: '../parent' }, diff: { op: 'commits', left: { commit: HASH, path: 'old.ts' }, right: { commit: SHA256, path: 'new.ts' } } },
+      { kind: 'diff', repo: { projectKey: 'p', root: 'nested/lib' }, diff: { op: 'workspace', path: 'a.ts' } },
+      { kind: 'changes', repo, changes: { op: 'group', group: 'untracked' } },
+      { kind: 'changes', repo, changes: { op: 'commit', commit: HASH } },
+      { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH, label: 'main' }, right: { hash: SHA256, label: 'origin/main' } } },
+      { kind: 'changes', repo, changes: { op: 'stash', hash: HASH } },
+      { kind: 'timeline', repo, repoPath: 'src/a.ts' },
+      { kind: 'merge', repo, repoPath: 'src/a.ts' },
+      { kind: 'jobLog', repo, host: 'gitlab.example.com:8443', jobId: 9203 },
+      { kind: 'review', chat: 'panel-1', scope: 'turn' },
+    ];
+
+    it('reads each kind rebuilt field by field, so nothing but its identities is kept', () => {
+      for (const tab of valid) expect(parsePersistedTab(tab), JSON.stringify(tab)).toEqual(tab);
+      expect(parsePersistedTab({ ...valid[0], content: 'the diff text', diff: { op: 'change', path: 'src/a.ts', group: 'workingTree', text: 'x' } })).toEqual(valid[0]);
+      expect(parsePersistedTab({ ...valid[9], token: 'glpat-secret', text: 'the log' })).toEqual(valid[9]);
+    });
+
+    it('drops a malformed one, logged, and keeps the rest', () => {
+      const malformed: unknown[] = [
+        { ...valid[0], backupId: BACKUP },
+        { ...valid[0], repo: { projectKey: 'p', root: '/srv/abs' } },
+        { ...valid[0], repo: { projectKey: 'p', root: 'C:/abs' } },
+        { ...valid[0], repo: { projectKey: 'p', root: 'a//b' } },
+        { ...valid[0], repo: { projectKey: 'p', root: './a' } },
+        { ...valid[0], repo: { projectKey: 'p', root: 'a\0b' } },
+        { ...valid[0], repo: { projectKey: 'p', root: 'x'.repeat(5000) } },
+        { ...valid[0], repo: { projectKey: '', root: '' } },
+        { ...valid[0], repo: { projectKey: 'k'.repeat(MAX_ID_LENGTH + 1), root: '' } },
+        { ...valid[0], repo: undefined },
+        { kind: 'diff', repo, diff: { op: 'change', path: '../a.ts', group: 'workingTree' } },
+        { kind: 'diff', repo, diff: { op: 'change', path: 'a.ts', group: 'stashes' } },
+        { kind: 'diff', repo, diff: { op: 'patch', path: 'a.ts' } },
+        { kind: 'diff', repo, diff: { op: 'commits', left: { commit: 'HEAD', path: 'a.ts' }, right: { commit: HASH, path: 'a.ts' } } },
+        { kind: 'diff', repo, diff: { op: 'commits', left: { commit: HASH, path: 'a.ts' } } },
+        { kind: 'changes', repo, changes: { op: 'commit', commit: HASH.toUpperCase() } },
+        { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH, label: '' }, right: { hash: HASH, label: 'main' } } },
+        { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH, label: 'a\nb' }, right: { hash: HASH, label: 'main' } } },
+        { kind: 'changes', repo, changes: { op: 'refs', left: { hash: HASH, label: 'l'.repeat(256) }, right: { hash: HASH, label: 'main' } } },
+        { kind: 'changes', repo, changes: { op: 'stash', hash: 7 } },
+        { kind: 'timeline', repo, repoPath: '' },
+        { kind: 'merge', repo, repoPath: 'a\\b.ts' },
+        { kind: 'jobLog', repo, host: 'gitlab.com', jobId: 0 },
+        { kind: 'jobLog', repo, host: 'gitlab.com', jobId: 1.5 },
+        { kind: 'jobLog', repo, host: '', jobId: 1 },
+        { kind: 'jobLog', repo, host: 'git lab', jobId: 1 },
+        { kind: 'jobLog', repo, host: 'h'.repeat(1025), jobId: 1 },
+        { kind: 'review', chat: 'ssh+box|panel-1', scope: 'chat' },
+        { kind: 'review', chat: 'panel-1', scope: 'all' },
+        { kind: 'review', scope: 'chat' },
+      ];
+      for (const tab of malformed) expect(parsePersistedTab(tab), JSON.stringify(tab)).toBeUndefined();
+      const editor = parsePersistedEditor({ tabs: [valid[7], ...malformed.slice(0, 2), valid[10]], active: 3, recent: [] }, log);
+      expect(editor).toEqual({ tabs: [valid[7], valid[10]], active: 1, recent: [] });
+      expect(lines).toEqual(['[layout] dropping a malformed editor tab', '[layout] dropping a malformed editor tab']);
+    });
+
+    it('round-trips through the file beside the tabs a file written before it holds', async () => {
+      const store = new WindowLayoutStore(dir, log);
+      const tabs: PersistedTab[] = [{ kind: 'code', file: { projectKey: 'p', relativePath: 'a.ts' } }, ...valid];
+      const editor = { tabs, active: 3, recent: [], order: tabs.map(savedTabKey).reverse() };
+      store.setEditor(editor);
+      await store.flush();
+      expect(new WindowLayoutStore(dir, log).editor()).toEqual(editor);
+      expect(lines).toEqual([]);
+    });
+  });
 });
 
 // The older form: a flat terminal list cut into groups by pane counts.
@@ -647,7 +836,7 @@ describe('saved terminals written in the older form', () => {
   });
 
   it('migrates a file\'s older section on read and writes the current form on the next change', async () => {
-    writeFile({ version: 2, sidebar: DEFAULT_SHELL_LAYOUT, terminals: { terminals: [savedTerminal('pwsh'), savedTerminal('cmd')], active: 1, listWidthRem: 14, groups: [{ panes: 2, activePane: 1, sizes: [0.5, 0.5] }] } });
+    writeFile({ version: 2, sidebar: V2_SIDEBAR, terminals: { terminals: [savedTerminal('pwsh'), savedTerminal('cmd')], active: 1, listWidthRem: 14, groups: [{ panes: 2, activePane: 1, sizes: [0.5, 0.5] }] } });
     const store = new WindowLayoutStore(dir, log);
     const migrated = layoutOf([{ panes: [local('pwsh'), local('cmd')], activePane: 1, sizes: [0.5, 0.5] }], 0, 14);
     expect(store.terminals()).toEqual(migrated);
@@ -678,6 +867,21 @@ describe('saved terminals', () => {
     const parsed = parsePersistedTerminals({ ...layoutOf([alone(remote('term-1'))], 0), editor: [remote('term-2'), local('cmd')], future: true }, log);
     expect(parsed).toEqual(layoutOf([alone(remote('term-1'))], 0, 12, [remote('term-2'), local('cmd')]));
     expect(parsePersistedTerminals({ version: 2, listWidthRem: 12, groups: [alone(remote('term-1'))], active: 0 }, log).editor).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it('reads a local editor terminal\'s tab key, and drops a malformed or repeated one with a log line, keeping the terminal', () => {
+    const key = '0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a';
+    const parsed = parsePersistedTerminals({ ...layoutOf([], null), editor: [{ ...local('a'), key }, { ...local('b'), key: 'not-a-uuid' }, { ...local('c'), key }] }, log);
+    expect(parsed.editor).toEqual([{ ...local('a'), key }, local('b'), local('c')]);
+    expect(lines).toEqual(['[layout] dropping the malformed tab key of a terminal', '[layout] dropping the malformed tab key of a terminal']);
+  });
+
+  it('reads a tab key only for an editor terminal, never for a panel group\'s', () => {
+    const key = '0b5f8f9e-2a6c-4c1e-9a43-5d2f0e7c1b2a';
+    const parsed = parsePersistedTerminals({ ...layoutOf([alone({ ...local('a'), key })], 0), editor: [{ ...local('b'), key }] }, log);
+    expect(parsed.groups[0]!.panes).toEqual([local('a')]);
+    expect(parsed.editor).toEqual([{ ...local('b'), key }]);
     expect(lines).toEqual([]);
   });
 
@@ -785,7 +989,7 @@ describe('saved terminals', () => {
   });
 
   it('reads a layout written before terminals with none, and drops them when layouts are not restored', async () => {
-    writeFile({ version: 2, sidebar: DEFAULT_SHELL_LAYOUT });
+    writeFile({ version: 2, sidebar: V2_SIDEBAR });
     const store = new WindowLayoutStore(dir, log);
     expect(store.terminals()).toEqual(DEFAULT_PERSISTED_TERMINALS);
     store.setTerminals(layoutOf([alone(local('cmd'))], 0, 10));
@@ -797,20 +1001,124 @@ describe('saved terminals', () => {
   });
 });
 
+// The sidebar as a build before the tools dock reads window-layout.json (its parseWindowLayout and parseSidebarLayout): only
+// versions 1 and 2, and the stacked sections, of which Projects, Files and Chats are required; fields it does not know are
+// ignored. Strict here: a malformed field it would fall back from fails.
+function olderBuildSidebar(text: string): { readonly sections: Record<string, unknown>; readonly sectionOrder: readonly string[] } | undefined {
+  const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const inRange = (value: unknown, min: number, max: number): boolean => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+  const section = (raw: unknown): boolean => isRecord(raw) && typeof raw['collapsed'] === 'boolean' && inRange(raw['size'], MIN_SECTION_SIZE, MAX_SHELL_COORDINATE);
+  const file: unknown = JSON.parse(text);
+  if (!isRecord(file) || file['version'] !== 2 || !isRecord(file['sidebar'])) return undefined;
+  const sidebar = file['sidebar'];
+  const sections = sidebar['sections'];
+  if (typeof sidebar['sidebarVisible'] !== 'boolean' || !inRange(sidebar['sidebarWidth'], MIN_SIDEBAR_WIDTH, MAX_SHELL_COORDINATE) || !parseGridLayout(sidebar['grid']) || !isRecord(sections)) return undefined;
+  if (!section(sections['projects']) || !section(sections['files']) || !isRecord(sections['chats']) || typeof sections['chats']['collapsed'] !== 'boolean') return undefined;
+  if (!['search', 'scm', 'repos', 'graph'].every((id) => sections[id] === undefined || section(sections[id]))) return undefined;
+  const sectionOrder = sidebar['sectionOrder'] === undefined ? SIDEBAR_SECTIONS : parseSectionOrder(sidebar['sectionOrder']);
+  return sectionOrder ? { sections, sectionOrder } : undefined;
+}
+
+describe('a version 2 file', () => {
+  it('becomes the dock: Files open with Source control and the Graph split below it, written back as version 2 with the same sections', async () => {
+    writeFile({ version: 2, sidebar: V2_SIDEBAR });
+    const store = new WindowLayoutStore(dir, log);
+    const { sectionOrder: _order, sections: _sections, ...rest } = V2_SIDEBAR;
+    const migrated = { ...rest, dock: V2_DOCK, chatView: DEFAULT_CHAT_VIEW };
+    expect(store.sidebar()).toEqual(migrated);
+    expect(lines).toEqual([]);
+    store.setWindow({ bounds: { x: 10, y: 20, width: 1300, height: 900 }, maximized: false, fullScreen: false });
+    await store.flush();
+    const written = JSON.parse(fs.readFileSync(path.join(dir, WINDOW_LAYOUT_FILE), 'utf8')) as { version: number; sidebar: unknown };
+    expect(written.version).toBe(2);
+    expect(written.sidebar).toEqual({ ...migrated, sections: V2_SIDEBAR.sections, sectionOrder: V2_SIDEBAR.sectionOrder });
+  });
+
+  const DOCKS: Array<[string, ShellDockLayout, Record<string, unknown>]> = [
+    ['an open tool after its split', { ...DEFAULT_DOCK_LAYOUT, order: ['scm', 'files', 'graph', 'ports', 'repos', 'search'], open: 'files', splits: [{ tool: 'scm', size: 150 }], hidden: ['graph'], height: 500 },
+      { scm: { collapsed: false, size: 150 }, files: { collapsed: false, size: 350 }, graph: { collapsed: true, size: 190 }, repos: { collapsed: true, size: 220 }, search: { collapsed: true, size: 260 } }],
+    ['a folded dock with a split', { ...DEFAULT_DOCK_LAYOUT, open: 'search', folded: true, splits: [{ tool: 'scm', size: 150 }], height: 400 },
+      { files: { collapsed: true, size: 230 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 }, repos: { collapsed: true, size: 220 }, search: { collapsed: true, size: 250 } }],
+    ['Ports open', { ...DEFAULT_DOCK_LAYOUT, open: 'ports', splits: [{ tool: 'graph', size: 100 }], height: 300 },
+      { files: { collapsed: true, size: 230 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: false, size: 100 }, repos: { collapsed: true, size: 220 }, search: { collapsed: true, size: 260 } }],
+  ];
+
+  it.each(DOCKS)('is what a build before the dock reads whole, with %s as its stacked sections', async (_name, dock, tools) => {
+    const store = new WindowLayoutStore(dir, log);
+    store.setWindow({ bounds: { x: 10, y: 20, width: 1300, height: 900 }, maximized: false, fullScreen: false });
+    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, dock });
+    store.setTerminals({ ...DEFAULT_PERSISTED_TERMINALS, listWidthRem: 14 });
+    await store.flush();
+    const text = fs.readFileSync(path.join(dir, WINDOW_LAYOUT_FILE), 'utf8');
+    const older = olderBuildSidebar(text);
+    expect(older?.sections).toEqual({ projects: { collapsed: false, size: 180 }, chats: { collapsed: false }, ...tools });
+    expect(older?.sectionOrder).toEqual(['projects', 'chats', ...dock.order.filter((tool) => tool !== 'ports')]);
+    expect(JSON.parse(text)).toMatchObject({ window: { x: 10 }, terminals: { version: 2, listWidthRem: 14 } });
+    // this build prefers the dock beside them
+    expect(new WindowLayoutStore(dir, log).sidebar().dock).toEqual(dock);
+  });
+
+  it('reads the sections again once a build before the dock rewrote the file without it', async () => {
+    const dock: ShellDockLayout = { ...DEFAULT_DOCK_LAYOUT, order: ['search', 'files', 'scm', 'graph', 'repos', 'ports'], open: 'search', splits: [{ tool: 'graph', size: 120 }], height: 420 };
+    const store = new WindowLayoutStore(dir, log);
+    store.setSidebar({ ...DEFAULT_SHELL_LAYOUT, dock });
+    await store.flush();
+    const { sidebar: { dock: _dock, chatView: _chatView, ...older }, ...file } = JSON.parse(fs.readFileSync(path.join(dir, WINDOW_LAYOUT_FILE), 'utf8')) as { sidebar: Record<string, unknown> };
+    writeFile({ ...file, sidebar: older });
+    expect(new WindowLayoutStore(dir, log).sidebar().dock).toEqual(dock);
+    expect(lines).toEqual([]);
+  });
+
+  const collapsedTools = { files: { collapsed: true, size: 230 }, search: { collapsed: true, size: 260 }, repos: { collapsed: true, size: 220 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } };
+  it.each<[string, Record<string, unknown>, unknown, Partial<ShellDockLayout>]>([
+    ['the user\'s order, Projects and Chats anywhere, one tool expanded', { ...collapsedTools, search: { collapsed: false, size: 250 } }, ['search', 'chats', 'repos', 'projects', 'scm', 'graph', 'files'], { order: ['search', 'repos', 'scm', 'graph', 'files', 'ports'], open: 'search', splits: [], height: 250 }],
+    ['no tool expanded', collapsedTools, V2_SIDEBAR.sectionOrder, { open: 'files', folded: true, splits: [], height: 230 }],
+    ['sizes past a pane\'s bounds', { ...collapsedTools, files: { collapsed: false, size: 230 }, scm: { collapsed: false, size: 50_000 }, repos: { collapsed: false, size: 61 } }, V2_SIDEBAR.sectionOrder, { splits: [{ tool: 'scm', size: 384 }, { tool: 'repos', size: 64 }], height: 230 + 384 + 64 }],
+    ['an order 3.9.0 saved without the Graph, and no Graph section', { files: V2_SIDEBAR.sections.files, search: V2_SIDEBAR.sections.search, repos: V2_SIDEBAR.sections.repos, scm: V2_SIDEBAR.sections.scm }, ['search', 'scm', 'chats', 'projects', 'repos', 'files'], { order: ['search', 'scm', 'graph', 'repos', 'files', 'ports'], open: 'scm', splits: [{ tool: 'graph', size: 190 }, { tool: 'files', size: 230 }], height: 720 }],
+    ['a file written before the Search and Repositories sections', { files: V2_SIDEBAR.sections.files, scm: V2_SIDEBAR.sections.scm, graph: V2_SIDEBAR.sections.graph }, undefined, {}],
+  ])('migrates %s', (_name, tools, sectionOrder, expected) => {
+    const sections = { projects: V2_SIDEBAR.sections.projects, chats: V2_SIDEBAR.sections.chats, ...tools };
+    writeFile({ version: 2, sidebar: { ...V2_SIDEBAR, sections, sectionOrder } });
+    const read = new WindowLayoutStore(dir, log).sidebar();
+    expect(read.dock).toEqual({ ...V2_DOCK, ...expected });
+    expect(read).not.toHaveProperty('sections');
+    expect(lines).toEqual([]);
+  });
+
+  it('falls back to the default order for a malformed one, and to version 2\'s Files section for a missing or malformed one, alone', () => {
+    const sidebar = { ...V2_SIDEBAR, sidebarWidth: 333 };
+    writeFile({ version: 2, sidebar: { ...sidebar, sectionOrder: ['files', 'files'] } });
+    expect(new WindowLayoutStore(dir, log).sidebar().dock).toEqual(V2_DOCK);
+    expect(lines).toEqual(['[layout] dropping the malformed section order']);
+    lines = [];
+    const { files: _files, ...sections } = V2_SIDEBAR.sections;
+    writeFile({ version: 2, sidebar: { ...sidebar, sections } });
+    expect(new WindowLayoutStore(dir, log).sidebar()).toMatchObject({ sidebarWidth: 333, dock: V2_DOCK });
+    expect(lines).toEqual([]);
+    writeFile({ version: 2, sidebar: { ...sidebar, sections: { ...sections, files: { collapsed: 'no', size: 230 } } } });
+    expect(new WindowLayoutStore(dir, log).sidebar()).toMatchObject({ sidebarWidth: 333, dock: V2_DOCK });
+    expect(lines).toEqual(['[layout] dropping the malformed Files section size']);
+  });
+});
+
 describe('WindowLayoutStore', () => {
   it('round-trips the window placement and the sidebar layout', async () => {
     const store = new WindowLayoutStore(dir, log);
     expect(store.window()).toBeUndefined();
     expect(store.sidebar()).toEqual(DEFAULT_SHELL_LAYOUT);
     store.setWindow({ bounds: { x: 10, y: 20, width: 1300, height: 900 }, maximized: true, fullScreen: false });
-    const sidebar = { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false, sidebarWidth: 300, sections: { ...DEFAULT_SHELL_LAYOUT.sections, projects: { collapsed: true, size: 120 } } };
+    const sidebar = { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false, sidebarWidth: 300 };
     store.setSidebar(sidebar);
     await store.flush();
 
     expect(JSON.parse(fs.readFileSync(path.join(dir, WINDOW_LAYOUT_FILE), 'utf8'))).toEqual({
       version: 2,
       window: { x: 10, y: 20, width: 1300, height: 900, maximized: true, fullScreen: false },
-      sidebar,
+      sidebar: {
+        ...sidebar,
+        sections: { ...V2_SIDEBAR.sections, files: { collapsed: false, size: 320 }, scm: { collapsed: true, size: 300 }, graph: { collapsed: true, size: 190 } },
+        sectionOrder: V2_SIDEBAR.sectionOrder,
+      },
       editor: EMPTY_EDITOR,
       terminals: DEFAULT_PERSISTED_TERMINALS,
       scmSelected: {},
@@ -869,13 +1177,13 @@ describe('WindowLayoutStore', () => {
 
   it('falls back field by field for a malformed Source Control or Search part of the file, keeping the rest of the sidebar', () => {
     const search = { pattern: 'needle', isRegex: false, matchCase: false, wholeWord: false, useExcludeSettingsAndIgnoreFiles: true, replaceOpen: false, include: '', exclude: '' };
-    const sidebar = { ...DEFAULT_SHELL_LAYOUT, sidebarWidth: 333, search: { p: search }, scm: { viewMode: 'grid', sortKey: 'path' } };
+    const sidebar = { ...V2_SIDEBAR, sidebarWidth: 333, search: { p: search }, scm: { viewMode: 'grid', sortKey: 'path' } };
     writeFile({ version: 2, sidebar: { ...sidebar, sections: { ...sidebar.sections, scm: { collapsed: 'no', size: 1 } } } });
     const read = new WindowLayoutStore(dir, log).sidebar();
     expect(read.sidebarWidth).toBe(333);
     expect(read.search['p']?.pattern).toBe('needle');
     expect(read.scm).toEqual(DEFAULT_SHELL_LAYOUT.scm);
-    expect(read.sections.scm).toEqual(DEFAULT_SHELL_LAYOUT.sections.scm);
+    expect(read.dock).toEqual(V2_DOCK);
     expect(lines).toEqual(['[layout] dropping the malformed Source Control section size', '[layout] dropping the malformed Source Control view options']);
     expect(parseSidebarLayout(sidebar)).toBeUndefined();
   });
@@ -901,7 +1209,7 @@ describe('WindowLayoutStore', () => {
   });
 
   it('ignores an unknown schema and unreadable JSON', () => {
-    writeFile({ version: 3, window: {} });
+    writeFile({ version: 4, window: {} });
     expect(new WindowLayoutStore(dir, log).window()).toBeUndefined();
     fs.writeFileSync(path.join(dir, WINDOW_LAYOUT_FILE), '{not json');
     expect(new WindowLayoutStore(dir, log).sidebar()).toEqual(DEFAULT_SHELL_LAYOUT);
@@ -928,6 +1236,40 @@ describe('WindowLayoutStore.relocateProject', () => {
     expect(reread.editor().recent).toEqual([{ projectKey: to.key, relativePath: 'src/a.ts' }]);
     expect(reread.terminals().groups[0]!.panes).toEqual([{ ...pane, projectKey: to.key }]);
     expect([reread.scmSelected(from.key), reread.scmSelected(to.key)]).toEqual([undefined, 'D:\\acme']);
+  });
+
+  it('re-keys the saved arrangement with the tabs it names, so a relocation while no editor runs keeps every place', async () => {
+    const from = { key: 'c:\\work\\acme', fsPath: 'C:\\work\\acme' };
+    const to = { key: 'd:\\acme', fsPath: 'D:\\acme' };
+    const file: PersistedTab = { kind: 'code', file: { projectKey: from.key, relativePath: 'src/a.ts' } };
+    const diff: PersistedTab = { kind: 'diff', repo: { projectKey: from.key, root: 'lib' }, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } };
+    const gallery: PersistedTab = { kind: 'artifactGallery', projectKey: from.key };
+    const other: PersistedTab = { kind: 'code', file: { projectKey: 'c:\\other', relativePath: 'b.ts' } };
+    const store = new WindowLayoutStore(dir, log);
+    store.setEditor({ tabs: [file, diff, gallery, other], active: 0, recent: [], order: ['terminal:t1', savedTabKey(diff), savedTabKey(other), savedTabKey(gallery), 'page:chat-1:p1', savedTabKey(file)] });
+    store.relocateProject(from, to, path.win32);
+    store.relocateProject(from, to, path.win32);
+    await store.flush();
+    const moved: PersistedTab[] = [
+      { kind: 'code', file: { projectKey: to.key, relativePath: 'src/a.ts' } },
+      { kind: 'diff', repo: { projectKey: to.key, root: 'lib' }, diff: { op: 'change', path: 'src/a.ts', group: 'workingTree' } },
+      { kind: 'artifactGallery', projectKey: to.key },
+      other,
+    ];
+    const reread = new WindowLayoutStore(dir, log).editor();
+    expect(reread.tabs).toEqual(moved);
+    expect(reread.order).toEqual(['terminal:t1', savedTabKey(moved[1]!), savedTabKey(other), savedTabKey(moved[2]!), 'page:chat-1:p1', savedTabKey(moved[0]!)]);
+  });
+
+  it('keeps the merge target\'s place for a tab it already holds', () => {
+    const from = { key: 'c:\\work\\acme', fsPath: 'C:\\work\\acme' };
+    const to = { key: 'd:\\acme', fsPath: 'D:\\acme' };
+    const before: PersistedTab = { kind: 'code', file: { projectKey: from.key, relativePath: 'a.ts' } };
+    const after: PersistedTab = { kind: 'code', file: { projectKey: to.key, relativePath: 'a.ts' } };
+    const store = new WindowLayoutStore(dir, log);
+    store.setEditor({ tabs: [after, before], active: 0, recent: [], order: [savedTabKey(before), 'terminal:t1', savedTabKey(after)] });
+    store.relocateProject(from, to, path.win32);
+    expect(store.editor().order).toEqual(['terminal:t1', savedTabKey(after)]);
   });
 
   it("keeps a gallery tab by its project, re-keys it with the project, and drops a malformed one", async () => {

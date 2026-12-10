@@ -19,6 +19,7 @@ import { startOpenAIStub } from '../desktop/support/openai-stub';
 import { openTerminal, runInTerminal, terminalText, waitForOutputLine } from '../desktop/support/terminal';
 import { browseTo, connectDialog, connectDialogClosed, openConnect, stepRow, trustQuestion } from './support/connect-ui';
 import { portMapping, portRow } from './support/ports-ui';
+import { reachTool } from '../desktop/support/journeys';
 import { exited, requestQuit, closeRemoteDialog } from './support/remote-runs';
 import { expect, hostLogs, lastConnectStep, openRemoteFolder, remoteHosts, remoteProjectKey, setInstallFolder, test } from './support/remote';
 import { newRemoteChat } from './support/target-agent';
@@ -320,6 +321,7 @@ test.describe('WSL', () => {
       hostId = await addDistro(app, ALPINE);
       const key = await openRemoteFolder(app, hostId, folder);
       const shell = await shellPage(app);
+      await reachTool(app, shell, 'ports');
       // Open in pane shows the page in a chat of the distro
       await newRemoteChat(app, key);
       const terminal = await openTerminal(app);
@@ -387,7 +389,7 @@ test.describe('WSL', () => {
       await expect(tab.getByText('Local answer.', { exact: false })).toBeVisible({ timeout: 60_000 });
       let localChats: string[] = [];
       await expect.poll(async () => (localChats = (await listChats(app, local.key)).chats.filter((chat) => !chat.id.startsWith('new:')).map((chat) => chat.id)).length, { timeout: 30_000 }).toBeGreaterThan(0);
-      const notice = shell.locator(`[data-testid="wsl-notice"][data-place="row"]`);
+      const notice = shell.getByTestId('sidebar-notices').getByTestId('wsl-notice');
       await expect(notice).toBeVisible();
       await notice.getByTestId('wsl-notice-reopen').click();
       const reopened = `wsl+${ALPINE}|${folder}`;

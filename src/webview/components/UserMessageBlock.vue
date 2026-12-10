@@ -7,6 +7,7 @@ import { isImageBlock, type ImageBlock } from "@shared/types/content";
 import MarkdownRenderer from "./MarkdownRenderer.vue";
 import UserMessageImageChip from "./UserMessageImageChip.vue";
 import TerminalAttachmentChip from "./TerminalAttachmentChip.vue";
+import CiAttachmentChip from "./CiAttachmentChip.vue";
 import CommitAttachmentChip from "./CommitAttachmentChip.vue";
 import McpResourceAttachmentChip from "./McpResourceAttachmentChip.vue";
 import ArtifactAttachmentChip from "./artifacts/ArtifactAttachmentChip.vue";
@@ -332,6 +333,10 @@ onUnmounted(() => {
               />
               <ArtifactAttachmentChip
                 v-else-if="attachment.kind === 'artifact'"
+                :attachment="attachment"
+              />
+              <CiAttachmentChip
+                v-else-if="attachment.kind === 'ci'"
                 :attachment="attachment"
               />
               <TerminalAttachmentChip

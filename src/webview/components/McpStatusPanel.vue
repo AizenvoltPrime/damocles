@@ -768,7 +768,7 @@ const collisionServers = computed<McpCollisionServer[]>(() =>
           :ref="(el) => setRowElement(server.name, el)"
           :key="server.name"
           tabindex="-1"
-          class="overflow-hidden rounded-xl border bg-(--d-card) transition-colors duration-200 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
+          class="overflow-hidden rounded-xl border bg-(--d-card) transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--d-accent-fill)"
           :class="pendingDeleteName === server.name ? 'border-[color-mix(in_srgb,var(--d-danger-fill)_45%,transparent)]' : 'border-(--d-border)'"
           data-testid="mcp-server-row"
         >

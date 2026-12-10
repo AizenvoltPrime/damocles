@@ -4,13 +4,14 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './support/fixtures';
 import { git, initRepo, type GitHome } from './support/git';
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
-import { gitLog, pickItem, scmSection, setSection } from './support/scm';
+import { gitLog, pickItem, scmSection } from './support/scm';
+import { growDock, openTool, splitTool } from './support/dock';
 import { openProjectChat } from './support/screenshots';
 import { overlayPage, shellPage, shellState } from './support/shell';
 import { clickSectionAction, cssString, sectionAction } from './support/shell-ui';
 import { quickPick } from './support/editor';
 import { addProject, answerDialogs, TRUST_PROMPT } from './support/ui';
-import { DEFAULT_GRID_LAYOUT, MIN_SIDEBAR_WIDTH } from '../../src/desktop/preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MIN_SIDEBAR_WIDTH } from '../../src/desktop/preload/shell-channels';
 
 // The Repositories section (slice 11a, D58): every acceptance criterion against real git in the hermetic home.
 const HOOKS = { DAMOCLES_E2E_HOOKS: '1' };
@@ -43,13 +44,13 @@ async function seed(h: GitHome, dir: string): Promise<void> {
   await git(h, dir, 'stash', 'push', '-m', 'Parse JSON bodies');
 }
 
-/** The project open with Repositories the section that fills the sidebar: Chats and Files collapse, Source control stays. */
+/** The project open with Repositories the open tab and Source control split below it; Chats shrinks to its minimum. */
 async function openRepositories(app: ElectronApplication, dir: string): Promise<Page> {
   await openProjectChat(app, dir);
   const shell = await shellPage(app);
-  await setSection(shell, 'sidebar-chats', false);
-  await setSection(shell, 'files-section', false);
-  await setSection(shell, 'repositories-section', true);
+  await growDock(shell);
+  await openTool(shell, 'repos');
+  await splitTool(app, shell, 'scm');
   await expect(section(shell).getByTestId('repositories-tree')).toBeVisible({ timeout: 30_000 });
   return shell;
 }
@@ -105,7 +106,8 @@ test('Branches shows the feat folder first and main with the HEAD icon, b above 
 
 test('at the narrowest sidebar a name keeps its room: a time with no room gives way whole, and a repeated time is a rule the row\'s height', async ({ home, launch }) => {
   await seed(home, home.project);
-  await git(home, home.project, 'branch', 'candidate-release-two', 'feat/a');
+  // at 220 px it fits its row's line alone, but not beside its time
+  await git(home, home.project, 'branch', 'release-two', 'feat/a');
   await git(home, home.project, 'tag', 'v1.1', 'v1.0');
   fs.mkdirSync(home.userData, { recursive: true });
   fs.writeFileSync(path.join(home.userData, 'window-layout.json'), JSON.stringify({
@@ -113,7 +115,11 @@ test('at the narrowest sidebar a name keeps its room: a time with no room gives 
     sidebar: {
       sidebarVisible: true,
       sidebarWidth: MIN_SIDEBAR_WIDTH,
-      sections: { projects: { collapsed: false, size: 180 }, chats: { collapsed: false }, files: { collapsed: false, size: 230 } },
+      dock: DEFAULT_DOCK_LAYOUT,
+      search: {},
+      scm: { viewMode: 'list', sortKey: 'path' },
+      repositories: {},
+      graph: {},
       grid: DEFAULT_GRID_LAYOUT,
     },
   }));
@@ -134,7 +140,7 @@ test('at the narrowest sidebar a name keeps its room: a time with no room gives 
   });
   // a short name keeps its time; a longer one keeps its name and its time goes whole
   expect(await parts(row(shell, 'branch', 'main'))).toEqual({ name: true, time: 'whole', rule: 0 });
-  expect(await parts(row(shell, 'branch', 'candidate-release-two'))).toEqual({ name: true, time: 'gone', rule: 0 });
+  expect(await parts(row(shell, 'branch', 'release-two'))).toEqual({ name: true, time: 'gone', rule: 0 });
   // the second of v1.0 and v1.1 repeats the first's time: its rule spans the row, never a short bar
   const repeated = section(shell).locator('[data-testid="repositories-row"][data-kind="tag"]').filter({ has: shell.locator('[data-hidden="true"]') });
   await expect(repeated).toHaveCount(1);
@@ -167,7 +173,7 @@ test('a click selects a row without expanding it, the twistie expands a folder, 
   await expect(scmSection(shell).getByTestId('scm-tree')).toHaveAttribute('data-view-mode', 'tree');
 });
 
-test('Checkout on feat/a switches the branch, and the branch button, the Projects label and the HEAD icon follow', async ({ foreground: _foreground, home, launch }) => {
+test('Checkout on feat/a switches the branch, and the branch button, the published branch and the HEAD icon follow', async ({ foreground: _foreground, home, launch }) => {
   await seed(home, home.project);
   const { app } = await launch({ env: HOOKS });
   const shell = await openRepositories(app, home.project);
@@ -180,7 +186,7 @@ test('Checkout on feat/a switches the branch, and the branch button, the Project
   await hoverAction(row(shell, 'branch', 'feat/a'), 'checkoutRef');
   await expect.poll(() => git(home, home.project, 'branch', '--show-current')).toBe('feat/a');
   await expect(scmSection(shell).getByTestId('scm-branch-label')).toHaveText('feat/a');
-  await expect(shell.getByTestId('project-branch')).toHaveText('feat/a');
+  await expect.poll(async () => (await shell.evaluate(() => window.damoclesShell!.getState())).projects[0]?.branch).toBe('feat/a');
   await expect(row(shell, 'branch', 'feat/a')).toHaveAttribute('data-head', 'true');
   await expect(row(shell, 'branch', 'main')).not.toHaveAttribute('data-head', 'true');
 });
@@ -358,7 +364,7 @@ test('an untrusted project shows the trust state in Repositories and runs no git
   const { app } = await launch({ env: HOOKS });
   await addProject(app, home.project, false);
   const shell = await shellPage(app);
-  await setSection(shell, 'repositories-section', true);
+  await openTool(shell, 'repos');
   await expect(section(shell).getByTestId('scm-state')).toHaveAttribute('data-state', 'untrusted');
   await expect(section(shell).getByTestId('scm-state')).toContainText('Trust this folder to use source control');
   await expect(rows(shell)).toHaveCount(0);
