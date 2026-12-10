@@ -105,7 +105,7 @@ const KEPT: Readonly<Record<string, readonly [uses: number, reason: string]>> = 
   'desktop/shell/App.vue': [1, 'the shell root, under the wallpaper layer'],
   'desktop/shell/style.css': [1, 'the image preview\'s transparency checkerboard'],
   'desktop/shell/components/PortsSection.vue': [1, 'an icon box'],
-  'desktop/shell/components/sidebar-section.ts': [2, 'the project rail\'s translucent tint over the sidebar ground, and that ground as its pips\' ring color'],
+  'desktop/shell/components/sidebar-section.ts': [3, 'the project rail\'s translucent tint over the sidebar ground, that ground as its pips\' ring color, and made opaque as its safety marks\' ground'],
   'desktop/shell/editor/ArtifactGalleryCard.vue': [3, 'the card, its hover fill and its thumbnail well'],
   'desktop/shell/editor/ArtifactGalleryTab.vue': [4, 'the loading card and the state icon boxes'],
   'desktop/shell/editor/ArtifactTab.vue': [2, 'the state icon box and the reconnecting card'],

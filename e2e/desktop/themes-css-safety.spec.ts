@@ -576,7 +576,7 @@ test('a theme\'s shadow on the rail\'s badges never paints over a host cap\'s sa
 
 // A mark's tint is translucent, so what a theme paints under it (the cap's own background, a neighbour's shadow) would show
 // through it unless the mark paints an opaque ground of its own.
-test('a theme\'s paint under a host cap never shows through its safety mark, hovered or not', async ({ home, launch }) => {
+test('a theme\'s paint under a host cap never shows through its safety mark, hovered or not', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(120_000);
   const HOST = 'h0e2eground';
   fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [home.project] }));
