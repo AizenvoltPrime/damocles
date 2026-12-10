@@ -5,7 +5,7 @@ import { seedStubModel } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { selectedProjectKey, shellState } from './support/shell';
 import { addProject, answerDialogs, answerOpenDialog, chatInput, askedDialogs, clickMenu, TRUST_PROMPT } from './support/ui';
-import { chatRow, clickSectionAction, listChats, projectKeyOf, projectRow, readyShell } from './support/shell-ui';
+import { chatRow, clickSectionAction, listChats, projectKeyOf, projectRow, projectsList, readyShell } from './support/shell-ui';
 import { chooseMenuItem, confirmDialog, readyOverlay } from './support/overlay';
 
 test('projects: the sidebar adds, trusts, selects and removes projects, shows their activity, and refuses removal while a chat runs', async ({ foreground: _foreground, home, launch }) => {
@@ -139,4 +139,37 @@ test('a project added while core still sets the home chat up takes that chat at 
   const selected = (await shellState(app)).selected;
   expect(selected.projectKey).toBe(alphaKey);
   expect(selected.chatId).not.toBe(homeChatId);
+});
+
+test('a rail tooltip holds a long folder path inside its box, wrapping even a segment with no break opportunity', async ({ home, launch }) => {
+  // the middle segment alone is wider than the tooltip's max width
+  const folder = path.join(path.dirname(home.project), 'Frameworks', 'AI4CAPACITYPLATFORMWORKSPACESHAREDFRAMEWORKSADMINISTRATOR', 'ai4capacity-platform');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [folder] }));
+  const { app } = await launch();
+  const shell = await readyShell(app);
+  const key = await projectKeyOf(app, 'ai4capacity-platform');
+  // the tooltip follows the keyboard's position in the rail, which End moves to its last avatar
+  await projectsList(shell).focus();
+  await shell.keyboard.press('End');
+  await expect(projectsList(shell)).toHaveAttribute('aria-activedescendant', (await projectRow(shell, key).getAttribute('id'))!);
+  const tooltip = shell.getByTestId('rail-tooltip').filter({ hasText: 'ai4capacity-platform' }).filter({ visible: true });
+  await expect(tooltip).toContainText('AI4CAPACITYPLATFORM');
+
+  // A child's own box stays inside even when its text overflows, so its text's extent is measured too.
+  const overflowing = (): Promise<string[]> => tooltip.evaluate((box) => {
+    const outer = box.getBoundingClientRect();
+    // reka's role=tooltip child is the screen readers' copy, laid out in a 1 px box
+    return [...box.children].filter((child) => child.getAttribute('role') !== 'tooltip').flatMap((child) => {
+      const text = document.createRange();
+      text.selectNodeContents(child);
+      const rects = [child.getBoundingClientRect(), text.getBoundingClientRect()];
+      const outside = rects.some((rect) => rect.left < outer.left - 0.5 || rect.right > outer.right + 0.5);
+      return outside || child.scrollWidth > child.clientWidth ? [child.textContent ?? ''] : [];
+    });
+  });
+  await expect.poll(overflowing).toEqual([]);
+  const pathLine = tooltip.locator('span[dir="ltr"]');
+  await expect(pathLine).toContainText('ai4capacity-platform');
+  expect(await pathLine.evaluate((line) => line.scrollWidth <= line.clientWidth)).toBe(true);
 });

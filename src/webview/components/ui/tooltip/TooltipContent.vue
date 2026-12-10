@@ -31,7 +31,7 @@ const popperZIndex = usePopperZIndex()
       :class="
         cn(
           popperZIndex === undefined && 'z-50',
-          'max-w-65 rounded-md border border-(--d-border2) bg-(--d-card) px-2.5 py-1.5 text-xs text-(--d-text) shadow-(--d-shadow) d-popper',
+          'max-w-65 rounded-md wrap-anywhere border border-(--d-border2) bg-(--d-card) px-2.5 py-1.5 text-xs text-(--d-text) shadow-(--d-shadow) d-popper',
           props.class,
         )
       "
