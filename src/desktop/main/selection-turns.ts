@@ -4,6 +4,9 @@ export interface SelectionTurn {
   readonly settle: () => void;
 }
 
+/** `current` of a show no selection turn tracks, which nothing overtakes. */
+export const UNTRACKED = (): boolean => true;
+
 /** The user's selections in order: one a later selection overtook while it awaited does nothing more. */
 export class SelectionTurns {
   private latest = 0;

@@ -3,6 +3,7 @@
 // "Desktop host", chat retention).
 import { authorityKeyOfProject } from '../../../shared/project-location';
 import type { HostAttention } from '../../preload/shell-channels';
+import { UNTRACKED } from '../selection-turns';
 
 interface AuthorityChat {
   readonly authority: string;
@@ -21,8 +22,9 @@ export interface RemoteSelectionDeps<C extends AuthorityChat, V extends Authorit
   // moves Files, Search, Quick Open and new terminals to the project and connects its authority, as the user's connect when
   // userStarted; opens no chat
   readonly showProject: (key: string, userStarted: boolean) => void;
-  // the project's last viewed chat while it exists, once it is gone the top of its Chats list, else a new chat; never viewed: a new chat
-  readonly selectChatOf: (core: C, key: string) => Promise<void>;
+  // the project's last viewed chat while it exists, once it is gone the top of its Chats list, else a new chat; never viewed: a new
+  // chat. current: SelectionTurn.current
+  readonly selectChatOf: (core: C, key: string, current: () => boolean) => Promise<void>;
 }
 
 /** The selected chat unless it is another authority's than the selected project's: the only chat a title may pair with it. */
@@ -40,19 +42,19 @@ export function remoteSelection<C extends AuthorityChat, V extends AuthorityChat
   return {
     /**
      * Selects the remote project, and its chat now when its core runs, else once that core opened its chats. userStarted: the
-     * user selected it, as opposed to a launch restoring it.
+     * user selected it, as opposed to a launch restoring it. current: SelectionTurn.current
      */
-    async select(key: string, userStarted: boolean): Promise<void> {
+    async select(key: string, userStarted: boolean, current: () => boolean): Promise<void> {
       deps.showProject(key, userStarted);
       const host = deps.host(authorityKeyOfProject(key));
-      if (host?.current()) await host.run('Select Project', (core) => deps.selectChatOf(core, key));
+      if (host?.current()) await host.run('Select Project', (core) => deps.selectChatOf(core, key, current));
     },
 
     /** The core reopened its chats: the selected project of its authority gets its chat unless one of that authority shows. */
     async coreOpened(core: C): Promise<void> {
       const key = deps.selectedProject();
       if (key === undefined || authorityKeyOfProject(key) !== core.authority || deps.selectedChat()?.authority === core.authority) return;
-      await deps.selectChatOf(core, key);
+      await deps.selectChatOf(core, key, UNTRACKED);
     },
   };
 }

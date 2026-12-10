@@ -111,6 +111,7 @@ describe('selecting a project', () => {
       created: () => created,
       select: () => openProjectChat({
         remembered,
+        current: () => true,
         open: async (chatId) => {
           if (!chats.includes(chatId)) return false;
           opened.push(chatId);
@@ -145,6 +146,41 @@ describe('selecting a project', () => {
     await empty.select();
     expect(empty.opened).toEqual([]);
     expect(empty.created()).toBe(1);
+  });
+
+  it('opens nothing more once a later selection overtook it, whichever step it awaited', async () => {
+    let overtaken = false;
+    const steps: string[] = [];
+    const select = (overtakeDuring: 'open' | 'topOfList' | 'openTop') => openProjectChat({
+      remembered: 's-deleted',
+      current: () => !overtaken,
+      open: async (chatId) => {
+        steps.push(`open ${chatId}`);
+        if (overtakeDuring === (chatId === 's-a' ? 'openTop' : 'open')) overtaken = true;
+        return false;
+      },
+      topOfList: async () => {
+        steps.push('topOfList');
+        if (overtakeDuring === 'topOfList') overtaken = true;
+        return 's-a';
+      },
+      newChat: async () => {
+        steps.push('newChat');
+      },
+    });
+
+    await select('open');
+    expect(steps).toEqual(['open s-deleted']);
+
+    overtaken = false;
+    steps.length = 0;
+    await select('topOfList');
+    expect(steps).toEqual(['open s-deleted', 'topOfList']);
+
+    overtaken = false;
+    steps.length = 0;
+    await select('openTop');
+    expect(steps).toEqual(['open s-deleted', 'topOfList', 'open s-a']);
   });
 
   // Another device's chats on a remote host are not this device's history: attaching opens a New chat beside them.

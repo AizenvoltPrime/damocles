@@ -121,6 +121,8 @@ export class LastChats {
 export interface ProjectChat {
   // LastChats.remembered
   readonly remembered: string | null | undefined;
+  // SelectionTurn.current
+  readonly current: () => boolean;
   // shows the chat when it is still a chat of the project, else false
   readonly open: (chatId: string) => Promise<boolean>;
   // the first chat the project's Chats list shows
@@ -136,7 +138,10 @@ export async function openProjectChat(project: ProjectChat): Promise<void> {
   const { remembered } = project;
   if (remembered === undefined) return project.newChat();
   if (remembered !== null && (await project.open(remembered))) return;
+  if (!project.current()) return;
   const top = await project.topOfList();
+  if (!project.current()) return;
   if (top !== undefined && top !== remembered && (await project.open(top))) return;
+  if (!project.current()) return;
   await project.newChat();
 }

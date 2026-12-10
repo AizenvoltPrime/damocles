@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CoreHost } from '../core-host';
 import { chatOfSelectedProject, keptChatWithheld, remoteSelection } from '../remote/remote-selection';
 import type { HostAttention } from '../../preload/shell-channels';
+import { UNTRACKED } from '../selection-turns';
 
 interface FakeCore {
   readonly authority: string;
@@ -83,8 +84,8 @@ async function started(host: CoreHost<FakeCore>): Promise<FakeCore> {
 describe('remote project selection', () => {
   it('connects the project\'s host as the user\'s connect only when the user selected it, never when a launch restores it', async () => {
     const { selection, shown } = desktop();
-    await selection.select(REMOTE_PROJECT, false);
-    await selection.select(REMOTE_PROJECT, true);
+    await selection.select(REMOTE_PROJECT, false, UNTRACKED);
+    await selection.select(REMOTE_PROJECT, true, UNTRACKED);
     expect(shown).toEqual([[REMOTE_PROJECT, false], [REMOTE_PROJECT, true]]);
   });
 
@@ -93,7 +94,7 @@ describe('remote project selection', () => {
     const { host, selection, selections, breadcrumb } = desktop(opening.promise);
     const core = await started(host);
 
-    const selecting = selection.select(REMOTE_PROJECT, true);
+    const selecting = selection.select(REMOTE_PROJECT, true, UNTRACKED);
     expect(selections).toEqual([[core, REMOTE_PROJECT]]);
     // the local chat still shows while the project's chat opens: the title names the project alone
     expect(breadcrumb()).toEqual([REMOTE_PROJECT, undefined]);
@@ -104,7 +105,7 @@ describe('remote project selection', () => {
 
   it('a remote project selected while its core is down gets its chat once the core starts', async () => {
     const { host, selection, selections, breadcrumb } = desktop();
-    await selection.select(REMOTE_PROJECT, true);
+    await selection.select(REMOTE_PROJECT, true, UNTRACKED);
     expect(selections).toEqual([]);
     expect(breadcrumb()).toEqual([REMOTE_PROJECT, undefined]);
 
@@ -116,7 +117,7 @@ describe('remote project selection', () => {
   // index.ts selecting the saved project before openTabsAtLaunch is guarded by offline-launch.spec and loopback-agent.spec
   it('a remote project selected while its core is down and no chat is selected shows no chat until that core opened its chats', async () => {
     const { host, selection, selections, breadcrumb } = desktop(undefined, true);
-    await selection.select(REMOTE_PROJECT, true);
+    await selection.select(REMOTE_PROJECT, true, UNTRACKED);
     expect(selections).toEqual([]);
     expect(breadcrumb()).toEqual([REMOTE_PROJECT, undefined]);
 
@@ -129,7 +130,7 @@ describe('remote project selection', () => {
     const { host, selection, selections, breadcrumb } = desktop();
     const crashed = await started(host);
     crashed.ended = true;
-    await selection.select(REMOTE_PROJECT, true);
+    await selection.select(REMOTE_PROJECT, true, UNTRACKED);
     expect(selections).toEqual([]);
 
     await host.restart(crashed);
@@ -140,7 +141,7 @@ describe('remote project selection', () => {
 
   it('a chat the user selects before the core starts stays selected', async () => {
     const { host, selection, selections, selectChat, breadcrumb } = desktop();
-    await selection.select(REMOTE_PROJECT, true);
+    await selection.select(REMOTE_PROJECT, true, UNTRACKED);
     selectChat(LOCAL_CHAT);
 
     await started(host);

@@ -235,7 +235,7 @@ import { HiddenOpening } from './hidden-opening';
 import type { SettingsTarget } from '../../shared/settings-sections';
 import { PanelStateStore, type PersistedChat } from './panel-state-store';
 import { ProjectPresences, remotePathPresence, type CheckedProject, type ProjectPresence } from './project-presence';
-import { SelectionTurns } from './selection-turns';
+import { SelectionTurns, UNTRACKED } from './selection-turns';
 import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { LastChats, openProjectChat } from './last-chats';
 import { recordProjectSelection, recordSelection } from './selection-record';
@@ -920,7 +920,7 @@ class DesktopApp {
       this.refreshMenuState();
       this.shellStateChanged();
     },
-    selectChatOf: (core, key) => this.selectProjectIn(core, key),
+    selectChatOf: (core, key, current) => this.selectProjectIn(core, key, current),
   });
   private remoteTrust: ReturnType<typeof createRemoteTrust> | undefined;
   private projectTrust: ReturnType<typeof createProjectTrust> | undefined;
@@ -2362,7 +2362,7 @@ class DesktopApp {
     // A saved selection on a remote project stays selected, its host connecting or offline; its saved chat shows once that
     // core reopened it, or as its mirrored transcript while the host is away. select shows the project synchronously, before
     // the local chats reopen, so openInitialChats shows none of them.
-    if (savedRemote) this.remoteSelection.select(savedRemote.key, false).catch(this.report('Selecting the saved remote project'));
+    if (savedRemote) this.remoteSelection.select(savedRemote.key, false, UNTRACKED).catch(this.report('Selecting the saved remote project'));
     this.tray = new AppTray(trayIcon(resourceRoot), {
       windowVisible: () => this.window?.isVisible() ?? false,
       toggleWindow: () => {
@@ -4220,12 +4220,12 @@ class DesktopApp {
 
   // authority: the core that named the chat, for a chat id that may not be loaded
   private async selectChat(chatId: string, authority: string = this.chatAuthority(chatId)): Promise<SelectChatResult> {
-    // a project selection still checking its folder no longer selects
+    // a selection still in flight no longer selects, nor does this one once a later selection overtook it
     const turn = this.selectionTurns.begin();
     try {
       // a loaded chat of a host with no connection is its transcript, which needs no core of that host
-      if (this.mirrorListed(authority)) return await this.openMirroredChat(authority, chatId);
-      return await this.chatHost(authority).run('Select Chat', (core) => this.selectChatIn(core, chatId));
+      if (this.mirrorListed(authority)) return await this.openMirroredChat(authority, chatId, false, turn.current);
+      return await this.chatHost(authority).run('Select Chat', (core) => this.selectChatIn(core, chatId, turn.current));
     } finally {
       turn.settle();
     }
@@ -4238,16 +4238,19 @@ class DesktopApp {
 
   // A chat of the offline chat list opens as its mirrored transcript; once the host connected meanwhile, its live chat opens.
   // quiet: a mirror that lacks the chat says nothing, as it may only not have copied it yet
-  private async openMirroredChat(authority: string, sessionId: string, quiet = false): Promise<SelectChatResult> {
+  // current: SelectionTurn.current
+  private async openMirroredChat(authority: string, sessionId: string, quiet = false, current: () => boolean = UNTRACKED): Promise<SelectChatResult> {
     const opened = await this.chatWork.run(sessionId, async (): Promise<SelectChatResult | undefined> => {
+      if (!current()) return { ok: true };
       const view = this.loadedChat(sessionId) ?? (await this.transcripts.openChat(authority, sessionId));
+      if (!current()) return { ok: true };
       if (!view) return undefined;
       this.showChat(view, { focus: true });
       return { ok: true };
     });
     if (opened) return opened;
     // outside the chat's work queue, which the live selection takes itself
-    if (!this.mirrorListed(authority)) return this.chatHost(authority).run('Select Chat', (core) => this.selectChatIn(core, sessionId));
+    if (!this.mirrorListed(authority)) return this.chatHost(authority).run('Select Chat', (core) => this.selectChatIn(core, sessionId, current));
     log(`[chats] the mirror of ${authority} holds no chat ${sessionId}`);
     return quiet ? { ok: true } : this.missingChat();
   }
@@ -4310,7 +4313,9 @@ class DesktopApp {
     }));
   }
 
-  private async selectChatIn(core: ChatCore, chatId: string): Promise<SelectChatResult> {
+  // current: SelectionTurn.current; once overtaken it shows nothing, and { ok: true } then does not mean the chat shows
+  private async selectChatIn(core: ChatCore, chatId: string, current: () => boolean = UNTRACKED): Promise<SelectChatResult> {
+    if (!current()) return { ok: true };
     const loaded = this.loadedChat(chatId);
     if (loaded) {
       this.showChat(loaded, { focus: true });
@@ -4318,12 +4323,14 @@ class DesktopApp {
     }
     if (chatId.startsWith(NEW_CHAT_ID_PREFIX)) return this.missingChat();
     return this.chatWork.run(chatId, async () => {
+      if (!current()) return { ok: true };
       const again = this.loadedChat(chatId);
       if (again) {
         this.showChat(again, { focus: true });
         return { ok: true };
       }
       const stored = await this.storedChat(core, chatId);
+      if (!current()) return { ok: true };
       if (!stored) {
         log(`[chats] the chat lists of ${core.authority} hold no chat ${chatId}`);
         return this.missingChat();
@@ -4333,7 +4340,9 @@ class DesktopApp {
         return { ok: true };
       }
       // A local chat holding the conversation shows; another Damocles process's leaves the selection where it is, and core offers a takeover.
-      if (await core.client.leaseRefused(chatId, true)) return { ok: false, reason: 'leased' };
+      const leased = await core.client.leaseRefused(chatId, true);
+      if (!current()) return { ok: true };
+      if (leased) return { ok: false, reason: 'leased' };
       const views = this.requireViews();
       const workspaceFolderKey = core.client.keys.toCore(stored.projectKey);
       const host = views.create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { sessionId: chatId, workspaceFolderKey } }, ...(core.authority !== 'local' ? { authority: core.authority } : {}) });
@@ -4382,7 +4391,7 @@ class DesktopApp {
         this.showAbsentProject(key);
         return;
       }
-      return this.remoteSelection.select(key, userStarted);
+      return this.remoteSelection.select(key, userStarted, current);
     }
     const folder = this.listedFolder(key);
     if (folder) {
@@ -4398,7 +4407,7 @@ class DesktopApp {
       this.showAbsentProject(key);
       return;
     }
-    return this.core.run('Select Project', (core) => this.selectProjectIn(core, key));
+    return this.core.run('Select Project', (core) => this.selectProjectIn(core, key, current));
   }
 
   private localProjects(): CheckedProject[] {
@@ -4512,7 +4521,9 @@ class DesktopApp {
     return this.selectedProjectKey !== undefined && authorityKeyOfProject(this.selectedProjectKey) !== 'local';
   }
 
-  private async selectProjectIn(core: ChatCore, key: string): Promise<void> {
+  // current: SelectionTurn.current
+  private async selectProjectIn(core: ChatCore, key: string, current: () => boolean = UNTRACKED): Promise<void> {
+    if (!current()) return;
     if (!this.isKnownProject(key, core)) throw new Error(this.requireLocalization().t('The project is no longer in the project list.'));
     // a remote core opens the selected project's chat once it attached, by when its folder may read missing
     if (this.chatsHeld(key)) {
@@ -4521,14 +4532,15 @@ class DesktopApp {
     }
     await openProjectChat({
       remembered: this.lastChats.remembered(key),
-      open: (chatId) => this.openChatOfProject(core, key, chatId),
+      current,
+      open: (chatId) => this.openChatOfProject(core, key, chatId, current),
       topOfList: async () => (await this.listChatsIn(core, key)).chats[0]?.id,
       newChat: () => this.newChatIn(core, key),
     });
   }
 
   // false: the chat is gone, or works in another project
-  private async openChatOfProject(core: ChatCore, key: string, chatId: string): Promise<boolean> {
+  private async openChatOfProject(core: ChatCore, key: string, chatId: string, current: () => boolean): Promise<boolean> {
     const loaded = this.loadedChat(chatId);
     if (loaded) {
       if (this.projectOf(loaded) !== key) return false;
@@ -4536,7 +4548,7 @@ class DesktopApp {
       return true;
     }
     if (chatId.startsWith(NEW_CHAT_ID_PREFIX) || (await this.storedChat(core, chatId))?.projectKey !== key) return false;
-    return (await this.selectChatIn(core, chatId)).ok;
+    return (await this.selectChatIn(core, chatId, current)).ok;
   }
 
   private selectRelativeChat(delta: 1 | -1): Promise<void> {
@@ -4806,7 +4818,7 @@ class DesktopApp {
     try {
       await this.selectProjectWhile(route.projectKey, turn.current, true);
       if (!turn.current() || !route.mirrored) return { ok: true };
-      return await this.openMirroredChat(route.authority, chatId, true);
+      return await this.openMirroredChat(route.authority, chatId, true, turn.current);
     } finally {
       turn.settle();
     }

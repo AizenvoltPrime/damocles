@@ -248,7 +248,7 @@ export function usageEntry(crossing: UsageThresholdCrossing, render: Render): { 
 export interface EntryActionDeps<P> {
   readonly selected: () => P | undefined;
   // selects the chat, loading it again when it was unloaded, and resolves its view; undefined when the selection was
-  // refused (another process's lease, a deleted chat), which shows its own toast
+  // refused (another process's lease, a deleted chat), which shows its own toast, or a later selection overtook it
   readonly select: (chat: ChatRef) => Promise<P | undefined>;
   // resolves once the view can take messages; false when its chat closed first
   readonly whenReady: (panel: P) => Promise<boolean>;
