@@ -118,7 +118,11 @@ export async function recordTransfers(app: ElectronApplication): Promise<void> {
     if (g.__e2eTransfers) return;
     const sent: unknown[] = [];
     g.__e2eTransfers = sent;
+    // This evaluate can run inside a WebContents' _init, after Electron lists it and before web-contents-created reports it.
+    const wrapped = new WeakSet<Electron.WebContents>();
     const wrap = (contents: Electron.WebContents): void => {
+      if (wrapped.has(contents)) return;
+      wrapped.add(contents);
       const send = contents.send.bind(contents);
       contents.send = (name: string, ...args: unknown[]): void => {
         if (name === channel) sent.push(args[0]);

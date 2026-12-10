@@ -35,7 +35,11 @@ async function launchRecordingSessionStarts(launch: (options?: LaunchOptions) =>
     const g = globalThis as SessionStarts;
     const starts: Array<{ url: string; sessionId: string }> = [];
     g.__e2eSessionStarts = starts;
+    // This evaluate can run inside a WebContents' _init, after Electron lists it and before web-contents-created reports it.
+    const wrapped = new WeakSet<Electron.WebContents>();
     const wrap = (contents: Electron.WebContents): void => {
+      if (wrapped.has(contents)) return;
+      wrapped.add(contents);
       const send = contents.send.bind(contents);
       contents.send = (sent: string, ...args: unknown[]): void => {
         // main forwards core's messages to a chat page as JSON text

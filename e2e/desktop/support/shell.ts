@@ -225,7 +225,10 @@ export async function recordToasts(app: ElectronApplication): Promise<void> {
     g.__e2eToasts = toasts;
     g.__e2eDismissed = dismissed;
     g.__e2eHeld = held;
+    const wrapped = new WeakSet<Electron.WebContents>();
     const wrap = (contents: Electron.WebContents): void => {
+      if (wrapped.has(contents)) return;
+      wrapped.add(contents);
       const send = contents.send.bind(contents);
       contents.send = (channel: string, ...args: unknown[]): void => {
         if (channel === toastChannel) toasts.push({ url: contents.getURL(), toast: args[0] });
@@ -238,7 +241,9 @@ export async function recordToasts(app: ElectronApplication): Promise<void> {
         else held.delete(id);
       });
     };
-    for (const contents of webContents.getAllWebContents()) wrap(contents);
+    // This evaluate can run inside a WebContents' _init, which Electron calls after listing it and before it defines `ipc`
+    // and emits web-contents-created (electron_api_web_contents.cc InitializeJS); that event wraps such a contents.
+    for (const contents of webContents.getAllWebContents()) if (contents.ipc) wrap(contents);
     electronApp.on('web-contents-created', (_event, contents) => wrap(contents));
   }, { toastChannel: OVERLAY_CHANNELS.toast, dismissChannel: OVERLAY_CHANNELS.toastDismiss, holdChannel: OVERLAY_CHANNELS.toastHold });
 }
