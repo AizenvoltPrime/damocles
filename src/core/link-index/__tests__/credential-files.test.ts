@@ -291,6 +291,18 @@ describe.skipIf(process.platform === 'win32')('the table of the files in each cr
     }
   });
 
+  // a chat in another user's home, whose .damocles is closed to this user, must still be able to place its control files
+  it.skipIf(process.getuid?.() === 0)('places a path below a folder closed to this user as missing', async () => {
+    const closed = path.dirname(file(path.join(scratch(), '.damocles', 'x')));
+    const table = tableOn(handWatchers().factory);
+    fs.chmodSync(closed, 0o000);
+    try {
+      expect(await table.placer()(path.join(closed, 'settings.local.json'))).toEqual({ missing: true });
+    } finally {
+      fs.chmodSync(closed, 0o755);
+    }
+  });
+
   it('reuses one walk for the checks of the next few seconds while no watch keeps the folder', async () => {
     const root = scratch();
     const keys = path.join(root, 'keys');

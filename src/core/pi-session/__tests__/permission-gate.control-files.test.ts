@@ -19,6 +19,8 @@ import { designFolderOf } from '../../design/design-paths';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
 import { CONTROL_FILE_BLOCK_DETAIL_KEY } from '../../../shared/types/session';
 import { PermissionHandler } from '../../permission-handler';
+import { unreadableRulesText } from '../../permission-handler/rule-file-read';
+import { l } from '../../l10n';
 import { createFakePlatform, installFakePlatform } from '../../../__mocks__/fake-platform';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import type { ControlFileBlock, ControlFileKind } from '../../../shared/types/permissions';
@@ -211,6 +213,17 @@ describe('failing first: control files under today\'s gate', () => {
     const c = chat();
     expectBlocked(await c.call(ev('read', { path: AUTH })), CREDENTIAL);
     expect(c.prompts).toEqual([]);
+  });
+});
+
+// a chat in another user's home on a shared server, whose .damocles this user may not enter
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a project whose .damocles is closed to this user', () => {
+  it('blocks a read naming its unreadable rules file, not the gate failing', async () => {
+    const c = chat();
+    const closed = path.join(c.root, '.damocles');
+    fs.chmodSync(closed, 0o000);
+    onTestFinished(() => fs.chmodSync(closed, 0o755));
+    expectBlocked(await c.call(ev('read', { path: path.join(c.root, 'src', 'a.ts') })), englishText(unreadableRulesText(path.join(closed, 'settings.local.json'), l('error {0}', 'EACCES'))));
   });
 });
 

@@ -326,14 +326,14 @@ function placer(mountinfo: () => Promise<string>, unread: (code: string) => void
   const lstatOnce = (p: string): Promise<BigIntStats | undefined> => {
     let read = lstats.get(p);
     if (read === undefined) {
-      read = fs.lstat(p, { bigint: true }).catch(goneAsUndefined);
+      read = fs.lstat(p, { bigint: true }).catch((err: unknown) => (CLOSED_CODES.has(codeOf(err)) ? undefined : goneAsUndefined(err)));
       lstats.set(p, read);
     }
     return read;
   };
   if (process.platform !== 'linux') {
     return async (folder) => {
-      const real = await fs.realpath(folder).catch(goneAsUndefined);
+      const real = await fs.realpath(folder).catch((err: unknown) => (CLOSED_CODES.has(codeOf(err)) ? undefined : goneAsUndefined(err)));
       const stats = real === undefined ? undefined : await lstatOnce(real);
       return real !== undefined && stats !== undefined ? { real, stats } : MISSING;
     };
