@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, inject } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { DEFAULT_GRID_LAYOUT, type ShellGridLayout, type ShellState } from '../../preload/shell-channels';
+import { DEFAULT_GRID_LAYOUT, type ShellGridLayout, type ShellProject, type ShellState } from '../../preload/shell-channels';
 import type { OverlayAnswer } from '../../preload/overlay-channels';
 import { LAYOUT_SETTLED_EVENT } from '../content-bounds';
 import { GRID_CONTEXT, type GridContext } from '../layout/grid-context';
@@ -322,17 +322,20 @@ describe('a sash sizing the pane before it', () => {
 
 describe('layout grid Starred tabs', () => {
   // main lays the chat view on the chat slot, so the strip above it keeps one height while shown
-  it('puts the selected project\'s stars above the chat slot at one height, and none for no stars or another project\'s', () => {
-    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1', title: 'Fix login' }] } });
+  it('puts every project\'s stars above the chat slot at one height, and none for no stars', () => {
+    const remote: ShellProject = { ...STATE.projects[0]!, key: 'ssh+h1|/srv/app', name: 'app', fsPath: '/srv/app', authority: { kind: 'ssh', key: 'ssh+h1', hostId: 'h1', name: 'prod-1' }, platform: 'linux', trash: false };
+    mountGrid({
+      ...WITH_TERMINAL,
+      projects: [...STATE.projects, remote],
+      starred: [{ id: 'c1', projectKey: 'p1', title: 'Fix login' }, { id: 'c9', projectKey: 'p2', title: 'Ship it' }, { id: 'r1', projectKey: remote.key, title: 'Deploy' }],
+    });
     const pane = wrapper!.get('[data-testid="grid-pane-chat"]').element;
     const strip = pane.querySelector('[data-testid="starred-tabs"]')!;
     expect([...strip.classList]).toEqual(expect.arrayContaining(['h-9', 'shrink-0']));
     expect(strip.compareDocumentPosition(pane.querySelector('[data-testid="chat-slot"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([...strip.querySelectorAll('[data-testid="starred-tab"]')].map((tab) => tab.getAttribute('title'))).toEqual(['Fix login', 'Ship it\nbeta', 'Deploy\napp on prod-1']);
     wrapper!.unmount();
-    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
-    expect(wrapper!.find('[data-testid="starred-tabs"]').exists()).toBe(false);
-    wrapper!.unmount();
-    mountGrid({ ...WITH_TERMINAL, chatList: { projectKey: 'p2', worktreeOrder: [], starred: [{ id: 'c9' }] } });
+    mountGrid({ ...WITH_TERMINAL, starred: [] });
     expect(wrapper!.find('[data-testid="starred-tabs"]').exists()).toBe(false);
   });
 });

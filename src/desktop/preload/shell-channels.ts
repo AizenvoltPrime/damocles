@@ -2226,25 +2226,30 @@ export interface ShellState {
   readonly relocationNotice?: ShellRelocationNotice;
   // the selected project's Chats lists (chat-lists.json); absent while no project is selected
   readonly chatList?: ShellProjectChatLists;
+  // the starred chats of every project `projects` lists, on any host (chat-lists.json), the first leftmost
+  readonly starred: readonly ShellStarredChat[];
 }
 
 export interface ShellProjectChatLists {
   readonly projectKey: string;
   // worktree ids, the first on top; groups it does not name lead, newest first
   readonly worktreeOrder: readonly string[];
-  // the starred chats, the first leftmost
-  readonly starred: readonly ShellStarredChat[];
 }
 
 export interface ShellStarredChat {
   readonly id: string;
-  // the title main last read from the catalog, '' for an untitled chat; absent until a read listed the chat
+  readonly projectKey: string;
+  // the title main last read from the catalog or saved with the star, '' for an untitled chat; absent until main saw one
   readonly title?: string;
+  // the chat's host has no running core to ask: no connection, or its core is starting or halted
+  readonly offline?: true;
+  // the chat's run state, as its Chats row shows it; absent while offline
+  readonly status?: ChatStatus;
 }
 
 // Worktree ids a project's saved group order holds.
 export const MAX_WORKTREE_ORDER = 200;
-// Starred chats a project keeps.
+// Starred chats, across every project and host.
 export const MAX_STARRED_CHATS = 100;
 
 // CSS px relative to the window's content area; main scales by the shell's zoom factor.
@@ -2298,6 +2303,7 @@ export interface DamoclesShellApi {
   listChats(projectKey: string, stateRevision: number): Promise<ShellChatList | null>;
   searchChats(projectKey: string, query: string, stateRevision: number): Promise<ShellChatList | null>;
   onChatsChanged(listener: (projectKey: string) => void): () => void;
+  // a chat of the selected project, or a starred chat of another listed project, which selects its project and connects its host
   selectChat(chatId: string): Promise<SelectChatResult>;
   // a new chat in projectKey, or in the selected project when omitted; worktree: the New menu's opt-in (D30), never Ctrl+N
   newChat(projectKey?: string, worktree?: NewChatWorktree): Promise<void>;
@@ -2318,11 +2324,11 @@ export interface DamoclesShellApi {
   // a listed project's worktree group order, worktree ids only, at most MAX_WORKTREE_ORDER; resolves whether main saved it, and
   // the next state's chatList, after the answer, shows it, or the saved one after a refused or failed write
   setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
-  // a stored chat's star in its project, a new star last; resolves once main wrote it, and the next state's chatList shows it.
-  // Main tells the user why it refused (a host with no connection, MAX_STARRED_CHATS reached).
+  // a stored chat's star, a new star last; resolves once main wrote it, and the next state's starred shows it. Main tells the
+  // user why it refused a star (a host with no connection, MAX_STARRED_CHATS reached); an unstar needs no connection.
   setStarred(chatId: string, starred: boolean): Promise<void>;
-  // a starred chat to toIndex among its project's starred chats; resolves whether main saved it, and the next state's chatList
-  // shows the saved order either way
+  // a starred chat to toIndex among all the starred chats; resolves whether main saved it, and the next state's starred shows
+  // the saved order either way
   moveStarred(chatId: string, toIndex: number): Promise<boolean>;
   // the chat's own artifacts; undefined when its core lacks artifacts.gallery or the setting is off, and no checkbox shows
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;

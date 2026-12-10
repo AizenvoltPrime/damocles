@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { CircleAlert, LoaderCircle, Star, X } from 'lucide-vue-next';
+import { CircleAlert, LoaderCircle, Star, Unplug, X } from 'lucide-vue-next';
 import type { DamoclesShellApi, ShellChat, ShellStarredChat } from '../../preload/shell-channels';
 import type { ChatStatus } from '@shared/types/session';
 import type { OverlayMenuItem, OverlayRect } from '../../preload/overlay-channels';
@@ -9,20 +9,24 @@ import { useOverflowStrip } from '@/composables/useOverflowStrip';
 import OverflowSlider from '@/components/OverflowSlider.vue';
 import { Button } from '@/components/ui/button';
 import { CHAT_LIST_STORE } from '../chat-list-store';
+import type { StarPlace } from './star-places';
 import { moveItem } from '../layout/reorder';
 import { usePointerReorder, type PointerDrag } from '../layout/usePointerReorder';
 import { useReorderFeedback } from '../layout/useReorderFeedback';
 
 /**
- * The selected project's starred chats as quiet underline tabs above the chat: the open chat's tab bold over an accent
+ * The starred chats of every project and host as quiet underline tabs above the chat: the open chat's tab bold over an accent
  * underline, × unstars. They reorder by drag, Ctrl+Shift+PageUp/PageDown or the tab menu; main owns the order.
  */
 const props = defineProps<{
   api: Pick<DamoclesShellApi, 'selectChat' | 'setStarred' | 'moveStarred' | 'requestOverlay'>;
-  // ShellState.chatList.starred of projectKey
+  // ShellState.starred
   starred: readonly ShellStarredChat[];
+  // the selected project
   projectKey: string | undefined;
   selectedChatId: string | undefined;
+  // by project key, the project's name and, for a project on a host, the host's
+  places: ReadonlyMap<string, StarPlace>;
 }>();
 // leave: Delete unstarred the last tab, so focus needs a place outside the strip
 const emit = defineEmits<{ leave: [] }>();
@@ -36,18 +40,37 @@ const TAB_GAP_REM = 0.25;
 interface StarredTab {
   readonly id: string;
   readonly title: string;
-  readonly status: ChatStatus;
+  // absent while main knows no run state of the chat
+  readonly status?: ChatStatus;
+  // the project's name, for a chat of a project that is not selected
+  readonly project?: string;
+  readonly offline: boolean;
+  // where the chat is and whether its host is connected, as text: the tooltip's lines after the title, and the description
+  readonly details: readonly string[];
 }
 
-// A tab names its chat as the project's list does; a chat the list lacks shows what main published with the star.
+// A tab names its chat as the shown list does; a chat of another project, or one the list lacks, shows what main published.
 const listed = computed((): ReadonlyMap<string, ShellChat> => {
   const list = store?.list.value;
   return list?.projectKey === props.projectKey && list ? new Map(list.chats.map((chat) => [chat.id, chat])) : new Map();
 });
 const tabs = computed((): StarredTab[] => props.starred.map((star) => {
-  const chat = listed.value.get(star.id);
+  const chat = star.projectKey === props.projectKey ? listed.value.get(star.id) : undefined;
   const title = chat ? chat.title : star.title;
-  return { id: star.id, title: title ? title : t('chats.newChat'), status: chat?.status ?? 'idle' };
+  const status = chat?.status ?? star.status;
+  const host = props.places.get(star.projectKey)?.host ?? '';
+  const elsewhere = star.projectKey !== props.projectKey ? props.places.get(star.projectKey) : undefined;
+  return {
+    id: star.id,
+    title: title ? title : t('chats.newChat'),
+    ...(status !== undefined ? { status } : {}),
+    ...(elsewhere ? { project: elsewhere.project } : {}),
+    offline: star.offline === true,
+    details: [
+      ...(elsewhere ? [elsewhere.host === undefined ? elsewhere.project : t('chats.starredTabs.place', { project: elsewhere.project, host: elsewhere.host })] : []),
+      ...(star.offline ? [t('chats.starredTabs.offline', { host })] : []),
+    ],
+  };
 }));
 const order = computed(() => props.starred.map((star) => star.id));
 const titleOf = (id: string): string => tabs.value.find((tab) => tab.id === id)?.title ?? '';
@@ -252,19 +275,28 @@ const KEYS = 'Enter Delete Shift+F10 Control+Shift+PageUp Control+Shift+PageDown
             :data-chat-id="tab.id"
             :data-current="tab.id === selectedChatId || undefined"
             :data-chat-state="tab.status"
+            :data-offline="tab.offline || undefined"
+            :data-elsewhere="tab.project !== undefined || undefined"
             :aria-selected="tab.id === selectedChatId"
             :aria-keyshortcuts="KEYS"
+            :aria-description="tab.details.length > 0 ? tab.details.join(', ') : undefined"
             :tabindex="tab.id === rovingId ? 0 : -1"
-            :title="tab.title"
+            :title="[tab.title, ...tab.details].join('\n')"
             class="group/tab relative flex max-w-52 min-w-24 flex-[0_1_auto] cursor-pointer items-center gap-1 ps-2 pe-1 text-12 focus-visible:outline-hidden select-none after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-sm focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] data-dragging:z-5 data-dragging:bg-(--d-pane-chat)"
-            :class="tab.id === selectedChatId ? 'font-semibold text-(--d-text) after:bg-(--d-accent-fill)' : 'text-(--d-muted) hover:text-(--d-text) hover:after:bg-(--d-border2)'"
+            :class="tab.id === selectedChatId ? 'font-semibold text-(--d-text) after:bg-(--d-accent-fill)' : [tab.offline ? 'text-(--d-faint-text)' : 'text-(--d-muted)', 'hover:text-(--d-text) hover:after:bg-(--d-border2)']"
             @click="open(tab.id)"
             @focus="focusedId = tab.id"
             @keydown="onKeydown($event, tab.id)"
             @contextmenu="onContextMenu($event, tab.id)"
           >
+            <Unplug
+              v-if="tab.offline"
+              aria-hidden="true"
+              data-testid="starred-tab-offline"
+              class="size-3 shrink-0"
+            />
             <CircleAlert
-              v-if="tab.status === 'waiting'"
+              v-else-if="tab.status === 'waiting'"
               aria-hidden="true"
               class="size-3 shrink-0 d-pulsing text-(--d-warning)"
             />
@@ -274,11 +306,19 @@ const KEYS = 'Enter Delete Shift+F10 Control+Shift+PageUp Control+Shift+PageDown
               class="size-3 shrink-0 d-spinning text-(--d-accent)"
             />
             <span
-              class="min-w-0 flex-1 truncate"
+              class="min-w-0 truncate"
+              :class="tab.project !== undefined ? 'flex-[0_1_auto]' : 'flex-1'"
               data-testid="starred-tab-title"
             >{{ tab.title }}</span>
+            <!-- shrinks first, so the title keeps its room; the description names the place for a screen reader -->
             <span
-              v-if="tab.status !== 'idle'"
+              v-if="tab.project !== undefined"
+              aria-hidden="true"
+              data-testid="starred-tab-project"
+              class="min-w-0 flex-[1_999_auto] truncate text-11 font-normal text-(--d-faint-text)"
+            >{{ tab.project }}</span>
+            <span
+              v-if="tab.status === 'running' || tab.status === 'waiting'"
               class="sr-only"
             >, {{ tab.status === 'running' ? t('chats.running') : t('chats.needsYou') }}</span>
             <!-- A mouse shortcut out of the Tab order; the keyboard unstars with Delete or the tab menu. -->

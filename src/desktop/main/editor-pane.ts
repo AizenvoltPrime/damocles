@@ -922,6 +922,18 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     if (from >= 0 && to >= 0 && to < ids.length) this.moveTab(this.activeId, to);
   }
 
+  /**
+   * A terminal moved into the editor: its tab goes to toIndex of the shown tabs (the last for an index past them, as
+   * Array.splice clamps), or without one right of the active tab (VS Code's openPositioning "right"), and activates with focus.
+   */
+  showMovedTerminalTab(tabId: string, toIndex: number | undefined): void {
+    if (!this.isTerminalTab(tabId)) return;
+    const others = this.visibleIds().filter((id) => id !== tabId);
+    const active = this.activeId === null ? -1 : others.indexOf(this.activeId);
+    this.moveTab(tabId, Math.min(toIndex ?? (active < 0 ? others.length : active + 1), others.length));
+    this.showTerminalTab(tabId, { focus: true });
+  }
+
   /** The terminal's tab activates and the pane shows; focus: its terminal takes keyboard focus, as a user's activation does. */
   showTerminalTab(tabId: string, opts: { readonly focus: boolean }): void {
     if (!this.isTerminalTab(tabId)) return;

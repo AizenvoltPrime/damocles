@@ -257,9 +257,9 @@ export interface ShellActions {
   deleteChat(chatId: string, deleteArtifacts?: true): Promise<ChatMutationResult>;
   // order: distinct ids, within MAX_WORKTREE_ORDER; main checks the project is listed. Resolves whether it saved the order.
   setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
-  // main resolves the chat's project
+  // main resolves the chat's project for a star; an unstar goes by chat id alone
   setStarred(chatId: string, starred: boolean): Promise<void>;
-  // toIndex: within MAX_STARRED_CHATS; main checks it against the project's starred chats. Resolves whether it saved the move.
+  // toIndex: within MAX_STARRED_CHATS; main checks it against the starred chats. Resolves whether it saved the move.
   moveStarred(chatId: string, toIndex: number): Promise<boolean>;
   // the chat's own artifacts; undefined when no checkbox shows (its core lacks artifacts.gallery, the setting is off)
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
@@ -649,9 +649,17 @@ export function parseTerminalMove(raw: unknown): TerminalMove | undefined {
     const side = value?.['side'];
     return isTerminalId(id) && isTerminalId(target) && isDropSide(side) ? { kind, id, target, side } : undefined;
   }
-  if (kind === 'detach' || kind === 'toEditor') {
+  if (kind === 'detach') {
     const id = exactFields(raw, ['kind', 'id'])?.['id'];
     return isTerminalId(id) ? { kind, id } : undefined;
+  }
+  if (kind === 'toEditor') {
+    const value = exactFields(raw, ['kind', 'id', 'toIndex']) ?? exactFields(raw, ['kind', 'id']);
+    const id = value?.['id'];
+    const toIndex = value?.['toIndex'];
+    if (!isTerminalId(id)) return undefined;
+    if (toIndex === undefined) return { kind, id };
+    return boundedInteger(toIndex, 0, MAX_EDITOR_TAB_INDEX) ? { kind, id, toIndex } : undefined;
   }
   if (kind === 'step') {
     const value = exactFields(raw, ['kind', 'id', 'delta']);

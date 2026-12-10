@@ -281,7 +281,7 @@ describe('a remote host that is not connected', () => {
   });
 
   it('moves focus from the last starred tab Delete unstarred to the Chats list\'s current row, once main published the unstar', async () => {
-    const STARRED: ShellState = { ...STATE, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1' }] } };
+    const STARRED: ShellState = { ...STATE, starred: [{ id: 'c1', projectKey: 'p1' }] };
     const api = fakeShellApi(CHATS, { getState: vi.fn(async () => STARRED) });
     const wrapper = mountApp(api);
     await flushPromises();
@@ -292,7 +292,7 @@ describe('a remote host that is not connected', () => {
     expect(api.setStarred).toHaveBeenCalledWith('c1', false);
     expect(document.activeElement).toBe(tab);
 
-    api.push({ ...STARRED, revision: 2, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
+    api.push({ ...STARRED, revision: 2, starred: [] });
     await flushPromises();
     const list = wrapper.get('[data-testid="chat-list"]');
     expect(document.activeElement).toBe(list.element);
@@ -300,7 +300,7 @@ describe('a remote host that is not connected', () => {
   });
 
   it('moves focus from the last starred tab Delete unstarred to the sidebar toggle while the sidebar is hidden', async () => {
-    const STARRED: ShellState = { ...STATE, layout: { ...STATE.layout, sidebarVisible: false }, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [{ id: 'c1' }] } };
+    const STARRED: ShellState = { ...STATE, layout: { ...STATE.layout, sidebarVisible: false }, starred: [{ id: 'c1', projectKey: 'p1' }] };
     const api = fakeShellApi(CHATS, { getState: vi.fn(async () => STARRED) });
     const wrapper = mountApp(api);
     await flushPromises();
@@ -308,7 +308,7 @@ describe('a remote host that is not connected', () => {
     tab.focus();
     tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
     await flushPromises();
-    api.push({ ...STARRED, revision: 2, chatList: { projectKey: 'p1', worktreeOrder: [], starred: [] } });
+    api.push({ ...STARRED, revision: 2, starred: [] });
     await flushPromises();
     expect(document.activeElement).toBe(wrapper.get('[data-testid="toggle-sidebar"]').element);
   });
@@ -1354,7 +1354,7 @@ describe('chats section', () => {
   it('stars and unstars a chat from its menu and its Star button as the state names it, and marks a starred row', async () => {
     const api = fakeShellApi(CHATS);
     const wrapper = mountChats(api);
-    await wrapper.setProps({ starred: [{ id: 'c1' }] });
+    await wrapper.setProps({ starred: [{ id: 'c1', projectKey: 'p1' }] });
     await flushPromises();
     const item = (index: number) => {
       const request = api.overlayRequests[index];
@@ -1899,7 +1899,7 @@ describe('sidebar layout', () => {
     const api = fakeShellApi(CHATS, {
       listChats: vi.fn(async (projectKey: string) => ({ projectKey, chats: CHATS, tags: [], worktrees: [worktree('w1', 2), worktree('w2', 1)], projectFolder: { counts: { needsYou: 0, running: 0 } } })),
     });
-    const state: ShellState = { ...STATE, layout: { ...STATE.layout, chatView: { grouping: 'worktree', folded: { p2: ['w9'] } } }, chatList: { projectKey: 'p1', worktreeOrder: ['w2', 'w1'], starred: [] } };
+    const state: ShellState = { ...STATE, layout: { ...STATE.layout, chatView: { grouping: 'worktree', folded: { p2: ['w9'] } } }, chatList: { projectKey: 'p1', worktreeOrder: ['w2', 'w1'] } };
     const wrapper = track(mount(Sidebar, { props: { api, state }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
     const groups = () => wrapper.findAll('[data-testid="chat-group"]').map((row) => row.attributes('data-group-key'));

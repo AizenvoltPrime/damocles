@@ -11,6 +11,7 @@ import { answerInput, autofetchNow, bareRepo, gitLog, scmSection } from './suppo
 import { dockLayout, foldTools, growDock, openTool, shownTabs, splitTool, toolPane, toolTab, unsplitButton } from './support/dock';
 import { openProjectChat, setFont, settled } from './support/screenshots';
 import { answerToast, pressKeys, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
+import { setContentSize } from './support/settings';
 import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu } from './support/ui';
 import { clickSectionAction, projectRow } from './support/shell-ui';
 import { filesChip, optIn, send, shownFolder, withStub } from './support/worktree-chat';
@@ -442,6 +443,41 @@ test('a commit\'s details card shows its message, stat and files, one tab stop, 
   // the empty tree's object name is the left side's commit, and the file is missing there
   await expect.poll(async () => (await activeTab(app))?.title ?? '').toMatch(/^gone\.ts \(4b825dc[0-9a-f]*\) ↔ gone\.ts \([0-9a-f]+\)$/);
   expect((await activeTab(app))?.diff?.sides).toMatchObject({ original: { kind: 'notDisplayed', reason: 'missing' }, modified: { kind: 'text' } });
+});
+
+test('a long message and a long file list share the details card\'s room: each scrolls in its half, the files keep three rows, and the card stays inside the window', async ({ foreground: _foreground, home, launch }) => {
+  await initRepo(home, home.project);
+  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(home.project, `f${String(i).padStart(2, '0')}.ts`), `export const f${i} = ${i};\n`);
+  await git(home, home.project, 'add', '-A');
+  const body = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the body.`).join('\n');
+  await git(home, home.project, 'commit', '--quiet', '-m', 'Add forty files', '-m', body);
+  const { app } = await launch({ env: HOOKS });
+  await setContentSize(app, 1400, 640);
+  const shell = await openGraph(app, home.project);
+  const overlay = await readyOverlay(app);
+  await row(shell, 'Add forty files').click();
+  const details = card(overlay, 'Add forty files');
+  await expect(details.getByTestId('commit-flyout-file')).not.toHaveCount(0);
+  const measure = () => details.evaluate((element) => {
+    const box = (id: string): HTMLElement => element.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const message = box('commit-flyout-message');
+    const files = box('commit-flyout-files').parentElement!;
+    const middle = box('commit-flyout-body');
+    return {
+      message: { height: message.clientHeight, scrolls: message.scrollHeight > message.clientHeight },
+      files: { height: files.clientHeight, scrolls: files.scrollHeight > files.clientHeight, row: box('commit-flyout-file').offsetHeight },
+      middleScrolls: middle.scrollHeight > middle.clientHeight,
+    };
+  });
+  await expect.poll(async () => (await measure()).message.scrolls).toBe(true);
+  const shown = await measure();
+  expect(shown.files.scrolls).toBe(true);
+  expect(shown.middleScrolls).toBe(false);
+  expect(shown.files.height).toBeGreaterThanOrEqual(3 * shown.files.row);
+  // the message takes half of the room the two share, rounded down
+  expect(Math.abs(shown.message.height - shown.files.height)).toBeLessThanOrEqual(2);
+  const view = await overlayViewState(app);
+  expect(view.bounds.y + view.bounds.height).toBeLessThanOrEqual(view.content.height);
 });
 
 test('at the narrowest sidebar the details card stays inside the window, its message keeps a tab, and the header\'s actions show beside the title, which reads whole at rest', async ({ foreground: _foreground, home, launch }) => {

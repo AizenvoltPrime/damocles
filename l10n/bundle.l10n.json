@@ -257,7 +257,7 @@
   "A chat stopped working because its page kept crashing.": "A chat stopped working because its page kept crashing.",
   "This chat no longer exists.": "This chat no longer exists.",
   "This chat has no saved conversation yet.": "This chat has no saved conversation yet.",
-  "A project keeps at most {0} starred chats. Unstar one to star this chat.": "A project keeps at most {0} starred chats. Unstar one to star this chat.",
+  "Damocles keeps at most {0} starred chats. Unstar one to star this chat.": "Damocles keeps at most {0} starred chats. Unstar one to star this chat.",
   "Damocles keeps colors for at most {0} tags. To color this tag, choose Default color for another tag.": "Damocles keeps colors for at most {0} tags. To color this tag, choose Default color for another tag.",
   "Damocles could not open the menu or dialog: {0}": "Damocles could not open the menu or dialog: {0}",
   "Damocles could not open the project: {0}": "Damocles could not open the project: {0}",

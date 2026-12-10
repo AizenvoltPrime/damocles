@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { renameWithRetry, withRetry, writeJsonConfig } from '../../core/config/json-config-write';
 import { settlePending } from '../../shared/settle-pending';
 import { MAX_ID_LENGTH, MAX_STARRED_CHATS, MAX_WORKTREE_ORDER } from '../preload/shell-channels';
+import { MAX_CHAT_TITLE_CHARS } from './chat-title';
 
 export { MAX_STARRED_CHATS };
 export const CHAT_LISTS_FILE = 'chat-lists.json';
@@ -13,11 +14,17 @@ const READ_RETRY_BUDGET_MS = 1_000;
 export interface ProjectChatLists {
   // worktree ids, the first on top
   readonly worktreeOrder: readonly string[];
-  // chat ids
-  readonly starred: readonly string[];
 }
 
-const EMPTY_LISTS: ProjectChatLists = { worktreeOrder: [], starred: [] };
+/** A starred chat of any project on any host, the first leftmost. */
+export interface StarredChat {
+  readonly projectKey: string;
+  readonly chatId: string;
+  // the title main last saw, so the tab of a project no list has read since a launch has a name; absent until main saw one
+  readonly title?: string;
+}
+
+const EMPTY_LISTS: ProjectChatLists = { worktreeOrder: [] };
 
 type Log = (line: string) => void;
 
@@ -35,23 +42,64 @@ function idList(raw: unknown, max: number, name: string, log: Log): string[] | u
   return ids.slice(0, max);
 }
 
-/** The file's projects, newest last, the newest MAX_CHAT_LISTS_PROJECTS kept; a malformed project is dropped and logged. */
-export function parseChatLists(text: string, log: Log): Map<string, ProjectChatLists> {
+// A hand-written title past the bound loses the half of a surrogate pair the cut would leave.
+function starTitle(title: string): string {
+  const cut = title.slice(0, MAX_CHAT_TITLE_CHARS);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+function star(projectKey: string, chatId: string, title: string | undefined): StarredChat {
+  return title === undefined ? { projectKey, chatId } : { projectKey, chatId, title: starTitle(title) };
+}
+
+// A star of a project key, as ProjectList takes one of any length, and a chat id; undefined for anything else.
+function parseStar(raw: unknown): StarredChat | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { projectKey, chatId, title } = raw;
+  if (typeof projectKey !== 'string' || projectKey === '' || !isId(chatId) || (title !== undefined && typeof title !== 'string')) return undefined;
+  return star(projectKey, chatId, title);
+}
+
+// The file's stars in order: a repeat of a chat is dropped silently; a malformed star and those past MAX_STARRED_CHATS are
+// dropped and logged, each kind once.
+function parseStars(raw: unknown, log: Log): StarredChat[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    log('[chat-lists] dropping the starred chats, which are not a list');
+    return [];
+  }
+  const stars = new Map<string, StarredChat>();
+  let malformed = false;
+  for (const entry of raw as unknown[]) {
+    const parsed = parseStar(entry);
+    if (parsed === undefined) malformed = true;
+    else if (!stars.has(parsed.chatId)) stars.set(parsed.chatId, parsed);
+  }
+  if (malformed) log('[chat-lists] dropping a malformed starred chat');
+  if (stars.size > MAX_STARRED_CHATS) log(`[chat-lists] dropping the starred chats past ${MAX_STARRED_CHATS}`);
+  return [...stars.values()].slice(0, MAX_STARRED_CHATS);
+}
+
+/**
+ * The file's projects, newest last, the newest MAX_CHAT_LISTS_PROJECTS kept, and its stars; a malformed project or star is
+ * dropped and logged.
+ */
+export function parseChatLists(text: string, log: Log): Lists {
   const parsed = JSON.parse(text) as unknown;
   const projects = isRecord(parsed) ? parsed['projects'] : undefined;
   if (!isRecord(projects)) throw new Error('no projects record');
   const kept = new Map<string, ProjectChatLists>();
   for (const [key, raw] of Object.entries(projects)) {
     const worktreeOrder = isRecord(raw) ? idList(raw['worktreeOrder'], MAX_WORKTREE_ORDER, 'worktree order', log) : undefined;
-    const starred = isRecord(raw) ? idList(raw['starred'], MAX_STARRED_CHATS, 'starred chats', log) : undefined;
     // a project key is a folder key, of any length ProjectList takes
-    if (key !== '' && worktreeOrder && starred) kept.set(key, { worktreeOrder, starred });
+    if (key !== '' && worktreeOrder) kept.set(key, { worktreeOrder });
     else log('[chat-lists] dropping a malformed project');
   }
+  const starred = parseStars((parsed as Record<string, unknown>)['starred'], log);
   const dropped = kept.size - MAX_CHAT_LISTS_PROJECTS;
-  if (dropped <= 0) return kept;
+  if (dropped <= 0) return { projects: kept, starred };
   log(`[chat-lists] dropping the ${dropped} oldest projects`);
-  return new Map([...kept].slice(dropped));
+  return { projects: new Map([...kept].slice(dropped)), starred };
 }
 
 // The projects with projectKey's lists changed and that project the newest; the oldest past MAX_CHAT_LISTS_PROJECTS goes.
@@ -63,11 +111,14 @@ function withNewest(projects: ReadonlyMap<string, ProjectChatLists>, projectKey:
   return new Map([...next].slice(-MAX_CHAT_LISTS_PROJECTS));
 }
 
-type Projects = ReadonlyMap<string, ProjectChatLists>;
+export interface Lists {
+  readonly projects: ReadonlyMap<string, ProjectChatLists>;
+  readonly starred: readonly StarredChat[];
+}
 
 // A change's decision on the lists every earlier change left: the lists to write, if any, and its answer.
 interface Decision<T> {
-  readonly next?: Projects;
+  readonly next?: Lists;
   readonly result: T;
 }
 
@@ -79,14 +130,14 @@ export interface ChatListsStoreEvents {
 }
 
 /**
- * Each project's Chats lists in `chat-lists.json` under userData: the worktree group order, and the starred chats. Layout
- * resets never touch it. Memory changes only once a write landed (docs/invariants.md, "Desktop host").
+ * `chat-lists.json` under userData: each project's worktree group order, and the starred chats of every project and host.
+ * Layout resets never touch it. Memory changes only once a write landed (docs/invariants.md, "Desktop host").
  */
 export class ChatListsStore {
   private readonly filePath: string;
   private readonly log: Log;
   private readonly events: ChatListsStoreEvents;
-  private projects: Projects = new Map<string, ProjectChatLists>();
+  private state: Lists = { projects: new Map<string, ProjectChatLists>(), starred: [] };
   // set while the file exists but has not been read, so every change is refused
   private readError: Error | undefined;
   private readonly loggedReadErrors = new Set<string>();
@@ -106,83 +157,97 @@ export class ChatListsStore {
   }
 
   lists(projectKey: string): ProjectChatLists {
-    return this.projects.get(projectKey) ?? EMPTY_LISTS;
+    return this.state.projects.get(projectKey) ?? EMPTY_LISTS;
+  }
+
+  starred(): readonly StarredChat[] {
+    return this.state.starred;
   }
 
   /** The project's worktree group order; the project becomes the newest, and the oldest past MAX_CHAT_LISTS_PROJECTS goes. */
   setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<void> {
     if (order.length > MAX_WORKTREE_ORDER || !order.every(isId) || new Set(order).size !== order.length) return Promise.reject(new Error('Malformed worktree order'));
-    return this.change((projects) => ({ next: withNewest(projects, projectKey, (current) => ({ ...current, worktreeOrder: [...order] })), result: undefined }));
+    return this.change((state) => ({ next: { ...state, projects: withNewest(state.projects, projectKey, (current) => ({ ...current, worktreeOrder: [...order] })) }, result: undefined }));
   }
 
-  /** Stars the chat in the project, last, or unstars it; false: a star past MAX_STARRED_CHATS, which changes nothing. */
-  setStarred(projectKey: string, chatId: string, starred: boolean): Promise<boolean> {
-    if (!isId(chatId)) return Promise.reject(new Error('Malformed chat id'));
-    return this.change((projects) => {
-      const current = projects.get(projectKey)?.starred ?? [];
-      if (current.includes(chatId) === starred) return { result: true };
-      if (starred && current.length >= MAX_STARRED_CHATS) return { result: false };
-      const next = withNewest(projects, projectKey, (lists) => ({ ...lists, starred: starred ? [...lists.starred, chatId] : lists.starred.filter((id) => id !== chatId) }));
-      return { next, result: true };
+  /** Stars the project's chat last; true for a chat already starred; false: a star past MAX_STARRED_CHATS, which changes nothing. */
+  star(projectKey: string, chatId: string, title: string | undefined): Promise<boolean> {
+    if (!isId(chatId) || projectKey === '') return Promise.reject(new Error('Malformed starred chat'));
+    return this.change((state) => {
+      if (state.starred.some((each) => each.chatId === chatId)) return { result: true };
+      if (state.starred.length >= MAX_STARRED_CHATS) return { result: false };
+      return { next: { ...state, starred: [...state.starred, star(projectKey, chatId, title)] }, result: true };
     });
   }
 
-  /** Moves a starred chat to toIndex among the project's starred chats; false, changing nothing, for one it has not starred or an index past them. */
-  moveStarred(projectKey: string, chatId: string, toIndex: number): Promise<boolean> {
-    return this.change((projects) => {
-      const current = projects.get(projectKey)?.starred ?? [];
-      if (!current.includes(chatId) || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= current.length) return { result: false };
-      if (current.indexOf(chatId) === toIndex) return { result: true };
-      const next = withNewest(projects, projectKey, (lists) => {
-        const others = lists.starred.filter((id) => id !== chatId);
-        return { ...lists, starred: [...others.slice(0, toIndex), chatId, ...others.slice(toIndex)] };
-      });
-      return { next, result: true };
+  /** Unstars the chat, a deleted one included; false when it was not starred. */
+  unstar(chatId: string): Promise<boolean> {
+    return this.change((state) => {
+      if (!state.starred.some((each) => each.chatId === chatId)) return { result: false };
+      return { next: { ...state, starred: state.starred.filter((each) => each.chatId !== chatId) }, result: true };
     });
   }
 
-  /** Unstars a deleted chat in every project; false when none had starred it. */
-  forgetChat(chatId: string): Promise<boolean> {
-    return this.change((projects) => {
-      if (![...projects.values()].some((lists) => lists.starred.includes(chatId))) return { result: false };
-      return { next: new Map([...projects].map(([key, lists]) => [key, { ...lists, starred: lists.starred.filter((id) => id !== chatId) }])), result: true };
+  /** Moves a starred chat to toIndex among the starred chats; false, changing nothing, for one not starred or an index past them. */
+  moveStarred(chatId: string, toIndex: number): Promise<boolean> {
+    return this.change((state) => {
+      const at = state.starred.findIndex((each) => each.chatId === chatId);
+      if (at < 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= state.starred.length) return { result: false };
+      if (at === toIndex) return { result: true };
+      const others = state.starred.filter((each) => each.chatId !== chatId);
+      return { next: { ...state, starred: [...others.slice(0, toIndex), state.starred[at]!, ...others.slice(toIndex)] }, result: true };
+    });
+  }
+
+  /** Saves the titles main saw for starred chats, by chat id; false when none changed, which writes nothing. */
+  setStarTitles(titles: ReadonlyMap<string, string>): Promise<boolean> {
+    return this.change((state) => {
+      const changed = (each: StarredChat): boolean => {
+        const title = titles.get(each.chatId);
+        return title !== undefined && starTitle(title) !== each.title;
+      };
+      if (!state.starred.some(changed)) return { result: false };
+      return { next: { ...state, starred: state.starred.map((each) => (changed(each) ? star(each.projectKey, each.chatId, titles.get(each.chatId)) : each)) }, result: true };
     });
   }
 
   /** Unstars the project's chats that `kept` refuses, as a complete list of its chats lacks them; false when every star stays. */
   pruneStarred(projectKey: string, kept: (chatId: string) => boolean): Promise<boolean> {
-    return this.change((projects) => {
-      if ((projects.get(projectKey)?.starred ?? []).every(kept)) return { result: false };
-      return { next: new Map([...projects].map(([key, each]) => [key, key === projectKey ? { ...each, starred: each.starred.filter(kept) } : each])), result: true };
+    const pruned = (each: StarredChat): boolean => each.projectKey === projectKey && !kept(each.chatId);
+    return this.change((state) => {
+      if (!state.starred.some(pruned)) return { result: false };
+      return { next: { ...state, starred: state.starred.filter((each) => !pruned(each)) }, result: true };
     });
   }
 
   /**
-   * A relocated project's lists move to its new key. On a key that has lists, which a project listed there earlier left, each
-   * list is the moving project's first, then the other's ids it lacks, within the bounds. A second call changes nothing.
+   * A relocated project's lists and stars move to its new key. On a key that has lists, which a project listed there earlier
+   * left, its worktree order is the moving project's first, then the other's ids it lacks, within the bound. A second call
+   * changes nothing.
    */
   relocateProject(fromKey: string, toKey: string): Promise<void> {
-    return this.change((projects) => {
-      const moving = projects.get(fromKey);
-      if (fromKey === toKey || moving === undefined) return { result: undefined };
-      const landed = projects.get(toKey) ?? EMPTY_LISTS;
-      const merged: ProjectChatLists = {
-        worktreeOrder: [...new Set([...moving.worktreeOrder, ...landed.worktreeOrder])].slice(0, MAX_WORKTREE_ORDER),
-        starred: [...new Set([...moving.starred, ...landed.starred])].slice(0, MAX_STARRED_CHATS),
-      };
-      const next = new Map([...projects].flatMap(([key, lists]): Array<[string, ProjectChatLists]> => {
+    return this.change((state) => {
+      const moving = state.projects.get(fromKey);
+      const starsMove = state.starred.some((each) => each.projectKey === fromKey);
+      if (fromKey === toKey || (moving === undefined && !starsMove)) return { result: undefined };
+      const landed = state.projects.get(toKey) ?? EMPTY_LISTS;
+      const projects = moving === undefined ? state.projects : new Map([...state.projects].flatMap(([key, lists]): Array<[string, ProjectChatLists]> => {
         if (key === toKey) return [];
-        return [[key === fromKey ? toKey : key, key === fromKey ? merged : lists]];
+        return [[key === fromKey ? toKey : key, key === fromKey ? { worktreeOrder: [...new Set([...moving.worktreeOrder, ...landed.worktreeOrder])].slice(0, MAX_WORKTREE_ORDER) } : lists]];
       }));
-      return { next, result: undefined };
+      const starred = state.starred.map((each) => (each.projectKey === fromKey ? { ...each, projectKey: toKey } : each));
+      return { next: { projects, starred }, result: undefined };
     });
   }
 
-  /** Drops the lists of every project `removed` names: a removed project, or the projects of a forgotten host. */
-  forgetProjects(removed: (projectKey: string) => boolean): Promise<void> {
-    return this.change((projects) => {
-      if (![...projects.keys()].some(removed)) return { result: undefined };
-      return { next: new Map([...projects].filter(([key]) => !removed(key))), result: undefined };
+  /**
+   * Drops the lists and stars of every project `removed` names: a removed project, or the projects of a forgotten host; false
+   * when none had any, which writes nothing.
+   */
+  forgetProjects(removed: (projectKey: string) => boolean): Promise<boolean> {
+    return this.change((state) => {
+      if (![...state.projects.keys()].some(removed) && !state.starred.some((each) => removed(each.projectKey))) return { result: false };
+      return { next: { projects: new Map([...state.projects].filter(([key]) => !removed(key))), starred: state.starred.filter((each) => !removed(each.projectKey)) }, result: true };
     });
   }
 
@@ -202,7 +267,7 @@ export class ChatListsStore {
       else this.readFailed(err as NodeJS.ErrnoException);
       return;
     }
-    let parsed: Map<string, ProjectChatLists>;
+    let parsed: Lists;
     try {
       parsed = parseChatLists(text, this.log);
     } catch (err) {
@@ -219,7 +284,7 @@ export class ChatListsStore {
       this.events.setAside(backupPath);
       return;
     }
-    this.projects = parsed;
+    this.state = parsed;
     this.readError = undefined;
   }
 
@@ -234,7 +299,7 @@ export class ChatListsStore {
 
   // One change at a time, after the read: each decides and writes on the lists every earlier change left, so a bound check
   // and its write are one step and a change made before the read never drops the file's lists.
-  private change<T>(decide: (projects: Projects) => Decision<T>): Promise<T> {
+  private change<T>(decide: (state: Lists) => Decision<T>): Promise<T> {
     const run = async (): Promise<T> => {
       await this.loaded;
       if (this.readError !== undefined) {
@@ -242,11 +307,11 @@ export class ChatListsStore {
         if (this.readError !== undefined) throw new Error(`${this.filePath} could not be read, so it is not changed: ${this.readError.message}`);
         this.events.recovered();
       }
-      const { next, result } = decide(this.projects);
+      const { next, result } = decide(this.state);
       if (next === undefined) return result;
       // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
-      await writeJsonConfig(this.filePath, () => `${JSON.stringify({ projects: Object.fromEntries(next) }, null, 2)}\n`);
-      this.projects = new Map(next);
+      await writeJsonConfig(this.filePath, () => `${JSON.stringify({ projects: Object.fromEntries(next.projects), starred: next.starred }, null, 2)}\n`);
+      this.state = next;
       return result;
     };
     const step = this.queue.then(run, run);

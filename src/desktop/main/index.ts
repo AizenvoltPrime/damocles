@@ -198,13 +198,13 @@ import {
 } from './terminal-pick';
 import { windowsBuildNumber } from '../workspace/terminal/profiles';
 import { detectedProfile, profileFileKind, TerminalProfileCatalog, type LaunchProfile } from './terminal/user-profiles';
-import { TerminalService, terminalSettings, terminalTabId, type TerminalGitCredentials } from './terminal/terminal-service';
+import { TerminalService, terminalSettings, type TerminalGitCredentials } from './terminal/terminal-service';
 import { endTerminalHostQuestion, killQuestion } from './terminal/kill-confirmation';
 import { folderLinkAction, TerminalLinks, type LinkBase } from './terminal/terminal-links';
 import { pasteText, TerminalPasteGate } from './terminal/terminal-paste';
 import { askShellMenu, GestureGrant } from './clipboard-gestures';
 import { allowYoloAsker } from './allow-host-yolo';
-import { TERMINAL_LIST_DEFAULT_REM, type TerminalProfileReport, type TerminalAction, type TerminalAddToChat, type TerminalColor, type TerminalCustomIcon, type TerminalOpenLink, type TerminalOpenWebLink } from '../preload/terminal-channels';
+import { TERMINAL_LIST_DEFAULT_REM, terminalTabId, type TerminalProfileReport, type TerminalAction, type TerminalAddToChat, type TerminalColor, type TerminalCustomIcon, type TerminalOpenLink, type TerminalOpenWebLink } from '../preload/terminal-channels';
 import { capTerminalText, MAX_TERMINAL_ATTACHMENT_OMITTED_LINES } from '../preload/terminal-attachment-cap';
 import { excludeSettingGlobs } from '../workspace/search/rg-args';
 import type { SearchFolder } from '../workspace/search/types';
@@ -242,6 +242,7 @@ import { recordProjectSelection, recordSelection } from './selection-record';
 import { chatMutationResult } from './chat-mutation-result';
 import { chatsGroupedUnder, deleteRemovedWorktreeChats, deleteStoredChat, type DeleteToast } from './chat-delete';
 import { StarService } from './star-service';
+import { starRoute, type StarRoute } from './star-route';
 import { createDesktopPlatform, type DesktopPlatform } from './platform';
 import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath, type DesktopLayout } from './platform/app-paths';
 import type { ChatTabMessenger } from './platform/editor-service';
@@ -1707,7 +1708,7 @@ class DesktopApp {
         this.shell?.stateChanged();
       },
     });
-    // a shell state sent before the read lists no group order
+    // a shell state sent before the read lists no group order and no stars
     void this.chatLists.ready().then(() => this.shell?.stateChanged());
     this.stars = new StarService<DesktopPanel>({
       lists: this.chatLists,
@@ -1715,9 +1716,9 @@ class DesktopApp {
       refusesMirrored: (authority) => this.refusesMirrored(authority),
       loadedChat: (chatId) => this.loadedChat(chatId),
       projectOf: (panel) => this.projectOf(panel),
-      selectedProjectKey: () => this.selectedProjectKey,
-      connected: (authority) => authority === 'local' || this.clientFor(authority) !== undefined,
+      connected: (authority) => this.starHostConnected(authority),
       storedProjectKey: async (authority, chatId) => (await this.chatHost(authority).read('Star Chat', (core) => this.storedChat(core, chatId)))?.projectKey,
+      titleOf: (projectKey, chatId) => this.storedChatTitle(projectKey, chatId),
       unwrittenChat: () => void this.unwrittenChat(),
       missingChat: () => void this.missingChat(),
       notConnected: (authority) => void this.notifications.error(this.requireLocalization().t('{0} is not connected.', this.hostName(authority))),
@@ -2622,7 +2623,7 @@ class DesktopApp {
       persist: (terminals) => this.windowLayout.setTerminals(terminals),
       onDidChange: () => this.refreshMenuState(),
       editorTabsChanged: () => this.editorPane?.terminalTabsChanged(),
-      showEditorTab: (id) => this.editorPane?.showTerminalTab(terminalTabId(id), { focus: true }),
+      showEditorTab: (id, toIndex) => this.editorPane?.showMovedTerminalTab(terminalTabId(id), toIndex),
       showPanel: () => this.showTerminalPane(),
       spawnFailed: (message) => localization.t('The shell could not start: {0}', message),
       launchFailed: ({ reason, file, cwd }) => {
@@ -4236,7 +4237,8 @@ class DesktopApp {
   }
 
   // A chat of the offline chat list opens as its mirrored transcript; once the host connected meanwhile, its live chat opens.
-  private async openMirroredChat(authority: string, sessionId: string): Promise<SelectChatResult> {
+  // quiet: a mirror that lacks the chat says nothing, as it may only not have copied it yet
+  private async openMirroredChat(authority: string, sessionId: string, quiet = false): Promise<SelectChatResult> {
     const opened = await this.chatWork.run(sessionId, async (): Promise<SelectChatResult | undefined> => {
       const view = this.loadedChat(sessionId) ?? (await this.transcripts.openChat(authority, sessionId));
       if (!view) return undefined;
@@ -4247,7 +4249,7 @@ class DesktopApp {
     // outside the chat's work queue, which the live selection takes itself
     if (!this.mirrorListed(authority)) return this.chatHost(authority).run('Select Chat', (core) => this.selectChatIn(core, sessionId));
     log(`[chats] the mirror of ${authority} holds no chat ${sessionId}`);
-    return this.missingChat();
+    return quiet ? { ok: true } : this.missingChat();
   }
 
   // A remote project's chats while its host is connecting or offline: the session mirror's, read by this computer's core.
@@ -4756,16 +4758,58 @@ class DesktopApp {
     return deleted.result;
   }
 
-  // The project's starred chats, titled as the last catalog read or an earlier one named them.
-  private starredChats(projectKey: string): ShellStarredChat[] {
-    const starred = this.chatLists.lists(projectKey).starred;
-    if (starred.length === 0) return [];
-    const rows = this.catalogRows.get(projectKey);
-    const known = this.knownTitles.get(authorityKeyOfProject(projectKey)) ?? new Map<string, string>();
-    return starred.map((id) => {
-      const title = chatTitle(rows, known, id);
-      return title === undefined ? { id } : { id, title };
+  // The starred chats of the listed projects, with a status where their host has a core to report one.
+  private starredChats(listed: ReadonlySet<string>): ShellStarredChat[] {
+    return this.stars.shown((key) => listed.has(key)).map((star) => {
+      const authority = authorityKeyOfProject(star.projectKey);
+      const chat = this.loadedChat(star.chatId);
+      const state = this.starHostConnected(authority)
+        ? { status: statusOf(chat ? this.activityOf(chat) : this.sessionActivity.get(`${authority}\n${star.chatId}`)) }
+        : { offline: true as const };
+      return { id: star.chatId, projectKey: star.projectKey, ...(star.title !== undefined ? { title: star.title } : {}), ...state };
     });
+  }
+
+  // The chat's title as the last catalog read or an earlier one named it.
+  private storedChatTitle(projectKey: string, chatId: string): string | undefined {
+    return chatTitle(this.catalogRows.get(projectKey), this.knownTitles.get(authorityKeyOfProject(projectKey)) ?? new Map<string, string>(), chatId);
+  }
+
+  // The authority has a core to ask: this computer, or a host with a connection.
+  private starHostConnected(authority: string): boolean {
+    return authority === 'local' || this.clientFor(authority) !== undefined;
+  }
+
+  // A shell chat id: a star of another listed project opens in that project (starRoute); any other is the selected project's.
+  private async selectShellChat(chatId: string): Promise<SelectChatResult> {
+    const route = starRoute({
+      star: this.stars.starOf(chatId),
+      loaded: this.loadedChat(chatId) !== undefined,
+      selectedProjectKey: this.selectedProjectKey,
+      listed: (key) => this.projectListed(key),
+      connected: (authority) => this.starHostConnected(authority),
+      mirrored: (authority) => this.mirrorListed(authority),
+    });
+    if (route.kind === 'select') return this.selectChat(chatId);
+    const result = route.kind === 'host' ? await this.selectChat(chatId, route.authority) : await this.openOfflineStar(route, chatId);
+    if (!result.ok && result.reason === 'missing') {
+      const { projectKey, authority } = route;
+      this.stars.prune(projectKey, [], async () => this.chatHost(authority).read('List Chats', (core) => core.client.listSessions(projectKey, true)));
+    }
+    return result;
+  }
+
+  // The star's project is selected with its host connecting as the user's, and the core's first open of it opens the star.
+  private async openOfflineStar(route: Extract<StarRoute, { kind: 'offline' }>, chatId: string): Promise<SelectChatResult> {
+    this.lastChats.remember(route.projectKey, chatId);
+    const turn = this.selectionTurns.begin();
+    try {
+      await this.selectProjectWhile(route.projectKey, turn.current, true);
+      if (!turn.current() || !route.mirrored) return { ok: true };
+      return await this.openMirroredChat(route.authority, chatId, true);
+    } finally {
+      turn.settle();
+    }
   }
 
   // A new chat with no session file goes by closing it; false: it is not loaded.
@@ -4802,7 +4846,7 @@ class DesktopApp {
       },
       deleted: (id, holder) => {
         this.lastChats.forgetChat(id);
-        void this.chatLists.forgetChat(id).then((unstarred) => {
+        void this.chatLists.unstar(id).then((unstarred) => {
           if (unstarred) this.shellStateChanged();
         }, this.report('Unstarring a deleted chat'));
         if (!holder || holder.isDisposed) return;
@@ -5080,7 +5124,9 @@ class DesktopApp {
         forgetAccounts: (projectKey) => this.requireForgeHost().forgetProject(projectKey).catch(this.report('Forgetting the project\'s Git hosting accounts')),
         forgetLook: (projectKey) => this.core.run('Remove Project', (core) => core.client.themesForgetProject(projectKey)).catch(this.report('Forgetting the project\'s look and characters')),
         remove: async () => {
-          const forgetLists = (): void => void this.chatLists.forgetProjects((projectKey) => projectKey === key).catch(this.report('Forgetting the project\'s chat lists'));
+          const forgetLists = (): void => void this.chatLists.forgetProjects((projectKey) => projectKey === key).then((changed) => {
+            if (changed) this.shellStateChanged();
+          }, this.report('Forgetting the project\'s chat lists'));
           if (remote) {
             this.releaseRemoteTerminals(remote, hostTerminals!);
             await this.hostStore?.removeProject(remote.authorityKey, remote.folderKey, remote.key);
@@ -6124,7 +6170,7 @@ class DesktopApp {
       }, this.shellFailure('Trust Project', 'Damocles could not trust the project: {0}')),
       listChats: (key) => this.listChats(key),
       searchChats: (key, query) => this.searchChats(key, query),
-      selectChat: (id) => this.selectChat(id),
+      selectChat: (id) => this.selectShellChat(id),
       newChat: reportFailure((key: string | undefined, worktree?: NewChatWorktree) => this.newChat(key, worktree), this.shellFailure('New Chat', 'Damocles could not open a new conversation: {0}')),
       newChatInWorktree: reportFailure((request: NewChatInWorktreeRequest) => this.newChatInWorktree(request), this.newChatInWorktreeFailure()),
       worktreeOptions: (key) => this.worktreeOptions(key),
@@ -9410,7 +9456,9 @@ class DesktopApp {
       forgetChats: () => {
         this.offlineQueue?.forgetAuthority(authority);
         this.lastChats.forgetAuthority(authority);
-        void this.chatLists.forgetProjects((key) => authorityKeyOfProject(key) === authority).catch(this.report('Forgetting the host\'s chat lists'));
+        void this.chatLists.forgetProjects((key) => authorityKeyOfProject(key) === authority).then((changed) => {
+          if (changed) this.shellStateChanged();
+        }, this.report('Forgetting the host\'s chat lists'));
         this.forgetRelayedThemes(authority);
         this.artifactTabs?.forgetKept(authority);
       },
@@ -12628,7 +12676,8 @@ class DesktopApp {
       projectsView: this.requirePlatform().settings.get<unknown>(PROJECTS_VIEW_SETTING) === 'flat' ? 'flat' : 'grouped',
       projectGroups: this.projectGroups(projects.map((project) => project.key)),
       ...(relocationNotice ? { relocationNotice } : {}),
-      ...(projectKey !== undefined ? { chatList: { projectKey, worktreeOrder: this.chatLists.lists(projectKey).worktreeOrder, starred: this.starredChats(projectKey) } } : {}),
+      ...(projectKey !== undefined ? { chatList: { projectKey, worktreeOrder: this.chatLists.lists(projectKey).worktreeOrder } } : {}),
+      starred: this.starredChats(new Set(byKey.keys())),
     };
   }
 
@@ -13278,6 +13327,8 @@ class DesktopApp {
     else this.sessionActivity.set(sessionKey, activity);
     if (before === statusOf(activity)) return;
     for (const project of this.remoteProjects()) if (project.authorityKey === authority) this.chatsChanged(project.key);
+    // a starred chat's tab shows its status
+    if (this.stars.starOf(sessionId)) this.shellStateChanged();
   }
 
   private requireRemoteCore(authority: string): RemoteHostedCore {

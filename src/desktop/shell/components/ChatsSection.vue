@@ -42,7 +42,7 @@ const props = defineProps<{
   folded: readonly string[];
   // ShellState.chatList.worktreeOrder of projectKey
   worktreeOrder: readonly string[];
-  // ShellState.chatList.starred of projectKey; absent: none
+  // ShellState.starred, of every project; absent: none
   starred?: readonly ShellStarredChat[];
 }>();
 const emit = defineEmits<{

@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, provide, ref, shallowRef, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useElementSize, useWindowSize } from '@vueuse/core';
-import { boundChatView, boundGraphChoices, boundRepositoryViewStates, MAX_SEARCH_VIEW_STATES, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, TOOL_IDS, type DamoclesShellApi, type FileRef, type GraphRefChoice, type SearchViewState, type ShellChatView, type ShellDockLayout, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellStarredChat, type ShellState, type ToolId } from '../../preload/shell-channels';
+import { boundChatView, boundGraphChoices, boundRepositoryViewStates, MAX_SEARCH_VIEW_STATES, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, TOOL_IDS, type DamoclesShellApi, type FileRef, type GraphRefChoice, type SearchViewState, type ShellChatView, type ShellDockLayout, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellState, type ToolId } from '../../preload/shell-channels';
 import { CHAT_LIST_STORE } from '../chat-list-store';
 import { projectHost } from '../project-host';
 import { revealTool, setDockHeight, shownDock } from '../../preload/sidebar-dock';
@@ -222,8 +222,7 @@ function saveFoldedGroups(projectKey: string, folded: readonly string[]): void {
 const chatListStore = inject(CHAT_LIST_STORE);
 if (!chatListStore) throw new Error('No page provides CHAT_LIST_STORE');
 const selectedChatList = computed(() => (props.state.chatList?.projectKey === props.state.selected.projectKey ? props.state.chatList : undefined));
-// one empty list each, so a render does not hand the chat list a new order to settle a drag on
-const NO_STARS: readonly ShellStarredChat[] = [];
+// one empty list, so a render does not hand the chat list a new order to settle a drag on
 const NO_KEYS: readonly string[] = [];
 
 // Source control's View & Sort, one choice for every project as in VS Code.
@@ -371,7 +370,7 @@ defineExpose({
           :grouping="layout.chatView.grouping"
           :folded="state.selected.projectKey !== undefined ? layout.chatView.folded[state.selected.projectKey] ?? NO_KEYS : NO_KEYS"
           :worktree-order="selectedChatList?.worktreeOrder ?? NO_KEYS"
-          :starred="selectedChatList?.starred ?? NO_STARS"
+          :starred="state.starred"
           :style="{ flex: '1 1 0px', minHeight: `${minSection}px` }"
           @grouping="saveChatView({ ...layout.chatView, grouping: $event })"
           @folded="saveFoldedGroups"

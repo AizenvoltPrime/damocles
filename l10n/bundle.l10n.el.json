@@ -257,7 +257,7 @@
   "A chat stopped working because its page kept crashing.": "Μια συνομιλία σταμάτησε να λειτουργεί επειδή η σελίδα της κατέρρεε επανειλημμένα.",
   "This chat no longer exists.": "Αυτή η συνομιλία δεν υπάρχει πλέον.",
   "This chat has no saved conversation yet.": "Αυτή η συνομιλία δεν έχει ακόμη αποθηκευμένη συζήτηση.",
-  "A project keeps at most {0} starred chats. Unstar one to star this chat.": "Ένα έργο κρατά έως {0} συνομιλίες με αστέρι. Αφαιρέστε το αστέρι από μία για να βάλετε αστέρι σε αυτήν.",
+  "Damocles keeps at most {0} starred chats. Unstar one to star this chat.": "Το Damocles κρατά έως {0} συνομιλίες με αστέρι. Αφαιρέστε το αστέρι από μία για να βάλετε αστέρι σε αυτήν.",
   "Damocles keeps colors for at most {0} tags. To color this tag, choose Default color for another tag.": "Το Damocles κρατά χρώματα για έως {0} ετικέτες. Για να δώσετε χρώμα σε αυτή την ετικέτα, επιλέξτε Προεπιλεγμένο χρώμα για μια άλλη ετικέτα.",
   "Damocles could not open the menu or dialog: {0}": "Το Damocles δεν μπόρεσε να ανοίξει το μενού ή το παράθυρο διαλόγου: {0}",
   "Damocles could not open the project: {0}": "Το Damocles δεν μπόρεσε να ανοίξει το έργο: {0}",

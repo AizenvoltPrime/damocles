@@ -60,7 +60,7 @@ test('the Starred strip with an open and a hovered tab keeps one height and the 
     await openProjectChat(app, home.project);
     const shell = await readyShell(app);
     for (const id of ids) await clickRowAction(shell, id, 'star');
-    await expect.poll(async () => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id)).toEqual(ids);
+    await expect.poll(async () => (await shellState(app)).starred.map((star) => star.id)).toEqual(ids);
     await clickChat(shell, ids[0]!);
     await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(ids[0]);
     const chat = await activeChat(app);

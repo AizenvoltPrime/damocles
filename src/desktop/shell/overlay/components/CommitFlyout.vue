@@ -32,10 +32,14 @@ const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), [tabindex]:not([
 // rem of a file row, its h-6.5, by which the file list places its rows; rows drawn beyond those in view on either side
 const FILE_ROW_REM = 1.625;
 const FILE_OVERSCAN = 10;
+// rows the message's cap leaves the file list, and rem of a one-line message: its 1.25rem line and py-2.5
+const FILE_FLOOR_ROWS = 3;
+const MESSAGE_MIN_REM = 2.5;
 
 const subjectId = useId();
 const card = ref<HTMLElement | null>(null);
 const closeButton = ref<InstanceType<typeof Button> | null>(null);
+const body = ref<HTMLElement | null>(null);
 const messageBox = ref<HTMLElement | null>(null);
 const fileList = ref<HTMLElement | null>(null);
 
@@ -43,6 +47,8 @@ const target = computed(() => ({ repoId: props.request.repoId, hash: props.reque
 const view = computed(() => props.request.view);
 const commit = computed(() => view.value.commit);
 const frame = computed(() => flyoutFrame(props.request.anchor));
+// px; undefined until place() measured the card
+const messageMaxHeight = ref<number | undefined>();
 const side = ref<'beside' | 'over'>(frame.value.side);
 
 const subject = computed(() => visibleText(commit.value.subject));
@@ -273,12 +279,32 @@ function onKeydown(event: KeyboardEvent): void {
   act(props.api.leaveCommitFlyout(target.value, event.shiftKey ? 'backward' : 'forward'), 'leave');
 }
 
+// The message never shrinks for the file list. The two share the room the card's other rows leave under its cap, as panes
+// of VS Code's SplitView share theirs: the message shows whole up to half of it, or more while the files need less, and it
+// leaves the files FILE_FLOOR_ROWS rows. Below a one-line message and those rows the whole middle scrolls.
+function messageCap(element: HTMLElement): number | undefined {
+  const middle = body.value;
+  const message = messageBox.value;
+  if (!middle || !message) return undefined;
+  const others = element.offsetHeight + middle.scrollHeight - middle.clientHeight - message.offsetHeight - (fileList.value?.offsetHeight ?? 0);
+  const room = frame.value.maxHeight - others;
+  const row = fileRowHeight.value;
+  const filesNeed = files.value.length * row;
+  const filesFloor = Math.min(files.value.length, FILE_FLOOR_ROWS) * row;
+  return Math.max(remPx(MESSAGE_MIN_REM), Math.min(room - filesFloor, Math.max(Math.floor(room / 2), room - filesNeed)));
+}
+
 // Main renders a hidden view no frames, so the first rect is measured by layout, not by an observer; the rect is shell CSS px.
 let placed = '';
 async function place(): Promise<void> {
   await nextTick();
   const element = card.value;
   if (!element) return;
+  const cap = messageCap(element);
+  if (cap !== messageMaxHeight.value) {
+    messageMaxHeight.value = cap;
+    await nextTick();
+  }
   const message = messageBox.value;
   messageScrolls.value = message !== null && message.scrollHeight > message.clientHeight;
   measureFiles();
@@ -360,8 +386,9 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
     </header>
 
     <!-- Only the message and the file list scroll at a normal height; the whole middle scrolls only in a window too short for
-         their smallest. -->
+         a one-line message and the files' floor (messageCap). -->
     <div
+      ref="body"
       data-testid="commit-flyout-body"
       class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2 pb-3"
     >
@@ -448,7 +475,8 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
           :role="messageScrolls ? 'region' : undefined"
           :aria-label="messageScrolls ? t('graph.details.message') : undefined"
           :tabindex="messageScrolls ? 0 : undefined"
-          class="max-h-64 min-h-10 shrink overflow-y-auto rounded-8 bg-(--d-text)/4 px-3 py-2.5 text-12.5/5 wrap-anywhere whitespace-pre-wrap select-text focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-hidden"
+          :style="messageMaxHeight === undefined ? undefined : { maxHeight: `${messageMaxHeight}px` }"
+          class="shrink-0 overflow-y-auto rounded-8 bg-(--d-text)/4 px-3 py-2.5 text-12.5/5 wrap-anywhere whitespace-pre-wrap select-text focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-hidden"
         >
           <!-- inline elements only, so pre-wrap keeps the message's whitespace -->
           <template

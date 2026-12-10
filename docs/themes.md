@@ -471,9 +471,11 @@ theme CSS. Neither do the code editor (Monaco) and the terminal's screen (xterm)
 | `chatChrome` | The chat header (the chat's title and status dot and the toolbar's buttons), whose menus open outside it, and in the message box the mention and attach buttons, each on its own. It takes paint properties only (see Allowed properties), so nothing in it changes size or moves: the header's content shares its room with the project folder and branch line, a safety mark, and the message box buttons sit beside the run controls. The header and each button's box keep their size. The folder and branch line with the worktree chip, and the message box's text field, attachments, permission mode, YOLO, IDE context, model, microphone and send or stop controls take no theme CSS; their colors come from the tokens. |
 
 Each region's CSS applies to what is inside each element of that region, on its own (`@scope`), never to the element itself.
-It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a rail cap's host icon and color dot,
-the chat header's folder, branch and worktree line), which always paint above the content around them, and it cannot reach
-outside the element: the element clips what it paints, so nothing a theme draws can cover another part of the window. The
+It stops at trusted UI and at safety marks inside it (host badges, the Untrusted badge, a rail cap's host icon with its tint
+and corner badges, the chat header's folder, branch and worktree line), which always paint above the content around them.
+A rail cap's mark paints its own opaque ground, so a background or shadow a theme paints under it never shows through its tint.
+It also stops at what paints above those marks during a drag in the project rail (the drop line and the group or project
+being dragged), and it cannot reach outside the element: the element clips what it paints, so nothing a theme draws can cover another part of the window. The
 status strip, the run status row, the terminal header, the chat header and the message box's mention and attach buttons sit
 in a box of their own size, which keeps that size whatever a theme does inside it; what a theme enlarges or moves there is
 clipped to the box. `chatChrome` takes paint properties only, and the project rail only the paint properties of the
@@ -591,8 +593,9 @@ form would not read back as what was checked is removed whole.
   `prefers-contrast`, `forced-colors`, `hover` and `pointer`. A condition that holds a `url()` is removed with its block.
   `@import`, `@font-face`, `@layer`, `@scope`, `@keyframes`, `@property` and every other at-rule are removed.
 - Selectors: a selector naming `:root`, `html`, `body`, `:host`, `:host-context()`, `::part`, `::slotted`, `:scope`, `&`,
-  `:has()`, `[data-theme-scope]`, `[data-trusted]`, any `[class]` attribute, or a class starting with `monaco`, `mtk`,
-  `view-line` or `xterm` is removed, and so is a selector that starts with a combinator (`> p`, `~ p`). Pseudo-elements: only
+  `:has()`, `[data-theme-scope]`, `[data-theme-stop]`, `[data-trusted]`, any `[class]` attribute, or a class starting
+  with `monaco`, `mtk`, `view-line` or `xterm` is removed, and so is a selector that starts with a combinator (`> p`, `~ p`).
+  Pseudo-elements: only
   `::selection`, `::placeholder` and `::marker`; `::before`, `::after` and their one-colon forms are removed. A selector
   the browser would refuse its whole rule for is removed too: a namespace prefix other than `*|` (`svg|a`), a type name
   that is not first in its compound, a doubled or trailing combinator, attribute flags other than `i` and `s`, a
@@ -673,9 +676,9 @@ Every other property is removed: among them `display`, `visibility`, `position`,
 removed: the chat header's content shares its room with the folder and branch line, a safety mark, and the message box's
 buttons sit beside the run controls, so no size a theme sets there may decide how much room a trusted element gets.
 
-The project rail paints the same paint properties of the `sidebar` CSS and nothing else of it: a host cap's icon and color
-dot are safety marks in the rail's fixed width, and a margin or padding on the rail's list, a host's group or its cap would
-push them out of the rail. The `sidebar` CSS keeps those declarations and lists none of them as removed, since the chat
+The project rail paints the same paint properties of the `sidebar` CSS and nothing else of it: a host cap's icon and its
+tint are a safety mark in the rail's fixed width, and a margin or padding on the rail's list, a host's group or its cap would
+push it out of the rail. The `sidebar` CSS keeps those declarations and lists none of them as removed, since the chat
 list and the tools take them.
 
 ### What may change between versions

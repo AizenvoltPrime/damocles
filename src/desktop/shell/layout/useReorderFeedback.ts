@@ -26,8 +26,10 @@ export interface ReorderFeedbackOptions {
 }
 
 /**
- * What a reorder shows around the owner's order: the drop line, a scroll near the scroller's edges during a native drag, the slide of
- * a moved item once the owner publishes the move (none under reduced motion), the move's announcement, and keyboard steps.
+ * What a reorder shows around the owner's order: the drop line, a scroll near the scroller's edges during a native drag, the
+ * slide of a moved item once the owner publishes the move (none under reduced motion), the move's announcement, and keyboard
+ * steps. An item dropped in from outside the list (overInsert, dropInsert) gets the line, the edge scroll and the
+ * announcement once the owner publishes it; the items it pushes aside slide.
  */
 export function useReorderFeedback(options: ReorderFeedbackOptions) {
   const { axis } = options;
@@ -35,29 +37,33 @@ export function useReorderFeedback(options: ReorderFeedbackOptions) {
   const line = shallowRef<number | null>(null);
   const announcement = ref('');
 
-  // The index a drop of `id` at `point` gives it, and the line marking it; null where it stays.
-  function landing(id: string, point: { readonly x: number; readonly y: number }): { readonly index: number; readonly line: number } | null {
-    const order = options.order();
-    const from = order.indexOf(id);
-    const items = order.map(options.element);
-    if (from < 0 || items.some((item) => !item)) return null;
+  // The slot, 0 to the item count, `point` falls in, and the line marking it; null while an item is not rendered.
+  function slotOf(point: { readonly x: number; readonly y: number }): { readonly slot: number; readonly line: number } | null {
+    const items = options.order().map(options.element);
+    if (items.some((item) => !item)) return null;
     const shown = items as HTMLElement[];
     // a right-to-left row is read mirrored, so its first item counts from its right edge
     const scroller = options.scroller.value;
     const sign = scroller && runsBackward(scroller, axis) ? -1 : 1;
     const oriented = (rect: ItemRect): ItemRect => (sign < 0 ? mirrored(rect) : rect);
     const slot = slotAt(shown.map((item) => oriented(item.getBoundingClientRect())), { x: sign * point.x, y: point.y }, axis);
-    const index = indexForSlot(from, slot);
-    if (index === null) return null;
     const offsets = shown.map((item) => oriented({ left: item.offsetLeft, top: item.offsetTop, width: item.offsetWidth, height: item.offsetHeight }));
-    return { index, line: sign * slotLine(offsets, slot, axis) };
+    return { slot, line: sign * slotLine(offsets, slot, axis) };
+  }
+
+  // The index a drop of `id` at `point` gives it, and the line marking it; null where it stays.
+  function landing(id: string, point: { readonly x: number; readonly y: number }): { readonly index: number; readonly line: number } | null {
+    const from = options.order().indexOf(id);
+    const at = from < 0 ? null : slotOf(point);
+    const index = at && indexForSlot(from, at.slot);
+    return at && index !== null ? { index, line: at.line } : null;
   }
 
   const edge = useDragAutoScroll(options.scroller, axis);
-  // the drag over the items, whose slot moves under it as they scroll
-  let hovering: { readonly id: string; readonly point: { readonly x: number; readonly y: number } } | undefined;
+  // the drag over the items, whose slot moves under it as they scroll; id null for an item from outside the list
+  let hovering: { readonly id: string | null; readonly point: { readonly x: number; readonly y: number } } | undefined;
   useEventListener(options.scroller, 'scroll', () => {
-    if (hovering) line.value = landing(hovering.id, hovering.point)?.line ?? null;
+    if (hovering) line.value = (hovering.id === null ? slotOf(hovering.point) : landing(hovering.id, hovering.point))?.line ?? null;
   }, { passive: true });
 
   /** A drag of `id` over `point`: draws the line and scrolls near an edge; false where a drop there moves nothing. */
@@ -67,6 +73,24 @@ export function useReorderFeedback(options: ReorderFeedbackOptions) {
     line.value = at?.line ?? null;
     edge.onDragOver({ clientX: point.x, clientY: point.y });
     return at !== null;
+  }
+
+  /** A drag of an item from outside the list over `point`: draws the line where it would go in and scrolls near an edge. */
+  function overInsert(point: { readonly x: number; readonly y: number }): void {
+    hovering = { id: null, point };
+    line.value = slotOf(point)?.line ?? null;
+    edge.onDragOver({ clientX: point.x, clientY: point.y });
+  }
+
+  /**
+   * A drop at `point` of an item from outside the list, which the owner publishes as `id`: the index it goes in at, null while
+   * an item is not rendered.
+   */
+  function dropInsert(id: string, point: { readonly x: number; readonly y: number }): number | null {
+    const at = slotOf(point);
+    leave();
+    inserting = id;
+    return at?.slot ?? null;
   }
 
   function leave(): void {
@@ -86,6 +110,8 @@ export function useReorderFeedback(options: ReorderFeedbackOptions) {
 
   // The item the last move here asked for: a swap of two neighbours reads as a move of either, so the announcement names this one.
   let requested: string | undefined;
+  // the item the last drop from outside the list put in, announced when the next published order first lists it
+  let inserting: string | undefined;
 
   /** Asks the owner to move `id` to `toIndex`, as a drop or a key does; resolves as the owner's write settles, false where refused. */
   async function move(id: string, toIndex: number): Promise<boolean> {
@@ -117,8 +143,10 @@ export function useReorderFeedback(options: ReorderFeedbackOptions) {
     const before = published;
     published = [...options.order()];
     const asked = requested !== undefined && before.length === published.length && published.includes(requested) && before.indexOf(requested) !== published.indexOf(requested) ? { id: requested, index: published.indexOf(requested) } : undefined;
+    const inserted = inserting !== undefined && !before.includes(inserting) && published.includes(inserting) ? { id: inserting, index: published.indexOf(inserting) } : undefined;
     requested = undefined;
-    const moved = asked ?? movedItem(before, published);
+    inserting = undefined;
+    const moved = asked ?? inserted ?? movedItem(before, published);
     if (!moved) return;
     const focused = document.activeElement;
     const keepFocus = focused instanceof HTMLElement && options.element(moved.id)?.contains(focused) === true ? focused : undefined;
@@ -143,5 +171,5 @@ export function useReorderFeedback(options: ReorderFeedbackOptions) {
     });
   }, { flush: 'pre' });
 
-  return { line, announcement, holding: edge.holding, over, leave, drop, step, move };
+  return { line, announcement, holding: edge.holding, over, overInsert, leave, drop, dropInsert, step, move };
 }

@@ -6,6 +6,8 @@
 @import "tailwindcss";
 @import "./styles/tokens.css" layer(app);
 @import "./styles/motion.css" layer(app);
+/* Tailwind emits only the utilities it finds in scanned files; HOST_TINT writes its class in host-colors.ts. */
+@source "../shared/host-colors.ts";
 
 /* Must match the scope roots and marks the sanitizer's @scope names (src/shared/themes/css-sanitizer.ts). Trusted roots and
    marks take --d-font and --d-mono as Damocles' own stacks from main's trusted CSS; VS Code keeps its own font there. */

@@ -1447,6 +1447,62 @@ describe('terminal tabs', () => {
     expect(pane.activeTabId()).toBe('terminal:term-1');
   });
 
+  it('places a terminal moved into the editor at the shown index its drop named, clamping an index past the tabs to the last', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    const source = terminalSource(['term-1']);
+    terminalTabs = source;
+    const a = await pane.openFromUser(project.key, 'a.ts');
+    const b = await pane.openFromUser(project.key, 'b.ts');
+    if (!a.ok || !b.ok) throw new Error('not opened');
+    const shown = (): string[] => pane.state().tabs.map((tab) => tab.id);
+    source.ids = ['term-1', 'term-2'];
+    pane.terminalTabsChanged();
+    pane.showMovedTerminalTab('terminal:term-2', 1);
+    expect(shown()).toEqual([a.tabId, 'terminal:term-2', b.tabId, 'terminal:term-1']);
+    expect(source.reordered.at(-1)).toEqual(['terminal:term-2', 'terminal:term-1']);
+    expect(pane.activeTabId()).toBe('terminal:term-2');
+    expect(source.activated.at(-1)).toBe('terminal:term-2');
+    source.ids = [...source.ids, 'term-3'];
+    pane.terminalTabsChanged();
+    pane.showMovedTerminalTab('terminal:term-3', 0);
+    expect(shown()).toEqual(['terminal:term-3', a.tabId, 'terminal:term-2', b.tabId, 'terminal:term-1']);
+    // a file tab last, so a tab left where the pane first put it (after term-1) is not last
+    write('c.ts', 'c');
+    const c = await pane.openFromUser(project.key, 'c.ts');
+    if (!c.ok) throw new Error('not opened');
+    await pane.tabAction('activate', 'terminal:term-3');
+    pane.moveTab(c.tabId, 5);
+    source.ids = [...source.ids, 'term-4'];
+    pane.terminalTabsChanged();
+    expect(shown().at(-1)).toBe(c.tabId);
+    pane.showMovedTerminalTab('terminal:term-4', 99);
+    expect(shown().at(-1)).toBe('terminal:term-4');
+    expect(pane.activeTabId()).toBe('terminal:term-4');
+  });
+
+  it('places a terminal moved into the editor with no index right of the active tab, as VS Code opens an editor', async () => {
+    write('a.ts', 'a');
+    write('b.ts', 'b');
+    const source = terminalSource(['term-1']);
+    terminalTabs = source;
+    const a = await pane.openFromUser(project.key, 'a.ts');
+    const b = await pane.openFromUser(project.key, 'b.ts');
+    if (!a.ok || !b.ok) throw new Error('not opened');
+    const shown = (): string[] => pane.state().tabs.map((tab) => tab.id);
+    await pane.tabAction('activate', a.tabId);
+    source.ids = ['term-1', 'term-2'];
+    pane.terminalTabsChanged();
+    pane.showMovedTerminalTab('terminal:term-2', undefined);
+    expect(shown()).toEqual([a.tabId, 'terminal:term-2', b.tabId, 'terminal:term-1']);
+    expect(pane.activeTabId()).toBe('terminal:term-2');
+    // the moved tab is active now, so the next goes right of it
+    source.ids = [...source.ids, 'term-3'];
+    pane.terminalTabsChanged();
+    pane.showMovedTerminalTab('terminal:term-3', undefined);
+    expect(shown()).toEqual([a.tabId, 'terminal:term-2', 'terminal:term-3', b.tabId, 'terminal:term-1']);
+  });
+
   it('gives way to the file tab activated last when the active terminal tab leaves, and activates one listed into an empty pane', async () => {
     write('a.ts', 'a');
     const source = terminalSource(['term-1']);

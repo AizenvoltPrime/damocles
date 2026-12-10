@@ -254,7 +254,9 @@
       "moveRight": "Μετακίνηση δεξιά",
       "unstar": "Αφαίρεση αστεριού",
       "unstarTitle": "Αφαίρεση αστεριού από τη συνομιλία {title}",
-      "moved": "Η συνομιλία {name} μετακινήθηκε στη θέση {position} από {count}"
+      "moved": "Η συνομιλία {name} μετακινήθηκε στη θέση {position} από {count}",
+      "place": "{project} στο {host}",
+      "offline": "Το {host} δεν είναι συνδεδεμένο"
     },
     "menuLabel": "Ενέργειες για {title}",
     "tagPlaceholder": "Εισαγάγετε ετικέτα…",

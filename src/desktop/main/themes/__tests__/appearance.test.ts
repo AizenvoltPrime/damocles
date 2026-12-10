@@ -397,7 +397,7 @@ describe('main follows the settings and nativeTheme', () => {
     const following = followThemeSettings(settings, library([ok(STYLED)]));
     const chat = currentTheme('region', 'chat').customCss;
     const shell = currentTheme('region', 'shell').customCss;
-    expect(chat).toBe('@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { :where(:scope) p{color:red} } }');
+    expect(chat).toBe('@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm) { :where(:scope) p{color:red} } }');
     expect(shell).toContain('[data-theme-scope~="sidebar"]');
     expect(shell).toContain('[data-theme-scope~="titlebar"]');
     expect(shell).not.toContain('transcript');

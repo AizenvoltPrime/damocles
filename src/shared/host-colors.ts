@@ -27,6 +27,9 @@ export function canonicalHostColor(text: string): CustomHostColor | null | undef
   return isTransparent(hex) ? null : (hex as CustomHostColor);
 }
 
+// The tint behind a host badge's label and a rail cap's glyph, the percent safety-colors.test.ts proves their text on.
+export const HOST_TINT = 'bg-(--tone)/15';
+
 export interface HostColorLook {
   class: string;
   style?: Record<string, string>;

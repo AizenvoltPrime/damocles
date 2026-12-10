@@ -11,6 +11,8 @@ import {
   TERMINAL_COLORS,
   TERMINAL_CUSTOM_ICONS,
   TERMINAL_LIST_DEFAULT_REM,
+  TERMINAL_TAB_PREFIX,
+  terminalTabId,
   TERMINAL_LIST_MAX_REM,
   TERMINAL_LIST_MIN_REM,
   TERMINAL_PANE_SIZES_EPSILON,
@@ -134,13 +136,6 @@ export interface PersistedTerminals {
 
 export const DEFAULT_PERSISTED_TERMINALS: PersistedTerminals = { version: 2, listWidthRem: TERMINAL_LIST_DEFAULT_REM, groups: [], active: null, editor: [] };
 
-// An editor-hosted terminal's tab id is this prefix and the terminal's id.
-const TERMINAL_TAB_PREFIX = 'terminal:';
-
-export function terminalTabId(id: string): string {
-  return `${TERMINAL_TAB_PREFIX}${id}`;
-}
-
 /** Equal shares for count panes, as VS Code's Sizing.Distribute leaves them after a split or a removal. */
 export function equalPaneSizes(count: number): number[] {
   return Array.from({ length: count }, () => 1 / count);
@@ -218,8 +213,9 @@ export interface TerminalServiceDeps {
   readonly onDidChange: () => void;
   // the editor-hosted terminals or their titles changed (TerminalTabSource)
   readonly editorTabsChanged: () => void;
-  // a terminal moved into the editor: the editor activates its tab, showing the pane, and the terminal takes focus
-  readonly showEditorTab: (id: string) => void;
+  // a terminal moved into the editor: the editor places its tab at toIndex of the shown tabs, else right of the active tab,
+  // activates it, showing the pane, and the terminal takes focus
+  readonly showEditorTab: (id: string, toIndex: number | undefined) => void;
   // a terminal moved into the panel: the terminal pane shows
   readonly showPanel: () => void;
   // a localized line the terminal shows when its shell could not start
@@ -1067,7 +1063,7 @@ export class TerminalService {
       return;
     }
     if (move.kind === 'toEditor') {
-      this.toEditor(terminal);
+      this.toEditor(terminal, move.toIndex);
       return;
     }
     const group = this.groupOf(move.id);
@@ -1092,8 +1088,9 @@ export class TerminalService {
   }
 
   // Move Terminal into Editor Area (VS Code's moveToEditor): the terminal leaves its group, the panel's active passing on as a
-  // kill's does, for the last editor tab, which the editor activates and focuses.
-  private toEditor(terminal: Terminal): void {
+  // kill's does, for an editor tab at toIndex of the shown tabs, else right of the active tab, which the editor activates and
+  // focuses.
+  private toEditor(terminal: Terminal, toIndex: number | undefined): void {
     const group = this.groupOf(terminal.id);
     if (!group || terminal.task) {
       this.deps.log(`[terminal] not moving ${terminal.id} into the editor: ${group ? 'a task stays in the panel' : 'it is in the editor already'}`);
@@ -1103,7 +1100,7 @@ export class TerminalService {
     this.editor.push(terminal.id);
     this.focused = terminal.id;
     this.moved();
-    this.deps.showEditorTab(terminal.id);
+    this.deps.showEditorTab(terminal.id, toIndex);
   }
 
   // An editor terminal back into the panel (VS Code's moveToTerminalView): detach appends a group of one, reorder places one

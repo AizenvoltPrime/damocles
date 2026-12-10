@@ -11,7 +11,8 @@ import type { OverlayAnswer, OverlayRequest } from '../../preload/overlay-channe
 
 type Api = Pick<DamoclesShellApi, 'selectChat' | 'setStarred' | 'moveStarred' | 'requestOverlay' | 'listChats' | 'searchChats'>;
 
-const STARS: readonly ShellStarredChat[] = [{ id: 'a' }, { id: 'b', title: 'Published B' }, { id: 'c' }];
+const STARS: readonly ShellStarredChat[] = [{ id: 'a', projectKey: 'p1' }, { id: 'b', projectKey: 'p1', title: 'Published B' }, { id: 'c', projectKey: 'p1' }];
+const PLACES = new Map([['p1', { project: 'alpha' }], ['p2', { project: 'beta' }], ['ssh+h1|app', { project: 'app', host: 'prod-1' }]]);
 const mounted: VueWrapper[] = [];
 let api: Api;
 let answer: OverlayAnswer;
@@ -38,7 +39,7 @@ function mountTabs(starred: readonly ShellStarredChat[] = STARS, selectedChatId:
     projectFolder: { counts: { needsYou: 0, running: 0 } },
   };
   const wrapper = mount(StarredTabs, {
-    props: { api, starred, projectKey: 'p1', selectedChatId },
+    props: { api, starred, projectKey: 'p1', selectedChatId, places: PLACES },
     global: { plugins: [shellI18n], provide: { [CHAT_LIST_STORE as symbol]: store } },
     attachTo: document.body,
   });
@@ -72,7 +73,59 @@ describe('Starred tabs', () => {
     expect(tabs(wrapper).map((each) => each.get('[data-testid="starred-tab-title"]').text())).toEqual(['Fix login', 'Published B', 'New chat']);
     expect(tab(wrapper, 'c').attributes('data-chat-state')).toBe('running');
     expect(tab(wrapper, 'c').text()).toContain('Running');
-    expect(tab(wrapper, 'b').attributes('data-chat-state')).toBe('idle');
+    // the list lacks b and main published no state for it
+    expect(tab(wrapper, 'b').attributes('data-chat-state')).toBeUndefined();
+  });
+
+  it('names where a chat of another project is, in its tooltip and description, and marks one whose host is not connected', async () => {
+    const wrapper = mountTabs([
+      { id: 'a', projectKey: 'p1' },
+      // the selected project's list holds a chat c, which is not this star's chat
+      { id: 'c', projectKey: 'p2', title: 'Beta chat', status: 'idle' },
+      { id: 'r', projectKey: 'ssh+h1|app', title: 'Deploy', offline: true },
+    ]);
+    expect(tab(wrapper, 'a').attributes('title')).toBe('Fix login');
+    expect(tab(wrapper, 'a').attributes('aria-description')).toBeUndefined();
+    expect(tab(wrapper, 'a').attributes('data-elsewhere')).toBeUndefined();
+    expect(tab(wrapper, 'c').attributes('title')).toBe('Beta chat\nbeta');
+    expect(tab(wrapper, 'c').attributes('aria-description')).toBe('beta');
+    expect(tab(wrapper, 'c').attributes('data-chat-state')).toBe('idle');
+    const offline = tab(wrapper, 'r');
+    expect(offline.attributes('title')).toBe('Deploy\napp on prod-1\nprod-1 is not connected');
+    expect(offline.attributes('aria-description')).toBe('app on prod-1, prod-1 is not connected');
+    expect(offline.attributes('data-offline')).toBe('true');
+    expect(offline.attributes('data-chat-state')).toBeUndefined();
+    expect(offline.find('[data-testid="starred-tab-offline"]').exists()).toBe(true);
+    // the description says the place once; nothing in the tab's content repeats it
+    expect(offline.findAll('.sr-only')).toHaveLength(0);
+    await offline.trigger('click');
+    expect(api.selectChat).toHaveBeenCalledWith('r');
+  });
+
+  it('shows another project\'s name after the title, muted, shrinking first and out of the accessible name', () => {
+    const wrapper = mountTabs([{ id: 'a', projectKey: 'p1' }, { id: 'r', projectKey: 'ssh+h1|app', title: 'Deploy' }]);
+    expect(tab(wrapper, 'a').find('[data-testid="starred-tab-project"]').exists()).toBe(false);
+    expect(tab(wrapper, 'a').get('[data-testid="starred-tab-title"]').classes()).toContain('flex-1');
+    const other = tab(wrapper, 'r');
+    const project = other.get('[data-testid="starred-tab-project"]');
+    expect(project.text()).toBe('app');
+    expect(project.attributes('aria-hidden')).toBe('true');
+    expect(project.classes()).toEqual(expect.arrayContaining(['text-(--d-faint-text)', 'truncate', 'min-w-0', 'flex-[1_999_auto]']));
+    expect(other.get('[data-testid="starred-tab-title"]').classes()).toEqual(expect.arrayContaining(['flex-[0_1_auto]', 'truncate']));
+    expect(other.get('[data-testid="starred-tab-title"]').element.nextElementSibling).toBe(project.element);
+  });
+
+  it('shows the state main published for a chat of another project, and says it to a screen reader', () => {
+    const wrapper = mountTabs([
+      { id: 'w', projectKey: 'p2', title: 'Waiting', status: 'waiting' },
+      { id: 'r', projectKey: 'p2', title: 'Running', status: 'running' },
+    ]);
+    expect(tab(wrapper, 'w').attributes('data-chat-state')).toBe('waiting');
+    expect(tab(wrapper, 'w').get('.sr-only').text()).toBe(', Needs you');
+    expect(tab(wrapper, 'w').find('.d-pulsing').exists()).toBe(true);
+    expect(tab(wrapper, 'r').attributes('data-chat-state')).toBe('running');
+    expect(tab(wrapper, 'r').get('.sr-only').text()).toBe(', Running');
+    expect(tab(wrapper, 'r').find('.d-spinning').exists()).toBe(true);
   });
 
   it('marks the open chat\'s tab bold over an accent underline, the one tab stop, with × shown; the others show × on hover', () => {
@@ -145,10 +198,10 @@ describe('Starred tabs', () => {
 
   // The grid shows the strip only while a chat is starred, so the last unstar unmounts it.
   it('asks its parent for a focus target when the last tab Delete unstarred goes, and not for one unstarred with ×', async () => {
-    const starred = ref<readonly ShellStarredChat[]>([{ id: 'a' }]);
+    const starred = ref<readonly ShellStarredChat[]>([{ id: 'a', projectKey: 'p1' }]);
     const onLeave = vi.fn();
     const Grid = defineComponent(() => () => (starred.value.length > 0
-      ? h(StarredTabs, { api, starred: starred.value, projectKey: 'p1', selectedChatId: 'a', onLeave })
+      ? h(StarredTabs, { api, starred: starred.value, projectKey: 'p1', selectedChatId: 'a', places: PLACES, onLeave })
       : h('p')));
     const wrapper = mount(Grid, { global: { plugins: [shellI18n] }, attachTo: document.body });
     mounted.push(wrapper);
@@ -161,7 +214,7 @@ describe('Starred tabs', () => {
     await flushPromises();
     expect(onLeave).toHaveBeenCalledTimes(1);
 
-    starred.value = [{ id: 'a' }];
+    starred.value = [{ id: 'a', projectKey: 'p1' }];
     await flushPromises();
     await wrapper.get('[data-testid="starred-tab-unstar"]').trigger('click');
     await flushPromises();

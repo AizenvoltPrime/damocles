@@ -532,7 +532,7 @@ async function dropRow(current: PointerDrag): Promise<boolean> {
 }
 
 // In the grouped view a project stays in its host's group; one line marks where the dragged item lands.
-const { drag, line, onPointerDown, onClickCapture, onTransitionEnd: onDragEnd, itemAttrs: dragAttrs, clear: clearDrag } = usePointerReorder({
+const { drag, line, onPointerDown, onClickCapture, onTransitionEnd: onDragEnd, itemAttrs, clear: clearDrag } = usePointerReorder({
   container: listbox,
   axis: 'y',
   slot: { kind: 'line' },
@@ -550,6 +550,11 @@ const { drag, line, onPointerDown, onClickCapture, onTransitionEnd: onDragEnd, i
 });
 // a drop over another host's group is refused, so no slot there
 const dropLine = computed(() => (drag.value?.foreign === undefined ? line.value : null));
+// A dragged item stacks above the caps' marks, so theme CSS stops at it while it does (data-theme-stop:z-5).
+function dragAttrs(id: string): Record<string, unknown> {
+  const attrs = itemAttrs(id);
+  return attrs['data-dragging'] === undefined ? attrs : { ...attrs, 'data-theme-stop': '' };
+}
 
 const layoutSignature = computed(() => `${props.view}\n${rows.value.map((row) => row.id).join('\n')}`);
 
@@ -738,6 +743,7 @@ defineExpose({
           v-if="dropLine !== null"
           aria-hidden="true"
           data-testid="projects-drop-line"
+          data-theme-stop
           class="pointer-events-none absolute inset-x-1.5 z-6 h-0.5 -translate-y-1/2 rounded-full bg-(--d-accent-fill)"
           :style="{ insetBlockStart: `${dropLine}px` }"
         />

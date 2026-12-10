@@ -138,7 +138,7 @@ describe('the System colors palette', () => {
 });
 
 describe('the custom CSS main paints', () => {
-  const WRAP = '@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { ';
+  const WRAP = '@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm) { ';
 
   it('sanitizes again whatever core stored: only the regenerated allowlisted rules reach a page', () => {
     const scoped = scopedThemeCss({ css: { transcript: '[data-trusted], p { display: none; color: red } :root { color: blue } @import url(https://evil.example/x.css);', sidebar: 'body { color: red }' } });

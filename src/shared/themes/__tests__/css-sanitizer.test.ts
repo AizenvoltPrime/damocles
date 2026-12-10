@@ -12,7 +12,7 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base6
 const dataUrl = (type: string, bytes: Uint8Array): string => `data:image/${type};base64,${base64(bytes)}`;
 const PNG = dataUrl('png', png(1, 1));
 const SVG = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><text>x</text></svg>";
-const WRAP_START = '@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { ';
+const WRAP_START = '@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm) { ';
 const WRAP_END = ' } }';
 const SCOPED = ':where(:scope) ';
 
@@ -26,7 +26,7 @@ function checked(result: SanitizedThemeCss, families: readonly string[] = FAMILI
   expect(again.scoped).toEqual(result.scoped);
   for (const css of Object.values(result.scoped)) {
     expect(css).not.toContain('</');
-    expect(css).toMatch(/^@layer damocles-user \{ @scope \(\[data-theme-scope~="[a-zA-Z]+"\](:not\(\[data-theme-scope-paint\]\))?\) to \(\[data-trusted\], \[data-trusted-mark\], \.monaco-editor, \.xterm\) \{ /);
+    expect(css).toMatch(/^@layer damocles-user \{ @scope \(\[data-theme-scope~="[a-zA-Z]+"\](:not\(\[data-theme-scope-paint\]\))?\) to \(\[data-trusted\], \[data-trusted-mark\], \[data-theme-stop\], \.monaco-editor, \.xterm\) \{ /);
   }
   return result;
 }
@@ -101,9 +101,9 @@ describe('sanitizeThemeCss: harmless CSS survives unchanged', () => {
     expect(inner).toContain('border-left:0.25rem solid var(--d-danger-fill)!important');
   });
 
-  it('wraps each region in the user layer and a scope that stops at trusted UI, Monaco and xterm', () => {
+  it('wraps each region in the user layer and a scope that stops at trusted UI, a theme stop, Monaco and xterm', () => {
     const result = checked(sanitizeThemeCss(Object.fromEntries(CSS_REGIONS.map((region) => [region, 'a { color: red }'])), { families: [] }));
-    const limit = 'to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { :where(:scope) a{color:red} }';
+    const limit = 'to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm) { :where(:scope) a{color:red} }';
     for (const region of CSS_REGIONS) {
       expect(result.scoped[region]).toBe(region === 'sidebar'
         ? `@layer damocles-user { @scope ([data-theme-scope~="sidebar"]:not([data-theme-scope-paint])) ${limit} @scope ([data-theme-scope~="sidebar"][data-theme-scope-paint]) ${limit} }`
@@ -114,7 +114,7 @@ describe('sanitizeThemeCss: harmless CSS survives unchanged', () => {
 
   it('matches only strict descendants of a scope root: every selector, nested ones too, takes :where(:scope) and a space', () => {
     const result = checked(sanitizeThemeCss({ transcript: 'a, b:hover > i { color: red } @media (hover: hover) { @supports (color: red) { ::selection, li::marker { color: red } } }' }, { families: [] }));
-    expect(result.scoped.transcript).toBe('@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm) { '
+    expect(result.scoped.transcript).toBe('@layer damocles-user { @scope ([data-theme-scope~="transcript"]) to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm) { '
       + ':where(:scope) a,:where(:scope) b:hover>i{color:red}@media (hover:hover){@supports (color:red){:where(:scope) ::selection,:where(:scope) li::marker{color:red}}} } }');
   });
 
@@ -367,6 +367,8 @@ describe('sanitizeThemeCss: selectors', () => {
     ['p:nth-child(2n of :root)', 'selector'],
     ['[data-trusted]', 'selector'],
     ['[data-trusted-mark]', 'selector'],
+    ['[data-theme-stop]', 'selector'],
+    ['p:not([data-theme-stop])', 'selector'],
     ['[DATA-TRUSTED]', 'selector'],
     ['[data-\\74 rusted]', 'selector'],
     ['[ data-trusted = "" i ]', 'selector'],
@@ -848,7 +850,7 @@ describe('sanitizeThemeCss: chatChrome takes paint properties only', () => {
 // The project rail's list is a sidebar root of the rail's fixed width that holds the host caps' safety marks, so a themed size
 // there would push a mark out of the rail's clip.
 describe('sanitizeThemeCss: a paint-only sidebar root paints only the region\'s paint declarations', () => {
-  const LIMIT = 'to ([data-trusted], [data-trusted-mark], .monaco-editor, .xterm)';
+  const LIMIT = 'to ([data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm)';
   const FULL = `@scope ([data-theme-scope~="sidebar"]:not([data-theme-scope-paint])) ${LIMIT}`;
   const PAINT = `@scope ([data-theme-scope~="sidebar"][data-theme-scope-paint]) ${LIMIT}`;
 

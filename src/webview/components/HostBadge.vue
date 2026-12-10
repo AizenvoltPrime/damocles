@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Badge } from '@/components/ui/badge';
 import { computed } from 'vue';
-import { hostColorDataTone, hostColorLook } from '@shared/host-colors';
+import { HOST_TINT, hostColorDataTone, hostColorLook } from '@shared/host-colors';
 import type { HostColor } from '@shared/host-colors';
 
 // A remote host's name as this computer's host store names it, tinted with its safety color. leading: a part before the name,
@@ -20,8 +20,8 @@ const look = computed(() => hostColorLook(props.color));
     data-testid="host-name-badge"
     data-trusted-mark
     :data-mark-action="as === 'button' ? '' : undefined"
-    class="inline-flex h-4.5 max-w-27 shrink-0 border-0 bg-(--tone)/15 px-1.5 align-middle text-10 font-semibold transition-colors duration-200"
-    :class="[look.class, $slots.leading && 'gap-1.25 pl-1.25']"
+    class="inline-flex h-4.5 max-w-27 shrink-0 border-0 px-1.5 align-middle text-10 font-semibold transition-colors duration-200"
+    :class="[HOST_TINT, look.class, $slots.leading && 'gap-1.25 pl-1.25']"
     :style="look.style"
     :data-tone="color ? hostColorDataTone(color) : undefined"
     :title="title ?? name"

@@ -262,13 +262,16 @@ test('chat grouping: by worktree by default, chats outside a worktree under Proj
   }
 });
 
-test('stars: a star from the row, the row menu or the chat header shows in all three; the Starred tabs reorder by key and menu, keep their order across a relaunch, and lose a deleted chat', async ({ foreground: _foreground, home, launch }) => {
+test('stars: a star from the row, the row menu or the chat header shows in all three; the Starred tabs reorder by key and menu, keep their order across a relaunch, show in another project naming theirs, open there a chat no window loaded, and lose a deleted chat', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(300_000);
   const stub = await startOpenAIStub();
   try {
     seedStubModel(home, stub.baseUrl);
     seedSidebarWithRoomForChats(home);
-    const starredIds = async (app: ElectronApplication): Promise<string[]> => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id);
+    // a stored chat starred from its row and never opened, so no launch loads it
+    const storedTitle = 'starred unopened';
+    const stored = seedStoredChat(home, home.project, { title: storedTitle, at: new Date() });
+    const starredIds = async (app: ElectronApplication): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
     let ids: string[];
     {
       const { app, close } = await launch();
@@ -312,24 +315,48 @@ test('stars: a star from the row, the row menu or the chat header shows in all t
       await tab(second).click({ button: 'right' });
       await (await readyOverlay(app)).locator('[data-item-id="moveLeft"]').click();
       await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
+
+      // A stored chat that was never opened, starred from its row.
+      await clickRowAction(shell, stored, 'star');
+      await expect.poll(() => starredIds(app)).toEqual([first, second, third, stored]);
       await close();
     }
 
-    // The order is the project's, kept in chat-lists.json across a relaunch.
+    // The order is kept in chat-lists.json across a relaunch.
     const { app, close } = await launch();
     const shell = await readyShell(app);
     const [first, second, third] = ids as [string, string, string];
-    await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
-    await expect(shell.getByTestId('starred-tab')).toHaveCount(3);
+    await expect.poll(() => starredIds(app)).toEqual([first, second, third, stored]);
+    await expect(shell.getByTestId('starred-tab')).toHaveCount(4);
+
+    // The stars are every project's: another project shows them, naming their project, and a tab of a chat no window loaded
+    // opens it in its own project.
+    const projectName = path.basename(home.project);
+    const starredProject = await projectKeyOf(app, projectName);
+    const beta = path.join(path.dirname(home.project), 'beta');
+    fs.mkdirSync(beta, { recursive: true });
+    await openProject(app, beta);
+    await expect.poll(async () => (await shellState(app)).selected.projectKey).not.toBe(starredProject);
+    const storedTab = shell.locator(`[data-testid="starred-tab"][data-chat-id="${stored}"]`);
+    await expect(shell.getByTestId('starred-tab')).toHaveCount(4);
+    await expect(storedTab).toHaveAttribute('data-elsewhere', 'true');
+    await expect(storedTab).toHaveAttribute('title', `${storedTitle}\n${projectName}`);
+    await expect(storedTab).toHaveAccessibleName(storedTitle);
+    await expect(storedTab).toHaveAccessibleDescription(projectName);
+    await expect(storedTab.getByTestId('starred-tab-project')).toHaveText(projectName);
+    await storedTab.click();
+    await expect.poll(async () => (await shellState(app)).selected).toEqual({ projectKey: starredProject, chatId: stored });
+    await expect(storedTab).not.toHaveAttribute('data-elsewhere', 'true');
+    await expect(storedTab).toHaveAttribute('aria-selected', 'true');
 
     // × unstars; a deleted chat leaves the strip.
     await shell.locator(`[data-testid="starred-tab"][data-chat-id="${first}"]`).hover();
     await shell.locator(`[data-testid="starred-tab"][data-chat-id="${first}"] [data-testid="starred-tab-unstar"]`).click();
-    await expect.poll(() => starredIds(app)).toEqual([second, third]);
+    await expect.poll(() => starredIds(app)).toEqual([second, third, stored]);
     await clickRowAction(shell, second, 'delete');
     await answerConfirm(app, true);
-    await expect.poll(() => starredIds(app)).toEqual([third]);
-    await expect(shell.getByTestId('starred-tab')).toHaveCount(1);
+    await expect.poll(() => starredIds(app)).toEqual([third, stored]);
+    await expect(shell.getByTestId('starred-tab')).toHaveCount(2);
     await close();
   } finally {
     await stub.close();

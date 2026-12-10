@@ -89,7 +89,7 @@ const tipSide = computed(() => (props.open && option.value ? inlineEndSide(optio
         :data-absent="folderWord !== undefined ? '' : undefined"
         data-character-host
         :data-flip="`p:${project.key}`"
-        class="group/avatar relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg select-none hover:bg-(--d-hover) data-dragging:z-5 data-dragging:cursor-grabbing data-dragging:bg-(--d-card) data-dragging:shadow-(--d-shadow) data-dragging:ring-1 data-dragging:ring-(--d-accent-fill)"
+        class="group/avatar relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg select-none hover:bg-(--d-hover) data-dragging:cursor-grabbing data-dragging:bg-(--d-card) data-dragging:shadow-(--d-shadow) data-dragging:ring-1 data-dragging:ring-(--d-accent-fill) data-theme-stop:z-5"
         :class="active ? 'group-focus-visible/list:outline-2 group-focus-visible/list:-outline-offset-2 group-focus-visible/list:outline-(--d-accent-fill)' : ''"
       >
         <span

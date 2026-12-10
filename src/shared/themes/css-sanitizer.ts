@@ -37,8 +37,9 @@ export const CSS_MAX_DROPPED = 100;
 // Comma-separated layers of one background or shadow declaration.
 export const CSS_MAX_LAYERS = 8;
 
-// Must match the protected layer's selectors in src/webview/style.css and the scope roots' attributes.
-const SCOPE_LIMIT = '[data-trusted], [data-trusted-mark], .monaco-editor, .xterm';
+// Must match the protected layer's selectors in src/webview/style.css and the scope roots' attributes; data-theme-stop is on
+// what stacks above a safety mark in its root (the rail's drag feedback), which a theme must not paint.
+const SCOPE_LIMIT = '[data-trusted], [data-trusted-mark], [data-theme-stop], .monaco-editor, .xterm';
 // An unprefixed selector in @scope also matches the root, whose own shadow or outline would paint outside its paint clip.
 const SCOPE_DESCENDANT = ':where(:scope) ';
 
@@ -353,7 +354,7 @@ const PSEUDO_CLASS_FUNCTIONS: ReadonlyMap<string, 'selectors' | 'nthOf' | 'nth' 
 const LEGACY_PSEUDO_ELEMENTS: ReadonlySet<string> = new Set(['before', 'after', 'first-line', 'first-letter']);
 const ALLOWED_PSEUDO_ELEMENTS: ReadonlySet<string> = new Set(['selection', 'placeholder', 'marker']);
 const BANNED_CLASS_PREFIXES = ['monaco', 'mtk', 'view-line', 'xterm'] as const;
-const BANNED_ATTRIBUTE_PREFIXES = ['data-theme-scope', 'data-trusted'] as const;
+const BANNED_ATTRIBUTE_PREFIXES = ['data-theme-scope', 'data-theme-stop', 'data-trusted'] as const;
 const COMBINATORS: ReadonlySet<string> = new Set([' ', '>', '+', '~']);
 
 /**

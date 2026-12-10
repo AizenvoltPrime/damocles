@@ -254,7 +254,9 @@
       "moveRight": "Move right",
       "unstar": "Unstar",
       "unstarTitle": "Unstar {title}",
-      "moved": "{name} moved to position {position} of {count}"
+      "moved": "{name} moved to position {position} of {count}",
+      "place": "{project} on {host}",
+      "offline": "{host} is not connected"
     },
     "menuLabel": "Actions for {title}",
     "tagPlaceholder": "Enter tag…",

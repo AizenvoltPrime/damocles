@@ -136,6 +136,49 @@ describe('a native drag over the items', () => {
   });
 });
 
+describe('an item dragged in from outside the list', () => {
+  it('draws the line at the slot it would go in, moving the line as the items scroll, until it leaves', async () => {
+    const { api, scrollTo } = mountFeedback();
+    await nextTick();
+    // past i2's middle: after it
+    api.overInsert({ x: VIEW - 1, y: 10 });
+    expect(api.line.value).toBe(3 * SIZE);
+    frame();
+    scrollTo(SIZE);
+    expect(api.line.value).toBe(4 * SIZE);
+    api.leave();
+    expect(api.line.value).toBeNull();
+    expect(frames.size).toBe(0);
+  });
+
+  it('counts the slots of a right-to-left strip from its right edge, and takes the line away at the drop', async () => {
+    const { api } = mountFeedback({ count: 3, rtl: true });
+    await nextTick();
+    // i0 spans 200 to 300, i1 100 to 200, i2 0 to 100
+    api.overInsert({ x: 290, y: 10 });
+    expect(api.line.value).toBe(VIEW);
+    expect(api.dropInsert('new', { x: 290, y: 10 })).toBe(0);
+    expect(api.line.value).toBeNull();
+    expect(api.dropInsert('new', { x: 10, y: 10 })).toBe(3);
+  });
+
+  it('gives no index while an item of the order is not rendered yet', async () => {
+    const { api, order } = mountFeedback({ count: 3 });
+    await nextTick();
+    order.value = [...order.value, 'i3'];
+    expect(api.dropInsert('new', { x: 10, y: 10 })).toBeNull();
+  });
+
+  it('announces the dropped item where the owner published it', async () => {
+    const { api, order } = mountFeedback({ count: 3 });
+    await nextTick();
+    expect(api.dropInsert('new', { x: 160, y: 10 })).toBe(2);
+    order.value = ['i0', 'i1', 'new', 'i2'];
+    await flushPromises();
+    expect(api.announcement.value).toBe('new moved to position 3 of 4');
+  });
+});
+
 describe('a move the owner publishes', () => {
   it('slides every moved item with one reflow', async () => {
     const { api, order, reflows } = mountFeedback({ count: 3 });

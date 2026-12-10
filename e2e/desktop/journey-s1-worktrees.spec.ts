@@ -128,7 +128,7 @@ for (const viewport of JOURNEY_VIEWPORTS) {
         await expect(strip.getByRole('tab')).toHaveText([YESTERDAY, KEPT]);
         await dragAlongStrip(shell, strip.getByRole('tab', { name: YESTERDAY }), strip.getByRole('tab', { name: KEPT }), 'end');
         await expect(strip.getByRole('tab')).toHaveText([KEPT, YESTERDAY]);
-        await expect.poll(async () => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id)).toEqual([second, first]);
+        await expect.poll(async () => (await shellState(app)).starred.map((star) => star.id)).toEqual([second, first]);
         await expect(shell.getByTestId('starred-tab-announcement')).toContainText(`${YESTERDAY} moved to position 2 of 2`);
       });
 

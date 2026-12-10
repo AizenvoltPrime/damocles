@@ -310,14 +310,14 @@ describe('the shell window', () => {
     expect(document.querySelector('[data-testid="tools-dock-tabs"]')!.closest('[data-theme-scope]')).toBeNull();
   });
 
-  it('marks a rail cap\'s host dot inside the sidebar\'s scope, and the project header\'s Untrusted badge, as safety marks', async () => {
+  it('marks a rail cap\'s host tint inside the sidebar\'s scope, and the project header\'s Untrusted badge, as safety marks', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [{ ...HOST, color: canonicalHostColor('#ff8000ff')! }] })) });
     mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
     await flushPromises();
 
-    const dot = document.querySelector('[data-testid="project-group-color"]')!;
-    expect(dot.closest('[data-trusted-mark]')).not.toBeNull();
-    expect(dot.closest('[data-theme-scope="sidebar"]')).not.toBeNull();
+    const tint = document.querySelector('[data-testid="project-group-header"] .d-tone-custom')!;
+    expect(tint.hasAttribute('data-trusted-mark')).toBe(true);
+    expect(tint.closest('[data-theme-scope="sidebar"]')).not.toBeNull();
     const untrusted = document.querySelector('[data-testid="untrusted-badge"]')!;
     expect(untrusted.hasAttribute('data-trusted-mark')).toBe(true);
     expect(untrusted.closest('[data-testid="project-header"]')).not.toBeNull();
@@ -336,7 +336,79 @@ describe('the shell window', () => {
     // only the sidebar's CSS paints a paint-only root apart (sanitizeThemeCss)
     for (const root of document.querySelectorAll('[data-theme-scope-paint]')) expect(root.getAttribute('data-theme-scope')).toBe('sidebar');
   });
+
+  // A mark paints at z-index 1 in its root; a themeable element stacked above that could cover it with a themed shadow.
+  describe('stacks nothing a theme reaches above a safety mark', () => {
+    // happy-dom lays nothing out, so a drag gets the boxes it moves over
+    function layout(boxes: ReadonlyMap<Element, { top: number; height: number }>): void {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const box = boxes.get(this) ?? { top: 0, height: 0 };
+        return new DOMRect(0, box.top, 36, box.height);
+      });
+      vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => {});
+    }
+    const pointer = (type: string, clientY: number): PointerEvent => new PointerEvent(type, { bubbles: true, button: 0, buttons: 1, pointerId: 1, clientY });
+
+    async function mountShown(): Promise<void> {
+      const api = fakeShellApi([], { getState: vi.fn(async () => SHOWN) });
+      mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
+      await flushPromises();
+    }
+
+    it('in the rail at rest', async () => {
+      await mountShown();
+      expect(document.querySelectorAll('[data-testid="project-group-header"] [data-trusted-mark]')).toHaveLength(2);
+      expect(raisedOverMarks()).toEqual([]);
+    });
+
+    it('while a group is dragged, whose root and the drop line are theme stops', async () => {
+      await mountShown();
+      const group = (key: string) => document.querySelector(`[data-testid="project-group"][data-group="${key}"]`)!;
+      layout(new Map([[group('local'), { top: 0, height: 120 }], [group('ssh+h1'), { top: 126, height: 80 }]]));
+      document.querySelector('[data-testid="project-group-header"][data-group="ssh+h1"]')!.dispatchEvent(pointer('pointerdown', 140));
+      window.dispatchEvent(pointer('pointermove', 20));
+      await flushPromises();
+
+      expect(group('ssh+h1').getAttribute('data-dragging')).toBe('true');
+      expect(group('ssh+h1').hasAttribute('data-theme-stop')).toBe(true);
+      expect(group('local').hasAttribute('data-theme-stop')).toBe(false);
+      expect(document.querySelector('[data-testid="projects-drop-line"]')?.hasAttribute('data-theme-stop')).toBe(true);
+      expect(raisedOverMarks()).toEqual([]);
+    });
+
+    it('while a project is dragged, which is a theme stop', async () => {
+      await mountShown();
+      const avatar = (key: string) => document.querySelector(`[data-project-key="${key}"]`)!;
+      layout(new Map([[avatar('p1'), { top: 40, height: 36 }], [avatar('p2'), { top: 82, height: 36 }]]));
+      avatar('p2').dispatchEvent(pointer('pointerdown', 100));
+      window.dispatchEvent(pointer('pointermove', 45));
+      await flushPromises();
+
+      expect(avatar('p2').getAttribute('data-dragging')).toBe('true');
+      expect(avatar('p2').hasAttribute('data-theme-stop')).toBe(true);
+      expect(document.querySelector('[data-testid="projects-drop-line"]')).not.toBeNull();
+      expect(raisedOverMarks()).toEqual([]);
+    });
+  });
 });
+
+/**
+ * Each element of a scope root that holds a safety mark, outside every mark and theme stop, with a z-index class above the
+ * mark's 1; a class whose variants include data-theme-stop applies only to a stop.
+ */
+function raisedOverMarks(): string[] {
+  const holding = [...document.querySelectorAll('[data-theme-scope]')].filter((root) => root.querySelector('[data-trusted-mark]') !== null);
+  return holding.flatMap((root) => [...root.querySelectorAll('*')].flatMap((element) => {
+    const stop = element.closest('[data-trusted-mark], [data-theme-stop]');
+    if (stop !== null && root.contains(stop)) return [];
+    const raised = [...element.classList].filter((name) => {
+      const parts = name.split(':');
+      const level = /^z-(?:(\d+)|\[(\d+)\])$/.exec(parts.at(-1)!);
+      return level !== null && Number(level[1] ?? level[2]) > 1 && !parts.slice(0, -1).includes('data-theme-stop');
+    });
+    return raised.length === 0 ? [] : [`${raised.join(' ')}: ${element.outerHTML.slice(0, 120)}`];
+  }));
+}
 
 describe('the editor and terminal chrome', () => {
   it('scopes the editor tab strip and the breadcrumbs as editorChrome', async () => {

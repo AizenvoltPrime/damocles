@@ -24,8 +24,10 @@ export const TOOL_LABELS: Readonly<Record<ToolId, string>> = {
   ports: 'ports.heading',
 };
 
-// The project rail's ground over the opaque sidebar pane, also as --rail-ground, the color its pips' rings cut out to.
-export const RAIL_GROUND = 'bg-(--d-bg)/35 [--rail-ground:color-mix(in_srgb,var(--d-bg)_35%,var(--d-pane-sidebar))]';
+// The project rail's ground over the sidebar pane, also as --rail-ground, the color its pips' rings cut out to, and as
+// --rail-mark-ground over the pane's own color made opaque, which a wallpaper clears, so a safety mark painting it hides what is
+// under it. The three percents are equal (safety-colors.test.ts).
+export const RAIL_GROUND = 'bg-(--d-bg)/35 [--rail-ground:color-mix(in_srgb,var(--d-bg)_35%,var(--d-pane-sidebar))] [--rail-mark-ground:rgb(from_color-mix(in_srgb,var(--d-bg)_35%,rgb(from_var(--d-pane-sidebar)_r_g_b/1))_r_g_b/1)]';
 
 // A section header's icon button: a ghost `size="icon-sm"` Button.
 export const TOOLBAR_BUTTON = 'size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-border2) hover:text-(--d-text) [&_svg]:size-3.25';

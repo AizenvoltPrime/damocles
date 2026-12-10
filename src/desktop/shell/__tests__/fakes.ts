@@ -86,6 +86,7 @@ export const STATE: ShellState = {
     p1: { projectKey: 'p1', root: { projectKey: 'p1' }, rootKey: 'p1', fsPath: '/w/alpha', canShowWorktree: false },
     p2: { projectKey: 'p2', root: { projectKey: 'p2' }, rootKey: 'p2', fsPath: '/w/beta', canShowWorktree: false },
   },
+  starred: [],
 };
 
 export function chat(overrides: Partial<ShellChat> & { id: string }): ShellChat {

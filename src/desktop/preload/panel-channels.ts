@@ -77,7 +77,7 @@ export interface PanelInit {
   readonly star?: PanelStar | null;
 }
 
-// A stored chat's star in its project (ShellState.chatList.starred); null: the chat cannot be starred (no first message yet, or
+// A stored chat's star (ShellState.starred); null: the chat cannot be starred (no first message yet, or
 // a mirrored transcript).
 export interface PanelStar {
   readonly starred: boolean;

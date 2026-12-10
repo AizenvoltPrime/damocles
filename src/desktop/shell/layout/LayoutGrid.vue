@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useElementSize } from '@vueuse/core';
-import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSizes, ShellStarredChat, ShellState } from '../../preload/shell-channels';
+import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSizes, ShellState } from '../../preload/shell-channels';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
 import { NO_MODAL_LAYERS } from '@shared/damocles-bridge';
 import { remPx } from '@/composables/useRemPx';
@@ -15,6 +15,7 @@ import Sash from './Sash.vue';
 import PaneGrip from './PaneGrip.vue';
 import TerminalPane from './TerminalPane.vue';
 import StarredTabs from '../components/StarredTabs.vue';
+import { starPlaces } from '../components/star-places';
 
 // focusOverlay: the editor covers the window, so nothing else in the grid takes focus or pointer input.
 const props = defineProps<{ api: DamoclesShellApi; state: ShellState; focusOverlay: boolean; sidebarSliding: boolean }>();
@@ -30,9 +31,7 @@ const root = ref<HTMLElement | null>(null);
 const chatSlot = ref<HTMLElement | null>(null);
 // The editor's focus overlay hides the chat view, and its modal layers with it.
 const chatModal = computed(() => (props.state.chatViewShown && !props.focusOverlay ? props.state.chatModal : NO_MODAL_LAYERS));
-const NO_STARS: readonly ShellStarredChat[] = [];
-// the selected project's stars, which the chat list state names once it is that project's
-const starred = computed(() => (props.state.chatList !== undefined && props.state.chatList.projectKey === props.state.selected.projectKey ? props.state.chatList.starred : NO_STARS));
+const places = computed(() => starPlaces(props.state.projects));
 const { width: gridWidth, height: gridHeight } = useElementSize(root);
 
 // The grid owns its sash sizes: a sash edits them here and reports them, and main's sizes replace them only when main
@@ -295,15 +294,16 @@ defineExpose({ chatSlot, root });
       <!-- Above the chat slot, so main lays the chat view under it; one height while shown (R8). Like the gutter, it takes no
            input while the chat page shows a modal layer, under one scrim for each the page paints. -->
       <div
-        v-if="starred.length > 0"
+        v-if="state.starred.length > 0"
         class="relative isolate"
         :inert="chatModal.open"
       >
         <StarredTabs
           :api="api"
-          :starred="starred"
+          :starred="state.starred"
           :project-key="state.selected.projectKey"
           :selected-chat-id="state.selected.chatId"
+          :places="places"
           @leave="emit('starredTabsLeft')"
         />
         <TransitionGroup name="t-overlay">

@@ -578,7 +578,7 @@ test('the Starred tabs work by keyboard alone: Left, Right, Home and End move, C
     const editorTitles = async (): Promise<string[]> => shell.getByTestId('editor-tab-title').allTextContents();
     await expect.poll(editorTitles).toEqual(['one.ts', 'two.ts']);
     for (const id of [firstId, secondId]) await shell.evaluate((chatId) => window.damoclesShell!.setStarred(chatId, true), id);
-    const starred = async (): Promise<string[]> => ((await shellState(app)).chatList?.starred ?? []).map((star) => star.id);
+    const starred = async (): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
     await expect.poll(starred).toEqual([firstId, secondId]);
 
     const tab = (id: string) => shell.locator(`[data-testid="starred-tab"][data-chat-id="${id}"]`);

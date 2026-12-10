@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_STARRED_CHATS, NEW_CHAT_ID_PREFIX } from '../../preload/shell-channels';
 import type { PanelStar } from '../../preload/panel-channels';
-import type { ProjectChatLists } from '../chat-lists-store';
+import type { StarredChat } from '../chat-lists-store';
 import { StarService, type StarServiceDeps } from '../star-service';
 
 interface Page {
@@ -15,34 +15,47 @@ const t = (message: string, ...args: Array<string | number>): string => message.
 
 function world(options: { mirrored?: readonly string[]; connected?: readonly string[]; ready?: Promise<void> } = {}) {
   const trail: string[] = [];
-  const starred = new Map<string, string[]>();
+  let starred: StarredChat[] = [];
   const pages: Page[] = [];
   const sent: Array<[string, PanelStar | null]> = [];
-  let selected: string | undefined;
   let complete: readonly { readonly id: string }[] = [];
   const stored = new Map<string, string>();
+  const titles = new Map<string, string>();
+  const titleReads: string[] = [];
+  let titlesFail = false;
   const mirrored = new Set(options.mirrored ?? []);
   const connected = new Set(['local', ...(options.connected ?? [])]);
-  const lists = (key: string): ProjectChatLists => ({ worktreeOrder: [], starred: starred.get(key) ?? [] });
   const deps: StarServiceDeps<Page> = {
     lists: {
       ready: () => options.ready ?? Promise.resolve(),
-      lists,
-      setStarred: async (key, chatId, star) => {
-        trail.push(`setStarred:${key}:${chatId}:${String(star)}`);
-        const current = starred.get(key) ?? [];
-        if (star && !current.includes(chatId) && current.length >= MAX_STARRED_CHATS) return false;
-        starred.set(key, star ? [...current.filter((id) => id !== chatId), chatId] : current.filter((id) => id !== chatId));
+      starred: () => starred,
+      star: async (projectKey, chatId, title) => {
+        trail.push(`star:${projectKey}:${chatId}:${title ?? '-'}`);
+        if (starred.some((each) => each.chatId === chatId)) return true;
+        if (starred.length >= MAX_STARRED_CHATS) return false;
+        starred = [...starred, { projectKey, chatId, ...(title !== undefined ? { title } : {}) }];
         return true;
       },
-      moveStarred: async (key, chatId, toIndex) => {
-        trail.push(`moveStarred:${key}:${chatId}:${toIndex}`);
-        return (starred.get(key) ?? []).includes(chatId);
+      unstar: async (chatId) => {
+        trail.push(`unstar:${chatId}`);
+        const before = starred.length;
+        starred = starred.filter((each) => each.chatId !== chatId);
+        return starred.length < before;
+      },
+      moveStarred: async (chatId, toIndex) => {
+        trail.push(`moveStarred:${chatId}:${toIndex}`);
+        return starred.some((each) => each.chatId === chatId);
       },
       pruneStarred: async (key, kept) => {
-        const current = starred.get(key) ?? [];
-        if (current.every(kept)) return false;
-        starred.set(key, current.filter(kept));
+        const pruned = (each: StarredChat): boolean => each.projectKey === key && !kept(each.chatId);
+        if (!starred.some(pruned)) return false;
+        starred = starred.filter((each) => !pruned(each));
+        return true;
+      },
+      setStarTitles: async (changed) => {
+        trail.push(`titles:${[...changed].map(([id, title]) => `${id}=${title}`).join(',')}`);
+        if (titlesFail) throw new Error('disk full');
+        starred = starred.map((each) => (changed.has(each.chatId) ? { ...each, title: changed.get(each.chatId)! } : each));
         return true;
       },
     },
@@ -54,11 +67,14 @@ function world(options: { mirrored?: readonly string[]; connected?: readonly str
     },
     loadedChat: (chatId) => pages.find((page) => page.sessionId === chatId || page.id === chatId),
     projectOf: (page) => page.projectKey,
-    selectedProjectKey: () => selected,
     connected: (authority) => connected.has(authority),
     storedProjectKey: async (authority, chatId) => {
       trail.push(`stored:${authority}:${chatId}`);
       return stored.get(chatId);
+    },
+    titleOf: (_projectKey, chatId) => {
+      titleReads.push(chatId);
+      return titles.get(chatId);
     },
     unwrittenChat: () => trail.push('toast:unwritten'),
     missingChat: () => trail.push('toast:missing'),
@@ -76,12 +92,17 @@ function world(options: { mirrored?: readonly string[]; connected?: readonly str
   return {
     service: new StarService(deps),
     trail,
-    starred,
+    starred: () => starred,
+    setStarred: (stars: StarredChat[]) => {
+      starred = stars;
+    },
     pages,
     sent,
     stored,
-    select: (key: string | undefined) => {
-      selected = key;
+    titles,
+    titleReads,
+    failTitles: () => {
+      titlesFail = true;
     },
     completeList: (rows: readonly string[]) => {
       complete = rows.map((id) => ({ id }));
@@ -90,32 +111,39 @@ function world(options: { mirrored?: readonly string[]; connected?: readonly str
   };
 }
 
+const ids = (stars: readonly StarredChat[]): string[] => stars.map((star) => star.chatId);
+
 describe('StarService', () => {
-  it('stars a stored chat in the project its core lists it in, and publishes the state', async () => {
+  it('stars a stored chat in the project its core lists it in, with the title main knows, and publishes the state', async () => {
     const w = world();
     w.stored.set('s1', 'p1');
+    w.titles.set('s1', 'Fix login');
     await w.service.setStarred('s1', true);
-    expect(w.starred.get('p1')).toEqual(['s1']);
-    expect(w.trail).toEqual(['stored:local:s1', 'setStarred:p1:s1:true', 'stateChanged']);
+    expect(w.starred()).toEqual([{ projectKey: 'p1', chatId: 's1', title: 'Fix login' }]);
+    expect(w.trail).toEqual(['stored:local:s1', 'star:p1:s1:Fix login', 'stateChanged']);
   });
 
-  it('resolves a loaded chat\'s project from the chat, and the selected project for a chat it starred, without asking core', async () => {
+  it('resolves a loaded chat\'s project from the chat without asking core', async () => {
     const w = world();
     w.pages.push({ id: 'view1', sessionId: 's1', projectKey: 'p1' });
     await w.service.setStarred('s1', true);
-    w.starred.set('p2', ['s2']);
-    w.select('p2');
-    await w.service.setStarred('s2', false);
-    expect(w.starred.get('p2')).toEqual([]);
+    expect(w.starred()).toEqual([{ projectKey: 'p1', chatId: 's1' }]);
     expect(w.trail.some((step) => step.startsWith('stored:'))).toBe(false);
   });
 
-  it('refuses a chat of an offline mirrored host with its toast, and writes nothing', async () => {
+  // The list is this computer's, so a host with no connection still lets a star of its chat go.
+  it('unstars a chat of any project by its id, a host with no connection included, without asking a core', async () => {
+    const w = world({ mirrored: ['ssh+host'] });
+    w.setStarred([{ projectKey: 'ssh+host|p1', chatId: 'ssh+s1' }, { projectKey: 'p2', chatId: 's2' }]);
+    await w.service.setStarred('ssh+s1', false);
+    expect(ids(w.starred())).toEqual(['s2']);
+    expect(w.trail).toEqual(['unstar:ssh+s1', 'stateChanged']);
+  });
+
+  it('refuses a star of a chat of an offline mirrored host with its toast, and writes nothing', async () => {
     const w = world({ mirrored: ['ssh+host'] });
     await w.service.setStarred('ssh+s1', true);
-    w.select('ssh+host|p1');
-    await w.service.moveStarred('ssh+s1', 0);
-    expect(w.trail).toEqual(['toast:ssh+host is not connected', 'toast:ssh+host is not connected', 'stateChanged']);
+    expect(w.trail).toEqual(['toast:ssh+host is not connected']);
   });
 
   it('tells the user why a new chat or a chat no connected core lists cannot be starred', async () => {
@@ -140,30 +168,92 @@ describe('StarService', () => {
     const page: Page = { id: 'view', sessionId: 's1', projectKey: 'p1' };
     w.pages.push(page);
     expect(w.service.initialStar(page)).toEqual({ starred: false });
-    w.starred.set('p1', ['s1']);
+    w.setStarred([{ projectKey: 'p1', chatId: 's1' }]);
     read();
     await expect.poll(() => w.sent).toEqual([['view', { starred: true }]]);
   });
 
   it('refuses a star past the bound with the notice, and still publishes the state', async () => {
     const w = world();
-    w.starred.set('p1', Array.from({ length: MAX_STARRED_CHATS }, (_, index) => `s${index}`));
-    w.stored.set('extra', 'p1');
+    w.setStarred(Array.from({ length: MAX_STARRED_CHATS }, (_, index) => ({ projectKey: `p${index % 2}`, chatId: `s${index}` })));
+    w.stored.set('extra', 'p9');
     await w.service.setStarred('extra', true);
-    expect(w.trail.slice(-2)).toEqual([`toast:A project keeps at most ${MAX_STARRED_CHATS} starred chats. Unstar one to star this chat.`, 'stateChanged']);
+    expect(w.trail.slice(-2)).toEqual([`toast:Damocles keeps at most ${MAX_STARRED_CHATS} starred chats. Unstar one to star this chat.`, 'stateChanged']);
   });
 
-  it('moves a star only among the selected project\'s, answering whether it saved the move', async () => {
+  it('moves a star among every project\'s, answering whether it saved the move', async () => {
     const w = world();
-    expect(await w.service.moveStarred('s1', 0)).toBe(false);
-    w.select('p1');
-    expect(await w.service.moveStarred('s1', 0)).toBe(false);
-    expect(w.trail).toEqual(['stateChanged', 'moveStarred:p1:s1:0', 'log:[chats] ignoring a move of a chat the selected project has not starred, or past its starred chats', 'stateChanged']);
+    w.setStarred([{ projectKey: 'p1', chatId: 's1' }, { projectKey: 'p2', chatId: 's2' }]);
+    expect(await w.service.moveStarred('s2', 0)).toBe(true);
+    expect(await w.service.moveStarred('gone', 0)).toBe(false);
+    expect(w.trail).toEqual(['moveStarred:s2:0', 'stateChanged', 'moveStarred:gone:0', 'log:[chats] ignoring a move of a chat that is not starred, or past the starred chats', 'stateChanged']);
   });
 
-  it('prunes only on a complete list that lacks a star, and keeps a loaded chat the catalog has not listed yet', async () => {
+  it('finds a star by its chat id', () => {
     const w = world();
-    w.starred.set('p1', ['kept', 'gone', 'loaded']);
+    w.setStarred([{ projectKey: 'ssh+host|p1', chatId: 's1' }]);
+    expect(w.service.starOf('s1')).toEqual({ projectKey: 'ssh+host|p1', chatId: 's1' });
+    expect(w.service.starOf('s2')).toBeUndefined();
+  });
+
+  it('shows the stars of listed projects alone, titled as main knows them, else as saved, reading each title once', () => {
+    const w = world();
+    w.setStarred([{ projectKey: 'p1', chatId: 'a', title: 'Saved' }, { projectKey: 'gone', chatId: 'b', title: 'Unlisted' }, { projectKey: 'p2', chatId: 'c' }, { projectKey: 'p1', chatId: 'd', title: 'Saved d' }]);
+    w.titles.set('a', 'Known');
+    expect(w.service.shown((key) => key !== 'gone')).toEqual([
+      { projectKey: 'p1', chatId: 'a', title: 'Known' },
+      { projectKey: 'p2', chatId: 'c' },
+      { projectKey: 'p1', chatId: 'd', title: 'Saved d' },
+    ]);
+    expect(w.titleReads).toEqual(['a', 'c', 'd']);
+    expect(ids(w.starred())).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('saves only the titles main knows that differ from the saved ones', async () => {
+    const w = world();
+    w.setStarred([{ projectKey: 'p1', chatId: 'a', title: 'Same' }, { projectKey: 'p2', chatId: 'b', title: 'Old' }, { projectKey: 'p3', chatId: 'c' }]);
+    w.titles.set('a', 'Same');
+    w.titles.set('b', 'New');
+    w.service.shown(() => true);
+    await expect.poll(() => w.trail).toEqual(['titles:b=New']);
+    w.service.shown(() => true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(w.trail).toHaveLength(1);
+  });
+
+  it('asks once to save a title whose save failed, and again only once the title changed', async () => {
+    const w = world();
+    w.failTitles();
+    w.setStarred([{ projectKey: 'p1', chatId: 'a', title: 'Old' }]);
+    w.titles.set('a', 'New');
+    w.service.shown(() => true);
+    w.service.shown(() => true);
+    await expect.poll(() => w.trail).toEqual(['titles:a=New', 'failed:Saving the starred chats\' titles:Error: disk full']);
+    w.service.shown(() => true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(w.trail).toHaveLength(2);
+    w.titles.set('a', 'Newer');
+    w.service.shown(() => true);
+    await expect.poll(() => w.trail).toHaveLength(4);
+    expect(w.trail[2]).toBe('titles:a=Newer');
+  });
+
+  // A complete list is the authority on a deletion: a star whose open found no chat goes only once that list lacks it.
+  it('prunes a star whose chat an open found missing by the project\'s complete list', async () => {
+    const w = world();
+    w.setStarred([{ projectKey: 'p1', chatId: 'a' }, { projectKey: 'p1', chatId: 'b' }]);
+    w.completeList(['a', 'b']);
+    w.service.prune('p1', [], w.listAll);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ids(w.starred())).toEqual(['a', 'b']);
+    w.completeList(['b']);
+    w.service.prune('p1', [], w.listAll);
+    await expect.poll(() => ids(w.starred())).toEqual(['b']);
+  });
+
+  it('prunes only on a complete list that lacks a star of the project, and keeps a loaded chat the catalog has not listed yet', async () => {
+    const w = world();
+    w.setStarred([{ projectKey: 'p1', chatId: 'kept' }, { projectKey: 'p1', chatId: 'gone' }, { projectKey: 'p1', chatId: 'loaded' }, { projectKey: 'p2', chatId: 'other' }]);
     w.pages.push({ id: 'view', sessionId: 'loaded', projectKey: 'p1' });
     let asked = 0;
     const listAll = async (): Promise<readonly { readonly id: string }[]> => {
@@ -174,15 +264,14 @@ describe('StarService', () => {
     expect(asked).toBe(0);
     w.completeList(['kept']);
     w.service.prune('p1', [{ id: 'kept' }], listAll);
-    await expect.poll(() => w.starred.get('p1')).toEqual(['kept', 'loaded']);
+    await expect.poll(() => ids(w.starred())).toEqual(['kept', 'loaded', 'other']);
     expect(asked).toBe(1);
     expect(w.trail).toEqual(['stateChanged']);
   });
 
   it('keeps the stars when a complete list for a key not open rejects, and asks again only once the catalog changed', async () => {
     const w = world();
-    w.starred.set('p1', ['kept', 'unlisted']);
-    w.starred.set('p2', ['other']);
+    w.setStarred([{ projectKey: 'p1', chatId: 'kept' }, { projectKey: 'p1', chatId: 'unlisted' }, { projectKey: 'p2', chatId: 'other' }]);
     let asked = 0;
     const unknown = async (): Promise<readonly { readonly id: string }[]> => {
       asked++;
@@ -195,18 +284,18 @@ describe('StarService', () => {
     w.service.prune('p1', [{ id: 'kept' }], unknown);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(asked).toBe(1);
-    expect(w.starred.get('p1')).toEqual(['kept', 'unlisted']);
+    expect(ids(w.starred())).toEqual(['kept', 'unlisted', 'other']);
 
     w.service.catalogChanged('local', 'p1');
     w.completeList(['kept']);
     w.service.prune('p1', [{ id: 'kept' }], w.listAll);
-    await expect.poll(() => w.starred.get('p1')).toEqual(['kept']);
+    await expect.poll(() => ids(w.starred())).toEqual(['kept', 'other']);
     w.service.catalogChanged('local', undefined);
   });
 
   it('forgets a failed prune of each project of a host whose whole catalog changed', async () => {
     const w = world({ connected: ['ssh+host'] });
-    w.starred.set('ssh+host|p1', ['a', 'b']);
+    w.setStarred([{ projectKey: 'ssh+host|p1', chatId: 'a' }, { projectKey: 'ssh+host|p1', chatId: 'b' }]);
     const failing = async (): Promise<readonly { readonly id: string }[]> => {
       throw new Error('the session list is incomplete');
     };
@@ -219,7 +308,7 @@ describe('StarService', () => {
     w.service.catalogChanged('ssh+host', undefined);
     w.completeList(['a']);
     w.service.prune('ssh+host|p1', [{ id: 'a' }], w.listAll);
-    await expect.poll(() => w.starred.get('ssh+host|p1')).toEqual(['a']);
+    await expect.poll(() => ids(w.starred())).toEqual(['a']);
   });
 
   it('sends a page its star again once a session id is assigned, and nothing while it is unchanged', () => {
@@ -234,7 +323,7 @@ describe('StarService', () => {
     expect(w.sent).toEqual([['view', { starred: false }]]);
     w.service.publish();
     expect(w.sent).toHaveLength(1);
-    w.starred.set('p1', ['s1']);
+    w.setStarred([{ projectKey: 'p1', chatId: 's1' }]);
     w.service.publish();
     page.offline = true;
     w.service.publish();
@@ -246,7 +335,9 @@ describe('StarService', () => {
     const page: Page = { id: 'view', sessionId: 's1', projectKey: 'p1' };
     w.pages.push(page);
     w.service.toggle(page);
-    await expect.poll(() => w.starred.get('p1')).toEqual(['s1']);
+    await expect.poll(() => ids(w.starred())).toEqual(['s1']);
+    w.service.toggle(page);
+    await expect.poll(() => w.starred()).toEqual([]);
     w.service.toggle({ id: 'new', projectKey: 'p1' });
     expect(w.trail).toContain('log:[chats] ignoring a star button of a chat that cannot be starred');
   });

@@ -24,8 +24,7 @@ import { TONE_TEXT } from '../scm/scm-list';
 import StatusLetter from '../scm/StatusLetter.vue';
 import { isBlankPage, pageText, pageTitle } from './browser-page';
 import { tabDescriptions, tabHostName } from './tab-labels';
-import type { TerminalInfo } from '../../preload/terminal-channels';
-import { prefersReducedMotion } from '@/utils/reducedMotion';
+import { terminalTabId, type TerminalInfo } from '../../preload/terminal-channels';
 import { TERMINAL_STORE } from '../terminal/terminal-store';
 import { draggedTerminal, endTerminalDrag, startTerminalDrag, terminalDragOf, terminalDropOf } from '../terminal/terminal-drag';
 import { terminalGlyph } from '../terminal/terminal-icons';
@@ -437,12 +436,11 @@ function tabDragOf(event: DragEvent): string | null {
   return event.dataTransfer?.types.includes(EDITOR_TAB_DRAG_MIME) === true ? draggedTab.value : null;
 }
 
-// A panel terminal dragged over the strip moves into the editor area as its last tab, where a ghost tab shows it landing.
-// A task terminal stays in the panel, and an editor terminal is in the strip already.
-const stripDrop = shallowRef<TerminalInfo | null>(null);
-const dropGhost = ref<HTMLElement | null>(null);
+// A panel terminal dragged over the strip moves into the editor area at the place the drop line marks, as a tab dragged
+// along the strip does. A task terminal stays in the panel, and an editor terminal is in the strip already. The panel ends
+// its own drag, so the line goes with it.
 watch(draggedTerminal, (id) => {
-  if (id === null) stripDrop.value = null;
+  if (id === null) reorder.leave();
 });
 
 function movableTerminal(id: string | null): TerminalInfo | null {
@@ -458,33 +456,33 @@ function onStripDragOver(event: DragEvent): void {
     event.dataTransfer!.dropEffect = 'move';
     return;
   }
-  const terminal = movableTerminal(terminalDragOf(event));
-  if (!terminal) return;
+  if (!movableTerminal(terminalDragOf(event))) return;
   event.preventDefault();
   event.dataTransfer!.dropEffect = 'move';
-  if (stripDrop.value?.id === terminal.id) return;
-  stripDrop.value = terminal;
-  void nextTick(() => dropGhost.value?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' }));
+  reorder.overInsert({ x: event.clientX, y: event.clientY });
 }
 
 function onStripDragLeave(event: DragEvent): void {
   if (strip.value?.contains(event.relatedTarget as Node | null)) return;
-  stripDrop.value = null;
   reorder.leave();
 }
 
 function onStripDrop(event: DragEvent): void {
-  stripDrop.value = null;
+  const point = { x: event.clientX, y: event.clientY };
   const tabId = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME) || null;
   if (tabId !== null) {
-    if (reorder.drop(tabId, { x: event.clientX, y: event.clientY })) event.preventDefault();
+    if (reorder.drop(tabId, point)) event.preventDefault();
     return;
   }
   const terminal = movableTerminal(terminalDropOf(event));
-  if (!terminal) return;
+  if (!terminal) {
+    reorder.leave();
+    return;
+  }
   event.preventDefault();
+  const toIndex = reorder.dropInsert(terminalTabId(terminal.id), point);
   endTerminalDrag();
-  terminals.move({ kind: 'toEditor', id: terminal.id });
+  terminals.move({ kind: 'toEditor', id: terminal.id, ...(toIndex === null ? {} : { toIndex }) });
 }
 
 // A closing tab keeps its last render while its leave plays, so the active mark comes off by hand: one tab is active at a time.
@@ -760,23 +758,6 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
           class="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-(--d-accent-fill)"
           :style="{ left: `${reorderLine}px` }"
         />
-        <Transition name="editor-tab-drop">
-          <div
-            v-if="stripDrop"
-            ref="dropGhost"
-            aria-hidden="true"
-            data-testid="editor-tab-drop"
-            :data-terminal-id="stripDrop.id"
-            class="editor-tab-drop pointer-events-none flex max-w-50 shrink-0 items-center gap-1.75 px-3"
-          >
-            <component
-              :is="terminalGlyph(stripDrop).icon"
-              class="terminal-glyph size-3.25 shrink-0"
-              :style="{ color: terminalGlyph(stripDrop).color }"
-            />
-            <span class="truncate text-12.5">{{ stripDrop.title }}</span>
-          </div>
-        </Transition>
         <SlidingIndicator
           class="[--tone:var(--d-accent-fill)]"
           data-testid="editor-tab-indicator"

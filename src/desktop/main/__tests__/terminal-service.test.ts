@@ -130,11 +130,12 @@ interface Harness {
   readonly screens: TerminalScreen[];
   readonly focused: string[];
   readonly persisted: PersistedTerminals[];
-  // calls of onDidChange, editorTabsChanged and showPanel, and the terminals showEditorTab named
+  // calls of onDidChange, editorTabsChanged and showPanel, and the terminals showEditorTab named with the index each was given
   changes: number;
   editorTabs: number;
   panelShown: number;
   readonly shownTabs: string[];
+  readonly shownAt: Array<number | undefined>;
   // each list of remote terminals main gave remote-state.json
   readonly remote: RemoteTerminalRecord[][];
   // each [authority, id] main asked remote-state.json to kill at the next reattach
@@ -199,6 +200,7 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
     editorTabs: 0,
     panelShown: 0,
     shownTabs: [],
+    shownAt: [],
     remote: [],
     kills: [],
     hosts: { count: 0, killed: 0 },
@@ -324,7 +326,10 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
     },
     onDidChange: () => { h.changes++; },
     editorTabsChanged: () => { h.editorTabs++; },
-    showEditorTab: (id) => { h.shownTabs.push(id); },
+    showEditorTab: (id, toIndex) => {
+      h.shownTabs.push(id);
+      h.shownAt.push(toIndex);
+    },
     showPanel: () => { h.panelShown++; },
     spawnFailed: (message) => `The shell could not start: ${message}`,
     launchFailed: (failure) => `The shell could not start: ${JSON.stringify(failure)}`,
@@ -2866,6 +2871,7 @@ describe('terminals in the editor', () => {
     expect(groupsOf(h)).toEqual([[['term-4'], 'term-4', [1]], [['term-2'], 'term-2', [1]]]);
     expect(placements(h)).toEqual([['term-4', 'panel'], ['term-2', 'panel'], ['term-1', 'editor'], ['term-3', 'editor']]);
     expect(h.shownTabs).toEqual(['term-1', 'term-3']);
+    expect(h.shownAt).toEqual([undefined, undefined]);
     expect(h.service.tabSource.tabs()).toEqual([
       { id: 'terminal:term-1', kind: 'terminal', terminal: { id: 'term-1' }, title: 'PowerShell', displayPath: 'PowerShell', dirty: false, readOnly: false, conflict: false },
       { id: 'terminal:term-3', kind: 'terminal', terminal: { id: 'term-3' }, title: 'PowerShell', displayPath: 'PowerShell', dirty: false, readOnly: false, conflict: false },
@@ -2880,6 +2886,14 @@ describe('terminals in the editor', () => {
     expect(h.service.tabSource.tabs()[0]!.title).toBe('server');
     h.service.select('term-2');
     expect(h.editorTabs).toBe(announced + 1);
+  });
+
+  it('hands the editor the index among its shown tabs a drop gave the terminal', () => {
+    const h = singlesOf(2);
+    h.service.move({ kind: 'toEditor', id: 'term-2', toIndex: 0 });
+    expect(h.shownTabs).toEqual(['term-2']);
+    expect(h.shownAt).toEqual([0]);
+    expect(placements(h)).toEqual([['term-1', 'panel'], ['term-2', 'editor']]);
   });
 
   it('reorders the editor terminals as their tabs, saving and announcing the order, and refuses an order that does not name each once', async () => {

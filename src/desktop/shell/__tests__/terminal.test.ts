@@ -102,7 +102,7 @@ describe('new-terminal quick pick', () => {
       '# prod', 'ssh+h|/api /api var(--d-safety-red-text) false',
       '# Ubuntu', 'wsl+U|/web Not connected var(--d-muted) true',
     ]);
-    // a custom colour has no contrast floor, so it shows as a dot on the muted icon, as the Projects group icon draws it
+    // a custom colour has no contrast floor, so it shows as a dot on the muted icon
     const custom = model.rows.find((row) => row.kind === 'item' && row.item.id === 'wsl+U|/web');
     expect(custom?.kind === 'item' && custom.item.iconDot).toEqual({ class: 'd-tone-custom', style: { '--host-rgb': '0 128 128', '--host-alpha': '0.6' } });
     expect(model.rows.some((row) => row.kind === 'item' && row.item.iconDot !== undefined && row.item.id !== 'wsl+U|/web')).toBe(false);

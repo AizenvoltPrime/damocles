@@ -1392,6 +1392,8 @@ describe('terminal channels', () => {
       { kind: 'step', id: 'term-1', delta: -1 },
       { kind: 'step', id: 'term-1', delta: 1 },
       { kind: 'toEditor', id: 'term-1' },
+      { kind: 'toEditor', id: 'term-1', toIndex: 0 },
+      { kind: 'toEditor', id: 'term-1', toIndex: 7 },
     ];
     for (const payload of valid) send(TERMINAL_CHANNELS.move, payload);
     for (const payload of [
@@ -1405,6 +1407,12 @@ describe('terminal channels', () => {
       { kind: 'detach' },
       { kind: 'toEditor', id: 'term-1', target: 'term-2' },
       { kind: 'toEditor', id: '../term-1' },
+      { kind: 'toEditor', id: 'term-1', toIndex: -1 },
+      { kind: 'toEditor', id: 'term-1', toIndex: 1.5 },
+      { kind: 'toEditor', id: 'term-1', toIndex: '1' },
+      { kind: 'toEditor', id: 'term-1', toIndex: null },
+      { kind: 'toEditor', id: 'term-1', toIndex: MAX_EDITOR_TAB_INDEX + 1 },
+      { kind: 'detach', id: 'term-1', toIndex: 0 },
       { kind: 'step', id: 'term-1', delta: 2 },
       { kind: 'step', id: 'term-1', delta: 0 },
       { kind: 'step', id: 'term-1', delta: '1' },

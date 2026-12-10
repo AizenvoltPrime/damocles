@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { canonicalHexColor, hexColorParts, type HexColor } from '../../../shared/hex-color';
-import { HOST_TONES, hostColorLook } from '../../../shared/host-colors';
+import { HOST_TINT, HOST_TONES, hostColorLook } from '../../../shared/host-colors';
 import { HUES, SAFETY_HUES } from '../../../shared/themes/tokens';
 import { TONE_HUES } from '../../../shared/tone-hues';
 import { DARK_THEME, LIGHT_THEME, type ThemePalette } from '../../theme-palettes';
+import { RAIL_GROUND } from '../../shell/components/sidebar-section';
 
 // WCAG 2.2 AA for normal-size text: a host's badge label and its title bar stripe label in every palette tone.
 const AA = 4.5;
@@ -45,12 +46,30 @@ function contrast(a: Rgba, b: Rgba): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// HostBadge tints its background with bg-(--tone)/<percent>; the test reads the percent so the two never drift apart.
+// HOST_TINT is the tint HostBadge and a rail cap paint, so the proofs follow its percent.
 function badgeTint(): number {
-  const match = /bg-\(--tone\)\/(\d+)/.exec(read('src/webview/components/HostBadge.vue'));
-  if (!match) throw new Error('HostBadge.vue has no bg-(--tone)/<percent> tint');
+  const match = /^bg-\(--tone\)\/(\d+)$/.exec(HOST_TINT);
+  if (!match) throw new Error(`HOST_TINT ${HOST_TINT} is not bg-(--tone)/<percent>`);
   return Number(match[1]) / 100;
 }
+
+// The ground a rail cap's mark paints: --d-bg at the rail's percent over --d-pane-sidebar's color at full opacity, made opaque
+// itself, so a wallpaper's clear pane leaves it the same color.
+const MARK_GROUND = /\[--rail-mark-ground:rgb\(from_color-mix\(in_srgb,var\(--d-bg\)_(\d+)%,rgb\(from_var\(--d-pane-sidebar\)_r_g_b\/1\)\)_r_g_b\/1\)\]/;
+
+function railGround(palette: ThemePalette): Rgba {
+  const match = MARK_GROUND.exec(RAIL_GROUND);
+  if (!match) throw new Error(`RAIL_GROUND ${RAIL_GROUND} paints no opaque --rail-mark-ground`);
+  const [r, g, b] = token(palette, '--d-pane-sidebar');
+  return over(token(palette, '--d-bg'), Number(match[1]) / 100, [r, g, b, 1]);
+}
+
+describe('the rail ground', () => {
+  it('mixes the rail, its pips\' rings and a cap\'s mark at one percent', () => {
+    const percents = [/^bg-\(--d-bg\)\/(\d+) /, /\[--rail-ground:color-mix\(in_srgb,var\(--d-bg\)_(\d+)%,var\(--d-pane-sidebar\)\)\]/, MARK_GROUND].map((pattern) => pattern.exec(RAIL_GROUND)?.[1]);
+    expect(percents.every((percent) => percent !== undefined && percent === percents[0])).toBe(true);
+  });
+});
 
 // A rule of the shared stylesheet: .d-tone-<tone>, .d-hue-<hue>, which every tag and host swatch, badge and stripe of that hue
 // takes, or .d-safety.d-hue-<hue>.
@@ -77,6 +96,13 @@ const WHITE: Rgba = [1, 1, 1, 1];
 const pickedLabel = (fill: Rgba): Rgba => (luminance(fill) < 0.179 ? WHITE : BLACK);
 
 describe('host safety colors', () => {
+  it.each(['src/webview/components/HostBadge.vue', 'src/desktop/shell/components/RailCap.vue'])('%s paints the proven HOST_TINT and no tint percent of its own', (file) => {
+    const source = read(file);
+    expect(source).toMatch(/import \{[^}]*\bHOST_TINT\b[^}]*\} from '@shared\/host-colors'/);
+    expect(source.match(/\bHOST_TINT\b/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(source).not.toMatch(/bg-\(--tone\)\/\d/);
+  });
+
   it.each(HOST_TONES)('.d-tone-%s gives a badge its text shade and a stripe label its solid-fill text', (tone) => {
     const rule = toneRule(tone);
     expect(rule).toContain(`--tone: var(--d-${tone}-fill);`);
@@ -113,11 +139,14 @@ describe('host safety colors', () => {
     ['dark', DARK_THEME],
     ['light', LIGHT_THEME],
   ] as const)('%s', (_kind, palette) => {
-    it.each(SAFETY_HUES)('the %s badge label reaches AA on its tint over every surface it sits on', (hue) => {
+    // a badge's surfaces, and the rail ground under a rail cap's glyph
+    const surfaces: ReadonlyArray<readonly [string, Rgba]> = [...BADGE_SURFACES.map((surface) => [surface, token(palette, surface)] as const), ['rail ground', railGround(palette)]];
+
+    it.each(SAFETY_HUES)('the %s badge label and a folded cap\'s glyph reach AA on the tint over every surface they sit on', (hue) => {
       const tint = badgeTint();
       const text = token(palette, `--d-safety-${hue}-text`);
-      const failures = BADGE_SURFACES.flatMap((surface) => {
-        const ratio = contrast(text, over(token(palette, `--d-safety-${hue}`), tint, token(palette, surface)));
+      const failures = surfaces.flatMap(([surface, color]) => {
+        const ratio = contrast(text, over(token(palette, `--d-safety-${hue}`), tint, color));
         return ratio >= AA ? [] : [`${surface}: ${ratio.toFixed(2)}`];
       });
       expect(failures).toEqual([]);
@@ -133,23 +162,25 @@ describe('host safety colors', () => {
       expect(canonicalHexColor(palette[`--d-safety-${hue}`] ?? '')).toMatch(/^#[0-9a-f]{6}ff$/);
     });
 
-    // WCAG 1.4.11: a custom color has no contrast floor, so a custom-colored Projects group's icon keeps the header's
-    // --d-muted, and --d-text when hovered (projects-view.test.ts).
-    it('a Projects group header icon reaches 3:1 non-text contrast on its plain and hovered row', () => {
-      expect(contrast(token(palette, '--d-muted'), token(palette, '--d-panel'))).toBeGreaterThanOrEqual(3);
-      expect(contrast(token(palette, '--d-text'), token(palette, '--d-hover'))).toBeGreaterThanOrEqual(3);
+    // WCAG 1.4.11: an uncolored cap's glyph is .d-tone-muted's --d-muted, open on the rail ground, folded on its tint of
+    // --d-muted there, and hovered.
+    it('an uncolored rail cap\'s glyph reaches 3:1 non-text contrast open, folded and hovered', () => {
+      const muted = token(palette, '--d-muted');
+      expect(contrast(muted, railGround(palette))).toBeGreaterThanOrEqual(3);
+      expect(contrast(muted, over(muted, badgeTint(), railGround(palette)))).toBeGreaterThanOrEqual(3);
+      expect(contrast(muted, token(palette, '--d-hover'))).toBeGreaterThanOrEqual(3);
     });
 
     it.each(SAFETY_HUES)('the %s stripe label reaches AA on the solid fill', (hue) => {
       expect(contrast(token(palette, `--d-safety-on-${hue}`), token(palette, `--d-safety-${hue}`))).toBeGreaterThanOrEqual(AA);
     });
 
-    it('--d-text reaches AA on the badge tint of every sampled custom color over every surface it sits on', () => {
+    it('--d-text reaches AA on the tint of every sampled custom color over every surface a badge or cap sits on', () => {
       const text = token(palette, '--d-text');
       const failures = CUSTOM_SAMPLES.flatMap((color) => {
         const { rgb, alpha } = customColor(color);
-        return BADGE_SURFACES.flatMap((surface) => {
-          const ratio = contrast(text, over(rgb, alpha * badgeTint(), token(palette, surface)));
+        return surfaces.flatMap(([surface, ground]) => {
+          const ratio = contrast(text, over(rgb, alpha * badgeTint(), ground));
           return ratio >= AA ? [] : [`${color} on ${surface}: ${ratio.toFixed(2)}`];
         });
       });

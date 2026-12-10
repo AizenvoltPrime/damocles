@@ -536,26 +536,109 @@ test('a theme that strikes through the sidebar leaves the Untrusted badge unstru
   await expect.poll(() => name.evaluate((element) => getComputedStyle(element).textDecorationLine)).toBe('line-through');
   expect(await name.evaluate((element) => getComputedStyle(element).cursor)).toBe('wait');
 
-  /** How many pixels of the element are the decoration's red. */
-  const red = async (element: Locator): Promise<number> => {
-    const box = (await element.boundingBox())!;
-    const rect = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) };
-    return app.evaluate(async ({ webContents }, [url, area]) => {
-      const target = webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(url))!;
-      const bitmap = (await target.capturePage(area)).toBitmap();
-      let count = 0;
-      // BGRA
-      for (let i = 0; i + 3 < bitmap.length; i += 4) if (bitmap[i + 2]! > 200 && bitmap[i + 1]! < 80 && bitmap[i]! < 80) count++;
-      return count;
-    }, [SHELL_URL, rect] as const);
-  };
   // an avatar added to the rail fades in, and a capture before that ends reads no text
   await settled(shell);
-  expect(await red(name)).toBeGreaterThan(0);
-  expect(await red(badge)).toBe(0);
+  expect(await redPixels(app, name)).toBeGreaterThan(0);
+  expect(await redPixels(app, badge)).toBe(0);
   // the badge is a control of its own, so it keeps the pointer whatever cursor the theme gives the sidebar
   expect(await badge.evaluate((element) => getComputedStyle(element).cursor)).toBe('pointer');
 });
+
+// elementFromPoint ignores shadows, so only the captured pixels show whether a themed shadow paints over a cap's mark.
+test('a theme\'s shadow on the rail\'s badges never paints over a host cap\'s safety mark', async ({ home, launch }) => {
+  test.setTimeout(120_000);
+  const HOST = 'h0e2ecaps';
+  fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [home.project] }));
+  // a green host that this launch never connects, folded above This computer, so no avatar's shadow reaches its cap
+  fs.writeFileSync(path.join(home.userData, 'remote-hosts.json'), JSON.stringify({
+    version: 1,
+    authorities: { [`ssh+${HOST}`]: { projects: [{ path: '/srv/app', folderKey: '/srv/app', os: 'linux' }], trusted: [] } },
+    order: [],
+    hosts: { [HOST]: { id: HOST, kind: 'ssh', destination: { kind: 'alias', alias: 'prod-1' }, name: 'prod-1', color: 'success', recentFolders: [], settings: {} } },
+    groupOrder: [`ssh+${HOST}`, 'local'],
+    collapsedGroups: [`ssh+${HOST}`],
+  }));
+  const SHADOW = '[data-testid="project-group-host-details"], [data-testid="project-group-update"], [data-testid="host-status-dot"], [data-testid="group-activity-pip"], [data-avatar="letter"] { box-shadow: 0 0 0 1.5rem rgb(255, 0, 0) !important; }';
+  writeTheme(home, NIGHT, { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: COLORS } }, css: { sidebar: SHADOW }, origin: { kind: 'created', installedAt: 1 } });
+  writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': NIGHT, 'damocles.desktop.projects.view': 'grouped' });
+  const { app } = await launch();
+  const shell = await shellPage(app);
+  const cap = shell.locator(`[data-testid="project-group-header"][data-group="ssh+${HOST}"]`);
+  await expect(cap.getByTestId('project-group-host-details')).toBeVisible();
+  const letter = shell.getByTestId('sidebar-projects').locator('[data-avatar="letter"]').first();
+  await expect.poll(() => letter.evaluate((element) => getComputedStyle(element).boxShadow)).toContain('rgb(255, 0, 0)');
+  await settled(shell);
+  // the rule paints in the rail: the avatar's letter takes the shadow, which its avatar's box shows around it
+  expect(await redPixels(app, shell.locator('[data-project-row]').first())).toBeGreaterThan(0);
+  expect(await redPixels(app, cap)).toBe(0);
+  expect(await cap.getByTestId('project-group-host-details').evaluate((element) => getComputedStyle(element).boxShadow)).toBe('none');
+});
+
+// A mark's tint is translucent, so what a theme paints under it (the cap's own background, a neighbour's shadow) would show
+// through it unless the mark paints an opaque ground of its own.
+test('a theme\'s paint under a host cap never shows through its safety mark, hovered or not', async ({ home, launch }) => {
+  test.setTimeout(120_000);
+  const HOST = 'h0e2eground';
+  fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [home.project] }));
+  // a custom color host that this launch never connects, folded right under This computer's avatar, whose shadow reaches it
+  fs.writeFileSync(path.join(home.userData, 'remote-hosts.json'), JSON.stringify({
+    version: 1,
+    authorities: { [`ssh+${HOST}`]: { projects: [{ path: '/srv/app', folderKey: '/srv/app', os: 'linux' }], trusted: [] } },
+    order: [],
+    hosts: { [HOST]: { id: HOST, kind: 'ssh', destination: { kind: 'alias', alias: 'prod-1' }, name: 'prod-1', color: '#8a5cf6ff', recentFolders: [], settings: {} } },
+    groupOrder: ['local', `ssh+${HOST}`],
+    collapsedGroups: [`ssh+${HOST}`],
+  }));
+  const UNDER = '[data-testid="project-group-header"] { background-color: rgb(255, 0, 0) !important; } [data-avatar="letter"] { box-shadow: 0 0 0 1.5rem rgb(255, 0, 0) !important; }';
+  writeTheme(home, NIGHT, { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: COLORS } }, css: { sidebar: UNDER }, origin: { kind: 'created', installedAt: 1 } });
+  writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': NIGHT, 'damocles.desktop.projects.view': 'grouped' });
+  const { app } = await launch();
+  const shell = await shellPage(app);
+  const caps = { local: shell.locator('[data-testid="project-group-header"][data-group="local"]'), host: shell.locator(`[data-testid="project-group-header"][data-group="ssh+${HOST}"]`) };
+  await expect(caps.host).toHaveAttribute('aria-label', /collapsed/);
+  for (const cap of Object.values(caps)) await expect.poll(() => cap.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(255, 0, 0)');
+  await settled(shell);
+  // the rules paint: the avatar's shadow reaches the folded cap's box below it
+  expect(await redPixels(app, caps.host)).toBeGreaterThan(0);
+  for (const [name, cap] of Object.entries(caps)) {
+    const mark = cap.locator('[data-trusted-mark]');
+    expect(await redPixels(app, mark, true), name).toBe(0);
+    await cap.hover();
+    await settled(shell);
+    expect(await redPixels(app, mark, true), `${name} hovered`).toBe(0);
+  }
+});
+
+/**
+ * How many pixels of the shell's capture in the element's box are pure red, read from the window, so shadows count; inside:
+ * only those in its rounded box, 1px in from its edge.
+ */
+async function redPixels(app: ElectronApplication, element: Locator, inside = false): Promise<number> {
+  const box = (await element.boundingBox())!;
+  const radius = inside ? await element.evaluate((node) => Number.parseFloat(getComputedStyle(node).borderTopLeftRadius)) : 0;
+  const rect = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) };
+  return app.evaluate(async ({ webContents }, [url, area, shape]) => {
+    const target = webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(url))!;
+    const bitmap = (await target.capturePage(area)).toBitmap();
+    const scale = Math.sqrt(bitmap.length / 4 / (area.width * area.height));
+    const columns = Math.round(area.width * scale);
+    const within = (index: number): boolean => {
+      if (shape === undefined) return true;
+      // the pixel's center in CSS px from the box's corner, 1px in from each edge
+      const x = area.x + ((index % columns) + 0.5) / scale - shape.x - 1;
+      const y = area.y + (Math.floor(index / columns) + 0.5) / scale - shape.y - 1;
+      const [w, h, r] = [shape.width - 2, shape.height - 2, Math.max(0, shape.radius - 1)];
+      if (x < 0 || y < 0 || x > w || y > h) return false;
+      const cx = Math.min(Math.max(x, r), w - r);
+      const cy = Math.min(Math.max(y, r), h - r);
+      return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+    };
+    let count = 0;
+    // BGRA
+    for (let i = 0; i + 3 < bitmap.length; i += 4) if (bitmap[i + 2]! > 200 && bitmap[i + 1]! < 80 && bitmap[i]! < 80 && within(i / 4)) count++;
+    return count;
+  }, [SHELL_URL, rect, inside ? { ...box, radius } : undefined] as const);
+}
 
 // Every app rule sits in a cascade layer before damocles-user, so a theme's rule on a registry hook (CSS_HOOKS) wins without
 // !important over the app's own rule for the same element, in each region: the tool card's and the active editor tab's

@@ -32,7 +32,7 @@ const props = defineProps<{
   menuOpen?: boolean;
   // the tag's color from ShellState.tagColors; absent, the tag's default
   tagColor?: TagColor | undefined;
-  // ShellState.chatList.starred holds the chat
+  // ShellState.starred holds the chat
   starred?: boolean;
 }>();
 const emit = defineEmits<{

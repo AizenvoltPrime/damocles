@@ -743,37 +743,6 @@
   opacity: 0.45;
 }
 
-.editor-tab-drop {
-  position: relative;
-  color: var(--d-text);
-  background-color: color-mix(in srgb, var(--d-accent-fill) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--d-accent-fill) 45%, transparent);
-  transform-origin: left center;
-}
-
-.editor-tab-drop::before {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  left: 0;
-  width: 0.125rem;
-  background-color: var(--d-accent-fill);
-}
-
-.editor-tab-drop-enter-active {
-  transition: opacity 0.15s var(--ease-out), transform 0.24s var(--ease-spring);
-}
-
-.editor-tab-drop-leave-active {
-  transition: opacity 0.12s ease-in, transform 0.12s ease-in;
-}
-
-.editor-tab-drop-enter-from,
-.editor-tab-drop-leave-to {
-  opacity: 0;
-  transform: translateX(-0.5rem) scale(0.96);
-}
-
 .terminal-empty {
   transition: background-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
 }

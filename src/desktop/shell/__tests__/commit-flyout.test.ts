@@ -231,6 +231,35 @@ describe('the commit details card', () => {
     expect(byTestId(wrapper, 'commit-flyout-message').text()).toBe('Fix <img src=x onerror=alert(1)> in #7');
   });
 
+  // Flex shrinks by natural height, so a shrinking message beside a long file list would keep a line or two.
+  it('never shrinks the message for the file list, and shares with it the room the card\'s other rows leave', async () => {
+    // Card at its 776px cap (820 window, title bar to 36, 8px edge): the other rows take 776 - 300 - 300 = 176px, leaving 600.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset['testid'] === 'commit-flyout') return 776;
+      if (this.dataset['testid'] === 'commit-flyout-message') return 300;
+      return (this.firstElementChild as HTMLElement | null)?.dataset['testid'] === 'commit-flyout-files' ? 300 : 0;
+    });
+    const many = Array.from({ length: 60 }, (_, index) => ({ path: `src/f${index}.ts`, status: 'M' as const, insertions: 1, deletions: 0 }));
+    const wrapper = await mountCard({ details: { state: 'ready', details: { ...DETAILS, files: many } } });
+    const message = byTestId(wrapper, 'commit-flyout-message');
+    const cap = (): string => (message.element as HTMLElement).style.maxHeight;
+    expect(message.classes()).toContain('shrink-0');
+    // 60 files need far more than the room: half of it
+    expect(cap()).toBe('300px');
+    // a 400px window leaves 356 - 176 = 180px: half is 90, and the files keep their three rows of 26px
+    await wrapper.setProps({ request: { ...request({ details: { state: 'ready', details: { ...DETAILS, files: many } } }), anchor: { ...ANCHOR, viewport: { ...ANCHOR.viewport, height: 400 } } } });
+    await flushPromises();
+    expect(cap()).toBe('90px');
+    // a 330px window leaves 110px: the three file rows take 78, and the message keeps its one line of 40px, so the middle scrolls
+    await wrapper.setProps({ request: { ...request({ details: { state: 'ready', details: { ...DETAILS, files: many } } }), anchor: { ...ANCHOR, viewport: { ...ANCHOR.viewport, height: 330 } } } });
+    await flushPromises();
+    expect(cap()).toBe('40px');
+    // two files need 52px of the 600, so the message may take the rest
+    await wrapper.setProps({ request: request() });
+    await flushPromises();
+    expect(cap()).toBe('548px');
+  });
+
   it('puts the message in the tab order, named, only when it scrolls', async () => {
     const wrapper = await mountCard();
     expect(byTestId(wrapper, 'commit-flyout-message').attributes('tabindex')).toBeUndefined();

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { canonicalHostColor } from '@shared/host-colors';
+import { canonicalHostColor, HOST_TINT } from '@shared/host-colors';
+import type { HostUpdate } from '@shared/host-update';
 import type { ProjectsView, ShellHost, ShellProject, ShellProjectGroups } from '../../preload/shell-channels';
 import { RailWithNotices } from './rail-with-notices';
 import { shellI18n } from '../i18n';
@@ -211,24 +212,106 @@ describe('the grouped rail', () => {
     expect(kinds).toEqual([['local', 'lucide-monitor-icon'], ['ssh', 'lucide-server-icon'], ['wsl', 'lucide-square-terminal-icon'], ['container', 'lucide-box-icon']]);
   });
 
-  it('tints a cap\'s glyph in its tone\'s text shade, and shows a custom color as a dot on a glyph left in the cap\'s color', () => {
-    const hosts: ShellHost[] = [
+  describe('a cap\'s safety mark', () => {
+    const HOSTS: ShellHost[] = [
       { hostId: 'h1', kind: 'ssh', authorityKey: 'ssh+h1', name: 'prod-1', color: 'danger', connection: 'connected', signInNeeded: false },
       { hostId: 'h2', kind: 'ssh', authorityKey: 'ssh+h2', name: 'staging', color: canonicalHostColor('#ffff8080')!, connection: 'connected', signInNeeded: false },
     ];
-    const projects = [...PROJECTS, project('z', STAGING)];
-    const { wrapper } = mountRail({ projects, hosts, groups: { order: [...GROUPS.order, 'ssh+h2'], collapsed: [] } });
-    const mark = (group: string) => cap(wrapper, group).get<HTMLElement>('[data-trusted-mark]');
-    expect(mark('ssh+h1').classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
-    expect(cap(wrapper, 'ssh+h1').find('[data-testid="project-group-color"]').exists()).toBe(false);
-    // the cap's own muted tone, whose --tone a folded cap's tint mixes from
-    expect(mark('ssh+h2').classes().filter((name) => name.startsWith('d-tone-'))).toEqual(['d-tone-muted']);
-    expect(cap(wrapper, 'ssh+h2').get('[data-testid="project-group-icon"]').attributes('style')).toBeUndefined();
-    const dot = cap(wrapper, 'ssh+h2').get<HTMLElement>('[data-testid="project-group-color"]');
-    expect(dot.classes()).toEqual(expect.arrayContaining(['d-tone-custom', 'bg-(--tone)']));
-    expect(dot.element.style.getPropertyValue('--host-rgb')).toBe('255 255 128');
-    expect(dot.attributes('aria-hidden')).toBe('true');
-    expect(mark('local').classes().filter((name) => name.startsWith('d-tone-'))).toEqual(['d-tone-muted']);
+    const ORDER = [...GROUPS.order, 'ssh+h2'];
+    const RING = ['ring-1', 'ring-inset', 'ring-(--d-border2)'];
+    const mountMarks = (collapsed: readonly string[], projects = [...PROJECTS, project('z', STAGING)]) => mountRail({ projects, hosts: HOSTS, groups: { order: ORDER, collapsed } }).wrapper;
+    const markOf = (wrapper: VueWrapper, group: string) => cap(wrapper, group).get<HTMLElement>('[data-trusted-mark]');
+    const tintOf = (wrapper: VueWrapper, group: string) => markOf(wrapper, group).get<HTMLElement>('[data-testid="project-group-tint"]');
+
+    // A theme paints the cap and its neighbours' shadows, which a translucent tint would let through (themes-css-safety.spec.ts).
+    it('paints every mark on the rail\'s opaque ground, hovered too, and nothing on the themed cap around it', () => {
+      for (const collapsed of [[], ORDER]) {
+        const wrapper = mountMarks(collapsed);
+        for (const group of ORDER) {
+          const classes = markOf(wrapper, group).classes();
+          expect(classes.filter((name) => /^bg-/.test(name)), group).toEqual(['bg-(--rail-mark-ground)']);
+          expect(classes, group).toEqual(expect.arrayContaining(['hover:bg-linear-to-b', 'hover:from-(--d-hover)', 'hover:to-(--d-hover)']));
+          expect(cap(wrapper, group).classes().filter((name) => /(^|:)(bg|from|to)-/.test(name)), group).toEqual([]);
+          // the tint layer is the mark's first child, so the glyph and the badges after it paint above it
+          expect(markOf(wrapper, group).element.firstElementChild, group).toBe(tintOf(wrapper, group).element);
+          expect(cap(wrapper, group).get('[data-testid="project-group-icon"]').classes(), group).toContain('relative');
+        }
+      }
+    });
+
+    it('tints an open cap only for a custom color, a tone\'s glyph taking its text shade', () => {
+      const wrapper = mountMarks([]);
+      const mark = (group: string) => markOf(wrapper, group);
+      const tint = (group: string) => tintOf(wrapper, group);
+      expect(mark('ssh+h1').classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
+      // a utility color would beat the tone's text shade, which sits in an earlier layer
+      expect(mark('ssh+h1').classes().filter((name) => name.startsWith('text-'))).toEqual([]);
+      expect(tint('ssh+h1').classes().filter((name) => name.startsWith('bg-'))).toEqual([]);
+      // safety-colors.test.ts proves --d-text on HOST_TINT, which HostBadge.vue takes too
+      expect(mark('ssh+h2').classes()).toContain('d-tone-custom');
+      expect(tint('ssh+h2').classes()).toContain(HOST_TINT);
+      expect(mark('ssh+h2').element.style.getPropertyValue('--host-rgb')).toBe('255 255 128');
+      expect(cap(wrapper, 'ssh+h2').get('[data-testid="project-group-icon"]').attributes('style')).toBeUndefined();
+      // the cap's own muted tone, whose --tone a folded cap's tint mixes from
+      expect(mark('local').classes().filter((name) => name.startsWith('d-tone-'))).toEqual(['d-tone-muted']);
+      expect(tint('local').classes().filter((name) => name.startsWith('bg-'))).toEqual([]);
+      for (const group of ORDER) expect(tint(group).classes().filter((name) => name.startsWith('ring-')), group).toEqual([]);
+    });
+
+    it('rings every folded cap inside, and tints it at HOST_TINT whatever its color', () => {
+      const wrapper = mountMarks(ORDER);
+      for (const group of ORDER) {
+        const classes = tintOf(wrapper, group).classes();
+        expect(classes, group).toEqual(expect.arrayContaining([HOST_TINT, ...RING]));
+        expect(classes.filter((name) => name.startsWith('bg-')), group).toEqual([HOST_TINT]);
+      }
+      expect(markOf(wrapper, 'ssh+h1').classes()).toEqual(expect.arrayContaining(['d-hue-red', 'd-safety']));
+      expect(markOf(wrapper, 'ssh+h2').classes()).toContain('d-tone-custom');
+      expect(markOf(wrapper, 'local').classes()).toContain('d-tone-muted');
+    });
+
+    // Theme CSS stops at the mark, and a positioned child of the mark paints above its tint; a badge outside the mark was
+    // themeable and, raised above it, could cover the tint with a shadow.
+    it('holds every corner badge inside the mark, which fills the cap and is the cap\'s only child', () => {
+      const update: HostUpdate = { phase: 'offer', source: 'compatible', serverVersion: '1.0.0', targetVersion: '1.1.0', runningAgents: 0, runningTerminals: 0, terminalsSurvive: true, waitingSince: 0, required: { deadline: Date.now() + 3_600_000, countdown: false } };
+      const hosts: ShellHost[] = [{ ...HOSTS[0]!, update }, HOSTS[1]!];
+      const projects = [...PROJECTS, project('z', STAGING, { waiting: 1 })];
+      const wrapper = mountRail({ projects, hosts, groups: { order: ORDER, collapsed: ['ssh+h2'] } }).wrapper;
+      for (const group of ORDER) {
+        const mark = markOf(wrapper, group);
+        expect([...cap(wrapper, group).element.children], group).toEqual([mark.element]);
+        // the protected layer makes a mark position: relative; the class keeps the badges' containing block without it
+        expect(mark.classes(), group).toEqual(expect.arrayContaining(['relative', 'size-full']));
+        expect(mark.classes(), group).not.toContain('absolute');
+        for (const element of mark.element.querySelectorAll('*')) expect([...element.classList].filter((name) => /(^|:)z-/.test(name)), group).toEqual([]);
+      }
+      const inMark = (group: string, testId: string) => cap(wrapper, group).get(`[data-testid="${testId}"]`).element.closest('[data-trusted-mark]');
+      expect(inMark('ssh+h1', 'project-group-update')).toBe(markOf(wrapper, 'ssh+h1').element);
+      expect(inMark('ssh+h1', 'host-update-tag')).toBe(markOf(wrapper, 'ssh+h1').element);
+      expect(inMark('ssh+h1', 'project-group-host-details')).toBe(markOf(wrapper, 'ssh+h1').element);
+      expect(inMark('ssh+h2', 'group-activity-pip')).toBe(markOf(wrapper, 'ssh+h2').element);
+    });
+
+    // The protected layer gives a mark the default cursor, and the mark fills the cap, which toggles its fold on a click.
+    it('is a mark that acts, so the protected layer gives it the pointer', () => {
+      const wrapper = mountMarks(['local']);
+      for (const group of ORDER) expect(markOf(wrapper, group).attributes('data-mark-action'), group).toBe('');
+    });
+
+    it('draws the active cap\'s focus ring in the mark, above its tint, and eases the tint, the glyph\'s color and the ring together', async () => {
+      const wrapper = mountMarks(['ssh+h2']);
+      await press(wrapper, 'Home');
+      const ring = ['group-focus-visible/list:outline-2', 'group-focus-visible/list:-outline-offset-2', 'group-focus-visible/list:outline-(--d-accent-fill)'];
+      // a positioned layer paints its outline with itself, so the tint layer's ring sits above its tint and under the glyph
+      expect(tintOf(wrapper, 'local').classes()).toEqual(expect.arrayContaining(ring));
+      expect(cap(wrapper, 'local').classes().filter((name) => name.includes('outline'))).toEqual([]);
+      expect(markOf(wrapper, 'local').classes().filter((name) => name.includes('outline'))).toEqual([]);
+      expect(tintOf(wrapper, 'ssh+h2').classes().filter((name) => name.includes('outline'))).toEqual([]);
+      for (const group of ORDER) {
+        expect(markOf(wrapper, group).classes(), group).toEqual(expect.arrayContaining(['transition-[color]', 'duration-300', 'ease-out']));
+        expect(tintOf(wrapper, group).classes(), group).toEqual(expect.arrayContaining(['transition-[background-color,box-shadow]', 'duration-300', 'ease-out']));
+      }
+    });
   });
 
   it('opens the cap menu with Shift+F10 and the Menu key, and with a right click', async () => {

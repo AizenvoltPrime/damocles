@@ -91,6 +91,13 @@ export const MAX_TERMINAL_COLS = 2000;
 export const MAX_TERMINAL_ROWS = 1000;
 export const MAX_TERMINAL_ACK_CHARS = 1_000_000;
 export const MAX_TERMINAL_ID_LENGTH = 50;
+
+// An editor-hosted terminal's tab id is this prefix and the terminal's id.
+export const TERMINAL_TAB_PREFIX = 'terminal:';
+
+export function terminalTabId(id: string): string {
+  return `${TERMINAL_TAB_PREFIX}${id}`;
+}
 // Paths of one resolveLinks request and characters of one path (VS Code's MaxResolvedLinkLength); main refuses more.
 export const MAX_TERMINAL_LINK_PATHS = 50;
 export const MAX_TERMINAL_LINK_PATH_LENGTH = 1024;
@@ -247,15 +254,16 @@ export type TerminalDropSide = (typeof TERMINAL_DROP_SIDES)[number];
 // target's group, refused onto itself, into a full group or with a task terminal on either side. detach: id becomes a
 // group of one at the end; for an editor terminal that is Move Terminal into Panel, made the panel's active and focused.
 // step: one place up or down, past the neighbouring group at its own group's edge; refused for an editor terminal.
-// toEditor: id leaves its group (the panel's active passes on as Kill does) for the last editor tab, which the editor
-// activates and focuses; refused for a task terminal and one already in the editor. target is always a panel terminal;
-// main ignores every refused move.
+// toEditor: id leaves its group (the panel's active passes on as Kill does) for an editor tab at toIndex of the shown
+// editor tabs (EditorPane.moveTab's index, the last tab for one past them), else right of the active tab, which the editor
+// activates and focuses; refused for a task terminal and one already in the editor. target is always a panel terminal; main
+// ignores every refused move.
 export type TerminalMove =
   | { readonly kind: 'reorder'; readonly id: string; readonly target: string; readonly side: TerminalDropSide }
   | { readonly kind: 'join'; readonly id: string; readonly target: string; readonly side: TerminalDropSide }
   | { readonly kind: 'detach'; readonly id: string }
   | { readonly kind: 'step'; readonly id: string; readonly delta: -1 | 1 }
-  | { readonly kind: 'toEditor'; readonly id: string };
+  | { readonly kind: 'toEditor'; readonly id: string; readonly toIndex?: number };
 
 export interface TerminalResizePanes {
   readonly groupId: string;

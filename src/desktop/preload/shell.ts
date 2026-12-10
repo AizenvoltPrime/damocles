@@ -178,8 +178,10 @@ const terminal: DamoclesTerminalApi = {
         ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, target: move.target, side: move.side });
         return;
       case 'detach':
-      case 'toEditor':
         ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id });
+        return;
+      case 'toEditor':
+        ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, ...(move.toIndex === undefined ? {} : { toIndex: move.toIndex }) });
         return;
       case 'step':
         ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, delta: move.delta });
