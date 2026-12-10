@@ -11,6 +11,7 @@ import type { SearchDone, SearchFileUpdate, SearchResultsBatch } from '../../pre
 import { DEFAULT_FILES_EXCLUDE, DEFAULT_SEARCH_EXCLUDE, SEARCH_FOLLOW_SYMLINKS_SETTING } from '../../local-services/desktop-configuration';
 import { createDesktopWalkSettings } from '../../local-services/walk-settings';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
+import { MAX_KEPT_MATCH_CHARS } from '../../workspace/search/replace';
 import { excludeSettingGlobs } from '../../workspace/search/rg-args';
 import type { SearchRequest, SearchRun, SearchRunSink } from '../../workspace/search/search-runner';
 import type { WorkspaceFileSystem } from '../../workspace/file-system';
@@ -838,8 +839,8 @@ describe('memory a run keeps', () => {
     expect(used() - before).toBeLessThan((LINE_CHARS * FILES) / 8);
   });
 
-  it('holds a long match as its length and hash for replace, never its text', async () => {
-    const search = service();
+  // A run of the regex x+ whose match on each minified line is its first matchEnd characters; returns the memory it grew by.
+  async function runLeadingMatches(search: SearchService, matchEnd: number): Promise<number> {
     search.start(1, query({ pattern: 'x+', isRegex: true }), true);
     await settle();
     const before = used();
@@ -847,15 +848,29 @@ describe('memory a run keeps', () => {
     for (let index = 0; index < FILES; index++) {
       const file = `dist/f${index}.js`;
       rg.emitJson(begin(file));
-      rg.emitJson(match(file, 1, { text: minified(index) }, [[0, LINE_CHARS / 2]]));
+      rg.emitJson(match(file, 1, { text: minified(index) }, [[0, matchEnd]]));
       rg.emitJson(end(file));
       await settle();
     }
     rg.close(0);
     await settle();
     expect(dones).toEqual([{ searchId: 1, resultCount: FILES, fileCount: FILES, limitHit: false }]);
+    return used() - before;
+  }
+
+  it('holds a long match as its length and hash for replace, never its text', async () => {
+    const search = service();
+    const grown = await runLeadingMatches(search, LINE_CHARS / 2);
     expect(search.recorded(1)!.matches.get(0)!.text).toEqual({ length: LINE_CHARS / 2, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
-    expect(used() - before).toBeLessThan((LINE_CHARS * FILES) / 8);
+    expect(grown).toBeLessThan((LINE_CHARS * FILES) / 8);
+  });
+
+  // V8 copies a substring shorter than 13 characters, so only a longer kept match can pin its line.
+  it('holds a match it keeps whole as a copy, never the line it was cut from', async () => {
+    const search = service();
+    const grown = await runLeadingMatches(search, MAX_KEPT_MATCH_CHARS);
+    expect(search.recorded(1)!.matches.get(0)!.text).toBe('x'.repeat(MAX_KEPT_MATCH_CHARS));
+    expect(grown).toBeLessThan((LINE_CHARS * FILES) / 8);
   });
 
   it('holds a Search Editor\'s previews and context lines, never the lines they were cut from', async () => {

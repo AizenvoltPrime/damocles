@@ -17,7 +17,7 @@ import {
 } from '../../../shared/text-search';
 import { EDITOR_CONFIRM_DOCUMENT_BYTES } from '../../../shared/types/messages';
 import type { SearchBufferWarning, SearchCopyTarget, SearchDone, SearchFileUpdate, SearchResultsBatch, SearchStartResult } from '../../preload/shell-channels';
-import { keepMatchText, lineStarts, type KeptText } from '../../workspace/search/replace';
+import { detachedString, keepMatchText, lineStarts, type KeptText } from '../../workspace/search/replace';
 import type { WalkSwitches } from '../../../platform/walk-settings';
 import { parseGlobList, searchRequest } from '../../workspace/search/rg-args';
 import type { RgEvent, SearchRequest, SearchRun, SearchRunEnd } from '../../workspace/search/search-runner';
@@ -168,12 +168,6 @@ export function rgErrorForDisplay(stderr: string): string | undefined {
   if (lines.some((line) => line.startsWith('regex parse error'))) return lines.join('\n').trim();
   const first = lines[0]?.trim() ?? '';
   return /^(error parsing glob|the literal|PCRE2:|unsupported encoding)/i.test(first) ? first : undefined;
-}
-
-// A V8 substring keeps its whole parent string alive, and ripgrep's --json prints each matching line whole (--max-columns has
-// no effect there), so text a run keeps is copied out of the line it was cut from.
-function detached(text: string): string {
-  return structuredClone(text);
 }
 
 /** A context line as the Search Editor shows it: without its line break, cut like a preview line. */
@@ -582,7 +576,7 @@ export class SearchService {
     const startInLine = range.startColumn - 1;
     const endInLine = range.endLine === range.startLine ? range.endColumn - 1 : line.length + 1;
     const cut = searchPreview(line, startInLine, endInLine);
-    const preview = { ...cut, text: detached(cut.text) };
+    const preview = { ...cut, text: detachedString(cut.text) };
     run.matches.set(id, { file: file.key, range, text: kept, line: preview.text, ...(file.documentId !== undefined ? { documentId: file.documentId } : {}) });
     file.matches.push({ id, range, preview });
     run.resultCount++;
@@ -686,13 +680,13 @@ export class SearchService {
   }
 
   private addEditorMatches(run: Run, editor: NonNullable<RunFile['editor']>, matches: readonly EditorMatch[]): void {
-    editor.matches.push(...matches.map((match) => ({ ...match, previewLines: match.previewLines.map(detached) })));
+    editor.matches.push(...matches.map((match) => ({ ...match, previewLines: match.previewLines.map(detachedString) })));
     this.charge(run, matches.reduce((sum, match) => sum + match.previewLines.reduce((lines, line) => lines + line.length, 0), 0));
   }
 
   private addContext(run: Run, editor: NonNullable<RunFile['editor']>, line: number, text: string): void {
     if (run.done) return;
-    const cut = detached(contextLine(text));
+    const cut = detachedString(contextLine(text));
     editor.context.set(line, cut);
     this.charge(run, cut.length);
   }
@@ -868,7 +862,7 @@ export class SearchService {
       if (run.removed.has(removedId(file.key, match.range, kept))) continue;
       const id = run.nextId++;
       const cut = searchPreview(match.line, match.range.startColumn - 1, match.range.endLine === match.range.startLine ? match.range.endColumn - 1 : match.line.length + 1);
-      const preview = { ...cut, text: detached(cut.text) };
+      const preview = { ...cut, text: detachedString(cut.text) };
       run.matches.set(id, { file: file.key, range: match.range, text: kept, line: preview.text, documentId });
       file.matches.push({ id, range: match.range, preview });
       run.resultCount++;

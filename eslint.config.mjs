@@ -406,6 +406,7 @@ export const MAIN_WORKSPACE_IMPORTS = [
   'REPLACE_REGEX_TIMEOUT_MS',
   'applyEdits',
   'createReplacer',
+  'detachedString',
   'excludeSettingGlobs',
   'excludeTest',
   'keepMatchText',

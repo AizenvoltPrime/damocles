@@ -18,11 +18,17 @@ export const MAX_KEPT_MATCH_CHARS = 1024;
 export type KeptText = string | { readonly length: number; readonly sha256: string };
 
 /**
- * A match's text as a search keeps it. A short one is copied out of the line it was cut from, because a V8 substring keeps
- * its whole parent alive and ripgrep's --json prints each matching line whole.
+ * text in storage of its own. A V8 substring keeps its whole parent alive, and ripgrep's --json prints each matching line
+ * whole (--max-columns has no effect there). A string decoded from a buffer shares nothing with the source (structuredClone may return it as-is, as Node 24.24
+ * does); UTF-16LE keeps lone surrogates.
  */
+export function detachedString(text: string): string {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+/** A match's text as a search keeps it: a short one detached from the line it was cut from. */
 export function keepMatchText(text: string): KeptText {
-  return text.length <= MAX_KEPT_MATCH_CHARS ? structuredClone(text) : { length: text.length, sha256: sha256(text) };
+  return text.length <= MAX_KEPT_MATCH_CHARS ? detachedString(text) : { length: text.length, sha256: sha256(text) };
 }
 
 /** Whether text is the text a search kept. */
